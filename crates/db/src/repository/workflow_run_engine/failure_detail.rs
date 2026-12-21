@@ -1,4 +1,6 @@
-use ora_application::{NodeFailure, NodeFailureDetail, NodeFailureKind};
+use ora_application::{
+    BlockedTaskOutcome, BlockedTaskVerdict, NodeFailure, NodeFailureDetail, NodeFailureKind,
+};
 use ora_domain::{
     SessionStatus, WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus, WorkflowScopeStatus,
 };
@@ -137,7 +139,7 @@ pub(super) fn fail_orphaned_run(
         // it waits for its first dispatch, which ordinary recovery performs after the run's
         // interrupted work.
         let mut statement = transaction.prepare(&format!(
-            "SELECT id, node_id, payload FROM workflow_node_runs
+            "SELECT id, node_id, payload, node_type, status FROM workflow_node_runs
              WHERE run_id = ?1 AND status IN (?2, ?3) AND is_deleted = 0
                AND id NOT IN (SELECT id FROM workflow_debug_boot_protected WHERE run_id=?1)
                AND id NOT IN ({reopened})",
@@ -154,6 +156,8 @@ pub(super) fn fail_orphaned_run(
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
                 ))
             },
         )?;
@@ -163,7 +167,17 @@ pub(super) fn fail_orphaned_run(
         NodeFailureKind::InterruptedByRestart,
         INTERRUPTED_BY_RESTART,
     );
-    for (id, node_id, payload) in nodes {
+    for (id, node_id, payload, node_type, status) in nodes {
+        let mut failure = failure.clone();
+        // A parked task gate has already captured its candidate file diff before the crash.
+        // Retain that evidence without changing the restart failure kind or other interrupted rows.
+        if node_type == "agent"
+            && status == WorkflowNodeStatus::Pending.database_value()
+            && BlockedTaskVerdict::from_payload(payload.as_deref()).is_some()
+            && let Some(outcome) = BlockedTaskOutcome::from_payload(payload.as_deref())
+        {
+            failure.file_changes = outcome.file_changes;
+        }
         persist_failed_node_run(
             transaction,
             &id,
