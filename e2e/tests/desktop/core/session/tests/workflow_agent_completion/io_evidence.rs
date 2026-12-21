@@ -202,6 +202,8 @@ fn blocked_task_get_reads_only_run_storage() -> TestResult {
             .arg(std::env::current_exe()?)
             .args(["blocked_task_get_reads_only_run_storage", "--nocapture"])
             .env("ORA_GET_RUN_IO_TRACE_CHILD", "1")
+            // Match the resolved paths strace reports for already-open descriptors.
+            .env("TMPDIR", std::env::temp_dir().canonicalize()?)
             .status()?;
         assert!(status.success(), "traced GetWorkflowRun fixture failed");
         let log = fs::read_to_string(trace.path())?;
