@@ -389,3 +389,59 @@ fn rejects_invalid_database_values() {
         Err(DomainModelError::InvalidSessionStatus(5))
     );
 }
+
+/// Host capabilities encode as a canonical composable set and fail closed on unknown values.
+#[test]
+fn session_host_capabilities_compose_and_round_trip() {
+    use crate::SessionHostCapabilities;
+    assert_eq!(SessionHostCapabilities::None.database_value(), "none");
+    assert_eq!(
+        SessionHostCapabilities::WorkflowCompletion.database_value(),
+        "workflow_completion"
+    );
+    assert_eq!(
+        SessionHostCapabilities::WorkflowHandoff.database_value(),
+        "workflow_handoff"
+    );
+    let both =
+        SessionHostCapabilities::WorkflowHandoff | SessionHostCapabilities::WorkflowCompletion;
+    assert_eq!(
+        both.database_value(),
+        "workflow_completion,workflow_handoff"
+    );
+    assert!(both.contains(SessionHostCapabilities::WorkflowCompletion));
+    assert!(both.contains(SessionHostCapabilities::WorkflowHandoff));
+    assert!(
+        !SessionHostCapabilities::WorkflowTaskVerdict
+            .contains(SessionHostCapabilities::WorkflowHandoff)
+    );
+    // Runtime-only task verdict capability never reaches the persisted column.
+    let automatic =
+        SessionHostCapabilities::WorkflowTaskVerdict | SessionHostCapabilities::WorkflowHandoff;
+    assert_eq!(automatic.database_value(), "workflow_handoff");
+    let runtime_only = SessionHostCapabilities::None | SessionHostCapabilities::WorkflowTaskVerdict;
+    assert_eq!(runtime_only.database_value(), "none");
+    for encoded in [
+        "none",
+        "workflow_completion",
+        "workflow_handoff",
+        "workflow_completion,workflow_handoff",
+    ] {
+        assert_eq!(
+            SessionHostCapabilities::from_database_value(encoded)
+                .unwrap()
+                .database_value(),
+            encoded
+        );
+    }
+    for unknown in [
+        "",
+        "workflow_task_verdict",
+        "workflow_handoff,workflow_completion",
+    ] {
+        assert!(
+            SessionHostCapabilities::from_database_value(unknown).is_err(),
+            "{unknown}"
+        );
+    }
+}

@@ -1,3 +1,4 @@
+use super::handoff::HandoffRecord;
 use super::node_type::NodeType;
 use super::ports::FileChange;
 use super::variable_pool::WorkflowVariablePool;
@@ -246,6 +247,8 @@ pub struct NodeFailure {
     pub file_changes: Vec<FileChange>,
     /// The pool actually read by a failed Condition evaluation, when available.
     pub condition_input: Option<WorkflowVariablePool>,
+    /// Sealed per-attempt handoff observation for handoff-enabled Agent attempts.
+    pub handoff: Option<HandoffRecord>,
 }
 
 impl NodeFailure {
@@ -291,6 +294,7 @@ impl NodeFailure {
             file_changes: Vec::new(),
             condition_input: None,
             script_system_outputs: None,
+            handoff: None,
         }
     }
 
@@ -313,6 +317,11 @@ impl NodeFailure {
             file_changes,
             ..self
         }
+    }
+
+    /// Attaches the sealed handoff observation recorded for this attempt.
+    pub fn with_handoff(self, handoff: Option<HandoffRecord>) -> Self {
+        Self { handoff, ..self }
     }
 }
 

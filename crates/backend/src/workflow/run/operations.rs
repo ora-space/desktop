@@ -568,6 +568,9 @@ impl WorkflowRuns {
         // The node is terminal: no attempt token may remain callable for it.
         self.agent_signals
             .revoke_node(prepared.node_run_id.as_ref());
+        self.agent_signals
+            .handoffs
+            .revoke_node(prepared.node_run_id.as_ref());
 
         Ok(response)
     }
@@ -733,7 +736,10 @@ impl WorkflowRuns {
     ) -> Result<DeleteWorkflowRunResponse, BackendError> {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
         self.ensure_no_cancel_fence(&request.run_id)?;
-        self.records.delete(request).map_err(BackendError::from)
+        let run_id = request.run_id.clone();
+        let response = self.records.delete(request).map_err(BackendError::from)?;
+        super::cleanup_run_handoff_files(&self.sessions_root, &run_id);
+        Ok(response)
     }
 
     /// Renames one workflow run through its Workspace-owned display field.

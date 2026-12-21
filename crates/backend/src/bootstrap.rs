@@ -190,7 +190,11 @@ impl Backend {
         // Side files holding the worktree baseline an interactive node diffs at completion.
         let baselines_root = sessions_root.join("node-baselines");
         let relative_path_base = paths.relative_path_base;
-        let agent_signals = Arc::new(crate::workflow::run::interactive::AgentSignalStore::new());
+        let agent_signals = Arc::new(
+            crate::workflow::run::interactive::AgentSignalStore::with_handoff_root(
+                crate::workflow::run::handoffs_root(&sessions_root),
+            ),
+        );
         let completion_server = Arc::new(
             crate::workflow::run::interactive::CompletionMcpServer::start(agent_signals.clone())
                 .map_err(BackendBootstrapError::CompletionServer)?,
@@ -225,6 +229,12 @@ impl Backend {
                     agent_client_protocol_schema::v1::McpServerHttp::new(
                         "ora-workflow-task-verdict",
                         completion_server.verdict_endpoint(),
+                    ),
+                )),
+                handoff_server: Some(agent_client_protocol_schema::v1::McpServer::Http(
+                    agent_client_protocol_schema::v1::McpServerHttp::new(
+                        "ora-workflow-handoff",
+                        completion_server.handoff_endpoint(),
                     ),
                 )),
             })
@@ -283,6 +293,7 @@ impl Backend {
         }
         // Reclaim orphaned worktree-baseline side files left by a previous process.
         prune_orphaned_baselines(&pool, &baselines_root);
+        crate::workflow::run::prune_orphaned_handoff_files(&pool, &sessions_root);
 
         // Durable Git cleanup: the worker's first pass replays every cleanup job
         // and expired provisioning lease a previous process left behind.

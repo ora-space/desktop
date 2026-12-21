@@ -1,5 +1,6 @@
 use super::checkpoint::{fail_dispatched_node, record_pre_node_checkpoint};
 use super::completion_snapshot::StopCause;
+use super::handoff::HandoffAttempt;
 use super::interactive::{AgentSignalStore, TaskVerdictAttempt};
 use super::last_failure::previous_failure_for_injection;
 #[cfg(feature = "test-support")]
@@ -15,9 +16,9 @@ use first_turn_park::{FirstTurnPark, park_first_interactive_turn};
 use ora_agent_runtime::RuntimeError;
 use ora_application::{
     AgentConfig, AgentDefinitionRepository, AgentSkill, BindWorkflowNodeSessionResult, Clock,
-    ExecutionContext, FileChange, NodeExecutor, RepositoryError, StartPrerequisitesError,
-    WorkflowGraphNode, WorkflowRunCallback, WorkflowRunEngineRepository, WorkflowRunPayload,
-    render_variable_template,
+    ExecutionContext, FileChange, HandoffRecord, NodeExecutor, RepositoryError,
+    StartPrerequisitesError, WorkflowGraphNode, WorkflowRunCallback, WorkflowRunEngineRepository,
+    WorkflowRunPayload, render_variable_template,
 };
 use ora_contracts::{
     AgentRef as ContractAgentRef, PromptSessionEvent, PromptSessionRequest, StartSessionRequest,
@@ -233,6 +234,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
             // The run reservation covers session setup, file provenance and settlement. The
             // runtime separately pins the actual prompt through its correlated response/exit.
             let _ticket = ticket;
+            let mut handoff_record = None;
             let outcome = drive_agent_node(
                 &agent_runtime,
                 &pool,
@@ -249,6 +251,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                 &context,
                 &scope_id,
                 &variable_pool,
+                &mut handoff_record,
                 #[cfg(feature = "test-support")]
                 &owner_stream_drop,
             )
@@ -268,6 +271,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                     }
                 }
                 Err(error) => {
+                    let failure = error.into_failure_report().with_handoff(handoff_record);
                     fail_dispatched_node(
                         callback.clone(),
                         pool.clone(),
@@ -275,7 +279,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                         &context.workspace.id,
                         context.run.id.clone(),
                         node_run_id.clone(),
-                        error.into_failure_report(),
+                        failure,
                     )
                     .await;
                 }
@@ -341,6 +345,7 @@ pub(super) enum AgentNodeOutcome {
         stop_reason: StopReason,
         file_changes: Vec<FileChange>,
         payload_patch: Option<serde_json::Value>,
+        handoff: Option<HandoffRecord>,
     },
     /// A node parked while awaiting user action.
     AwaitingInput,
@@ -358,6 +363,34 @@ fn capture_agent_baseline(worktree_root: &Path, config: &AgentConfig) -> Option<
         .then_some(config.completion.as_ref())
         .flatten();
     capture_completion_baseline(worktree_root, completion)
+}
+
+/// Metadata needed to turn one sealed attempt into a durable handoff observation.
+struct HandoffAttemptMeta {
+    attempt_id: String,
+    attempt: u32,
+    agent_cli: String,
+    supported: bool,
+}
+
+/// Joins command, verdict and handoff host instructions into the one block a send carries.
+pub(crate) fn compose_attempt_instructions(
+    instructions: Vec<ora_agent_runtime::AttemptInstruction>,
+) -> Option<ora_agent_runtime::AttemptInstruction> {
+    match instructions.len() {
+        0 => None,
+        1 => instructions.into_iter().next(),
+        _ => Some(Box::new(move || {
+            use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
+            let mut texts = Vec::new();
+            for instruction in &instructions {
+                if let ContentBlock::Text(text) = instruction() {
+                    texts.push(text.text);
+                }
+            }
+            ContentBlock::Text(TextContent::new(texts.join("\n\n")))
+        })),
+    }
 }
 
 /// Runs the start → prompt → stop session chain for one agent node.
@@ -378,6 +411,7 @@ async fn drive_agent_node(
     context: &ExecutionContext,
     scope_id: &ora_domain::WorkflowScopeId,
     variable_pool: &ora_application::WorkflowVariablePool,
+    handoff_out: &mut Option<HandoffRecord>,
     #[cfg(feature = "test-support")] owner_stream_drop: &OwnerStreamDropControl,
 ) -> Result<AgentNodeOutcome, NodeExecutionError> {
     let debug_store = ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone());
@@ -402,20 +436,23 @@ async fn drive_agent_node(
     // block below stop this session so cancellation cannot leave an unbound actor behind.
     // Only an interactive agent-policy attempt may report completion; an automatic or legacy
     // `end_turn` node must not even see the host tool (ADR D1).
-    let host_capabilities = if config.interactive
+    let mut host_capabilities = SessionHostCapabilities::None;
+    if config.interactive
         && config.completion_signal == ora_application::AgentCompletionSignal::Agent
     {
-        SessionHostCapabilities::WorkflowCompletion
-    } else if config.failure_block_criteria.is_some() {
-        SessionHostCapabilities::WorkflowTaskVerdict
-    } else {
-        SessionHostCapabilities::None
-    };
+        host_capabilities = host_capabilities.union(SessionHostCapabilities::WorkflowCompletion);
+    }
+    if config.failure_block_criteria.is_some() {
+        host_capabilities = host_capabilities.union(SessionHostCapabilities::WorkflowTaskVerdict);
+    }
+    if config.handoff {
+        host_capabilities = host_capabilities.union(SessionHostCapabilities::WorkflowHandoff);
+    }
     let started = agent_runtime
         .start_workflow_node_session(
             StartSessionRequest {
                 workspace_id: context.run.workspace_id.to_string(),
-                agent_ref,
+                agent_ref: agent_ref.clone(),
                 model: Some(config.executor.model_id.clone()),
             },
             crate::session_setup::SessionMcpSelection::Explicit(
@@ -430,9 +467,19 @@ async fn drive_agent_node(
         )
         .await?;
     let session_id = SessionId::new(started.session.id);
+    // The agent connection's HTTP MCP support decides whether the handoff tool was delivered.
+    let http_mcp_supported = if config.handoff {
+        Some(agent_runtime.connection_http_mcp_supported(agent_ref.as_str())?)
+    } else {
+        None
+    };
+    let handoff_enabled = config.handoff;
 
     // Kept outside the attempt block so a failed or abandoned attempt still revokes its token.
     let mut attempt_to_revoke: Option<String> = None;
+    let mut handoff_attempt: Option<HandoffAttempt> = None;
+    let mut handoff_meta: Option<HandoffAttemptMeta> = None;
+    let mut handoff_started = false;
     let outcome: Result<AgentNodeOutcome, NodeExecutionError> = async {
         let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
 
@@ -530,9 +577,42 @@ async fn drive_agent_node(
         let completion_attempt = (config.interactive
             && config.completion_signal == ora_application::AgentCompletionSignal::Agent)
             .then(|| uuid::Uuid::new_v4().to_string());
-        let instruction = completion_attempt.as_ref().map(|turn| {
-            agent_signals.prompt_instruction(node_run_id.to_string(), turn.clone())
-        });
+        let handoff_attempt_id = match (&completion_attempt, handoff_enabled) {
+            (Some(id), true) => id.clone(),
+            (None, true) => uuid::Uuid::new_v4().to_string(),
+            (_, false) => String::new(),
+        };
+        let attempt_number = previous
+            .as_ref()
+            .and_then(|row| row.payload.as_deref())
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|payload| payload["error_detail"]["attempt"].as_u64())
+            .map(|attempt| u32::try_from(attempt).unwrap_or(u32::MAX).saturating_add(1))
+            .unwrap_or(1);
+        let mut instructions: Vec<ora_agent_runtime::AttemptInstruction> = Vec::new();
+        if let Some(turn) = completion_attempt.as_ref() {
+            instructions.push(
+                agent_signals.prompt_instruction(node_run_id.to_string(), turn.clone()),
+            );
+        }
+        if let Some(supported) = http_mcp_supported {
+            if supported {
+                let handle = agent_signals.handoffs.begin(
+                    context.run.id.as_ref(),
+                    node_run_id.as_ref(),
+                    &handoff_attempt_id,
+                    run_payload.locale,
+                );
+                instructions.push(handle.instruction());
+                handoff_attempt = Some(handle);
+            }
+            handoff_meta = Some(HandoffAttemptMeta {
+                attempt_id: handoff_attempt_id,
+                attempt: attempt_number,
+                agent_cli: config.executor.agent_cli.clone(),
+                supported,
+            });
+        }
         let verdict_attempt = if let Some(criteria) = config.failure_block_criteria.as_ref() {
             let attempt = agent_signals.task_verdicts.begin(node_run_id.as_ref(), || {
                 Ok(repository.find_node_run_by_id(node_run_id)?.is_some_and(|row| {
@@ -544,10 +624,14 @@ async fn drive_agent_node(
         } else {
             None
         };
-        let (verdict_attempt, instruction) = match verdict_attempt {
-            Some((attempt, instruction)) => (Some(attempt), Some(instruction)),
-            None => (None, instruction),
+        let (verdict_attempt, instruction_block) = match verdict_attempt {
+            Some((attempt, instruction)) => {
+                instructions.push(instruction);
+                (Some(attempt), None)
+            }
+            None => (None, None),
         };
+        let instruction = compose_attempt_instructions(instructions).or(instruction_block);
         attempt_to_revoke = completion_attempt.clone();
         if let Some(previous) = previous_failure.as_ref() {
             repository.record_node_injected_failure(
@@ -580,6 +664,8 @@ async fn drive_agent_node(
                 model: None,
             }, config.prompt_inactivity, instruction)
             .await?;
+        // Only an attempt that actually entered a model send contributes a handoff observation.
+        handoff_started = handoff_meta.is_some();
 
         // Publish the binding only after the actor accepts the owning prompt. A workflow chat
         // load can now only arrive while that prompt is active, where it joins as a follower
@@ -602,34 +688,67 @@ async fn drive_agent_node(
         let owner_drop = owner_stream_drop.claim(&node.id, session_id.as_ref());
         let mut accumulator = AssistantOutputAccumulator::default();
         let mut stop_reason = None;
-        while let Some(event) = next_prompt_event(
-            &mut stream,
-            #[cfg(feature = "test-support")]
-            owner_drop.as_ref(),
-        )
-        .await?
-        {
-            match event? {
-                PromptSessionEvent::SessionUpdate { update, .. } => {
+        let mut stream_error: Option<NodeExecutionError> = None;
+        loop {
+            match next_prompt_event(
+                &mut stream,
+                #[cfg(feature = "test-support")]
+                owner_drop.as_ref(),
+            )
+            .await
+            {
+                Ok(Some(Ok(PromptSessionEvent::SessionUpdate { update, .. }))) => {
                     accumulator.consume(&update);
                 }
-                PromptSessionEvent::PermissionRequest(_) => {}
+                Ok(Some(Ok(PromptSessionEvent::PermissionRequest(_)))) => {}
                 // The re-sent prompt answers the node afresh; text the stalled attempt got out
                 // before Ora gave up on it is not part of the deliverable.
-                PromptSessionEvent::Retrying { .. } => {
+                Ok(Some(Ok(PromptSessionEvent::Retrying { .. }))) => {
                     accumulator = AssistantOutputAccumulator::default();
                 }
-                PromptSessionEvent::Completed {
+                Ok(Some(Ok(PromptSessionEvent::Completed {
                     stop_reason: reason,
                     ..
-                } => {
+                }))) => {
                     stop_reason = Some(reason);
+                    break;
+                }
+                Ok(Some(Err(error))) => {
+                    stream_error = Some(error.into());
+                    break;
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    stream_error = Some(error);
                     break;
                 }
             }
         }
         // Seal immediately after the terminal event, before stopping the provider or diffing files.
         let verdict = verdict_attempt.and_then(TaskVerdictAttempt::seal);
+        let handoff_submission = handoff_attempt.as_ref().and_then(HandoffAttempt::seal);
+        let handoff_record = if handoff_started {
+            handoff_meta.as_ref().map(|meta| {
+                if meta.supported {
+                    handoff_submission
+                        .as_ref()
+                        .map(|submission| {
+                            submission.to_record(&meta.agent_cli, meta.attempt, &meta.attempt_id)
+                        })
+                        .unwrap_or_else(|| {
+                            HandoffRecord::missing(&meta.agent_cli, meta.attempt, &meta.attempt_id)
+                        })
+                } else {
+                    HandoffRecord::unsupported(&meta.agent_cli, meta.attempt, &meta.attempt_id)
+                }
+            })
+        } else {
+            None
+        };
+        *handoff_out = handoff_record.clone();
+        if let Some(error) = stream_error {
+            return Err(error);
+        }
         let stop_reason = stop_reason.ok_or(NodeExecutionError::SessionEndedWithoutStopReason)?;
 
         // An interactive node's first turn parks the node instead of completing it: the session
@@ -663,6 +782,7 @@ async fn drive_agent_node(
                     attempt_id: completion_attempt.clone(),
                     auto_accept: config.auto_accept_agent_completion,
                     baseline_available,
+                    handoff: handoff_record.clone(),
                     // A first turn the user stopped must still park as awaiting them, so the cause
                     // travels with the park instead of being read back from the stop reason.
                     stop_cause: StopCause::of_prompt_end(stream.end_cause()),
@@ -697,7 +817,7 @@ async fn drive_agent_node(
             let verdict = payload::task_verdict_snapshot(criteria, verdict.as_ref(), clock.now_timestamp_millis());
             if verdict["status"] != "passed" {
                 let structured_output = parsed.as_ref().ok().and_then(|(_, value)| value.as_ref());
-                let patch = serde_json::json!({
+                let mut patch = serde_json::json!({
                     "taskVerdict": verdict,
                     "blockedOutcome": {
                         "output": output,
@@ -708,6 +828,9 @@ async fn drive_agent_node(
                         "fileChanges": file_changes,
                     },
                 });
+                if let Some(record) = &handoff_record {
+                    patch["handoff"] = serde_json::to_value(record).unwrap_or(serde_json::Value::Null);
+                }
                 let transitions = transitions.clone();
                 let run_id = context.run.id.clone();
                 let node_run_id = node_run_id.clone();
@@ -726,6 +849,16 @@ async fn drive_agent_node(
             payload_patch = Some(serde_json::json!({ "taskVerdict": verdict }));
         }
 
+        if let Some(record) = &handoff_record {
+            let mut patch = payload_patch.take().unwrap_or_else(|| serde_json::json!({}));
+            if let serde_json::Value::Object(map) = &mut patch {
+                map.insert(
+                    "handoff".to_string(),
+                    serde_json::to_value(record).unwrap_or(serde_json::Value::Null),
+                );
+            }
+            payload_patch = Some(patch);
+        }
         let (output, structured_output) = parsed?;
         Ok(AgentNodeOutcome::Completed {
             output,
@@ -733,6 +866,7 @@ async fn drive_agent_node(
             stop_reason,
             file_changes,
             payload_patch,
+            handoff: handoff_record,
         })
     }
     .await;

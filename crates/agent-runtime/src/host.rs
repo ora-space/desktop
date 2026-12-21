@@ -196,19 +196,28 @@ pub trait SessionSetup: Clone + Send + Sync + 'static {
         self.with_selection(selection)
     }
 
-    /// Creates the session view implied by the capabilities the session was created with.
+    /// Creates a workflow-owned view carrying the node-handoff capability.
+    fn handoff_view(&self, selection: SessionMcpSelection) -> Self {
+        self.with_selection(selection)
+    }
+
+    /// Creates the session view implied by the capability set the session was created with.
     ///
-    /// The frozen node decides whether the completion tool is present, and the persisted session
-    /// carries that decision across a restart, so restore and creation share this one mapping.
+    /// The frozen node decides which host tools are present and the persisted session carries
+    /// the durable members across a restart, so restore and creation share this mapping.
     fn view_for_session(
         &self,
         selection: SessionMcpSelection,
         capabilities: SessionHostCapabilities,
     ) -> Self {
-        match capabilities {
-            SessionHostCapabilities::None => self.with_selection(selection),
-            SessionHostCapabilities::WorkflowCompletion => self.workflow_view(selection),
-            SessionHostCapabilities::WorkflowTaskVerdict => self.task_verdict_view(selection),
+        if capabilities.contains(SessionHostCapabilities::WorkflowCompletion) {
+            self.workflow_view(selection)
+        } else if capabilities.contains(SessionHostCapabilities::WorkflowTaskVerdict) {
+            self.task_verdict_view(selection)
+        } else if capabilities.contains(SessionHostCapabilities::WorkflowHandoff) {
+            self.handoff_view(selection)
+        } else {
+            self.with_selection(selection)
         }
     }
 

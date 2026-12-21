@@ -11,6 +11,7 @@ use super::super::completion_snapshot::{
 use super::super::interactive::AgentSignalStore;
 use super::super::transitions::WorkflowRunTransitions;
 use super::NodeExecutionError;
+use ora_application::HandoffRecord;
 use ora_application::{
     AgentCompletion, AgentCompletionSignal, AgentOutputContract, RepositoryError,
 };
@@ -33,6 +34,8 @@ pub(super) struct FirstTurnPark {
     pub attempt_id: Option<String>,
     pub auto_accept: bool,
     pub baseline_available: bool,
+    /// Sealed handoff observation; included in the park payload only when the turn settled.
+    pub handoff: Option<HandoffRecord>,
     pub stop_cause: Option<StopCause>,
 }
 
@@ -53,6 +56,7 @@ pub(super) async fn park_first_interactive_turn(
         attempt_id,
         auto_accept,
         baseline_available,
+        handoff,
         stop_cause,
     } = park;
     tokio::task::spawn_blocking(move || {
@@ -101,12 +105,22 @@ pub(super) async fn park_first_interactive_turn(
             auto_accept,
         };
         let snapshot = snapshot.with_agent_signal_gate(&meta);
+        let mut payload = completion_payload_with_meta(&snapshot, &meta);
+        // Only a settled (typed) turn seals handoff state into payload.handoff; a provisional or
+        // turn_unknown park discards the pending submission and keeps the previous persisted view.
+        if snapshot.turn_key.is_some()
+            && let Some(record) = handoff
+            && let (serde_json::Value::Object(map), Ok(record)) =
+                (&mut payload, serde_json::to_value(record))
+        {
+            map.insert("handoff".to_string(), record);
+        }
         transitions
             // The opening turn never auto-accepts (completion-signal ADR D4), so it announces now.
             .park_node_run(
                 &run_id,
                 &node_run_id,
-                &completion_payload_with_meta(&snapshot, &meta),
+                &payload,
                 crate::workflow::run::attention::ParkAttention::Publish,
             )
             .map_err(NodeExecutionError::from)
@@ -183,6 +197,7 @@ mod tests {
                     attempt_id: Some(attempt_id),
                     auto_accept: true,
                     baseline_available: true,
+                    handoff: None,
                     stop_cause: None,
                 },
             )
@@ -245,6 +260,7 @@ mod tests {
                     attempt_id: None,
                     auto_accept: false,
                     baseline_available: false,
+                    handoff: None,
                     stop_cause: None,
                 },
             )

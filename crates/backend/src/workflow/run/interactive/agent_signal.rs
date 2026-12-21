@@ -53,6 +53,8 @@ impl SignalError {
 #[derive(Default)]
 pub(crate) struct AgentSignalStore {
     pub(crate) task_verdicts: std::sync::Arc<super::task_verdict::TaskVerdictStore>,
+    /// Host-node handoff tokens, pending submissions and managed spill files.
+    pub(crate) handoffs: std::sync::Arc<super::super::handoff::HandoffStore>,
     tokens: Mutex<HashMap<String, TokenRecord>>,
     pending: Mutex<HashMap<(String, String), PendingSignal>>,
     /// Recently revoked tokens and why, so a late call reports the ADR reason instead of looking
@@ -65,8 +67,18 @@ const MAX_REVOKED_TOKENS: usize = 4096;
 
 impl AgentSignalStore {
     /// Creates an empty store; one instance is shared by the backend composition.
+    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a store whose handoff spill files live under the Desktop run data root.
+    pub(crate) fn with_handoff_root(root: std::path::PathBuf) -> Self {
+        Self {
+            task_verdicts: Default::default(),
+            handoffs: std::sync::Arc::new(super::super::handoff::HandoffStore::new(root)),
+            ..Self::default()
+        }
     }
 
     /// Owns the capability slot for one user turn. Every physical send revokes the old token

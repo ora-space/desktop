@@ -36,18 +36,27 @@ pub(super) fn prepare_blocked_completion(
     if !approval.force {
         return Err(rejected());
     }
+    let handoff = node_run
+        .payload
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|payload| payload.get("handoff").cloned());
     let outcome = BlockedTaskOutcome::from_payload(node_run.payload.as_deref())
         .filter(|outcome| outcome.output_contract_satisfied)
         .ok_or_else(rejected)?;
+    let mut patch = serde_json::json!({
+        "completion_forced": { "by": "human", "blockers": [blocker], "output_source": "blocked_outcome" }
+    });
+    if let Some(handoff) = handoff {
+        patch["handoff"] = handoff;
+    }
     Ok(PreparedCompletion {
         node_run_id: node_run.id,
         output: outcome.output,
         structured_output: outcome.structured_output,
         stop_reason: Some(outcome.stop_reason),
         session_id: None,
-        payload_patch: Some(serde_json::json!({
-            "completion_forced": { "by": "human", "blockers": [blocker], "output_source": "blocked_outcome" }
-        })),
+        payload_patch: Some(patch),
         completion: None,
         confirmation: None,
         requester: NodeCompletionRequester::Human,

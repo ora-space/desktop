@@ -111,6 +111,34 @@ impl SqliteWorkflowRunEngineRepository {
             .map_err(RepositoryError::new)
     }
 
+    /// Lists live-run payloads that may reference spilled handoff files.
+    ///
+    /// Handoff files stay while any non-deleted run's node or run payload still references them,
+    /// including soft-deleted node attempts kept for audit and retry provenance.
+    pub fn list_live_handoff_reference_payloads(&self) -> Result<Vec<String>, RepositoryError> {
+        self.pool
+            .with_connection(|connection| {
+                let mut payloads = Vec::new();
+                for sql in [
+                    "SELECT nr.payload FROM workflow_node_runs nr
+                     JOIN workflow_runs r ON r.id = nr.run_id
+                     WHERE r.is_deleted = 0 AND nr.payload IS NOT NULL AND nr.payload != ''",
+                    "SELECT payload FROM workflow_runs
+                     WHERE is_deleted = 0 AND payload IS NOT NULL AND payload != ''",
+                ] {
+                    let mut statement = connection.prepare(sql)?;
+                    let mut rows = statement.query([])?;
+                    while let Some(row) = rows.next()? {
+                        if let Some(payload) = row.get::<_, Option<String>>(0)? {
+                            payloads.push(payload);
+                        }
+                    }
+                }
+                Ok(payloads)
+            })
+            .map_err(engine_repository_error_from_database)
+    }
+
     /// Repairs one awaiting node's payload without changing its status.
     ///
     /// This is the `prepare`-time repair/materialize write: it only applies while the row is still

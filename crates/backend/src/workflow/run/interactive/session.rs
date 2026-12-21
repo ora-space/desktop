@@ -12,7 +12,7 @@ use crate::error::BackendError;
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
     AdvanceWorkflowRunResult, AgentCompletion, AgentOutputContract, ApplicationError,
-    RepositoryError, WorkflowGraph, WorkflowRunEngineRepository, WorkflowRunPayload,
+    HandoffRecord, RepositoryError, WorkflowGraph, WorkflowRunEngineRepository, WorkflowRunPayload,
 };
 use ora_contracts::WorkflowRunLocale;
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
@@ -69,6 +69,12 @@ pub(crate) enum HumanTurnAdmission {
         completion_policy: CompletionPolicy,
         /// Whether a settled human turn accepts an agent signal without waiting for the user.
         auto_accept: bool,
+        /// Whether the frozen node opts into host-submitted node handoff.
+        handoff: bool,
+        /// Owning run id and frozen agent identity for the handoff attempt.
+        run_id: String,
+        agent_cli: String,
+        locale: WorkflowRunLocale,
     },
 }
 
@@ -155,6 +161,9 @@ pub(crate) async fn begin_human_turn(
             ora_application::AgentCompletionSignal::EndTurn => CompletionPolicy::EndTurn,
         };
         let auto_accept = config.auto_accept_agent_completion;
+        let handoff = config.handoff;
+        let agent_cli = config.executor.agent_cli.clone();
+        let locale = run_locale(context.run.payload.as_deref());
         // Render the boundary while the frozen graph is at hand: the prompt path must not re-read
         // scheduling state, and the turn must always carry the step it was admitted for.
         let step_boundary = super::super::prompt::render_step_boundary(
@@ -180,6 +189,10 @@ pub(crate) async fn begin_human_turn(
                 step_boundary,
                 completion_policy,
                 auto_accept,
+                handoff,
+                run_id: context.run.id.to_string(),
+                agent_cli,
+                locale,
             }),
             AdvanceWorkflowRunResult::NotRunning | AdvanceWorkflowRunResult::NotFound => {
                 Err(node_not_awaiting(&node_run.node_id))
@@ -220,6 +233,7 @@ pub(crate) async fn end_human_turn(
         false,
         None,
         None,
+        None,
         ParkAttention::Publish,
     )
     .await
@@ -242,6 +256,7 @@ pub(crate) async fn end_human_turn_with_signal(
     auto_accept: bool,
     agent_signals: Option<Arc<AgentSignalStore>>,
     attempt_id: Option<String>,
+    handoff: Option<HandoffRecord>,
     attention: ParkAttention,
 ) -> Result<Option<DeferredAttention>, BackendError> {
     let context = {
@@ -291,7 +306,7 @@ pub(crate) async fn end_human_turn_with_signal(
     if let (Some(store), Some(attempt)) = (agent_signals.as_deref(), attempt_id.as_deref()) {
         store.revoke_attempt(&format!("{node_run_id}"), attempt);
     }
-    let completion = completion_payload_with_meta(
+    let mut completion = completion_payload_with_meta(
         &snapshot,
         &CompletionMeta {
             policy: completion_policy,
@@ -300,6 +315,10 @@ pub(crate) async fn end_human_turn_with_signal(
             auto_accept,
         },
     );
+    if snapshot.turn_key.is_some() {
+        let mut observations = context.handoff_observations;
+        merge_handoff_observation(&mut completion, &mut observations, handoff.as_ref());
+    }
     let transitions = transitions.clone();
     let node_run_id = node_run_id.clone();
     let run_id = context.run_id.clone();
@@ -350,6 +369,8 @@ struct TurnEndContext {
     completion: Option<AgentCompletion>,
     /// Whether the node's start-of-node worktree baseline exists for `mustChange` checks.
     baseline_available: bool,
+    /// Earlier settled turns' per-attempt handoff observations kept on the parked payload.
+    handoff_observations: Vec<serde_json::Value>,
 }
 
 impl TurnEndContext {
@@ -379,12 +400,23 @@ impl TurnEndContext {
             Some(context) => frozen_agent_contract(&context.graph_json, &node_run.node_id),
             None => (None, None),
         };
+        let handoff_observations = node_run
+            .payload
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|payload| {
+                payload
+                    .get("handoffObservations")
+                    .and_then(|value| value.as_array().cloned())
+            })
+            .unwrap_or_default();
         Ok(Some(Self {
             run_id: node_run.run_id,
             session_id: node_run.session_id,
             output_contract,
             completion,
             baseline_available: worktree_baseline_available(baselines_root, node_run_id),
+            handoff_observations,
         }))
     }
 }
@@ -531,6 +563,34 @@ fn repository_error(source: RepositoryError) -> BackendError {
     BackendError::from(ApplicationError::WorkflowRunRepository { source })
 }
 
+/// Writes the typed attempt's handoff view and idempotently records its U1 observation.
+fn merge_handoff_observation(
+    payload: &mut serde_json::Value,
+    observations: &mut Vec<serde_json::Value>,
+    record: Option<&HandoffRecord>,
+) {
+    let Some(record) = record else {
+        return;
+    };
+    let Ok(value) = serde_json::to_value(record) else {
+        return;
+    };
+    let Some(map) = payload.as_object_mut() else {
+        return;
+    };
+    map.insert("handoff".to_string(), value.clone());
+    match observations.iter_mut().find(|entry| {
+        entry.get("attemptId").and_then(serde_json::Value::as_str) == Some(&record.attempt_id)
+    }) {
+        Some(existing) => *existing = value,
+        None => observations.push(value),
+    }
+    map.insert(
+        "handoffObservations".to_string(),
+        serde_json::Value::Array(observations.clone()),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -649,6 +709,7 @@ mod tests {
                 step_boundary,
                 completion_policy: _,
                 auto_accept: _,
+                ..
             } = result
             else {
                 panic!("a bound interactive session must be admitted as a workflow turn");
@@ -736,6 +797,7 @@ mod tests {
                 step_boundary,
                 completion_policy: _,
                 auto_accept: _,
+                ..
             } = result
             else {
                 panic!("a bound interactive session must be admitted as a workflow turn");

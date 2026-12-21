@@ -81,6 +81,7 @@ fn test_plugins_with_host(
             runtime_handle: Default::default(),
             host_mcp_servers: Vec::new(),
             task_verdict_server: None,
+            handoff_server: None,
         })
         .expect("agent runtime"),
     );

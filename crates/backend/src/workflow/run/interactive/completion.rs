@@ -600,14 +600,37 @@ pub(crate) fn prepare_completion(
         structured_output,
         stop_reason,
         session_id: node_run.session_id,
-        payload_patch: completion_payload_patch(
-            &snapshot,
-            forced.then(|| forced_completion_audit(&snapshot, &unfulfilled)),
+        payload_patch: with_parked_handoff(
+            completion_payload_patch(
+                &snapshot,
+                forced.then(|| forced_completion_audit(&snapshot, &unfulfilled)),
+            ),
+            node_run.payload.as_deref(),
         ),
         completion: completion.cloned(),
         confirmation,
         requester,
     })
+}
+
+/// Carries the parked attempt's sealed handoff into the completion patch so the variable write
+/// and the status transition share one transaction. The final parked typed attempt owns it.
+fn with_parked_handoff(
+    patch: Option<serde_json::Value>,
+    parked_payload: Option<&str>,
+) -> Option<serde_json::Value> {
+    let handoff = parked_payload
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|payload| payload.get("handoff").cloned());
+    let Some(handoff) = handoff else {
+        return patch;
+    };
+    let mut object = match patch {
+        Some(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    object.insert("handoff".to_string(), handoff);
+    Some(serde_json::Value::Object(object))
 }
 
 /// Builds the payload patch that must commit with a successful completion.

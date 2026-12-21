@@ -125,7 +125,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .inner
             .session_mcp
             .view_for_session(selection, host_capabilities);
-        if host_capabilities == ora_domain::SessionHostCapabilities::WorkflowTaskVerdict
+        if host_capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowTaskVerdict)
             && session_mcp.host_mcp_servers().is_empty()
         {
             return Err(crate::support::runtime_unavailable_because(
@@ -140,6 +140,17 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             host_capabilities,
         )
         .await
+    }
+
+    /// Reports whether the live provider connection for an agent advertises HTTP MCP support.
+    pub fn connection_http_mcp_supported(&self, agent_ref: &str) -> Result<bool, RuntimeError> {
+        let agent_ref = domain_agent_ref(agent_ref.to_string())?;
+        Ok(self
+            .inner
+            .connections
+            .for_agent(&agent_ref)?
+            .current()?
+            .http_mcp_supported)
     }
 
     /// Resolves a workspace's execution directory without consulting a Task projection.
@@ -403,7 +414,16 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     // request asks the agent to connect any MCP servers.
     let setup_window = session_setup_window(&mcp);
     let setup_registration = supervisor.begin_session_setup();
-    let host_servers = session_mcp.host_mcp_servers();
+    let host_servers: Vec<_> = session_mcp
+        .host_mcp_servers()
+        .into_iter()
+        .filter(|server| match server {
+            agent_client_protocol_schema::v1::McpServer::Http(http) => {
+                http.name != "ora-workflow-handoff" || connection.http_mcp_supported
+            }
+            _ => true,
+        })
+        .collect();
     // Register the sensitive runtime values before they reach the Agent (ADR D2/D4). The plugin id
     // is the supervised identity itself, not a re-lookup, so a value is never delivered without a
     // registration (ADR D2).

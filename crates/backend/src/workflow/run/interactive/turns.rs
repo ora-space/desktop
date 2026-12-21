@@ -2,6 +2,7 @@
 
 use super::super::attention::{DeferredAttention, ParkAttention};
 use super::super::completion_snapshot::{CompletionPolicy, StopCause};
+use super::super::handoff::HandoffAttempt;
 use super::super::operations::WorkflowRuns;
 use super::CompletingNodeRuns;
 use super::agent_signal::AgentSignalStore;
@@ -13,6 +14,7 @@ use crate::git_cleanup::KeyedResourceLocks;
 use crate::workflow::run::transitions::WorkflowRunTransitions;
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
 use ora_agent_runtime::PromptEndReport;
+use ora_application::HandoffRecord;
 use ora_contracts::{PromptSessionEvent, PromptSessionRequest};
 use ora_db::RepositoryPool;
 use ora_domain::{PromptInactivityPolicy, WorkflowNodeRunId};
@@ -104,16 +106,49 @@ impl WorkflowSessionTurns {
                 *auto_accept,
             ),
         };
-        let (attempt_id, instruction) = match (&admission, completion_policy) {
-            (HumanTurnAdmission::Workflow { node_run_id, .. }, CompletionPolicy::Agent) => {
-                let turn = uuid::Uuid::new_v4().to_string();
-                let instruction = self
-                    .agent_signals
-                    .prompt_instruction(node_run_id.to_string(), turn.clone());
-                (Some(turn), Some(instruction))
+        let mut instructions: Vec<ora_agent_runtime::AttemptInstruction> = Vec::new();
+        let mut handoff_handle: Option<HandoffAttempt> = None;
+        let mut handoff_meta: Option<(String, String, u32, bool)> = None;
+        let mut attempt_id = None;
+        if let HumanTurnAdmission::Workflow {
+            node_run_id,
+            handoff,
+            run_id,
+            agent_cli,
+            locale,
+            ..
+        } = &admission
+        {
+            let turn = (completion_policy == CompletionPolicy::Agent || *handoff)
+                .then(|| uuid::Uuid::new_v4().to_string());
+            if completion_policy == CompletionPolicy::Agent
+                && let Some(turn) = turn.as_ref()
+            {
+                instructions.push(
+                    self.agent_signals
+                        .prompt_instruction(node_run_id.to_string(), turn.clone()),
+                );
             }
-            _ => (None, None),
-        };
+            if *handoff && let Some(turn) = turn.as_ref() {
+                let supported = agent_runtime
+                    .connection_http_mcp_supported(agent_cli)
+                    .map_err(BackendError::from)?;
+                if supported {
+                    let handle = self.agent_signals.handoffs.begin(
+                        run_id,
+                        node_run_id.as_ref(),
+                        turn,
+                        *locale,
+                    );
+                    instructions.push(handle.instruction());
+                    handoff_handle = Some(handle);
+                }
+                handoff_meta = Some((turn.clone(), agent_cli.clone(), 1, supported));
+            }
+            attempt_id = turn;
+        }
+        let instruction =
+            crate::workflow::run::executor::compose_attempt_instructions(instructions);
         let request = with_step_boundary(request, step_boundary);
         let stream = match agent_runtime
             .prompt_session_with_attempt_instruction(request, prompt_inactivity, instruction)
@@ -137,6 +172,22 @@ impl WorkflowSessionTurns {
             return Ok(stream);
         };
         let end_report = stream.end_report();
+        let handoff_submission = handoff_handle.as_ref().and_then(HandoffAttempt::seal);
+        let handoff_record =
+            handoff_meta
+                .as_ref()
+                .map(|(attempt_id, agent_cli, attempt, supported)| {
+                    if *supported {
+                        handoff_submission
+                            .as_ref()
+                            .map(|submission| submission.to_record(agent_cli, *attempt, attempt_id))
+                            .unwrap_or_else(|| {
+                                HandoffRecord::missing(agent_cli, *attempt, attempt_id)
+                            })
+                    } else {
+                        HandoffRecord::unsupported(agent_cli, *attempt, attempt_id)
+                    }
+                });
         let pool = self.pool.clone();
         let sessions_root = self.sessions_root.clone();
         let baselines_root = self.baselines_root.clone();
@@ -151,7 +202,7 @@ impl WorkflowSessionTurns {
             // The runtime attributes this turn's end while it settles: an explicit stop, the
             // inactivity policy, a dropped stream and a crashed session all end it as `Cancelled`
             // in history, so the park must be told which one it was (ADR D4).
-            let deferred = park_ended_turn(
+            let deferred = park_ended_turn_with_handoff(
                 &pool,
                 &sessions_root,
                 &baselines_root,
@@ -162,6 +213,7 @@ impl WorkflowSessionTurns {
                 auto_accept,
                 Some(agent_signals),
                 attempt_id,
+                handoff_record,
                 attention,
             )
             .await?;
@@ -203,6 +255,7 @@ impl WorkflowSessionTurns {
 /// report is the only place the end is attributable: history records a user stop, an inactivity
 /// timeout, a dropped stream and a crash all as the same `Cancelled` stop reason.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(super) async fn park_ended_turn(
     pool: &RepositoryPool,
     sessions_root: &Path,
@@ -214,6 +267,39 @@ pub(super) async fn park_ended_turn(
     auto_accept: bool,
     agent_signals: Option<Arc<AgentSignalStore>>,
     attempt_id: Option<String>,
+    attention: ParkAttention,
+) -> Result<Option<DeferredAttention>, BackendError> {
+    park_ended_turn_with_handoff(
+        pool,
+        sessions_root,
+        baselines_root,
+        transitions,
+        node_run_id,
+        end_report,
+        completion_policy,
+        auto_accept,
+        agent_signals,
+        attempt_id,
+        None,
+        attention,
+    )
+    .await
+}
+
+/// Parks one workflow-owned turn with an optional sealed handoff observation.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn park_ended_turn_with_handoff(
+    pool: &RepositoryPool,
+    sessions_root: &Path,
+    baselines_root: &Path,
+    transitions: &Arc<WorkflowRunTransitions>,
+    node_run_id: &WorkflowNodeRunId,
+    end_report: Option<PromptEndReport>,
+    completion_policy: CompletionPolicy,
+    auto_accept: bool,
+    agent_signals: Option<Arc<AgentSignalStore>>,
+    attempt_id: Option<String>,
+    handoff: Option<HandoffRecord>,
     attention: ParkAttention,
 ) -> Result<Option<DeferredAttention>, BackendError> {
     let stop_cause = StopCause::of_prompt_end(end_report.and_then(|report| report.recorded()));
@@ -228,6 +314,7 @@ pub(super) async fn park_ended_turn(
         auto_accept,
         agent_signals,
         attempt_id,
+        handoff,
         attention,
     )
     .await

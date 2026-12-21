@@ -88,6 +88,7 @@ fn test_plugin_api(root: &Path, pool: &RepositoryPool) -> Plugins {
             runtime_handle: Default::default(),
             host_mcp_servers: Vec::new(),
             task_verdict_server: None,
+            handoff_server: None,
         })
         .expect("agent runtime"),
     );
@@ -390,6 +391,7 @@ fn pack_test_plugins(root: &Path, pool: &RepositoryPool) -> (Plugins, Arc<Plugin
             runtime_handle: Default::default(),
             host_mcp_servers: Vec::new(),
             task_verdict_server: None,
+            handoff_server: None,
         })
         .expect("agent runtime"),
     );

@@ -81,6 +81,9 @@ pub(super) fn persist_failed_node_run(
     if !failure.file_changes.is_empty() {
         keys.push(("file_changes", file_changes_json(&failure.file_changes)));
     }
+    if let Some(handoff) = &failure.handoff {
+        keys.push(("handoff", serde_json::to_value(handoff)?));
+    }
     if let Some(pool) = &failure.condition_input {
         crate::workflow_debug::record_condition_pool(
             transaction,
