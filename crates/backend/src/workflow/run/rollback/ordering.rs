@@ -3,6 +3,7 @@
 use super::{
     FailedNodeCheckpoint, discover_git, parse_node_payload, prepared::rollback_script_path,
 };
+use ora_application::NodeType;
 use ora_domain::WorkflowNodeRun;
 use std::collections::HashSet;
 use std::path::Path;
@@ -66,6 +67,20 @@ pub(super) fn ambiguous_whole_checkpoint_order(
                 && let Some(oid) = parse_node_payload(row.payload.as_deref()).checkpoint
             {
                 return (Some(oid), row.started_at, row.finished_at);
+            }
+            // A standalone control node cannot have changed the worktree. Other members of a
+            // composite may have written files, so keep the ordering check for the whole unit.
+            if node.resume_unit_node_id.is_none()
+                && node.checkpoint.is_none()
+                && rows.iter().any(|row| {
+                    row.id.as_ref() == node.node_run_id
+                        && matches!(
+                            row.node_type.parse::<NodeType>(),
+                            Ok(NodeType::Start | NodeType::Condition | NodeType::Output)
+                        )
+                })
+            {
+                return (None, None, None);
             }
             (
                 node.checkpoint.clone(),

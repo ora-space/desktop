@@ -154,7 +154,7 @@ Start 输入把表单控件与变量池类型分开：文本、段落和下拉�
 | `node_files` | 只恢复失败节点改动的路径                | `no_file_changes`；恢复单位是容器时为 `composite_region`                                        |
 | `checkpoint` | 把整个 Workspace 恢复到恢复单位的检查点 | `no_checkpoint`、`siblings_ran_after_checkpoint`、`ambiguous_checkpoint_order`、`not_resumable` |
 
-整体回滚要求所选检查点与各参与执行的检查点具有相同 Git tree，或能够证明其捕获时间更早。已开始执行但无检查点的节点也须证明所选检查点更早。重试链用首个尝试的结束时间界定检查点捕获的时间上界。
+整体回滚要求所选检查点与各参与执行的检查点具有相同 Git tree，或能够证明其捕获时间更早。已开始执行但无检查点的节点也须证明所选检查点更早，独立执行且不写工作区的 Start、Condition、Output 控制节点无需提供此证明。复合恢复单元仍须证明基线安全，因为单元的其他成员可能写入文件。重试链用首个尝试的结束时间界定检查点捕获的时间上界。
 
 被自动重试替代的节点与它重试链上的每次尝试（`payload.retry_chain`）作为一个单位回滚。按需的 AI 诊断写入 `payload.ai_diagnosis`，标注为推测，调度、恢复、回滚和快照切换从不读取它。
 

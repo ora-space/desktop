@@ -381,7 +381,7 @@ runs. Any changed file state requires a new preview. Before writing, recovery sa
 | `node_files` | Restore only the paths the failed nodes changed             | `no_file_changes`; `composite_region` for a container resume unit                               |
 | `checkpoint` | Restore the whole Workspace to the resume unit's checkpoint | `no_checkpoint`, `siblings_ran_after_checkpoint`, `ambiguous_checkpoint_order`, `not_resumable` |
 
-Whole-worktree rollback requires a checkpoint with the same Git tree as, or a proven earlier capture than, each participating execution. A started node without a checkpoint also needs a proven earlier capture. For retry chains, the first attempt's end time bounds its checkpoint capture.
+Whole-worktree rollback requires a checkpoint with the same Git tree as, or a proven earlier capture than, each participating execution. A started node without a checkpoint also needs a proven earlier capture unless it is a standalone, non-writing Start, Condition, or Output control node. Composite resume units must still establish a safe baseline because their other members may have written files. For retry chains, the first attempt's end time bounds its checkpoint capture.
 
 A node replaced by automatic retries rolls back as one unit with every attempt of its retry chain
 (`payload.retry_chain`). On-demand AI diagnosis writes `payload.ai_diagnosis`, labelled as a guess and
