@@ -570,6 +570,63 @@ fn cancelling_multiple_blocked_agents_preserves_each_attempt() {
     }
 }
 
+/// A parked candidate may contain files written by a successful sibling in the shared worktree.
+#[test]
+fn cancelled_blocked_agent_cannot_roll_back_successful_sibling_files() {
+    let config =
+        serde_json::json!({"schemaVersion": 5, "failureBlock": {"criteria": "checks pass"}});
+    let h = Harness::start(&siblings(config, retry(false, 0, 0)));
+    let root = seeded_workspace(&h);
+    let attempt = h.running("a");
+    checkpoint(&h, &root, &attempt);
+    write(&root, "sibling.txt", "successful sibling\n");
+    h.complete(&h.running("b").id, "done", 50);
+    write(&root, "f1.txt", "blocked candidate\n");
+    ora_db::SqliteWorkflowRunEngineRepository::new(h.pool.clone())
+        .park_node_run(
+            &attempt.id,
+            &serde_json::json!({
+                "taskVerdict": {"status": "failed", "reason": "checks failed"},
+                "blockedOutcome": {"outputContractSatisfied": true, "stopReason": "end_turn",
+                    "fileChanges": [{"path": "f1.txt", "additions": 1, "deletions": 1},
+                                    {"path": "sibling.txt", "additions": 1, "deletions": 0}]}
+            }),
+            60,
+        )
+        .unwrap();
+    h.set_now(70);
+    assert_eq!(
+        h.engine.cancel(&h.run_id).unwrap(),
+        ora_application::CancelWorkflowRunResult::Cancelled
+    );
+    let preview = preview(&h.pool, &root, &h.run_id).unwrap();
+    assert_eq!(
+        (
+            preview.resumable,
+            preview.node_files_available,
+            preview.node_files_unavailable_reason.as_deref(),
+            preview.checkpoint_available
+        ),
+        (true, false, Some("ambiguous_parallel_file_changes"), false)
+    );
+    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    assert!(
+        apply_rollback(
+            &root,
+            &plan,
+            ResumeRollbackMode::NodeFiles,
+            &h.run_id,
+            PRE_ROLLBACK_NOW
+        )
+        .is_err()
+    );
+    assert_eq!(read(&root, "sibling.txt"), "successful sibling\n");
+    assert_eq!(
+        h.rows_of("b").pop().unwrap().status,
+        ora_domain::WorkflowNodeStatus::Succeeded
+    );
+}
+
 /// Every retry appends the attempt it replaces to `payload.retry_chain`, oldest first, and the
 /// chain survives the attempt's own failure; a manual resume starts an empty chain.
 #[test]

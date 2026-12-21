@@ -9,8 +9,9 @@ use gitlancer::{
     CliGitRunner, Git, GitlancerError, RepoRoot, RestorePathsRequest, SnapshotWorktreeRequest,
 };
 use ora_application::{
-    ApplicationError, FileChange, NodeType, WorkflowGraph, WorkflowRunEngineRepository,
-    WorkflowRunRepository, resume_unit_member_ids, resume_unit_owner_id, running_row_blocks_resume,
+    ApplicationError, BlockedTaskVerdict, FileChange, NodeType, WorkflowGraph,
+    WorkflowRunEngineRepository, WorkflowRunRepository, resume_unit_member_ids,
+    resume_unit_owner_id, running_row_blocks_resume,
 };
 use ora_contracts::{
     EmptyErrorParams, PreviewWorkflowRunResumeRequest, PreviewWorkflowRunResumeResponse,
@@ -112,6 +113,11 @@ pub(super) fn plan_rollback(
             )
         })
         .collect();
+    let cancelled_blocked_agent = failed_rows.iter().any(|row| {
+        row.status == WorkflowNodeStatus::Cancelled
+            && row.node_type == "agent"
+            && BlockedTaskVerdict::from_payload(row.payload.as_deref()).is_some()
+    });
     let earlier_attempts = load_earlier_attempts(pool, run_id, &failed_rows)?;
     let mut failed: Vec<FailedNodeCheckpoint> = failed_rows
         .into_iter()
@@ -190,6 +196,10 @@ pub(super) fn plan_rollback(
         None
     } else if composite_unit {
         Some("composite_region")
+    } else if cancelled_blocked_agent && siblings_ran_after {
+        // The blocked candidate is a shared-worktree diff. A successfully completed sibling
+        // can have contributed paths to it, and resume will not rerun that sibling.
+        Some("ambiguous_parallel_file_changes")
     } else if failed.iter().any(|node| !node.node_file_changes_complete) {
         Some("no_file_changes")
     } else {
