@@ -16,7 +16,19 @@ impl<S> WorkspaceFileSystem<S> {
         relative_path: &Path,
         kind: DirectoryEntryKind,
     ) -> Result<DirectoryEntry, WorkspaceFileSystemError> {
+        self.create_entry_admitted(root, relative_path, kind, |_| Ok(()))
+    }
+
+    /// Runs the host's admission over the same contained destination the filesystem will mutate.
+    pub fn create_entry_admitted<G, E: From<WorkspaceFileSystemError>>(
+        &self,
+        root: &Path,
+        relative_path: &Path,
+        kind: DirectoryEntryKind,
+        admit: impl FnOnce(&Path) -> Result<G, E>,
+    ) -> Result<DirectoryEntry, E> {
         let (root, destination) = join_new_destination_under(root, relative_path)?;
+        let _guard = admit(&destination.path)?;
         match kind {
             DirectoryEntryKind::File => {
                 File::create_new(&destination.path)

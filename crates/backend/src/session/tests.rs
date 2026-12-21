@@ -17,6 +17,7 @@ mod binding_tests;
 struct Fixture {
     sessions: Arc<Sessions>,
     plugins: crate::Plugins,
+    runs: Arc<crate::WorkflowRuns>,
     events: Arc<AppEventHub>,
     database: PathBuf,
     _temporary: TempDir,
@@ -63,6 +64,7 @@ impl Fixture {
         Self {
             sessions: backend.sessions(),
             plugins: backend.plugins(),
+            runs: backend.workflow_runs(),
             events: backend.app_events(),
             database,
             _temporary: temporary,

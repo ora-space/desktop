@@ -3,7 +3,8 @@ use crate::{
 };
 use ora_utils::hash::sha256_reader;
 use ora_utils::path::{
-    PortableRelativePath, check_directory_without_symlinks, has_multiple_hard_links,
+    PhysicalDirectory, PortableRelativePath, check_directory_without_symlinks,
+    has_multiple_hard_links,
 };
 #[cfg(windows)]
 use ora_utils::path::{check_windows_relative_spelling, windows_case_insensitive_eq};
@@ -41,10 +42,34 @@ impl RestorePathState {
         check_windows_relative_spelling(root, &relative_path)?;
         let file_path = root.join(relative_path);
         let parent = file_path.parent().expect("relative file has a parent");
-        match check_directory_without_symlinks(parent) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::Missing),
+        let parent_exists = match check_directory_without_symlinks(parent) {
+            Ok(()) => true,
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
             Err(error) => return Err(error.into()),
+        };
+        // A file inside an independently initialized or linked checkout does not belong to the
+        // checkpoint's worktree. This check is repeated at the individual restore boundary.
+        for directory in parent
+            .ancestors()
+            .take_while(|directory| *directory != root)
+        {
+            match fs::symlink_metadata(directory.join(".git")) {
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        format!(
+                            "restore path enters nested checkout: {}",
+                            directory.display()
+                        ),
+                    )
+                    .into());
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if !parent_exists {
+            return Ok(Self::Missing);
         }
         let before = match fs::symlink_metadata(&file_path) {
             Ok(metadata) => metadata,
@@ -231,6 +256,8 @@ impl<R: GitRunner> Git<R> {
         commit_oid: &str,
         confirmed: &[ConfirmedRestorePath],
     ) -> Result<RestorePathsResponse, GitlancerError> {
+        let root = worktree.worktree_root().as_path();
+        let identity = PhysicalDirectory::open(root)?;
         for item in confirmed {
             item.revalidate(worktree)?;
         }
@@ -240,6 +267,13 @@ impl<R: GitRunner> Git<R> {
             deleted: Vec::new(),
         };
         for item in confirmed {
+            if PhysicalDirectory::open(root)? != identity {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "restore worktree identity changed",
+                )
+                .into());
+            }
             item.revalidate(worktree)?;
             let result = self.restore_paths(RestorePathsRequest {
                 worktree,

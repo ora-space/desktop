@@ -143,6 +143,8 @@ fn resume_from_failure_retries_the_structured_node_after_injected_context() -> T
         })?;
         assert!(preview.resumable);
         runs.resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: run.id.clone(),
             rollback: Some(ResumeRollbackMode::Keep),
             snapshot_id: None,
@@ -293,6 +295,8 @@ fn resume_from_failure_restarts_a_loop_round_with_injected_context() -> TestResu
         assert!(preview.resumable, "{preview:?}");
 
         runs.resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: run.id.clone(),
             rollback: Some(ResumeRollbackMode::Keep),
             snapshot_id: None,

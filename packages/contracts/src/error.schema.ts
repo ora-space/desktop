@@ -213,6 +213,17 @@ export const workflowNodeTurnKeySchema = z.object({
     endedSeq: z.number()
 });
 
+export const worktreeHolderSchema = z.object({
+    kind: z.string(),
+    id: z.string(),
+    name: z.string(),
+    status: z.string()
+});
+
+export const workspaceBusyParamsSchema = z.object({
+    holders: z.array(worktreeHolderSchema)
+});
+
 export const workflowNodeIncompleteParamsSchema = z.object({
     nodeId: z.string(),
     blockers: z.array(workflowNodeCompletionBlockerSchema)
@@ -290,6 +301,9 @@ export const publicErrorSchema = z.union([z.object({
     }), z.object({
         "code": z.literal("pack_member_resolver_unsupported"),
         "params": packMemberParamsSchema
+    }), z.object({
+        "code": z.literal("pack_uninstall_plan_changed"),
+        "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("plugin_uninstall_directory_occupied"),
         "params": emptyErrorParamsSchema
@@ -398,6 +412,9 @@ export const publicErrorSchema = z.union([z.object({
     }), z.object({
         "code": z.literal("workspace_not_git_repository"),
         "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("workspace_busy"),
+        "params": workspaceBusyParamsSchema
     }), z.object({
         "code": z.literal("session_not_found"),
         "params": emptyErrorParamsSchema
@@ -799,6 +816,9 @@ export const contractErrorSchema = z.object({
         "code": z.literal("pack_member_resolver_unsupported"),
         "params": packMemberParamsSchema
     }), z.object({
+        "code": z.literal("pack_uninstall_plan_changed"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("plugin_uninstall_directory_occupied"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -906,6 +926,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("workspace_not_git_repository"),
         "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("workspace_busy"),
+        "params": workspaceBusyParamsSchema
     }), z.object({
         "code": z.literal("session_not_found"),
         "params": emptyErrorParamsSchema

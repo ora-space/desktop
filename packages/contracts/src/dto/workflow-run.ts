@@ -402,6 +402,8 @@ export type PreviewWorkflowRunResumeResponse = {
    * `"no_checkpoint"` | `"siblings_ran_after_checkpoint"` | `"not_resumable"`.
    */
   checkpointUnavailableReason: string | null;
+  nodeFilesConfirmation?: PreviewRollbackRecoveryResponse;
+  checkpointConfirmation?: PreviewRollbackRecoveryResponse;
   currentSnapshotId: string;
   currentSnapshotVersion: string;
   publishedSnapshotId: string | null;
@@ -524,6 +526,10 @@ export type ResumeWorkflowRunRequest = {
    * Identifies the exact script-confirmation preview of the selected rollback plan.
    */
   scriptConfirmationFingerprint?: string;
+  /**
+   * Exact current filesystem state and ordered paths shown in the destructive resume preview.
+   */
+  rollbackConfirmation?: string;
 };
 
 /**

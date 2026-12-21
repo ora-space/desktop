@@ -29,6 +29,7 @@ export type ContractError =
     | { "code": "plugin_version_already_installed"; "params": EmptyErrorParams }
     | { "code": "pack_member_unreadable"; "params": PackMemberParams }
     | { "code": "pack_member_resolver_unsupported"; "params": PackMemberParams }
+    | { "code": "pack_uninstall_plan_changed"; "params": EmptyErrorParams }
     | {
       "code": "plugin_uninstall_directory_occupied";
       "params": EmptyErrorParams;
@@ -104,6 +105,7 @@ export type ContractError =
     }
     | { "code": "workspace_diff_too_large"; "params": EmptyErrorParams }
     | { "code": "workspace_not_git_repository"; "params": EmptyErrorParams }
+    | { "code": "workspace_busy"; "params": WorkspaceBusyParams }
     | { "code": "session_not_found"; "params": EmptyErrorParams }
     | { "code": "agent_not_installed"; "params": EmptyErrorParams }
     | { "code": "agent_runtime_unavailable"; "params": EmptyErrorParams }
@@ -386,6 +388,7 @@ export type PublicError =
   | { "code": "plugin_version_already_installed"; "params": EmptyErrorParams }
   | { "code": "pack_member_unreadable"; "params": PackMemberParams }
   | { "code": "pack_member_resolver_unsupported"; "params": PackMemberParams }
+  | { "code": "pack_uninstall_plan_changed"; "params": EmptyErrorParams }
   | {
     "code": "plugin_uninstall_directory_occupied";
     "params": EmptyErrorParams;
@@ -458,6 +461,7 @@ export type PublicError =
   }
   | { "code": "workspace_diff_too_large"; "params": EmptyErrorParams }
   | { "code": "workspace_not_git_repository"; "params": EmptyErrorParams }
+  | { "code": "workspace_busy"; "params": WorkspaceBusyParams }
   | { "code": "session_not_found"; "params": EmptyErrorParams }
   | { "code": "agent_not_installed"; "params": EmptyErrorParams }
   | { "code": "agent_runtime_unavailable"; "params": EmptyErrorParams }
@@ -943,4 +947,19 @@ export type WorkflowSkillNotFoundParams = {
 export type WorkflowSnapshotIncompatibleWithResumeParams = {
   reason: string;
   preRollbackCheckpoint?: string;
+};
+
+/**
+ * The operation can be retried after these holders release their reservations.
+ */
+export type WorkspaceBusyParams = { holders: Array<WorktreeHolder> };
+
+/**
+ * A current holder of a conflicting physical worktree reservation.
+ */
+export type WorktreeHolder = {
+  kind: string;
+  id: string;
+  name: string;
+  status: string;
 };

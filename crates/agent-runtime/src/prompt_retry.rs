@@ -10,7 +10,6 @@ use super::{agent_not_stopped, agent_timed_out};
 use crate::AgentRuntimeHost;
 use crate::RuntimeError;
 use crate::command::CommandQueue;
-use agent_client_protocol_schema::v1::AGENT_METHOD_NAMES;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
 use agent_client_protocol_schema::v1::{PromptRequest, PromptResponse, RequestId, StopReason};
 use ora_contracts::PromptSessionEvent;
@@ -70,6 +69,7 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
     attempt_instruction: Option<
         &(dyn Fn() -> agent_client_protocol_schema::v1::ContentBlock + Send + Sync),
     >,
+    reservation: Option<&Arc<dyn crate::PromptReservation>>,
     saw_output: &mut bool,
     followers: &mut crate::session_followers::SessionFollowers,
 ) -> StalledPrompt {
@@ -336,13 +336,13 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
         };
     }
     ora_debug!(session_id = %actor.session.id, retry = retry.retry, "session/prompt re-sent");
-    match client
-        .start_session_request::<_, PromptResponse>(
-            AcpSessionId::new(actor.provider_session_id().to_string()),
-            AGENT_METHOD_NAMES.session_prompt,
-            request,
-        )
-        .await
+    match crate::prompt_reservation::send_prompt_request(
+        &channel.connection,
+        AcpSessionId::new(actor.provider_session_id().to_string()),
+        request,
+        reservation,
+    )
+    .await
     {
         Ok(pending) => {
             // The next window starts at the write, so the settle wait never shortens it (D3).

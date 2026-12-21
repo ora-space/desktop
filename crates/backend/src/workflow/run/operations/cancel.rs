@@ -74,6 +74,7 @@ impl WorkflowRuns {
             self.stop_pinned_workflow_run_attempts(&run_id, node_runs)
                 .await;
         }
+        self.run_admissions.release_if_inactive(&self.pool, &run_id);
         response
     }
 

@@ -212,6 +212,32 @@ impl TaskApi {
         &self.relative_path_base
     }
 
+    /// Reserves the actual task checkout while a scheduled occurrence starts and executes.
+    pub(crate) fn admit_scheduled_worktree(
+        &self,
+        task_id: &TaskId,
+        run_id: &str,
+    ) -> Result<crate::worktree_admission::SharedTicket, BackendError> {
+        use crate::worktree_admission::{Holder, WorktreeRegion};
+
+        let path = resolve_task_cwd(&self.pool, task_id, &self.relative_path_base)?;
+        let region = WorktreeRegion::resolve_shared(&path).map_err(|error| {
+            BackendError::internal("cannot verify scheduled worktree identity", error)
+        })?;
+        self.git_cleanup
+            .admission()
+            .try_shared(
+                region,
+                Holder {
+                    kind: "scheduled_run",
+                    id: run_id.to_owned(),
+                    name: format!("Scheduled run {run_id}"),
+                    status: "running",
+                },
+            )
+            .map_err(BackendError::from)
+    }
+
     /// Root directory holding sessions' recorded history files.
     pub(crate) fn sessions_root(&self) -> &Path {
         &self.sessions_root

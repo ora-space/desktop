@@ -425,6 +425,8 @@ fn resume_snapshot_switch_confirms_new_script_and_retains_old_revision_history()
         assert!(!new_material.scripts[0].confirmed);
         let resume = || {
             fixture.runs.resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 script_confirmation_fingerprint: new_material.resume_plan_fingerprint.clone(),
                 run_id: fixture.run_id.clone(),
                 rollback: Some(ora_contracts::ResumeRollbackMode::Keep),

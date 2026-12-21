@@ -279,6 +279,26 @@ pub trait RuntimeEvents: Clone + Send + Sync + 'static {
 pub trait WorkspaceDirectory: Send + Sync + 'static {
     /// Resolves the absolute `cwd` for sessions of one Workspace.
     fn workspace_cwd(&self, workspace_id: &WorkspaceId) -> Result<PathBuf, RuntimeError>;
+
+    /// Reserves the actual workspace for a new prompt before any user-turn side effects. Hosts
+    /// without a worktree coordinator need no reservation.
+    fn admit_prompt(
+        &self,
+        _session: &Session,
+    ) -> Result<Option<std::sync::Arc<dyn PromptReservation>>, RuntimeError> {
+        Ok(None)
+    }
+}
+
+/// Owned eligibility for an Agent turn. Its last owner releases it; a wire observer retains an
+/// owner until the exact response or confirmed process exit, even if the actor stops waiting.
+pub trait PromptReservation: Send + Sync + 'static {
+    fn mark_stop_unconfirmed(&self);
+
+    /// Verifies the actual provider cwd still belongs to the acquired physical checkout.
+    fn verify_cwd(&self, _cwd: &Path) -> Result<(), RuntimeError> {
+        Ok(())
+    }
 }
 
 /// One available Skill delivered to an Agent session by prompt catalog and setup metadata.

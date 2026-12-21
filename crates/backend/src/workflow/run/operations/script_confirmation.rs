@@ -19,7 +19,8 @@ impl WorkflowRuns {
         self.ensure_workflow_live(&request.run_id)?;
         let run_id = request.run_id.clone();
         let preview_id = request.preview_id.clone();
-        self.debug
+        let result = self
+            .debug
             .commit_checked(request, |_graph| {
                 crate::workflow::run::script::ensure_debug_scripts_confirmed(
                     &self.pool,
@@ -27,9 +28,17 @@ impl WorkflowRuns {
                     &run_id,
                     &preview_id,
                     self.dependency_sources().interpreter_probe,
+                )?;
+                self.run_admissions.reserve(
+                    &self.pool,
+                    &self.agent_runtime,
+                    &ora_domain::WorkflowRunId::new(&run_id),
                 )
             })
-            .await
+            .await;
+        self.run_admissions
+            .release_if_inactive(&self.pool, &ora_domain::WorkflowRunId::new(&run_id));
+        result
     }
 
     /// Previews every script node in a non-local workflow run that requires explicit confirmation.

@@ -750,6 +750,8 @@ fn a_failed_run_can_resume_around_a_succeeded_nodes_mcp() -> TestResult {
         backend
             .workflow_runs()
             .resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 run_id: run.id.clone(),
                 rollback: None,
                 snapshot_id: None,

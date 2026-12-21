@@ -451,14 +451,21 @@ impl PluginRuntime {
 
     /// Waits for process exit and classifies intentional shutdown separately from failure.
     pub async fn wait_for_exit(&self) -> PluginProcessExit {
-        let mut exited = self.inner.exited_tx.subscribe();
-        while !*exited.borrow() && exited.changed().await.is_ok() {}
+        self.wait_for_confirmed_exit().await;
         match self.inner.status_tx.borrow().clone() {
             RuntimeStatus::Failed(reason) => PluginProcessExit::Failed(reason),
             RuntimeStatus::Starting | RuntimeStatus::Ready | RuntimeStatus::ShuttingDown => {
                 PluginProcessExit::Stopped
             }
         }
+    }
+
+    /// Reports whether the owning supervisor actually confirmed process-tree exit. Losing its
+    /// watch channel alone is not evidence that a provider stopped accessing files.
+    pub async fn wait_for_confirmed_exit(&self) -> bool {
+        let mut exited = self.inner.exited_tx.subscribe();
+        while !*exited.borrow() && exited.changed().await.is_ok() {}
+        *exited.borrow()
     }
 
     fn request_shutdown(&self) {

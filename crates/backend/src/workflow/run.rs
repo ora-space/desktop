@@ -1,5 +1,6 @@
 //! Backend composition and runtime adapters for workflow runs.
 
+mod admission;
 #[cfg(test)]
 mod aggregator_persistence_tests;
 mod api;
@@ -74,6 +75,7 @@ mod transitions;
 mod unused_tests;
 mod worktree;
 
+pub(crate) use admission::RunAdmissions;
 pub(crate) use engine::build_workflow_run_engine;
 pub use operations::WorkflowRuns;
 pub(crate) use operations::{RunCancelFences, WorkflowRunSetup};

@@ -1,6 +1,5 @@
 //! Run-owned restart, resume, and explicit rollback recovery entry points.
 
-use super::super::rollback;
 use super::*;
 
 impl WorkflowRuns {
@@ -17,9 +16,15 @@ impl WorkflowRuns {
         self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.ensure_no_fence(&request.run_id)?;
         self.precheck_dependencies(&request.run_id, StartOperation::Restart)?;
-        self.engine
+        let run_id = ora_domain::WorkflowRunId::new(&request.run_id);
+        self.run_admissions
+            .reserve(&self.pool, &self.agent_runtime, &run_id)?;
+        let result = self
+            .engine
             .restart(request)
-            .map_err(BackendError::from_run_use_case)
+            .map_err(BackendError::from_run_use_case);
+        self.run_admissions.release_if_inactive(&self.pool, &run_id);
+        result
     }
 
     /// Resumes a failed or cancelled workflow run from its failed nodes.
@@ -32,14 +37,32 @@ impl WorkflowRuns {
         // Rollback may restore files before the repository writes the new run state.
         self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.ensure_no_fence(&request.run_id)?;
-        rollback::resume_from_failure(
+        let run_id = ora_domain::WorkflowRunId::new(&request.run_id);
+        let recovery = if matches!(
+            request.rollback,
+            Some(ResumeRollbackMode::Checkpoint | ResumeRollbackMode::NodeFiles)
+        ) {
+            Some(
+                self.run_admissions
+                    .reserve_recovery(&self.pool, &self.agent_runtime, &run_id)?,
+            )
+        } else {
+            self.run_admissions
+                .reserve(&self.pool, &self.agent_runtime, &run_id)?;
+            None
+        };
+        let result = super::super::rollback::resume_from_failure(
             self.dependency_sources(),
             &self.agent_runtime,
             &self.engine,
             &self.transitions,
             request,
             SystemClock.now_timestamp_millis(),
-        )
+            &self.run_admissions,
+            recovery,
+        );
+        self.run_admissions.release_if_inactive(&self.pool, &run_id);
+        result
     }
 
     /// Previews explicit file recovery for a rejected rollback, including archived runs.
@@ -50,7 +73,7 @@ impl WorkflowRuns {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
         self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.ensure_no_fence(&request.run_id)?;
-        rollback::recovery::preview(&self.pool, &self.agent_runtime, request)
+        super::super::rollback::recovery::preview(&self.pool, &self.agent_runtime, request)
     }
 
     /// Restores only the confirmed files after checkpoint provenance and activity are revalidated.
@@ -61,7 +84,38 @@ impl WorkflowRuns {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
         self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.ensure_no_fence(&request.run_id)?;
-        rollback::recovery::restore(&self.pool, &self.agent_runtime, request)
+        let reservation = self.run_admissions.reserve_recovery(
+            &self.pool,
+            &self.agent_runtime,
+            &ora_domain::WorkflowRunId::new(&request.run_id),
+        )?;
+        super::super::rollback::recovery::restore(
+            &self.pool,
+            &self.agent_runtime,
+            request,
+            &reservation,
+        )
+    }
+    #[cfg(test)]
+    pub(in crate::workflow::run) fn confirm_resume_for_test(
+        &self,
+        run_id: &str,
+        mode: ResumeRollbackMode,
+    ) -> Option<String> {
+        let preview = self
+            .preview_resume(PreviewWorkflowRunResumeRequest {
+                run_id: run_id.to_string(),
+            })
+            .ok()?;
+        match mode {
+            ResumeRollbackMode::Keep => None,
+            ResumeRollbackMode::NodeFiles => preview
+                .node_files_confirmation
+                .map(|value| value.confirmation),
+            ResumeRollbackMode::Checkpoint => preview
+                .checkpoint_confirmation
+                .map(|value| value.confirmation),
+        }
     }
 
     /// Reads rollback availability and live worktree diffs without mutating the run.
@@ -71,6 +125,6 @@ impl WorkflowRuns {
     ) -> Result<PreviewWorkflowRunResumeResponse, BackendError> {
         let _gate = self.run_locks.acquire_shared(request.run_id.clone());
         self.ensure_workflow_live(&request.run_id)?;
-        rollback::preview_resume(&self.pool, &self.agent_runtime, request)
+        super::super::rollback::preview_resume(&self.pool, &self.agent_runtime, request)
     }
 }

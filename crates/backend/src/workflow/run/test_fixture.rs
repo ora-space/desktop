@@ -165,7 +165,7 @@ pub(crate) fn init_git_workspace(temp: &TempDir) -> PathBuf {
     root
 }
 
-fn run_git(cwd: &Path, args: &[&str]) {
+pub(super) fn run_git(cwd: &Path, args: &[&str]) {
     let output = Command::new("git")
         .current_dir(cwd)
         .args([

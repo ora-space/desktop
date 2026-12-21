@@ -649,3 +649,24 @@ fn rejects_windows_index_attribute_alias_when_attribute_is_absent() {
         .unwrap_err();
     assert!(error.to_string().contains("real Git index"), "{error}");
 }
+
+/// A directory converted to a nested Git checkout after preview invalidates the full restore,
+/// even when the named file's bytes and existence are unchanged.
+#[test]
+fn refuses_nested_checkout_created_after_confirmation_before_any_write() {
+    let (scaffold, git, worktree, checkpoint) = fixture();
+    let root = scaffold.repo_path();
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("keep.txt"), b"same content").unwrap();
+    fs::write(root.join("a.txt"), b"changed-a").unwrap();
+    let confirmed = confirm(&worktree, &["a.txt", "nested/keep.txt"]);
+    scaffold.run_git_in(&nested, ["init", "--quiet"]).unwrap();
+    assert!(
+        git.restore_confirmed_paths(&worktree, &checkpoint, &confirmed)
+            .is_err()
+    );
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"changed-a");
+    assert_eq!(fs::read(nested.join("keep.txt")).unwrap(), b"same content");
+    assert!(nested.join(".git").is_dir());
+}

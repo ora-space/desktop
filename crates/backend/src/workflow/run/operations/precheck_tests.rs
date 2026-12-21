@@ -526,6 +526,8 @@ async fn a_removed_skill_plugin_blocks_a_resume() {
     let error = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: None,
@@ -547,6 +549,7 @@ async fn a_removed_skill_plugin_blocks_a_resume() {
     fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
             run_id,
             rollback: None,
             snapshot_id: None,
@@ -647,6 +650,8 @@ async fn removed_mcp_blocks_restart_and_same_snapshot_resume() {
     let resume = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: None,
@@ -700,6 +705,31 @@ async fn target_dependencies_are_checked_before_checkpoint_rollback() {
         let workspace = crate::workflow::run::test_fixture::init_git_workspace(&fixture.temporary);
         let run_id = fixture.create_run();
         fixture.start_and_settle(&run_id).await;
+        let region = crate::worktree_admission::WorktreeRegion::resolve(&workspace).unwrap();
+        let gate = fixture.runs.worktree_admission_for_test();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if gate
+                    .try_exclusive(
+                        region.clone(),
+                        crate::worktree_admission::Holder {
+                            kind: "run",
+                            id: "precheck-test".into(),
+                            name: "precheck-test".into(),
+                            status: "recovering",
+                        },
+                    )
+                    .is_ok()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect(
+            "cancelled agent driver must settle before testing independent dependency precheck",
+        );
         let before = fixture.get(&run_id);
         let node = before
             .nodes
@@ -720,6 +750,10 @@ async fn target_dependencies_are_checked_before_checkpoint_rollback() {
         std::fs::write(&file, "unsaved work").unwrap();
         fixture.publish_target(target);
         let request = ResumeWorkflowRunRequest {
+            rollback_confirmation: fixture
+                .runs
+                .confirm_resume_for_test(&run_id, ora_contracts::ResumeRollbackMode::Checkpoint),
+
             run_id: run_id.clone(),
             rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),
             snapshot_id: Some("snapshot-2".to_owned()),
@@ -771,6 +805,8 @@ async fn switched_receipt_freezes_catalog_skill_bindings_without_workspace_paths
     let resumed = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: Some("snapshot-2".to_owned()),
@@ -836,6 +872,8 @@ async fn removed_plugin_skill_does_not_fall_back_to_same_named_local_skill() {
     let resume_error = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: None,
@@ -1031,6 +1069,8 @@ async fn a_run_that_cannot_resume_reports_that_before_a_missing_dependency() {
     let error = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: None,
@@ -1058,6 +1098,8 @@ async fn a_target_snapshot_without_the_missing_binding_still_switches() {
     let resumed = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: Some("snapshot-2".to_owned()),
@@ -1179,6 +1221,8 @@ async fn ambiguous_bare_skill_name_blocks_create_start_and_snapshot_switch() {
     let switch_error = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: switch_run_id.clone(),
             rollback: None,
             snapshot_id: Some("snapshot-2".to_string()),
@@ -1244,6 +1288,8 @@ async fn ambiguous_bare_skill_name_blocks_create_start_and_snapshot_switch() {
     let switched = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: switch_run_id.clone(),
             rollback: None,
             snapshot_id: Some("snapshot-3".to_string()),
@@ -1302,6 +1348,8 @@ async fn corrupt_frozen_payload_rejects_start_and_same_snapshot_resume() {
     let resume_error = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: settled_run_id.clone(),
             rollback: None,
             snapshot_id: None,
@@ -1319,6 +1367,8 @@ async fn corrupt_frozen_payload_rejects_start_and_same_snapshot_resume() {
     let switch_error = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: settled_run_id,
             rollback: None,
             snapshot_id: Some("snapshot-2".to_string()),
@@ -1412,6 +1462,8 @@ async fn missing_script_interpreter_rejects_start_restart_and_resume_with_parame
     let same_snapshot_resume_error = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: pending_run_id.clone(),
             rollback: None,
             snapshot_id: None,
@@ -1425,6 +1477,8 @@ async fn missing_script_interpreter_rejects_start_restart_and_resume_with_parame
     let switch_resume_error = fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: pending_run_id,
             rollback: None,
             snapshot_id: Some("snapshot-2".to_string()),
@@ -1592,6 +1646,8 @@ async fn resume_checks_only_dependencies_that_can_dispatch_again() {
                 }
                 let before = fixture.get(&run_id);
                 let result = fixture.runs.resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: None,
+
                     script_confirmation_fingerprint: None,
 
                     run_id: run_id.clone(),
@@ -1657,6 +1713,8 @@ async fn resume_checks_only_dependencies_that_can_dispatch_again() {
                             .find(|node| node.node_id == node_id)
                             .unwrap();
                         let again = fixture.runs.resume_from_failure(ResumeWorkflowRunRequest {
+rollback_confirmation: None,
+
                             script_confirmation_fingerprint: None,
 
                             run_id: run_id.clone(), rollback: None, snapshot_id: Some("snapshot-3".to_string()),

@@ -7,7 +7,6 @@ import {
 import { workflowSkillInstallQuery } from "../workflow-editor/workflow-skill-reference";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type {
   AvailablePlugin,
   InstalledPlugin,
@@ -42,16 +41,10 @@ import {
   IconSettings,
 } from "@tabler/icons-react";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
-import { useContractsClient } from "../../contracts-client-context";
-import {
-  invalidateInstalledPlugins,
-  invalidatePackInstallations,
-  invalidatePackUninstallPlan,
-  invalidatePluginLogLevels,
-} from "../../state/data/plugins";
 import { usePlatform } from "../../platform";
 import { useAvailablePlugins } from "../../state/hooks/use-available-plugins";
 import { PackUninstallConfirm } from "./pack-uninstall-confirm";
+import { useUninstallPack } from "./use-uninstall-pack";
 import { usePackInstallations } from "../../state/hooks/use-pack-installations";
 import { useInstallPlugin } from "../../state/hooks/use-install-plugin";
 import { useUpdatePlugin } from "../../state/hooks/use-update-plugin";
@@ -193,36 +186,9 @@ export function PluginsSettings({
     uninstallingPack ?? "",
     uninstallMembers,
   );
-  const queryClient = useQueryClient();
-  const client = useContractsClient();
-  const uninstallPackMutation = useMutation({
-    // A pack removal never runs a member's lifecycle commands, so it authorizes nothing: the
-    // declaration stays false even though the user did confirm the removal.
-    mutationFn: (packId: string) =>
-      client.plugin.uninstall({
-        pluginId: packId,
-        dataDisposition: "delete" as const,
-        hookExecutionAcknowledged: false,
-      }),
-    onSuccess: (_data, packId) => {
-      toast.success(t("settings.plugins.packUninstallSuccess"));
-      setUninstallingPack((current) => (current === packId ? null : current));
-    },
-    onError: (cause) => {
-      showContractError(cause, t("settings.plugins.packUninstallRetry"));
-    },
-    onSettled: async (_data, error, packId) => {
-      try {
-        if (error) await invalidatePackUninstallPlan(queryClient, packId);
-        await invalidatePackInstallations(queryClient);
-        await invalidateInstalledPlugins(queryClient);
-        await invalidatePluginLogLevels(queryClient);
-      } finally {
-        usePluginOperationStore.getState().clear(packId);
-      }
-    },
+  const uninstallPackMutation = useUninstallPack((packId) => {
+    setUninstallingPack((current) => (current === packId ? null : current));
   });
-
   const platform = usePlatform();
   const available = useAvailablePlugins();
   const installed = useInstalledPlugins();
@@ -718,16 +684,16 @@ export function PluginsSettings({
               onOpenChange={(open) => {
                 if (!open) setUninstallingPack(null);
               }}
-              onConfirm={() => {
+              onConfirm={(request) => {
                 if (
                   usePluginOperationStore
                     .getState()
-                    .begin(uninstallingPack, "uninstall", uninstallMembers)
+                    .begin(request.packId, "uninstall", uninstallMembers)
                 ) {
-                  uninstallPackMutation.mutate(uninstallingPack);
+                  uninstallPackMutation.mutate(request);
                 }
               }}
-              busy={uninstallConflict}
+              busy={uninstallConflict || uninstallPackMutation.isPending}
             />
           )}
         </div>
@@ -849,6 +815,11 @@ function InstalledPacksSection({
                       ].join(" · ")}
                       className="text-muted-foreground"
                     />
+                    {member.ownership === "adopted" && (
+                      <Badge variant="secondary">
+                        {t("settings.plugins.packMemberAdopted")}
+                      </Badge>
+                    )}
                     <PackMemberStateBadge
                       state={member.state}
                       versionAtInstall={member.versionAtInstall}

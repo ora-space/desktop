@@ -37,6 +37,15 @@ pub(in crate::workflow::run) fn with_snapshot_hook<T>(
     result
 }
 
+#[cfg(test)]
+pub(super) fn notify_snapshot_hook(name: &str, after: bool) {
+    SNAPSHOT_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() {
+            hook(name, after);
+        }
+    });
+}
+
 struct RecoveryPlan {
     git: OpenGit,
     preview: PreviewRollbackRecoveryResponse,
@@ -97,8 +106,7 @@ fn prepare(
         } else {
             RollbackRecoveryOperation::Delete
         };
-        let state = RestorePathState::capture(&git.worktree, &path)
-            .map_err(|error| git_failure(error.to_string()))?;
+        let state = super::prepared::capture_rollback_path(&git, &path)?;
         let fingerprint = match &state {
             RestorePathState::Missing => (None, None),
             RestorePathState::File { sha256, readonly } => (Some(sha256.clone()), Some(*readonly)),
@@ -110,7 +118,10 @@ fn prepare(
         });
         confirmed.push(ConfirmedRestorePath { path, state });
     }
-    let data = serde_json::to_vec(&(run_id, latest, fingerprints))
+    let identity = ora_utils::path::PhysicalDirectory::open(git.worktree.worktree_root().as_path())
+        .map_err(|error| git_failure(error.to_string()))?
+        .confirmation_identity();
+    let data = serde_json::to_vec(&(run_id, latest, identity, fingerprints))
         .map_err(|error| BackendError::internal("failed to encode recovery confirmation", error))?;
     Ok(RecoveryPlan {
         git,
@@ -140,9 +151,11 @@ pub(in crate::workflow::run) fn restore(
     pool: &RepositoryPool,
     runtime: &AgentRuntimeManager,
     request: RestoreRollbackRecoveryRequest,
+    reservation: &super::super::admission::RecoveryReservation,
 ) -> Result<RestoreRollbackRecoveryResponse, BackendError> {
     let run_id = WorkflowRunId::new(request.run_id);
     let plan = prepare(pool, runtime, &run_id, &request.checkpoint)?;
+    reservation.verify(plan.git.worktree.worktree_root().as_path())?;
     if plan.preview.confirmation != request.confirmation {
         return Err(not_resumable());
     }
@@ -166,11 +179,7 @@ pub(in crate::workflow::run) fn restore(
     let attempt = uuid::Uuid::new_v4();
     let name = format!("pre-restore-{run_id}-{attempt}");
     #[cfg(test)]
-    SNAPSHOT_HOOK.with(|slot| {
-        if let Some(hook) = slot.borrow_mut().as_mut() {
-            hook(&name, false);
-        }
-    });
+    notify_snapshot_hook(&name, false);
     let checkpoint = plan
         .git
         .git
@@ -227,11 +236,8 @@ pub(in crate::workflow::run) fn restore(
         }
     }
     #[cfg(test)]
-    SNAPSHOT_HOOK.with(|slot| {
-        if let Some(hook) = slot.borrow_mut().as_mut() {
-            hook(&name, true);
-        }
-    });
+    notify_snapshot_hook(&name, true);
+    reservation.verify(plan.git.worktree.worktree_root().as_path())?;
     plan.git
         .git
         .restore_confirmed_paths(&plan.git.worktree, &request.checkpoint, &plan.confirmed)
