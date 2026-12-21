@@ -6,18 +6,12 @@ import type {
 } from "react";
 import { useMemo, useRef } from "react";
 import {
-  IconActivity,
-  IconBolt,
-  IconClipboardCheck,
   IconInfoCircle,
-  IconListDetails,
   IconLoader2,
   IconPhoto,
   IconPlug,
-  IconPlugConnected,
   IconRobot,
   IconSparkles,
-  IconTool,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
@@ -31,8 +25,8 @@ import {
   visibleComposerActions,
   type ComposerAction,
   type ComposerActionGroup,
-} from "./composer-actions";
-import { agentCommandIconName } from "./agent-command-icons";
+} from "./composer-actions.tsx";
+import { AgentCommandIcon } from "./agent-command-icons.tsx";
 
 interface ComposerActionMenuProps {
   id: string;
@@ -411,24 +405,6 @@ function ActionOption({
   );
 }
 
-function commandIcon(commandName: string, className: string): ReactNode {
-  const iconProps = { className, "aria-hidden": "true" as const };
-  switch (agentCommandIconName(commandName)) {
-    case "plan":
-      return <IconListDetails {...iconProps} />;
-    case "mcp":
-      return <IconPlugConnected {...iconProps} />;
-    case "skills":
-      return <IconTool {...iconProps} />;
-    case "status":
-      return <IconActivity {...iconProps} />;
-    case "review":
-      return <IconClipboardCheck {...iconProps} />;
-    case "fallback":
-      return <IconBolt {...iconProps} />;
-  }
-}
-
 /** Chooses a consistent line icon for each capability group. Plugins show their own brand mark. */
 function actionIcon(
   action: Exclude<ComposerAction, { group: "files" }>,
@@ -439,7 +415,12 @@ function actionIcon(
     case "skills":
       return <IconSparkles className={commonClassName} aria-hidden="true" />;
     case "commands":
-      return commandIcon(action.command.name, commonClassName);
+      return (
+        <AgentCommandIcon
+          commandName={action.command.name}
+          className={commonClassName}
+        />
+      );
     case "roles":
       return <IconRobot className={commonClassName} aria-hidden="true" />;
     case "plugins":
