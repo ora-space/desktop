@@ -19,6 +19,7 @@ use std::io;
 use std::path::Path;
 
 mod direct_evidence;
+mod remaining_evidence;
 mod task_verdict;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

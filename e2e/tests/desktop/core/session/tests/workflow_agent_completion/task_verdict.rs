@@ -14,7 +14,7 @@ fn start_task(
 }
 
 /// Builds a task gate graph so cases can vary its policy without bypassing publication.
-fn task_graph(prompt: &str, structured: bool) -> Result<Value, Box<dyn std::error::Error>> {
+pub(super) fn task_graph(prompt: &str, structured: bool) -> Result<Value, Box<dyn std::error::Error>> {
     let mut graph = completion_graph(prompt, "end_turn", false);
     let config = &mut graph["nodes"][1]["data"]["agentConfig"];
     let fields = config

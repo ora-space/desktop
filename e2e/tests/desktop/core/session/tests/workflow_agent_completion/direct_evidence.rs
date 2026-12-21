@@ -82,7 +82,7 @@ fn v5_interactive_completion_auto_accepts_human_turn() -> TestResult {
 }
 
 /// Publishes an automatic task gate with failure injection enabled.
-fn start_blocked(backend: &Backend, workspace: &str) -> Result<String, Box<dyn std::error::Error>> {
+pub(super) fn start_blocked(backend: &Backend, workspace: &str) -> Result<String, Box<dyn std::error::Error>> {
     let mut graph = completion_graph("[fake-fail-verdict]", "end_turn", false);
     let config = &mut graph["nodes"][1]["data"]["agentConfig"];
     let fields = config.as_object_mut().ok_or("missing config")?;
