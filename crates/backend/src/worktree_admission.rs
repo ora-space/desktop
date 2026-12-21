@@ -1,6 +1,5 @@
 //! Process-local compatibility gate for filesystem work, independent of a workspace record.
 
-use gitlancer::git::repository::ListWorktreesRequest;
 use gitlancer::git::work_tree_probe::WorkTreeProbe;
 use gitlancer::{CliGitRunner, Git, RepoRoot};
 use ora_utils::path::{PhysicalDirectory, canonicalize};
@@ -17,12 +16,27 @@ pub(crate) struct WorktreeRegion {
     ancestors: Vec<PhysicalDirectory>,
     repository: Option<PhysicalDirectory>,
     subtree_removal: bool,
+    unverified: bool,
 }
 
 impl WorktreeRegion {
     /// Resolves the actual Git checkout containing a current working directory, or a plain root.
     pub(crate) fn resolve(directory: &Path) -> Result<Self, gitlancer::GitlancerError> {
         Self::resolve_with_git(directory, Self::resolve_git)
+    }
+
+    /// Shared execution can continue when Git metadata is damaged or unavailable.
+    /// Until its identity is known, this holder conflicts with every exclusive operation.
+    pub(crate) fn resolve_shared(directory: &Path) -> Result<Self, gitlancer::GitlancerError> {
+        match Self::resolve(directory) {
+            Ok(region) => Ok(region),
+            Err(error) => {
+                ora_logging::ora_warn!(error = %error, "shared operation has unverified Git identity");
+                let mut region = Self::directory(directory)?;
+                region.unverified = true;
+                Ok(region)
+            }
+        }
     }
 
     fn resolve_with_git(
@@ -63,29 +77,12 @@ impl WorktreeRegion {
             WorkTreeProbe::InsideWorkTree => {
                 let repository = git.discover_repository(RepoRoot::new(path))?;
                 let ancestry = Self::directory(path)?;
-                // Compare directory objects, not path spellings, even when a Git worktree list
-                // reports an alias or is reached through a differently cased Windows path.
-                let worktrees = git.list_worktrees(ListWorktreesRequest {
-                    repository: &repository,
-                })?;
-                let mut selected = None;
-                for worktree in worktrees.worktrees {
-                    let Ok(root) = PhysicalDirectory::open(worktree.worktree_root().as_path())
-                    else {
-                        continue;
-                    };
-                    let depth = ancestry.distance_to(&root);
-                    if let Some(depth) = depth
-                        && selected
-                            .as_ref()
-                            .is_none_or(|(previous, _)| depth < *previous)
-                    {
-                        selected = Some((depth, worktree));
-                    }
+                // Git's worktree list can report the metadata directory for a submodule or
+                // separate-git-dir checkout. Resolve the checkout itself via --show-toplevel.
+                let mut region = Self::directory(&git.checkout_root(path)?)?;
+                if ancestry.distance_to(&region.root).is_none() {
+                    return Err(io::Error::other("Git checkout is not an ancestor of cwd").into());
                 }
-                let (_, checkout) = selected
-                    .ok_or_else(|| io::Error::other("Git checkout identity unavailable"))?;
-                let mut region = Self::directory(checkout.worktree_root().as_path())?;
                 region.repository = Some(PhysicalDirectory::open(repository.root().as_path())?);
                 Ok(region)
             }
@@ -111,6 +108,7 @@ impl WorktreeRegion {
             ancestors,
             repository: None,
             subtree_removal: false,
+            unverified: false,
         })
     }
 
@@ -140,7 +138,7 @@ impl WorktreeRegion {
 
     /// Determines whether two regions can touch overlapping checkout content.
     fn overlaps(&self, other: &Self) -> bool {
-        if self.root == other.root {
+        if self.unverified || other.unverified || self.root == other.root {
             return true;
         }
         if self.subtree_removal || other.subtree_removal {
@@ -424,7 +422,7 @@ impl ora_agent_runtime::PromptReservation for SharedTicket {
     }
 
     fn verify_cwd(&self, cwd: &Path) -> Result<(), ora_agent_runtime::RuntimeError> {
-        let region = WorktreeRegion::resolve(cwd).map_err(|error| {
+        let region = WorktreeRegion::resolve_shared(cwd).map_err(|error| {
             ora_agent_runtime::RuntimeError::internal(
                 "cannot verify provider worktree identity",
                 error,
@@ -459,7 +457,9 @@ impl SharedTicket {
             .entries
             .get(&self.0.id)
             .is_some_and(|entry| {
-                entry.region.root == region.root && entry.region.repository == region.repository
+                entry.region.root == region.root
+                    && entry.region.repository == region.repository
+                    && entry.region.unverified == region.unverified
             })
     }
 
@@ -493,7 +493,9 @@ impl ExclusiveTicket {
             .entries
             .get(&self.0.id)
             .is_some_and(|entry| {
-                entry.region.root == region.root && entry.region.repository == region.repository
+                entry.region.root == region.root
+                    && entry.region.repository == region.repository
+                    && entry.region.unverified == region.unverified
             })
     }
     /// Transfers exclusive authorization to execution eligibility under the same table lock, so no

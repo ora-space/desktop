@@ -2513,17 +2513,33 @@ fn real_executor_loop_exit_fails_when_sibling_script_stop_is_unconfirmed() {
 /// release and a cancellation that must affect only its own run.
 #[test]
 fn real_shared_checkout_runs_have_independent_script_lifetimes() {
-    shared_checkout_script_lifetimes(/*distinct_workspace_ids*/ false);
+    shared_checkout_script_lifetimes(false, CheckoutLayout::Ordinary);
 }
 
 /// Exercises separate SQLite workspace records pointing to the same physical directory.
 #[test]
 fn separate_workspace_ids_can_reach_the_same_checkout() {
-    shared_checkout_script_lifetimes(/*distinct_workspace_ids*/ true);
+    shared_checkout_script_lifetimes(true, CheckoutLayout::Ordinary);
 }
 
-/// Runs the same observed process lifecycle for either database identity arrangement.
-fn shared_checkout_script_lifetimes(distinct_workspace_ids: bool) {
+#[test]
+fn separate_git_directory_workflow_runs_share_checkout_admission() {
+    shared_checkout_script_lifetimes(false, CheckoutLayout::SeparateGitDirectory);
+}
+
+#[test]
+fn submodule_workflow_runs_share_checkout_admission() {
+    shared_checkout_script_lifetimes(false, CheckoutLayout::Submodule);
+}
+
+enum CheckoutLayout {
+    Ordinary,
+    SeparateGitDirectory,
+    Submodule,
+}
+
+/// Runs the same observed process lifecycle for each database identity and checkout layout.
+fn shared_checkout_script_lifetimes(distinct_workspace_ids: bool, layout: CheckoutLayout) {
     run_test(async {
         use crate::Backend;
         use crate::test_backend::backend_paths;
@@ -2536,6 +2552,34 @@ fn shared_checkout_script_lifetimes(distinct_workspace_ids: bool) {
 
         let temp = tempfile::TempDir::new().unwrap();
         let root = init_git_workspace(&temp);
+        use crate::workflow::run::test_fixture::run_git;
+        let ordinary_checkout = matches!(layout, CheckoutLayout::Ordinary);
+        match layout {
+            CheckoutLayout::Ordinary => {}
+            CheckoutLayout::SeparateGitDirectory => {
+                let metadata = temp.path().join("separate-metadata");
+                run_git(
+                    &root,
+                    &["init", "--separate-git-dir", metadata.to_str().unwrap()],
+                );
+            }
+            CheckoutLayout::Submodule => {
+                let source = temp.path().join("module-source");
+                std::fs::rename(&root, &source).unwrap();
+                run_git(temp.path(), &["init", "--initial-branch=main"]);
+                run_git(
+                    temp.path(),
+                    &[
+                        "-c",
+                        "protocol.file.allow=always",
+                        "submodule",
+                        "add",
+                        source.to_str().unwrap(),
+                        "fixture-project",
+                    ],
+                );
+            }
+        }
         let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
         let runs = backend.workflow_runs();
         let root_json = serde_json::to_string(&root).unwrap();
@@ -2616,14 +2660,16 @@ async function main() {{
         // Script nodes do not currently persist a pre-node checkpoint. Create a real checkpoint
         // before either process is dispatched, then bind it to the cancelled row so the public
         // checkpoint-resume path is exercised against actual concurrent writes.
-        let baseline = super::checkpoint::take_checkpoint(
-            &root,
-            &ora_domain::WorkflowRunId::new(&first),
-            "s1",
-            &ora_domain::WorkflowNodeRunId::new("shared-checkout-baseline"),
-        )
-        .commit_oid
-        .unwrap();
+        let baseline = ordinary_checkout.then(|| {
+            super::checkpoint::take_checkpoint(
+                &root,
+                &ora_domain::WorkflowRunId::new(&first),
+                "s1",
+                &ora_domain::WorkflowNodeRunId::new("shared-checkout-baseline"),
+            )
+            .commit_oid
+            .unwrap()
+        });
         let second = create(&second_workspace_id);
         assert_ne!(first, second);
         let detail = |id: &str| {
@@ -2692,6 +2738,35 @@ async function main() {{
             .unwrap();
         assert_eq!(cancelled.run.status, PublicStatus::Cancelled);
         assert_eq!(detail(&second).run.status, PublicStatus::Running);
+        // The existing checkpoint service cannot create a checkpoint for these Git layouts.
+        // Admission must still reject the real public recovery request before entering that service.
+        let Some(baseline) = baseline else {
+            let before = detail(&first);
+            let blocked = runs
+                .resume_from_failure(ora_contracts::ResumeWorkflowRunRequest {
+                    run_id: first.clone(),
+                    rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),
+                    rollback_confirmation: None,
+                    snapshot_id: None,
+                    script_confirmation_fingerprint: None,
+                })
+                .unwrap_err();
+            assert!(
+                matches!(blocked.public_error(), ora_contracts::PublicError::WorkspaceBusy(params) if params.holders.iter().any(|holder| holder.id == second))
+            );
+            assert_eq!(detail(&first), before);
+            assert_eq!(detail(&second).run.status, PublicStatus::Running);
+            std::fs::write(root.join("release"), "").unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while detail(&second).run.status == PublicStatus::Running {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(detail(&second).run.status, PublicStatus::Succeeded);
+            return;
+        };
         assert_eq!(rusqlite::Connection::open(temp.path().join("ora.sqlite3")).unwrap().execute(
             "UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2) WHERE run_id=?1 AND node_id='s1' AND is_deleted=0",
             rusqlite::params![first, baseline],

@@ -252,3 +252,33 @@ fn plain_folder_admission_does_not_invoke_git_but_git_metadata_requires_verifica
         .is_err()
     );
 }
+
+#[test]
+fn damaged_git_metadata_allows_shared_but_blocks_destructive_admission() {
+    let temp = plain_tempdir();
+    let checkout = temp.path().join("damaged");
+    let other = temp.path().join("other");
+    std::fs::create_dir(&checkout).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(checkout.join(".git"), "gitdir: missing\n").unwrap();
+
+    assert!(WorktreeRegion::resolve(&checkout).is_err());
+    let uncertain = WorktreeRegion::resolve_shared(&checkout).unwrap();
+    let other = WorktreeRegion::resolve(&other).unwrap();
+    let admission = WorktreeAdmission::default();
+    let shared = admission
+        .try_shared(uncertain.clone(), holder("damaged"))
+        .unwrap();
+    let independent = admission
+        .try_shared(other.clone(), holder("other"))
+        .unwrap();
+    assert!(
+        admission
+            .try_exclusive(other.clone(), holder("restore"))
+            .is_err()
+    );
+    drop((shared, independent));
+    let exclusive = admission.try_exclusive(other, holder("restore")).unwrap();
+    assert!(admission.try_shared(uncertain, holder("damaged")).is_err());
+    drop(exclusive);
+}

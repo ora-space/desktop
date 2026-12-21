@@ -93,7 +93,7 @@ impl WorkspaceApi {
                     "file mutation has no parent directory",
                 )
             })?;
-            WorktreeRegion::resolve(parent).map_err(|error| {
+            WorktreeRegion::resolve_shared(parent).map_err(|error| {
                 BackendError::internal("cannot verify file operation worktree identity", error)
             })
         };
@@ -475,7 +475,7 @@ impl WorkspaceApi {
     ) -> Result<crate::worktree_admission::SharedTicket, BackendError> {
         use crate::worktree_admission::{Holder, WorktreeRegion};
 
-        let region = WorktreeRegion::resolve(path).map_err(|error| {
+        let region = WorktreeRegion::resolve_shared(path).map_err(|error| {
             BackendError::internal("cannot verify Git checkout identity", error)
         })?;
         self.git_cleanup

@@ -221,7 +221,7 @@ impl TaskApi {
         use crate::worktree_admission::{Holder, WorktreeRegion};
 
         let path = resolve_task_cwd(&self.pool, task_id, &self.relative_path_base)?;
-        let region = WorktreeRegion::resolve(&path).map_err(|error| {
+        let region = WorktreeRegion::resolve_shared(&path).map_err(|error| {
             BackendError::internal("cannot verify scheduled worktree identity", error)
         })?;
         self.git_cleanup

@@ -359,7 +359,7 @@ impl WorkspaceDirectory for DesktopWorkspaceDirectory {
         use crate::worktree_admission::{Holder, WorktreeRegion};
 
         let path = self.workspace_cwd(&session.workspace_id)?;
-        let region = WorktreeRegion::resolve(&path).map_err(|error| {
+        let region = WorktreeRegion::resolve_shared(&path).map_err(|error| {
             BackendError::internal("cannot verify session worktree identity", error)
         })?;
         let ticket = self

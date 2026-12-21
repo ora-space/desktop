@@ -222,7 +222,7 @@ impl WorkflowRuns {
 
     /// Exposes the shared physical coordinator for deterministic public-entry concurrency tests.
     #[cfg(test)]
-    pub(super) fn worktree_admission_for_test(
+    pub(crate) fn worktree_admission_for_test(
         &self,
     ) -> &crate::worktree_admission::WorktreeAdmission {
         self.run_admissions.coordinator_for_test()

@@ -31,7 +31,7 @@ impl ScriptReservations {
     ) -> Result<(), crate::error::BackendError> {
         let cwd = cwd.to_path_buf();
         let region = tokio::task::spawn_blocking(move || {
-            crate::worktree_admission::WorktreeRegion::resolve(&cwd)
+            crate::worktree_admission::WorktreeRegion::resolve_shared(&cwd)
         })
         .await
         .map_err(|error| {

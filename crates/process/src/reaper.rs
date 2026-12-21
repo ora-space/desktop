@@ -22,6 +22,7 @@ const GENERATION_ENV: &str = "ORA_REAPER_GENERATION_LOCK";
 const GENERATIONS_DIR: &str = "reaper-generations";
 
 static REAPER: Mutex<ReaperState> = Mutex::new(ReaperState::Uninitialized);
+static GENERATION_SCAN: Mutex<()> = Mutex::new(());
 
 enum ReaperState {
     Uninitialized,
@@ -76,6 +77,10 @@ pub fn previous_reaper_generations(data_directory: &Path) -> io::Result<Vec<Stri
 
 /// Checks all generations, including one that survived more than one subsequent Desktop startup.
 fn unfinished_generations(directory: &Path, current: Option<&Path>) -> io::Result<Vec<String>> {
+    // Do not mistake another caller's transient probe lock for a live prior reaper.
+    let _scan = GENERATION_SCAN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),

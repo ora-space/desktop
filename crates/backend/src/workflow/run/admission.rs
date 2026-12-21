@@ -62,7 +62,7 @@ impl RunAdmissions {
         path: &std::path::Path,
         holder: Holder,
     ) -> Result<Arc<SharedTicket>, BackendError> {
-        let region = WorktreeRegion::resolve(path).map_err(|error| {
+        let region = WorktreeRegion::resolve_shared(path).map_err(|error| {
             BackendError::internal("cannot verify operation worktree identity", error)
         })?;
         self.reserve_region(region, holder)
@@ -187,7 +187,7 @@ impl RunAdmissions {
         context: &ExecutionContext,
     ) -> Result<Arc<SharedTicket>, BackendError> {
         let path = runtime.workspace_cwd(&context.workspace.id)?;
-        let region = WorktreeRegion::resolve(&path).map_err(|error| {
+        let region = WorktreeRegion::resolve_shared(&path).map_err(|error| {
             BackendError::internal("cannot verify workflow worktree identity", error)
         })?;
         let mut eligible = self.eligible.lock().unwrap_or_else(PoisonError::into_inner);
