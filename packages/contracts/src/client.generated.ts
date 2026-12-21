@@ -90,6 +90,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       stop: (request, options) => executeOperation("stopPlugin", request, transport, options),
       syncAvailable: (request, options) => executeOperation("syncAvailablePlugins", request, transport, options),
       uninstall: (request, options) => executeOperation("uninstallPlugin", request, transport, options),
+      uninstallPack: (request, options) => executeOperation("uninstallPack", request, transport, options),
       update: (request, options) => executeOperation("updatePlugin", request, transport, options),
       updateSource: (request, options) => executeOperation("updateMarketplaceSource", request, transport, options),
     },

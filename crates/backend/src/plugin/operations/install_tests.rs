@@ -17,8 +17,8 @@ use ora_contracts::{
     InitializeHookRequest, InstallOutcome, InstallPluginRequest, ListHookLifecycleReportsRequest,
     ListInstalledPluginsRequest, ListPackInstallationsRequest, MarketplaceWorkflowOutcome,
     PackInstallFailure, PackUninstallPlanRequest, PluginDataDisposition,
-    PluginPackageInvalidParams, PublicError, RetryWorkflowImportRequest, UninstallPluginRequest,
-    UpdatePluginRequest,
+    PluginPackageInvalidParams, PublicError, RetryWorkflowImportRequest, UninstallPackRequest,
+    UninstallPackResponse, UninstallPluginRequest, UpdatePluginRequest,
 };
 use ora_db::{
     DatabaseBootstrapper, DatabaseLocation, RepositoryPool, SqlitePackInstallationRepository,
@@ -1731,6 +1731,36 @@ async fn reconcile_returns_none_for_an_unrecorded_pack() {
         None
     );
 }
+/// Confirms the currently disclosed automatic removal and Hook sets through the public API.
+fn current_pack_request(plugins: &Plugins) -> Result<UninstallPackRequest, crate::BackendError> {
+    let plan = plugins
+        .pack_uninstall_plan(PackUninstallPlanRequest {
+            plugin_id: PACK_ID.to_owned(),
+        })?
+        .plan
+        .expect("installed pack has a plan");
+    let acknowledged_hooks = plan
+        .hooks
+        .iter()
+        .filter(|hook| hook.has_deinit && plan.remove.contains(&hook.member_id))
+        .cloned()
+        .collect();
+    Ok(UninstallPackRequest {
+        pack_id: PACK_ID.to_owned(),
+        data_disposition: PluginDataDisposition::Delete,
+        expected_remove_member_ids: plan.remove,
+        force_remove_member_ids: vec![],
+        force_remove_data_disposition: PluginDataDisposition::Retain,
+        acknowledged_hooks,
+    })
+}
+
+/// Runs a fresh plan through the independent pack removal operation.
+async fn uninstall_test_pack(
+    plugins: &Plugins,
+) -> Result<UninstallPackResponse, crate::BackendError> {
+    plugins.uninstall_pack(current_pack_request(plugins)?).await
+}
 /// A fresh pack uninstall removes every member the pack created and clears the journal.
 #[tokio::test]
 async fn pack_uninstall_removes_every_managed_member_and_clears_the_journal() {
@@ -1750,15 +1780,11 @@ async fn pack_uninstall_removes_every_managed_member_and_clears_the_journal() {
     .await
     .expect("install and record the pack");
 
-    let response = plugins
-        .uninstall(UninstallPluginRequest {
-            hook_execution_acknowledged: false,
-            plugin_id: PACK_ID.to_string(),
-            data_disposition: PluginDataDisposition::Delete,
-        })
+    let response = uninstall_test_pack(&plugins)
         .await
         .expect("uninstall the pack");
-    assert_eq!(response.plugin_id, PACK_ID);
+    assert_eq!(response.pack_id, PACK_ID);
+    assert_eq!(response.failed, None);
     assert!(
         !member_installed(data_dir.path(), HIDDEN_MEMBER, "1.0.0"),
         "the managed member is removed"
@@ -1818,29 +1844,24 @@ async fn pack_uninstall_continues_after_directory_contention() {
     let trailing_log = trailing_log_directory.join("plugin.log");
     fs::write(&trailing_log, "trailing member log").unwrap();
 
-    let request = UninstallPluginRequest {
-        hook_execution_acknowledged: false,
-        plugin_id: PACK_ID.to_string(),
-        data_disposition: PluginDataDisposition::Delete,
-    };
-    let error = plugins.uninstall(request.clone()).await.unwrap_err();
+    let request = current_pack_request(&plugins).unwrap();
+    let response = plugins.uninstall_pack(request.clone()).await.unwrap();
+    assert_eq!(response.removed_member_ids, vec![first_member.clone()]);
     assert_eq!(
-        error.public_error(),
-        &PublicError::PluginUninstallDirectoryOccupied(ora_contracts::EmptyErrorParams {}),
+        response.failed,
+        Some(ora_contracts::PackUninstallFailure {
+            member_id: blocked_member.clone(),
+            error_code: "plugin_uninstall_directory_occupied".into(),
+        })
     );
-    let diagnostic = error.to_string();
-    assert!(
-        diagnostic.contains(blocked_member.as_str()),
-        "outer diagnostic should contain {blocked_member}: {diagnostic}"
-    );
-    let source = std::error::Error::source(&error).unwrap();
-    let lifecycle = source
-        .source()
-        .unwrap()
-        .downcast_ref::<ora_plugin_lifecycle::PluginLifecycleError>()
-        .unwrap();
-    assert!(
-        matches!(lifecycle, ora_plugin_lifecycle::PluginLifecycleError::UninstallDirectoryOccupied { path, source } if path == &log_directory && ora_utils::fs::is_windows_rename_contention(source))
+    assert_eq!(
+        plugins
+            .uninstall_pack(request)
+            .await
+            .unwrap_err()
+            .public_error()
+            .code(),
+        "pack_uninstall_plan_changed"
     );
     let remaining = host.pack_installation(PACK_ID).unwrap().unwrap();
     assert_eq!(remaining, expected_remaining);
@@ -1862,7 +1883,13 @@ async fn pack_uninstall_continues_after_directory_contention() {
     );
 
     drop(held_open);
-    plugins.uninstall(request).await.expect("retry uninstall");
+    assert_eq!(
+        uninstall_test_pack(&plugins)
+            .await
+            .expect("retry uninstall")
+            .failed,
+        None
+    );
     assert!(!member_installed(data_dir.path(), first_id.name(), "1.0.0"));
     assert!(!member_installed(
         data_dir.path(),
@@ -1900,12 +1927,7 @@ async fn pack_uninstall_preserves_a_pre_existing_member() {
     .await
     .expect("install and record the pack");
 
-    plugins
-        .uninstall(UninstallPluginRequest {
-            hook_execution_acknowledged: false,
-            plugin_id: PACK_ID.to_string(),
-            data_disposition: PluginDataDisposition::Delete,
-        })
+    uninstall_test_pack(&plugins)
         .await
         .expect("uninstall the pack");
     assert!(
@@ -1944,12 +1966,7 @@ async fn pack_uninstall_preserves_an_independently_upgraded_member() {
     .expect("install and record the pack");
     install_member_version(data_dir.path(), HIDDEN_MEMBER, "2.0.0").await;
 
-    plugins
-        .uninstall(UninstallPluginRequest {
-            hook_execution_acknowledged: false,
-            plugin_id: PACK_ID.to_string(),
-            data_disposition: PluginDataDisposition::Delete,
-        })
+    uninstall_test_pack(&plugins)
         .await
         .expect("uninstall the pack");
     assert!(
@@ -2013,15 +2030,14 @@ async fn pack_uninstall_completes_when_a_managed_member_is_already_missing() {
          BEGIN SELECT RAISE(ABORT, 'injected projection failure'); END;",
     )
     .expect("inject projection failure");
-    let request = UninstallPluginRequest {
-        hook_execution_acknowledged: false,
-        plugin_id: PACK_ID.to_string(),
-        data_disposition: PluginDataDisposition::Delete,
-    };
-    plugins
-        .uninstall(request.clone())
-        .await
-        .expect_err("fail on missing member's Skill cleanup");
+    let response = uninstall_test_pack(&plugins).await.unwrap();
+    assert_eq!(
+        response
+            .failed
+            .as_ref()
+            .map(|failure| failure.member_id.as_str()),
+        Some("official/ora-space.python-core")
+    );
     let surviving = host
         .pack_installation(PACK_ID)
         .expect("read pack journal")
@@ -2041,10 +2057,13 @@ async fn pack_uninstall_completes_when_a_managed_member_is_already_missing() {
     db.execute_batch("DROP TRIGGER reject_missing_member_skill_cleanup;")
         .expect("remove failure");
 
-    plugins
-        .uninstall(request)
-        .await
-        .expect("the missing member does not fail the uninstall");
+    assert_eq!(
+        uninstall_test_pack(&plugins)
+            .await
+            .expect("the missing member does not fail the uninstall")
+            .failed,
+        None
+    );
     assert!(
         skills
             .list_skills()
@@ -2104,17 +2123,87 @@ async fn pack_uninstall_distinguishes_unsupported_from_confirmed_invalid() {
     assert_eq!(skills.list_skills().unwrap().len(), 1);
 
     std::fs::write(&manifest, "invalid TOML").unwrap();
-    plugins
-        .uninstall(UninstallPluginRequest {
-            plugin_id: PACK_ID.to_owned(),
-            hook_execution_acknowledged: false,
-            data_disposition: PluginDataDisposition::Delete,
-        })
-        .await
-        .unwrap();
+    uninstall_test_pack(&plugins).await.unwrap();
     assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "invalid TOML");
     assert!(skills.list_skills().unwrap().is_empty());
     assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+}
+
+/// A shared managed member with inconclusive discovery blocks removal; a confirmed invalid
+/// package releases only the source relationship and does not transfer reclamation rights.
+#[tokio::test]
+async fn pack_uninstall_shared_invalid_member_releases_only_source() {
+    use ora_application::SkillRepository;
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    install_and_record_pack(dir.path(), &host, &member_table(HIDDEN_MEMBER))
+        .await
+        .unwrap();
+    let member_id = format!("official/{HIDDEN_MEMBER}");
+    let survivor = "official/surviving-pack";
+    let journal = SqlitePackInstallationRepository::new(pool.clone());
+    journal.upsert_pack(survivor, SOURCE_URL, 10).unwrap();
+    let reference = ora_db::PackInstallationMemberRecord {
+        member_id: member_id.clone(),
+        version_at_install: "1.0.0".into(),
+        ownership: ora_db::PackMemberOwnership::PreExisting,
+    };
+    journal.upsert_member(survivor, &reference, 10).unwrap();
+
+    let manifest = ora_plugin_manager::installed_root(dir.path())
+        .join("official")
+        .join(HIDDEN_MEMBER)
+        .join("1.0.0")
+        .join("orax.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    let before = host.pack_installation(PACK_ID).unwrap();
+    let skills = ora_db::SqliteSkillRepository::new(pool);
+    fs::write(
+        &manifest,
+        original.replace("resolver = 1", "resolver = 999"),
+    )
+    .unwrap();
+    let error = current_pack_request(&plugins).unwrap_err();
+    assert_eq!(
+        error.public_error().code(),
+        "pack_member_resolver_unsupported"
+    );
+    assert_eq!(host.pack_installation(PACK_ID).unwrap(), before);
+    assert_eq!(
+        journal.load_member(survivor, &member_id).unwrap(),
+        Some(reference.clone())
+    );
+    assert_eq!(skills.list_skills().unwrap().len(), 1);
+
+    fs::write(&manifest, "invalid TOML").unwrap();
+    let outcome = uninstall_test_pack(&plugins).await.unwrap();
+    assert_eq!(outcome.failed, None);
+    assert_eq!(outcome.already_missing_member_ids, vec![member_id.clone()]);
+    assert!(outcome.removed_member_ids.is_empty());
+    assert!(skills.list_skills().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), "invalid TOML");
+    assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+    assert_eq!(
+        journal.load_member(survivor, &member_id).unwrap(),
+        Some(reference)
+    );
+    let last = plugins
+        .uninstall_pack(UninstallPackRequest {
+            pack_id: survivor.into(),
+            data_disposition: PluginDataDisposition::Delete,
+            expected_remove_member_ids: vec![],
+            force_remove_member_ids: vec![],
+            force_remove_data_disposition: PluginDataDisposition::Retain,
+            acknowledged_hooks: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(last.failed, None);
+    assert!(skills.list_skills().unwrap().is_empty());
+    assert!(host.pack_installation(survivor).unwrap().is_none());
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), "invalid TOML");
 }
 
 /// A sharing violation blocks managed-member uninstall and preserves the journal until retry.
@@ -2146,10 +2235,13 @@ async fn pack_uninstall_retries_after_a_member_manifest_becomes_readable() {
         shown.packs[0].members[0].state,
         ora_contracts::PackMemberReconciliationState::Unreadable
     );
-    let request = || UninstallPluginRequest {
-        plugin_id: PACK_ID.to_owned(),
-        hook_execution_acknowledged: false,
+    let request = UninstallPackRequest {
+        pack_id: PACK_ID.to_owned(),
         data_disposition: PluginDataDisposition::Delete,
+        expected_remove_member_ids: vec![format!("official/{HIDDEN_MEMBER}")],
+        force_remove_member_ids: vec![],
+        force_remove_data_disposition: PluginDataDisposition::Retain,
+        acknowledged_hooks: vec![],
     };
     assert_eq!(
         plugins
@@ -2163,7 +2255,7 @@ async fn pack_uninstall_retries_after_a_member_manifest_becomes_readable() {
     );
     assert_eq!(
         plugins
-            .uninstall(request())
+            .uninstall_pack(request.clone())
             .await
             .unwrap_err()
             .public_error()
@@ -2175,7 +2267,7 @@ async fn pack_uninstall_retries_after_a_member_manifest_becomes_readable() {
     assert!(host.pack_installation(PACK_ID).unwrap().is_some());
     assert!(root.is_dir());
     drop(guard);
-    plugins.uninstall(request()).await.unwrap();
+    assert_eq!(uninstall_test_pack(&plugins).await.unwrap().failed, None);
     assert!(skills.list_skills().unwrap().is_empty());
     assert!(host.pack_installation(PACK_ID).unwrap().is_none());
 }
@@ -2481,11 +2573,7 @@ async fn plugin_mutations_reject_contention_before_planning() {
             .await
             .unwrap_err(),
         client
-            .uninstall(UninstallPluginRequest {
-                plugin_id: PACK_ID.to_owned(),
-                data_disposition: PluginDataDisposition::Retain,
-                hook_execution_acknowledged: false,
-            })
+            .uninstall_pack(current_pack_request(&client).unwrap())
             .await
             .unwrap_err(),
         client
@@ -2587,9 +2675,26 @@ async fn pack_mutation_claim_covers_every_journal_member_and_shared_install() {
             .join("artifacts")
             .join("claude-python-tools.orax"),
     );
+    let prior = host.pack_installation(PACK_ID).unwrap();
+    let request = current_pack_request(&plugins).unwrap();
+    // The public confirmation operation must claim the pack and every recorded member,
+    // including preserved and missing members, before touching the journal or filesystem.
+    for id in [
+        PACK_ID.to_owned(),
+        removable.clone(),
+        preserved.clone(),
+        missing.clone(),
+    ] {
+        let held = plugins.begin_mutation(vec![id]).unwrap();
+        let error = plugins.uninstall_pack(request.clone()).await.unwrap_err();
+        assert_eq!(error.public_error().code(), "plugin_operation_busy");
+        assert_eq!(host.pack_installation(PACK_ID).unwrap(), prior);
+        assert!(member_installed(dir.path(), HIDDEN_MEMBER, "1.0.0"));
+        assert!(member_installed(dir.path(), VISIBLE_MEMBER, "1.0.0"));
+        drop(held);
+    }
     let guard = plugins.begin_uninstall(PACK_ID).unwrap();
     assert!(guard.covers(&[PACK_ID.to_owned(), removable, preserved, missing]));
-    let prior = host.pack_installation(PACK_ID).unwrap();
     let competing = plugins.clone();
     assert_eq!(
         competing
@@ -2726,12 +2831,7 @@ async fn pack_uninstall_removes_only_the_eligible_member_in_a_mixed_pack() {
     .expect("record pack ownership");
     install_member_version(data_dir.path(), THIRD_MEMBER, "2.0.0").await;
 
-    plugins
-        .uninstall(UninstallPluginRequest {
-            hook_execution_acknowledged: false,
-            plugin_id: PACK_ID.to_string(),
-            data_disposition: PluginDataDisposition::Delete,
-        })
+    uninstall_test_pack(&plugins)
         .await
         .expect("uninstall the pack");
     assert!(
@@ -3337,18 +3437,16 @@ async fn partial_rollback_residual_is_reconciled_after_a_restart() {
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let mut uninstalled = None;
     for attempt in 0..5 {
-        match restarted_plugins
-            .uninstall(UninstallPluginRequest {
-                hook_execution_acknowledged: false,
-                plugin_id: PACK_ID.to_string(),
-                data_disposition: PluginDataDisposition::Delete,
-            })
-            .await
-        {
-            Ok(response) => {
+        match uninstall_test_pack(&restarted_plugins).await {
+            Ok(response) if response.failed.is_none() => {
                 uninstalled = Some(response);
                 break;
             }
+            Ok(response) if attempt < 4 => {
+                eprintln!("   uninstall retry ({attempt}): {:?}", response.failed);
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            Ok(response) => panic!("uninstall the residual pack: {:?}", response.failed),
             Err(error) if attempt < 4 => {
                 eprintln!("   uninstall retry ({attempt}): {error}");
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -3357,7 +3455,8 @@ async fn partial_rollback_residual_is_reconciled_after_a_restart() {
         }
     }
     let response = uninstalled.expect("uninstall eventually succeeds");
-    assert_eq!(response.plugin_id, PACK_ID);
+    assert_eq!(response.pack_id, PACK_ID);
+    assert_eq!(response.failed, None);
     assert!(
         !member_installed(data_dir.path(), HIDDEN_MEMBER, "1.0.0"),
         "the residual member is removed by the pack uninstall"
@@ -3560,12 +3659,7 @@ async fn lifecycle_path_a_install_reconcile_upgrade_uninstall() {
 
     // Uninstall: the version-changed member is preserved, the unchanged managed member is
     // removed, and the journal is cleared.
-    plugins
-        .uninstall(UninstallPluginRequest {
-            hook_execution_acknowledged: false,
-            plugin_id: PACK_ID.to_string(),
-            data_disposition: PluginDataDisposition::Delete,
-        })
+    uninstall_test_pack(&plugins)
         .await
         .expect("uninstall the pack");
     assert!(
@@ -8399,4 +8493,467 @@ fn pack_install_logs_skipped_member_retry_outcomes_in_the_install_log() {
     assert_eq!(summaries[0].field("documents"), Some("2"));
     assert_eq!(summaries[0].field("imported"), Some("2"));
     assert_eq!(summaries[0].field("failed"), Some("0"));
+}
+
+/// The first shared removal transfers reclamation rights, and the last pack can remove the member.
+#[tokio::test]
+async fn pack_uninstall_hands_off_shared_reclamation_to_a_surviving_pack() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().unwrap();
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    install_and_record_pack(data_dir.path(), &host, &member_table(HIDDEN_MEMBER))
+        .await
+        .unwrap();
+    let member_id = format!("official/{HIDDEN_MEMBER}");
+    let other_pack = "official/surviving-pack";
+    let journal = SqlitePackInstallationRepository::new(pool);
+    journal.upsert_pack(other_pack, SOURCE_URL, 10).unwrap();
+    journal
+        .upsert_member(
+            other_pack,
+            &ora_db::PackInstallationMemberRecord {
+                member_id: member_id.clone(),
+                version_at_install: "1.0.0".into(),
+                ownership: ora_db::PackMemberOwnership::PreExisting,
+            },
+            10,
+        )
+        .unwrap();
+
+    let plan = plugins
+        .pack_uninstall_plan(PackUninstallPlanRequest {
+            plugin_id: PACK_ID.into(),
+        })
+        .unwrap()
+        .plan
+        .unwrap();
+    assert_eq!(plan.remove, Vec::<String>::new());
+    assert_eq!(
+        plan.preserve[0].reason,
+        ora_contracts::PackUninstallPreservationReason::SharedByOtherPack
+    );
+    let removed = uninstall_test_pack(&plugins).await.unwrap();
+    assert_eq!(removed.failed, None);
+    assert_eq!(
+        removed.preserved_members,
+        vec![ora_contracts::PackPreservedMember {
+            member_id: member_id.clone(),
+            adopted_by_pack_id: Some(other_pack.into()),
+        }]
+    );
+    assert!(member_installed(data_dir.path(), HIDDEN_MEMBER, "1.0.0"));
+    assert_eq!(
+        journal
+            .load_member(other_pack, &member_id)
+            .unwrap()
+            .unwrap()
+            .ownership,
+        ora_db::PackMemberOwnership::Adopted
+    );
+    let removed_last = plugins
+        .uninstall_pack(UninstallPackRequest {
+            pack_id: other_pack.into(),
+            data_disposition: PluginDataDisposition::Delete,
+            expected_remove_member_ids: vec![member_id.clone()],
+            force_remove_member_ids: vec![],
+            force_remove_data_disposition: PluginDataDisposition::Retain,
+            acknowledged_hooks: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(removed_last.removed_member_ids, vec![member_id]);
+    assert_eq!(removed_last.failed, None);
+    assert!(!member_installed(data_dir.path(), HIDDEN_MEMBER, "1.0.0"));
+}
+
+/// A never-initialized Hook only executes a disclosed, authorized deinit before removal.
+/// Lifecycle failure remains in the outcome without blocking removal or journal release.
+#[tokio::test]
+async fn pack_uninstall_reports_failed_deinit_for_an_authorized_uninitialized_hook() {
+    let _trace = trace_guard();
+    let Some(target) = hook_host_target() else {
+        return;
+    };
+    let data_dir = TempDir::new().unwrap();
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    let (artifact, sha256) = write_hook_artifact(data_dir.path(), HOOK_MEMBER, target.as_str());
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[
+            (HOOK_MEMBER, hook_listing(HOOK_MEMBER, &sha256)),
+            (
+                PACK_IDENTIFIER,
+                pack_listing(PACK_IDENTIFIER, &member_table(HOOK_MEMBER)),
+            ),
+        ],
+    );
+    let runner = Arc::new(ScriptedHookRunner::new([7]));
+    host.install_hook_command_runner(Arc::clone(&runner));
+    host.use_local_marketplace_release(HOOK_ID, artifact);
+    plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: true,
+            plugin_id: PACK_ID.into(),
+        })
+        .await
+        .unwrap();
+    assert!(runner.calls().is_empty());
+
+    let request = current_pack_request(&plugins).unwrap();
+    assert_eq!(
+        request
+            .acknowledged_hooks
+            .iter()
+            .map(|hook| hook.member_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![HOOK_ID]
+    );
+    let denied = plugins
+        .uninstall_pack(UninstallPackRequest {
+            acknowledged_hooks: vec![],
+            ..request.clone()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(denied.public_error().code(), "pack_uninstall_plan_changed");
+    assert!(runner.calls().is_empty());
+    assert!(host.pack_installation(PACK_ID).unwrap().is_some());
+
+    // Even a changed declaration at the same package version invalidates the earlier confirmation.
+    let config =
+        installed_executable(data_dir.path(), HOOK_MEMBER, "0.1.0").with_file_name("config.json");
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(&config, original.replace("--deinit", "--different-cleanup")).unwrap();
+    let stale = plugins.uninstall_pack(request.clone()).await.unwrap_err();
+    assert_eq!(stale.public_error().code(), "pack_uninstall_plan_changed");
+    assert!(runner.calls().is_empty());
+    assert!(host.pack_installation(PACK_ID).unwrap().is_some());
+    fs::write(&config, original).unwrap();
+
+    let outcome = plugins.uninstall_pack(request).await.unwrap();
+    assert_eq!(outcome.failed, None);
+    assert_eq!(outcome.removed_member_ids, vec![HOOK_ID.to_owned()]);
+    assert_eq!(outcome.hook_deinit_reports.len(), 1);
+    assert_eq!(
+        outcome.hook_deinit_reports[0].phase,
+        HookLifecyclePhase::Deinit
+    );
+    assert!(matches!(
+        outcome.hook_deinit_reports[0].outcome,
+        HookLifecycleOutcome::Failed {
+            exit_code: Some(7),
+            ..
+        }
+    ));
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].executable_present);
+    assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+    assert!(!member_installed(data_dir.path(), HOOK_MEMBER, "0.1.0"));
+}
+
+/// Keeps the confirmed Hook cleanup in flight while the test probes mutation admission.
+struct BlockingPackHookRunner {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl HookCommandRunner for BlockingPackHookRunner {
+    /// Signals entry into the user-authorized command and waits for the test to release it.
+    async fn run(&self, spec: &HookCommandSpec) -> Result<HookCommandExecution, HookCommandError> {
+        assert_eq!(spec.args, vec!["--deinit".to_owned()]);
+        self.entered.notify_one();
+        self.release.notified().await;
+        Ok(HookCommandExecution {
+            finished: HookCommandFinished::Exited { code: Some(0) },
+            stderr: HookCommandOutput::default(),
+        })
+    }
+}
+
+/// The dedicated Pack operation holds all journal member keys throughout authorized deinit.
+#[tokio::test]
+async fn pack_uninstall_holds_all_member_keys_during_hook_deinit() {
+    let _trace = trace_guard();
+    let Some(target) = hook_host_target() else {
+        return;
+    };
+    let data_dir = TempDir::new().unwrap();
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    let (artifact, sha256) = write_hook_artifact(data_dir.path(), HOOK_MEMBER, target.as_str());
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[
+            (HOOK_MEMBER, hook_listing(HOOK_MEMBER, &sha256)),
+            (
+                PACK_IDENTIFIER,
+                pack_listing(PACK_IDENTIFIER, &member_table(HOOK_MEMBER)),
+            ),
+        ],
+    );
+    host.use_local_marketplace_release(HOOK_ID, artifact);
+    plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.into(),
+        })
+        .await
+        .unwrap();
+
+    // A pre-existing member is journaled but does not enter the physical removal list.
+    install_member_version(data_dir.path(), VISIBLE_MEMBER, "1.0.0").await;
+    let preserved = format!("official/{VISIBLE_MEMBER}");
+    let journal = SqlitePackInstallationRepository::new(pool);
+    journal
+        .upsert_member(
+            PACK_ID,
+            &ora_db::PackInstallationMemberRecord {
+                member_id: preserved.clone(),
+                version_at_install: "1.0.0".into(),
+                ownership: ora_db::PackMemberOwnership::PreExisting,
+            },
+            10,
+        )
+        .unwrap();
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    host.install_hook_command_runner(BlockingPackHookRunner {
+        entered: entered.clone(),
+        release: release.clone(),
+    });
+    let request = current_pack_request(&plugins).unwrap();
+    let before = host.pack_installation(PACK_ID).unwrap();
+    let competing = plugins.clone();
+    let probe = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
+            .await
+            .expect("confirmed deinit entered");
+        for member_id in [HOOK_ID.to_owned(), preserved.clone()] {
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                competing.uninstall(UninstallPluginRequest {
+                    plugin_id: member_id,
+                    data_disposition: PluginDataDisposition::Delete,
+                    hook_execution_acknowledged: true,
+                }),
+            )
+            .await
+            .expect("overlapping uninstall must return without waiting for deinit")
+            .unwrap_err();
+            assert_eq!(error.public_error().code(), "plugin_operation_busy");
+        }
+        assert_eq!(host.pack_installation(PACK_ID).unwrap(), before);
+        assert!(member_installed(data_dir.path(), HOOK_MEMBER, "0.1.0"));
+        release.notify_one();
+    };
+    let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(plugins.uninstall_pack(request), probe)
+    })
+    .await
+    .expect("pack cleanup and competing requests must finish");
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.failed, None);
+    assert_eq!(outcome.hook_deinit_reports.len(), 1);
+    assert_eq!(outcome.removed_member_ids, vec![HOOK_ID.to_owned()]);
+    assert!(member_installed(data_dir.path(), VISIBLE_MEMBER, "1.0.0"));
+    assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+    assert!(
+        competing
+            .begin_mutation(vec![HOOK_ID.into(), preserved])
+            .is_ok()
+    );
+}
+
+/// Optional removal accepts only owned, unshared upgrades and uses their separate data disposition.
+#[tokio::test]
+async fn pack_uninstall_forced_upgrade_preserves_requested_configuration() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().unwrap();
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    install_member_version(data_dir.path(), VISIBLE_MEMBER, "1.0.0").await;
+    install_and_record_pack(
+        data_dir.path(),
+        &host,
+        &format!(
+            "{}{}",
+            member_table(HIDDEN_MEMBER),
+            member_table(VISIBLE_MEMBER)
+        ),
+    )
+    .await
+    .unwrap();
+    install_member_version(data_dir.path(), HIDDEN_MEMBER, "2.0.0").await;
+    install_member_version(data_dir.path(), VISIBLE_MEMBER, "2.0.0").await;
+    let owned = format!("official/{HIDDEN_MEMBER}");
+    let user_owned = format!("official/{VISIBLE_MEMBER}");
+    let owned_id = ora_domain::PluginId::parse(&owned).unwrap();
+    let private_data =
+        ora_plugin_lifecycle::PluginDataDirectories::new(data_dir.path()).path_for(&owned_id);
+    fs::create_dir_all(&private_data).unwrap();
+    fs::write(private_data.join("retained.txt"), "user configuration").unwrap();
+
+    let request = current_pack_request(&plugins).unwrap();
+    assert_eq!(request.expected_remove_member_ids, Vec::<String>::new());
+    let old_entry = plugins
+        .uninstall(UninstallPluginRequest {
+            plugin_id: PACK_ID.into(),
+            data_disposition: PluginDataDisposition::Delete,
+            hook_execution_acknowledged: true,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(old_entry.public_error().code(), "invalid_request");
+    let refused = plugins
+        .uninstall_pack(UninstallPackRequest {
+            force_remove_member_ids: vec![user_owned],
+            ..request.clone()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.public_error().code(), "pack_uninstall_plan_changed");
+    assert!(member_installed(data_dir.path(), HIDDEN_MEMBER, "2.0.0"));
+    assert!(member_installed(data_dir.path(), VISIBLE_MEMBER, "2.0.0"));
+
+    let outcome = plugins
+        .uninstall_pack(UninstallPackRequest {
+            force_remove_member_ids: vec![owned.clone()],
+            ..request
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.failed, None);
+    assert_eq!(outcome.removed_member_ids, vec![owned]);
+    assert!(!member_installed(data_dir.path(), HIDDEN_MEMBER, "2.0.0"));
+    assert!(member_installed(data_dir.path(), VISIBLE_MEMBER, "2.0.0"));
+    assert_eq!(
+        fs::read_to_string(private_data.join("retained.txt")).unwrap(),
+        "user configuration"
+    );
+}
+
+/// A later physical removal failure keeps prior Hook cleanup evidence and released members are
+/// never executed again on retry.
+#[cfg(windows)]
+#[tokio::test]
+async fn pack_uninstall_retains_deinit_report_after_later_removal_failure() {
+    let _trace = trace_guard();
+    let Some(target) = hook_host_target() else {
+        return;
+    };
+    const BLOCKED: &str = "zz.pack-blocked";
+    let data_dir = TempDir::new().unwrap();
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    let (hook_artifact, hook_digest) =
+        write_hook_artifact(data_dir.path(), HOOK_MEMBER, target.as_str());
+    let blocked_artifact = data_dir.path().join("artifacts").join("blocked.orax");
+    let blocked_digest = write_skill_orax(&blocked_artifact, BLOCKED);
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[
+            (HOOK_MEMBER, hook_listing(HOOK_MEMBER, &hook_digest)),
+            (
+                BLOCKED,
+                skill_listing(BLOCKED, &blocked_digest, /*marketplace_visible*/ false),
+            ),
+            (
+                PACK_IDENTIFIER,
+                pack_listing(
+                    PACK_IDENTIFIER,
+                    &format!("{}{}", member_table(HOOK_MEMBER), member_table(BLOCKED)),
+                ),
+            ),
+        ],
+    );
+    let runner = Arc::new(ScriptedHookRunner::new([0, 7]));
+    host.install_hook_command_runner(Arc::clone(&runner));
+    host.use_local_marketplace_release(HOOK_ID, hook_artifact);
+    let blocked_id = format!("official/{BLOCKED}");
+    host.use_local_marketplace_release(&blocked_id, blocked_artifact);
+    plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.into(),
+        })
+        .await
+        .unwrap();
+
+    // If the Hook command succeeds but its own log directory is occupied, retain its
+    // relationship and require a fresh confirmation before running the idempotent cleanup again.
+    let hook_log_dir = ora_plugin_lifecycle::PluginLogDirectories::new(data_dir.path())
+        .path_for(&ora_domain::PluginId::parse(HOOK_ID).unwrap());
+    fs::create_dir_all(&hook_log_dir).unwrap();
+    let hook_log = hook_log_dir.join("plugin.log");
+    fs::write(&hook_log, "{}").unwrap();
+    let hook_guard = File::open(&hook_log).unwrap();
+    let failed_hook = uninstall_test_pack(&plugins).await.unwrap();
+    assert!(failed_hook.removed_member_ids.is_empty());
+    assert_eq!(
+        failed_hook.failed,
+        Some(ora_contracts::PackUninstallFailure {
+            member_id: HOOK_ID.into(),
+            error_code: "plugin_uninstall_directory_occupied".into(),
+        })
+    );
+    assert_eq!(failed_hook.hook_deinit_reports.len(), 1);
+    assert!(matches!(
+        failed_hook.hook_deinit_reports[0].outcome,
+        HookLifecycleOutcome::Succeeded { .. }
+    ));
+    assert_eq!(runner.calls().len(), 1);
+    assert!(member_installed(data_dir.path(), HOOK_MEMBER, "0.1.0"));
+    assert!(host.pack_installation(PACK_ID).unwrap().is_some());
+    drop(hook_guard);
+
+    // A fresh plan still requires authorization for the retained Hook.
+    let retry_plan = current_pack_request(&plugins).unwrap();
+    assert_eq!(retry_plan.acknowledged_hooks.len(), 1);
+    let denied = plugins
+        .uninstall_pack(UninstallPackRequest {
+            acknowledged_hooks: vec![],
+            ..retry_plan
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(denied.public_error().code(), "pack_uninstall_plan_changed");
+    assert!(runner.calls().is_empty());
+
+    let blocked_log_dir = ora_plugin_lifecycle::PluginLogDirectories::new(data_dir.path())
+        .path_for(&ora_domain::PluginId::parse(&blocked_id).unwrap());
+    fs::create_dir_all(&blocked_log_dir).unwrap();
+    let log = blocked_log_dir.join("plugin.log");
+    fs::write(&log, "{}").unwrap();
+    let guard = File::open(&log).unwrap();
+    let outcome = uninstall_test_pack(&plugins).await.unwrap();
+    assert_eq!(outcome.removed_member_ids, vec![HOOK_ID.to_owned()]);
+    assert_eq!(
+        outcome.failed,
+        Some(ora_contracts::PackUninstallFailure {
+            member_id: blocked_id.clone(),
+            error_code: "plugin_uninstall_directory_occupied".into(),
+        })
+    );
+    assert_eq!(outcome.hook_deinit_reports.len(), 1);
+    assert!(matches!(
+        outcome.hook_deinit_reports[0].outcome,
+        HookLifecycleOutcome::Failed {
+            exit_code: Some(7),
+            ..
+        }
+    ));
+    assert_eq!(runner.calls().len(), 1);
+    assert!(host.pack_installation(PACK_ID).unwrap().is_some());
+
+    drop(guard);
+    let retry = uninstall_test_pack(&plugins).await.unwrap();
+    assert_eq!(retry.failed, None);
+    assert_eq!(retry.removed_member_ids, vec![blocked_id]);
+    assert!(retry.hook_deinit_reports.is_empty());
+    assert!(runner.calls().is_empty());
+    assert!(host.pack_installation(PACK_ID).unwrap().is_none());
 }

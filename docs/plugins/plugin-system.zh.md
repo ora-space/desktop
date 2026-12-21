@@ -100,6 +100,7 @@ stdout 只承载协议帧：四字节大端长度（含类型字节）、一字�
 | `listInstalledPlugins`、`scanPlugins`                                           | 已安装快照；显式重新扫描                                        |
 | `installPlugin`、`updatePlugin`、`importPlugin`                                 | 从 marketplace 安装或更新；把本地 `.orax` 导入 `local` 命名空间 |
 | `activatePlugin`、`stopPlugin`、`uninstallPlugin`                               | 进程控制和卸载（可选择删除数据）                                |
+| `packUninstallPlan`、`uninstallPack`                                            | 预览并确认集合包卸载                                            |
 | `getPluginConfiguration`、`savePluginConfiguration`、`resetPluginConfiguration` | 插件设置，见下文                                                |
 | `listHookLifecycleReports`、`initializeHook`                                    | Hook 生命周期结果；用户请求的 `init`                            |
 | `getPluginLogLevel`、`setPluginLogLevel`                                        | 见[插件日志](plugin-logging.zh.md)                              |
@@ -110,6 +111,8 @@ stdout 只承载协议帧：四字节大端长度（含类型字节）、一字�
 如果包目录已被移除，显式卸载仍会清理已安装列表中的条目及其贡献的 Skill。剩余的插件私有数据和日志按此次选择的处置方式处理。
 
 集合包列表会保留无法判定的成员，并标明文件不可读或 Desktop 版本不支持。持有回收资格的成员遇到这两类问题时，集合包卸载会停止。已缺失或确定无效的成员会先清理技能目录条目，再释放账本关系；清理失败保留该关系供重试。
+
+集合包使用独立卸载操作。仍被其他集合包引用的已存在成员将被保留。当前集合包创建的成员或接管了回收资格的成员，可以在释放关系时以原子事务把回收资格移交给记录版本一致的其他集合包。未被共享且持有回收资格的已独立升级成员默认保留，用户可以确认一并移除，并选择保留配置数据。宿主持有集合包和全部成员的变更锁时核对用户确认的移除集合及 Hook 清理集合。计划发生变化时，宿主会在开始卸载前拒绝执行。部分完成的结果包含已处理成员、移交情况、Hook 清理报告和第一个失败项，用户可以重试剩余集合包。
 
 新版本提交后若安装收尾失败，回滚只撤销本次提交，并恢复存活版本的技能目录条目。安装、更新、导入、卸载和 Hook 初始化共用变更互斥，其他变更进行中时会提示稍后重试。
 
@@ -130,7 +133,7 @@ Settings 子集以声明的原始字节指纹进入本地设置存储和编辑�
 
 Hook 包附带一个自己管理 Agent 集成的程序；宿主从不自己做这份集成，只负责运行它的边界：
 
-- 安装和运行是两个独立的授权。只有当请求带有 `hookExecutionAcknowledged` 时，单插件的安装、更新或导入之后才运行 `init`，卸载把包暂存走之前才运行 `deinit`。扩展包安装不为其成员运行任何东西。`initializeHook` 在显式请求时再次运行 `init`。
+- 安装和运行是两个独立的授权。只有当请求带有 `hookExecutionAcknowledged` 时，单插件的安装、更新或导入之后才运行 `init`，卸载把包暂存走之前才运行 `deinit`。扩展包安装不为其成员运行任何东西。集合包卸载时，用户确认将每个 Hook 成员 ID、安装版本、可执行文件与完整有序参数绑定到已披露的 `deinit` 命令，并在删除前执行。清理失败会报告，但不阻止卸载；`deinit` 必须幂等。`initializeHook` 在显式请求时再次运行 `init`。
 - 可执行文件在已安装的包内解析，每次启动前重新校验。它不经过 shell 运行，以 `~/.ora` 为工作目录，使用最小环境，不带任何设置值，限时 120 秒，输出有上限（采集 256 KiB，报告中保留 4 KiB）。
 - 失败的命令从不改变安装状态。结果只为当前会话保存（`listHookLifecycleReports`），因为权威的事实是工具自己写入的 Agent 配置。
 

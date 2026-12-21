@@ -115,6 +115,13 @@ backend_command!(
     plugins.pack_uninstall_plan,
     "Computes the ownership-aware uninstall plan for one recorded pack."
 );
+async_backend_command!(
+    uninstall_pack,
+    UninstallPackRequest,
+    UninstallPackResponse,
+    plugins.uninstall_pack,
+    "Uninstalls a pack after validating the user's confirmed plan."
+);
 backend_command!(
     list_hook_lifecycle_reports,
     ListHookLifecycleReportsRequest,

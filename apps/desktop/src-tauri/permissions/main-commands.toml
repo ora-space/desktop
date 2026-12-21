@@ -188,6 +188,7 @@ commands.allow = [
     "surface_set_visible",
     "switch_session_agent",
     "sync_available_plugins",
+    "uninstall_pack",
     "uninstall_plugin",
     "unstage_workspace_changes",
     "update_agent",

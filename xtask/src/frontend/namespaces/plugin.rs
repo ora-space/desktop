@@ -46,6 +46,14 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_mode: FrontendResponseMode::Unary,
     },
     FrontendEndpoint {
+        operation_name: "uninstallPack",
+        namespace: NAMESPACE,
+        member_name: "uninstallPack",
+        request_type: "UninstallPackRequest",
+        response_type: "UninstallPackResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
         operation_name: "listMarketplaceSources",
         namespace: NAMESPACE,
         member_name: "listSources",
