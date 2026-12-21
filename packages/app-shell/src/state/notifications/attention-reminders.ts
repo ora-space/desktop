@@ -326,7 +326,9 @@ async function nodeReminder(
   const awaiting = kind === "node_awaiting_input";
   const body =
     kind === "node_task_blocked"
-      ? t("notification.nodeTaskBlocked")
+      ? title === undefined
+        ? t("notification.nodeTaskBlockedUnnamed")
+        : t("notification.nodeTaskBlocked", { node: title })
       : title === undefined
         ? t(
             awaiting

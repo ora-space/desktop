@@ -396,6 +396,157 @@ describe("attention reminders", () => {
     ]);
   });
 
+  it("uses a blocked node's configured name and falls back for blank or missing names", async () => {
+    const base = handlers();
+    const graph = JSON.parse(GRAPH);
+    graph.nodes.push({
+      ...graph.nodes[1],
+      id: "unnamed",
+      data: { ...graph.nodes[1].data, title: "   " },
+    });
+    const blocked: TestHandlers = {
+      ...base,
+      getWorkflowSnapshot: async (request) => {
+        const response = await base.getWorkflowSnapshot!(request);
+        return {
+          snapshot: { ...response.snapshot, graph: JSON.stringify(graph) },
+        };
+      },
+    };
+    const body = async (nodeId: string) =>
+      (await remind(nodeFact("node_task_blocked", nodeId), blocked))?.body;
+    expect(
+      await Promise.all([body("review"), body("unnamed"), body("missing")]),
+    ).toEqual([
+      "Node “Code review” did not pass its task verdict, blocking the workflow",
+      "A task verdict blocked the workflow",
+      "A task verdict blocked the workflow",
+    ]);
+    await appI18n.changeLanguage("zh-CN");
+    expect(await Promise.all([body("review"), body("unnamed")])).toEqual([
+      "节点「Code review」的任务未通过判定，工作流已阻塞",
+      "有节点的任务未通过判定，工作流已阻塞",
+    ]);
+  });
+
+  it("presents distinct blocked nodes without leaking verdict content and opens the correct node", async () => {
+    const base = handlers();
+    const graph = JSON.parse(GRAPH);
+    graph.nodes.push({
+      ...graph.nodes[1],
+      id: "lint",
+      data: { ...graph.nodes[1].data, title: "Lint checks" },
+    });
+    const blocked: TestHandlers = {
+      ...base,
+      getWorkflowSnapshot: async (request) => {
+        const response = await base.getWorkflowSnapshot!(request);
+        return {
+          snapshot: { ...response.snapshot, graph: JSON.stringify(graph) },
+        };
+      },
+      getWorkflowRun: async (request) => ({
+        ...(await base.getWorkflowRun!(request)),
+        nodes: ["review", "lint"].map((id) => ({
+          ...row(`node-run-${id}`, "root:run-1", id, "agent"),
+          status: "pending",
+          output: "secret model output",
+          error: "secret failure",
+          payload: JSON.stringify({
+            taskVerdict: {
+              status: "failed",
+              reason: "secret reason",
+              unmetCriteria: ["secret criterion"],
+            },
+          }),
+        })),
+      }),
+    };
+    const system: unknown[] = [];
+    let click: (target: string) => void = () => undefined;
+    const presenter = new ReminderPresenter(
+      {
+        system: async (notification) => {
+          system.push(notification);
+        },
+        inApp: () => undefined,
+        dismiss: () => undefined,
+        onSystemActivated: (listener) => {
+          click = listener;
+          return () => undefined;
+        },
+      },
+      { isFocused: async () => false, onFocusChanged: () => () => undefined },
+      false,
+    );
+    try {
+      const review = (await remind(
+        nodeFact("node_task_blocked", "review"),
+        blocked,
+      ))!;
+      const lint = (await remind(
+        nodeFact("node_task_blocked", "lint"),
+        blocked,
+      ))!;
+      presenter.present(review);
+      presenter.present(review);
+      presenter.present(lint);
+      expect(system).toEqual([
+        {
+          key: review.key,
+          target: "node:run-1:review",
+          group: "workflow",
+          title: "Nightly release",
+          body: "Node “Code review” did not pass its task verdict, blocking the workflow",
+        },
+        {
+          key: lint.key,
+          target: "node:run-1:lint",
+          group: "workflow",
+          title: "Nightly release",
+          body: "Node “Lint checks” did not pass its task verdict, blocking the workflow",
+        },
+      ]);
+      click("node:run-1:lint");
+      await vi.waitFor(() =>
+        expect(useRunNodeFocusStore.getState().request).toEqual({
+          runId: "run-1",
+          view: "node",
+          nodeId: "lint",
+          round: null,
+        }),
+      );
+    } finally {
+      presenter.dispose();
+    }
+  });
+
+  it("silences blocked notifications with the master or workflow-awaiting preference", async () => {
+    const fact = nodeFact("node_task_blocked");
+    expect(
+      await Promise.all([
+        remind(
+          fact,
+          handlers(() => ({ ...ALL_ON, chatAndWorkflow: false })),
+        ),
+        remind(
+          fact,
+          handlers(() => ({ ...ALL_ON, workflowAwaiting: false })),
+        ),
+      ]),
+    ).toEqual([null, null]);
+    expect(
+      await remind(
+        fact,
+        handlers(() => ({
+          ...ALL_ON,
+          chatTurns: false,
+          workflowRunEnded: false,
+        })),
+      ),
+    ).not.toBeNull();
+  });
+
   it("still reminds with generic text when names cannot be read", async () => {
     const failing: TestHandlers = {
       ...handlers(),
