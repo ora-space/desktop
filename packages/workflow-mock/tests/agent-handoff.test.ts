@@ -114,6 +114,37 @@ describe("agent node handoff configuration", () => {
     expect(workflowAgentConfigVersion({ completionSignal: "agent" })).toBe(4);
     expect(workflowAgentConfigVersion({})).toBe(3);
   });
+
+  it("keeps version 6 while a node still carries a handoff key", () => {
+    // An imported `{ schemaVersion: 6, handoff: false }` node keeps the key when another field is
+    // edited; the graph gate rejects any handoff key below version 6, so editing must not downgrade.
+    expect(workflowAgentConfigVersion({ handoff: false })).toBe(6);
+    expect(
+      workflowAgentConfigVersion({
+        handoff: false,
+        failureBlock: { criteria: "ok" },
+      }),
+    ).toBe(6);
+    expect(
+      workflowAgentConfigVersion({
+        handoff: false,
+        completion: { files: [{ path: "a.md" }] },
+        completionSignal: "agent",
+      }),
+    ).toBe(6);
+    // A raw null is still a present key and must not be downgraded either.
+    expect(
+      workflowAgentConfigVersion({
+        handoff: null as unknown as undefined,
+      }),
+    ).toBe(6);
+    // Removing the key is what lets the node fall back to the lowest version its fields need.
+    expect(
+      workflowAgentConfigVersion({
+        failureBlock: { criteria: "ok" },
+      }),
+    ).toBe(5);
+  });
 });
 
 describe("variable catalog node handoff declaration", () => {

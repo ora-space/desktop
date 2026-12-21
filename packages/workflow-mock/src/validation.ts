@@ -200,7 +200,10 @@ export function workflowAgentConfigVersion(
     | "handoff"
   >,
 ): WorkflowAgentConfig["schemaVersion"] {
-  if (config.handoff === true) return 6;
+  // Any present `handoff` key requires version 6, including an explicit `false` or `null`:
+  // the graph gate rejects a `handoff` key below version 6, so downgrading a node that keeps the
+  // key would produce a definition the backend refuses.
+  if (config.handoff !== undefined) return 6;
   if (config.failureBlock != null) return 5;
   return agentConfigNeedsSchemaVersion4(config) ? 4 : 3;
 }
