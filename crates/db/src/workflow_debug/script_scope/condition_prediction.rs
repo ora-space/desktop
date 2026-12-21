@@ -113,40 +113,37 @@ mod tests {
     /// A matching global Condition receipt may prune the wave only with an intact global proof.
     #[test]
     fn run_wave_revalidates_candidate_user_globals() {
-        let graph = WorkflowGraph::parse(
-            &json!({
-                "globalVariables":[{"name":"global.flag","valueType":"boolean","value":true},
-                    {"name":"global.other","valueType":"number","value":1}],
-                "nodes":[{"id":"start","data":{"kind":"start"}},
-                    {"id":"check","data":{"kind":"condition","cases":[{
-                        "id":"yes","logic":"and","conditions":[{
-                            "variableSelector":["global","flag"],"operator":"is","value":false
-                        }]
-                    }]}},
-                    {"id":"old","data":{"kind":"agent","agentConfig":{
-                        "executor":{"agentCli":"c","modelId":"m"},"prompt":"old"}}},
-                    {"id":"new","data":{"kind":"agent","agentConfig":{
-                        "executor":{"agentCli":"c","modelId":"m"},"prompt":"new"}}}],
-                "edges":[{"source":"start","target":"check"},
-                    {"source":"check","sourceHandle":"yes","target":"old"},
-                    {"source":"check","sourceHandle":"else","target":"new"}]
-            })
-            .to_string(),
-        )
-        .unwrap();
+        let mut document = json!({
+            "globalVariables":[{"name":"global.flag","valueType":"boolean","value":true},
+                {"name":"global.other","valueType":"number","value":1}],
+            "nodes":[{"id":"start","data":{"kind":"start"}},
+                {"id":"check","data":{"kind":"condition","cases":[{
+                    "id":"yes","logic":"and","conditions":[{
+                        "variableSelector":["global","flag"],"operator":"is","value":false
+                    }]
+                }]}},
+                {"id":"old","data":{"kind":"agent","agentConfig":{
+                    "executor":{"agentCli":"c","modelId":"m"},"prompt":"old"}}},
+                {"id":"new","data":{"kind":"agent","agentConfig":{
+                    "executor":{"agentCli":"c","modelId":"m"},"prompt":"new"}}}],
+            "edges":[{"source":"start","target":"check"},
+                {"source":"check","sourceHandle":"yes","target":"old"},
+                {"source":"check","sourceHandle":"else","target":"new"}]
+        });
+        let graph = WorkflowGraph::parse(&document.to_string()).unwrap();
         let mut payload = WorkflowRunPayload {
             variable_pool: WorkflowVariablePool::from_graph(&graph),
             ..Default::default()
         };
-        let scope = |payload: &WorkflowRunPayload| {
+        let scope = |graph: &WorkflowGraph, payload: &WorkflowRunPayload| {
             possible_dispatch_nodes(
-                &graph,
+                graph,
                 vec![("start".into(), WorkflowNodeStatus::Succeeded)],
                 payload,
                 vec![("check".into(), "else".into())],
             )
         };
-        let proven = scope(&payload);
+        let proven = scope(&graph, &payload);
         assert!(proven.contains("new"));
         assert!(!proven.contains("old"));
         // The Condition would still evaluate to the same branch. An invalid declaration/value
@@ -155,8 +152,34 @@ mod tests {
             .variable_pool
             .values
             .insert("global.other".into(), json!(2));
-        let conservative = scope(&payload);
+        let conservative = scope(&graph, &payload);
         assert!(conservative.contains("new"));
         assert!(conservative.contains("old"));
+
+        // A node ID containing a dot can contribute keys under the same global prefix
+        // even though its writer is not the global namespace.
+        document["nodes"].as_array_mut().unwrap().push(json!({
+            "id":"global.lookup","data":{"kind":"agent","agentConfig":{
+                "executor":{"agentCli":"c","modelId":"m"},"prompt":"lookup"}}
+        }));
+        document["edges"].as_array_mut().unwrap().push(json!({
+            "source":"start","target":"global.lookup"
+        }));
+        let ambiguous = WorkflowGraph::parse(&document.to_string()).unwrap();
+        let mut ambiguous_payload = WorkflowRunPayload {
+            variable_pool: WorkflowVariablePool::from_graph(&ambiguous),
+            ..Default::default()
+        };
+        let collided = scope(&ambiguous, &ambiguous_payload);
+        assert!(collided.contains("old"));
+        assert!(collided.contains("new"));
+        // Even a stale pool that lacks the future writer cannot prove this graph.
+        ambiguous_payload.variable_pool = WorkflowVariablePool::from_graph(&graph);
+        assert!(scope(&ambiguous, &ambiguous_payload).contains("old"));
+        // Additional persisted declarations alone also invalidate an otherwise clean graph.
+        ambiguous_payload
+            .variable_pool
+            .declare("global.legacy.output", "string", "global.legacy");
+        assert!(scope(&graph, &ambiguous_payload).contains("old"));
     }
 }

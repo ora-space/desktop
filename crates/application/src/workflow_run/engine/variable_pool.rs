@@ -149,7 +149,11 @@ impl WorkflowVariablePool {
     /// Proves that the user-global namespace still contains its immutable graph declarations
     /// and initial values. A node owning that namespace makes the proof ambiguous.
     pub fn has_stable_user_globals(&self, graph: &WorkflowGraph) -> bool {
-        if graph.execution_node("global").is_some() {
+        if graph.execution_scopes().into_iter().any(|scope| {
+            scope
+                .nodes()
+                .any(|node| node.id == "global" || node.id.starts_with("global."))
+        }) {
             return false;
         }
         let globals = graph
@@ -173,8 +177,10 @@ impl WorkflowVariablePool {
             && count
                 == self
                     .catalog
-                    .values()
-                    .filter(|d| d.writer == "global")
+                    .iter()
+                    .filter(|(key, definition)| {
+                        key.starts_with("global.") || definition.writer == "global"
+                    })
                     .count()
     }
 
