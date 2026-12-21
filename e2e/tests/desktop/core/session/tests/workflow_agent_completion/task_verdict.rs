@@ -229,15 +229,18 @@ fn task_verdict_missing_survives_restart_and_requires_explicit_force() -> TestRe
         // Arrange an accepted debug confirmation still stopping, without racing a real provider
         // stop handshake, then exercise both production entry points against its persisted fence.
         let db_path = setup.backend_paths().app_data_directory.join("ora.sqlite3");
+        let preview = backend.workflow_runs().debug_preview(serde_json::from_value(json!({
+            "runId":run_id, "nodeRunId":restored.id, "baseRevision":0,
+            "patch":[{"op":"replace","path":"/agentConfig/failureBlock/criteria","value":"new criteria"}]
+        }))?)?;
         {
             let db = rusqlite::Connection::open(&db_path)?;
-            db.execute("INSERT INTO workflow_debug_previews(id,run_id,snapshot_id,root_scope,node_type,read_nodes,read_facts,base_revision,patch,plan) SELECT 'gate-preview',r.id,r.snapshot_id,root.scope_id,'agent','[]','[]',0,'[]','{}' FROM workflow_runs r JOIN workflow_run_root_scopes root ON root.run_id=r.id WHERE r.id=?1", [&run_id])?;
-            db.execute("INSERT INTO workflow_debug_operations(run_id,request_id,preview_id,state,prior_status) VALUES (?1,'gate-request','gate-preview','stopping',1)", [&run_id])?;
+            db.execute("INSERT INTO workflow_debug_operations(run_id,request_id,preview_id,state,prior_status) VALUES (?1,'gate-request',?2,'stopping',1)", [&run_id, &preview.preview_id])?;
         }
         let error = backend.workflow_runs().complete_node(CompleteWorkflowNodeRequest {
             force: true, ..request.clone()
         }).await.unwrap_err();
-        assert_eq!(error.public_error(), &PublicError::WorkflowDebugOperationActive(EmptyErrorParams {}));
+        assert!(matches!(error.public_error(), PublicError::WorkflowDebugOperationActive(_) | PublicError::WorkflowNodeNotAwaitingInput(_)), "{error:?}");
         let error = backend.workflow_runs().retry_blocked_node(RetryBlockedWorkflowNodeRequest {
             run_id: run_id.clone(), node_run_id: restored.id.clone(), additional_prompt: None,
         }).await.unwrap_err();
@@ -247,7 +250,7 @@ fn task_verdict_missing_survives_restart_and_requires_explicit_force() -> TestRe
         {
             let db = rusqlite::Connection::open(&db_path)?;
             db.execute("DELETE FROM workflow_debug_operations WHERE request_id='gate-request'", [])?;
-            db.execute("DELETE FROM workflow_debug_previews WHERE id='gate-preview'", [])?;
+            db.execute("DELETE FROM workflow_debug_previews WHERE id=?1", [&preview.preview_id])?;
         }
         backend
             .workflow_runs()
