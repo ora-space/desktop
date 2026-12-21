@@ -88,11 +88,11 @@ pub(super) fn proven_item_counts(
                     && attempt.status == WorkflowNodeStatus::Succeeded
                     && !retiring.iter().any(|id| id == attempt.id.as_ref())
             })
-            || !payload
+            || payload
                 .variable_pool
                 .catalog
                 .get(&selector.qualified())
-                .is_some_and(|definition| definition.writer == *producer)
+                .is_none_or(|definition| definition.writer != *producer)
         {
             continue;
         }
