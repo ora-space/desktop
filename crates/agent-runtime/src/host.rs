@@ -210,15 +210,35 @@ pub trait SessionSetup: Clone + Send + Sync + 'static {
         selection: SessionMcpSelection,
         capabilities: SessionHostCapabilities,
     ) -> Self {
-        if capabilities.contains(SessionHostCapabilities::WorkflowCompletion) {
-            self.workflow_view(selection)
-        } else if capabilities.contains(SessionHostCapabilities::WorkflowTaskVerdict) {
-            self.task_verdict_view(selection)
-        } else if capabilities.contains(SessionHostCapabilities::WorkflowHandoff) {
-            self.handoff_view(selection)
-        } else {
-            self.with_selection(selection)
+        let requested = [
+            (SessionHostCapabilities::WorkflowCompletion, 0_u8),
+            (SessionHostCapabilities::WorkflowTaskVerdict, 1),
+            (SessionHostCapabilities::WorkflowHandoff, 2),
+        ];
+        let active: Vec<u8> = requested
+            .iter()
+            .filter(|(capability, _)| capabilities.contains(*capability))
+            .map(|(_, index)| *index)
+            .collect();
+        match active.as_slice() {
+            [] => self.with_selection(selection),
+            [0] => self.workflow_view(selection),
+            [1] => self.task_verdict_view(selection),
+            [2] => self.handoff_view(selection),
+            _ => self.composed_view(selection, capabilities),
         }
+    }
+
+    /// Creates a view carrying several host capabilities at once.
+    ///
+    /// The default fails explicitly instead of silently dropping members; composable hosts
+    /// (such as Desktop's SessionMcpHost) override `view_for_session` or this hook.
+    fn composed_view(
+        &self,
+        _selection: SessionMcpSelection,
+        _capabilities: SessionHostCapabilities,
+    ) -> Self {
+        panic!("host must override view_for_session to compose multiple host capabilities")
     }
 
     /// Reports whether one host-only capability's MCP route is actually configured.

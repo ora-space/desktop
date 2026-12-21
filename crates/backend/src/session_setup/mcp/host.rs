@@ -77,6 +77,7 @@ impl SessionMcpHost {
     pub(crate) fn task_verdict_view(&self, selection: SessionMcpSelection) -> Self {
         let mut view = self.with_selection(selection);
         view.host_servers.extend(self.task_verdict_server.clone());
+        view.task_verdict_server = self.task_verdict_server.clone();
         view
     }
 
@@ -84,6 +85,7 @@ impl SessionMcpHost {
     pub(crate) fn handoff_view(&self, selection: SessionMcpSelection) -> Self {
         let mut view = self.with_selection(selection);
         view.host_servers.extend(self.handoff_server.clone());
+        view.handoff_server = self.handoff_server.clone();
         view
     }
 
@@ -99,9 +101,11 @@ impl SessionMcpHost {
         }
         if capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowTaskVerdict) {
             view.host_servers.extend(self.task_verdict_server.clone());
+            view.task_verdict_server = self.task_verdict_server.clone();
         }
         if capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowHandoff) {
             view.host_servers.extend(self.handoff_server.clone());
+            view.handoff_server = self.handoff_server.clone();
         }
         view
     }
@@ -111,20 +115,33 @@ impl SessionMcpHost {
         self.host_servers.clone()
     }
 
-    /// Reports whether the configured host routes cover one capability.
+    /// Reports whether the host route list already carries the named HTTP server.
+    fn has_named_http_server(&self, name: &str) -> bool {
+        self.host_servers
+            .iter()
+            .any(|server| matches!(server, McpServer::Http(http) if http.name == name))
+    }
+
+    /// Reports whether the configured host routes cover every requested capability member.
     pub(crate) fn supports_capability(
         &self,
         capability: ora_domain::SessionHostCapabilities,
     ) -> bool {
+        let mut supported = true;
         if capability.contains(ora_domain::SessionHostCapabilities::WorkflowCompletion) {
-            !self.host_servers.is_empty()
-        } else if capability.contains(ora_domain::SessionHostCapabilities::WorkflowTaskVerdict) {
-            self.task_verdict_server.is_some()
-        } else if capability.contains(ora_domain::SessionHostCapabilities::WorkflowHandoff) {
-            self.handoff_server.is_some()
-        } else {
-            true
+            supported &= !self.host_servers.is_empty();
         }
+        if capability.contains(ora_domain::SessionHostCapabilities::WorkflowTaskVerdict) {
+            supported = supported
+                && (self.task_verdict_server.is_some()
+                    || self.has_named_http_server("ora-workflow-task-verdict"));
+        }
+        if capability.contains(ora_domain::SessionHostCapabilities::WorkflowHandoff) {
+            supported = supported
+                && (self.handoff_server.is_some()
+                    || self.has_named_http_server("ora-workflow-handoff"));
+        }
+        supported
     }
 
     /// Translates a Session's persisted agent identity into the plugin that owns its barrier.
