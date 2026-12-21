@@ -1,4 +1,4 @@
-use ora_application::NodeFailureKind;
+use ora_application::{HandoffSections, NodeFailureKind};
 use ora_domain::WorkflowNodeRun;
 use serde::Deserialize;
 
@@ -12,9 +12,29 @@ pub(crate) struct PreviousFailure {
     pub(crate) output: Option<String>,
 }
 
+/// The previous failed attempt's sealed handoff, filtered to the two retry-relevant sections.
+pub(crate) struct PreviousHandoff {
+    pub(crate) attempt: u32,
+    pub(crate) sections: HandoffSections,
+    pub(crate) spill_path: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct PayloadView {
     error_detail: Option<ErrorDetailView>,
+    handoff: Option<HandoffView>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HandoffView {
+    status: String,
+    #[serde(default)]
+    attempt: Option<u32>,
+    #[serde(default)]
+    spill_path: Option<String>,
+    #[serde(default)]
+    sections: Option<HandoffSections>,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +75,35 @@ pub(crate) fn previous_failure_for_injection(
         kind: detail.kind,
         message,
         output,
+    })
+}
+
+/// Returns the previous attempt's sealed handoff when the run allows failure injection.
+///
+/// Injection does not depend on the failure kind: a session crash can still carry a submitted
+/// handoff whose dead ends and unverified assumptions matter to the next attempt.
+pub(crate) fn previous_handoff_for_injection(
+    inject: bool,
+    previous: Option<&WorkflowNodeRun>,
+) -> Option<PreviousHandoff> {
+    if !inject {
+        return None;
+    }
+    let payload = previous?.payload.as_deref()?;
+    let view = serde_json::from_str::<PayloadView>(payload).ok()?;
+    let handoff = view.handoff?;
+    if handoff.status != "submitted" {
+        return None;
+    }
+    let sections = handoff.sections?;
+    let attempt = handoff
+        .attempt
+        .or_else(|| view.error_detail.map(|detail| detail.attempt))
+        .unwrap_or(1);
+    Some(PreviousHandoff {
+        attempt,
+        sections,
+        spill_path: handoff.spill_path,
     })
 }
 
@@ -211,5 +260,50 @@ mod tests {
             AuditFields::new(1, 2, /*is_deleted*/ true),
         );
         assert!(previous_failure_for_injection(true, Some(&previous)).is_none());
+    }
+
+    /// Previous handoff injection is gated by the switch and requires submitted sections.
+    #[test]
+    fn previous_handoff_for_injection_reads_submitted_sections_and_spill_path() {
+        use super::previous_handoff_for_injection;
+        let payload = serde_json::json!({
+            "error_detail": {"kind":"session", "message":"crashed", "attempt": 2},
+            "handoff": {
+                "status":"submitted",
+                "agentCli":"claude_code",
+                "attempt": 3,
+                "attemptId":"attempt-3",
+                "storage":"spilled",
+                "chars": 2000,
+                "spillPath":"/data/node-handoffs/run-1/node/sub.md",
+                "sections": {
+                    "decisions":"d",
+                    "verified":"v",
+                    "deadEnds":"tried A",
+                    "assumptions":"assume B"
+                }
+            }
+        })
+        .to_string();
+        let mut previous = failed_node(NodeFailureKind::Session, "crashed", 2, None);
+        previous.payload = Some(payload.clone());
+        let injected = previous_handoff_for_injection(true, Some(&previous)).unwrap();
+        assert_eq!(injected.attempt, 3);
+        assert_eq!(injected.sections.dead_ends, "tried A");
+        assert_eq!(injected.sections.assumptions, "assume B");
+        assert_eq!(
+            injected.spill_path.as_deref(),
+            Some("/data/node-handoffs/run-1/node/sub.md")
+        );
+        assert!(previous_handoff_for_injection(false, Some(&previous)).is_none());
+        assert!(previous_handoff_for_injection(true, None).is_none());
+
+        // Missing statuses and unsubmitted handoffs produce no injection.
+        for status in ["missing", "unsupported"] {
+            let mut payload = serde_json::from_str::<serde_json::Value>(&payload).unwrap();
+            payload["handoff"]["status"] = serde_json::json!(status);
+            previous.payload = Some(payload.to_string());
+            assert!(previous_handoff_for_injection(true, Some(&previous)).is_none());
+        }
     }
 }

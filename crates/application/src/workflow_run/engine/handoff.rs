@@ -99,6 +99,9 @@ pub struct HandoffRecord {
     pub spill_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variable_value: Option<String>,
+    /// Non-sample reason (cancelled turn, crashed session, turn_unknown); excluded from U1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_reason: Option<String>,
 }
 
 impl HandoffRecord {
@@ -114,7 +117,14 @@ impl HandoffRecord {
             sections: None,
             spill_path: None,
             variable_value: None,
+            excluded_reason: None,
         }
+    }
+
+    /// Marks this observation as excluded from the U1 denominator with a diagnostic reason.
+    pub fn with_excluded_reason(mut self, reason: impl Into<String>) -> Self {
+        self.excluded_reason = Some(reason.into());
+        self
     }
 
     /// Builds the record for an agent connection that does not support HTTP MCP.

@@ -179,9 +179,11 @@ fn assembled_prompt(
         graph_json: graph,
         run_input: None,
         node_runs: &[],
+        node_run_history: &[],
         required_skills: &[],
         locale: WorkflowRunLocale::EnUs,
         previous_failure: injected.as_ref(),
+        retry_handoff: None,
     }))
 }
 

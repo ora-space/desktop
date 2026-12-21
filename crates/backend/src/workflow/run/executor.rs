@@ -2,11 +2,12 @@ use super::checkpoint::{fail_dispatched_node, record_pre_node_checkpoint};
 use super::completion_snapshot::StopCause;
 use super::handoff::HandoffAttempt;
 use super::interactive::{AgentSignalStore, TaskVerdictAttempt};
-use super::last_failure::previous_failure_for_injection;
+use super::last_failure::{previous_failure_for_injection, previous_handoff_for_injection};
 #[cfg(feature = "test-support")]
 use super::owner_stream_drop::{OwnerStreamDropControl, OwnerStreamDropWaiter};
 use super::prompt::{
-    RequiredWorkflowSkill, WorkflowPromptRequest, assemble_workflow_prompt, render_previous_failure,
+    RequiredWorkflowSkill, WorkflowPromptRequest, assemble_workflow_prompt,
+    render_handoff_retry_injection, render_previous_failure,
 };
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::clock::SystemClock;
@@ -18,7 +19,7 @@ use ora_application::{
     AgentConfig, AgentDefinitionRepository, AgentSkill, BindWorkflowNodeSessionResult, Clock,
     ExecutionContext, FileChange, HandoffRecord, NodeExecutor, RepositoryError,
     StartPrerequisitesError, WorkflowGraphNode, WorkflowRunCallback, WorkflowRunEngineRepository,
-    WorkflowRunPayload, render_variable_template,
+    WorkflowRunPayload,
 };
 use ora_contracts::{
     AgentRef as ContractAgentRef, PromptSessionEvent, PromptSessionRequest, StartSessionRequest,
@@ -34,8 +35,8 @@ use ora_logging::ora_warn;
 
 use super::transitions::WorkflowRunTransitions;
 use super::worktree::{
-    WorktreeBaseline, capture_completion_baseline, capture_worktree_snapshot, compute_file_changes,
-    persist_worktree_baseline,
+    WorktreeBaseline, capture_completion_baseline, capture_worktree_snapshot,
+    compute_file_changes_with_status, persist_worktree_baseline,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -235,6 +236,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
             // runtime separately pins the actual prompt through its correlated response/exit.
             let _ticket = ticket;
             let mut handoff_record = None;
+            let mut file_observation = None;
             let outcome = drive_agent_node(
                 &agent_runtime,
                 &pool,
@@ -252,6 +254,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                 &scope_id,
                 &variable_pool,
                 &mut handoff_record,
+                &mut file_observation,
                 #[cfg(feature = "test-support")]
                 &owner_stream_drop,
             )
@@ -271,7 +274,25 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                     }
                 }
                 Err(error) => {
-                    let failure = error.into_failure_report().with_handoff(handoff_record);
+                    let report = error.into_failure_report();
+                    let handoff_record = if matches!(
+                        report.kind,
+                        ora_application::NodeFailureKind::Session
+                            | ora_application::NodeFailureKind::SessionEndedWithoutStopReason
+                            | ora_application::NodeFailureKind::InterruptedByRestart
+                    ) {
+                        handoff_record.map(|record| {
+                            record.with_excluded_reason("session_crashed_or_cancelled")
+                        })
+                    } else {
+                        handoff_record
+                    };
+                    let mut failure = report.with_handoff(handoff_record);
+                    if let Some((file_changes, status)) = file_observation {
+                        failure = failure
+                            .with_file_changes(file_changes)
+                            .with_file_changes_status(status);
+                    }
                     fail_dispatched_node(
                         callback.clone(),
                         pool.clone(),
@@ -337,6 +358,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
 }
 
 /// The result of one driven agent node turn.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum AgentNodeOutcome {
     /// The node finished and reports completion or failure through the callback.
     Completed {
@@ -412,6 +434,7 @@ async fn drive_agent_node(
     scope_id: &ora_domain::WorkflowScopeId,
     variable_pool: &ora_application::WorkflowVariablePool,
     handoff_out: &mut Option<HandoffRecord>,
+    file_observation_out: &mut Option<(Vec<FileChange>, &'static str)>,
     #[cfg(feature = "test-support")] owner_stream_drop: &OwnerStreamDropControl,
 ) -> Result<AgentNodeOutcome, NodeExecutionError> {
     let debug_store = ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone());
@@ -447,6 +470,10 @@ async fn drive_agent_node(
     }
     if config.handoff {
         host_capabilities = host_capabilities.union(SessionHostCapabilities::WorkflowHandoff);
+    }
+    if !config.interactive {
+        // Automatic sessions never persist their one-shot host tools; a restored row keeps none.
+        host_capabilities = host_capabilities.union(SessionHostCapabilities::RuntimeOnly);
     }
     let started = agent_runtime
         .start_workflow_node_session(
@@ -519,18 +546,6 @@ async fn drive_agent_node(
             _ => None,
         };
 
-        // Render {{#node.variable.path#}} placeholders in the node's prompt against the committed
-        // variable pool, so an unresolvable reference fails the node before it starts.
-        let mut rendered_node = node.clone();
-        if let Some(agent_config) = rendered_node.agent_config.as_mut() {
-            agent_config.prompt = render_variable_template(&config.prompt, variable_pool).map_err(
-                |source| NodeExecutionError::PromptTemplate {
-                    node_id: node.id.clone(),
-                    source,
-                },
-            )?;
-        }
-
         // Assemble one explicit workflow handoff while preserving leading slash-command parsing.
         let attempt = repository.find_node_run_by_id(node_run_id)?;
         let iteration = attempt.as_ref().and_then(|row| row.iteration);
@@ -538,7 +553,32 @@ async fn drive_agent_node(
             repository.find_last_failed_attempt(&context.run.id, &node.id, iteration)?;
         let previous_failure =
             previous_failure_for_injection(run_payload.inject_last_failure, previous.as_ref());
+        let previous_handoff =
+            previous_handoff_for_injection(run_payload.inject_last_failure, previous.as_ref());
+        let retry_handoff = previous_handoff
+            .as_ref()
+            .map(|handoff| render_handoff_retry_injection(handoff, node, run_payload.locale));
         let node_runs = repository.list_node_runs_in_scope(scope_id)?;
+        let node_run_history = repository.list_node_run_history_in_scope(scope_id)?;
+
+        // Render {{#node.variable.path#}} placeholders with provenance shells around cross-node
+        // node output, against the committed variable pool, so unresolvable references fail before
+        // the node starts.
+        let mut rendered_node = node.clone();
+        if let Some(agent_config) = rendered_node.agent_config.as_mut() {
+            agent_config.prompt = super::prompt_provenance::render_prompt_with_provenance(
+                &config.prompt,
+                variable_pool,
+                graph,
+                &node.id,
+                &node_runs,
+                run_payload.locale,
+            )
+            .map_err(|source| NodeExecutionError::PromptTemplate {
+                node_id: node.id.clone(),
+                source,
+            })?;
+        }
         let workspace_root = agent_runtime.workspace_cwd(&context.workspace.id)?;
         let required_skills =
             resolve_required_skills(pool, skills_root, &run_payload, &node.id, &config.skills)?;
@@ -550,9 +590,11 @@ async fn drive_agent_node(
             graph_json: &context.graph_json,
             run_input: context.run.input.as_deref(),
             node_runs: &node_runs,
+            node_run_history: &node_run_history,
             required_skills: &required_skills,
             locale: run_payload.locale,
             previous_failure: previous_failure.as_ref(),
+            retry_handoff: retry_handoff.as_deref(),
         });
         if let Some(additional) = attempt.as_ref()
             .and_then(|row| row.payload.as_deref())
@@ -579,6 +621,9 @@ async fn drive_agent_node(
             .then(|| uuid::Uuid::new_v4().to_string());
         let handoff_attempt_id = match (&completion_attempt, handoff_enabled) {
             (Some(id), true) => id.clone(),
+            // Automatic attempts are identified by their node-run row, which stays stable across
+            // U1 queries and retry history.
+            (None, true) if !config.interactive => node_run_id.to_string(),
             (None, true) => uuid::Uuid::new_v4().to_string(),
             (_, false) => String::new(),
         };
@@ -633,11 +678,15 @@ async fn drive_agent_node(
         };
         let instruction = compose_attempt_instructions(instructions).or(instruction_block);
         attempt_to_revoke = completion_attempt.clone();
-        if let Some(previous) = previous_failure.as_ref() {
-            repository.record_node_injected_failure(
-                node_run_id,
-                &render_previous_failure(previous, run_payload.locale),
-            )?;
+        let failure_context = previous_failure
+            .as_ref()
+            .map(|previous| render_previous_failure(previous, run_payload.locale));
+        let injected_parts: Vec<&str> = [failure_context.as_deref(), retry_handoff.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !injected_parts.is_empty() {
+            repository.record_node_injected_failure(node_run_id, &injected_parts.join("\n\n"))?;
         }
 
         // Snapshot the worktree before this node runs so its completion diff is the node's own
@@ -747,6 +796,11 @@ async fn drive_agent_node(
         };
         *handoff_out = handoff_record.clone();
         if let Some(error) = stream_error {
+            let current = capture_worktree_snapshot(&workspace_root);
+            *file_observation_out = Some(compute_file_changes_with_status(
+                baseline.as_ref(),
+                current.as_ref(),
+            ));
             return Err(error);
         }
         let stop_reason = stop_reason.ok_or(NodeExecutionError::SessionEndedWithoutStopReason)?;
@@ -801,10 +855,10 @@ async fn drive_agent_node(
 
         // Record the worktree delta since this node started: the baseline was captured before the
         // prompt, so only this node's own changes are reported, not earlier nodes' work.
-        let file_changes = compute_file_changes(
-            baseline.as_ref(),
-            capture_worktree_snapshot(&workspace_root).as_ref(),
-        );
+        let current = capture_worktree_snapshot(&workspace_root);
+        let (file_changes, file_changes_status) =
+            compute_file_changes_with_status(baseline.as_ref(), current.as_ref());
+        *file_observation_out = Some((file_changes.clone(), file_changes_status));
 
         // Parse the optional structured value only after the final response is settled. The raw
         // response remains available to both successful completion and schema-failure reporting.
@@ -819,6 +873,7 @@ async fn drive_agent_node(
                 let structured_output = parsed.as_ref().ok().and_then(|(_, value)| value.as_ref());
                 let mut patch = serde_json::json!({
                     "taskVerdict": verdict,
+                    "file_changes_status": file_changes_status,
                     "blockedOutcome": {
                         "output": output,
                         "structuredOutput": structured_output,
@@ -849,16 +904,20 @@ async fn drive_agent_node(
             payload_patch = Some(serde_json::json!({ "taskVerdict": verdict }));
         }
 
-        if let Some(record) = &handoff_record {
-            let mut patch = payload_patch.take().unwrap_or_else(|| serde_json::json!({}));
-            if let serde_json::Value::Object(map) = &mut patch {
+        let mut patch = payload_patch.take().unwrap_or_else(|| serde_json::json!({}));
+        if let serde_json::Value::Object(map) = &mut patch {
+            map.insert(
+                "file_changes_status".to_string(),
+                serde_json::Value::String(file_changes_status.to_string()),
+            );
+            if let Some(record) = &handoff_record {
                 map.insert(
                     "handoff".to_string(),
                     serde_json::to_value(record).unwrap_or(serde_json::Value::Null),
                 );
             }
-            payload_patch = Some(patch);
         }
+        payload_patch = Some(patch);
         let (output, structured_output) = parsed?;
         Ok(AgentNodeOutcome::Completed {
             output,

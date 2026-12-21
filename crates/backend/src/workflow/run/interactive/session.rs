@@ -29,8 +29,8 @@ use std::time::Duration;
 use super::super::attention::{DeferredAttention, ParkAttention};
 use super::super::completion_snapshot::{
     CompletionMeta, CompletionPolicy, CompletionSnapshot, StopCause, TurnOrigin,
-    completion_payload_with_meta, derive_completion_snapshot, unknown_completion_snapshot,
-    with_file_check_warning,
+    completion_payload_with_meta, derive_completion_snapshot, exclude_non_sample_handoff,
+    unknown_completion_snapshot, with_file_check_warning,
 };
 use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
@@ -317,6 +317,7 @@ pub(crate) async fn end_human_turn_with_signal(
     );
     if snapshot.turn_key.is_some() {
         let mut observations = context.handoff_observations;
+        let handoff = handoff.map(|record| exclude_non_sample_handoff(record, &snapshot));
         merge_handoff_observation(&mut completion, &mut observations, handoff.as_ref());
     }
     let transitions = transitions.clone();
@@ -932,5 +933,68 @@ mod tests {
                 "a second claim against the same awaiting node must be rejected"
             );
         });
+    }
+
+    /// Interactive observations are idempotent per attempt and keep earlier turns' samples.
+    #[test]
+    fn handoff_observations_preserve_each_turn_and_update_idempotently() {
+        let mut payload = serde_json::json!({});
+        let mut observations = Vec::new();
+        let first = HandoffRecord::missing("claude_code", 1, "turn-1");
+        merge_handoff_observation(&mut payload, &mut observations, Some(&first));
+        let sections = ora_application::HandoffSections {
+            decisions: "d".into(),
+            verified: "v".into(),
+            dead_ends: "无".into(),
+            assumptions: "无".into(),
+        };
+        let mut second = HandoffRecord::missing("claude_code", 2, "turn-2");
+        second.status = ora_application::HandoffStatus::Submitted;
+        second.sections = Some(sections);
+        second.storage = Some(ora_application::HandoffStorage::Inline);
+        second.chars = Some(10);
+        second.variable_value = Some("canonical".into());
+        merge_handoff_observation(&mut payload, &mut observations, Some(&second));
+        merge_handoff_observation(&mut payload, &mut observations, Some(&second));
+        assert_eq!(observations.len(), 2);
+        assert_eq!(payload["handoff"]["attemptId"], serde_json::json!("turn-2"));
+        assert_eq!(payload["handoffObservations"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            payload["handoffObservations"][0]["status"],
+            serde_json::json!("missing")
+        );
+        assert_eq!(
+            payload["handoffObservations"][1]["status"],
+            serde_json::json!("submitted")
+        );
+    }
+
+    /// Cancelled and provisional turns are excluded from the U1 denominator.
+    #[test]
+    fn cancelled_and_provisional_handoffs_carry_exclusion_reasons() {
+        use super::super::super::completion_snapshot::{
+            StopCause, TurnOrigin, exclude_non_sample_handoff, unknown_completion_snapshot,
+        };
+        let record = HandoffRecord::missing("claude_code", 1, "turn-1");
+        let mut cancelled =
+            unknown_completion_snapshot(false, TurnOrigin::Human, Some(StopCause::UserStopped));
+        cancelled.turn_key = Some(super::super::super::completion_snapshot::TurnKey {
+            user_seq: 1,
+            ended_seq: 2,
+        });
+        assert_eq!(
+            exclude_non_sample_handoff(record.clone(), &cancelled)
+                .excluded_reason
+                .as_deref(),
+            Some("user_stopped")
+        );
+        let mut provisional = unknown_completion_snapshot(true, TurnOrigin::Human, None);
+        provisional.provisional = true;
+        assert_eq!(
+            exclude_non_sample_handoff(record, &provisional)
+                .excluded_reason
+                .as_deref(),
+            Some("turn_unknown")
+        );
     }
 }

@@ -6,7 +6,8 @@
 
 use super::super::completion_snapshot::{
     CompletionMeta, CompletionPolicy, StopCause, TurnOrigin, completion_payload_with_meta,
-    derive_completion_snapshot, unknown_completion_snapshot, with_file_check_warning,
+    derive_completion_snapshot, exclude_non_sample_handoff, unknown_completion_snapshot,
+    with_file_check_warning,
 };
 use super::super::interactive::AgentSignalStore;
 use super::super::transitions::WorkflowRunTransitions;
@@ -110,10 +111,17 @@ pub(super) async fn park_first_interactive_turn(
         // turn_unknown park discards the pending submission and keeps the previous persisted view.
         if snapshot.turn_key.is_some()
             && let Some(record) = handoff
-            && let (serde_json::Value::Object(map), Ok(record)) =
-                (&mut payload, serde_json::to_value(record))
         {
-            map.insert("handoff".to_string(), record);
+            let record = exclude_non_sample_handoff(record, &snapshot);
+            if let (serde_json::Value::Object(map), Ok(value)) =
+                (&mut payload, serde_json::to_value(&record))
+            {
+                map.insert("handoff".to_string(), value.clone());
+                map.insert(
+                    "handoffObservations".to_string(),
+                    serde_json::Value::Array(vec![value]),
+                );
+            }
         }
         transitions
             // The opening turn never auto-accepts (completion-signal ADR D4), so it announces now.

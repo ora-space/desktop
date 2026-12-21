@@ -108,6 +108,7 @@ impl HandoffSubmission {
             sections: Some(self.sections.clone()),
             spill_path: self.spill_path.as_ref().map(|path| path_text(path)),
             variable_value: Some(self.variable_value.clone()),
+            excluded_reason: None,
         }
     }
 }
@@ -315,7 +316,7 @@ impl HandoffStore {
             path: spill_path.clone(),
         };
         state.pending.insert(
-            (entry.node_run_id.clone(), entry.attempt_id.clone()),
+            (entry.node_run_id.clone(), entry.attempt_id),
             HandoffSubmission {
                 sections,
                 text,
@@ -414,6 +415,84 @@ secrets, or tokens.\n</workflow_handoff>"
     }
 }
 
+/// One agent-CLI bucket of U1 handoff observations.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct U1Bucket {
+    pub(crate) submitted: u64,
+    pub(crate) missing: u64,
+    pub(crate) unsupported: u64,
+    pub(crate) excluded: u64,
+}
+
+#[allow(dead_code)]
+impl U1Bucket {
+    /// Compliance rate = submitted / (submitted + missing); unsupported/excluded stay separate.
+    pub(crate) fn compliance_rate(&self) -> Option<f64> {
+        let denominator = self.submitted + self.missing;
+        (denominator > 0).then(|| self.submitted as f64 / denominator as f64)
+    }
+}
+
+/// U1 observations grouped by the frozen `executor.agent_cli` bucket.
+pub(crate) type U1Summary = std::collections::BTreeMap<String, U1Bucket>;
+
+/// Sums per-attempt handoff records, idempotently by stable attempt id.
+pub(crate) fn summarize_handoff_records(
+    records: impl IntoIterator<Item = HandoffRecord>,
+) -> U1Summary {
+    let mut seen = std::collections::HashSet::new();
+    let mut summary = U1Summary::new();
+    for record in records {
+        if !record.attempt_id.is_empty() && !seen.insert(record.attempt_id.clone()) {
+            continue;
+        }
+        let bucket = summary.entry(record.agent_cli.clone()).or_default();
+        if record.excluded_reason.is_some() {
+            bucket.excluded += 1;
+            continue;
+        }
+        match record.status {
+            HandoffStatus::Submitted => bucket.submitted += 1,
+            HandoffStatus::Missing => bucket.missing += 1,
+            HandoffStatus::Unsupported => bucket.unsupported += 1,
+        }
+    }
+    summary
+}
+
+/// Collects locally persisted U1 observations from run/node payloads without telemetry.
+#[allow(dead_code)]
+pub(crate) fn u1_summary(pool: &RepositoryPool) -> U1Summary {
+    let payloads = SqliteWorkflowRunEngineRepository::new(pool.clone())
+        .list_live_handoff_reference_payloads()
+        .unwrap_or_default();
+    let mut records = Vec::new();
+    for payload in payloads {
+        let Ok(value) = serde_json::from_str::<Value>(&payload) else {
+            continue;
+        };
+        // Interactive payloads keep every typed turn's sample in order; `handoff` is the latest
+        // view and would duplicate the final observation.
+        let observations = value
+            .get("handoffObservations")
+            .and_then(Value::as_array)
+            .cloned();
+        if let Some(observations) = observations {
+            for observation in observations {
+                if let Ok(record) = serde_json::from_value::<HandoffRecord>(observation) {
+                    records.push(record);
+                }
+            }
+        } else if let Some(handoff) = value.get("handoff")
+            && let Ok(record) = serde_json::from_value::<HandoffRecord>(handoff.clone())
+        {
+            records.push(record);
+        }
+    }
+    summarize_handoff_records(records)
+}
+
 /// Deletes spilled handoff files that no live run's persisted payload references any more.
 pub(crate) fn prune_orphaned_handoff_files(pool: &RepositoryPool, sessions_root: &Path) {
     let root = handoffs_root(sessions_root);
@@ -488,13 +567,11 @@ fn collect_json_strings(raw: &str, out: &mut Vec<String>) {
     };
     fn walk(value: &Value, out: &mut Vec<String>) {
         match value {
-            Value::String(text) => {
-                if text.contains("node-handoffs") {
-                    for line in text.lines() {
-                        let line = line.trim();
-                        if line.contains("node-handoffs") {
-                            out.push(line.to_string());
-                        }
+            Value::String(text) if text.contains("node-handoffs") => {
+                for line in text.lines() {
+                    let line = line.trim();
+                    if line.contains("node-handoffs") {
+                        out.push(line.to_string());
                     }
                 }
             }
@@ -972,6 +1049,10 @@ mod tests {
         let failed_payload: serde_json::Value =
             serde_json::from_str(failed.payload.as_deref().unwrap()).unwrap();
         assert_eq!(failed_payload["handoff"]["status"], json!("submitted"));
+        assert_eq!(
+            failed_payload["error_detail"]["injects_previous_failure"],
+            json!(true)
+        );
         let run = SqliteWorkflowRunRepository::new(pool3.clone())
             .find_run(&third_run)
             .unwrap()
@@ -1037,5 +1118,68 @@ mod tests {
             !kept.exists(),
             "deleting a run removes its handoff directory"
         );
+    }
+
+    /// U1 aggregates submitted/missing per agent_cli and keeps unsupported/excluded separate.
+    #[test]
+    fn u1_summary_buckets_by_agent_cli_and_excludes_non_samples() {
+        let record =
+            |agent_cli: &str, attempt_id: &str, status: HandoffStatus, excluded: Option<&str>| {
+                let mut record = HandoffRecord::missing(agent_cli, 1, attempt_id);
+                record.status = status;
+                record.excluded_reason = excluded.map(str::to_string);
+                record
+            };
+        let summary = summarize_handoff_records(vec![
+            record("claude_code", "a1", HandoffStatus::Submitted, None),
+            record("claude_code", "a2", HandoffStatus::Missing, None),
+            record("claude_code", "a2", HandoffStatus::Missing, None),
+            record("claude_code", "a3", HandoffStatus::Unsupported, None),
+            record(
+                "claude_code",
+                "a4",
+                HandoffStatus::Missing,
+                Some("cancelled"),
+            ),
+            record("open_code", "b1", HandoffStatus::Submitted, None),
+            record("plugin:acme/agent", "c1", HandoffStatus::Missing, None),
+        ]);
+        let claude = &summary["claude_code"];
+        assert_eq!(
+            (*claude).clone(),
+            U1Bucket {
+                submitted: 1,
+                missing: 1,
+                unsupported: 1,
+                excluded: 1,
+            }
+        );
+        assert_eq!(claude.compliance_rate(), Some(0.5));
+        assert_eq!(summary["open_code"].compliance_rate(), Some(1.0));
+        assert_eq!(summary["plugin:acme/agent"].compliance_rate(), Some(0.0));
+    }
+
+    /// Interactive payloads aggregate from the per-turn observation array without double counting.
+    #[test]
+    fn u1_summary_prefers_interactive_turn_observations() {
+        let payload = json!({
+            "handoff": {
+                "status": "missing", "agentCli": "claude_code", "attempt": 2, "attemptId": "turn-2"
+            },
+            "handoffObservations": [
+                {"status": "submitted", "agentCli": "claude_code", "attempt": 1, "attemptId": "turn-1", "storage": "inline", "chars": 500, "sections": {"decisions":"d","verified":"v","deadEnds":"无","assumptions":"无"}},
+                {"status": "missing", "agentCli": "claude_code", "attempt": 2, "attemptId": "turn-2"}
+            ]
+        });
+        let records = payload["handoffObservations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| serde_json::from_value::<HandoffRecord>(value.clone()).unwrap())
+            .collect::<Vec<_>>();
+        let summary = summarize_handoff_records(records);
+        let bucket = &summary["claude_code"];
+        assert_eq!((bucket.submitted, bucket.missing), (1, 1));
+        assert_eq!(bucket.compliance_rate(), Some(0.5));
     }
 }

@@ -315,6 +315,17 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
             .map_err(engine_repository_error_from_database)
     }
 
+    fn list_node_run_history_in_scope(
+        &self,
+        scope_id: &WorkflowScopeId,
+    ) -> Result<Vec<WorkflowNodeRun>, RepositoryError> {
+        self.pool
+            .with_connection(|connection| {
+                super::workflow_run::list_node_run_history_in_scope(connection, scope_id)
+            })
+            .map_err(engine_repository_error_from_database)
+    }
+
     fn bind_node_run_session(
         &self,
         node_run_id: &WorkflowNodeRunId,

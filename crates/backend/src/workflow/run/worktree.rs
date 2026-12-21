@@ -376,6 +376,27 @@ fn capture_entry(
     }))
 }
 
+/// Computes the observed file changes together with the persisted decidability status.
+///
+/// `recorded` requires a complete (`BaselineScope::Full`) baseline and a successfully captured
+/// current snapshot within the snapshot budget; every other case is `unavailable`.
+pub(crate) fn compute_file_changes_with_status(
+    baseline: Option<&WorktreeBaseline>,
+    current: Option<&BTreeMap<String, Option<WorktreeFile>>>,
+) -> (Vec<FileChange>, &'static str) {
+    let recorded =
+        baseline.is_some_and(|baseline| baseline.scope == BaselineScope::Full) && current.is_some();
+    let changes = compute_file_changes(baseline, current);
+    (
+        changes,
+        if recorded {
+            crate::workflow::run::objective_facts::FILE_CHANGES_RECORDED
+        } else {
+            crate::workflow::run::objective_facts::FILE_CHANGES_UNAVAILABLE
+        },
+    )
+}
+
 /// Diffs the worktree state captured before a node ran against the state after it finished, so
 /// only this node's incremental changes are reported. A missing baseline or current snapshot
 /// yields an empty diff — it is never treated as an empty worktree that makes every file new.
@@ -996,5 +1017,51 @@ mod tests {
         let snapshot = capture_worktree_snapshot(root).expect("capture baseline");
         assert!(snapshot.contains_key("reports/plan.md"));
         assert!(!snapshot.contains_key("reports"));
+    }
+
+    /// Status is recorded only with a full baseline and a captured current snapshot.
+    #[test]
+    fn file_changes_status_requires_a_full_baseline_and_current_snapshot() {
+        use crate::workflow::run::objective_facts::{
+            FILE_CHANGES_RECORDED, FILE_CHANGES_UNAVAILABLE,
+        };
+        let mut files = BTreeMap::new();
+        files.insert("src/a.ts".to_string(), text("one\n"));
+        let mut current = BTreeMap::new();
+        current.insert("src/a.ts".to_string(), text("one\n"));
+        assert_eq!(
+            compute_file_changes_with_status(Some(&full(files.clone())), Some(&current)),
+            (Vec::new(), FILE_CHANGES_RECORDED)
+        );
+        assert_eq!(
+            compute_file_changes_with_status(None, Some(&current)),
+            (Vec::new(), FILE_CHANGES_UNAVAILABLE)
+        );
+        assert_eq!(
+            compute_file_changes_with_status(Some(&full(files.clone())), None),
+            (Vec::new(), FILE_CHANGES_UNAVAILABLE)
+        );
+        let declared = WorktreeBaseline {
+            files: files.clone(),
+            legacy: false,
+            scope: BaselineScope::Declared,
+        };
+        assert_eq!(
+            compute_file_changes_with_status(Some(&declared), Some(&current)),
+            (Vec::new(), FILE_CHANGES_UNAVAILABLE)
+        );
+        let mut changed = current;
+        changed.insert("src/a.ts".to_string(), text("one\ntwo\n"));
+        let (changes, status) =
+            compute_file_changes_with_status(Some(&full(files)), Some(&changed));
+        assert_eq!(status, FILE_CHANGES_RECORDED);
+        assert_eq!(
+            changes,
+            vec![FileChange {
+                path: "src/a.ts".to_string(),
+                additions: 1,
+                deletions: 0
+            }]
+        );
     }
 }

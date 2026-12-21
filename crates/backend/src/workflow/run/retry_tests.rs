@@ -282,9 +282,11 @@ impl Harness {
             graph_json: &context.graph_json,
             run_input: None,
             node_runs: &[],
+            node_run_history: &[],
             required_skills: &[],
             locale: payload.locale,
             previous_failure: injected.as_ref(),
+            retry_handoff: None,
         })
         .into_iter()
         .filter_map(|block| match block {

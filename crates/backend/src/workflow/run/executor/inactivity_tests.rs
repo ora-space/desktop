@@ -161,6 +161,7 @@ fn assert_unavailable_start_retries(criteria: Option<&str>) {
                 &node_run.scope_id,
                 &payload.variable_pool,
                 &mut None,
+                &mut None,
                 #[cfg(feature = "test-support")]
                 &owner_stream_drop,
             )

@@ -249,6 +249,8 @@ pub struct NodeFailure {
     pub condition_input: Option<WorkflowVariablePool>,
     /// Sealed per-attempt handoff observation for handoff-enabled Agent attempts.
     pub handoff: Option<HandoffRecord>,
+    /// Whether this attempt's file changes were `recorded` or `unavailable`.
+    pub file_changes_status: Option<String>,
 }
 
 impl NodeFailure {
@@ -295,6 +297,7 @@ impl NodeFailure {
             condition_input: None,
             script_system_outputs: None,
             handoff: None,
+            file_changes_status: None,
         }
     }
 
@@ -322,6 +325,14 @@ impl NodeFailure {
     /// Attaches the sealed handoff observation recorded for this attempt.
     pub fn with_handoff(self, handoff: Option<HandoffRecord>) -> Self {
         Self { handoff, ..self }
+    }
+
+    /// Attaches the file-change decidability status for this attempt.
+    pub fn with_file_changes_status(self, status: impl Into<String>) -> Self {
+        Self {
+            file_changes_status: Some(status.into()),
+            ..self
+        }
     }
 }
 

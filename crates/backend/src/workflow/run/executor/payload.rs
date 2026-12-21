@@ -67,8 +67,20 @@ pub(super) fn report_outcome(
         // An interactive node parked at `Pending` reports nothing; the human drives completion.
         return;
     };
-    let attach_handoff =
-        |failure: NodeFailure| -> NodeFailure { failure.with_handoff(handoff.clone()) };
+    let file_changes_status = payload_patch
+        .as_ref()
+        .and_then(|patch| patch.get("file_changes_status"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let attach_failure = |failure: NodeFailure| -> NodeFailure {
+        let mut failure = failure
+            .with_handoff(handoff.clone())
+            .with_file_changes(file_changes.clone());
+        if let Some(status) = file_changes_status.clone() {
+            failure = failure.with_file_changes_status(status);
+        }
+        failure
+    };
     if let Some(reason) = completion_stop_reason(stop_reason) {
         let mut payload_patch = payload_patch;
         if let Some(record) = &handoff {
@@ -98,7 +110,7 @@ pub(super) fn report_outcome(
         StopReason::Refusal => callback.fail_node(
             run_id,
             node_run_id,
-            attach_handoff(
+            attach_failure(
                 NodeFailure::new(NodeFailureKind::AgentRefusal, "agent refused the request")
                     .with_output(output),
             ),
@@ -112,7 +124,7 @@ pub(super) fn report_outcome(
         _ => callback.fail_node(
             run_id,
             node_run_id,
-            attach_handoff(
+            attach_failure(
                 NodeFailure::new(
                     NodeFailureKind::UnknownStopReason,
                     "agent stopped for a reason this Ora version does not recognize",
