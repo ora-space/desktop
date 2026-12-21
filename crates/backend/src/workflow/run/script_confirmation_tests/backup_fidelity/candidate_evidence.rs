@@ -122,10 +122,20 @@ fn assert_unpublished_candidate_rejected(
     let previous_target = f.git(&["symbolic-ref", "--no-recurse", alias]);
     let before = f.detail();
     let index = std::fs::read(f.root.join(".git/index")).unwrap();
-    assert!(restore(f, candidate, confirmation.clone()).is_err());
-    // The old token must not authorize restoring the old source under a different requested oid.
+    // Neither an exact candidate token nor the current old-source token can authorize a
+    // candidate restore. A later byte-verification or confirmation error would not prove
+    // that the source qualification gate actually rejected the request.
     let old_confirmation = preview(f, old).unwrap().confirmation;
-    assert!(restore(f, candidate, old_confirmation).is_err());
+    for attempted in [confirmation.clone(), old_confirmation] {
+        let error = restore(f, candidate, attempted).unwrap_err();
+        assert!(
+            matches!(
+                error.public_error(),
+                PublicError::WorkflowRunNotResumable(params) if params.pre_rollback_checkpoint.is_none()
+            ),
+            "{error:?}"
+        );
+    }
     assert!(preview(f, candidate).is_err());
     assert_eq!(f.detail(), before);
     assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
