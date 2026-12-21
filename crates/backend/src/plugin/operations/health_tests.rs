@@ -969,12 +969,13 @@ fn fake_mcp_stdio_server() {
     if mode == "stderr-secret-exit" {
         let env_token = std::env::var("ORA_FIXTURE_TOKEN").unwrap_or_default();
         let short_pin = std::env::var("ORA_FIXTURE_SHORT").unwrap_or_default();
+        let numeric_pin = std::env::var("ORA_FIXTURE_NUMERIC").unwrap_or_default();
         let arg_token = std::env::args()
             .find(|arg| arg.starts_with("arg-token="))
             .unwrap_or_default();
         let _ = writeln!(
             std::io::stderr(),
-            "startup failed: env={env_token} arg={arg_token} short={short_pin} reason=missing-endpoint"
+            "startup failed: env={env_token} arg={arg_token} short={short_pin} pin={numeric_pin} reason=missing-endpoint"
         );
         let _ = std::io::stderr().flush();
         std::process::exit(1);
@@ -1317,6 +1318,13 @@ const STDERR_SECRET_EXIT_STDIO_CONFIG: &str = r#"{
             "description": "Short credential value",
             "required": true,
             "secret": true
+        },
+        "numericPin": {
+            "type": "number",
+            "title": "Numeric PIN",
+            "description": "Numeric credential value",
+            "required": true,
+            "secret": true
         }
     },
     "transport": {
@@ -1330,7 +1338,8 @@ const STDERR_SECRET_EXIT_STDIO_CONFIG: &str = r#"{
         ],
         "env": {
             "ORA_FIXTURE_TOKEN": { "setting": "apiKey", "prefix": "Bearer " },
-            "ORA_FIXTURE_SHORT": { "setting": "shortPin" }
+            "ORA_FIXTURE_SHORT": { "setting": "shortPin" },
+            "ORA_FIXTURE_NUMERIC": { "setting": "numericPin" }
         }
     }
 }"#;
@@ -1470,6 +1479,10 @@ fn save_and_manual_stdio_failures_log_redacted_diagnostics_and_keep_dtos_clean()
                                     "shortPin".to_string(),
                                     PluginSettingValue::String("p1n42".into()),
                                 ),
+                                (
+                                    "numericPin".to_string(),
+                                    PluginSettingValue::Number(987654321.0),
+                                ),
                             ]),
                             preserve_setting_ids: Vec::new(),
                         })
@@ -1564,6 +1577,7 @@ fn save_and_manual_stdio_failures_log_redacted_diagnostics_and_keep_dtos_clean()
         "Bearer ora-secret-value-98765",
         "arg-token=ora-secret-value-98765",
         "p1n42",
+        "987654321",
     ] {
         assert!(
             !recorded.contains(forbidden),
@@ -1578,6 +1592,7 @@ fn save_and_manual_stdio_failures_log_redacted_diagnostics_and_keep_dtos_clean()
         for forbidden in [
             "ora-secret-value-98765",
             "p1n42",
+            "987654321",
             "startup failed",
             "missing-endpoint",
             "[REDACTED]",

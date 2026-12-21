@@ -103,6 +103,13 @@ pub(super) fn redact_probe_diagnostics(
     let exit_code_hex = diagnostics.exit_code_hex();
     let stderr_tail = diagnostics.stderr_tail.and_then(|mut tail| {
         let redactions = build_member_redactions(member)?;
+        // A truncated ring tail can start inside a Setting value the matcher can no longer
+        // recognize. Bound values never contain control characters, so dropping the first partial
+        // line removes any such suffix; with no newline the whole tail is discarded.
+        if diagnostics.stderr_truncated && !redactions.is_empty() {
+            let line_start = tail.find('\n')? + 1;
+            tail.drain(..line_start);
+        }
         redactions.redact_text(&mut tail);
         Some(tail)
     });
@@ -119,17 +126,19 @@ pub(super) fn redact_probe_diagnostics(
     }
 }
 
-/// Builds a redaction matcher covering every non-empty string Setting value for `member` as well
-/// as each rendered `prefix + value + suffix` fragment produced by Setting transport bindings.
+/// Builds a redaction matcher covering every non-empty Setting value for `member` in the same
+/// runtime text form transport bindings use, as well as each rendered `prefix + value + suffix`
+/// fragment. Bare booleans are excluded: `true`/`false` are not credentials and matching them
+/// would erase ordinary words from diagnostic output.
 fn build_member_redactions(member: &EligibleMcpMember) -> Option<Redactions> {
     let mut values = BTreeSet::new();
-    // Include all non-empty string Setting values (including short values below the global plugin
-    // log threshold) so no Setting value can leak via a probe stderr snippet.
+    // Include all non-empty Setting runtime values (strings, numbers, including short values below
+    // the global plugin log threshold) so no Setting value can leak via a probe stderr snippet.
     for value in member.values.values() {
-        if let SettingValue::String(raw) = value
-            && !raw.is_empty()
-        {
-            values.insert(raw.clone());
+        let raw = value.as_runtime_text();
+        // A bare `true`/`false` is no credential, and matching it would mangle ordinary output.
+        if !matches!(value, SettingValue::Boolean(_)) && !raw.is_empty() {
+            values.insert(raw);
         }
     }
 
@@ -149,11 +158,13 @@ fn build_member_redactions(member: &EligibleMcpMember) -> Option<Redactions> {
     };
     for expression in expressions {
         if let McpValueExpression::Setting { id, prefix, suffix } = expression
-            && let Some(SettingValue::String(raw)) = member.values.get(id)
-            && !raw.is_empty()
-            && (!prefix.is_empty() || !suffix.is_empty())
+            && let Some(value) = member.values.get(id)
+            && !matches!(value, SettingValue::Boolean(_))
         {
-            values.insert(format!("{prefix}{raw}{suffix}"));
+            let raw = value.as_runtime_text();
+            if !raw.is_empty() && (!prefix.is_empty() || !suffix.is_empty()) {
+                values.insert(format!("{prefix}{raw}{suffix}"));
+            }
         }
     }
 

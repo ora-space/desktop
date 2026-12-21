@@ -1080,6 +1080,140 @@ fn redact_probe_diagnostics_scrubs_settings_short_values_and_bound_wrappers() {
     }
 }
 
+/// A truncated ring tail drops its partial first line before redaction, while complete lines keep
+/// their diagnostics and untruncated tails keep the first line.
+#[test]
+fn redact_probe_diagnostics_drops_partial_first_line_after_truncation() {
+    let fixture = Fixture::new();
+    let configuration = CompiledMcpConfiguration {
+        schema_version: 1,
+        settings: None,
+        transport: McpTransport::Stdio(McpStdioTransport {
+            command: PortableRelativePath::parse("assets/server").expect("command"),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        }),
+    };
+    let member = super::EligibleMcpMember {
+        candidate: candidate(
+            "truncate-tool",
+            Version::new(1, 0, 0),
+            &fixture.package_root,
+            configuration,
+        ),
+        configuration_revision: 1,
+        values: BTreeMap::from([(
+            "apiKey".to_string(),
+            SettingValue::String("secret-tail-value-12345".into()),
+        )]),
+    };
+    let diagnostics = |tail: &str, truncated: bool| ora_utils::mcp::ProbeDiagnostics {
+        phase: Some(ora_utils::mcp::ProbePhase::Initialize),
+        operation: Some(ora_utils::mcp::ProbeOperation::Eof),
+        io_error_kind: Some(std::io::ErrorKind::UnexpectedEof),
+        process_exited: Some(true),
+        exit_code: Some(1),
+        killed_by_host: Some(false),
+        stderr_tail: Some(tail.to_string()),
+        stderr_truncated: truncated,
+    };
+
+    let truncated = super::probe::redact_probe_diagnostics(
+        &member,
+        diagnostics(
+            "alue-12345\nsecond line raw=secret-tail-value-12345 clue=kept",
+            true,
+        ),
+    );
+    let tail = truncated.stderr_tail.expect("complete line kept");
+    assert!(tail.starts_with("second line"), "{tail}");
+    assert!(tail.contains("[REDACTED]"), "{tail}");
+    assert!(tail.contains("clue=kept"), "{tail}");
+    assert!(!tail.contains("alue-12345"), "partial line leaked: {tail}");
+    assert!(
+        !tail.contains("secret-tail-value-12345"),
+        "secret leaked: {tail}"
+    );
+
+    let single_line =
+        super::probe::redact_probe_diagnostics(&member, diagnostics("alue-12345-no-newline", true));
+    assert_eq!(single_line.stderr_tail, None);
+
+    let untruncated = super::probe::redact_probe_diagnostics(
+        &member,
+        diagnostics("first raw=secret-tail-value-12345 clue=kept", false),
+    );
+    let tail = untruncated.stderr_tail.expect("untruncated tail kept");
+    assert!(tail.starts_with("first "), "{tail}");
+    assert!(!tail.contains("secret-tail-value-12345"), "{tail}");
+}
+
+/// Number Setting values are redacted in both raw and bound forms; bare booleans stay readable.
+#[test]
+fn redact_probe_diagnostics_scrubs_numeric_settings_and_keeps_booleans() {
+    let fixture = Fixture::new();
+    let configuration = CompiledMcpConfiguration {
+        schema_version: 1,
+        settings: None,
+        transport: McpTransport::Stdio(McpStdioTransport {
+            command: PortableRelativePath::parse("assets/server").expect("command"),
+            args: vec![ora_plugin_config::McpArgument::Value(
+                McpValueExpression::Setting {
+                    id: "pin".to_string(),
+                    prefix: "--pin=".to_string(),
+                    suffix: ":end".to_string(),
+                },
+            )],
+            env: BTreeMap::from([(
+                "FLAG".to_string(),
+                McpValueExpression::Setting {
+                    id: "verbose".to_string(),
+                    prefix: String::new(),
+                    suffix: String::new(),
+                },
+            )]),
+        }),
+    };
+    let member = super::EligibleMcpMember {
+        candidate: candidate(
+            "numeric-tool",
+            Version::new(1, 0, 0),
+            &fixture.package_root,
+            configuration,
+        ),
+        configuration_revision: 1,
+        values: BTreeMap::from([
+            ("pin".to_string(), SettingValue::Number(987654321u64.into())),
+            ("verbose".to_string(), SettingValue::Boolean(true)),
+        ]),
+    };
+
+    let redacted = super::probe::redact_probe_diagnostics(
+        &member,
+        ora_utils::mcp::ProbeDiagnostics {
+            phase: Some(ora_utils::mcp::ProbePhase::Initialize),
+            operation: Some(ora_utils::mcp::ProbeOperation::Eof),
+            io_error_kind: Some(std::io::ErrorKind::UnexpectedEof),
+            process_exited: Some(true),
+            exit_code: Some(1),
+            killed_by_host: Some(false),
+            stderr_tail: Some(
+                "bad pin=987654321 wrapped=--pin=987654321 flag=true other=true clue=kept"
+                    .to_string(),
+            ),
+            stderr_truncated: false,
+        },
+    );
+    let tail = redacted.stderr_tail.expect("redacted stderr tail");
+    assert!(tail.contains("clue=kept"), "{tail}");
+    assert!(tail.contains("[REDACTED]"), "{tail}");
+    assert!(tail.contains("flag=true"), "{tail}");
+    assert!(tail.contains("other=true"), "{tail}");
+    for forbidden in ["987654321", "--pin=987654321"] {
+        assert!(!tail.contains(forbidden), "leaked {forbidden}: {tail}");
+    }
+}
+
 /// One captured tracing event with its level and rendered field lines.
 #[derive(Clone, Debug)]
 struct RecordedEvent {
