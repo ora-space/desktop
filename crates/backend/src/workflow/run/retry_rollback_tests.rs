@@ -469,6 +469,107 @@ fn a_cancel_during_the_wait_keeps_both_rollback_modes_for_the_replaced_attempt()
     }
 }
 
+/// Cancelling a parked task verdict must carry its candidate changes into node-files rollback.
+#[test]
+fn cancelling_blocked_agent_preserves_candidate_files_for_rollback() {
+    let mut graph: serde_json::Value = serde_json::from_str(&linear(retry(false, 0, 0))).unwrap();
+    let config = &mut graph["nodes"][1]["data"]["agentConfig"];
+    config["schemaVersion"] = serde_json::json!(5);
+    config["failureBlock"] = serde_json::json!({"criteria": "checks pass"});
+    let h = Harness::start(&graph.to_string());
+    let root = seeded_workspace(&h);
+    let attempt = h.running("a");
+    checkpoint(&h, &root, &attempt);
+    write(&root, "f1.txt", "changed\n");
+    write(&root, "added.txt", "new\n");
+    std::fs::remove_file(root.join("f2.txt")).unwrap();
+    let file_changes = serde_json::json!([
+        {"path": "f1.txt", "additions": 1, "deletions": 1},
+        {"path": "added.txt", "additions": 1, "deletions": 0},
+        {"path": "f2.txt", "additions": 0, "deletions": 1}
+    ]);
+    ora_db::SqliteWorkflowRunEngineRepository::new(h.pool.clone())
+        .park_node_run(
+            &attempt.id,
+            &serde_json::json!({
+                "taskVerdict": {"status": "failed", "reason": "checks failed"},
+                "blockedOutcome": {"output": "candidate", "outputContractSatisfied": true,
+                    "stopReason": "end_turn", "fileChanges": file_changes}
+            }),
+            50,
+        )
+        .unwrap();
+    h.set_now(60);
+    assert_eq!(
+        h.engine.cancel(&h.run_id).unwrap(),
+        ora_application::CancelWorkflowRunResult::Cancelled
+    );
+    let row = h.rows_of("a").pop().unwrap();
+    assert_eq!(row.status, ora_domain::WorkflowNodeStatus::Cancelled);
+    let payload: serde_json::Value = serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+    assert_eq!(payload["file_changes"], file_changes);
+    assert_eq!(
+        h.engine.cancel(&h.run_id).unwrap(),
+        ora_application::CancelWorkflowRunResult::NotActive
+    );
+
+    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    apply_rollback(
+        &root,
+        &plan,
+        ResumeRollbackMode::NodeFiles,
+        &h.run_id,
+        PRE_ROLLBACK_NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            read(&root, "f1.txt"),
+            read(&root, "f2.txt"),
+            root.join("added.txt").exists()
+        ),
+        ("f1 orig\n".to_string(), "f2 orig\n".to_string(), false)
+    );
+}
+
+/// Cancellation preserves each independent parked attempt's own file history.
+#[test]
+fn cancelling_multiple_blocked_agents_preserves_each_attempt() {
+    let config =
+        serde_json::json!({"schemaVersion": 5, "failureBlock": {"criteria": "checks pass"}});
+    let h = Harness::start(&siblings(config.clone(), config));
+    let repository = ora_db::SqliteWorkflowRunEngineRepository::new(h.pool.clone());
+    for (node_id, path) in [("a", "a.txt"), ("b", "b.txt")] {
+        let node = h.running(node_id);
+        repository
+            .park_node_run(
+                &node.id,
+                &serde_json::json!({
+                    "taskVerdict": {"status": "missing"},
+                    "blockedOutcome": {"outputContractSatisfied": true, "stopReason": "end_turn",
+                        "fileChanges": [{"path": path, "additions": 1, "deletions": 0}]}
+                }),
+                50,
+            )
+            .unwrap();
+    }
+    h.set_now(60);
+    assert_eq!(
+        h.engine.cancel(&h.run_id).unwrap(),
+        ora_application::CancelWorkflowRunResult::Cancelled
+    );
+    for (node_id, path) in [("a", "a.txt"), ("b", "b.txt")] {
+        let row = h.rows_of(node_id).pop().unwrap();
+        assert_eq!(row.status, ora_domain::WorkflowNodeStatus::Cancelled);
+        let payload: serde_json::Value =
+            serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload["file_changes"],
+            serde_json::json!([{"path": path, "additions": 1, "deletions": 0}])
+        );
+    }
+}
+
 /// Every retry appends the attempt it replaces to `payload.retry_chain`, oldest first, and the
 /// chain survives the attempt's own failure; a manual resume starts an empty chain.
 #[test]
