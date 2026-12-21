@@ -268,7 +268,7 @@ impl Drop for ScriptAttemptGuard {
 
 impl ScriptAttemptRegistry {
     #[cfg(test)]
-    pub(super) fn is_empty(&self) -> bool {
+    pub(in crate::workflow::run) fn is_empty(&self) -> bool {
         self.attempts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

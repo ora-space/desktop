@@ -785,7 +785,9 @@ fn real_executor_run_cancel_stops_script_tree_does_not_report_failure_and_fences
             now,
         )
         .unwrap();
-        let guard = runs.script_attempts_for_test().register(fake_script_id);
+        let guard = runs
+            .script_attempts_for_test()
+            .register(fake_script_id.clone());
         let cancel_token = guard.cancel_token();
         let driver = tokio::spawn(async move {
             cancel_token.cancelled().await;
@@ -841,6 +843,23 @@ fn real_executor_run_cancel_stops_script_tree_does_not_report_failure_and_fences
         assert!(
             format!("{resume_err:?}").contains("teardown was not confirmed"),
             "unexpected resume error: {resume_err:?}"
+        );
+        let debug_err = runs
+            .debug_preview(ora_contracts::PreviewWorkflowDebugRequest {
+                run_id: run2_id,
+                selection: ora_contracts::WorkflowDebugSelection::NodeRunId(
+                    fake_script_id.to_string(),
+                ),
+                base_revision: 0,
+                patch: vec![ora_contracts::WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/source".into(),
+                    value: json!({"kind":"inline","code":"function main(){return {};}"}),
+                }],
+            })
+            .expect_err("free worktree must not bypass the ordinary cancel fence");
+        assert_eq!(
+            debug_err.public_error().code(),
+            "workflow_run_cancel_teardown_unconfirmed"
         );
     });
 }

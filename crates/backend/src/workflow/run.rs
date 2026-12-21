@@ -18,7 +18,7 @@ pub(crate) mod interactive;
 mod iteration_tests;
 mod last_failure;
 #[cfg(test)]
-mod late_cancel_tests;
+pub(crate) mod late_cancel_tests;
 #[cfg(test)]
 mod loop_exit_tests;
 #[cfg(test)]
