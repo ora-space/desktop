@@ -194,9 +194,32 @@ fn orphan_restart_keeps_blocked_agent_without_interrupted_work() {
     );
 }
 
-/// A parked candidate may contain a kept sibling's file, whose ownership is ambiguous.
+/// Restart settlement retains the candidate but must not roll back a successful sibling's files.
 #[test]
 fn orphan_restart_cannot_roll_back_successful_sibling_files() {
+    assert_settled_blocked_agent_keeps_sibling(|h, interrupted| {
+        super::recovery::sweep_one_run(&h.repository(), &h.run_id, 70).unwrap();
+        assert_eq!(
+            Harness::error_detail(&h.rows_of(&interrupted.node_id).pop().unwrap())["kind"],
+            "interrupted_by_restart"
+        );
+    });
+}
+
+/// Ordinary parallel failure settlement has the same shared candidate ownership ambiguity.
+#[test]
+fn parallel_failure_cannot_roll_back_successful_sibling_files() {
+    assert_settled_blocked_agent_keeps_sibling(|h, interrupted| {
+        h.fail(&interrupted.id, NodeFailureKind::Session, 70);
+        assert_eq!(
+            Harness::error_detail(&h.rows_of("a").pop().unwrap())["kind"],
+            "task_verdict_failed"
+        );
+    });
+}
+
+/// A parked candidate may contain a kept sibling's file, whose ownership is ambiguous.
+fn assert_settled_blocked_agent_keeps_sibling(settle: impl FnOnce(&Harness, &WorkflowNodeRun)) {
     let config = serde_json::json!({"schemaVersion":5,"failureBlock":{"criteria":"checks pass"}});
     let mut graph: serde_json::Value =
         serde_json::from_str(&siblings(config, retry(false, 0, 0))).unwrap();
@@ -225,7 +248,8 @@ fn orphan_restart_cannot_roll_back_successful_sibling_files() {
             {"path":"sibling.txt","additions":1,"deletions":0}
         ]}
     }), 60).unwrap();
-    super::recovery::sweep_one_run(&repository, &h.run_id, 70).unwrap();
+    settle(&h, &interrupted);
+    assert_eq!(h.run().status, WorkflowRunStatus::Failed);
 
     let preview = preview(&h.pool, &root, &h.run_id).unwrap();
     assert_eq!(
@@ -301,13 +325,13 @@ fn orphan_restart_cannot_roll_back_another_run_in_shared_workspace() {
         "blockedOutcome":{"outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[{"path":"other-run.txt","additions":1,"deletions":0}]}
     }), 70).unwrap();
     super::recovery::sweep_one_run(&engine_repo, &h.run_id, 80).unwrap();
-    let preview = preview(&h.pool, &root, &h.run_id).unwrap();
+    let before_delete = preview(&h.pool, &root, &h.run_id).unwrap();
     assert_eq!(
         (
-            preview.resumable,
-            preview.node_files_available,
-            preview.node_files_unavailable_reason.as_deref(),
-            preview.checkpoint_available
+            before_delete.resumable,
+            before_delete.node_files_available,
+            before_delete.node_files_unavailable_reason.as_deref(),
+            before_delete.checkpoint_available
         ),
         (true, false, Some("ambiguous_parallel_file_changes"), false)
     );
@@ -323,6 +347,27 @@ fn orphan_restart_cannot_roll_back_another_run_in_shared_workspace() {
         repo.find_run(&other.id).unwrap().unwrap().status,
         WorkflowRunStatus::Succeeded
     );
+    // Removing history must not remove the other run's on-disk ownership restrictions.
+    repo.soft_delete_run(&other.id, 90).unwrap();
+    assert!(repo.find_run(&other.id).unwrap().is_none());
+    let after_delete = preview(&h.pool, &root, &h.run_id).unwrap();
+    assert_eq!(
+        (
+            after_delete.resumable,
+            after_delete.node_files_available,
+            after_delete.node_files_unavailable_reason.as_deref(),
+            after_delete.checkpoint_available
+        ),
+        (true, false, Some("ambiguous_parallel_file_changes"), false)
+    );
+    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    for mode in [
+        ResumeRollbackMode::NodeFiles,
+        ResumeRollbackMode::Checkpoint,
+    ] {
+        assert!(apply_rollback(&root, &plan, mode, &h.run_id, PRE_ROLLBACK_NOW).is_err());
+    }
+    assert_eq!(read(&root, "other-run.txt"), "other run succeeded\n");
 }
 
 /// `(node_id, started_at, checkpoint, node_file_changes paths)` of every failed node.
