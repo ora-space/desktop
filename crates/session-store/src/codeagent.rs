@@ -489,9 +489,22 @@ fn list_sessions_with_budget_inner<F: FnMut(&Path)>(
         // Charge the bytes actually consumed, not the admission estimate: a file that grows
         // between the estimate and the scan can never push the total past the budget.
         let (summary, consumed) =
-            summarize_inner(&path, total_budget.saturating_sub(spent), || {
+            match summarize_inner(&path, total_budget.saturating_sub(spent), || {
                 after_open(&path)
-            })?;
+            }) {
+                Ok(result) => result,
+                // A session the external agent removed after enumeration (or between a
+                // windowed file's head open and its tail reopen) is simply gone: skip it but
+                // still charge its admission estimate so budget accounting stays conservative
+                // (circus#2309). Other I/O errors remain fatal.
+                Err(SessionStoreError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    spent = spent.saturating_add(charge);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
         spent = spent.saturating_add(consumed);
         if let Some(summary) = summary {
             summaries.push(summary);
@@ -1799,6 +1812,94 @@ mod tests {
         assert!(!deleted.exists());
         assert!(!renamed.exists());
         assert!(moved.exists());
+        assert!(survivor.exists());
+    }
+
+    /// A session deleted after enumeration but before its turn is skipped instead of failing
+    /// the whole list, and the other sessions still show (circus#2309).
+    #[test]
+    fn list_skips_session_deleted_before_its_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("C--Users-dev");
+        let pending = project.join("z_pending.jsonl");
+        let survivor = project.join("m_survivor.jsonl");
+        let trigger = project.join("a_trigger.jsonl");
+        for (path, id) in [
+            (&pending, "pending"),
+            (&survivor, "survivor"),
+            (&trigger, "trigger"),
+        ] {
+            let line = format!(
+                r#"{{"type":"user","uuid":"u1","cwd":"C:\\Users\\dev","timestamp":"2026-12-14T15:00:00+08:00","isUserPrompt":true,"message":{{"role":"user","content":"{id} question"}}}}"#
+            );
+            write(path, &[&line]);
+        }
+        let pending_hook = pending.clone();
+        let trigger_hook = trigger.clone();
+        let read = super::list_sessions_with_budget_and_hook(
+            root.path(),
+            MAX_LIST_SCAN_TOTAL_BYTES,
+            move |path| {
+                if path == trigger_hook.as_path() {
+                    std::fs::remove_file(&pending_hook).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(!read.truncated);
+        let mut ids: Vec<&str> = read
+            .sessions
+            .iter()
+            .map(|summary| summary.native_session_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["a_trigger", "m_survivor"]);
+        assert!(!pending.exists());
+        assert!(survivor.exists());
+        assert!(trigger.exists());
+    }
+
+    /// A windowed session deleted after its head window opens is skipped instead of failing
+    /// the list: the tail reopen sees NotFound and the remaining sessions still show
+    /// (circus#2309).
+    #[test]
+    fn list_skips_windowed_session_deleted_after_head_open() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("C--Users-dev");
+        let survivor = project.join("survivor.jsonl");
+        let large = project.join("large.jsonl");
+        let prompt = |id: &str| {
+            format!(
+                r#"{{"type":"user","uuid":"u1","cwd":"C:\\Users\\dev","timestamp":"2026-12-14T15:00:00+08:00","isUserPrompt":true,"message":{{"role":"user","content":"{id} question"}}}}"#
+            )
+        };
+        write(&survivor, &[&prompt("survivor")]);
+        let mut body = prompt("large");
+        body.push('\n');
+        body.push_str(r#"{"type":"progress","text":""#);
+        body.push_str(&"x".repeat((MAX_LIST_SCAN_FILE_BYTES as usize) + 1024));
+        body.push_str("\"}\n");
+        assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+        std::fs::write(&large, body).unwrap();
+        let large_hook = large.clone();
+        let read = super::list_sessions_with_budget_and_hook(
+            root.path(),
+            MAX_LIST_SCAN_TOTAL_BYTES,
+            move |path| {
+                if path == large_hook.as_path() {
+                    std::fs::remove_file(path).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(!read.truncated);
+        assert_eq!(read.sessions.len(), 1);
+        assert_eq!(read.sessions[0].native_session_id, "survivor");
+        assert_eq!(
+            read.sessions[0].first_prompt.as_deref(),
+            Some("survivor question")
+        );
+        assert!(!large.exists());
         assert!(survivor.exists());
     }
 

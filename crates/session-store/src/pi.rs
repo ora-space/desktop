@@ -719,9 +719,21 @@ fn list_sessions_with_budget_inner<F: FnMut(&Path)>(
             break;
         }
         let (summary, consumed) =
-            summarize_with_budget(&path, total_budget.saturating_sub(spent), || {
+            match summarize_with_budget(&path, total_budget.saturating_sub(spent), || {
                 after_open(&path)
-            })?;
+            }) {
+                Ok(result) => result,
+                // A session the external agent removed after enumeration is simply gone: skip it
+                // but still charge its admission estimate so budget accounting stays conservative
+                // (circus#2309). Other I/O errors remain fatal.
+                Err(SessionStoreError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    spent = spent.saturating_add(charge);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
         spent = spent.saturating_add(consumed);
         if let Some(summary) = summary {
             summaries.push(summary);
@@ -1475,6 +1487,55 @@ mod tests {
         assert!(!renamed.exists());
         assert!(moved.exists());
         assert!(survivor.exists());
+    }
+
+    /// A session deleted after enumeration but before its turn is skipped instead of failing
+    /// the whole list, and the other sessions still show (circus#2309).
+    #[test]
+    fn list_skips_session_deleted_before_its_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        let pending = project.join("2026-01-01T00-00-00-002Z_pending.jsonl");
+        let survivor = project.join("2026-01-01T00-00-00-001Z_survivor.jsonl");
+        let trigger = project.join("2026-01-01T00-00-00-000Z_trigger.jsonl");
+        for (path, id) in [
+            (&pending, "pending"),
+            (&survivor, "survivor"),
+            (&trigger, "trigger"),
+        ] {
+            let body = format!(
+                concat!(
+                    "{{\"type\":\"session\",\"version\":3,\"id\":\"{id}\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"cwd\":\"C:\\\\repo\"}}\n",
+                    "{{\"type\":\"message\",\"id\":\"u1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"{id} question\"}}]}}}}\n",
+                ),
+                id = id
+            );
+            std::fs::write(path, body).unwrap();
+        }
+        let pending_hook = pending.clone();
+        let trigger_hook = trigger.clone();
+        let read = super::list_sessions_with_budget_and_hook(
+            dir.path(),
+            MAX_LIST_SCAN_TOTAL_BYTES,
+            move |path| {
+                if path == trigger_hook.as_path() {
+                    std::fs::remove_file(&pending_hook).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(!read.truncated);
+        let mut ids: Vec<&str> = read
+            .sessions
+            .iter()
+            .map(|summary| summary.native_session_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["survivor", "trigger"]);
+        assert!(!pending.exists());
+        assert!(survivor.exists());
+        assert!(trigger.exists());
     }
 
     /// Directories named `*.jsonl` under the Pi root or project folders are safely skipped.
