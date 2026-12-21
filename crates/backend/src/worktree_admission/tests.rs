@@ -58,6 +58,32 @@ fn real_worktree_identity_and_ancestor_removal_conflict() {
     let admission = WorktreeAdmission::default();
     let a = admission.try_shared(parent_region, holder("a")).unwrap();
     let b = admission.try_exclusive(nested_region, holder("b")).unwrap();
+    let shared_parent = WorktreeRegion::resolve(&root).unwrap();
+    let unrelated_subtree = WorktreeRegion::subtree(&child).unwrap();
+    assert!(
+        admission
+            .try_file_mutation(
+                vec![shared_parent.clone()],
+                Some(unrelated_subtree),
+                holder("move-ordinary-directory")
+            )
+            .is_ok()
+    );
+    let nested_subtree = WorktreeRegion::subtree(&nested).unwrap();
+    let denied = admission
+        .try_file_mutation(
+            vec![shared_parent.clone()],
+            Some(nested_subtree),
+            holder("move-nested-checkout"),
+        )
+        .unwrap_err();
+    assert_eq!(denied.holders, vec![holder("b")]);
+    assert!(nested.is_dir());
+    assert!(
+        admission
+            .try_shared(shared_parent, holder("another-shared-run"))
+            .is_ok()
+    );
     assert_eq!(
         admission
             .try_exclusive(alias_region, holder("c"))
@@ -79,6 +105,43 @@ fn real_worktree_identity_and_ancestor_removal_conflict() {
             .try_exclusive(WorktreeRegion::directory(&root).unwrap(), holder("remove"))
             .is_ok()
     );
+}
+
+/// Old reaper generations block exclusive operations without blocking an ordinary shared run.
+#[test]
+fn worktree_admission_waits_for_all_old_reaper_generations() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path().join("reaper-generations");
+    std::fs::create_dir(&directory).unwrap();
+    let first =
+        ora_utils::fs::ExclusiveFileLock::try_acquire(&directory.join("generation-first.lock"))
+            .unwrap();
+    let second =
+        ora_utils::fs::ExclusiveFileLock::try_acquire(&directory.join("generation-second.lock"))
+            .unwrap();
+    let admission =
+        WorktreeAdmission::default().with_previous_generations(temp.path().to_path_buf());
+    let root = WorktreeRegion::directory(temp.path()).unwrap();
+    assert!(admission.try_shared(root.clone(), holder("run")).is_ok());
+    assert_eq!(
+        admission
+            .try_exclusive(root.clone(), holder("restore"))
+            .unwrap_err()
+            .holders
+            .len(),
+        2
+    );
+    drop(second);
+    assert_eq!(
+        admission
+            .try_exclusive(root.clone(), holder("restore"))
+            .unwrap_err()
+            .holders[0]
+            .id,
+        "generation-first.lock"
+    );
+    drop(first);
+    assert!(admission.try_exclusive(root, holder("restore")).is_ok());
 }
 
 /// Acquiring another shared reservation must remain possible after a failed exclusive attempt.

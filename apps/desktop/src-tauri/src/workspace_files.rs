@@ -1,4 +1,4 @@
-use ora_backend::{BackendError, ErrorClassification};
+use ora_backend::{BackendError, ErrorClassification, WorkspaceApi, WorkspaceFileMutation};
 use ora_contracts::{
     EmptyErrorParams, ListWorkspaceDirectoryResponse, PublicError, ReadWorkspaceFileResponse,
     SearchWorkspaceResponse, WorkspaceEntry, WorkspaceEntryKind, WorkspaceSearchKind,
@@ -15,6 +15,15 @@ pub(crate) struct WorkspaceFileApi {
     file_system: WorkspaceFileSystem,
 }
 
+/// Unifies filesystem validation and admission errors without losing their public error codes.
+struct MutationError(BackendError);
+
+impl From<WorkspaceFileSystemError> for MutationError {
+    fn from(error: WorkspaceFileSystemError) -> Self {
+        Self(workspace_file_backend_error(error))
+    }
+}
+
 impl WorkspaceFileApi {
     /// Creates the production adapter with the executable used for workspace search.
     pub(crate) fn new(ripgrep_path: PathBuf) -> Self {
@@ -26,52 +35,100 @@ impl WorkspaceFileApi {
     /// Creates one empty file or directory under a workspace-relative path.
     pub(crate) fn create_entry(
         &self,
+        backend: &WorkspaceApi,
+        id: &str,
         root: &Path,
         path: &Path,
         kind: WorkspaceEntryKind,
-    ) -> Result<WorkspaceEntry, WorkspaceFileSystemError> {
-        let entry = self.file_system.create_entry(
-            root,
-            path,
-            match kind {
-                WorkspaceEntryKind::File => DirectoryEntryKind::File,
-                WorkspaceEntryKind::Directory => DirectoryEntryKind::Directory,
-            },
-        )?;
+    ) -> Result<WorkspaceEntry, BackendError> {
+        let entry = self
+            .file_system
+            .create_entry_admitted(
+                root,
+                path,
+                match kind {
+                    WorkspaceEntryKind::File => DirectoryEntryKind::File,
+                    WorkspaceEntryKind::Directory => DirectoryEntryKind::Directory,
+                },
+                |destination| {
+                    backend
+                        .admit_file_mutation(WorkspaceFileMutation::Create { destination }, id)
+                        .map_err(MutationError)
+                },
+            )
+            .map_err(|error| error.0)?;
         Ok(map_workspace_entry(entry))
     }
 
     /// Copies one contained path onto a missing destination.
     pub(crate) fn copy_entry(
         &self,
+        backend: &WorkspaceApi,
+        id: &str,
         root: &Path,
         from: &Path,
         path: &Path,
-    ) -> Result<WorkspaceEntry, WorkspaceFileSystemError> {
+    ) -> Result<WorkspaceEntry, BackendError> {
         Ok(map_workspace_entry(
-            self.file_system.copy_entry(root, from, path)?,
+            self.file_system
+                .copy_entry_admitted(root, from, path, |source, destination, kind| {
+                    backend
+                        .admit_file_mutation(
+                            WorkspaceFileMutation::Copy {
+                                source,
+                                destination,
+                                directory: kind == DirectoryEntryKind::Directory,
+                            },
+                            id,
+                        )
+                        .map_err(MutationError)
+                })
+                .map_err(|error| error.0)?,
         ))
     }
 
     /// Moves or renames one contained path onto a missing destination.
     pub(crate) fn move_entry(
         &self,
+        backend: &WorkspaceApi,
+        id: &str,
         root: &Path,
         from: &Path,
         path: &Path,
-    ) -> Result<WorkspaceEntry, WorkspaceFileSystemError> {
+    ) -> Result<WorkspaceEntry, BackendError> {
         Ok(map_workspace_entry(
-            self.file_system.move_entry(root, from, path)?,
+            self.file_system
+                .move_entry_admitted(root, from, path, |source, destination, kind| {
+                    backend
+                        .admit_file_mutation(
+                            WorkspaceFileMutation::Move {
+                                source,
+                                destination,
+                                directory: kind == DirectoryEntryKind::Directory,
+                            },
+                            id,
+                        )
+                        .map_err(MutationError)
+                })
+                .map_err(|error| error.0)?,
         ))
     }
 
     /// Deletes one contained file, directory tree, or symlink.
     pub(crate) fn delete_entry(
         &self,
+        backend: &WorkspaceApi,
+        id: &str,
         root: &Path,
         path: &Path,
-    ) -> Result<(), WorkspaceFileSystemError> {
-        self.file_system.delete_entry(root, path)
+    ) -> Result<(), BackendError> {
+        self.file_system
+            .delete_entry_admitted(root, path, |source, directory| {
+                backend
+                    .admit_file_mutation(WorkspaceFileMutation::Delete { source, directory }, id)
+                    .map_err(MutationError)
+            })
+            .map_err(|error| error.0)
     }
 
     /// Lists one workspace-relative directory after the path has been contained.

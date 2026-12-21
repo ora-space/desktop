@@ -351,7 +351,8 @@ pub(super) fn resume_from_failure(
     transitions: &super::transitions::WorkflowRunTransitions,
     request: ResumeWorkflowRunRequest,
     now: i64,
-    before_dispatch: impl FnOnce(),
+    admissions: &super::admission::RunAdmissions,
+    recovery: Option<super::admission::RecoveryReservation>,
 ) -> Result<ResumeWorkflowRunResponse, BackendError> {
     let mode = request.rollback.unwrap_or(ResumeRollbackMode::Keep);
     let run_id = WorkflowRunId::new(&request.run_id);
@@ -386,13 +387,18 @@ pub(super) fn resume_from_failure(
         prepared.effective_scripts(),
         &rollback,
     )?;
+    if let (Some(root), Some(recovery)) = (workspace_root.as_deref(), recovery.as_ref()) {
+        recovery.verify(root)?;
+    }
     let pre_rollback_checkpoint = workspace_root
         .as_deref()
         .map(|root| apply_prepared_rollback(root, &rollback, &run_id, now))
         .transpose()?
         .flatten();
     apply_resume_after_rollback(prepared, pool, now, &pre_rollback_checkpoint)?;
-    before_dispatch();
+    if let Some(recovery) = recovery {
+        admissions.resume_committed(run_id.clone(), recovery);
+    }
     transitions.publish_run_invalidated(&run_id);
     let resumed = engine.schedule_resumed_run(&run_id);
     let ResumeWorkflowRunResponse { run, .. } = resumed
@@ -565,7 +571,7 @@ fn sibling_was_active_after(node_run: &WorkflowNodeRun, earliest: i64) -> bool {
             .is_some_and(|started_at| started_at > earliest)
 }
 
-fn not_resumable() -> BackendError {
+pub(super) fn not_resumable() -> BackendError {
     BackendError::from(ApplicationError::WorkflowRunNotResumable)
 }
 

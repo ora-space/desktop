@@ -97,6 +97,7 @@ fn wait_policy_preserves_real_session_failures_and_frozen_policy_across_retries(
         );
         let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
         let runtime = open_agent_runtime(AgentRuntimeSetup {
+            admission: crate::worktree_admission::WorktreeAdmission::default(),
             plugin_host: plugin,
             pool: pool.clone(),
             home_directory: temp.path().to_path_buf(),
@@ -143,7 +144,6 @@ fn wait_policy_preserves_real_session_failures_and_frozen_policy_across_retries(
                 &context,
                 &node_run.scope_id,
                 &payload.variable_pool,
-                &mut false,
                 #[cfg(feature = "test-support")]
                 &owner_stream_drop,
             )

@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 /// Executes one stateless single-node script dry-run against `backend`, preserving raw
 /// `ORA_OUTPUT_FILE` JSON even when declared output Schema validation fails.
+#[cfg(test)]
 pub(crate) async fn execute_script_dry_run(
     request: DryRunWorkflowScriptRequest,
     origin: WorkflowOrigin,
@@ -28,6 +29,45 @@ pub(crate) async fn execute_script_dry_run(
     backend: &dyn ScriptExecutionBackend,
     registry: &Arc<ScriptDryRunRegistry>,
 ) -> DryRunWorkflowScriptResponse {
+    execute_script_dry_run_admitted(request, origin, workspace_cwd, backend, registry, None).await
+}
+
+/// A physical dry-run reservation is released only after the actual script process settles.
+struct DryRunAdmission {
+    owner: Arc<super::super::admission::RunAdmissions>,
+    ticket: Option<Arc<crate::worktree_admission::SharedTicket>>,
+    started: bool,
+    confirmed: bool,
+}
+
+impl Drop for DryRunAdmission {
+    fn drop(&mut self) {
+        if self.started
+            && !self.confirmed
+            && let Some(ticket) = self.ticket.take()
+        {
+            self.owner.retain_unconfirmed(ticket);
+        }
+    }
+}
+
+pub(crate) async fn execute_script_dry_run_admitted(
+    request: DryRunWorkflowScriptRequest,
+    origin: WorkflowOrigin,
+    workspace_cwd: Option<Result<PathBuf, String>>,
+    backend: &dyn ScriptExecutionBackend,
+    registry: &Arc<ScriptDryRunRegistry>,
+    reservation: Option<(
+        Arc<super::super::admission::RunAdmissions>,
+        Arc<crate::worktree_admission::SharedTicket>,
+    )>,
+) -> DryRunWorkflowScriptResponse {
+    let mut reservation = reservation.map(|(owner, ticket)| DryRunAdmission {
+        owner,
+        ticket: Some(ticket),
+        started: false,
+        confirmed: false,
+    });
     let dry_run_id = request.dry_run_id.trim().to_owned();
     if dry_run_id.is_empty() {
         return failed_response(
@@ -116,11 +156,22 @@ pub(crate) async fn execute_script_dry_run(
             snapshot: None,
         }
     };
+    if let Some(reservation) = &mut reservation {
+        reservation.started = true;
+    }
     let ScriptProcessAttempt { raw, output } =
         match run_script_process(&config, &inputs, launch, backend, guard.cancel_token()).await {
             Ok(attempt) => attempt,
-            Err(failure) => return map_attempt_failure(dry_run_id, failure),
+            Err(failure) => {
+                if let Some(reservation) = &mut reservation {
+                    reservation.confirmed = !failure.stop_unconfirmed;
+                }
+                return map_attempt_failure(dry_run_id, failure);
+            }
         };
+    if let Some(reservation) = &mut reservation {
+        reservation.confirmed = true;
+    }
     drop(guard);
     let duration_ms = i64::try_from(raw.duration_ms).unwrap_or(i64::MAX);
     if raw.exit_code != 0 {

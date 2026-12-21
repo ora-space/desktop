@@ -27,6 +27,30 @@ impl SqliteScheduledRunRepository {
         Self { pool }
     }
 
+    /// Restores accepted occurrences that own a worktree but have not started a session/turn.
+    /// Their persisted ownership is the retry obligation across a Desktop restart.
+    pub fn awaiting_worktree_admission(&self) -> Result<Vec<ScheduledRun>, RepositoryError> {
+        self.pool
+            .with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "SELECT id, task_id, scheduled_at, task_revision, project_id,
+                        worktree_base_branch, agent_ref, model, prompt,
+                        approval_policy, approval_consented_at, status,
+                        session_id, worktree_path, worktree_task_id, failure_reason,
+                        verdict, verdict_detail, verdict_at, created_at, updated_at
+                 FROM scheduled_runs WHERE status = 'accepted' AND worktree_task_id IS NOT NULL
+                   AND worktree_path IS NOT NULL ORDER BY created_at, id",
+                )?;
+                let mut rows = statement.query([])?;
+                let mut runs = Vec::new();
+                while let Some(row) = rows.next()? {
+                    runs.push(map_scheduled_run_row(row)?);
+                }
+                Ok(runs)
+            })
+            .map_err(repository_error_from_database)
+    }
+
     /// Shares the connection pool with the sibling artifact repository implementation.
     pub(super) fn pool(&self) -> &RepositoryPool {
         &self.pool
@@ -134,7 +158,8 @@ impl ScheduledRunLifecycleRepository for SqliteScheduledRunRepository {
                 Ok(connection.execute(
                     "UPDATE scheduled_runs
                      SET status = 'failed', failure_reason = ?1, updated_at = ?2
-                     WHERE status IN ('accepted', 'running')",
+                     WHERE status = 'running' OR (status = 'accepted'
+                       AND (worktree_task_id IS NULL OR worktree_path IS NULL))",
                     params![
                         failure_reason_column(ScheduledRunFailureReason::ExecutionError),
                         interrupted_at,

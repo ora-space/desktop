@@ -216,10 +216,11 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
             });
             return;
         }
-        let admissions = self.admissions.clone();
         tokio::spawn(async move {
             let _driver = driver;
-            let mut unfinished_prompt = false;
+            // The run reservation covers session setup, file provenance and settlement. The
+            // runtime separately pins the actual prompt through its correlated response/exit.
+            let _ticket = ticket;
             let outcome = drive_agent_node(
                 &agent_runtime,
                 &pool,
@@ -236,14 +237,10 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                 &context,
                 &scope_id,
                 &variable_pool,
-                &mut unfinished_prompt,
                 #[cfg(feature = "test-support")]
                 &owner_stream_drop,
             )
             .await;
-            if unfinished_prompt {
-                admissions.retain_unconfirmed(ticket.clone());
-            }
             match outcome {
                 Ok(outcome) => {
                     // The callback enters the per-run blocking lock and rusqlite, so it must run
@@ -369,7 +366,6 @@ async fn drive_agent_node(
     context: &ExecutionContext,
     scope_id: &ora_domain::WorkflowScopeId,
     variable_pool: &ora_application::WorkflowVariablePool,
-    unfinished_prompt: &mut bool,
     #[cfg(feature = "test-support")] owner_stream_drop: &OwnerStreamDropControl,
 ) -> Result<AgentNodeOutcome, NodeExecutionError> {
     let debug_store = ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone());
@@ -555,7 +551,6 @@ async fn drive_agent_node(
         )?;
         let baseline = capture_agent_baseline(&workspace_root, config);
 
-        *unfinished_prompt = true;
         let mut stream = agent_runtime
             .prompt_session_with_attempt_instruction(PromptSessionRequest {
                 session_id: session_id.to_string(),
@@ -610,7 +605,6 @@ async fn drive_agent_node(
                     stop_reason: reason,
                     ..
                 } => {
-                    *unfinished_prompt = false;
                     stop_reason = Some(reason);
                     break;
                 }

@@ -5,7 +5,7 @@ use gitlancer::git::work_tree_probe::WorkTreeProbe;
 use gitlancer::{CliGitRunner, Git, RepoRoot};
 use ora_utils::path::{PhysicalDirectory, canonicalize};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ pub(crate) struct WorktreeRegion {
     root: PhysicalDirectory,
     ancestors: Vec<PhysicalDirectory>,
     repository: Option<PhysicalDirectory>,
+    subtree_removal: bool,
 }
 
 impl WorktreeRegion {
@@ -74,7 +75,16 @@ impl WorktreeRegion {
             root,
             ancestors,
             repository: None,
+            subtree_removal: false,
         })
+    }
+
+    /// Removing an ordinary directory inside a checkout is compatible with that checkout's
+    /// shared execution, but every worktree rooted in the removed subtree needs exclusive access.
+    pub(crate) fn subtree(directory: &Path) -> io::Result<Self> {
+        let mut region = Self::directory(directory)?;
+        region.subtree_removal = true;
+        Ok(region)
     }
 
     /// Finds an ancestor's distance using physical file identity, including the root itself.
@@ -93,6 +103,10 @@ impl WorktreeRegion {
     fn overlaps(&self, other: &Self) -> bool {
         if self.root == other.root {
             return true;
+        }
+        if self.subtree_removal || other.subtree_removal {
+            return (self.subtree_removal && other.ancestors.contains(&self.root))
+                || (other.subtree_removal && self.ancestors.contains(&other.root));
         }
         if self.repository.is_some() && self.repository == other.repository {
             // Independently managed checkouts of the same repository may be nested. Git treats
@@ -155,13 +169,36 @@ struct Entry {
 struct State {
     next_ticket: u64,
     entries: std::collections::BTreeMap<u64, Entry>,
+    unknown: std::collections::BTreeMap<u64, Holder>,
 }
 
 /// The mutex only protects the compatibility table; holders never keep it across execution or IO.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct WorktreeAdmission(Arc<Mutex<State>>);
+pub(crate) struct WorktreeAdmission {
+    state: Arc<Mutex<State>>,
+    generation_directory: Option<PathBuf>,
+}
 
 impl WorktreeAdmission {
+    /// An unresolved persisted execution may belong to any worktree. Preserve that obligation
+    /// rather than allowing an unverifiable root to silently bypass destructive admission.
+    pub(crate) fn reserve_unknown(&self, holder: Holder) -> UnknownTicket {
+        let mut state = self.state();
+        let id = state.next_ticket;
+        state.next_ticket = id
+            .checked_add(1)
+            .expect("worktree admission ticket counter exhausted");
+        state.unknown.insert(id, holder);
+        UnknownTicket(Ticket {
+            admission: self.clone(),
+            id,
+        })
+    }
+    /// Uses Desktop's data directory to consult every prior reaper before destructive admission.
+    pub(crate) fn with_previous_generations(mut self, data_directory: PathBuf) -> Self {
+        self.generation_directory = Some(data_directory);
+        self
+    }
     /// Acquires a shared reservation immediately or identifies the conflicting exclusive operation.
     pub(crate) fn try_shared(
         &self,
@@ -178,8 +215,55 @@ impl WorktreeAdmission {
         region: WorktreeRegion,
         holder: Holder,
     ) -> Result<ExclusiveTicket, WorktreeBusy> {
+        self.ensure_previous_generations_stopped()?;
         self.try_acquire(region, holder, Access::Exclusive)
             .map(ExclusiveTicket)
+    }
+
+    /// Atomically takes the shared file-operation regions and the exclusive affected subtree, if
+    /// any. Each conflict is checked against outside holders before registering any of the bundle.
+    pub(crate) fn try_file_mutation(
+        &self,
+        shared: Vec<WorktreeRegion>,
+        removed: Option<WorktreeRegion>,
+        holder: Holder,
+    ) -> Result<FileMutationTicket, WorktreeBusy> {
+        if removed.is_some() {
+            self.ensure_previous_generations_stopped()?;
+        }
+        let regions = shared
+            .into_iter()
+            .map(|region| (region, Access::Shared))
+            .chain(
+                removed
+                    .into_iter()
+                    .map(|region| (region, Access::Exclusive)),
+            )
+            .collect();
+        self.try_acquire_all(regions, holder)
+            .map(|tickets| FileMutationTicket { _tickets: tickets })
+    }
+
+    /// Before a destructive operation, every older Desktop generation must be stopped.
+    pub(crate) fn ensure_previous_generations_stopped(&self) -> Result<(), WorktreeBusy> {
+        if let Some(directory) = &self.generation_directory {
+            let generations = ora_process::previous_reaper_generations(directory)
+                .unwrap_or_else(|_| vec!["unknown previous process generation".into()]);
+            if !generations.is_empty() {
+                return Err(WorktreeBusy {
+                    holders: generations
+                        .into_iter()
+                        .map(|generation| Holder {
+                            kind: "reaper",
+                            id: generation.clone(),
+                            name: generation,
+                            status: "stop_unconfirmed",
+                        })
+                        .collect(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Atomically checks all overlapping entries and registers a unique lifetime ticket.
@@ -189,41 +273,70 @@ impl WorktreeAdmission {
         holder: Holder,
         access: Access,
     ) -> Result<Ticket, WorktreeBusy> {
+        self.try_acquire_all(vec![(region, access)], holder)
+            .map(|mut tickets| tickets.pop().expect("one ticket acquired"))
+    }
+
+    fn try_acquire_all(
+        &self,
+        regions: Vec<(WorktreeRegion, Access)>,
+        holder: Holder,
+    ) -> Result<Vec<Ticket>, WorktreeBusy> {
         let mut state = self.state();
-        let holders = state
+        let mut holders: Vec<Holder> = state
             .entries
             .values()
             .filter(|entry| {
-                (access == Access::Exclusive || entry.access == Access::Exclusive)
-                    && region.overlaps(&entry.region)
+                regions.iter().any(|(region, access)| {
+                    (*access == Access::Exclusive || entry.access == Access::Exclusive)
+                        && region.overlaps(&entry.region)
+                })
             })
             .map(|entry| entry.holder.clone())
             .collect::<Vec<_>>();
+        if regions
+            .iter()
+            .any(|(_, access)| *access == Access::Exclusive)
+        {
+            holders.extend(state.unknown.values().cloned());
+        }
+        holders.dedup();
         if !holders.is_empty() {
             return Err(WorktreeBusy { holders });
         }
-        let id = state.next_ticket;
-        state.next_ticket = id
-            .checked_add(1)
-            .expect("worktree admission ticket counter exhausted");
-        state.entries.insert(
-            id,
-            Entry {
-                region,
-                holder,
-                access,
-            },
-        );
-        Ok(Ticket {
-            admission: self.clone(),
-            id,
-        })
+        Ok(regions
+            .into_iter()
+            .map(|(region, access)| {
+                let id = state.next_ticket;
+                state.next_ticket = id
+                    .checked_add(1)
+                    .expect("worktree admission ticket counter exhausted");
+                state.entries.insert(
+                    id,
+                    Entry {
+                        region,
+                        holder: holder.clone(),
+                        access,
+                    },
+                );
+                Ticket {
+                    admission: self.clone(),
+                    id,
+                }
+            })
+            .collect())
     }
 
     /// Recovers the guard; table operations perform no callbacks or fallible filesystem work.
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// One file mutation can own several compatible reservations as an indivisible bundle.
+#[derive(Debug)]
+pub(crate) struct FileMutationTicket {
+    _tickets: Vec<Ticket>,
 }
 
 #[derive(Debug)]
@@ -237,12 +350,22 @@ impl Drop for Ticket {
         let mut state = self.admission.state();
         // Release only this generation, even when another ticket has the same run or session ID.
         state.entries.remove(&self.id);
+        state.unknown.remove(&self.id);
     }
 }
+
+/// Owns an unresolved physical scope until startup or a new resolution settles the obligation.
+pub(crate) struct UnknownTicket(#[allow(dead_code)] Ticket);
 
 /// Owned shared eligibility, transferable to an asynchronous execution or durable obligation.
 #[derive(Debug)]
 pub(crate) struct SharedTicket(Ticket);
+
+impl ora_agent_runtime::PromptReservation for SharedTicket {
+    fn mark_stop_unconfirmed(&self) {
+        self.set_status("stop_unconfirmed");
+    }
+}
 
 impl SharedTicket {
     /// Checks the newly resolved region against the admitted checkout object before dispatch.
@@ -270,6 +393,17 @@ impl SharedTicket {
 pub(crate) struct ExclusiveTicket(Ticket);
 
 impl ExclusiveTicket {
+    /// Revalidates the live workspace root against the physical checkout protected by this ticket.
+    pub(crate) fn matches_region(&self, region: &WorktreeRegion) -> bool {
+        self.0
+            .admission
+            .state()
+            .entries
+            .get(&self.0.id)
+            .is_some_and(|entry| {
+                entry.region.root == region.root && entry.region.repository == region.repository
+            })
+    }
     /// Transfers exclusive authorization to execution eligibility under the same table lock, so no
     /// competing destructive operation can enter between committing recovery and dispatching it.
     pub(crate) fn downgrade(self, holder: Holder) -> SharedTicket {

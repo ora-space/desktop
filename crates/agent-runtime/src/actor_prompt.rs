@@ -15,9 +15,7 @@ use crate::attach::{LoadRestoration, RebuiltBindingCommit};
 use crate::config_changes::TurnChannelEnd;
 use crate::host::SkillCatalogSource;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
-use agent_client_protocol_schema::v1::{
-    AGENT_METHOD_NAMES, PromptRequest, PromptResponse, StopReason,
-};
+use agent_client_protocol_schema::v1::{PromptRequest, PromptResponse, StopReason};
 use ora_history::TurnEndedBy;
 use ora_logging::{ora_debug, ora_warn};
 use stale_load::{describes_provider, stale_load_retry_allowed};
@@ -254,13 +252,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             request.prompt.push(instruction());
         }
         ora_debug!(session_id = %self.session.id, content_count = content_count, policy = ?inactivity_policy, "session/prompt sent");
-        let mut pending = match client
-            .start_session_request::<_, PromptResponse>(
-                AcpSessionId::new(agent_session_id.clone()),
-                AGENT_METHOD_NAMES.session_prompt,
-                &request,
-            )
-            .await
+        let mut pending = match crate::prompt_reservation::send_prompt_request(
+            &channel.connection,
+            AcpSessionId::new(agent_session_id.clone()),
+            &request,
+            record_prompt.reservation.as_ref(),
+        )
+        .await
         {
             Ok(pending) => {
                 // Commit announced skill paths only once the ACP request is accepted on the wire:
@@ -395,6 +393,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     &mut permissions.pending,
                     &mut request,
                     record_prompt.attempt_instruction.as_deref(),
+                    record_prompt.reservation.as_ref(),
                     &mut saw_output,
                     &mut followers,
                 )

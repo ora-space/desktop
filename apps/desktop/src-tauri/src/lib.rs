@@ -259,7 +259,7 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
             return Err(error.into());
         }
     };
-    ora_process::initialize_reaper(binary_paths.reaper_path())
+    ora_process::initialize_reaper_with_generation(binary_paths.reaper_path(), &app_data_directory)
         .map_err(DesktopBootstrapError::ProcessReaper)?;
     let backend_paths = BackendPaths {
         app_data_directory: app_data_directory.clone(),

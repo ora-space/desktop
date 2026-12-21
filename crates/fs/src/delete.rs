@@ -14,19 +14,35 @@ impl<S> WorkspaceFileSystem<S> {
         root: &Path,
         relative_path: &Path,
     ) -> Result<(), WorkspaceFileSystemError> {
+        self.delete_entry_admitted(root, relative_path, |_, _| Ok(()))
+    }
+
+    /// Admits deletion using the contained target and whether removal traverses a directory tree.
+    pub fn delete_entry_admitted<G, E: From<WorkspaceFileSystemError>>(
+        &self,
+        root: &Path,
+        relative_path: &Path,
+        admit: impl FnOnce(&Path, bool) -> Result<G, E>,
+    ) -> Result<(), E> {
         let (root, destination) = join_new_destination_under(root, relative_path)?;
         if destination.path.as_path() == root.as_path() {
             return Err(WorkspaceFileSystemError::PathOutsideWorkspace {
                 path: destination.path,
-            });
+            }
+            .into());
         }
-        remove_tree(&destination.path)
+        let metadata = removal_metadata(&destination.path)?;
+        let _guard = admit(
+            &destination.path,
+            metadata.is_dir() && !metadata.file_type().is_symlink(),
+        )?;
+        remove_tree(&destination.path).map_err(E::from)
     }
 }
 
 /// Removes one contained leaf, unlinking symlinks instead of walking through them.
-fn remove_tree(path: &Path) -> Result<(), WorkspaceFileSystemError> {
-    let metadata = fs::symlink_metadata(path).map_err(|source| {
+fn removal_metadata(path: &Path) -> Result<fs::Metadata, WorkspaceFileSystemError> {
+    fs::symlink_metadata(path).map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
             WorkspaceFileSystemError::PathNotFound {
                 path: path.to_path_buf(),
@@ -34,7 +50,11 @@ fn remove_tree(path: &Path) -> Result<(), WorkspaceFileSystemError> {
         } else {
             WorkspaceFileSystemError::from_path_io(path.to_path_buf(), source)
         }
-    })?;
+    })
+}
+
+fn remove_tree(path: &Path) -> Result<(), WorkspaceFileSystemError> {
+    let metadata = removal_metadata(path)?;
     if metadata.file_type().is_symlink() {
         return remove_symlink(path);
     }

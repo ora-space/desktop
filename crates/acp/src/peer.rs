@@ -214,7 +214,7 @@ where
                     "response has neither result nor error".to_string(),
                 ));
             };
-            let request = match lock_pending(pending).take_response(&request_id) {
+            let request = match lock_pending(pending).take_response(&request_id, &response) {
                 ResponseRequest::Pending(request) => request,
                 ResponseRequest::Abandoned => return Ok(()),
                 ResponseRequest::Unmatched => {

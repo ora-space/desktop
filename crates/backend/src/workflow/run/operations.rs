@@ -740,12 +740,8 @@ impl WorkflowRuns {
             &self.transitions,
             request,
             SystemClock.now_timestamp_millis(),
-            || {
-                if let Some((exclusive, holder)) = recovery {
-                    self.run_admissions
-                        .resume_committed(run_id.clone(), exclusive, holder);
-                }
-            },
+            &self.run_admissions,
+            recovery,
         );
         self.run_admissions.release_if_inactive(&self.pool, &run_id);
         result

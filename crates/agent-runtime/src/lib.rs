@@ -29,6 +29,7 @@ mod plugin_agent;
 mod prompt;
 mod prompt_liveness;
 mod prompt_permissions;
+mod prompt_reservation;
 mod prompt_retry;
 mod prompt_wait;
 mod record;
@@ -68,8 +69,9 @@ mod turn_failure_tests;
 pub use end_cause::{PromptEndCause, PromptEndReport};
 pub use error::{ErrorClassification, RuntimeError, SharedError};
 pub use host::{
-    AgentAttach, AgentPluginAttachment, AgentRuntimeHost, RuntimeEvents, SessionSetup,
-    SessionStore, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource, WorkspaceDirectory,
+    AgentAttach, AgentPluginAttachment, AgentRuntimeHost, PromptReservation, RuntimeEvents,
+    SessionSetup, SessionStore, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource,
+    WorkspaceDirectory,
 };
 pub use mcp_resolver::{
     EligibleMcpMember, InstalledMcpCandidate, McpConfigurationEligibility, SessionMcpCatalog,

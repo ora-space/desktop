@@ -4,7 +4,7 @@
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::error::BackendError;
 use crate::worktree_admission::{
-    ExclusiveTicket, Holder, SharedTicket, WorktreeAdmission, WorktreeRegion,
+    ExclusiveTicket, Holder, SharedTicket, UnknownTicket, WorktreeAdmission, WorktreeRegion,
 };
 use ora_application::{ApplicationError, ExecutionContext, WorkflowRunEngineRepository};
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
@@ -16,6 +16,29 @@ pub(crate) struct RunAdmissions {
     admission: WorktreeAdmission,
     eligible: Mutex<HashMap<WorkflowRunId, Arc<SharedTicket>>>,
     unconfirmed: Mutex<Vec<Arc<SharedTicket>>>,
+    unknown: Mutex<HashMap<WorkflowRunId, UnknownTicket>>,
+}
+
+/// Exclusive authorization carried through planning and the transaction, then consumed by the
+/// atomic downgrade before resumed scheduling.
+pub(super) struct RecoveryReservation {
+    ticket: ExclusiveTicket,
+    holder: Holder,
+}
+
+impl RecoveryReservation {
+    pub(super) fn verify(&self, root: &std::path::Path) -> Result<(), BackendError> {
+        let region = WorktreeRegion::resolve(root).map_err(|error| {
+            BackendError::internal("cannot verify recovery worktree identity", error)
+        })?;
+        if !self.ticket.matches_region(&region) {
+            return Err(BackendError::internal(
+                "recovery worktree identity changed",
+                std::io::Error::other("worktree no longer matches the exclusive reservation"),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl RunAdmissions {
@@ -29,7 +52,20 @@ impl RunAdmissions {
             admission,
             eligible: Mutex::default(),
             unconfirmed: Mutex::default(),
+            unknown: Mutex::default(),
         }
+    }
+
+    /// Reserves an independent workspace script or auxiliary operation through the same gate.
+    pub(super) fn reserve_operation(
+        &self,
+        path: &std::path::Path,
+        holder: Holder,
+    ) -> Result<Arc<SharedTicket>, BackendError> {
+        let region = WorktreeRegion::resolve(path).map_err(|error| {
+            BackendError::internal("cannot verify operation worktree identity", error)
+        })?;
+        Ok(Arc::new(self.admission.try_shared(region, holder)?))
     }
 
     /// Restores persisted eligibility before the boot sweep can dispatch or expose destructive
@@ -39,15 +75,37 @@ impl RunAdmissions {
         pool: &RepositoryPool,
         runtime: &AgentRuntimeManager,
     ) -> Result<Vec<WorkflowRunId>, BackendError> {
-        let ids = SqliteWorkflowRunEngineRepository::new(pool.clone())
-            .list_recoverable_runs()
-            .map_err(|source| ApplicationError::WorkflowRunRepository { source })?;
+        let ids = match SqliteWorkflowRunEngineRepository::new(pool.clone()).list_recoverable_runs()
+        {
+            Ok(ids) => ids,
+            Err(source) => {
+                self.retain_unknown(&WorkflowRunId::new("startup"));
+                return Err(ApplicationError::WorkflowRunRepository { source }.into());
+            }
+        };
         for id in &ids {
             if let Err(error) = self.reserve(pool, runtime, id) {
+                self.retain_unknown(id);
                 ora_logging::ora_warn!(run_id = %id, error = %error, "could not restore worktree eligibility");
             }
         }
         Ok(ids)
+    }
+
+    /// Holds an unresolved persisted obligation until it has either ended or acquired a real root.
+    fn retain_unknown(&self, id: &WorkflowRunId) {
+        self.unknown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(id.clone())
+            .or_insert_with(|| {
+                self.admission.reserve_unknown(Holder {
+                    kind: "run",
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    status: "stop_unconfirmed",
+                })
+            });
     }
 
     /// Admits a run through the authoritative workspace context, before its start transaction.
@@ -72,13 +130,19 @@ impl RunAdmissions {
         pool: &RepositoryPool,
         runtime: &AgentRuntimeManager,
         id: &WorkflowRunId,
-    ) -> Result<(ExclusiveTicket, Holder), BackendError> {
+    ) -> Result<RecoveryReservation, BackendError> {
         let context = SqliteWorkflowRunEngineRepository::new(pool.clone())
             .find_execution_context(id)
             .map_err(|source| ApplicationError::WorkflowRunRepository { source })?
             .ok_or_else(|| ApplicationError::WorkflowRunNotFound {
                 run_id: id.to_string(),
             })?;
+        if !matches!(
+            context.run.status,
+            WorkflowRunStatus::Failed | WorkflowRunStatus::Cancelled
+        ) {
+            return Err(super::rollback::not_resumable());
+        }
         let path = runtime.workspace_cwd(&context.workspace.id)?;
         let region = WorktreeRegion::resolve(&path).map_err(|error| {
             BackendError::internal("cannot verify recovery worktree identity", error)
@@ -89,20 +153,19 @@ impl RunAdmissions {
             name: context.run.name,
             status: "recovering",
         };
-        Ok((
-            self.admission.try_exclusive(region, holder.clone())?,
+        Ok(RecoveryReservation {
+            ticket: self.admission.try_exclusive(region, holder.clone())?,
             holder,
-        ))
+        })
     }
 
     /// Installs the shared generation immediately after the rollback transaction commits and before
     /// scheduling. The physical coordinator downgrades under one table lock.
-    pub(super) fn resume_committed(
-        &self,
-        id: WorkflowRunId,
-        exclusive: ExclusiveTicket,
-        mut holder: Holder,
-    ) {
+    pub(super) fn resume_committed(&self, id: WorkflowRunId, reservation: RecoveryReservation) {
+        let RecoveryReservation {
+            ticket: exclusive,
+            mut holder,
+        } = reservation;
         holder.status = "running";
         let mut eligible = self.eligible.lock().unwrap_or_else(PoisonError::into_inner);
         eligible.insert(id, Arc::new(exclusive.downgrade(holder)));
@@ -139,6 +202,10 @@ impl RunAdmissions {
             },
         )?);
         eligible.insert(context.run.id.clone(), ticket.clone());
+        self.unknown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&context.run.id);
         Ok(ticket)
     }
 
@@ -146,6 +213,10 @@ impl RunAdmissions {
     /// retain their Arc until they have separately observed execution teardown.
     pub(super) fn end(&self, id: &WorkflowRunId) {
         self.eligible
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        self.unknown
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);

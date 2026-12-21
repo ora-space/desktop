@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import {
-  RemoteContractError,
   type PreviewWorkflowRunResumeResponse,
+  RemoteContractError,
   type ResumeRollbackMode,
+  type WorktreeHolder,
 } from "@ora/contracts";
 import {
   AlertDialog,
@@ -33,6 +35,7 @@ import {
 } from "../../state/data/workflow-runs";
 import { rollbackUnavailableReasonText } from "./resume-rollback";
 import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
+import { openWorktreeHolder } from "../../state/notifications/attention-reminders";
 
 interface ResumeRunDialogProps {
   open: boolean;
@@ -69,11 +72,13 @@ export function ResumeRunDialog({
 }: ResumeRunDialogProps) {
   const { t } = useTranslation();
   const client = useContractsClient();
+  const queryClient = useQueryClient();
   const preview = usePreviewWorkflowRunResume();
   const resume = useResumeWorkflowRun();
   const [rollback, setRollback] = useState<ResumeRollbackMode>("keep");
   const [usePublished, setUsePublished] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [busyHolders, setBusyHolders] = useState<WorktreeHolder[]>([]);
   const [editorNodeIds, setEditorNodeIds] = useState<string[] | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const activeAttempt = useRef<AbortController | null>(null);
@@ -88,6 +93,7 @@ export function ResumeRunDialog({
     setRollback("keep");
     setUsePublished(false);
     setError(null);
+    setBusyHolders([]);
     setEditorNodeIds(null);
     setInspecting(false);
     setScriptConfirmOpen(false);
@@ -123,14 +129,14 @@ export function ResumeRunDialog({
     scriptConfirmationFingerprint?: string,
   ): Promise<void> {
     setError(null);
+    setBusyHolders([]);
     setEditorNodeIds(null);
     activeAttempt.current?.abort();
     const controller = new AbortController();
     activeAttempt.current = controller;
-    const snapshotId =
-      usePublished && previewData?.publishedSnapshotId != null
-        ? previewData.publishedSnapshotId
-        : (previewData?.currentSnapshotId ?? null);
+    const snapshotId = usePublished && previewData?.publishedSnapshotId != null
+      ? previewData.publishedSnapshotId
+      : (previewData?.currentSnapshotId ?? null);
     try {
       await resume.mutateAsync({
         runId,
@@ -147,6 +153,12 @@ export function ResumeRunDialog({
       onOpenChange(false);
     } catch (cause) {
       if (controller.signal.aborted) return;
+      if (
+        cause instanceof RemoteContractError &&
+        cause.payload.code === "workspace_busy"
+      ) {
+        setBusyHolders(cause.payload.params.holders);
+      }
       if (
         cause instanceof RemoteContractError &&
         cause.code === "workflow_script_origin_blocked"
@@ -206,11 +218,9 @@ export function ResumeRunDialog({
         runId={runId}
         intent="resume"
         rollback={rollback}
-        snapshotId={
-          usePublished && previewData?.publishedSnapshotId != null
-            ? previewData.publishedSnapshotId
-            : undefined
-        }
+        snapshotId={usePublished && previewData?.publishedSnapshotId != null
+          ? previewData.publishedSnapshotId
+          : undefined}
         onOpenChange={setScriptConfirmOpen}
         onConfirmed={confirm}
       />
@@ -227,115 +237,123 @@ export function ResumeRunDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        {preview.isPending ? (
-          <p className="mt-2 text-xs text-muted-foreground" role="status">
-            {t("workflowRun.resume.loadingPreview")}
-          </p>
-        ) : null}
-        {preview.isError ? (
-          <p className="mt-2 text-xs text-destructive" role="alert">
-            {t("workflowRun.resume.previewFailed")}
-          </p>
-        ) : null}
+        {preview.isPending
+          ? (
+            <p className="mt-2 text-xs text-muted-foreground" role="status">
+              {t("workflowRun.resume.loadingPreview")}
+            </p>
+          )
+          : null}
+        {preview.isError
+          ? (
+            <p className="mt-2 text-xs text-destructive" role="alert">
+              {t("workflowRun.resume.previewFailed")}
+            </p>
+          )
+          : null}
 
         {previewData
           ? previewData.failedNodes.map((node) => {
-              const recorded = new Set(
-                node.nodeFileChanges.map((change) => change.path),
-              );
-              const extra = node.changedSinceCheckpoint.filter(
-                (change) => !recorded.has(change.path),
-              ).length;
-              const paths = [
-                ...node.nodeFileChanges.map((change) => change.path),
-                ...node.changedSinceCheckpoint
-                  .map((change) => change.path)
-                  .filter((path) => !recorded.has(path)),
-              ];
-              return (
-                <div key={node.nodeRunId} className="mt-2 space-y-1.5">
-                  <p className="text-xs leading-5">
-                    {t("workflowRun.resume.nodeSummary", {
-                      nodeId: node.nodeId,
-                      nodeFiles: node.nodeFileChanges.length,
-                      total: node.changedSinceCheckpoint.length,
-                      extra,
-                    })}
-                  </p>
-                  {paths.length > 0 ? (
+            const recorded = new Set(
+              node.nodeFileChanges.map((change) => change.path),
+            );
+            const extra = node.changedSinceCheckpoint.filter(
+              (change) => !recorded.has(change.path),
+            ).length;
+            const paths = [
+              ...node.nodeFileChanges.map((change) => change.path),
+              ...node.changedSinceCheckpoint
+                .map((change) => change.path)
+                .filter((path) => !recorded.has(path)),
+            ];
+            return (
+              <div key={node.nodeRunId} className="mt-2 space-y-1.5">
+                <p className="text-xs leading-5">
+                  {t("workflowRun.resume.nodeSummary", {
+                    nodeId: node.nodeId,
+                    nodeFiles: node.nodeFileChanges.length,
+                    total: node.changedSinceCheckpoint.length,
+                    extra,
+                  })}
+                </p>
+                {paths.length > 0
+                  ? (
                     <details>
                       <summary className="cursor-pointer text-xs text-muted-foreground">
                         {t("workflowRun.field.fileChanges")}
                       </summary>
                       <ul className="mt-1 max-h-24 overflow-auto text-xs">
-                        {paths.map((path) => (
-                          <li key={path}>{path}</li>
-                        ))}
+                        {paths.map((path) => <li key={path}>{path}</li>)}
                       </ul>
                     </details>
-                  ) : null}
-                </div>
-              );
-            })
+                  )
+                  : null}
+              </div>
+            );
+          })
           : null}
 
         {previewData
           ? uniqueResumeUnits(previewData.failedNodes).map((name) => (
-              <p
-                key={name}
-                className="mt-2 text-xs leading-5 text-muted-foreground"
-              >
-                {t("workflowRun.resume.compositeRestart", { name })}
-              </p>
-            ))
+            <p
+              key={name}
+              className="mt-2 text-xs leading-5 text-muted-foreground"
+            >
+              {t("workflowRun.resume.compositeRestart", { name })}
+            </p>
+          ))
           : null}
 
         {previewData?.publishedSnapshotId != null &&
-        previewData.publishedSnapshotId !== previewData.currentSnapshotId ? (
-          <label
-            className={`mt-3 flex items-start gap-2 text-sm ${
-              !previewData.publishedSnapshotSwitchable ? "opacity-50" : ""
-            }`}
-          >
-            <Checkbox
-              className="mt-0.5"
-              checked={usePublished}
-              disabled={
-                !previewData.publishedSnapshotSwitchable ||
-                inspecting ||
-                resume.isPending
-              }
-              onCheckedChange={(checked) => {
-                setUsePublished(checked === true);
-                setEditorNodeIds(null);
-                setError(null);
-              }}
-            />
-            <span className="space-y-1">
-              <span className="block">
-                {t("workflowRun.resume.switchPublished", {
-                  version: previewData.publishedSnapshotVersion,
-                  current: previewData.currentSnapshotVersion,
-                })}
+            previewData.publishedSnapshotId !== previewData.currentSnapshotId
+          ? (
+            <label
+              className={`mt-3 flex items-start gap-2 text-sm ${
+                !previewData.publishedSnapshotSwitchable ? "opacity-50" : ""
+              }`}
+            >
+              <Checkbox
+                className="mt-0.5"
+                checked={usePublished}
+                disabled={!previewData.publishedSnapshotSwitchable ||
+                  inspecting ||
+                  resume.isPending}
+                onCheckedChange={(checked) => {
+                  setUsePublished(checked === true);
+                  setEditorNodeIds(null);
+                  setError(null);
+                }}
+              />
+              <span className="space-y-1">
+                <span className="block">
+                  {t("workflowRun.resume.switchPublished", {
+                    version: previewData.publishedSnapshotVersion,
+                    current: previewData.currentSnapshotVersion,
+                  })}
+                </span>
+                {!previewData.publishedSnapshotSwitchable
+                  ? (
+                    <span className="block text-xs text-muted-foreground">
+                      {snapshotReasonText(
+                        previewData.publishedSnapshotIncompatibleReason,
+                        t,
+                      )}
+                    </span>
+                  )
+                  : usePublished
+                  ? (
+                    <span
+                      className="block text-xs text-muted-foreground"
+                      role="status"
+                    >
+                      {t("workflowRun.resume.revisionReset")}
+                    </span>
+                  )
+                  : null}
               </span>
-              {!previewData.publishedSnapshotSwitchable ? (
-                <span className="block text-xs text-muted-foreground">
-                  {snapshotReasonText(
-                    previewData.publishedSnapshotIncompatibleReason,
-                    t,
-                  )}
-                </span>
-              ) : usePublished ? (
-                <span
-                  className="block text-xs text-muted-foreground"
-                  role="status"
-                >
-                  {t("workflowRun.resume.revisionReset")}
-                </span>
-              ) : null}
-            </span>
-          </label>
-        ) : null}
+            </label>
+          )
+          : null}
 
         <RadioGroup
           className="mt-3 gap-2"
@@ -362,17 +380,18 @@ export function ResumeRunDialog({
             <RadioGroupItem
               value="node_files"
               className="mt-0.5"
-              disabled={
-                previewData !== undefined && !previewData.nodeFilesAvailable
-              }
+              disabled={previewData !== undefined &&
+                !previewData.nodeFilesAvailable}
             />
             <span className="space-y-1">
               <span className="block">{t("workflowRun.resume.nodeFiles")}</span>
-              {nodeFilesReason ? (
-                <span className="block text-xs text-muted-foreground">
-                  {nodeFilesReason}
-                </span>
-              ) : null}
+              {nodeFilesReason
+                ? (
+                  <span className="block text-xs text-muted-foreground">
+                    {nodeFilesReason}
+                  </span>
+                )
+                : null}
             </span>
           </label>
           <label
@@ -385,19 +404,20 @@ export function ResumeRunDialog({
             <RadioGroupItem
               value="checkpoint"
               className="mt-0.5"
-              disabled={
-                previewData !== undefined && !previewData.checkpointAvailable
-              }
+              disabled={previewData !== undefined &&
+                !previewData.checkpointAvailable}
             />
             <span className="space-y-1">
               <span className="block">
                 {t("workflowRun.resume.checkpoint")}
               </span>
-              {checkpointReason ? (
-                <span className="block text-xs text-muted-foreground">
-                  {checkpointReason}
-                </span>
-              ) : null}
+              {checkpointReason
+                ? (
+                  <span className="block text-xs text-muted-foreground">
+                    {checkpointReason}
+                  </span>
+                )
+                : null}
             </span>
           </label>
         </RadioGroup>
@@ -406,14 +426,39 @@ export function ResumeRunDialog({
           {t("workflowRun.resume.safetyNote")}
         </p>
 
-        {error ? (
-          <p
-            className="mt-2 whitespace-pre-line text-xs text-destructive"
-            role="alert"
+        {error
+          ? (
+            <p
+              className="mt-2 whitespace-pre-line text-xs text-destructive"
+              role="alert"
+            >
+              {error}
+            </p>
+          )
+          : null}
+
+        {busyHolders.filter((holder) =>
+          holder.kind === "run" || holder.kind === "session"
+        ).map((holder, index) => (
+          <Button
+            key={`${holder.kind}:${holder.id}:${index}`}
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              void openWorktreeHolder(
+                { client, queryClient },
+                holder.kind as "run" | "session",
+                holder.id,
+                () => open,
+              )
+                .then((opened) => {
+                  if (opened) onOpenChange(false);
+                });
+            }}
           >
-            {error}
-          </p>
-        ) : null}
+            {t("workspace.busy.openHolder", { name: holder.name })}
+          </Button>
+        ))}
 
         <AlertDialogFooter>
           <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
@@ -426,31 +471,30 @@ export function ResumeRunDialog({
                   (opened) => {
                     if (opened) onOpenChange(false);
                   },
-                )
-              }
+                )}
             >
               {t("workflowRun.disambiguation.openEditor")}
             </Button>
           )}
           <Button
             type="button"
-            disabled={
-              preview.isPending ||
+            disabled={preview.isPending ||
               preview.isError ||
               previewData === undefined ||
               inspecting ||
-              resume.isPending
-            }
+              resume.isPending}
             onClick={() => void confirm()}
           >
-            {resume.isPending || inspecting ? (
-              <span className="inline-flex items-center gap-1.5">
-                <Spinner className="size-3.5" />
-                {t("workflowRun.resume.confirm")}
-              </span>
-            ) : (
-              t("workflowRun.resume.confirm")
-            )}
+            {resume.isPending || inspecting
+              ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <Spinner className="size-3.5" />
+                  {t("workflowRun.resume.confirm")}
+                </span>
+              )
+              : (
+                t("workflowRun.resume.confirm")
+              )}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

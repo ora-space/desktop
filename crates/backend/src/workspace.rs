@@ -34,6 +34,32 @@ mod local_directory;
 use git_capability::{probe_workspace_git, require_workspace_git};
 pub(crate) use local_directory::{LocalDirectory, probe_local_directory};
 
+/// Filesystem operations pass paths already resolved by the contained filesystem implementation.
+pub enum WorkspaceFileMutation<'a> {
+    Create {
+        destination: &'a Path,
+    },
+    Copy {
+        source: &'a Path,
+        destination: &'a Path,
+        directory: bool,
+    },
+    Move {
+        source: &'a Path,
+        destination: &'a Path,
+        directory: bool,
+    },
+    Delete {
+        source: &'a Path,
+        directory: bool,
+    },
+}
+
+/// Holds the complete set of reservations until a contained file mutation finishes.
+pub struct WorkspaceFileMutationGuard {
+    _ticket: crate::worktree_admission::FileMutationTicket,
+}
+
 /// Owns workspace queries, live checkout resolution, root configuration, and Git review.
 ///
 /// Serves both an isolated task worktree and a project's main checkout — both are `Workspace`
@@ -50,6 +76,87 @@ pub struct WorkspaceApi {
 }
 
 impl WorkspaceApi {
+    /// Admits a file mutation at the host filesystem boundary using its already-contained paths.
+    /// Directory moves/deletions reserve all nested worktree roots, not merely the caller's workspace.
+    pub fn admit_file_mutation(
+        &self,
+        mutation: WorkspaceFileMutation<'_>,
+        id: &str,
+    ) -> Result<WorkspaceFileMutationGuard, BackendError> {
+        use crate::worktree_admission::{Holder, WorktreeRegion};
+
+        let parent_region = |path: &Path| {
+            let parent = path.parent().ok_or_else(|| {
+                BackendError::new(
+                    ErrorClassification::InvalidRequest,
+                    PublicError::InvalidRequest(EmptyErrorParams {}),
+                    "file mutation has no parent directory",
+                )
+            })?;
+            WorktreeRegion::resolve(parent).map_err(|error| {
+                BackendError::internal("cannot verify file operation worktree identity", error)
+            })
+        };
+        let (shared, removed, name) = match mutation {
+            WorkspaceFileMutation::Create { destination } => {
+                (vec![parent_region(destination)?], None, "create")
+            }
+            WorkspaceFileMutation::Copy {
+                source,
+                destination,
+                directory,
+            } => {
+                let source_region = if directory {
+                    WorktreeRegion::directory(source).map_err(|error| {
+                        BackendError::internal("cannot verify copied directory identity", error)
+                    })?
+                } else {
+                    parent_region(source)?
+                };
+                (
+                    vec![source_region, parent_region(destination)?],
+                    None,
+                    "copy",
+                )
+            }
+            WorkspaceFileMutation::Move {
+                source,
+                destination,
+                directory,
+            } => (
+                vec![parent_region(source)?, parent_region(destination)?],
+                directory
+                    .then(|| WorktreeRegion::subtree(source))
+                    .transpose()
+                    .map_err(|error| {
+                        BackendError::internal("cannot verify moved directory identity", error)
+                    })?,
+                "move",
+            ),
+            WorkspaceFileMutation::Delete { source, directory } => (
+                vec![parent_region(source)?],
+                directory
+                    .then(|| WorktreeRegion::subtree(source))
+                    .transpose()
+                    .map_err(|error| {
+                        BackendError::internal("cannot verify deleted directory identity", error)
+                    })?,
+                "delete",
+            ),
+        };
+        let ticket = self.git_cleanup.admission().try_file_mutation(
+            shared,
+            removed,
+            Holder {
+                kind: "file",
+                id: id.to_owned(),
+                name: name.to_owned(),
+                status: "running",
+            },
+        )?;
+        Ok(WorkspaceFileMutationGuard { _ticket: ticket })
+    }
+
     /// Returns the active root used for new task worktrees.
     pub fn worktree_root(&self) -> Result<PathBuf, BackendError> {
         self.worktree_root

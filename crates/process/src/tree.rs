@@ -213,28 +213,34 @@ impl ReaperTargets {
         Ok(())
     }
 
-    /// Forcefully terminates every tree that remains registered at parent shutdown.
+    /// Forcefully terminates every registered tree and waits until the OS confirms its exit.
+    /// A failed query or an accepted kill request cannot release the reaper generation lock.
     pub(crate) fn kill_all(&mut self) -> io::Result<()> {
         #[cfg(unix)]
         {
-            let mut first_error = None;
-            for process_id in std::mem::take(&mut self.registered) {
-                if let Err(error) = kill_process_group(process_id as i32)
-                    && first_error.is_none()
-                {
-                    first_error = Some(error);
+            // Send every request before waiting so one slowly terminating group cannot leave its
+            // siblings running. Retry only requests whose submission failed.
+            let mut requests_pending = self.registered.clone();
+            while !self.registered.is_empty() {
+                requests_pending.retain(|pid| kill_process_group(*pid as i32).is_err());
+                self.registered
+                    .retain(|pid| !matches!(process_group_has_live_members(*pid), Ok(false)));
+                requests_pending.retain(|pid| self.registered.contains(pid));
+                if !self.registered.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
                 }
             }
-            match first_error {
-                Some(error) => Err(error),
-                None => Ok(()),
-            }
+            Ok(())
         }
 
         #[cfg(windows)]
         {
+            wait_for_job_exit(
+                || terminate_job(self.job),
+                || job_has_live_processes(self.job),
+            );
             self.registered.clear();
-            terminate_job(self.job)
+            Ok(())
         }
 
         #[cfg(not(any(unix, windows)))]
@@ -242,6 +248,67 @@ impl ReaperTargets {
             self.registered.clear();
             Ok(())
         }
+    }
+}
+
+/// A Job termination request is asynchronous. Keep the handle and generation lock alive while
+/// Windows reports members or cannot establish their absence.
+#[cfg(any(windows, test))]
+fn wait_for_job_exit(
+    mut terminate: impl FnMut() -> io::Result<()>,
+    mut has_live_members: impl FnMut() -> io::Result<bool>,
+) {
+    let mut submitted = false;
+    loop {
+        if !submitted {
+            submitted = terminate().is_ok();
+        }
+        if matches!(has_live_members(), Ok(false)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    /// A successful termination request is insufficient to release the old generation. Even a
+    /// failed liveness query must be followed by actual confirmation.
+    #[test]
+    fn reaper_waits_for_confirmed_job_exit() {
+        let (requested_tx, requested_rx) = std::sync::mpsc::channel();
+        let (allow_exit_tx, allow_exit_rx) = std::sync::mpsc::channel();
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut queries = 0;
+            wait_for_job_exit(
+                || {
+                    requested_tx.send(()).unwrap();
+                    Ok(())
+                },
+                || {
+                    queries += 1;
+                    match queries {
+                        1 => Ok(true),
+                        2 => Err(io::Error::other("query temporarily unavailable")),
+                        _ => {
+                            allow_exit_rx.recv().unwrap();
+                            Ok(false)
+                        }
+                    }
+                },
+            );
+            finished_tx.send(()).unwrap();
+        });
+        requested_rx.recv().unwrap();
+        assert!(finished_rx.try_recv().is_err());
+        allow_exit_tx.send(()).unwrap();
+        finished_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        worker.join().unwrap();
     }
 }
 
@@ -308,6 +375,48 @@ fn process_group_exists(process_id: u32) -> io::Result<bool> {
         Some(libc::ESRCH) => Ok(false),
         Some(libc::EPERM) => Ok(true),
         _ => Err(error),
+    }
+}
+
+/// A Unix zombie has already exited and cannot access files, but kill(group, 0) may still find
+/// it until its parent reaps it. Observe process states explicitly so parent shutdown does not
+/// deadlock waiting for a child that the parent will reap after the reaper acknowledges cleanup.
+#[cfg(unix)]
+fn process_group_has_live_members(process_id: u32) -> io::Result<bool> {
+    if !process_group_exists(process_id)? {
+        return Ok(false);
+    }
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-A", "-o", "pgid=", "-o", "stat="])
+        .env("LC_ALL", "C")
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("cannot confirm process group exit"));
+    }
+    let output = String::from_utf8(output.stdout).map_err(io::Error::other)?;
+    let mut found = false;
+    for line in output.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(group) = fields.next() else {
+            continue;
+        };
+        if group.parse::<u32>().ok() != Some(process_id) {
+            continue;
+        }
+        found = true;
+        let status = fields
+            .next()
+            .ok_or_else(|| io::Error::other("missing process state"))?;
+        if !status.starts_with('Z') && !status.starts_with('X') {
+            return Ok(true);
+        }
+    }
+    if found {
+        Ok(false)
+    } else {
+        // If the enumeration missed a still-existing group, retain the reservation rather than
+        // treating incomplete process visibility as proof of exit.
+        process_group_exists(process_id)
     }
 }
 

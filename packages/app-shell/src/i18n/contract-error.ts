@@ -6,9 +6,9 @@ import {
 import type { TFunction } from "i18next";
 import {
   activeLocale,
-  translationResources,
   type Locale,
   type TranslationKey,
+  translationResources,
 } from "./i18n-instance";
 
 const SCRIPT_RUNTIME_LABELS: Record<string, string> = {
@@ -39,6 +39,23 @@ export function localizeContractError(error: unknown, t: TFunction): string {
   if (error instanceof RemoteContractError) {
     const payload = error.payload;
     const params = formatInterpolationParams(payload.params, lng);
+    if (payload.code === "workspace_busy") {
+      const label = (category: "kind" | "status", value: string) => {
+        const key = `workspace.busy.${category}.${value}`;
+        return key in translationResources[lng]
+          ? t(key as TranslationKey, { lng })
+          : value;
+      };
+      params.holders = payload.params.holders.map((holder) =>
+        t("workspace.busy.holder", {
+          kind: label("kind", holder.kind),
+          name: holder.name,
+          id: holder.id,
+          status: label("status", holder.status),
+          lng,
+        })
+      ).join(lng === "zh-CN" ? "、" : "; ");
+    }
     if (
       (payload.code === "workflow_debug_target_rejected" ||
         payload.code === "workflow_debug_patch_invalid") &&

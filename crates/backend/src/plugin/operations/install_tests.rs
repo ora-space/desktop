@@ -75,6 +75,7 @@ fn test_plugin_api(root: &Path, pool: &RepositoryPool) -> Plugins {
     );
     let runtime = Arc::new(
         open_agent_runtime(AgentRuntimeSetup {
+            admission: crate::worktree_admission::WorktreeAdmission::default(),
             plugin_host: host.clone(),
             pool: pool.clone(),
             home_directory: root.to_path_buf(),
@@ -376,6 +377,7 @@ fn pack_test_plugins(root: &Path, pool: &RepositoryPool) -> (Plugins, Arc<Plugin
     );
     let runtime = Arc::new(
         open_agent_runtime(AgentRuntimeSetup {
+            admission: crate::worktree_admission::WorktreeAdmission::default(),
             plugin_host: host.clone(),
             pool: pool.clone(),
             home_directory: root.to_path_buf(),

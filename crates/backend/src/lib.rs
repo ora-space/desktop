@@ -55,7 +55,7 @@ pub use skill_reconciliation::SkillStorageReconciliationError;
 pub use task::TaskApi;
 pub use workflow::WorkflowApi;
 pub use workflow::run::WorkflowRuns;
-pub use workspace::WorkspaceApi;
+pub use workspace::{WorkspaceApi, WorkspaceFileMutation, WorkspaceFileMutationGuard};
 
 #[cfg(test)]
 mod local_agent_package_tests;

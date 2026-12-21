@@ -202,8 +202,14 @@ impl Backend {
             ),
         )];
         let runtime_handle = crate::agent_runtime::LateRuntimeHandle::default();
+        // Compose one physical coordinator for every execution and mutation entry point.
+        let git_cleanup_worker =
+            crate::git_cleanup::GitCleanupWorker::new(pool.clone(), worktree_root.clone(), clock)
+                .with_previous_generations(paths.app_data_directory.clone());
+        let admission = git_cleanup_worker.handle().admission().clone();
         let agent_runtime = Arc::new(
             open_agent_runtime(AgentRuntimeSetup {
+                admission: admission.clone(),
                 plugin_host: plugin.clone(),
                 pool: pool.clone(),
                 home_directory: paths.home_directory,
@@ -244,12 +250,7 @@ impl Backend {
             let runtime = agent_runtime.clone();
             Arc::new(move || runtime.notify_mcp_desired_changed())
         });
-        // Compose one physical worktree admission owner before recovery can dispatch any run.
-        let git_cleanup_worker =
-            crate::git_cleanup::GitCleanupWorker::new(pool.clone(), worktree_root.clone(), clock);
-        let run_admissions = Arc::new(crate::workflow::run::RunAdmissions::new(
-            git_cleanup_worker.handle().admission().clone(),
-        ));
+        let run_admissions = Arc::new(crate::workflow::run::RunAdmissions::new(admission));
         let restored_admissions = run_admissions
             .restore_running(&pool, &agent_runtime)
             .unwrap_or_default();

@@ -146,4 +146,32 @@ mod tests {
         );
         Ok(())
     }
+
+    /// A Windows junction and alternate case resolve to the same physical directory object.
+    #[cfg(windows)]
+    #[test]
+    fn physical_directory_identity_follows_junctions() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let target = temp.path().join("Target");
+        let alias = temp.path().join("junction");
+        std::fs::create_dir(&target)?;
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&target)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let original = PhysicalDirectory::open(&target)?;
+        assert_eq!(original, PhysicalDirectory::open(&alias)?);
+        assert_eq!(
+            original,
+            PhysicalDirectory::open(&temp.path().join("target"))?
+        );
+        std::fs::remove_dir(&alias)?;
+        Ok(())
+    }
 }

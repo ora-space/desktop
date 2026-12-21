@@ -108,6 +108,24 @@ impl ScheduledTaskRuntime {
         if let Err(error) = self.runs.fail_interrupted_scheduled_runs(interrupted_at) {
             ora_warn!(error = %error, "scheduled task startup recovery could not finish interrupted runs");
         }
+        match self.runs.awaiting_worktree_admission() {
+            Ok(runs) => {
+                for run in runs {
+                    let runtime = self.clone();
+                    match self.scheduler.schedule_after(Duration::ZERO, async move {
+                        runtime.executor.execute(run).await
+                    }) {
+                        Ok(handle) => handle.detach(),
+                        Err(error) => {
+                            ora_warn!(error = %error, "scheduled worktree admission retry could not be queued")
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                ora_warn!(error = %error, "could not restore scheduled worktree admission obligations")
+            }
+        }
         match self.tasks.list_scheduled_tasks() {
             Ok(tasks) => {
                 for task in tasks {
@@ -412,14 +430,26 @@ impl DesktopScheduledRunExecutor {
                 .await;
             return;
         };
-        let created = match self
-            .tasks
-            .create_for_scheduled_run(ScheduledRunWorktreeCommand {
-                project_id: run.snapshot.project_id.to_string(),
-                title: format!("Scheduled run {}", run.id),
-                base_branch: base_branch.to_string(),
-                run_id: run.id.to_string(),
-            }) {
+        let created = match (&run.worktree_task_id, &run.worktree_path) {
+            (Some(task_id), Some(path)) => self
+                .tasks
+                .get(ora_contracts::GetTaskRequest {
+                    task_id: task_id.to_string(),
+                })
+                .map(|response| crate::task::ScheduledRunWorktreeCreated {
+                    task: response.task,
+                    worktree_path: path.clone(),
+                }),
+            _ => self
+                .tasks
+                .create_for_scheduled_run(ScheduledRunWorktreeCommand {
+                    project_id: run.snapshot.project_id.to_string(),
+                    title: format!("Scheduled run {}", run.id),
+                    base_branch: base_branch.to_string(),
+                    run_id: run.id.to_string(),
+                }),
+        };
+        let created = match created {
             Ok(created) => created,
             Err(error) => {
                 ora_warn!(run_id = %run.id, error = %error, "scheduled run worktree creation failed");
@@ -433,6 +463,37 @@ impl DesktopScheduledRunExecutor {
         // leave the freshly provisioned worktree without a durable owner.
         let worktree_task_id = TaskId::new(created.task.id.clone());
         let worktree_path = created.worktree_path;
+        // The accepted row already owns this checkout. A temporary exclusive operation delays
+        // the start without recording failure or provisioning another worktree on retry.
+        let _admission = loop {
+            match self
+                .tasks
+                .admit_scheduled_worktree(&worktree_task_id, run.id.as_ref())
+            {
+                Ok(admission) => break admission,
+                Err(error)
+                    if matches!(
+                        error.public_error(),
+                        ora_contracts::PublicError::WorkspaceBusy(_)
+                    ) =>
+                {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                Err(error) => {
+                    ora_warn!(run_id = %run.id, error = %error, "scheduled worktree admission failed");
+                    self.finish(
+                        &run,
+                        Some(&worktree_task_id),
+                        Some(&worktree_path),
+                        ScheduledRunTransition::Fail {
+                            reason: ScheduledRunFailureReason::WorktreeFailed,
+                        },
+                    )
+                    .await;
+                    return;
+                }
+            }
+        };
         let started = match self
             .sessions
             .start(StartSessionRequest {

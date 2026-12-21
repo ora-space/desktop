@@ -102,6 +102,7 @@ impl AgentRuntimeHost for DesktopRuntimeHost {
 
 /// Groups the fixed Desktop dependencies the agent runtime is constructed from.
 pub(crate) struct AgentRuntimeSetup {
+    pub admission: crate::worktree_admission::WorktreeAdmission,
     /// Owns the processes behind plugin-provided agents and the set of installed packages.
     pub plugin_host: Arc<PluginApi>,
     pub pool: RepositoryPool,
@@ -126,6 +127,7 @@ pub(crate) fn open_agent_runtime(
     setup: AgentRuntimeSetup,
 ) -> Result<AgentRuntimeManager, BackendError> {
     let AgentRuntimeSetup {
+        admission,
         plugin_host,
         pool,
         home_directory,
@@ -152,6 +154,7 @@ pub(crate) fn open_agent_runtime(
             directory: DesktopWorkspaceDirectory {
                 pool: pool.clone(),
                 relative_path_base,
+                admission,
             },
             events: DesktopRuntimeEvents::new(app_events, pool, runtime_handle),
             home_directory,
@@ -340,12 +343,42 @@ fn mcp_runtime_error(error: SessionMcpError) -> RuntimeError {
 pub(crate) struct DesktopWorkspaceDirectory {
     pool: RepositoryPool,
     relative_path_base: PathBuf,
+    admission: crate::worktree_admission::WorktreeAdmission,
 }
 
 impl WorkspaceDirectory for DesktopWorkspaceDirectory {
     fn workspace_cwd(&self, workspace_id: &WorkspaceId) -> Result<PathBuf, RuntimeError> {
         resolve_workspace_cwd(&self.pool, workspace_id, &self.relative_path_base)
             .map_err(RuntimeError::from)
+    }
+
+    fn admit_prompt(
+        &self,
+        session: &Session,
+    ) -> Result<Option<Arc<dyn ora_agent_runtime::PromptReservation>>, RuntimeError> {
+        use crate::worktree_admission::{Holder, WorktreeRegion};
+
+        let path = self.workspace_cwd(&session.workspace_id)?;
+        let region = WorktreeRegion::resolve(&path).map_err(|error| {
+            BackendError::internal("cannot verify session worktree identity", error)
+        })?;
+        let ticket = self
+            .admission
+            .try_shared(
+                region,
+                Holder {
+                    kind: "session",
+                    id: session.id.to_string(),
+                    name: session
+                        .title
+                        .as_ref()
+                        .map(|title| title.as_str().to_owned())
+                        .unwrap_or_else(|| session.id.to_string()),
+                    status: "running",
+                },
+            )
+            .map_err(BackendError::from)?;
+        Ok(Some(Arc::new(ticket)))
     }
 }
 

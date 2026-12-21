@@ -45,14 +45,31 @@ impl WorkflowRuns {
                     .map_err(|err| format!("could not resolve workspace `{id}`: {err}"))
             });
         let backend = crate::workflow::run::script::LocalProcessBackend;
-        Ok(crate::workflow::run::script::execute_script_dry_run(
-            request,
-            origin,
-            workspace_cwd,
-            &backend,
-            &self.script_dry_runs,
+        let admission = if let Some(Ok(path)) = &workspace_cwd {
+            let ticket = self.run_admissions.reserve_operation(
+                path,
+                crate::worktree_admission::Holder {
+                    kind: "script_dry_run",
+                    id: request.dry_run_id.clone(),
+                    name: "Script dry run".into(),
+                    status: "running",
+                },
+            )?;
+            Some((self.run_admissions.clone(), ticket))
+        } else {
+            None
+        };
+        Ok(
+            crate::workflow::run::script::execute_script_dry_run_admitted(
+                request,
+                origin,
+                workspace_cwd,
+                &backend,
+                &self.script_dry_runs,
+                admission,
+            )
+            .await,
         )
-        .await)
     }
 
     /// Cancels a dry-run before registration or waits for its active process tree to exit.
