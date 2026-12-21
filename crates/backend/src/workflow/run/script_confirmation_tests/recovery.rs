@@ -235,6 +235,19 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                 !intermediate.exists(),
                 "the first rollback path must have been written before the second failed"
             );
+            // Git may unlink the old checkout entry before a required smudge filter fails.
+            // The exact recovery source must still retain the failed path's original bytes.
+            match std::fs::read(&file) {
+                Ok(bytes) => assert_eq!(bytes, b"failed resume file\n"),
+                Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+            }
+            let failed_path = std::process::Command::new("git")
+                .current_dir(&workspace)
+                .args(["show", &format!("{partial_checkpoint}:README.md")])
+                .output()
+                .unwrap();
+            assert!(failed_path.status.success(), "{failed_path:?}");
+            assert_eq!(failed_path.stdout, b"failed resume file\n");
             let snapshot = std::process::Command::new("git")
                 .current_dir(&workspace)
                 .args(["show", &format!("{partial_checkpoint}:AAA.txt")])
@@ -662,6 +675,15 @@ rollback_confirmation: runs.confirm_resume_for_test(&run_id, ResumeRollbackMode:
                 .unwrap();
             assert!(retained.status.success(), "{retained:?}");
             assert_eq!(retained.stdout, b"before rejected commit\n");
+            let preview = runs
+                .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                    run_id: run_id.clone(),
+                    checkpoint,
+                })
+                .unwrap();
+            assert!(preview.changes.iter().any(|change| {
+                change.path == "README.md" && change.operation == RollbackRecoveryOperation::Restore
+            }));
             assert_eq!(
                 runs.get(GetWorkflowRunRequest {
                     run_id: run_id.clone()
