@@ -1,4 +1,8 @@
-import { type WorkflowRun, type WorkflowRunStatus } from "@ora/contracts";
+import {
+  type WorkflowRun,
+  type WorkflowRunStatus,
+  type WorkflowRunCancelTeardown,
+} from "@ora/contracts";
 import type { TestHandlers } from "../contracts-transport";
 import { nextId, nextTimestamp } from "./records";
 import { visibleWorkspaces, type WorkspaceMemoryState } from "./workspaces";
@@ -11,6 +15,7 @@ export interface WorkflowRunMemoryState {
 /** One in-memory workflow run used by run-hook tests. */
 export interface MockWorkflowRunRecord {
   workflowDeleted?: boolean;
+  cancelTeardown?: WorkflowRunCancelTeardown;
   id: string;
   projectId: string;
   workflowId: string;
@@ -98,6 +103,7 @@ export function workflowRunHandlers(
         throw new Error(`workflow run ${req.runId} not found`);
       return {
         workflowDeleted: record.workflowDeleted ?? false,
+        cancelTeardown: record.cancelTeardown,
         run: {
           id: record.id,
           workspaceId: record.workspaceId,

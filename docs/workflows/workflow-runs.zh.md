@@ -122,6 +122,8 @@ Start 输入把表单控件与变量池类型分开：文本、段落和下拉�
 
 `resumable` 预测用同一快照重跑是否是合理的第一步；对失败或已取消的空闲运行，恢复总是可用的。只有 Agent 行为类的失败（`structured_output`、`agent_refusal`、`unknown_stop_reason`、`multiple_outputs`）会注入到下一次尝试的 prompt 中，并且只在运行级开关 `inject_last_failure` 开启时（默认开启）；渲染出的内容保存为 `payload.injected_failure_context`。
 
+已取消的运行仍可能有尚未停稳的脚本进程树。普通取消清理期间，运行详情显示停止中或停止未确认状态。初次清理完成、该次取消固定的全部脚本尝试都确认真实进程树退出后，下次刷新运行详情会清除提示。此时可重新发起整次重启、续跑、调试或文件恢复请求，仍须满足实际工作树占用及其他准入检查。如果始终无法确认退出，停止门禁继续生效，仍可通过重启 Desktop 走原有恢复路径。
+
 ### 自动重试
 
 只有 Agent 节点会重试，包括 Iteration 区域和 Loop 体内的 Agent，交互节点从不重试。第 `n` 次重试等待 `initialDelaySeconds × 2^(n-1)` 秒，上限 600 秒；默认策略等待 10 秒和 20 秒，所以一个节点最多运行三次尝试。

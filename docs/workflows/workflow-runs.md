@@ -296,6 +296,13 @@ offered for a failed or cancelled idle run. Only agent-behavior failures (`struc
 prompt, and only while the run-level `inject_last_failure` switch is on (the default); the rendered
 block is stored as `payload.injected_failure_context`.
 
+A cancelled run can still have script process trees stopping. Its detail shows the pending or unconfirmed
+stop state during ordinary cancellation cleanup. Once the initial cleanup completes and all scripts
+pinned by that cancellation have confirmed their actual process-tree exit, the stop warning clears
+on the next detail refresh. You can then submit a new restart, resume, debug, or file recovery request;
+workspace reservations and the other admission checks still apply. If exit cannot be confirmed, the
+stop guard remains and Desktop restart is still the recovery path.
+
 ### Automatic retry
 
 Only Agent nodes retry, including agents inside Iteration regions and Loop bodies, and never

@@ -504,6 +504,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   }, [viewMode]);
 
   const archived = runQuery.data?.workflowDeleted === true;
+  const cancelTeardown = runQuery.data?.cancelTeardown;
   const canStart = !archived && run?.status === "pending";
   const canStop =
     run !== null &&
@@ -515,14 +516,16 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     run !== null &&
     (run.status === "failed" || run.status === "cancelled");
   const resumeDisabled =
-    previewResume.data !== undefined && previewResume.data.resumable === false;
+    cancelTeardown !== undefined ||
+    (previewResume.data !== undefined &&
+      previewResume.data.resumable === false);
   const previewResumeMutate = previewResume.mutate;
   useEffect(() => {
-    if (!canResume || run === null) {
+    if (!canResume || run === null || cancelTeardown !== undefined) {
       return;
     }
     previewResumeMutate({ runId: run.id });
-  }, [canResume, run, previewResumeMutate]);
+  }, [canResume, run, previewResumeMutate, cancelTeardown]);
   const startNode =
     run?.definitionSnapshot.nodes.find((node) => node.data.kind === "start") ??
     null;
@@ -818,7 +821,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
               type="button"
               size="sm"
               className="h-7 gap-1.5 px-2.5 text-xs"
-              disabled={actionBusy}
+              disabled={actionBusy || cancelTeardown !== undefined}
               onClick={() => setStartOpen(true)}
             >
               {rerun.isPending ? (
@@ -835,6 +838,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
               size="sm"
               variant="outline"
               className="h-7 px-2.5 text-xs"
+              disabled={cancelTeardown !== undefined}
               onClick={() => setRecoveryOpen(true)}
             >
               {t("workflowRun.recovery.action")}
@@ -857,7 +861,13 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
                 </TooltipTrigger>
                 {resumeDisabled ? (
                   <TooltipContent>
-                    {t("workflowRun.resume.reason.not_resumable")}
+                    {t(
+                      cancelTeardown === "stopping"
+                        ? "errors.workflow_run_cancel_teardown_pending"
+                        : cancelTeardown === "stopUnconfirmed"
+                          ? "errors.workflow_run_cancel_teardown_unconfirmed"
+                          : "workflowRun.resume.reason.not_resumable",
+                    )}
                   </TooltipContent>
                 ) : null}
               </Tooltip>
@@ -867,6 +877,18 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         <LocationActionsButton workspaceId={workspaceId} />
         <WindowControls />
       </header>
+      {cancelTeardown !== undefined && (
+        <p
+          role="status"
+          className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
+        >
+          {t(
+            cancelTeardown === "stopping"
+              ? "errors.workflow_run_cancel_teardown_pending"
+              : "errors.workflow_run_cancel_teardown_unconfirmed",
+          )}
+        </p>
+      )}
       {run && run.status !== "pending" && (
         <RunDebugHistory key={`debug-history:${runId}`} runId={runId} />
       )}
