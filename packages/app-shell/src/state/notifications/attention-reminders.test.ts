@@ -445,6 +445,32 @@ describe("attention reminders", () => {
     ]);
   });
 
+  it("falls back when a blocked node's frozen run detail cannot be read and still navigates", async () => {
+    const base = handlers();
+    let unavailable = true;
+    const reminder = await remind(nodeFact("node_task_blocked", "review"), {
+      ...base,
+      getWorkflowRun: async (request) => {
+        if (unavailable) throw new Error("injected frozen run read failure");
+        return base.getWorkflowRun!(request);
+      },
+    });
+    expect(reminder).toMatchObject({
+      target: "node:run-1:review",
+      title: "Workflow run",
+      body: "A task verdict blocked the workflow",
+      tone: "error",
+    });
+    unavailable = false;
+    expect(await reminder!.open(onlyClick)).toBe(true);
+    expect(useWorkspaceSelectionStore.getState().selection.workflowRunId).toBe(
+      "run-1",
+    );
+    expect(useRunNodeFocusStore.getState().request).toMatchObject({
+      runId: "run-1",
+      nodeId: "review",
+    });
+  });
   it("presents distinct blocked nodes without leaking verdict content and opens the correct node", async () => {
     const base = handlers();
     const graph = JSON.parse(GRAPH);
