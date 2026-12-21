@@ -180,3 +180,247 @@ fn foreach_preview_recomputes_a_collection_known_only_from_the_dispatch_snapshot
         assert!(preview.impact.schedule.iter().any(|node| node == "b"));
     });
 }
+
+/// A parked item retains a successful prefix when a snapshot resumes it with a shorter source.
+#[test]
+fn shortened_source_keeps_current_foreach_script_in_run_wave() {
+    run_test(async {
+        let barrier = Arc::new(super::super::super::lifecycle::StopBarrier::default());
+        let agent = |id| {
+            json!({"id":id,"data":{"kind":"agent","agentConfig":{
+            "executor":{"agentCli":"c","modelId":"m"},"prompt":"work","retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0}}}})
+        };
+        let mut member = agent("member");
+        member["parentId"] = json!("iter");
+        let mut tail = agent("tail");
+        tail["parentId"] = json!("iter");
+        let mut graph = json!({
+            "nodes":[{"id":"start","data":{"kind":"start","inputVariables":[
+                {"name":"items","valueType":"array[string]"},{"name":"short","valueType":"array[string]"}]}},
+                agent("sibling"),
+                {"id":"iter","data":{"kind":"iteration","iterationConfig":{
+                    "iteratorSelector":["start","items"],"collectSelector":["tail","output"],
+                    "maxIterations":5,"errorStrategy":"continue"
+                }}},member,{"id":"script","parentId":"iter","data":{"kind":"script","scriptConfig":{
+                    "runtime":"javascript","source":{"kind":"inline","code":"function main() { return { val: 'ok' }; }"},
+                    "outputs":[{"name":"val","valueType":"string"}]
+                }}},tail],
+            "edges":[{"source":"start","target":"sibling"},{"source":"start","target":"iter"},
+                {"source":"iter","target":"member"},{"source":"member","target":"script"},
+                {"source":"script","target":"tail"}]
+        });
+        let f = Fixture::with_inputs(
+            barrier.clone(),
+            &json!({"schemaVersion":3,"graph":graph}).to_string(),
+            [
+                ("items".into(), json!(["first", "second"])),
+                ("short".into(), json!(["first"])),
+            ]
+            .into(),
+        );
+        let owner = active(&f, "iter").id;
+        let finish_script = || {
+            let script = active(&f, "script");
+            f.engine
+                .complete_node(
+                    &f.run_id,
+                    &script.id,
+                    Some("ok".into()),
+                    Some(json!({"val":"ok"})),
+                    None,
+                    vec![],
+                )
+                .unwrap();
+            script
+        };
+        complete(&f, "member", "first");
+        finish_script();
+        complete(&f, "tail", "first");
+        let kept = active(&f, "member");
+        assert_eq!(kept.iteration, Some(1));
+        complete(&f, "member", "second");
+        let script = finish_script();
+        bind(&f, &active(&f, "tail"));
+        let edit = f
+            .coordinator
+            .preview(
+                serde_json::from_value(json!({
+                    "runId":f.run_id,"nodeRunId":script.id,"baseRevision":0,
+                    "patch":[{"op":"replace","path":"/scriptConfig/source","value":{
+                        "kind":"inline","code":"function main() { return { val: 'edited' }; }"
+                    }}]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(edit.impact.keep.contains(&kept.id.to_string()));
+        let (applied, ()) = tokio::join!(
+            f.coordinator.commit(f.commit_request(&edit, "park")),
+            async {
+                barrier.entered.notified().await;
+                f.engine
+                    .fail_node(
+                        &f.run_id,
+                        &active(&f, "sibling").id,
+                        NodeFailure::new(NodeFailureKind::Session, "independent"),
+                    )
+                    .unwrap();
+                barrier.release.notify_one();
+            }
+        );
+        assert_eq!(
+            applied.unwrap().phase,
+            WorkflowDebugPhase::Applied { revision: 1 }
+        );
+        assert_eq!(f.run_status(), WorkflowRunStatus::Failed);
+
+        graph["nodes"][2]["data"]["iterationConfig"]["iteratorSelector"] =
+            json!(["start", "short"]);
+        use crate::workflow::run::{snapshot_switch, snapshot_switch_tests::publish_version};
+        publish_version(
+            &f.pool,
+            "snapshot-2",
+            "v2",
+            &json!({"schemaVersion":3,"graph":graph}).to_string(),
+            50,
+        );
+        let context = snapshot_switch::load_context(&f.pool, &f.run_id).unwrap();
+        let target = context.published.as_ref().unwrap();
+        let basis = snapshot_switch::check_switch(&f.pool, &context, target).unwrap();
+        SqliteWorkflowRunEngineRepository::new(f.pool.clone())
+            .snapshot_resume(
+                &context.run,
+                &context.current,
+                target,
+                Some((&basis, &Default::default())),
+                52,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(active(&f, "iter").id, owner);
+        assert!(
+            node_runs(&f.pool, &f.run_id)
+                .iter()
+                .any(|row| row.id == kept.id && row.status == WorkflowNodeStatus::Succeeded)
+        );
+        assert_eq!(
+            payload(&f).variable_pool.values["start.short"],
+            json!(["first"])
+        );
+        let scripts = f
+            .store
+            .effective_scripts_for_run_wave(f.run_id.as_ref())
+            .unwrap();
+        assert_eq!(
+            scripts
+                .iter()
+                .map(|entry| entry.node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["script"]
+        );
+        // The recording fixture constructed the accepted snapshot with a local origin. Model
+        // an imported historical run with a missing confirmation record, then exercise the
+        // production run-wave and exact per-attempt gates against its persisted state.
+        use crate::workflow::run::script::{
+            ConfirmedScriptExecutionGate, compute_node_fingerprint,
+        };
+        use ora_application::{ScriptExecutionGate, WorkflowGraph, WorkflowRunWavePayload};
+        let db = rusqlite::Connection::open(f._temp.path().join("repository.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE workflows SET origin='file_import' WHERE id='workflow-1'",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE workflow_snapshots SET origin='file_import' WHERE workflow_id='workflow-1'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let repo = SqliteWorkflowRunEngineRepository::new(f.pool.clone());
+        let context = repo.find_execution_context(&f.run_id).unwrap().unwrap();
+        let live_graph = WorkflowGraph::parse(&target.graph).unwrap();
+        assert!(!context.workflow_origin.is_local());
+        let gate = Arc::new(ConfirmedScriptExecutionGate::new(f.pool.clone()));
+        let wave = WorkflowRunWavePayload::new(context.run.payload.as_deref());
+        assert_eq!(
+            gate.check_run_wave(&context, &live_graph, &wave)
+                .unwrap_err()
+                .kind,
+            NodeFailureKind::ScriptOriginBlocked
+        );
+        let script_node = &scripts[0].node;
+        assert_eq!(
+            gate.check_dispatch(&context, script_node).unwrap_err().kind,
+            NodeFailureKind::ScriptOriginBlocked
+        );
+        let fingerprint = compute_node_fingerprint(script_node, None).unwrap();
+        ora_db::SqliteWorkflowScriptConfirmationRepository::new(f.pool.clone())
+            .confirm_all(
+                &context.run.workflow_id,
+                f.run_id.as_ref(),
+                &[("script".into(), fingerprint)],
+                53,
+            )
+            .unwrap();
+        assert_eq!(
+            gate.check_run_wave(&context, &live_graph, &wave).unwrap(),
+            Some(())
+        );
+        gate.check_dispatch(&context, script_node).unwrap();
+
+        let engine = WorkflowRunEngine::with_run_events(
+            repo,
+            f.executor.clone(),
+            UuidWorkflowNodeRunIdGenerator::new(),
+            SystemClock,
+            f.run_events.clone(),
+        )
+        .with_script_gate(gate);
+        engine.resume(&f.run_id).unwrap();
+        assert_eq!(active(&f, "script").iteration, Some(1));
+        engine
+            .complete_node(
+                &f.run_id,
+                &active(&f, "script").id,
+                Some("ok".into()),
+                Some(json!({"val":"ok"})),
+                None,
+                vec![],
+            )
+            .unwrap();
+        // A settled script in this sole remaining item has no further dispatch obligation.
+        let db = rusqlite::Connection::open(f._temp.path().join("repository.sqlite3")).unwrap();
+        db.execute(
+            "DELETE FROM workflow_script_confirmations WHERE node_id='script'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        assert!(
+            f.store
+                .effective_scripts_for_run_wave(f.run_id.as_ref())
+                .unwrap()
+                .is_empty()
+        );
+        for (node, output) in [("tail", "second"), ("sibling", "ok")] {
+            engine
+                .complete_node(
+                    &f.run_id,
+                    &active(&f, node).id,
+                    Some(output.into()),
+                    None,
+                    None,
+                    vec![],
+                )
+                .unwrap();
+        }
+        assert_eq!(f.run_status(), WorkflowRunStatus::Succeeded);
+        assert!(
+            f.store
+                .effective_scripts_for_run_wave(f.run_id.as_ref())
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
