@@ -1,10 +1,13 @@
 //! Minimal but complete ACP agent behavior behind the plugin's `agent/acp` channel.
 
 use super::journal::{
-    record_acp_call, record_completion_call, record_mcp_call, record_prompt, record_setup_call,
+    record_acp_call, record_completion_call, record_handoff_call, record_mcp_call, record_prompt,
+    record_setup_call,
 };
 use super::mcp_http::post_mcp;
+mod handoff;
 use agent_client_protocol_schema::v1::*;
+use handoff::{HANDOFF_SERVER_NAME, SKIP_HANDOFF_MARKER, handoff_call, handoff_token};
 use ora_plugin_protocol::{
     AgentModel, INTERNAL_ERROR_CODE, INVALID_PARAMS_CODE, JSON_RPC_VERSION, METHOD_NOT_FOUND_CODE,
 };
@@ -87,6 +90,7 @@ struct FakeSession {
     /// Loopback URL of the host completion capability delivered beside the plugin servers.
     completion_endpoint: Option<String>,
     verdict_endpoint: Option<String>,
+    handoff_endpoint: Option<String>,
 }
 
 /// One successfully handled ACP request plus notifications that must precede its response.
@@ -226,6 +230,7 @@ impl FakeAcpAgent {
             }
             let capabilities = AgentCapabilities::new()
                 .load_session(true)
+                .mcp_capabilities(McpCapabilities::new().http(true))
                 .session_capabilities(session_capabilities);
             return success(
                 InitializeResponse::new(request.protocol_version)
@@ -271,6 +276,7 @@ impl FakeAcpAgent {
                         &request.mcp_servers,
                         "ora-workflow-task-verdict",
                     ),
+                    handoff_endpoint: host_endpoint(&request.mcp_servers, HANDOFF_SERVER_NAME),
                 },
             );
             record_acp_call(method, &session_id);
@@ -305,6 +311,7 @@ impl FakeAcpAgent {
                     empty_retry_pending: false,
                     completion_endpoint: None,
                     verdict_endpoint: None,
+                    handoff_endpoint: None,
                 });
             session.cwd = request.cwd;
             session.additional_directories = request.additional_directories;
@@ -312,6 +319,7 @@ impl FakeAcpAgent {
                 host_endpoint(&request.mcp_servers, COMPLETION_SERVER_NAME);
             session.verdict_endpoint =
                 host_endpoint(&request.mcp_servers, "ora-workflow-task-verdict");
+            session.handoff_endpoint = host_endpoint(&request.mcp_servers, HANDOFF_SERVER_NAME);
             session.active = true;
             return success(
                 LoadSessionResponse::new().config_options(config_options(&session.model)),
@@ -517,6 +525,12 @@ impl FakeAcpAgent {
                     }}
                 }),
             );
+        }
+        if let Some(endpoint) = session.handoff_endpoint.as_deref()
+            && let Some(token) = handoff_token(&prompt)
+            && !prompt.contains(SKIP_HANDOFF_MARKER)
+        {
+            record_handoff_call(handoff_call(endpoint, token));
         }
         let response = fake_reply(&prompt);
         if session.title.is_none() {
