@@ -13,6 +13,61 @@ enum AttributePlan {
     SeparateAncestors,
 }
 
+/// Starts the public workflow and waits until both script nodes can supply rollback steps.
+async fn two_failed_scripts() -> Fixture {
+    let mut graph: serde_json::Value = serde_json::from_str(&inline_script_graph(
+        "javascript",
+        "async function main() { await new Promise(resolve => setTimeout(resolve, 100)); throw new Error('failed'); }",
+        None,
+        json!({}),
+        60000,
+        false,
+    )).unwrap();
+    let mut second = graph["nodes"][1].clone();
+    second["id"] = json!("s2");
+    graph["nodes"].as_array_mut().unwrap().push(second);
+    graph["edges"].as_array_mut().unwrap().extend([
+        json!({"source":"start","target":"s2"}),
+        json!({"source":"s2","target":"out"}),
+    ]);
+    let f = Fixture::with_graph(&graph.to_string()).await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if f.detail()
+                .nodes
+                .iter()
+                .filter(|node| {
+                    matches!(node.node_id.as_str(), "s1" | "s2")
+                        && matches!(
+                            node.status,
+                            ora_contracts::WorkflowNodeStatus::Failed
+                                | ora_contracts::WorkflowNodeStatus::Cancelled
+                        )
+                })
+                .count()
+                == 2
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    f
+}
+
+/// Records the later node's exact checkpoint and changed paths so the plan is ordered s2, s1.
+fn record_later(f: &Fixture, oid: &str, paths: &[&str]) {
+    let conn = rusqlite::Connection::open(f.temp.path().join("ora.sqlite3")).unwrap();
+    let changes = paths
+        .iter()
+        .map(|path| json!({"path":path,"additions":1,"deletions":1}))
+        .collect::<Vec<_>>();
+    assert_eq!(conn.execute("UPDATE workflow_node_runs SET started_at=10 WHERE run_id=?1 AND node_id='s1' AND is_deleted=0",[&f.id]).unwrap(),1);
+    assert_eq!(conn.execute("UPDATE workflow_node_runs SET started_at=20,payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2,'$.file_changes',json(?3)) WHERE run_id=?1 AND node_id='s2' AND is_deleted=0",rusqlite::params![f.id,oid,serde_json::to_string(&changes).unwrap()]).unwrap(),1);
+}
+
 /// Only the actual attribute write changes checkout semantics, even when another
 /// recorded node checkpoint contains different rules for the same path.
 #[test]
@@ -24,45 +79,7 @@ fn node_files_checks_only_attribute_contexts_reached_by_rollback() {
             AttributePlan::RepeatedAttribute,
             AttributePlan::SeparateAncestors,
         ] {
-            let mut graph: serde_json::Value = serde_json::from_str(&inline_script_graph(
-                "javascript",
-                "async function main() { await new Promise(resolve => setTimeout(resolve, 100)); throw new Error('failed'); }",
-                None,
-                json!({}),
-                60000,
-                false,
-            )).unwrap();
-            let mut second = graph["nodes"][1].clone();
-            second["id"] = json!("s2");
-            graph["nodes"].as_array_mut().unwrap().push(second);
-            graph["edges"].as_array_mut().unwrap().extend([
-                json!({"source":"start","target":"s2"}),
-                json!({"source":"s2","target":"out"}),
-            ]);
-            let mut f = Fixture::with_graph(&graph.to_string()).await;
-            tokio::time::timeout(std::time::Duration::from_secs(30), async {
-                loop {
-                    if f.detail()
-                        .nodes
-                        .iter()
-                        .filter(|node| {
-                            matches!(node.node_id.as_str(), "s1" | "s2")
-                                && matches!(
-                                    node.status,
-                                    ora_contracts::WorkflowNodeStatus::Failed
-                                        | ora_contracts::WorkflowNodeStatus::Cancelled
-                                )
-                        })
-                        .count()
-                        == 2
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                }
-            })
-            .await
-            .unwrap();
+            let mut f = two_failed_scripts().await;
 
             let attrs = f.root.join(".gitattributes");
             let file = f.root.join("README.md");
@@ -118,20 +135,14 @@ fn node_files_checks_only_attribute_contexts_reached_by_rollback() {
             )
             .commit_oid
             .unwrap();
-            let conn = rusqlite::Connection::open(f.temp.path().join("ora.sqlite3")).unwrap();
-            assert_eq!(conn.execute("UPDATE workflow_node_runs SET started_at=10 WHERE run_id=?1 AND node_id='s1' AND is_deleted=0",[&f.id]).unwrap(),1);
-            let mut changes = vec![
-                json!({"path":"AAA.bin","additions":1,"deletions":0}),
-                json!({"path":"README.md","additions":1,"deletions":1}),
-            ];
+            let mut changes = vec!["AAA.bin", "README.md"];
             if matches!(plan, AttributePlan::RepeatedAttribute) {
-                changes.push(json!({"path":".gitattributes","additions":1,"deletions":1}));
+                changes.push(".gitattributes");
             }
             if matches!(plan, AttributePlan::SeparateAncestors) {
-                changes.push(json!({"path":"nested/.gitattributes","additions":1,"deletions":1}));
+                changes.push("nested/.gitattributes");
             }
-            assert_eq!(conn.execute("UPDATE workflow_node_runs SET started_at=20,payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2,'$.file_changes',json(?3)) WHERE run_id=?1 AND node_id='s2' AND is_deleted=0",rusqlite::params![f.id,later,serde_json::to_string(&changes).unwrap()]).unwrap(),1);
-            drop(conn);
+            record_later(&f, &later, &changes);
 
             std::fs::write(&attrs, current).unwrap();
             if matches!(plan, AttributePlan::SeparateAncestors) {
@@ -210,5 +221,63 @@ fn node_files_refuses_unverified_ancestor_combinations_and_index_fallback() {
         );
         assert_eq!(std::fs::read(&root_attrs).unwrap(), b"# root rules\n");
         assert_eq!(std::fs::read(&nested_file).unwrap(), b"nested user bytes\n");
+    });
+}
+
+/// Attribute writes in sibling directories have independent governing contexts.
+#[test]
+fn node_files_accepts_independent_attribute_writes_in_different_steps() {
+    run_test(async {
+        let mut f = two_failed_scripts().await;
+        let first = f.root.join("first");
+        let second = f.root.join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let first_attrs = first.join(".gitattributes");
+        let second_attrs = second.join(".gitattributes");
+        let first_file = first.join("file.txt");
+        let second_file = second.join("file.txt");
+        let safe = b"# no conversion\n";
+        let historical = b"file.txt text eol=crlf\n";
+        let current = b"# current rules\n";
+        std::fs::write(&first_attrs, safe).unwrap();
+        std::fs::write(&second_attrs, historical).unwrap();
+        std::fs::write(&first_file, b"first checkpoint\n").unwrap();
+        std::fs::write(&second_file, b"unused second checkpoint\n").unwrap();
+        f.origin = checkpoint::take_checkpoint(
+            &f.root,
+            &WorkflowRunId::new(&f.id),
+            "s1",
+            &WorkflowNodeRunId::new("first-directory"),
+        )
+        .commit_oid
+        .unwrap();
+        f.record_changes(&["first/.gitattributes", "first/file.txt"]);
+
+        std::fs::write(&first_attrs, historical).unwrap();
+        std::fs::write(&second_attrs, safe).unwrap();
+        std::fs::write(&second_file, b"second checkpoint\n").unwrap();
+        let later = checkpoint::take_checkpoint(
+            &f.root,
+            &WorkflowRunId::new(&f.id),
+            "s2",
+            &WorkflowNodeRunId::new("second-directory"),
+        )
+        .commit_oid
+        .unwrap();
+        record_later(&f, &later, &["second/.gitattributes", "second/file.txt"]);
+
+        std::fs::write(&first_attrs, current).unwrap();
+        std::fs::write(&second_attrs, current).unwrap();
+        std::fs::write(&first_file, b"first user bytes\n").unwrap();
+        std::fs::write(&second_file, b"second user bytes\n").unwrap();
+        let index = std::fs::read(f.root.join(".git/index")).unwrap();
+        let result = f.resume(ResumeRollbackMode::NodeFiles).unwrap();
+        assert!(result.pre_rollback_checkpoint.is_some());
+        assert_eq!(std::fs::read(&first_attrs).unwrap(), safe);
+        assert_eq!(std::fs::read(&second_attrs).unwrap(), safe);
+        assert_eq!(std::fs::read(&first_file).unwrap(), b"first checkpoint\n");
+        assert_eq!(std::fs::read(&second_file).unwrap(), b"second checkpoint\n");
+        assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
     });
 }
