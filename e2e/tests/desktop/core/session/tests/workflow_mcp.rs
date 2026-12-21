@@ -4,6 +4,7 @@ use super::{
     acp_calls, agent_ref, current_thread_runtime, drain_prompt, install_fake_opencode_plugin,
     install_mcp_plugin, open_ready_backend, seed_workspace,
 };
+use crate::git_fixture::fixture_git;
 use crate::setup::DesktopTestSetup;
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
 use ora_backend::{Backend, BackendError};
@@ -14,32 +15,12 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 mod recovery;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-/// Isolates the fixture from user rules such as global ignores and commit signing.
-fn fixture_git(worktree: &Path, args: &[&str]) -> io::Result<String> {
-    let config = worktree.with_file_name("gitconfig");
-    let output = Command::new("git")
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", &config)
-        .env("GIT_CONFIG_SYSTEM", &config)
-        .current_dir(worktree)
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    String::from_utf8(output.stdout).map_err(io::Error::other)
-}
 
 /// Gives workflow checkpoints a real checkout with both tracked edits and untracked work.
 fn dirty_worktree(setup: &DesktopTestSetup) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -150,10 +131,21 @@ fn workflow_mcp_allowlists_survive_restore_rebuild_and_refresh() -> TestResult {
         let backend = open_ready_backend(&setup)?;
         let workspace_id = seed_workspace(&setup, &backend)?;
         // Interactive completion snapshots require a committed checkout.
-        for args in [vec!["init"], vec!["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "initial"]] {
-            let output = std::process::Command::new("git").args(args).current_dir(setup.root().join("workspace")).output()?;
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        }
+        let workspace = setup.root().join("workspace");
+        fixture_git(&workspace, &["init"])?;
+        fixture_git(
+            &workspace,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        )?;
         let workflow = backend.workflows().create(CreateWorkflowRequest {
             name: "MCP workflow".into(),
             graph: Some(graph()),

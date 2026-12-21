@@ -37,8 +37,12 @@ use tempfile::tempdir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+#[path = "support/git_fixture.rs"]
+mod git_fixture;
 #[path = "plugin_marketplace/source_proxy.rs"]
 mod source_proxy;
+
+use git_fixture::fixture_git;
 
 const SOURCE_URL: &str = "https://github.com/ora-space/marketplace";
 const AGENT_IDENTIFIER: &str = "ora-space.demo-tools";
@@ -64,25 +68,16 @@ fn initialize_process_logging() -> io::Result<()> {
         .map_err(|error| io::Error::other(error.clone()))
 }
 
-/// Runs one git command against `directory` with an isolated author identity.
-fn run_git(directory: &Path, git_config: &Path, args: &[&str]) -> io::Result<()> {
-    let output = Command::new("git")
-        .arg("-c")
-        .arg("user.name=Ora Marketplace Walkthrough")
-        .arg("-c")
-        .arg("user.email=walkthrough@ora.local")
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", git_config)
-        .env("GIT_CONFIG_SYSTEM", git_config)
-        .current_dir(directory)
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    Ok(())
+/// Runs one fixture Git command against `directory` with the marketplace author identity.
+fn run_git(directory: &Path, args: &[&str]) -> io::Result<()> {
+    let mut full_args = vec![
+        "-c",
+        "user.name=Ora Marketplace Walkthrough",
+        "-c",
+        "user.email=walkthrough@ora.local",
+    ];
+    full_args.extend_from_slice(args);
+    fixture_git(directory, &full_args).map(|_| ())
 }
 
 /// Writes an orax-shaped zip package with the given files.
@@ -170,9 +165,7 @@ async fn marketplace_plugin_full_lifecycle_walkthrough() -> Result<(), Box<dyn s
     // ---- Fixture: a real local Git marketplace whose checkout sits at the production path.
     let origin = root.join("marketplace-origin");
     fs::create_dir_all(origin.join("registry"))?;
-    let git_config = root.join("gitconfig");
-    fs::write(&git_config, "")?;
-    run_git(&origin, &git_config, &["init", "--initial-branch=main"])?;
+    run_git(&origin, &["init", "--initial-branch=main"])?;
 
     let artifacts = root.join("artifacts");
     fs::create_dir_all(&artifacts)?;
@@ -200,12 +193,8 @@ async fn marketplace_plugin_full_lifecycle_walkthrough() -> Result<(), Box<dyn s
         "ora-space.python-extension-pack",
         "resolver = 1\nidentifier = \"ora-space.python-extension-pack\"\ntitle = \"Python Extension Pack\"\nkind = \"pack\"\nversion = \"0.1.0\"\ndescription = \"Python development pack\"\n\n[[pack.members]]\nidentifier = \"ora-space.python-core\"\n\n[[pack.members]]\nidentifier = \"ora-space.claude-python-tools\"\nagents = [\"ora-space.claude\"]\n",
     )?;
-    run_git(&origin, &git_config, &["add", "."])?;
-    run_git(
-        &origin,
-        &git_config,
-        &["commit", "-m", "publish demo tools 0.1.0"],
-    )?;
+    run_git(&origin, &["add", "."])?;
+    run_git(&origin, &["commit", "-m", "publish demo tools 0.1.0"])?;
 
     // The backend derives the checkout from the canonical source URL; stage the local clone there
     // so the production sync performs real git fetch/checkout/pull without reaching the network.
@@ -220,7 +209,6 @@ async fn marketplace_plugin_full_lifecycle_walkthrough() -> Result<(), Box<dyn s
     fs::create_dir_all(checkout.parent().ok_or("checkout has no parent")?)?;
     run_git(
         &origin,
-        &git_config,
         &[
             "clone",
             "--branch",
@@ -381,12 +369,8 @@ async fn marketplace_plugin_full_lifecycle_walkthrough() -> Result<(), Box<dyn s
             "resolver = 1\nidentifier = \"{AGENT_IDENTIFIER}\"\ntitle = \"Demo Tools\"\nkind = \"agent\"\nversion = \"0.2.0\"\ndescription = \"Demo agent plugin for the marketplace walkthrough\"\nurl = \"https://github.com/ora-space/marketplace/releases/download/v0.2.0/demo-tools-v0.2.0.orax\"\nsha256 = \"{agent_sha_v2}\"\n"
         ),
     )?;
-    run_git(&origin, &git_config, &["add", "."])?;
-    run_git(
-        &origin,
-        &git_config,
-        &["commit", "-m", "publish demo tools 0.2.0"],
-    )?;
+    run_git(&origin, &["add", "."])?;
+    run_git(&origin, &["commit", "-m", "publish demo tools 0.2.0"])?;
     let synced_v2 = backend
         .plugins()
         .sync_available(SyncAvailablePluginsRequest {})?;
@@ -622,12 +606,8 @@ async fn marketplace_plugin_full_lifecycle_walkthrough() -> Result<(), Box<dyn s
         "ora-space.demo-notes",
         "resolver = 1\nidentifier = \"ora-space.demo-notes\"\ntitle = \"Demo Notes\"\nkind = \"skill\"\nversion = \"0.1.0\"\ndescription = \"Demo skill without a release asset\"\n",
     )?;
-    run_git(&origin, &git_config, &["add", "."])?;
-    run_git(
-        &origin,
-        &git_config,
-        &["commit", "-m", "publish demo notes listing"],
-    )?;
+    run_git(&origin, &["add", "."])?;
+    run_git(&origin, &["commit", "-m", "publish demo notes listing"])?;
     let auto_synced = backend
         .plugins()
         .admit_auto_sync()
@@ -734,9 +714,9 @@ fn stage_skill_listing(repository: &Path, identifier: &str, version: &str) -> io
 }
 
 /// Commits everything staged in a fixture origin so the next sync can fetch it.
-fn publish(origin: &Path, git_config: &Path, message: &str) -> io::Result<()> {
-    run_git(origin, git_config, &["add", "."])?;
-    run_git(origin, git_config, &["commit", "-m", message])
+fn publish(origin: &Path, message: &str) -> io::Result<()> {
+    run_git(origin, &["add", "."])?;
+    run_git(origin, &["commit", "-m", message])
 }
 
 /// Returns every listed `identifier@version`, in catalog order.
@@ -772,8 +752,6 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
     let home = root.join("home");
     fs::create_dir_all(&app_data)?;
     fs::create_dir_all(&home)?;
-    let git_config = root.join("gitconfig");
-    fs::write(&git_config, "")?;
     let sources_root = home.join("plugins").join("sources");
 
     // ---- Fixture: two real local origins, each cloned where production checks its source out.
@@ -786,9 +764,9 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
     ] {
         let origin = root.join(format!("{identifier}-origin"));
         fs::create_dir_all(&origin)?;
-        run_git(&origin, &git_config, &["init", "--initial-branch=main"])?;
+        run_git(&origin, &["init", "--initial-branch=main"])?;
         stage_skill_listing(&origin, identifier, "0.1.0")?;
-        publish(&origin, &git_config, "publish 0.1.0")?;
+        publish(&origin, "publish 0.1.0")?;
         let checkout =
             RegistrySource::try_from_git(url, PluginNamespace::official(), "main", &sources_root)?
                 .checkout_dir()
@@ -796,7 +774,6 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         fs::create_dir_all(checkout.parent().ok_or("checkout has no parent")?)?;
         run_git(
             &origin,
-            &git_config,
             &[
                 "clone",
                 "--branch",
@@ -861,10 +838,9 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
     // failed source is carried over from the previous index, never re-scanned.
     eprintln!("== Isolation step 2: one source fails");
     stage_skill_listing(&official_origin, "ora-space.weather", "0.2.0")?;
-    publish(&official_origin, &git_config, "publish 0.2.0")?;
+    publish(&official_origin, "publish 0.2.0")?;
     run_git(
         &third_party_checkout,
-        &git_config,
         &["remote", "set-url", "origin", &unreachable_remote],
     )?;
     fs::remove_dir_all(third_party_checkout.join("registry"))?;
@@ -945,7 +921,6 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
     let blocked_git_url = format!("http://{}/registry.git", blocked_git_origin.local_addr()?);
     run_git(
         &official_checkout,
-        &git_config,
         &["remote", "set-url", "origin", &blocked_git_url],
     )?;
     let (sync_finished, sync_done) = tokio::sync::oneshot::channel();
@@ -972,7 +947,6 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
     );
     run_git(
         &official_checkout,
-        &git_config,
         &[
             "remote",
             "set-url",
@@ -1007,16 +981,11 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
     eprintln!("== Isolation step 3b: the direct source refreshes despite the proxy failure");
     run_git(
         &third_party_checkout,
-        &git_config,
         &["remote", "set-url", "origin", &third_party_remote],
     )?;
-    run_git(
-        &third_party_checkout,
-        &git_config,
-        &["checkout", "--", "registry"],
-    )?;
+    run_git(&third_party_checkout, &["checkout", "--", "registry"])?;
     stage_skill_listing(&third_party_origin, "acme.notes", "0.2.0")?;
-    publish(&third_party_origin, &git_config, "publish 0.2.0")?;
+    publish(&third_party_origin, "publish 0.2.0")?;
     let mixed = plugins.sync_available(SyncAvailablePluginsRequest {})?;
     assert_eq!(
         listed_versions(&mixed.plugins),
@@ -1063,7 +1032,6 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
     eprintln!("== Isolation step 5: a failed source is disabled");
     run_git(
         &third_party_checkout,
-        &git_config,
         &["remote", "set-url", "origin", &unreachable_remote],
     )?;
     let failed_again = plugins.sync_available(SyncAvailablePluginsRequest {})?;
@@ -1089,7 +1057,7 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
             "ab".repeat(32)
         ),
     )?;
-    publish(&official_origin, &git_config, "publish package fixture")?;
+    publish(&official_origin, "publish package fixture")?;
     let published = plugins.sync_available(SyncAvailablePluginsRequest {})?;
     let listing = published
         .plugins
@@ -1152,11 +1120,7 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
             "ab".repeat(32)
         ),
     )?;
-    publish(
-        &official_origin,
-        &git_config,
-        "publish proxied package fixture",
-    )?;
+    publish(&official_origin, "publish proxied package fixture")?;
     let indexed = plugins.sync_available(SyncAvailablePluginsRequest {})?;
     let package = indexed
         .plugins
@@ -1183,7 +1147,6 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
     );
     run_git(
         &third_party_checkout,
-        &git_config,
         &["remote", "set-url", "origin", THIRD_PARTY_URL],
     )?;
     set_source(THIRD_PARTY_URL, true, true)?;

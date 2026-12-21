@@ -9,6 +9,7 @@ use super::{
     current_thread_runtime, drain_load, drain_prompt, install_fake_opencode_plugin,
     open_ready_backend, seed_workspace,
 };
+use crate::git_fixture::fixture_git;
 use crate::setup::DesktopTestSetup;
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
 use ora_backend::{Backend, BackendError};
@@ -162,9 +163,10 @@ fn seeded_workspace(
 ) -> Result<String, Box<dyn std::error::Error>> {
     let workspace_id = seed_workspace(setup, backend)?;
     let workspace = setup.root().join("workspace");
-    for args in [
-        vec!["init"],
-        vec![
+    fixture_git(&workspace, &["init"])?;
+    fixture_git(
+        &workspace,
+        &[
             "-c",
             "user.name=Test",
             "-c",
@@ -174,15 +176,7 @@ fn seeded_workspace(
             "-m",
             "initial",
         ],
-    ] {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(&workspace)
-            .output()?;
-        if !output.status.success() {
-            return Err(io::Error::other(String::from_utf8_lossy(&output.stderr)).into());
-        }
-    }
+    )?;
     Ok(workspace_id)
 }
 

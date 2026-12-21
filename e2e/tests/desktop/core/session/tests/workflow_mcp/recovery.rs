@@ -51,6 +51,9 @@ fn restoring_a_workflow_session_after_mcp_uninstall_fails_closed() -> TestResult
         let package_root = install_fake_opencode_plugin(home)?;
         install_mcp_plugin(home, "first")?;
         install_mcp_plugin(home, "second")?;
+        // Installed but not selected: resolution must follow the persisted selection rather than
+        // every installed MCP.
+        install_mcp_plugin(home, "unselected")?;
         let backend = open_ready_backend(&setup)?;
         let workspace_id = seed_workspace(&setup, &backend)?;
         // Initialize a real checkout so the workflow can record its normal Git checkpoints.
@@ -81,7 +84,7 @@ fn restoring_a_workflow_session_after_mcp_uninstall_fails_closed() -> TestResult
         let provider_session = mcp_calls(&package_root)?
             .into_iter()
             .find(|call| call["method"] == "session/new" && call["servers"] == original_servers)
-            .ok_or("both selected MCPs must reach the original Session")?["sessionId"]
+            .ok_or("the original Session must receive exactly the selected MCPs")?["sessionId"]
             .clone();
 
         backend
