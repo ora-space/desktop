@@ -2290,7 +2290,19 @@ describe("WorkflowRunWorkspace", () => {
     },
   );
 
-  it("refreshes a terminal cancel fence and re-enables explicit actions", async () => {
+  it("refreshes a terminal cancel fence and re-enables explicit actions", async ({
+    onTestFinished,
+  }) => {
+    const { environmentManager, focusManager } =
+      await import("@tanstack/react-query");
+    const server = vi
+      .spyOn(environmentManager, "isServer")
+      .mockReturnValue(false);
+    const focus = vi.spyOn(focusManager, "isFocused").mockReturnValue(true);
+    onTestFinished(() => {
+      server.mockRestore();
+      focus.mockRestore();
+    });
     const state = seedRun();
     state.workflowRuns[0].status = "cancelled";
     state.workflowRuns[0].cancelTeardown = "stopUnconfirmed";
@@ -2326,16 +2338,14 @@ describe("WorkflowRunWorkspace", () => {
 
     // Simulate the authoritative run-detail projection after confirmed process exit.
     delete state.workflowRuns[0].cancelTeardown;
-    await act(async () => {
-      await queryClient.invalidateQueries({
-        queryKey: workflowRunKeys.detail("run-1"),
-      });
-    });
-    await waitFor(() => {
-      expect(screen.queryByText(message)).not.toBeInTheDocument();
-      expect(resume).toBeEnabled();
-      expect(restart).toBeEnabled();
-    });
+    await waitFor(
+      () => {
+        expect(screen.queryByText(message)).not.toBeInTheDocument();
+        expect(resume).toBeEnabled();
+        expect(restart).toBeEnabled();
+      },
+      { timeout: 5000 },
+    );
     view.unmount();
     runtime.dispose();
   });
