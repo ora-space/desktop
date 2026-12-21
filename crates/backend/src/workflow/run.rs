@@ -69,6 +69,8 @@ mod snapshot_switch;
 #[cfg(test)]
 mod snapshot_switch_tests;
 #[cfg(test)]
+mod task_verdict_evidence;
+#[cfg(test)]
 pub(crate) mod test_fixture;
 mod transitions;
 #[cfg(test)]

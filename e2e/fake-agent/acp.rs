@@ -237,6 +237,16 @@ impl FakeAcpAgent {
             let request: NewSessionRequest = parse_params(method, params)?;
             self.next_session_id += 1;
             let session_id = format!("fake-session-{}", self.next_session_id);
+            // A test-only provider refusal after receiving the actual host MCP injection.
+            if Path::new("reject_verdict_injection").exists()
+                && host_endpoint(&request.mcp_servers, "ora-workflow-task-verdict").is_some()
+            {
+                record_mcp_call(method, &session_id, &request.mcp_servers);
+                return Err(AcpError::invalid_params(
+                    method,
+                    "injected task verdict MCP rejection",
+                ));
+            }
             let model = default_model_id().to_string();
             record_setup_call(
                 method,
