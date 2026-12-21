@@ -1006,6 +1006,80 @@ fn windowed_session_without_any_cwd_still_lists() {
     assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:02Z"));
 }
 
+/// A >8 MiB Claude file consisting of one oversized record has no complete record in either
+/// window, so its fields cannot be judged: the row stays listed with its file-name id,
+/// `stats_truncated`, and unknown `created_at` rather than silently disappearing (root ADR D6).
+#[test]
+fn windowed_single_oversized_record_still_lists() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let huge = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "one-line",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}
+    });
+    let body = format!("{huge}\n");
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("one-line.jsonl"), body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let summary = &read.sessions[0];
+    assert_eq!(summary.native_session_id, "one-line");
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.created_at, None);
+    assert_eq!(summary.cwd, "");
+    // The same id still resolves its transcript, so this is a real session, not a stray file.
+    let transcript = store.read_transcript("one-line", 0, 50).unwrap();
+    assert_eq!(transcript.transcript.entries.len(), 1);
+}
+
+/// A >8 MiB Claude file whose head window yields no complete record and whose tail window
+/// holds only bookkeeping records without timestamps still lists: typed transcript records are
+/// evidence of a real session, so the row keeps its file-name id and explicit truncation.
+#[test]
+fn windowed_tail_bookkeeping_without_head_records_still_lists() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    // The first record alone exceeds the 4 MiB head window, so the head pass reads nothing.
+    let huge = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "bookkeeping",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "x".repeat(MAX_LIST_SCAN_WINDOW_BYTES as usize + 1024)}
+    });
+    let bookkeeping = format!(
+        "{}\n",
+        serde_json::json!({
+            "type": "file-history-snapshot", "sessionId": "bookkeeping",
+            "messageId": "m", "snapshot": {"trackedFileBackups": {}},
+            "isSnapshotUpdate": false
+        })
+    );
+    let mut body = format!("{huge}\n");
+    while (body.len() as u64) <= MAX_LIST_SCAN_FILE_BYTES + MAX_LIST_SCAN_WINDOW_BYTES as u64 {
+        body.push_str(&bookkeeping);
+    }
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("bookkeeping.jsonl"), body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let summary = &read.sessions[0];
+    assert_eq!(summary.native_session_id, "bookkeeping");
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.created_at, None);
+    assert_eq!(summary.updated_at, None);
+    assert_eq!(summary.cwd, "");
+}
+
 /// A >8 MiB JSONL file that carries no session signal at all is not a transcript: it is skipped
 /// instead of being listed as an empty fallback row.
 #[test]

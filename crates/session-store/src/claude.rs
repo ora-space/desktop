@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::fs_util::{is_real_dir, is_real_file, project_jsonl_files as session_files};
-use crate::json::{JsonlFile, parse_line};
+use crate::json::{CompleteLine, JsonlFile, parse_line};
 use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
 use crate::{
     HARNESS_CLAUDE_CODE, ListTruncationReason, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES,
@@ -61,6 +61,8 @@ fn summarize_with_hook(
     summarize_with_budget(path, scan_budget, after_open)
 }
 
+/// Summarizes one session file within `scan_budget`, invoking `after_open` once the read
+/// windows are opened so tests can exercise concurrent appends against the strict budget.
 fn summarize_with_budget(
     path: &Path,
     scan_budget: u64,
@@ -94,10 +96,10 @@ fn summarize_with_budget(
     };
     let mut counted_message_ids: HashSet<String> = HashSet::new();
     let windowed = len > MAX_LIST_SCAN_FILE_BYTES;
-    let (consumed, reached_eof) = if windowed {
+    let (consumed, reached_eof, saw_record, saw_typed_record) = if windowed {
         let head_budget = MAX_LIST_SCAN_WINDOW_BYTES.min(scan_budget);
         let mut head = JsonlFile::open(path)?;
-        let (head_bytes, _) = scan_window(
+        let head = scan_window(
             &mut head,
             path,
             &mut summary,
@@ -107,10 +109,10 @@ fn summarize_with_budget(
         )?;
         // The tail window is capped by the remaining file budget, and the open's discarded
         // fragment is charged so concurrent appends can never push the read past it.
-        let tail_window = MAX_LIST_SCAN_WINDOW_BYTES.min(scan_budget.saturating_sub(head_bytes));
+        let tail_window = MAX_LIST_SCAN_WINDOW_BYTES.min(scan_budget.saturating_sub(head.bytes));
         let (mut tail, _, tail_skipped) = JsonlFile::open_tail(path, tail_window)?;
         after_open();
-        let (tail_bytes, _) = scan_window(
+        let tail = scan_window(
             &mut tail,
             path,
             &mut summary,
@@ -119,30 +121,42 @@ fn summarize_with_budget(
             /*identity*/ false,
         )?;
         (
-            head_bytes
+            head.bytes
                 .saturating_add(tail_skipped)
-                .saturating_add(tail_bytes),
+                .saturating_add(tail.bytes),
             false,
+            head.saw_record || tail.saw_record,
+            head.saw_typed_record || tail.saw_typed_record,
         )
     } else {
         let full_budget = MAX_LIST_SCAN_FILE_BYTES.min(scan_budget);
         let mut file = JsonlFile::open(path)?;
         after_open();
-        scan_window(
+        let scan = scan_window(
             &mut file,
             path,
             &mut summary,
             &mut counted_message_ids,
             full_budget,
             /*identity*/ true,
-        )?
+        )?;
+        (
+            scan.bytes,
+            scan.reached_eof,
+            scan.saw_record,
+            scan.saw_typed_record,
+        )
     };
     summary.stats_truncated = windowed || !reached_eof;
     // A file with no session signal at all (no cwd, timestamp, title, prompt, model or
     // conversation row) is not a transcript, such as a stray index file; skip it rather than
     // show an empty row. A windowed file with session activity is never dropped: its strict
     // head window may not reach the first record, and D6 requires truncation to be explicit,
-    // so the row stays with its file-name id and `stats_truncated`.
+    // so the row stays with its file-name id and `stats_truncated`. A windowed file whose
+    // windows yielded no complete record at all is unknown rather than non-session (one
+    // oversized record can span both windows and hide every field), and a complete record
+    // carrying a `type` discriminator marks a real transcript's bookkeeping rows even when
+    // they carry no list-column signal.
     let has_session_signal = !summary.cwd.is_empty()
         || summary.created_at.is_some()
         || summary.updated_at.is_some()
@@ -150,11 +164,24 @@ fn summarize_with_budget(
         || summary.first_prompt.is_some()
         || summary.model.is_some()
         || summary.message_count > 0;
-    if summary.cwd.is_empty() && summary.created_at.is_none() && !(windowed && has_session_signal) {
+    let keep_windowed = windowed && (has_session_signal || !saw_record || saw_typed_record);
+    if summary.cwd.is_empty() && summary.created_at.is_none() && !keep_windowed {
         return Ok((None, consumed));
     }
     summary.subagent_count = count_subagents(path)?;
     Ok((Some(summary), consumed))
+}
+
+/// Outcome of scanning one list window of a session file.
+struct WindowScan {
+    /// Conservative upper bound of the bytes the scan could have consumed.
+    bytes: u64,
+    /// Whether the scan reached end of file rather than stopping on the byte budget.
+    reached_eof: bool,
+    /// Whether any complete JSON object record was parsed in the window.
+    saw_record: bool,
+    /// Whether any parsed record carried a string `type` discriminator.
+    saw_typed_record: bool,
 }
 
 /// Scans complete lines into the summary until `byte_budget` is consumed, skipped malformed
@@ -170,27 +197,33 @@ fn scan_window(
     counted_message_ids: &mut HashSet<String>,
     byte_budget: u64,
     identity: bool,
-) -> Result<(u64, bool), SessionStoreError> {
+) -> Result<WindowScan, SessionStoreError> {
     let mut buffer = Vec::new();
     let mut scanned = 0usize;
     let mut bytes = 0u64;
+    let mut saw_record = false;
+    let mut saw_typed_record = false;
     let reached_eof = loop {
         let line = match file.read_complete_line_bounded(
             path,
             &mut buffer,
             byte_budget.saturating_sub(bytes),
         )? {
-            crate::json::CompleteLine::Line { read, text } => {
+            CompleteLine::Line { read, text } => {
                 scanned += 1;
                 bytes += read as u64;
                 text
             }
-            crate::json::CompleteLine::End => break true,
-            crate::json::CompleteLine::Budget => break false,
+            CompleteLine::End => break true,
+            CompleteLine::Budget => break false,
         };
         let Some(Value::Object(record)) = parse_line(line) else {
             continue;
         };
+        saw_record = true;
+        if record.get("type").and_then(Value::as_str).is_some() {
+            saw_typed_record = true;
+        }
         let text = |key: &str| record.get(key).and_then(Value::as_str);
         // `cwd` is identity data, but a windowed file's head window may never reach the record
         // carrying it; filling it on every pass (tail window included) keeps the row identifiable
@@ -260,7 +293,12 @@ fn scan_window(
             source,
         })?
         .len();
-    Ok((bytes.max(byte_budget.min(len_exit)), reached_eof))
+    Ok(WindowScan {
+        bytes: bytes.max(byte_budget.min(len_exit)),
+        reached_eof,
+        saw_record,
+        saw_typed_record,
+    })
 }
 
 /// Extracts the first user-visible text from a message's content, skipping injected XML blocks.
@@ -373,6 +411,7 @@ pub(super) fn read_transcript_with_hook(
     )
 }
 
+/// Reads one transcript page with a hook between the generation stamps and parsing.
 fn read_transcript_inner(
     root: &Path,
     native_session_id: &str,
@@ -534,21 +573,30 @@ fn read_file(
     byte_budget: u64,
     after_open: impl FnOnce(),
 ) -> Result<bool, SessionStoreError> {
-    let (mut file, truncated, open_skipped) = JsonlFile::open_tail(path, byte_budget)?;
+    let (mut file, open_truncated, open_skipped) = JsonlFile::open_tail(path, byte_budget)?;
     after_open();
     let mut buffer = Vec::new();
     // The open itself discarded an initial fragment inside the window; charge it so the
     // cumulative budget bounds total consumption, concurrent appends included.
     let mut remaining = byte_budget.saturating_sub(open_skipped);
+    // A read that stops on the budget cannot prove the file ended, so the transcript is a
+    // truncated tail even when the file was under the cap at open time (concurrent append).
+    let mut budget_stopped = false;
     // Claude repeats the message-level usage on every content block of one message, so usage
     // is counted once per distinct message id rather than once per line.
     let mut counted_message_ids: HashSet<String> = HashSet::new();
     loop {
         if remaining == 0 {
+            budget_stopped = true;
             break;
         }
-        let Some((read, line)) = file.read_complete_line(path, &mut buffer, remaining)? else {
-            break;
+        let (read, line) = match file.read_complete_line_bounded(path, &mut buffer, remaining)? {
+            CompleteLine::Line { read, text } => (read, text),
+            CompleteLine::End => break,
+            CompleteLine::Budget => {
+                budget_stopped = true;
+                break;
+            }
         };
         remaining = remaining.saturating_sub(read as u64);
         let Some(Value::Object(record)) = parse_line(line) else {
@@ -614,7 +662,7 @@ fn read_file(
             _ => *skipped += 1,
         }
     }
-    Ok(truncated)
+    Ok(open_truncated || budget_stopped)
 }
 
 /// Converts a message's `content` into transcript parts; `None` means no displayable content.
@@ -1587,6 +1635,62 @@ mod tests {
             entries[0].parts,
             vec![NativePart::Text {
                 text: "tail".to_owned()
+            }]
+        );
+        assert_eq!(usage, NativeUsage::default());
+    }
+
+    /// A transcript opened under the byte cap whose file grows past the cap before the read
+    /// finishes stops on the budget and reports truncation, without reading the appended record.
+    #[test]
+    fn transcript_growth_after_open_past_the_byte_budget_sets_truncated() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("grow-tx.jsonl");
+        let first = concat!(
+            r#"{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m_first","content":"first"}}"#,
+            "\n"
+        );
+        let budget = 1024u64;
+        assert!((first.len() as u64) < budget);
+        std::fs::write(&path, first).unwrap();
+
+        let grown = path.clone();
+        let mut entries = Vec::new();
+        let mut usage = NativeUsage::default();
+        let mut skipped = 0usize;
+        let truncated = read_file(
+            &path,
+            &mut entries,
+            &mut usage,
+            &mut skipped,
+            budget,
+            move || {
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&grown)
+                    .unwrap();
+                use std::io::Write;
+                writeln!(
+                    file,
+                    "{}",
+                    serde_json::json!({
+                        "type": "assistant",
+                        "timestamp": "2099-01-01T00:00:00Z",
+                        "message": {"id": "m_late", "model": "m",
+                            "content": [{"type": "text", "text": "x".repeat(budget as usize)}],
+                            "usage": {"input_tokens": 999, "output_tokens": 999}}
+                    })
+                )
+                .unwrap();
+            },
+        )
+        .unwrap();
+        assert!(truncated);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].parts,
+            vec![NativePart::Text {
+                text: "first".to_owned()
             }]
         );
         assert_eq!(usage, NativeUsage::default());

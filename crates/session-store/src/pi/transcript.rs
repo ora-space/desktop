@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::find_session_file;
-use crate::json::{JsonlFile, parse_line};
+use crate::json::{CompleteLine, JsonlFile, parse_line};
 use crate::timestamp::normalize_utc_rfc3339;
 use crate::{
     HARNESS_PI, MAX_TRANSCRIPT_FILE_BYTES, NativePart, NativeTranscript, NativeTranscriptEntry,
@@ -50,6 +50,7 @@ pub(crate) fn read_transcript_with_hook(
     )
 }
 
+/// Reads one transcript page with a hook between the generation stamp and parsing.
 fn read_transcript_inner(
     root: &Path,
     native_session_id: &str,
@@ -100,20 +101,29 @@ fn parse_transcript_with_budget(
 ) -> Result<(ParsedTranscript, String), SessionStoreError> {
     // Over the byte cap the tree is rebuilt from the tail window only; nodes whose parents
     // fall outside the window become roots of their own branch (root ADR D6).
-    let (mut file, truncated, open_skipped) = JsonlFile::open_tail(path, byte_budget)?;
+    let (mut file, open_truncated, open_skipped) = JsonlFile::open_tail(path, byte_budget)?;
     after_open();
     let mut buffer = Vec::new();
     let mut remaining = byte_budget.saturating_sub(open_skipped);
+    // A read that stops on the budget cannot prove the file ended, so the transcript is a
+    // truncated tail even when the file was under the cap at open time (concurrent append).
+    let mut budget_stopped = false;
     let mut nodes: Vec<TreeNode> = Vec::new();
     let mut index_by_id: HashMap<String, usize> = HashMap::new();
     let mut has_children: HashSet<String> = HashSet::new();
 
     loop {
         if remaining == 0 {
+            budget_stopped = true;
             break;
         }
-        let Some((read, line)) = file.read_complete_line(path, &mut buffer, remaining)? else {
-            break;
+        let (read, line) = match file.read_complete_line_bounded(path, &mut buffer, remaining)? {
+            CompleteLine::Line { read, text } => (read, text),
+            CompleteLine::End => break,
+            CompleteLine::Budget => {
+                budget_stopped = true;
+                break;
+            }
         };
         remaining = remaining.saturating_sub(read as u64);
         let Some(Value::Object(record)) = parse_line(line) else {
@@ -187,7 +197,7 @@ fn parse_transcript_with_budget(
             entries,
             usage,
             skipped_entries,
-            truncated,
+            truncated: open_truncated || budget_stopped,
         },
         leaf_id.to_owned(),
     ))
@@ -401,6 +411,65 @@ mod tests {
     use super::parse_transcript_with_budget;
     use crate::NativePart;
     use pretty_assertions::assert_eq;
+
+    /// A transcript opened under the byte cap whose file grows past the cap before the read
+    /// finishes stops on the budget, reports truncation, and keeps the original active leaf
+    /// (the leaf id used in the generation token) even though the appended record is dropped.
+    #[test]
+    fn growth_after_open_past_the_byte_budget_sets_truncated_and_keeps_leaf_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tx.jsonl");
+        let header = format!(
+            "{{\"type\":\"session\",\"id\":\"pid\",\"padding\":\"{}\"}}\n",
+            "p".repeat(64)
+        );
+        let first = concat!(
+            r#"{"type":"message","id":"u_first","parentId":"pid","timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":"first"}]}}"#,
+            "\n"
+        );
+        let tail = concat!(
+            r#"{"type":"message","id":"a_leaf","parentId":"u_first","timestamp":"2026-01-01T00:00:02Z","message":{"role":"assistant","model":"m","content":[{"type":"text","text":"answer"}]}}"#,
+            "\n"
+        );
+        let body = format!("{header}{first}{tail}");
+        let budget = 1024u64;
+        assert!((body.len() as u64) < budget);
+        std::fs::write(&path, body).unwrap();
+
+        let grown = path.clone();
+        let (parsed, leaf_id) = parse_transcript_with_budget(&path, budget, move || {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&grown)
+                .unwrap();
+            use std::io::Write;
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({
+                    "type": "message", "id": "a_late", "parentId": "a_leaf",
+                    "timestamp": "2099-01-01T00:00:00Z",
+                    "message": {"role": "assistant", "model": "m",
+                        "content": [{"type": "text", "text": "y".repeat(budget as usize)}],
+                        "usage": {"input": 999, "output": 999}}
+                })
+            )
+            .unwrap();
+        })
+        .unwrap();
+        assert!(parsed.truncated);
+        // The appended leaf never enters the parsed tree, so the active leaf (and therefore the
+        // `pi:<stamp>:<leaf>` generation token) still names the pre-append leaf.
+        assert_eq!(leaf_id, "a_leaf");
+        assert_eq!(parsed.entries.len(), 2);
+        assert_eq!(
+            parsed.entries[1].parts,
+            vec![NativePart::Text {
+                text: "answer".to_owned()
+            }]
+        );
+        assert_eq!(parsed.usage.input_tokens, 0);
+    }
 
     /// A transcript tail window opened before a concurrent append charges the discarded
     /// fragment and stops at the remaining byte budget, so the appended message is not read.
