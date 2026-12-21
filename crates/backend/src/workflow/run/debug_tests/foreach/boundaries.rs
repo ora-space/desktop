@@ -618,12 +618,23 @@ fn foreach_debug_confirmation_uses_later_script_revision_and_skips_retained_pref
                 .map(|script| (
                     script.node_id.as_str(),
                     script.runtime.as_str(),
-                    script.applicable_scope.as_deref()
+                    script.applicable_scope.as_deref(),
+                    script.inline_code.as_deref(),
                 ))
                 .collect::<Vec<_>>(),
             vec![
-                ("prefix", "python", Some("item 1")),
-                ("prefix", "python", Some("item 2"))
+                (
+                    "prefix",
+                    "python",
+                    Some("item 1"),
+                    Some("def main():\n    return {'val': 'new'}"),
+                ),
+                (
+                    "prefix",
+                    "python",
+                    Some("item 2"),
+                    Some("def main():\n    return {'val': 'third'}"),
+                ),
             ]
         );
         assert_ne!(
@@ -642,31 +653,34 @@ fn foreach_debug_confirmation_uses_later_script_revision_and_skips_retained_pref
             rejected.public_error().code(),
             "workflow_script_origin_blocked"
         );
-        let mut confirmation = ConfirmWorkflowRunScriptsRequest {
+        let confirmation = ConfirmWorkflowRunScriptsRequest {
             run_id: f.run_id.to_string(),
             intent: None,
             snapshot_id: None,
             preview_id: Some(preview.preview_id.clone()),
             rollback: None,
             resume_plan_fingerprint: None,
-            confirmations: vec![WorkflowScriptNodeConfirmation {
-                node_id: "prefix".into(),
-                fingerprint: material.scripts[0].fingerprint.clone().unwrap(),
-            }],
+            confirmations: material
+                .scripts
+                .iter()
+                .map(|script| WorkflowScriptNodeConfirmation {
+                    node_id: script.node_id.clone(),
+                    fingerprint: script.fingerprint.clone().unwrap(),
+                })
+                .collect(),
         };
-        assert_eq!(
-            runs.confirm_scripts(confirmation.clone())
+        for script in &confirmation.confirmations {
+            assert_eq!(
+                runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                    confirmations: vec![script.clone()],
+                    ..confirmation.clone()
+                })
                 .unwrap_err()
                 .public_error()
                 .code(),
-            "workflow_script_origin_blocked"
-        );
-        confirmation
-            .confirmations
-            .push(WorkflowScriptNodeConfirmation {
-                node_id: "prefix".into(),
-                fingerprint: material.scripts[1].fingerprint.clone().unwrap(),
-            });
+                "workflow_script_origin_blocked"
+            );
+        }
         assert_eq!(
             runs.confirm_scripts(confirmation).unwrap().confirmed_count,
             2
