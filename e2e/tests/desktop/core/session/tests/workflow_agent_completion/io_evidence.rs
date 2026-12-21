@@ -1,4 +1,4 @@
-//! Observes actual repository, provider and (on Linux) workspace accesses around GetWorkflowRun.
+//! Observes actual repository, provider and (on Linux) workspace/history accesses around GetWorkflowRun.
 
 use super::direct_evidence::start_blocked;
 use super::*;
@@ -82,7 +82,16 @@ fn exercise_get_io() -> TestResult {
 
         // Positive control: insert ignored catalog and filesystem lookups beside the same get.
         // Its result is identical, while both observers must detect those attempted accesses.
+        let sessions = setup.backend_paths().app_data_directory.join("sessions");
+        let history = ora_history::history_path(
+            &sessions,
+            parked
+                .session_id
+                .as_deref()
+                .ok_or("missing parked session")?,
+        )?;
         mark(setup.root(), "ora-probe-injected-begin")?;
+        assert!(!fs::read(&history)?.is_empty());
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::FileExt;
@@ -94,6 +103,7 @@ fn exercise_get_io() -> TestResult {
             });
             let _ = fs::read(setup.root().join("workspace").join("absent-probe-file"));
             let _ = fs::read_dir(setup.root().join("workspace"));
+            let _ = fs::read(sessions.join("absent-probe-history"));
             get()
         });
         mark(setup.root(), "ora-probe-injected-end")?;
@@ -195,9 +205,15 @@ fn blocked_task_get_reads_only_run_storage() -> TestResult {
             .status()?;
         assert!(status.success(), "traced GetWorkflowRun fixture failed");
         let log = fs::read_to_string(trace.path())?;
-        assert_eq!(workspace_accesses(&log, "blocked")?, Vec::<&str>::new());
-        assert_eq!(workspace_accesses(&log, "completed")?, Vec::<&str>::new());
-        let injected = workspace_accesses(&log, "injected")?;
+        assert_eq!(
+            projection_file_accesses(&log, "blocked")?,
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            projection_file_accesses(&log, "completed")?,
+            Vec::<&str>::new()
+        );
+        let injected = projection_file_accesses(&log, "injected")?;
         assert!(
             injected
                 .iter()
@@ -216,14 +232,29 @@ fn blocked_task_get_reads_only_run_storage() -> TestResult {
                 .any(|line| line.contains("pread64") && line.contains("/.git/HEAD")),
             "read through an already-open descriptor was not observed: {injected:?}"
         );
+        assert!(
+            injected.iter().any(
+                |line| line.contains("/app_data/sessions/absent-probe-history")
+                    && line.contains("ENOENT")
+            ),
+            "ignored failed history read was not observed: {injected:?}"
+        );
+        assert!(
+            injected
+                .iter()
+                .any(|line| line.contains("/app_data/sessions/")
+                    && line.contains("openat")
+                    && !line.contains("ENOENT")),
+            "real parked session history read was not observed: {injected:?}"
+        );
         return Ok(());
     }
     exercise_get_io()
 }
 
-/// Selects all recorded file/descriptor accesses to this fixture's repository in the marked window.
+/// Selects all recorded accesses to this fixture's repository or session history in the window.
 #[cfg(target_os = "linux")]
-fn workspace_accesses<'a>(
+fn projection_file_accesses<'a>(
     log: &'a str,
     window: &str,
 ) -> Result<Vec<&'a str>, Box<dyn std::error::Error>> {
@@ -240,12 +271,13 @@ fn workspace_accesses<'a>(
         .ok_or("missing fixture root in syscall marker")?
         .0;
     let workspace = format!("{root}/workspace");
+    let history = format!("{root}/app_data/sessions");
     let mut accesses = Vec::new();
     for line in lines {
         if line.contains(&end) {
             return Ok(accesses);
         }
-        if line.contains(&workspace) {
+        if line.contains(&workspace) || line.contains(&history) {
             accesses.push(line);
         }
     }
