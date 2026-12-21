@@ -8,7 +8,7 @@ mod tree;
 pub use identity::ProcessIdentity;
 pub use reaper::{
     initialize_reaper, initialize_reaper_with_generation, previous_reaper_generations,
-    reaper_has_exited, run_reaper, shutdown_reaper,
+    reaper_has_exited, run_reaper, shutdown_reaper, shutdown_reaper_within,
 };
 pub use spec::{ProcessSpec, ProcessStdio};
 pub use tokio_process::{ProcessEnvironment, TokioManagedProcess, TokioProcessSpawner};
