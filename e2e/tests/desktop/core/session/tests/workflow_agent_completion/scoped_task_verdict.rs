@@ -126,9 +126,9 @@ fn retry_and_restart_scoped(is_while: bool) -> TestResult {
             assert_ne!(first_token, retry_token);
             assert_ne!(retry_token, second_token);
             let endpoint = std::fs::read_to_string(package.join("verdict_endpoint.txt"))?;
-            for arguments in [
-                json!({"attemptToken":first_token,"passed":true,"reason":"stale"}),
-                json!({"attemptToken":second_token,"passed":"invalid","reason":"malformed"}),
+            for (arguments, malformed) in [
+                (json!({"attemptToken":first_token,"passed":true,"reason":"stale","unmetCriteria":[]}), false),
+                (json!({"attemptToken":second_token,"passed":"invalid","reason":"malformed","unmetCriteria":[]}), true),
             ] {
                 let response = super::remaining_evidence::probe_mcp(
                     &endpoint,
@@ -139,7 +139,12 @@ fn retry_and_restart_scoped(is_while: bool) -> TestResult {
                     }),
                 )
                 .await?;
-                assert_eq!(response["result"]["isError"], true);
+                if malformed {
+                    assert_eq!(response["error"]["code"], -32602);
+                } else {
+                    assert_eq!(response["result"]["isError"], true);
+                    assert_eq!(response["result"]["content"][0]["text"], "stale_attempt");
+                }
             }
             let unchanged = parked_attempt(&backend, &run_id).await?;
             assert_eq!(
