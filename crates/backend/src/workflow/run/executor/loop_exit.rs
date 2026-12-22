@@ -113,6 +113,10 @@ impl DriverGuard {
     pub(super) fn mark_isolated(&mut self) {
         self.isolated = true;
     }
+    /// A provider session may be allocated once the startup call begins.
+    pub(super) fn mark_starting(&mut self) {
+        self.isolated = false;
+    }
 }
 impl Drop for DriverGuard {
     /// A finished driver cannot create or mutate another session after releasing this fence.

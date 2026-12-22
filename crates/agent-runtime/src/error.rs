@@ -41,6 +41,8 @@ pub struct RuntimeError {
     /// The Agent answered the prompt (with an error, or after a watchdog cancel) before this
     /// failure, so its main flow reached the response fence.
     answered: bool,
+    /// This startup failure occurred before issuing a provider session request.
+    before_provider_session: bool,
     /// The bounded reason this turn failed, recorded on its `TurnEnded`. Set only when the runtime
     /// observed a failure first; turns that were cancelled or ended by the session carry none.
     /// Boxed so the error stays small enough to return by value across the runtime's API.
@@ -51,6 +53,18 @@ impl RuntimeError {
     /// Stops a workflow readiness wait before any provider session request was issued.
     pub(crate) fn workflow_start_cancelled() -> Self {
         Self::internal("workflow startup was cancelled", WorkflowStartCancelled)
+            .before_provider_session()
+    }
+
+    /// Records that an error occurred during setup before the provider received a session request.
+    pub(crate) fn before_provider_session(mut self) -> Self {
+        self.before_provider_session = true;
+        self
+    }
+
+    /// A failed startup that never requested a provider session owes no session teardown.
+    pub fn is_before_provider_session(&self) -> bool {
+        self.before_provider_session
     }
 
     /// Indicates cancellation before provider session creation, so no setup teardown is owed.
@@ -126,6 +140,7 @@ impl RuntimeError {
             context: context.into().into_boxed_str(),
             source: None,
             answered: false,
+            before_provider_session: false,
             turn_failure: None,
         }
     }
@@ -153,6 +168,7 @@ impl RuntimeError {
             context: Box::from(context),
             source: Some(Arc::new(source)),
             answered: false,
+            before_provider_session: false,
             turn_failure: None,
         }
     }
@@ -170,6 +186,7 @@ impl RuntimeError {
             context: context.into_boxed_str(),
             source,
             answered: false,
+            before_provider_session: false,
             turn_failure: None,
         }
     }

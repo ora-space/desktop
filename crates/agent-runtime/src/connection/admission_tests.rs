@@ -98,6 +98,7 @@ async fn unavailable_workflow_agent_fails_at_the_setup_deadline() {
         &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
     );
     assert!(error.to_string().contains("Unavailable"), "{error}");
+    assert!(error.is_before_provider_session());
 }
 
 /// The supervisor's terminal rejection reaches the workflow without spending the readiness window.
@@ -115,6 +116,7 @@ async fn failing_workflow_agent_is_refused_immediately() {
         &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
     );
     assert!(error.to_string().contains("stopped retrying"), "{error}");
+    assert!(error.is_before_provider_session());
 }
 
 /// An ordinary chat retains its immediate degraded-mode response.
@@ -144,4 +146,5 @@ async fn cancelled_workflow_readiness_never_waits_for_the_setup_deadline() {
     .await;
     assert_eq!(elapsed, Duration::from_secs(1));
     assert!(error.is_workflow_start_cancelled(), "{error}");
+    assert!(error.is_before_provider_session());
 }

@@ -93,6 +93,8 @@ pub(super) async fn drive_agent_node(
     driver: &mut super::loop_exit::DriverGuard,
     #[cfg(feature = "test-support")] owner_stream_drop: &OwnerStreamDropControl,
 ) -> Result<AgentNodeOutcome, NodeExecutionError> {
+    // The graph and configuration checks precede any provider side effect.
+    driver.mark_isolated();
     let debug_store = ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone());
     let revised = debug_store
         .revised_graph(context.run.id.as_ref(), node_run_id.as_ref())
@@ -131,6 +133,7 @@ pub(super) async fn drive_agent_node(
         // Automatic sessions never persist their one-shot host tools; a restored row keeps none.
         host_capabilities = host_capabilities.union(SessionHostCapabilities::RuntimeOnly);
     }
+    driver.mark_starting();
     let started = agent_runtime
         .start_workflow_node_session_with_startup_cancellation(
             StartSessionRequest {
@@ -154,6 +157,10 @@ pub(super) async fn drive_agent_node(
         Err(error) if error.is_workflow_start_cancelled() => {
             driver.mark_isolated();
             return Err(NodeExecutionError::SessionBindingRejected);
+        }
+        Err(error) if error.is_before_provider_session() => {
+            driver.mark_isolated();
+            return Err(error.into());
         }
         result => result?,
     };
