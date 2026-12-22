@@ -444,6 +444,81 @@ fn concurrent_triggers_share_one_probe() {
     });
 }
 
+/// Cancelling one trigger must leave its detached driver responsible for settling the flight.
+#[test]
+fn cancelled_trigger_still_settles_on_live_runtime() {
+    with_scoped_trace(async {
+        let fixture = Fixture::new();
+        let server = SilentHttpServer::start();
+        let (store, _) = store();
+        let member = http_member_with_secret(&fixture, "http-tool", server.url.clone());
+        let catalog = FakeCatalog::new(vec![member.candidate.clone()]);
+        let configurations = complete_configurations(std::slice::from_ref(&member));
+        let identity = McpHealthIdentity::for_member(&member, /*cwd*/ None);
+        let mut probe = Box::pin(store.probe(
+            &catalog,
+            &configurations,
+            ProbeMcpHealthRequest {
+                plugin_id: member.candidate.plugin_id.canonical(),
+                cwd: None,
+            },
+        ));
+        assert!(futures::poll!(&mut probe).is_pending());
+        drop(probe);
+
+        wait_ready(&store, &identity).await;
+        assert_eq!(
+            store.status_for(&identity),
+            McpHealthStatus::Unhealthy {
+                error_code: McpHealthErrorCode::McpProbeTimeout
+            }
+        );
+        wait_accepted(&server, 1).await;
+        assert_eq!(server.accepts(), 1);
+    });
+}
+
+/// Shutting down the probe runtime must release an unfinished shared flight and its resources.
+#[test]
+fn shutting_down_runtime_releases_unfinished_probe() {
+    let weak_store = with_scoped_trace(async {
+        let fixture = Fixture::new();
+        let server = SilentHttpServer::start();
+        let (store, _) = store();
+        let member = http_member_with_secret(&fixture, "http-tool", server.url.clone());
+        let catalog = FakeCatalog::new(vec![member.candidate.clone()]);
+        let configurations = complete_configurations(std::slice::from_ref(&member));
+        let weak_store = Arc::downgrade(&store.inner);
+        let mut probe = Box::pin(store.probe(
+            &catalog,
+            &configurations,
+            ProbeMcpHealthRequest {
+                plugin_id: member.candidate.plugin_id.canonical(),
+                cwd: None,
+            },
+        ));
+
+        // Establish the flight synchronously before stopping its runtime. No wall-clock race
+        // against the probe timeout is needed to exercise this ownership boundary.
+        assert!(futures::poll!(&mut probe).is_pending());
+        assert!(matches!(
+            store
+                .lock()
+                .statuses
+                .get(&McpHealthIdentity::for_member(&member, /*cwd*/ None)),
+            Some(super::Slot::InFlight(_))
+        ));
+        drop(probe);
+        drop(store);
+        weak_store
+    });
+
+    assert!(
+        weak_store.upgrade().is_none(),
+        "unfinished flight retained the store after shutdown"
+    );
+}
+
 /// A Session backfill reuses a result whose identity already matches, instead of probing again.
 #[test]
 fn session_observation_reuses_a_matching_identity() {
