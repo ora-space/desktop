@@ -129,7 +129,7 @@ function renderModelSelector(
   const chatStore = createChatStore(client.session);
   const queryClient = createTestQueryClient();
   const Wrapper = createHookWrapper(client, queryClient, chatStore);
-  render(
+  const picker = (hidden: boolean) => (
     <Wrapper>
       <AppI18nProvider>
         <PlatformProvider adapter={createStubPlatform()}>
@@ -139,14 +139,22 @@ function renderModelSelector(
               sessionId={sessionId}
               disabled={disabled}
               onVisionTarget={onVisionTarget}
-              hidden={!!onVisionTarget}
+              hidden={hidden}
             />
           </TooltipProvider>
         </PlatformProvider>
       </AppI18nProvider>
-    </Wrapper>,
+    </Wrapper>
   );
-  return { queryClient, state, discover, setConfig, chatStore };
+  const view = render(picker(!!onVisionTarget));
+  return {
+    queryClient,
+    state,
+    discover,
+    setConfig,
+    chatStore,
+    setHidden: (hidden: boolean) => view.rerender(picker(hidden)),
+  };
 }
 
 /** One persisted session bound to OpenCode, selected as the surface the picker reads. */
@@ -724,6 +732,29 @@ describe("ModelSelector model search", () => {
     await user.clear(search);
     expect(within(menu).queryByText("Big Pickle")).not.toBeNull();
     expect(within(menu).queryByText("Small Pickle")).not.toBeNull();
+  });
+
+  it("clears a model search when the footer collapses the open menu", async () => {
+    const user = userEvent.setup();
+    const { setHidden } = renderModelSelector();
+    act(() => useWorkspaceSelectionStore.getState().selectTask("t1", "p1"));
+    const menu = await openAgentList(user);
+    await user.type(
+      await within(menu).findByRole("textbox", {
+        name: /搜索模型|Search models/,
+      }),
+      "Small",
+    );
+    expect(within(menu).queryByText("Big Pickle")).toBeNull();
+    setHidden(true);
+    setHidden(false);
+    const reopened = await openAgentList(user);
+    expect(
+      await within(reopened).findByRole("textbox", {
+        name: /搜索模型|Search models/,
+      }),
+    ).toHaveValue("");
+    expect(within(reopened).getByText("Big Pickle")).toBeInTheDocument();
   });
 
   it("reports no matches for a query nothing in the model list satisfies", async () => {

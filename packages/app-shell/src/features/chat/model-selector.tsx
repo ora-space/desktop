@@ -392,7 +392,10 @@ export function ModelSelector({
     }
   };
 
-  if (hidden) return null;
+  if (hidden) {
+    if (modelQuery !== "") setModelQuery("");
+    return null;
+  }
   const needle = modelQuery.trim().toLowerCase();
   const visibleModelValues = needle
     ? modelValues.filter((value) => value.name.toLowerCase().includes(needle))
