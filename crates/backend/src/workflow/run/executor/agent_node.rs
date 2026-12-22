@@ -72,7 +72,7 @@ pub(crate) fn compose_attempt_instructions(
 
 /// Runs the start → prompt → stop session chain for one agent node.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn drive_agent_node(
+pub(super) async fn drive_agent_node(
     agent_runtime: &AgentRuntimeManager,
     pool: &RepositoryPool,
     agent_repository: &SqliteAgentDefinitionRepository,
@@ -90,6 +90,7 @@ pub(crate) async fn drive_agent_node(
     variable_pool: &ora_application::WorkflowVariablePool,
     handoff_out: &mut Option<HandoffRecord>,
     file_observation_out: &mut Option<(Vec<FileChange>, &'static str)>,
+    driver: &mut super::loop_exit::DriverGuard,
     #[cfg(feature = "test-support")] owner_stream_drop: &OwnerStreamDropControl,
 ) -> Result<AgentNodeOutcome, NodeExecutionError> {
     let debug_store = ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone());
@@ -131,7 +132,7 @@ pub(crate) async fn drive_agent_node(
         host_capabilities = host_capabilities.union(SessionHostCapabilities::RuntimeOnly);
     }
     let started = agent_runtime
-        .start_workflow_node_session(
+        .start_workflow_node_session_with_startup_cancellation(
             StartSessionRequest {
                 workspace_id: context.run.workspace_id.to_string(),
                 agent_ref: agent_ref.clone(),
@@ -146,8 +147,16 @@ pub(crate) async fn drive_agent_node(
                     .collect(),
             ),
             host_capabilities,
+            Some(driver.startup_cancellation()),
         )
-        .await?;
+        .await;
+    let started = match started {
+        Err(error) if error.is_workflow_start_cancelled() => {
+            driver.mark_isolated();
+            return Err(NodeExecutionError::SessionBindingRejected);
+        }
+        result => result?,
+    };
     let session_id = SessionId::new(started.session.id);
     let handoff_enabled = config.handoff;
 
@@ -158,6 +167,14 @@ pub(crate) async fn drive_agent_node(
     let mut handoff_started = false;
     let outcome: Result<AgentNodeOutcome, NodeExecutionError> = async {
         let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        // Provider readiness and session creation can outlive cancellation, when no session
+        // was yet published to the node. Take the ordinary cleanup path before any checkpoint,
+        // attempt token or prompt can be created for that retired node.
+        if !repository.find_node_run_by_id(node_run_id)?.is_some_and(|row| {
+            row.status == ora_domain::WorkflowNodeStatus::Running
+        }) {
+            return Err(NodeExecutionError::SessionBindingRejected);
+        }
         // The agent connection's HTTP MCP support decides whether the handoff tool was delivered.
         // A lookup failure is a node error inside this block so the started session is cleaned up.
         let http_mcp_supported = if config.handoff {
@@ -368,8 +385,19 @@ pub(crate) async fn drive_agent_node(
         )?;
         let baseline = capture_agent_baseline(&workspace_root, config);
 
+        // Bind the session in the serialized actor's admission callback, after provider/MCP
+        // setup but before the actual prompt. The binding transaction and cancel transaction
+        // now decide their order: a cancelled row rejects the send, while an admitted session
+        // is already visible to cancellation. A chat load cannot overtake the owning actor
+        // command because it is still being processed.
+        let binding_transitions = transitions.clone();
+        let binding_run = context.run.id.clone();
+        let binding_node = node_run_id.clone();
+        let binding_session = session_id.clone();
+        let binding_runtime = agent_runtime.clone();
+        let binding_clock = *clock;
         let mut stream = agent_runtime
-            .prompt_session_with_attempt_instruction(PromptSessionRequest {
+            .prompt_workflow_session_with_admission(PromptSessionRequest {
                 session_id: session_id.to_string(),
                 prompt,
                 record_prompt: None,
@@ -377,24 +405,26 @@ pub(crate) async fn drive_agent_node(
                 // The node's executor model was applied by the `startSession` above, which is
                 // still holding this session's provider; there is no attach left to carry one.
                 model: None,
-            }, config.prompt_inactivity, instruction)
+            }, config.prompt_inactivity, instruction, move || {
+                match binding_transitions.bind_agent_session(
+                    &binding_run,
+                    &binding_node,
+                    &binding_session,
+                    binding_clock.now_timestamp_millis(),
+                ).map_err(|source| RuntimeError::internal("failed to bind workflow node session", source))? {
+                    BindWorkflowNodeSessionResult::Bound => {
+                        binding_runtime.publish_workflow_node_session(&binding_session)
+                    }
+                    BindWorkflowNodeSessionResult::NotRunning
+                    | BindWorkflowNodeSessionResult::NotFound => Err(RuntimeError::internal(
+                        "workflow node stopped before prompt admission",
+                        NodeExecutionError::SessionBindingRejected,
+                    )),
+                }
+            })
             .await?;
         // Only an attempt that actually entered a model send contributes a handoff observation.
         handoff_started = handoff_meta.is_some();
-
-        // Publish the binding only after the actor accepts the owning prompt. A workflow chat
-        // load can now only arrive while that prompt is active, where it joins as a follower
-        // instead of unloading the new provider session and racing the prompt with session_busy.
-        let now = clock.now_timestamp_millis();
-        match repository.bind_node_run_session(node_run_id, &session_id, now)? {
-            BindWorkflowNodeSessionResult::Bound => {
-                agent_runtime.publish_workflow_node_session(&session_id)?;
-            }
-            BindWorkflowNodeSessionResult::NotRunning
-            | BindWorkflowNodeSessionResult::NotFound => {
-                return Err(NodeExecutionError::SessionBindingRejected);
-            }
-        }
 
         // Consume the owning prompt stream while `load_session` followers receive the same live
         // turn. In E2E, an armed node may ask the executor to abandon this real stream; that path
@@ -599,25 +629,24 @@ pub(crate) async fn drive_agent_node(
     }
     .await;
 
-    if outcome.is_err()
-        && let Err(error) = agent_runtime
+    if outcome.is_err() {
+        let stopped = agent_runtime
             .stop_session(StopSessionRequest {
                 session_id: session_id.to_string(),
             })
-            .await
-    {
-        // The original node error remains the actionable failure. Cleanup is best-effort, but the
-        // warning keeps a leaked Running session diagnosable instead of silently masking it.
-        ora_warn!(session_id = %session_id, error = %error, "failed to stop workflow session after node setup failed");
-    }
-    if outcome.is_err()
-        && let Err(error) = agent_runtime
+            .await;
+        if let Err(error) = &stopped {
+            ora_warn!(session_id = %session_id, error = %error, "failed to stop workflow session after node setup failed");
+        }
+        let discarded = agent_runtime
             .discard_unpublished_workflow_node_session(&session_id)
-            .await
-    {
-        // A failed pre-binding Session must remain hidden in memory if cleanup cannot remove its
-        // row. Keeping the original node error preserves the actionable failure for the engine.
-        ora_warn!(session_id = %session_id, error = %error, "failed to discard unpublished workflow session after node setup failed");
+            .await;
+        if let Err(error) = &discarded {
+            ora_warn!(session_id = %session_id, error = %error, "failed to discard unpublished workflow session after node setup failed");
+        }
+        if stopped.is_ok() && discarded.is_ok() {
+            driver.mark_isolated();
+        }
     }
     // The attempt is over whether it parked, completed, or failed: no token may survive it.
     if let Some(attempt) = attempt_to_revoke.as_deref() {

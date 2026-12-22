@@ -46,6 +46,21 @@ pub(crate) struct Parked {
 }
 
 impl WorkflowRunTransitions {
+    /// Orders admission with the cancellation and debug transactions that pin bound sessions.
+    pub(crate) fn bind_agent_session(
+        &self,
+        run_id: &WorkflowRunId,
+        node_run_id: &WorkflowNodeRunId,
+        session_id: &ora_domain::SessionId,
+        now: i64,
+    ) -> Result<ora_application::BindWorkflowNodeSessionResult, RepositoryError> {
+        let _gate = self.run_locks.acquire_exclusive(run_id.as_ref());
+        SqliteWorkflowRunEngineRepository::new(self.pool.clone()).bind_node_run_session(
+            node_run_id,
+            session_id,
+            now,
+        )
+    }
     /// Creates the sink over the run persistence and the shared invalidation mechanism.
     pub(crate) fn new(
         pool: RepositoryPool,

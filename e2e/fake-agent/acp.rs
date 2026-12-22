@@ -282,6 +282,15 @@ impl FakeAcpAgent {
                 },
             );
             record_acp_call(method, &session_id);
+            // A test can hold the provider response at the actual session/new boundary.
+            let gate = Path::new("hold_session_new");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::fs::read_to_string(gate)
+                .is_ok_and(|value| self.next_session_id >= value.trim().parse().unwrap_or(1))
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
             record_mcp_call(method, &session_id, &request.mcp_servers);
             return success(
                 NewSessionResponse::new(session_id).config_options(config_options(&model)),
@@ -344,6 +353,9 @@ impl FakeAcpAgent {
         if method == AGENT_METHOD_NAMES.session_close {
             let request: CloseSessionRequest = parse_params(method, params)?;
             let session_id = request.session_id.to_string();
+            if Path::new("observe_session_close").exists() {
+                record_acp_call(method, &session_id);
+            }
             let session = self
                 .sessions
                 .get_mut(&session_id)

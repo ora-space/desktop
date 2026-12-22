@@ -27,6 +27,7 @@ impl WorkflowRuns {
         let cancel_fences = self.cancel_fences.clone();
         let agent_signals = self.agent_signals.clone();
         let script_attempts = self.script_attempts.clone();
+        let driver_tasks = self.driver_tasks.clone();
         let (response, teardown) = spawn_repository_work(move || {
             // Serialize the `Cancelled` transition against every other mutation for the run, pin
             // the attempts to stop, and raise the cancel teardown fence while holding the gate so
@@ -57,6 +58,17 @@ impl WorkflowRuns {
                 .flatten()
                 .map(|node| node.id.as_ref())
                 .collect::<Vec<_>>();
+            let startup_receipts = pinned_nodes
+                .as_ref()
+                .into_iter()
+                .flatten()
+                .filter(|node| {
+                    node.node_type == "agent"
+                        && node.session_id.is_none()
+                        && node.status == ora_domain::WorkflowNodeStatus::Running
+                })
+                .filter_map(|node| driver_tasks.pin(&node.id))
+                .collect::<Vec<_>>();
             agent_signals.task_verdicts.cancel_nodes(&pinned_ids, || {
                 engine
                     .cancel_transition(&run_id_inner)
@@ -74,6 +86,9 @@ impl WorkflowRuns {
                 let pinned = nodes
                     .into_iter()
                     .map(|node| {
+                        if let Some(receipt) = driver_tasks.pin(&node.id) {
+                            receipt.cancel_startup();
+                        }
                         let attempts = if node.node_type == "script" {
                             script_attempts.pin_for_cancel(&node.id)
                         } else {
@@ -82,7 +97,7 @@ impl WorkflowRuns {
                         (node, attempts)
                     })
                     .collect::<Vec<_>>();
-                (generation, pinned)
+                (generation, pinned, startup_receipts)
             });
             // Keep teardown armed even if the committed run cannot be read for the response.
             let response = engine
@@ -91,17 +106,32 @@ impl WorkflowRuns {
             Ok((response, teardown))
         })
         .await?;
-        if let Some((generation, node_runs)) = teardown {
+        if let Some((generation, node_runs, startup_receipts)) = teardown {
             let failures = self
                 .stop_pinned_workflow_run_attempts(&run_id, node_runs)
                 .await;
+            let startup_failures = futures::future::join_all(
+                startup_receipts
+                    .into_iter()
+                    .map(super::super::executor::DriverStopReceipt::stop),
+            )
+            .await
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
             self.run_admissions.release_if_inactive(&self.pool, &run_id);
             let run_locks = self.run_locks.clone();
             let cancel_fences = self.cancel_fences.clone();
             let id = run_id.to_string();
             if let Err(error) = spawn_repository_work(move || {
                 let _gate = run_locks.acquire_exclusive(id.clone());
-                cancel_fences.finish(&id, generation, failures, &run_locks);
+                cancel_fences.finish_with_startup(
+                    &id,
+                    generation,
+                    failures,
+                    startup_failures,
+                    &run_locks,
+                );
                 Ok(())
             })
             .await

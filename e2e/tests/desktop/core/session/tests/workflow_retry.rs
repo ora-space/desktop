@@ -45,9 +45,23 @@ pub(super) struct Published {
     _backend: Backend,
 }
 
+enum FixtureGraph {
+    Imported(String),
+    Local(String),
+}
+
 impl Published {
     /// Installs the fake agent, creates a project, and publishes `graph` as its workflow.
     pub(super) fn new(setup: &DesktopTestSetup, graph: String) -> Result<Self, TestError> {
+        Self::create(setup, FixtureGraph::Imported(graph))
+    }
+
+    /// Builds the graph through ordinary local editing, so local scripts use the local policy.
+    pub(super) fn new_local(setup: &DesktopTestSetup, graph: String) -> Result<Self, TestError> {
+        Self::create(setup, FixtureGraph::Local(graph))
+    }
+
+    fn create(setup: &DesktopTestSetup, graph: FixtureGraph) -> Result<Self, TestError> {
         let package_root = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
         let backend = open_ready_backend(setup)?;
         let workspace = setup.root().join("workspace");
@@ -57,14 +71,24 @@ impl Published {
             main_workspace_path: workspace.to_string_lossy().into_owned(),
         })?;
         let workspace_id = main_workspace_id(&backend)?;
+        let (imported, local) = match graph {
+            FixtureGraph::Imported(graph) => (Some(graph), None),
+            FixtureGraph::Local(graph) => (None, Some(graph)),
+        };
         let workflow = backend
             .workflows()
             .create(CreateWorkflowRequest {
                 name: "Retry".to_string(),
-                graph: Some(graph),
+                graph: imported,
                 source_workflow_id: None,
             })?
             .workflow;
+        if let Some(graph) = local {
+            backend.workflows().update_draft(UpdateDraftRequest {
+                workflow_id: workflow.id.clone(),
+                graph,
+            })?;
+        }
         backend.workflows().publish(PublishWorkflowRequest {
             workflow_id: workflow.id.clone(),
             version: Some("v1".to_string()),
