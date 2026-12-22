@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PlatformProvider,
   type DesktopUpdateCapability,
+  type DesktopUpdateImpact,
   type DesktopUpdateStatus,
 } from "../../platform";
 import { AppI18nProvider } from "../../i18n/i18n";
@@ -23,13 +24,22 @@ const NOTES: ReleaseNote[] = [
 ];
 
 /** Renders the pane on a host whose updater reports one status. */
-function renderPending(status: DesktopUpdateStatus) {
-  const install = vi.fn().mockResolvedValue(undefined);
+function renderPending(
+  status: DesktopUpdateStatus,
+  initialImpact: DesktopUpdateImpact = { kind: "known", work: [] },
+) {
+  const install = vi.fn().mockResolvedValue(true);
   const check = vi.fn().mockResolvedValue(undefined);
   const getStatus = vi.fn(async () => status);
+  let impact = initialImpact;
   let publish: (next: DesktopUpdateStatus) => void = () => undefined;
   const updates: DesktopUpdateCapability = {
     getStatus,
+    getImpact: async () => impact,
+    prepareConfirmation: async () => ({
+      impact,
+      token: impact.kind === "known" ? "token" : null,
+    }),
     install,
     check,
     onStatus: async (listener) => {
@@ -49,6 +59,9 @@ function renderPending(status: DesktopUpdateStatus) {
     container,
     getStatus,
     install,
+    setImpact: (next: DesktopUpdateImpact) => {
+      impact = next;
+    },
     publish: (next: DesktopUpdateStatus) => act(() => publish(next)),
     /** Delivers several statuses in one update, as React may render them. */
     publishTogether: (...next: DesktopUpdateStatus[]) =>
@@ -58,9 +71,98 @@ function renderPending(status: DesktopUpdateStatus) {
 
 beforeEach(async () => {
   await appI18n.changeLanguage("zh-CN");
+  window.localStorage.clear();
 });
 
 describe("PendingUpdate", () => {
+  it("lists the current Agent and workflow and makes postponing the default", async () => {
+    const user = userEvent.setup();
+    const { install } = renderPending(
+      { kind: "ready", version: "0.3.0", notes: [] },
+      {
+        kind: "known",
+        work: [
+          {
+            kind: "session",
+            id: "s1",
+            name: "Compile fix",
+            status: "running",
+            workspace: "Project A",
+          },
+          {
+            kind: "run",
+            id: "r1",
+            name: "Weekly check",
+            status: "waiting_input",
+            workspace: "Project B",
+          },
+        ],
+      },
+    );
+    await user.click(await screen.findByRole("button", { name: "立即更新" }));
+    const dialog = await screen.findByRole("alertdialog");
+    const later = await within(dialog).findByRole("button", {
+      name: "稍后更新",
+    });
+    expect(within(dialog).getByText("Compile fix")).not.toBeNull();
+    expect(within(dialog).getByText("Project B")).not.toBeNull();
+    expect(within(dialog).getByText(/等待人工介入/)).not.toBeNull();
+    expect(document.activeElement).toBe(later);
+    await user.click(later);
+    expect(install).not.toHaveBeenCalled();
+    expect(
+      JSON.parse(
+        window.localStorage.getItem("ora.desktopUpdate.deferredVersion")!,
+      ),
+    ).toEqual({ version: "0.3.0", phase: "waiting" });
+  });
+
+  it("requires another explicit confirmation when the host refuses changed impact", async () => {
+    const user = userEvent.setup();
+    const { install, setImpact } = renderPending({
+      kind: "ready",
+      version: "0.3.0",
+      notes: [],
+    });
+    install.mockImplementationOnce(async () => {
+      setImpact({
+        kind: "known",
+        work: [
+          { kind: "session", id: "new", name: "New turn", status: "running" },
+        ],
+      });
+      return false;
+    });
+    await user.click(await screen.findByRole("button", { name: "立即更新" }));
+    const first = await screen.findByRole("alertdialog");
+    await user.click(
+      await within(first).findByRole("button", { name: "立即更新" }),
+    );
+    expect(await screen.findByText("New turn")).not.toBeNull();
+    expect(install).toHaveBeenCalledTimes(1);
+    const second = await screen.findByRole("alertdialog");
+    await user.click(
+      within(second).getByRole("button", { name: "仍然更新并重启" }),
+    );
+    expect(install).toHaveBeenCalledTimes(2);
+  });
+
+  it("never exposes an installation action for unknown impact", async () => {
+    const user = userEvent.setup();
+    const { install } = renderPending(
+      { kind: "ready", version: "0.3.0", notes: [] },
+      { kind: "unknown" },
+    );
+    await user.click(await screen.findByRole("button", { name: "立即更新" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      await within(dialog).findByText(/无法确认当前工作状态/),
+    ).not.toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: "立即更新" }),
+    ).toBeNull();
+    expect(install).not.toHaveBeenCalled();
+  });
   it("shows the offered notes in the interface language", async () => {
     await appI18n.changeLanguage("en-US");
     renderPending({
@@ -109,7 +211,7 @@ describe("PendingUpdate", () => {
     expect(dialog.textContent).not.toContain(MARKUP);
     expect(install).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole("button", { name: "立即更新" }));
-    expect(install).toHaveBeenCalledExactlyOnceWith("0.3.0");
+    expect(install).toHaveBeenCalledExactlyOnceWith("0.3.0", "token");
   });
 
   it("installs nothing when the confirmation is cancelled", async () => {

@@ -18,6 +18,11 @@ function createUpdates(status: DesktopUpdateStatus) {
   const listeners: ((next: DesktopUpdateStatus) => void)[] = [];
   const updates: DesktopUpdateCapability = {
     getStatus: async () => status,
+    getImpact: async () => ({ kind: "known", work: [] }),
+    prepareConfirmation: async () => ({
+      impact: { kind: "known", work: [] },
+      token: "token",
+    }),
     install,
     check,
     onStatus: async (listener) => {

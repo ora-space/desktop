@@ -6,7 +6,7 @@ use super::job::UpdateJob;
 use super::platform::{InstallSupport, install_support};
 use super::verifier::UpdateVerifier;
 use super::{DesktopUpdateStatus, UpdateError};
-use ora_backend::Settings;
+use ora_backend::{Backend, Settings, UpdateImpact, UpdateInstallAdmission};
 use ora_logging::ora_error;
 use ora_scheduler::{CronHandle, DelayHandle, Scheduler};
 use ora_utils::http::{HostProxy, HostProxyError, is_proxy_auth_failure};
@@ -43,6 +43,22 @@ struct UpdateServiceInner {
     _scheduler: Scheduler,
     _initial_check: Mutex<Option<DelayHandle>>,
     _cron: Mutex<Option<CronHandle>>,
+    confirmation: Mutex<Option<ConfirmedWork>>,
+    installation: Mutex<Option<UpdateInstallAdmission>>,
+}
+
+struct ConfirmedWork {
+    version: String,
+    generation: u64,
+    token: String,
+    impact: UpdateImpact,
+}
+
+/// The impact shown to a user and an opaque, process-local confirmation reference.
+#[derive(serde::Serialize)]
+pub struct UpdateConfirmation {
+    impact: UpdateImpact,
+    token: Option<String>,
 }
 
 impl UpdateService {
@@ -65,6 +81,8 @@ impl UpdateService {
                 _scheduler: scheduler.clone(),
                 _initial_check: Mutex::new(None),
                 _cron: Mutex::new(None),
+                confirmation: Mutex::new(None),
+                installation: Mutex::new(None),
             }),
         };
 
@@ -102,9 +120,76 @@ impl UpdateService {
         self.inner.engine.check_and_download().await;
     }
 
+    /// Establishes a version-bound work confirmation without acquiring installation admission.
+    pub fn prepare_confirmation(
+        &self,
+        version: &str,
+        backend: &Backend,
+    ) -> Result<UpdateConfirmation, UpdateError> {
+        let generation = self.inner.engine.confirmation_generation(version)?;
+        let impact = backend.update_impact();
+        let mut confirmation = self
+            .inner
+            .confirmation
+            .lock()
+            .expect("update confirmation mutex is not poisoned");
+        if matches!(impact, UpdateImpact::Unknown) {
+            *confirmation = None;
+            return Ok(UpdateConfirmation {
+                impact,
+                token: None,
+            });
+        }
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|_| UpdateError::ImpactChanged)?;
+        let token = format!("{:032x}", u128::from_le_bytes(bytes));
+        *confirmation = Some(ConfirmedWork {
+            version: version.to_owned(),
+            generation,
+            token: token.clone(),
+            impact: impact.clone(),
+        });
+        Ok(UpdateConfirmation {
+            impact,
+            token: Some(token),
+        })
+    }
+
     /// Installs the confirmed release, then restarts where the platform installer does not.
-    pub async fn install(&self, version: &str) -> Result<(), UpdateError> {
-        self.inner.engine.install(version).await?;
+    pub async fn install(
+        &self,
+        version: &str,
+        token: &str,
+        backend: &Backend,
+    ) -> Result<(), UpdateError> {
+        let permit = self
+            .inner
+            .engine
+            .install_with_admission(version, || {
+                let mut confirmation = self
+                    .inner
+                    .confirmation
+                    .lock()
+                    .expect("update confirmation mutex is not poisoned");
+                if !confirmation.as_ref().is_some_and(|item| {
+                    item.version == version
+                        && item.token == token
+                        && item.generation == self.inner.engine.current_offer_generation()
+                }) {
+                    return Err(UpdateError::ImpactChanged);
+                }
+                let stored = confirmation.take().ok_or(UpdateError::ImpactChanged)?;
+                backend
+                    .try_install_update(&stored.impact)
+                    .ok_or(UpdateError::ImpactChanged)
+            })
+            .await?;
+        // Installation succeeded; keep the permit until the platform actually exits this process.
+        *self
+            .inner
+            .installation
+            .lock()
+            .expect("update installation mutex is not poisoned") = Some(permit);
         // Windows hands control to the NSIS updater, which terminates this process itself; Linux
         // replaces the AppImage in place and has to be restarted here.
         #[cfg(target_os = "windows")]

@@ -5,7 +5,11 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { appI18n } from "../../i18n/i18n-instance";
 import type { ReleaseNote } from "../../lib/release-note";
-import { PlatformProvider, type DesktopUpdateStatus } from "../../platform";
+import {
+  PlatformProvider,
+  type DesktopUpdateStatus,
+  type DesktopUpdateImpact,
+} from "../../platform";
 import { useUiStore } from "../../state/stores/ui-store";
 import { createTestClient } from "../../test/contracts-transport";
 import {
@@ -40,8 +44,13 @@ const OFFERED: ReleaseNote = {
 };
 
 /** Renders the update UI on a host that can publish an updated status snapshot. */
-function renderDialog(initialStatus: DesktopUpdateStatus, withNotice = false) {
+function renderDialog(
+  initialStatus: DesktopUpdateStatus,
+  withNotice = false,
+  initialImpact: DesktopUpdateImpact = { kind: "known", work: [] },
+) {
   let status = initialStatus;
+  let impact = initialImpact;
   const listeners = new Set<(next: DesktopUpdateStatus) => void>();
   const install = vi.fn().mockResolvedValue(undefined);
   const client = createTestClient({});
@@ -54,6 +63,11 @@ function renderDialog(initialStatus: DesktopUpdateStatus, withNotice = false) {
     ...createStubPlatform(),
     updates: {
       getStatus: async () => status,
+      getImpact: async () => impact,
+      prepareConfirmation: async () => ({
+        impact,
+        token: impact.kind === "known" ? "token" : null,
+      }),
       install,
       check: async () => undefined,
       onStatus: async (listener: (next: DesktopUpdateStatus) => void) => {
@@ -79,6 +93,9 @@ function renderDialog(initialStatus: DesktopUpdateStatus, withNotice = false) {
   );
   return {
     install,
+    setImpact: (next: DesktopUpdateImpact) => {
+      impact = next;
+    },
     listeners,
     unmount,
     publish: (next: DesktopUpdateStatus) => {
@@ -156,6 +173,49 @@ describe("SettingsDialog release notes", () => {
         .getByTestId("desktop-update-badge")
         .querySelector("[class*='animate-pulse']"),
     ).not.toBeNull();
+    expect(restarted.install).not.toHaveBeenCalled();
+  });
+
+  it("restores a postponed reminder across an unchecked startup and shows it only after all work ends", async () => {
+    useUiStore.setState({ settingsOpen: false });
+    window.localStorage.setItem(
+      "ora.desktopUpdate.deferredVersion",
+      JSON.stringify({ version: "0.8.0", phase: "waiting" }),
+    );
+    const work = {
+      kind: "known" as const,
+      work: [
+        { kind: "run", id: "r1", name: "Workflow", status: "waiting_input" },
+      ],
+    };
+    const first = renderDialog({ kind: "unchecked" }, true, work);
+    await waitFor(() => expect(first.listeners.size).toBe(1));
+    expect(
+      window.localStorage.getItem("ora.desktopUpdate.deferredVersion"),
+    ).toContain("waiting");
+    const ready: DesktopUpdateStatus = {
+      kind: "ready",
+      version: "0.8.0",
+      notes: [],
+    };
+    act(() => first.publish(ready));
+    expect(screen.queryByRole("button", { name: "查看更新" })).toBeNull();
+    first.setImpact({ kind: "unknown" });
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    expect(screen.queryByRole("button", { name: "查看更新" })).toBeNull();
+    first.setImpact({ kind: "known", work: [] });
+    await waitFor(
+      () =>
+        expect(screen.getByRole("status").textContent).toBe(
+          "工作已结束，可以更新 Ora 0.8.0",
+        ),
+      { timeout: 3000 },
+    );
+    expect(first.install).not.toHaveBeenCalled();
+    first.unmount();
+    const restarted = renderDialog(ready, true);
+    await waitFor(() => expect(restarted.listeners.size).toBe(1));
+    expect(screen.queryByRole("button", { name: "查看更新" })).toBeNull();
     expect(restarted.install).not.toHaveBeenCalled();
   });
 

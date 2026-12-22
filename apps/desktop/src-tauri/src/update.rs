@@ -42,6 +42,8 @@ pub enum ManualUpdateReason {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DesktopUpdateStatus {
+    /// No manifest has been obtained in this process yet.
+    Unchecked,
     /// No newer signed update is currently available.
     Current,
     /// A static updater manifest is being checked.
@@ -125,6 +127,8 @@ pub enum UpdateError {
     NoPendingUpdate,
     #[error("the confirmed release was replaced by another one")]
     ReleaseReplaced,
+    #[error("the confirmed update work impact is no longer valid")]
+    ImpactChanged,
     #[error("failed to register update schedule")]
     Scheduler(#[source] SchedulerError),
 }

@@ -29,7 +29,12 @@ function renderFollower({
   let listener: ((next: DesktopUpdateStatus) => void) | undefined;
   const updates: DesktopUpdateCapability = {
     getStatus,
-    install: async () => undefined,
+    getImpact: async () => ({ kind: "known", work: [] }),
+    prepareConfirmation: async () => ({
+      impact: { kind: "known", work: [] },
+      token: "token",
+    }),
+    install: async () => true,
     check: async () => undefined,
     onStatus: async (next) => {
       listener = next;

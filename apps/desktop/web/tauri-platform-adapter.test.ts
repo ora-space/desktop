@@ -136,10 +136,10 @@ describe("TauriPlatformAdapter", () => {
     invokeMock.mockResolvedValueOnce(undefined);
     const { updates } = createTauriPlatformAdapter();
 
-    await updates?.install("0.8.0");
+    await updates?.install("0.8.0", "token");
     expect(invokeMock).toHaveBeenCalledExactlyOnceWith(
       "install_desktop_update",
-      { version: "0.8.0" },
+      { version: "0.8.0", confirmation: "token" },
     );
   });
 
@@ -151,7 +151,9 @@ describe("TauriPlatformAdapter", () => {
     });
     const { updates } = createTauriPlatformAdapter();
 
-    const rejection = await updates?.install("0.8.0").catch((error) => error);
+    const rejection = await updates
+      ?.install("0.8.0", "token")
+      .catch((error) => error);
     expect(rejection).toBeInstanceOf(RemoteContractError);
     expect((rejection as RemoteContractError).code).toBe(
       "desktop_update_release_replaced",

@@ -40,21 +40,30 @@ export function localizeContractError(error: unknown, t: TFunction): string {
     const payload = error.payload;
     const params = formatInterpolationParams(payload.params, lng);
     if (payload.code === "workspace_busy") {
+      if (
+        payload.params.holders.some(
+          (holder) => holder.kind === "desktop_update",
+        )
+      ) {
+        return t("workspace.busy.desktopUpdate", { lng });
+      }
       const label = (category: "kind" | "status", value: string) => {
         const key = `workspace.busy.${category}.${value}`;
         return key in translationResources[lng]
           ? t(key as TranslationKey, { lng })
           : value;
       };
-      params.holders = payload.params.holders.map((holder) =>
-        t("workspace.busy.holder", {
-          kind: label("kind", holder.kind),
-          name: holder.name,
-          id: holder.id,
-          status: label("status", holder.status),
-          lng,
-        })
-      ).join(lng === "zh-CN" ? "、" : "; ");
+      params.holders = payload.params.holders
+        .map((holder) =>
+          t("workspace.busy.holder", {
+            kind: label("kind", holder.kind),
+            name: holder.name,
+            id: holder.id,
+            status: label("status", holder.status),
+            lng,
+          }),
+        )
+        .join(lng === "zh-CN" ? "、" : "; ");
     }
     if (
       (payload.code === "workflow_debug_target_rejected" ||
@@ -91,12 +100,10 @@ export function localizeContractError(error: unknown, t: TFunction): string {
         lng,
       });
       return payload.params.path
-        ? `${message} ${
-          t("workflowRun.recovery.gitUnsupportedPath", {
+        ? `${message} ${t("workflowRun.recovery.gitUnsupportedPath", {
             path: payload.params.path,
             lng,
-          })
-        }`
+          })}`
         : message;
     }
     if (

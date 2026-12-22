@@ -1,9 +1,13 @@
 import { useTranslation } from "react-i18next";
+import { useEffect, useState } from "react";
 import { IconArrowUp } from "@tabler/icons-react";
 import { Button, cn } from "@ora/ui";
 import { useUiStore } from "../../state/stores/ui-store";
 import {
   ignoreDesktopUpdate,
+  clearDeferredDesktopUpdate,
+  consumeDeferredDesktopUpdate,
+  useDeferredDesktopUpdate,
   useIgnoredDesktopUpdate,
 } from "./ignored-desktop-update";
 import { useDesktopUpdate } from "./use-desktop-update";
@@ -15,14 +19,56 @@ export function DesktopUpdateNotice({
   surfaceVisible?: boolean;
 }) {
   const { t } = useTranslation();
-  const { status } = useDesktopUpdate();
+  const { status, updates, observed } = useDesktopUpdate();
   const version =
     status.kind === "ready" || status.kind === "manual_update"
       ? status.version
       : null;
   const ignored = useIgnoredDesktopUpdate(version);
-  const visible = version !== null && !ignored;
-  const message = visible ? t("update.notice", { version }) : "";
+  const deferred = useDeferredDesktopUpdate();
+  const [reminded, setReminded] = useState<string | null>(null);
+  const waiting = version !== null && deferred === `waiting:${version}`;
+  const consumed = version !== null && deferred === `reminded:${version}`;
+  useEffect(() => {
+    if (observed && (version !== null || status.kind === "current")) {
+      clearDeferredDesktopUpdate(version);
+    }
+  }, [observed, version, status.kind]);
+  useEffect(() => {
+    if (
+      !waiting ||
+      updates === undefined ||
+      version === null ||
+      status.kind !== "ready"
+    )
+      return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = async () => {
+      try {
+        const impact = await updates.getImpact();
+        if (!active) return;
+        if (impact.kind === "known" && impact.work.length === 0) {
+          if (consumeDeferredDesktopUpdate(version)) setReminded(version);
+          return;
+        }
+      } catch {
+        /* Keep waiting when the host cannot establish the current impact. */
+      }
+      if (active) timer = setTimeout(() => void check(), 1500);
+    };
+    void check();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [waiting, updates, version, status.kind]);
+  const showReminder = consumed && reminded === version;
+  const visible =
+    version !== null && !ignored && !waiting && (!consumed || showReminder);
+  const message = visible
+    ? t(showReminder ? "update.workEndedNotice" : "update.notice", { version })
+    : "";
 
   return (
     <>

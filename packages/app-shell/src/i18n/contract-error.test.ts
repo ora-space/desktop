@@ -23,6 +23,28 @@ afterEach(async () => {
 });
 
 describe("contract error translations", () => {
+  it("explains an installation admission rejection instead of presenting an occupied worktree", () => {
+    const error = new RemoteContractError(
+      {
+        code: "workspace_busy",
+        params: {
+          holders: [
+            {
+              kind: "desktop_update",
+              id: "desktop_update",
+              name: "Ora",
+              status: "installing",
+            },
+          ],
+        },
+        requestId: "00000000-0000-4000-8000-000000000001",
+      },
+      {},
+    );
+    expect(localizeContractError(error, appI18n.t)).toBe(
+      "Ora 正在安装更新，请稍后重试。",
+    );
+  });
   it("covers every generated public code in Chinese and English with valid interpolation", () => {
     for (const option of publicErrorSchema.options) {
       const code = option.shape.code.value;

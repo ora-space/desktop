@@ -16,6 +16,8 @@ import {
   type DesktopNotificationOptions,
   type DesktopNotificationsCapability,
   type DesktopUpdateCapability,
+  type DesktopUpdateImpact,
+  type DesktopUpdateConfirmation,
   type DesktopUpdateStatus,
   type DiagnosticExportOptions,
   type DiagnosticLogsCapability,
@@ -119,13 +121,21 @@ function createTauriLocationActions(): LocationActionsCapability {
 function createTauriUpdates(): DesktopUpdateCapability {
   return {
     getStatus: () => invoke<DesktopUpdateStatus>("get_desktop_update_status"),
+    getImpact: () => invoke<DesktopUpdateImpact>("get_desktop_update_impact"),
+    prepareConfirmation: (version) =>
+      invoke<DesktopUpdateConfirmation>("prepare_desktop_update_confirmation", {
+        version,
+      }).catch((error: unknown) => {
+        throw normalizeInvokeError(error);
+      }),
     // Decoded so the shell can tell a replaced release from a failed installation by its code.
-    install: (version) =>
-      invoke<void>("install_desktop_update", { version }).catch(
-        (error: unknown) => {
-          throw normalizeInvokeError(error);
-        },
-      ),
+    install: (version, confirmation) =>
+      invoke<boolean>("install_desktop_update", {
+        version,
+        confirmation,
+      }).catch((error: unknown) => {
+        throw normalizeInvokeError(error);
+      }),
     check: () => invoke("check_desktop_update"),
     onStatus: (listener) =>
       listen<DesktopUpdateStatus>(DESKTOP_UPDATE_EVENT, (event) => {

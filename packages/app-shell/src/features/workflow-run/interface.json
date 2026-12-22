@@ -1,6 +1,10 @@
 {
   "owner": "Workflow execution UI",
   "modules": {
+    "./worktree-holder-links": {
+      "exports": ["WorktreeHolderLinks"],
+      "purpose": "The Desktop update confirmation navigates to the same live work holders as recovery dialogs."
+    },
     "./run-workflow-dialog": {
       "exports": ["RunWorkflowDialog"],
       "purpose": "Workspace dialogs compose the run launch interaction."
