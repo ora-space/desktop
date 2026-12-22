@@ -1126,6 +1126,61 @@ fn healthy_stdio_mcp_imports_as_healthy() {
     });
 }
 
+/// Imports a real stdio MCP and waits for its child to receive initialize without replying.
+async fn import_held_stdio_probe(
+    plugins: &Plugins,
+    root: &Path,
+) -> (String, tokio::net::TcpStream, u32) {
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("fixture gate");
+    let address = listener.local_addr().expect("gate address");
+    let archive = root.join("hold-mcp.orax");
+    let server =
+        std::fs::read(std::env::current_exe().expect("test binary")).expect("read test binary");
+    let mut config: serde_json::Value =
+        serde_json::from_str(HEALTHY_STDIO_CONFIG).expect("fixture config");
+    config["transport"]["command"] = "assets/fake-server-hold.exe".into();
+    config["transport"]["env"] = serde_json::json!({ "ORA_FIXTURE_GATE": address.to_string() });
+    write_mcp_orax_with_command(
+        &archive,
+        "hold-mcp",
+        &config.to_string(),
+        "assets/fake-server-hold.exe",
+        &server,
+    );
+    let plugin_id = plugins
+        .import(ImportPluginRequest {
+            hook_execution_acknowledged: false,
+            path: archive.to_string_lossy().into_owned(),
+        })
+        .await
+        .expect("import held MCP")
+        .plugin_id;
+    let (mut gate, _) =
+        tokio::time::timeout(ora_utils::mcp::DEFAULT_PROBE_TIMEOUT, listener.accept())
+            .await
+            .expect("fixture must reach initialize")
+            .expect("accept fixture gate");
+    let pid = tokio::time::timeout(Duration::from_secs(2), gate.read_u32_le())
+        .await
+        .expect("fixture PID deadline")
+        .expect("fixture PID");
+    let listed = plugins
+        .list_mcp_health(ListMcpHealthRequest { cwd: None })
+        .expect("list in-flight health");
+    assert_eq!(listed.entries[0].identity.plugin_id, plugin_id);
+    assert_eq!(
+        listed.entries[0].status,
+        McpHealthStatus::Unknown {
+            reason: McpHealthUnknownReason::NotProbed
+        }
+    );
+    (plugin_id, gate, pid)
+}
+
 /// Closing the runtime during a real card probe must stop its child even if the plugin host survives.
 #[test]
 fn runtime_shutdown_closes_inflight_stdio_probe() {
@@ -1134,62 +1189,12 @@ fn runtime_shutdown_closes_inflight_stdio_probe() {
         let temporary = TempDir::new().expect("temp directory");
         let pool = test_pool(temporary.path());
         let (plugins, _hub) = test_plugins(temporary.path(), &pool);
-        let listener = TcpListener::bind("127.0.0.1:0").expect("fixture gate");
-        listener
-            .set_nonblocking(true)
-            .expect("nonblocking listener");
-        let address = listener.local_addr().expect("gate address");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("test runtime");
-        let (mut gate, pid) = runtime.block_on(async {
-            use tokio::io::AsyncReadExt;
-
-            let listener = tokio::net::TcpListener::from_std(listener).expect("async fixture gate");
-            let archive = temporary.path().join("hold-mcp.orax");
-            let server = std::fs::read(std::env::current_exe().expect("test binary"))
-                .expect("read test binary");
-            let mut config: serde_json::Value =
-                serde_json::from_str(HEALTHY_STDIO_CONFIG).expect("fixture config");
-            config["transport"]["command"] = "assets/fake-server-hold.exe".into();
-            config["transport"]["env"] =
-                serde_json::json!({ "ORA_FIXTURE_GATE": address.to_string() });
-            write_mcp_orax_with_command(
-                &archive,
-                "hold-mcp",
-                &config.to_string(),
-                "assets/fake-server-hold.exe",
-                &server,
-            );
-            let plugin_id = plugins
-                .import(ImportPluginRequest {
-                    hook_execution_acknowledged: false,
-                    path: archive.to_string_lossy().into_owned(),
-                })
-                .await
-                .expect("import held MCP")
-                .plugin_id;
-            let (mut gate, _) = tokio::time::timeout(Duration::from_secs(8), listener.accept())
-                .await
-                .expect("fixture must reach initialize")
-                .expect("accept fixture gate");
-            let pid = tokio::time::timeout(Duration::from_secs(2), gate.read_u32_le())
-                .await
-                .expect("fixture PID deadline")
-                .expect("fixture PID");
-            let listed = plugins
-                .list_mcp_health(ListMcpHealthRequest { cwd: None })
-                .expect("list in-flight health");
-            assert_eq!(listed.entries[0].identity.plugin_id, plugin_id);
-            assert_eq!(
-                listed.entries[0].status,
-                McpHealthStatus::Unknown {
-                    reason: McpHealthUnknownReason::NotProbed,
-                }
-            );
-            (gate.into_std().expect("retain fixture gate"), pid)
-        });
+        let (_, gate, pid) = runtime.block_on(import_held_stdio_probe(&plugins, temporary.path()));
+        let mut gate = gate.into_std().expect("retain fixture gate");
 
         // Drop the whole runtime while the child is still holding initialize. In particular,
         // the Windows blocking pipe readers must be able to finish during runtime shutdown.
@@ -1209,6 +1214,75 @@ fn runtime_shutdown_closes_inflight_stdio_probe() {
         }
         // Keep the host alive through the runtime shutdown and process exit assertion.
         drop(plugins);
+    });
+}
+
+/// A controlled handshake timeout reports the actual phase and exits its blocked child.
+#[test]
+fn held_stdio_probe_timeout_reports_phase_and_reclaims_child() {
+    use tokio::io::AsyncReadExt;
+
+    let recorder = EventTextRecorder::default();
+    recorder.with_recorded_probe_failure_diagnostics(|| {
+        let temporary = TempDir::new().expect("temp directory");
+        let pool = test_pool(temporary.path());
+        let (plugins, _hub) = test_plugins(temporary.path(), &pool);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let (plugin_id, mut gate, pid) =
+                    import_held_stdio_probe(&plugins, temporary.path()).await;
+                let listed = wait_for_card_health(&plugins, &plugin_id).await;
+                assert_eq!(
+                    listed.entries[0].status,
+                    McpHealthStatus::Unhealthy {
+                        error_code: McpHealthErrorCode::McpProbeTimeout
+                    }
+                );
+                let mut observed = [0; 32];
+                match tokio::time::timeout(Duration::from_secs(3), gate.read(&mut observed))
+                    .await
+                    .expect("child gate closure deadline")
+                {
+                    Ok(0) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    Ok(count) => panic!(
+                        "timed-out probe child {pid} survived: {}",
+                        String::from_utf8_lossy(&observed[..count])
+                    ),
+                    Err(error) => {
+                        panic!("timed-out probe child {pid} did not close its gate: {error}")
+                    }
+                }
+                let event = tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        if let Some(event) = recorder
+                            .events()
+                            .into_iter()
+                            .find(|event| event.fields.contains("host MCP health probe result"))
+                        {
+                            return event;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("settled probe diagnostic event");
+                assert_eq!(event.level, tracing::Level::WARN);
+                for field in [
+                    "mcp_health_code=mcp_probe_timeout",
+                    "probe_phase=initialize",
+                    "probe_operation=timeout",
+                    "process_exited=false",
+                    "killed_by_host=true",
+                    "stage=initialize_received",
+                ] {
+                    assert!(event.fields.contains(field), "missing {field}: {event:?}");
+                }
+                eprintln!("Controlled probe diagnostic: {event:?}");
+            });
     });
 }
 
