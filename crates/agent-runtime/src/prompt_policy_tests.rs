@@ -396,8 +396,67 @@ fn attached_actor_refuses_new_prompt_during_supervisor_retirement() {
             error.public_error(),
             &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
         );
+        let error = fixture
+            .manager
+            .set_session_config(ora_contracts::SetSessionConfigRequest {
+                session_id: "retiring".into(),
+                config_id: "model".into(),
+                value: "changed".into(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.public_error(),
+            &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
+        );
         assert!(fixture.frames.try_recv().is_err());
         fixture.shutdown().await;
+    });
+}
+
+/// An MCP refresh can select the new supervisor while retaining a channel from the old
+/// provider. Generation numbers are local to supervisors, so equal numbers prove nothing.
+#[test]
+fn attached_actor_refuses_channel_from_replaced_supervisor() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let replacement = Fixture::new().await;
+        let id = "old-channel";
+        let session = fixture.seed_session(id);
+        let recorder = fixture.manager.open_recorder(&session).unwrap().recorder;
+        let channel = fixture.supervisor.open_session_channel(id, id).unwrap();
+        assert_eq!(
+            channel.connection.generation,
+            replacement.supervisor.current().unwrap().generation
+        );
+        fixture
+            .manager
+            .insert_actor(
+                session,
+                ActorSetup {
+                    session_mcp: NoSessionMcp::default(),
+                    cwd: fixture._directory.path().to_path_buf(),
+                    connection: replacement.supervisor.clone(),
+                    channel: Some(channel),
+                    recorder,
+                    handoff: crate::HandoffDebt::Settled,
+                    title_acquisition: crate::TitleAcquisition::disabled(),
+                    live_mcp: LiveMcpState::Active(crate::SessionMcpRevision::default()),
+                    config_options: Vec::new(),
+                },
+            )
+            .unwrap();
+        let error = match fixture.manager.prompt_session(prompt(id)).await {
+            Ok(_) => panic!("replacement supervisor admitted an old provider channel"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            error.public_error(),
+            &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
+        );
+        assert!(fixture.frames.try_recv().is_err());
+        fixture.shutdown().await;
+        replacement.shutdown().await;
     });
 }
 
