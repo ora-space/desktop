@@ -68,7 +68,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // A failure here leaves the live state to `attach_provider_session`, which blocks the
         // revision it attempted.
         self.session_mcp
-            .replace_after_retirement(self.connections.retire_mcp_agent(&plugin.to_string()))
+            .replace_after_retirement(self.connections.retire_plugin_agent(&plugin.to_string()))
             .await?;
         self.connections.resume_plugin_agent(&plugin.to_string());
         self.connections.sync_plugin_agents();

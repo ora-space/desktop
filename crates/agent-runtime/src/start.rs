@@ -442,7 +442,7 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
             .map_err(RuntimeError::before_provider_session)?;
         connections.suspend_plugin_agent(&plugin.to_string());
         session_mcp
-            .replace_after_retirement(connections.retire_mcp_agent(&plugin.to_string()))
+            .replace_after_retirement(connections.retire_plugin_agent(&plugin.to_string()))
             .await
             .map_err(RuntimeError::before_provider_session)?;
         connections.resume_plugin_agent(&plugin.to_string());

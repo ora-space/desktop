@@ -248,6 +248,7 @@ impl Fixture {
             active_generation: active_generation.clone(),
             routes: routes.clone(),
             shutdown,
+            retiring: Default::default(),
         };
         let scheduler = ora_scheduler::Scheduler::new(chrono_tz::Asia::Shanghai);
         let runtime = test_runtime(
@@ -2634,6 +2635,7 @@ mod restored_sessions {
                 active_generation: active_generation.clone(),
                 routes: routes.clone(),
                 shutdown,
+                retiring: Default::default(),
             };
             let scheduler = ora_scheduler::Scheduler::new(chrono_tz::Asia::Shanghai);
             let runtime = test_runtime(
