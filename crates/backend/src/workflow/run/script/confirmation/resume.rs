@@ -17,7 +17,27 @@ use ora_db::workflow_debug::EffectiveScriptEntry;
 use ora_db::{RepositoryPool, SqliteWorkflowScriptConfirmationRepository};
 use ora_domain::WorkflowRunId;
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Resolve an unchanged workspace alias even when its final target was deleted by the failed
+/// attempt. Only a regular target restored inside the workspace may supply review bytes.
+fn planned_alias_target(root: &Path, path: &str) -> Option<PathBuf> {
+    if let Ok(file) = resolve_workspace_file(root, path) {
+        return Some(file);
+    }
+    let alias = root.join(path);
+    let target = std::fs::read_link(&alias).ok()?;
+    let absolute = alias.parent()?.join(target);
+    // Canonicalize the parent, which must still exist. This follows any directory symlinks and
+    // lets the caller enforce workspace containment before consulting the restore plan.
+    let parent = std::fs::canonicalize(absolute.parent()?).ok()?;
+    let file = parent.join(absolute.file_name()?);
+    if !matches!(std::fs::symlink_metadata(&file), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return None;
+    }
+    Some(strip_windows_verbatim(file))
+}
 /// Captures either the planned restored bytes or the unchanged workspace entry.
 pub(super) fn capture_planned_source(
     config: &ScriptConfig,
@@ -52,11 +72,14 @@ pub(super) fn capture_planned_source(
         if restored.is_none() {
             // An unchanged entry symlink can point at a file that the rollback restores.
             if let Some(root) = workspace_root
-                && let Ok(file) = resolve_workspace_file(root, path)
+                && let Some(file) = planned_alias_target(root, path)
                 && let Ok(root) = std::fs::canonicalize(root).map(strip_windows_verbatim)
                 && let Ok(relative) = file.strip_prefix(root)
                 && let Some(relative) = relative.to_str()
             {
+                if sources.affects_ancestor(relative) {
+                    return Err(ScriptFingerprintError::FileRestoreUnreviewable);
+                }
                 restored = read_restored(relative)?;
             }
         }
