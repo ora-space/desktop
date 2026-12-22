@@ -149,7 +149,7 @@ async fn real_pack_hook_timeout_kills_child_and_releases_ownership() {
     let executable = installed_executable(dir.path(), HOOK_MEMBER, "0.1.0");
     fs::write(
         &executable,
-        "#!/bin/sh\nprintf '%s' \"$$\" > pack-hook-timeout-pid\nexec sleep 300\n",
+        "#!/bin/sh\nprintf timeout-stderr >&2\nprintf '%s' \"$$\" > pack-hook-timeout-pid\nexec sleep 300\n",
     )
     .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
@@ -192,6 +192,8 @@ async fn real_pack_hook_timeout_kills_child_and_releases_ownership() {
     assert!(
         matches!(&outcome.hook_deinit_reports[0].outcome, HookLifecycleOutcome::Failed { exit_code: None, reason, .. } if reason.contains("120 seconds"))
     );
+    assert_eq!(outcome.hook_deinit_reports[0].output, "timeout-stderr");
+    assert!(!outcome.hook_deinit_reports[0].output_truncated);
     // Process kill acknowledges signal submission; the lifecycle task reaps asynchronously.
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while Command::new("kill")
