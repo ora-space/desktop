@@ -377,7 +377,12 @@ where
         } else if failure.kind == super::failure::NodeFailureKind::ScriptOriginBlocked {
             FailurePropagation::Run
         } else {
-            self.failure_propagation(run_id, &node_run)?
+            self.failure_propagation(run_id, &node_run).unwrap_or_else(|error| {
+                // If the graph cannot prove a local failure policy, the attempt still needs a
+                // durable terminal outcome. Failing the run cannot accidentally advance a region.
+                ora_logging::ora_warn!(%error, %node_run_id, "could not resolve failure propagation");
+                FailurePropagation::Run
+            })
         };
         let result = self
             .repository
