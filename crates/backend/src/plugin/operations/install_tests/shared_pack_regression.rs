@@ -140,6 +140,22 @@ async fn shared_upgraded_skill_preserves_preexisting_relationship() {
         other_plan.preserve[0].reason,
         ora_contracts::PackUninstallPreservationReason::SharedByOtherPack
     );
+    let source_before = host.pack_installation(PACK_ID).unwrap();
+    let survivor_before = host.pack_installation(OTHER).unwrap();
+    let mut forced = current_pack_request(&plugins).unwrap();
+    forced.force_remove_member_ids = vec![member.clone()];
+    assert_eq!(
+        plugins
+            .uninstall_pack(forced)
+            .await
+            .unwrap_err()
+            .public_error()
+            .code(),
+        "pack_uninstall_plan_changed"
+    );
+    assert_eq!(host.pack_installation(PACK_ID).unwrap(), source_before);
+    assert_eq!(host.pack_installation(OTHER).unwrap(), survivor_before);
+    assert!(member_installed(dir.path(), HIDDEN_MEMBER, "2.0.0"));
     let outcome = uninstall_test_pack(&plugins).await.unwrap();
     assert_eq!(outcome.failed, None);
     assert_eq!(
@@ -213,6 +229,13 @@ async fn shared_missing_skill_releases_only_source_across_restart() {
     let journal = SqlitePackInstallationRepository::new(pool.clone());
     let before = journal.load_member(OTHER, &member).unwrap().unwrap();
     assert_eq!(before.ownership, PackMemberOwnership::PreExisting);
+    assert_eq!(
+        ora_db::SqliteSkillRepository::new(pool.clone())
+            .list_skills()
+            .unwrap()
+            .len(),
+        1
+    );
     fs::remove_dir_all(
         ora_plugin_manager::installed_root(dir.path())
             .join("official")
@@ -305,7 +328,17 @@ async fn shared_unreadable_skill_can_retry_and_adopt() {
     assert_eq!(host.pack_installation(PACK_ID).unwrap(), source);
     assert_eq!(host.pack_installation(OTHER).unwrap(), survivor);
     assert_eq!(skills.list_skills().unwrap(), before);
-    drop(guard);
+    drop((guard, plugins, host, skills, pool));
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    assert_eq!(host.pack_installation(PACK_ID).unwrap(), source);
+    assert_eq!(host.pack_installation(OTHER).unwrap(), survivor);
+    assert_eq!(
+        ora_db::SqliteSkillRepository::new(pool.clone())
+            .list_skills()
+            .unwrap(),
+        before
+    );
     let outcome = uninstall_test_pack(&plugins).await.unwrap();
     assert_eq!(outcome.failed, None);
     assert_eq!(
