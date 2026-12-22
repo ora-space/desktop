@@ -880,7 +880,7 @@ mod tests {
             json!(0),
             json!(1),
             json!(2),
-            json!(8),
+            json!(9),
             json!(99),
             json!("3"),
         ] {
@@ -894,6 +894,7 @@ mod tests {
         assert!(parse_config(json!({ "schemaVersion": 3 })).is_ok());
         assert!(parse_config(json!({ "schemaVersion": 4 })).is_ok());
         assert!(parse_config(json!({ "schemaVersion": 6 })).is_ok());
+        assert!(parse_config(json!({ "schemaVersion": 8 })).is_ok());
         assert!(parse_config(json!({})).is_ok());
     }
 

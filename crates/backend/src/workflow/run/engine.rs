@@ -117,7 +117,7 @@ impl WorkflowRunCallback for WorkflowRunEngineCallback {
         }
     }
 
-    /// Reprojects a committed automatic verdict transition. A late verdict can settle the
+    /// Reprojects every committed automatic verdict park or late settlement. A late verdict can settle the
     /// final active sibling of a failed foreach item, so the owner needs a scheduling wave.
     fn advance_after_task_verdict(&self, run_id: &WorkflowRunId) {
         let _gate = self.run_locks.acquire_exclusive(run_id.as_ref());
