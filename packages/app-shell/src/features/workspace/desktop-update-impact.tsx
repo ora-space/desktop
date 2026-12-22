@@ -23,6 +23,13 @@ export function UpdateImpactList({
     );
   }
   if (impact.work.length === 0) return null;
+  const counts = new Map<string, number>();
+  for (const work of impact.work) {
+    const kind = t(`update.workKind.${work.kind}`, {
+      defaultValue: t("update.workKind.other"),
+    });
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  }
   return (
     <div
       className="min-h-0 space-y-2 overflow-y-auto rounded-md border p-3 text-sm max-h-52"
@@ -30,6 +37,11 @@ export function UpdateImpactList({
     >
       <p className="font-medium">
         {t("update.impactCount", { count: impact.work.length })}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        {[...counts]
+          .map(([kind, count]) => t("update.impactKindCount", { kind, count }))
+          .join(" · ")}
       </p>
       <ul className="space-y-2">
         {impact.work.map((work, index) => (

@@ -110,6 +110,9 @@ describe("PendingUpdate", () => {
     });
     expect(within(dialog).getByText("Compile fix")).not.toBeNull();
     expect(within(dialog).getByText("Project B")).not.toBeNull();
+    expect(
+      within(dialog).getByText("Agent 回合 1 项 · 工作流 1 项"),
+    ).not.toBeNull();
     expect(within(dialog).getByText(/等待人工介入/)).not.toBeNull();
     expect(document.activeElement).toBe(later);
     await user.click(later);
