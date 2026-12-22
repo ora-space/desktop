@@ -6,6 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createMockWorkflowCapabilities,
@@ -22,6 +23,67 @@ import { WorkflowInspector } from "./workflow-inspector";
 describe("ScriptNodeDetails", () => {
   beforeEach(async () => {
     await appI18n.changeLanguage("en-US");
+  });
+
+  it("lets authors select every interpreter by its labelled control and shows the corresponding default code", async () => {
+    const user = userEvent.setup();
+    const initial = createMockWorkflowNode({
+      kind: "script",
+      sequence: 1,
+      position: { x: 0, y: 0 },
+      locale: "en-US",
+    });
+    function Inspector() {
+      const [node, setNode] = useState(initial);
+      return (
+        <AppI18nProvider>
+          <ScriptNodeDetails
+            node={node}
+            workflowOrigin="local"
+            header={null}
+            onUpdate={setNode}
+            variableCatalog={[]}
+          />
+        </AppI18nProvider>
+      );
+    }
+    render(<Inspector />);
+    const code = () =>
+      (
+        screen.getByRole("textbox", {
+          name: "Script code",
+        }) as HTMLTextAreaElement
+      ).value;
+    expect(code()).toContain("def main(inputs)");
+    for (const [language, snippet] of [
+      ["JavaScript (Node.js)", "async function main(inputs)"],
+      ["Bash", "ORA_OUTPUT_FILE"],
+      ["PowerShell", "Set-Content"],
+      ["Python", "def main(inputs)"],
+    ]) {
+      const runtime = screen.getByRole("combobox", { name: "Runtime" });
+      await user.click(runtime);
+      await user.click(await screen.findByRole("option", { name: language }));
+      expect(runtime).toHaveTextContent(language);
+      expect(code()).toContain(snippet);
+    }
+    const source = screen.getByRole("combobox", {
+      name: appI18n.t("settings.workflow.script.sourceKind"),
+    });
+    await user.click(source);
+    await user.click(
+      await screen.findByRole("option", { name: "Workspace file" }),
+    );
+    const path = screen.getByRole("textbox", {
+      name: appI18n.t("settings.workflow.script.filePath"),
+    });
+    await user.type(path, "scripts/check.py");
+    expect(path).toHaveValue("scripts/check.py");
+    expect(
+      screen.getByRole("textbox", {
+        name: appI18n.t("settings.workflow.script.fileArgs"),
+      }),
+    ).toBeEnabled();
   });
 
   it("explains the restriction for unknown origins and lets the author remove custom variables", async () => {
@@ -359,6 +421,12 @@ describe("ScriptNodeDetails", () => {
         </AppI18nProvider>
       );
       const view = render(renderInspector(node));
+      // At modest window heights the mock input and result must remain reachable.
+      const scrollPanel = screen
+        .getByRole("textbox", { name: "Mock inputs (JSON)" })
+        .closest(".overflow-y-auto");
+      expect(scrollPanel).toHaveClass("min-h-0", "flex-1");
+      expect(scrollPanel).toContainElement(screen.getByRole("button", { name: /run node/i }));
 
       await user.click(screen.getByRole("button", { name: /run node/i }));
       expect(

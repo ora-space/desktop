@@ -64,10 +64,11 @@ function setup(
   selection: GetWorkflowDebugContextRequest,
   runStatus: "running" | "pending" = "running",
   firstCommitError: Error = new Error("reply lost"),
+  kind: "loop" | "script" = "loop",
 ) {
   const user = userEvent.setup();
   const target: WorkflowDebugTarget = {
-    nodeId: "loop",
+    nodeId: kind,
     scopeId: "root",
     round: null,
     index: null,
@@ -76,9 +77,33 @@ function setup(
       ? { nodeRunId: selection.nodeRunId }
       : { rootScopeId: "root" }),
   };
+  const effectiveGraph =
+    kind === "script"
+      ? JSON.stringify({
+          nodes: [
+            {
+              id: "script",
+              data: {
+                kind: "script",
+                title: "Script",
+                scriptConfig: {
+                  runtime: "javascript",
+                  source: {
+                    kind: "inline",
+                    code: "function main() { return {}; }",
+                  },
+                  inputs: [],
+                  outputs: [],
+                },
+              },
+            },
+          ],
+          edges: [],
+        })
+      : graph;
   const context = vi
     .fn<OperationHandler<"getWorkflowDebugContext">>()
-    .mockResolvedValue({ baseRevision: 5, target, graph });
+    .mockResolvedValue({ baseRevision: 5, target, graph: effectiveGraph });
   const preview = vi
     .fn<OperationHandler<"previewWorkflowDebug">>()
     .mockResolvedValue({
@@ -88,7 +113,7 @@ function setup(
       keep: [],
       stop: [],
       invalidate: ["old"],
-      schedule: ["loop"],
+      schedule: [kind],
       predictedBranch: null,
       workspace: "keep",
       externalActionsMayRepeat: true,
@@ -127,8 +152,12 @@ function setup(
     <RunActInspector
       runId={selection.runId}
       runStatus={runStatus}
-      nodeId="loop"
-      data={{ kind: "loop", title: "Loop", description: "" }}
+      nodeId={kind}
+      data={{
+        kind,
+        title: kind === "loop" ? "Loop" : "Script",
+        description: "",
+      }}
       state={
         "nodeRunId" in selection
           ? { status: "succeeded", nodeRunId: selection.nodeRunId }
@@ -562,4 +591,65 @@ it("discards an open script confirmation when the selected execution moves", asy
   expect(
     screen.queryByRole("dialog", { name: "Confirm External Script Execution" }),
   ).toBeNull();
+});
+
+it("requires a fresh preview and confirmation when script configuration is changed again at the same position", async () => {
+  const { user, open, preview, commit, confirmScripts } = setup(
+    physical,
+    "running",
+    scriptConfirmationRequired(),
+    "script",
+  );
+  await open();
+  fireEvent.change(
+    await screen.findByRole("textbox", { name: "Script code" }),
+    {
+      target: { value: "function main() { return { first: true }; }" },
+    },
+  );
+  await user.click(screen.getByRole("button", { name: "Preview changes" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Confirm and resume" }),
+  );
+  const confirmDialog = await screen.findByRole("button", {
+    name: "Confirm & Continue",
+  });
+  expect(confirmDialog).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Close editor" }));
+  expect(confirmScripts).not.toHaveBeenCalled();
+  const firstPreview = await preview.mock.results[0]!.value;
+  preview.mockResolvedValue({ ...firstPreview, previewId: "p-new" });
+  commit.mockRejectedValueOnce(scriptConfirmationRequired());
+  await open();
+  fireEvent.change(
+    await screen.findByRole("textbox", { name: "Script code" }),
+    {
+      target: { value: "function main() { return { second: true }; }" },
+    },
+  );
+  expect(
+    screen.queryByRole("button", { name: "Confirm and resume" }),
+  ).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Preview changes" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Confirm and resume" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Confirm & Continue" }),
+  );
+  await waitFor(() => expect(commit).toHaveBeenCalledTimes(3));
+  expect(preview.mock.calls[0]![0].patch).not.toEqual(
+    preview.mock.calls[1]![0].patch,
+  );
+  expect(commit.mock.calls.map(([request]) => request.previewId)).toEqual([
+    "p",
+    "p-new",
+    "p-new",
+  ]);
+  expect(confirmScripts).toHaveBeenCalledTimes(1);
+  expect(confirmScripts).toHaveBeenCalledWith(
+    expect.objectContaining({ previewId: "p-new" }),
+    undefined,
+  );
 });
