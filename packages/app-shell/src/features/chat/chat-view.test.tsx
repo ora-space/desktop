@@ -9,6 +9,7 @@ import { RemoteContractError } from "@ora/contracts";
 import { createElement, StrictMode, type ReactNode } from "react";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -116,6 +117,8 @@ async function flushComposerEffects(): Promise<void> {
 }
 
 afterEach(() => {
+  // Unsubscribe mounted composers before resetting the document store.
+  cleanup();
   vi.unstubAllGlobals();
   // A test that set fake timers and was aborted by its own timeout would
   // otherwise strand every later userEvent await on a clock nobody advances.
@@ -782,6 +785,8 @@ describe("Composer", () => {
             }
             refuse(error);
             await sent.catch(() => undefined);
+            // Let the async onSend wrapper propagate the refusal inside act.
+            await Promise.resolve();
           }),
       };
     }
@@ -1229,12 +1234,10 @@ describe("Composer", () => {
         useLayoutEffect(() => onVisionTarget?.(target), [onVisionTarget]);
         return hidden ? null : <span>Visible picker</span>;
       });
-    const renderPages = vi
-      .fn()
-      .mockResolvedValue({
-        images: [{ page: 1, data: "YWJj", size: 3 }],
-        omitted: [],
-      });
+    const renderPages = vi.fn().mockResolvedValue({
+      images: [{ page: 1, data: "YWJj", size: 3 }],
+      omitted: [],
+    });
     vi.doMock("./pdf-attachment", () => ({ renderPages }));
     let resize = () => {};
     vi.stubGlobal(
