@@ -124,7 +124,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         RuntimeCommand::CancelActivePrompt => {}
                         // The poll borrows the channel; the session still has its provider.
                         RuntimeCommand::ReadOptions { response } => {
-                            let _ = response.send(Some(self.reported_config_options.clone()));
+                            let _ = response.send(Some(channel.view_options(&self.reported_config_options)));
                         }
                         RuntimeCommand::TakeIdleTurnTraffic { response } => {
                             // A title poll only borrows the idle channel; hand it back and drain

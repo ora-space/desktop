@@ -482,6 +482,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         None => self.recorder.record_update(&update),
                     };
                     self.settle_record(outcome);
+                    let mut update = update;
+                    if let SessionUpdate::ConfigOptionUpdate(config) = &mut update {
+                        config.config_options = channel.view_options(&config.config_options);
+                    }
                     followers.send_update(&update, tool_timing.clone());
                     if events
                         .try_send(Ok(PromptSessionEvent::SessionUpdate {
@@ -744,7 +748,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
                 // The channel is borrowed, not gone: the session still has its provider.
                 ActiveInput::Command(RuntimeCommand::ReadOptions { response }) => {
-                    let _ = response.send(Some(self.reported_config_options.clone()));
+                    let _ =
+                        response.send(Some(channel.view_options(&self.reported_config_options)));
                 }
                 ActiveInput::Command(RuntimeCommand::McpDesiredMaybeChanged) => {
                     self.note_desired_mcp();

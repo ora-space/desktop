@@ -175,8 +175,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 RuntimeCommand::ReadOptions { response } => {
                     let options = self
                         .channel
-                        .is_some()
-                        .then(|| self.reported_config_options.clone());
+                        .as_ref()
+                        .map(|channel| channel.view_options(&self.reported_config_options));
                     let _ = response.send(options);
                 }
                 RuntimeCommand::TakeIdleTurnTraffic { response } => {
