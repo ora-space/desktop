@@ -2026,6 +2026,34 @@ fn deleted_attempt_count_is_scoped_by_node_id_and_iteration() {
             .unwrap(),
         None
     );
+    // The synthetic unbound rows above establish the legacy attempt-number behavior. Once a
+    // foreach owner exists, those old member rows cannot demonstrate the owner generation and
+    // must not be used as a previous failure for a fresh execution.
+    engine_repository
+        .start_ready_nodes(
+            &run_id,
+            &[NodeRunToStart {
+                id: WorkflowNodeRunId::new("nr-foreach"),
+                scope_id: ora_domain::WorkflowScopeId::new(format!("root:{run_id}")),
+                node_id: "foreach".to_string(),
+                node_type: "iteration".to_string(),
+                input: None,
+                iteration: None,
+            }],
+            120,
+        )
+        .unwrap();
+    assert_eq!(
+        engine_repository
+            .find_last_failed_attempt(
+                &run_id,
+                "fix",
+                Some(0),
+                &ora_domain::WorkflowScopeId::new(format!("root:{run_id}")),
+            )
+            .unwrap(),
+        None
+    );
 }
 
 /// `record_node_checkpoint` merges `checkpoint` into an existing payload and leaves other keys.

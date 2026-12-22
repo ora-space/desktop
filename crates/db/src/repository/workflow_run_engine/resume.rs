@@ -85,6 +85,34 @@ pub(super) fn resume_in_transaction(
         Vec::<rusqlite::types::Value>::with_capacity(node_ids_to_clear.len() + 1);
     owner_parameters.push(run_id.as_ref().to_string().into());
     owner_parameters.extend(node_ids_to_clear.iter().cloned().map(Into::into));
+    // A resumed container gets a new physical owner. Record the exact retired source before
+    // deleting it, rather than later guessing from node names or round numbers. A prior
+    // unconsumed marker must not survive a second resume that never reached that owner.
+    transaction.execute(
+        "UPDATE workflow_node_runs SET payload=json_remove(payload,'$.resumeOwnerPending')
+         WHERE run_id=?1 AND CASE WHEN json_valid(payload)
+           THEN json_type(payload,'$.resumeOwnerPending') END IS NOT NULL",
+        [run_id.as_ref()],
+    )?;
+    transaction.execute(
+        &format!(
+            "UPDATE workflow_node_runs AS owner
+            SET payload=json_set(COALESCE(NULLIF(payload,''),'{{}}'),'$.resumeOwnerPending',
+                CASE WHEN owner.node_type='loop' THEN -1 ELSE (
+                    SELECT MAX(member.iteration) FROM workflow_node_runs member
+                    JOIN workflow_debug_attempts binding ON binding.node_run_id=member.id
+                    WHERE binding.container_attempt=owner.id AND member.is_deleted=0
+                ) END)
+            WHERE owner.id IN ({owners_sql}) AND owner.node_type IN ('loop','iteration')
+              AND owner.status IN (?, ?, ?)
+              AND (owner.payload IS NULL OR owner.payload='' OR json_valid(owner.payload))"
+        ),
+        params_from_iter(owner_parameters.iter().cloned().chain([
+            WorkflowNodeStatus::Running.database_value().into(),
+            WorkflowNodeStatus::Failed.database_value().into(),
+            WorkflowNodeStatus::Cancelled.database_value().into(),
+        ])),
+    )?;
     transaction.execute(
         &format!(
             "UPDATE workflow_node_runs SET is_deleted = 1, updated_at = ?
