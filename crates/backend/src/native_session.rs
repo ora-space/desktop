@@ -10,7 +10,7 @@ use ora_contracts::*;
 use ora_db::SqliteSessionRepository;
 use ora_logging::ora_warn;
 use ora_session_store::{
-    ListTruncationReason, NativeSessionStore, TranscriptRead, known_harnesses, process_env_lookup,
+    ListTruncationReason, NativeSessionReader, TranscriptRead, known_harnesses, process_env_lookup,
     resolve_stores, resume_cli_command,
 };
 use std::collections::{HashMap, HashSet};
@@ -37,6 +37,7 @@ type EnvLookup = dyn Fn(&str) -> Option<OsString> + Send + Sync;
 pub struct NativeSessions {
     lookup: Arc<EnvLookup>,
     bindings: OraBindingSource,
+    reader: NativeSessionReader,
 }
 
 /// The Ora-owned facts behind native-session ownership: the session repository's current
@@ -78,7 +79,14 @@ impl NativeSessions {
                 cache: Arc::new(crate::session::bindings::BindingProjectionCache::new()),
                 limits: crate::session::bindings::BindingLimits::DEFAULT,
             },
+            reader: NativeSessionReader::new(),
         }
+    }
+
+    /// Stops the active cache sweeper and clears the transcript cache and this instance's
+    /// private OpenCode snapshots on normal Desktop exit.
+    pub fn shutdown(&self) {
+        self.reader.shutdown();
     }
 
     /// Replaces only the store-discovery environment, keeping the ownership facts; used by
@@ -113,6 +121,7 @@ impl NativeSessions {
         let _ = request;
         let lookup = Arc::clone(&self.lookup);
         let bindings = self.bindings.clone();
+        let reader = self.reader.clone();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         tokio::task::spawn_blocking(move || {
             tracing::dispatcher::with_default(&dispatch, || {
@@ -123,7 +132,7 @@ impl NativeSessions {
                     (usize, &'static str, NativeListTruncationReason),
                 > = HashMap::new();
                 for store in &stores {
-                    match store.list_sessions() {
+                    match reader.list_sessions(store) {
                         Ok(found) => {
                             let count = found.sessions.len();
                             found_sessions.extend(found.sessions);
@@ -236,14 +245,15 @@ impl NativeSessions {
         let native_session_id = request.native_session_id;
         let offset_entries = request.offset_entries;
         let lookup = Arc::clone(&self.lookup);
+        let reader = self.reader.clone();
         tokio::task::spawn_blocking(move || {
             let stores = resolve_stores(&*lookup);
             let store = stores
                 .iter()
                 .find(|store| store.harness_id() == harness)
                 .ok_or_else(|| missing_store(&harness))?;
-            let read = store
-                .read_transcript(&native_session_id, offset_entries, max_entries)
+            let read = reader
+                .read_transcript(store, &native_session_id, offset_entries, max_entries)
                 .map_err(|error| {
                     BackendError::with_source(
                         error_classification(&error),
@@ -285,6 +295,7 @@ impl NativeSessions {
         let shell = request.shell;
         let lookup = Arc::clone(&self.lookup);
         let bindings = self.bindings.clone();
+        let reader = self.reader.clone();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         tokio::task::spawn_blocking(move || {
             tracing::dispatcher::with_default(&dispatch, || {
@@ -293,8 +304,8 @@ impl NativeSessions {
                     .iter()
                     .find(|store| store.harness_id() == harness)
                     .ok_or_else(|| missing_store(&harness))?;
-                let summary = store
-                    .session_summary(&native_session_id)
+                let summary = reader
+                    .session_summary(store, &native_session_id)
                     .map_err(|error| {
                         BackendError::with_source(
                             error_classification(&error),
