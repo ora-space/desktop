@@ -682,22 +682,21 @@ async fn cleanup_failed_session(
     if let Err(error) = &stopped {
         ora_warn!(%session_id, %error, "failed to stop workflow session after node setup failed");
     }
-    let mut discarded = runtime
-        .discard_unpublished_workflow_node_session(session_id)
-        .await;
     if unpublished && isolated.is_ok() {
         // Preserve the original provider proof. A transient failure persisting local retirement
         // must not strand an already isolated workflow behind a permanent recovery fence.
+        let mut discarded = runtime.discard_isolated_workflow_session(session_id).await;
         while let Err(error) = &discarded {
             ora_warn!(%session_id, %error, "failed to discard isolated workflow session; retrying local cleanup");
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            discarded = runtime
-                .discard_unpublished_workflow_node_session(session_id)
-                .await;
+            discarded = runtime.discard_isolated_workflow_session(session_id).await;
         }
         // Successful discard stops any remaining actor and removes the unpublished row.
         driver.mark_isolated();
     } else {
+        let discarded = runtime
+            .discard_unpublished_workflow_node_session(session_id)
+            .await;
         if let Err(error) = &discarded {
             ora_warn!(%session_id, %error, "failed to discard unpublished workflow session after node setup failed");
         }

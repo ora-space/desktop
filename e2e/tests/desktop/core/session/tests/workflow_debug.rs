@@ -251,6 +251,16 @@ fn setup_failure_is_reported_even_while_provider_cleanup_remains_unconfirmed()
 /// A transient SQLite failure after confirmed provider close cannot strand the run.
 #[test]
 fn failed_startup_retries_local_cleanup_after_provider_isolated() -> Result<(), TestError> {
+    failed_startup_recovers_local_cleanup(false)
+}
+
+/// Another local deletion can win while the isolated startup is waiting to retry its cleanup.
+#[test]
+fn failed_startup_recovers_when_session_is_already_deleted() -> Result<(), TestError> {
+    failed_startup_recovers_local_cleanup(true)
+}
+
+fn failed_startup_recovers_local_cleanup(delete_externally: bool) -> Result<(), TestError> {
     run_case(async {
         let setup = DesktopTestSetup::new()?;
         let graph = single_agent_graph(json!({
@@ -315,6 +325,17 @@ fn failed_startup_retries_local_cleanup_after_provider_isolated() -> Result<(), 
             .count();
         assert!(original_close_calls > 0);
         database.execute_batch("DROP TRIGGER fail_unpublished_session_delete;")?;
+        if delete_externally {
+            // Reproduce the durable row state left by a concurrent project/worktree
+            // cascade while leaving this test run readable for its recovery assertions.
+            assert_eq!(
+                database.execute(
+                    "UPDATE sessions SET is_deleted = 1 WHERE is_deleted = 0",
+                    []
+                )?,
+                1
+            );
+        }
         tokio::time::timeout(Duration::from_secs(5), async {
             while published.detail(&run)?.cancel_teardown.is_some() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
