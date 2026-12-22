@@ -356,12 +356,9 @@ mod tests {
         let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
         let recording = Arc::new(RecordingInvalidations::default());
         let attention = Arc::new(RecordingAttention::default());
-        let transitions = WorkflowRunTransitions::new(
-            pool.clone(),
-            recording.clone(),
-            KeyedResourceLocks::new(),
-        )
-        .with_attention(attention.clone());
+        let transitions =
+            WorkflowRunTransitions::new(pool.clone(), recording.clone(), KeyedResourceLocks::new())
+                .with_attention(attention.clone());
         transitions
             .transition_node_run_status(
                 &agent.id,
