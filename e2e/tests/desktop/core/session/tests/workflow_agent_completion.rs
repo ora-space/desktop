@@ -24,6 +24,7 @@ mod handoff;
 mod interactive_task_verdict;
 mod io_evidence;
 mod remaining_evidence;
+mod scoped_task_verdict;
 mod task_verdict;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
