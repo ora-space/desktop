@@ -340,78 +340,157 @@ async fn ready(backend: &Backend, plugin: &str) -> TestResult {
 /// the same plugin lifecycle. Check workflow terminal settlement and isolation of the other Agent.
 #[test]
 fn active_agent_stop_and_uninstall_can_recover_without_orphaning_the_workflow() -> TestResult {
-    current_thread_runtime()?.block_on(async {
-        const AGENT: &str = "local/joint-agent";
-        let setup = DesktopTestSetup::new()?;
-        let unrelated = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
-        let backend = open_ready_backend(&setup)?;
-        let workspace = seed_workspace(&setup, &backend)?;
-        let archive = agent_archive(setup.root())?;
-        let plugins = backend.plugins();
-        let install = || plugins.import(ImportPluginRequest {
+    current_thread_runtime()?.block_on(active_agent_lifecycle())
+}
+
+async fn active_agent_lifecycle() -> TestResult {
+    const AGENT: &str = "local/joint-agent";
+    let setup = DesktopTestSetup::new()?;
+    let unrelated = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+    let backend = open_ready_backend(&setup)?;
+    let workspace = seed_workspace(&setup, &backend)?;
+    let archive = agent_archive(setup.root())?;
+    let plugins = backend.plugins();
+    let install = || {
+        plugins.import(ImportPluginRequest {
             path: archive.to_string_lossy().into_owned(),
             hook_execution_acknowledged: false,
-        });
-        let installed = install().await?;
-        assert_eq!(installed.plugin_id, AGENT);
-        ready(&backend, AGENT).await?;
-        let package = setup.backend_paths().home_directory.join("plugins").join("installed")
-            .join("local").join("joint-agent").join("1.0.0");
-        let graph = json!({"nodes":[
+        })
+    };
+    let installed = install().await?;
+    assert_eq!(installed.plugin_id, AGENT);
+    ready(&backend, AGENT).await?;
+    let package = setup
+        .backend_paths()
+        .home_directory
+        .join("plugins")
+        .join("installed")
+        .join("local")
+        .join("joint-agent")
+        .join("1.0.0");
+    let graph = json!({"nodes":[
             {"id":"start","data":{"kind":"start"}},
             {"id":"reviewer","data":{"kind":"agent","title":"Agent lifecycle","agentConfig":{
                 "executor":{"agentCli":AGENT,"modelId":"anthropic/claude-sonnet-4"},
                 "prompt":"[hold-for-cancel]","retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0}
             }}}
         ],"edges":[{"source":"start","target":"reviewer"}]}).to_string();
-        let workflow = backend.workflows().create(CreateWorkflowRequest {
-            name:"Joint Agent lifecycle".into(), graph:Some(graph), source_workflow_id:None,
-        })?.workflow;
-        backend.workflows().publish(PublishWorkflowRequest {
-            workflow_id:workflow.id.clone(),version:Some("v1".into()),
-        })?;
-        let runs = backend.workflow_runs();
-        let run = runs.create(CreateWorkflowRunRequest {
-            workspace_id:workspace,workflow_id:workflow.id.clone(),locale:WorkflowRunLocale::EnUs,
-            snapshot_id:None,kickoff_input:None,name:None,inject_last_failure:None,
-        })?.run;
-        runs.start(StartWorkflowRunRequest {run_id:run.id.clone()})?;
-        wait_prompt(&backend,&run.id,&package,1).await?;
-        let affected = runs.asset_impact(GetWorkflowAssetImpactRequest {
-            plugin_ids:vec![AGENT.into()],skill_ids:vec![],
-        })?;
-        assert_eq!(affected.runs.iter().map(|impact| impact.run_id.as_str()).collect::<Vec<_>>(), vec![run.id.as_str()]);
-        tokio::time::timeout(Duration::from_secs(15),backend.plugins().stop(StopPluginRequest {plugin_id:AGENT.into()})).await??;
-        // Scope teardown is safe regardless of whether plugin stop already settled the node.
-        let detail = runs.get(GetWorkflowRunRequest {run_id:run.id.clone()})?;
-        if detail.run.status == WorkflowRunStatus::Running {
-            runs.cancel(CancelWorkflowRunRequest {run_id:run.id.clone()}).await?;
-        }
-        backend.plugins().activate(ActivatePluginRequest {plugin_id:AGENT.into()}).await?;
-        ready(&backend,AGENT).await?;
-        runs.restart(RestartWorkflowRunRequest {run_id:run.id.clone()})?;
-        wait_prompt(&backend,&run.id,&package,2).await?;
-        tokio::time::timeout(Duration::from_secs(15),backend.plugins().uninstall(UninstallPluginRequest {
-            plugin_id:AGENT.into(),data_disposition:PluginDataDisposition::Delete,hook_execution_acknowledged:false,
-        })).await??;
-        let detail = runs.get(GetWorkflowRunRequest {run_id:run.id.clone()})?;
-        if detail.run.status == WorkflowRunStatus::Running {
-            runs.cancel(CancelWorkflowRunRequest {run_id:run.id.clone()}).await?;
-        }
-        assert!(!package.exists());
-        assert!(acp_calls(&unrelated).is_empty());
-        ready(&backend,&agent_ref()).await?;
-        install().await?;
-        ready(&backend,AGENT).await?;
-        runs.restart(RestartWorkflowRunRequest {run_id:run.id.clone()})?;
-        wait_prompt(&backend,&run.id,&package,1).await?;
-        runs.cancel(CancelWorkflowRunRequest {run_id:run.id.clone()}).await?;
-        backend.workflows().delete(DeleteWorkflowRequest {workflow_id:workflow.id})?;
-        assert!(runs.get(GetWorkflowRunRequest {run_id:run.id.clone()})?.workflow_deleted);
-        runs.delete(DeleteWorkflowRunRequest {run_id:run.id})?;
+    let workflow = backend
+        .workflows()
+        .create(CreateWorkflowRequest {
+            name: "Joint Agent lifecycle".into(),
+            graph: Some(graph),
+            source_workflow_id: None,
+        })?
+        .workflow;
+    backend.workflows().publish(PublishWorkflowRequest {
+        workflow_id: workflow.id.clone(),
+        version: Some("v1".into()),
+    })?;
+    let runs = backend.workflow_runs();
+    let run = runs
+        .create(CreateWorkflowRunRequest {
+            workspace_id: workspace,
+            workflow_id: workflow.id.clone(),
+            locale: WorkflowRunLocale::EnUs,
+            snapshot_id: None,
+            kickoff_input: None,
+            name: None,
+            inject_last_failure: None,
+        })?
+        .run;
+    runs.start(StartWorkflowRunRequest {
+        run_id: run.id.clone(),
+    })?;
+    wait_prompt(&backend, &run.id, &package, 1).await?;
+    let affected = runs.asset_impact(GetWorkflowAssetImpactRequest {
+        plugin_ids: vec![AGENT.into()],
+        skill_ids: vec![],
+    })?;
+    assert_eq!(
+        affected
+            .runs
+            .iter()
+            .map(|impact| impact.run_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![run.id.as_str()]
+    );
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        backend.plugins().stop(StopPluginRequest {
+            plugin_id: AGENT.into(),
+        }),
+    )
+    .await??;
+    // Scope teardown is safe regardless of whether plugin stop already settled the node.
+    let detail = runs.get(GetWorkflowRunRequest {
+        run_id: run.id.clone(),
+    })?;
+    if detail.run.status == WorkflowRunStatus::Running {
+        runs.cancel(CancelWorkflowRunRequest {
+            run_id: run.id.clone(),
+        })
+        .await?;
+    }
+    backend
+        .plugins()
+        .activate(ActivatePluginRequest {
+            plugin_id: AGENT.into(),
+        })
+        .await?;
+    ready(&backend, AGENT).await?;
+    runs.restart(RestartWorkflowRunRequest {
+        run_id: run.id.clone(),
+    })?;
+    wait_prompt(&backend, &run.id, &package, 2).await?;
+    tokio::time::timeout(
+        Duration::from_secs(15),
         backend.plugins().uninstall(UninstallPluginRequest {
-            plugin_id:AGENT.into(),data_disposition:PluginDataDisposition::Delete,hook_execution_acknowledged:false,
-        }).await?;
-        Ok(())
+            plugin_id: AGENT.into(),
+            data_disposition: PluginDataDisposition::Delete,
+            hook_execution_acknowledged: false,
+        }),
+    )
+    .await??;
+    let detail = runs.get(GetWorkflowRunRequest {
+        run_id: run.id.clone(),
+    })?;
+    if detail.run.status == WorkflowRunStatus::Running {
+        runs.cancel(CancelWorkflowRunRequest {
+            run_id: run.id.clone(),
+        })
+        .await?;
+    }
+    assert!(!package.exists());
+    assert!(acp_calls(&unrelated).is_empty());
+    ready(&backend, &agent_ref()).await?;
+    install().await?;
+    ready(&backend, AGENT).await?;
+    runs.restart(RestartWorkflowRunRequest {
+        run_id: run.id.clone(),
+    })?;
+    wait_prompt(&backend, &run.id, &package, 1).await?;
+    runs.cancel(CancelWorkflowRunRequest {
+        run_id: run.id.clone(),
     })
+    .await?;
+    backend.workflows().delete(DeleteWorkflowRequest {
+        workflow_id: workflow.id,
+    })?;
+    assert!(
+        runs.get(GetWorkflowRunRequest {
+            run_id: run.id.clone()
+        })?
+        .workflow_deleted
+    );
+    runs.delete(DeleteWorkflowRunRequest { run_id: run.id })?;
+    backend
+        .plugins()
+        .uninstall(UninstallPluginRequest {
+            plugin_id: AGENT.into(),
+            data_disposition: PluginDataDisposition::Delete,
+            hook_execution_acknowledged: false,
+        })
+        .await?;
+    Ok(())
 }
