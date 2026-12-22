@@ -16,7 +16,7 @@ fn debug_rerun_previews_probes_and_confirms_both_fail_branch_routes() {
                 {"id":"s1","data":{"kind":"script","failureStrategy":"failBranch",
                     "scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":"function main() { return {}; }"}}}},
                 {"id":"normal","data":{"kind":"script",
-                    "scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":"function main() { return {}; }"}}}},
+                    "scriptConfig":{"runtime":"bash","source":{"kind":"inline","code":"exit 0"}}}},
                 {"id":"fallback","data":{"kind":"script",
                     "scriptConfig":{"runtime":"python","source":{"kind":"inline","code":"def main():\n    return {}"}}}}
             ],
@@ -120,6 +120,17 @@ fn debug_rerun_previews_probes_and_confirms_both_fail_branch_routes() {
                 .code(),
             "workflow_script_interpreter_not_found"
         );
+        // The normal downstream uses a distinct interpreter from the edited source and the
+        // failure branch, so missing normal-route probing cannot be masked by either.
+        runs.set_interpreter_probe_for_test(|runtime| match runtime {
+            ScriptRuntime::Bash => Err(AdapterError::InterpreterNotFound { runtime: "bash" }),
+            other => always_available_interpreter(other),
+        });
+        let missing_normal = runs.debug_preview(request.clone()).unwrap_err();
+        let error = serde_json::to_value(missing_normal.public_error()).unwrap();
+        assert_eq!(error["code"], "workflow_script_interpreter_not_found");
+        assert_eq!(error["params"]["nodeId"], "normal");
+        assert_eq!(error["params"]["runtime"], "bash");
         runs.set_interpreter_probe_for_test(always_available_interpreter);
         let preview = runs.debug_preview(request).unwrap();
         let candidate = materials(Some(preview.preview_id.clone()));

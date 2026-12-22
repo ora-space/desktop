@@ -3,6 +3,7 @@
 //! workflow passthrough (ADR `20261208-script-execution-node.md` D4 / Invariant 3, #1869).
 
 mod backup_fidelity;
+mod language_acceptance;
 mod recovery;
 mod resume;
 

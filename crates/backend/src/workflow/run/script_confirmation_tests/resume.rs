@@ -4,7 +4,7 @@ use crate::Backend;
 use crate::test_backend::backend_paths;
 use ora_application::WorkflowRepository;
 use ora_contracts::{
-    ConfirmWorkflowRunScriptsRequest, CreateWorkflowRunRequest,
+    ConfirmWorkflowRunScriptsRequest, CreateWorkflowRunRequest, GetWorkflowRunRequest,
     PreviewWorkflowRunScriptConfirmationRequest, ResumeRollbackMode, ResumeWorkflowRunRequest,
     StartWorkflowRunRequest, WorkflowRunLocale, WorkflowRunStatus, WorkflowScriptNodeConfirmation,
 };
@@ -197,6 +197,149 @@ fn rollback_resume_previews_restored_entry_and_rejects_stale_plan_before_writing
                 WorkflowRunStatus::Failed
             );
             assert_eq!(std::fs::read_to_string(&entry).unwrap(), "changed");
+        }
+    });
+}
+
+/// The rollback plan cannot authorize a restored script that exceeds the review limit or is
+/// not UTF-8, even when the current entry is a valid, previously confirmed script.
+#[test]
+fn rollback_confirmation_rejects_invalid_restored_encoding_and_oversized_entries() {
+    run_test(async {
+        for (bytes, expected_status) in [
+            (vec![0xff, 0xfe, 0x00], "invalid_encoding"),
+            (vec![b'x'; 64 * 1024 + 1], "too_large"),
+        ] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let root = super::super::test_fixture::init_git_workspace(&temp);
+            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+            let runs = backend.workflow_runs();
+            let seeded = seeded_workflow(
+                &temp,
+                runs.pool_for_test(),
+                &workspace_file_script_graph("entry.js", &[]),
+            );
+            set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
+            let entry = root.join("entry.js");
+            std::fs::write(&entry, bytes).unwrap();
+            let run_id = runs
+                .create(CreateWorkflowRunRequest {
+                    workspace_id: seeded.workspace_id,
+                    workflow_id: seeded.workflow_id,
+                    locale: WorkflowRunLocale::EnUs,
+                    snapshot_id: None,
+                    kickoff_input: None,
+                    name: None,
+                    inject_last_failure: None,
+                })
+                .unwrap()
+                .run
+                .id;
+            let checkpoint = super::super::checkpoint::take_checkpoint(
+                &root,
+                &WorkflowRunId::new(&run_id),
+                "s1",
+                &ora_domain::WorkflowNodeRunId::new("unreviewable-entry"),
+            )
+            .commit_oid
+            .unwrap();
+            let current = "console.error('fixture failure'); process.exit(1);";
+            std::fs::write(&entry, current).unwrap();
+            let request = PreviewWorkflowRunScriptConfirmationRequest {
+                intent: None,
+                preview_id: None,
+                run_id: run_id.clone(),
+                snapshot_id: None,
+                rollback: None,
+            };
+            let initial = runs.preview_script_confirmation(request.clone()).unwrap();
+            runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                intent: None,
+                preview_id: None,
+                run_id: run_id.clone(),
+                snapshot_id: None,
+                rollback: None,
+                resume_plan_fingerprint: None,
+                confirmations: vec![WorkflowScriptNodeConfirmation {
+                    node_id: "s1".into(),
+                    fingerprint: initial.scripts[0].fingerprint.clone().unwrap(),
+                }],
+            })
+            .unwrap();
+            runs.start(StartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap();
+            assert_eq!(
+                wait_for_run_terminal(&backend, &run_id).await,
+                WorkflowRunStatus::Failed
+            );
+            // The Agent driver normally supplies rollback provenance; seed the historical file
+            // entry explicitly to test the real restoration and confirmation boundary.
+            rusqlite::Connection::open(temp.path().join("ora.sqlite3")).unwrap().execute(
+                "UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2,'$.file_changes',json(?3)) WHERE run_id=?1 AND node_id='s1' AND is_deleted=0",
+                rusqlite::params![run_id, checkpoint, r#"[{"path":"entry.js","additions":1,"deletions":1}]"#],
+            ).unwrap();
+            let before = runs
+                .get(GetWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                })
+                .unwrap();
+            for mode in [
+                ResumeRollbackMode::Checkpoint,
+                ResumeRollbackMode::NodeFiles,
+            ] {
+                let preview = runs
+                    .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                        rollback: Some(mode),
+                        ..request.clone()
+                    })
+                    .unwrap();
+                assert!(preview.requires_confirmation);
+                assert_eq!(preview.scripts[0].file_status, expected_status);
+                assert_eq!(preview.scripts[0].file_content, None);
+                assert_eq!(preview.scripts[0].fingerprint, None);
+                let plan = preview.resume_plan_fingerprint;
+                let error = runs
+                    .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                        intent: None,
+                        preview_id: None,
+                        run_id: run_id.clone(),
+                        snapshot_id: None,
+                        rollback: Some(mode),
+                        resume_plan_fingerprint: plan.clone(),
+                        confirmations: vec![WorkflowScriptNodeConfirmation {
+                            node_id: "s1".into(),
+                            fingerprint: initial.scripts[0].fingerprint.clone().unwrap(),
+                        }],
+                    })
+                    .unwrap_err();
+                assert_eq!(
+                    error.public_error().code(),
+                    "workflow_script_origin_blocked"
+                );
+                let error = runs
+                    .resume_from_failure(ResumeWorkflowRunRequest {
+                        rollback_confirmation: runs.confirm_resume_for_test(&run_id, mode),
+                        script_confirmation_fingerprint: plan,
+                        run_id: run_id.clone(),
+                        rollback: Some(mode),
+                        snapshot_id: None,
+                    })
+                    .unwrap_err();
+                assert_eq!(
+                    error.public_error().code(),
+                    "workflow_script_origin_blocked"
+                );
+                assert_eq!(std::fs::read_to_string(&entry).unwrap(), current);
+                assert_eq!(
+                    runs.get(GetWorkflowRunRequest {
+                        run_id: run_id.clone()
+                    })
+                    .unwrap(),
+                    before
+                );
+            }
         }
     });
 }
