@@ -140,6 +140,21 @@ fn test_service<Repository: SkillImportRepository + Clone + Send + Sync + 'stati
     temp_dir: &TempDir,
     idle_timeout: Duration,
 ) -> (TestService<Repository>, Arc<TestClock>) {
+    test_service_with_storage(
+        repository,
+        temp_dir,
+        FilesystemSkillStorage::new(temp_dir.path().join("atoms").join("skills")),
+        idle_timeout,
+    )
+}
+
+/// Builds one import service over a fake repository and caller-supplied filesystem storage.
+fn test_service_with_storage<Repository: SkillImportRepository + Clone + Send + Sync + 'static>(
+    repository: Repository,
+    temp_dir: &TempDir,
+    storage: FilesystemSkillStorage,
+    idle_timeout: Duration,
+) -> (TestService<Repository>, Arc<TestClock>) {
     let clock = Arc::new(TestClock::new(1_000_000));
     let config = SkillImportConfig {
         temp_root: temp_dir.path().join("os-temp"),
@@ -151,7 +166,7 @@ fn test_service<Repository: SkillImportRepository + Clone + Send + Sync + 'stati
     };
     let service = SkillImportService::new(
         repository,
-        FilesystemSkillStorage::new(temp_dir.path().join("atoms").join("skills")),
+        storage,
         SequentialIdGenerator::default(),
         (*clock).clone(),
         NoopSkillImportProgressPublisher,
@@ -638,6 +653,106 @@ fn commits_ready_skip_and_overwrite_candidates() {
             .unwrap()
             .contains("Existing review")
     );
+}
+
+#[test]
+fn prepare_fails_when_existing_same_name_package_is_unreadable() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    repository.push_skill("skill-1", "review", "Existing review", 100, 100);
+    seed_formal_skill(&temp, "review", "Existing review");
+    let skills_root = temp.path().join("atoms").join("skills");
+    let formal = skills_root.join("review");
+    let original_manifest = fs::read(formal.join("SKILL.md")).unwrap();
+    let storage = FilesystemSkillStorage::new(skills_root);
+    storage.make_unreadable("review");
+    let source = temp.path().join("source");
+    write_manifest(&source, "SKILL.md", "review", "Imported review");
+    let (service, _) =
+        test_service_with_storage(repository.clone(), &temp, storage, Duration::from_secs(30));
+
+    let error = service
+        .prepare(PrepareSkillImportRequest {
+            source: SkillImportSource::Folder {
+                path: source.to_string_lossy().into_owned(),
+            },
+        })
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        crate::ApplicationError::SkillImport(SkillImportError::Storage {
+            message: "skill storage operation failed".to_string(),
+        })
+    );
+    assert_eq!(repository.snapshot().len(), 1);
+    assert_eq!(repository.snapshot()[0].id.to_string(), "skill-1");
+    assert_eq!(
+        fs::read(formal.join("SKILL.md")).unwrap(),
+        original_manifest
+    );
+}
+
+#[test]
+fn overwrite_decision_replaces_package_that_became_unreadable_before_commit() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    repository.push_skill("skill-1", "review", "Existing review", 100, 100);
+    seed_formal_skill(&temp, "review", "Existing review");
+    let skills_root = temp.path().join("atoms").join("skills");
+    let formal = skills_root.join("review");
+    fs::write(formal.join("old-sibling.txt"), "old sibling").unwrap();
+    let storage = FilesystemSkillStorage::new(skills_root);
+    let source = temp.path().join("source");
+    write_manifest(&source, "review/SKILL.md", "review", "Imported review");
+    write_file(&source, "review/new-file.md", "new content");
+    let (service, _) = test_service_with_storage(
+        repository.clone(),
+        &temp,
+        storage.clone(),
+        Duration::from_secs(30),
+    );
+    let session = prepare_folder(&service, &source);
+    assert_eq!(
+        session.candidates[0].status,
+        ora_contracts::SkillImportCandidateStatus::Conflict
+    );
+    storage.make_unreadable("review");
+    let reads_before_commit = storage.manifest_read_count();
+
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![SkillImportConflictDecision {
+                candidate_id: session.candidates[0].candidate_id.clone(),
+                decision: SkillImportDecision::Overwrite,
+            }],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &session.session_id);
+    assert_eq!(storage.manifest_read_count(), reads_before_commit);
+
+    assert_eq!(
+        completed.progress.results[0].status,
+        ora_contracts::SkillImportResultStatus::Overwritten
+    );
+    let row = repository
+        .find_skill_by_name(&Namespace::local(), "review")
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.id.to_string(), "skill-1");
+    assert_eq!(row.description, "Imported review");
+    assert!(row.audit_fields.updated_at > 100);
+    assert!(
+        fs::read_to_string(formal.join("SKILL.md"))
+            .unwrap()
+            .contains("Imported review")
+    );
+    assert_eq!(
+        fs::read_to_string(formal.join("new-file.md")).unwrap(),
+        "new content"
+    );
+    assert!(!formal.join("old-sibling.txt").exists());
 }
 
 #[test]
