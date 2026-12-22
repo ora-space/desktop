@@ -64,6 +64,7 @@ import {
   useCreateWorkflow,
   useDeleteWorkflow,
 } from "../../state/data/workflows";
+import { workflowRunKeys } from "../../state/data/workflow-runs";
 import { WorkflowEditor } from "./workflow-editor";
 import { WorkflowEditorList } from "./workflow-editor-list";
 import { useWorkflowEditorStore } from "./workflow-editor-store";
@@ -5671,6 +5672,38 @@ describe("useDeleteWorkflow", () => {
       id: string;
     }>;
     expect(after.some((item) => item.id === "code-review")).toBe(false);
+  });
+
+  it("invalidates every cached run archive view when deleting its workflow", async () => {
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const client = createTestClient(createFixtureHandlers(state));
+    const { result, queryClient } = renderHookWithClient(
+      () => useDeleteWorkflow(),
+      client,
+    );
+    const runKeys = [
+      workflowRunKeys.byProject("project-1"),
+      workflowRunKeys.byProject("project-2"),
+      [...workflowRunKeys.workflowLists, "code-review"],
+      workflowRunKeys.detail("run-1"),
+      workflowRunKeys.detail("run-2"),
+      workflowRunKeys.assetImpact,
+    ];
+    const unrelatedKey = ["unrelated", "cache"];
+    for (const key of [...runKeys, unrelatedKey]) {
+      queryClient.setQueryData(key, { workflowDeleted: false });
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    }
+
+    await act(async () => {
+      await result.current.mutateAsync("code-review");
+    });
+
+    for (const key of runKeys) {
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    }
+    expect(queryClient.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
   });
 
   it("resizes an iteration frame from its corner as one undoable edit", async () => {
