@@ -431,17 +431,28 @@ fn attached_actor_refuses_channel_from_replaced_supervisor() {
         );
         fixture
             .manager
+            .inner
+            .connections
+            .supervisors
+            .write()
+            .unwrap()
+            .insert(session.agent_ref.clone(), replacement.supervisor.clone());
+        fixture
+            .manager
             .insert_actor(
                 session,
                 ActorSetup {
                     session_mcp: NoSessionMcp::default(),
                     cwd: fixture._directory.path().to_path_buf(),
-                    connection: replacement.supervisor.clone(),
+                    connection: fixture.supervisor.clone(),
                     channel: Some(channel),
                     recorder,
                     handoff: crate::HandoffDebt::Settled,
                     title_acquisition: crate::TitleAcquisition::disabled(),
-                    live_mcp: LiveMcpState::Active(crate::SessionMcpRevision::default()),
+                    live_mcp: LiveMcpState::Active(crate::SessionMcpRevision::for_generation(
+                        /*generation*/ 1,
+                        Vec::new(),
+                    )),
                     config_options: Vec::new(),
                 },
             )

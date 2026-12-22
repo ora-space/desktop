@@ -90,7 +90,11 @@ async fn upgrade_and_abandon_request(
     })
     .await?;
     task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
+    let error = task
+        .await
+        .err()
+        .ok_or("aborted import request returned a response")?;
+    assert!(error.is_cancelled());
     let competing = backend
         .plugins()
         .uninstall(UninstallPluginRequest {
