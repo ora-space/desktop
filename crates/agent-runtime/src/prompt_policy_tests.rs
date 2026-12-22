@@ -380,6 +380,27 @@ impl Fixture {
     }
 }
 
+/// An attached actor cannot admit a new prompt through an owner already marked retiring,
+/// even while the underlying connection is still reporting Ready.
+#[test]
+fn attached_actor_refuses_new_prompt_during_supervisor_retirement() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        fixture.add_session("retiring");
+        fixture.supervisor.retiring.store(true, Ordering::Release);
+        let error = match fixture.manager.prompt_session(prompt("retiring")).await {
+            Ok(_) => panic!("retiring supervisor accepted another prompt"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            error.public_error(),
+            &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
+        );
+        assert!(fixture.frames.try_recv().is_err());
+        fixture.shutdown().await;
+    });
+}
+
 /// A new prompt preempting a real in-flight title request must retain its explicit waiting policy.
 #[test]
 fn title_polling_admission_preserves_a_waiting_prompt_policy() {

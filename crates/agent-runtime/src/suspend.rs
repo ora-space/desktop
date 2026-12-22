@@ -93,8 +93,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         .map_err(|_| crate::agent_timed_out("agent supervisor retirement timed out"))
     }
 
-    /// Lifts a supervisor suspension and drops the supervisor so the next reconciliation starts
-    /// fresh against the package version that is now installed.
+    /// Lifts suspension and permits replacement after the previous supervisor exits.
     pub fn resume_plugin_agent(&self, plugin_id: &str) {
         self.inner.connections.resume_plugin_agent(plugin_id);
     }

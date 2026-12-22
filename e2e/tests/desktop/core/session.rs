@@ -6,6 +6,7 @@ mod tests {
     mod abnormal_support;
     mod iteration;
     mod lifecycle;
+    mod local_agent_version;
     mod selected_skills;
     mod skill_catalog;
     mod workflow_agent_completion;
