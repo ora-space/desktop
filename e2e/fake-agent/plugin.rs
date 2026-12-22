@@ -91,6 +91,12 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(id) = message.get("id").cloned() {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
+            if method == AGENT_STOP_METHOD {
+                record_agent_call("agent_stop_calls.txt");
+                while Path::new("hold_agent_stop").exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
             let response = match plugin.handle_request(method, params) {
                 Ok(result) => json!({
                     "jsonrpc": JSON_RPC_VERSION,
@@ -132,6 +138,7 @@ impl FakePlugin {
                 if context.cwd.as_os_str().is_empty() {
                     return Err(PluginError::invalid_params(method, "cwd must not be empty"));
                 }
+                record_agent_call("agent_start_calls.txt");
                 self.running = true;
                 serde_json::to_value(AgentStartResult::acp_v1()).map_err(PluginError::internal)
             }
@@ -202,5 +209,12 @@ fn record_effect_call(method: &str) {
         .open(EFFECT_CALLS_JOURNAL)
     {
         let _ = writeln!(file, "{method}");
+    }
+}
+
+/// Counts each provider start/stop in the exact package directory that served it.
+fn record_agent_call(journal: &str) {
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(journal) {
+        let _ = writeln!(file, "{}", std::process::id());
     }
 }

@@ -396,8 +396,88 @@ fn attached_actor_refuses_new_prompt_during_supervisor_retirement() {
             error.public_error(),
             &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
         );
+        let error = fixture
+            .manager
+            .set_session_config(ora_contracts::SetSessionConfigRequest {
+                session_id: "retiring".into(),
+                config_id: "model".into(),
+                value: "changed".into(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.public_error(),
+            &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
+        );
         assert!(fixture.frames.try_recv().is_err());
         fixture.shutdown().await;
+    });
+}
+
+/// An MCP refresh can select the new supervisor while retaining a channel from the old
+/// provider. Generation numbers are local to supervisors, so equal numbers prove nothing.
+#[test]
+fn attached_actor_refuses_channel_from_replaced_supervisor() {
+    check_replaced_supervisor_channel(false);
+}
+
+/// A provider that supports MCP reload also receives no stale session/load or cancel frame.
+#[test]
+fn mcp_refresh_refuses_load_on_channel_from_replaced_supervisor() {
+    check_replaced_supervisor_channel(true);
+}
+
+fn check_replaced_supervisor_channel(load_session_supported: bool) {
+    run_case(async {
+        let mut fixture = Fixture::with_load_support(load_session_supported).await;
+        let replacement = Fixture::with_load_support(load_session_supported).await;
+        let id = "old-channel";
+        let session = fixture.seed_session(id);
+        let recorder = fixture.manager.open_recorder(&session).unwrap().recorder;
+        let channel = fixture.supervisor.open_session_channel(id, id).unwrap();
+        assert_eq!(
+            channel.connection.generation,
+            replacement.supervisor.current().unwrap().generation
+        );
+        fixture
+            .manager
+            .inner
+            .connections
+            .supervisors
+            .write()
+            .unwrap()
+            .insert(session.agent_ref.clone(), replacement.supervisor.clone());
+        fixture
+            .manager
+            .insert_actor(
+                session,
+                ActorSetup {
+                    session_mcp: NoSessionMcp::default(),
+                    cwd: fixture._directory.path().to_path_buf(),
+                    connection: fixture.supervisor.clone(),
+                    channel: Some(channel),
+                    recorder,
+                    handoff: crate::HandoffDebt::Settled,
+                    title_acquisition: crate::TitleAcquisition::disabled(),
+                    live_mcp: LiveMcpState::Active(crate::SessionMcpRevision::for_generation(
+                        /*generation*/ 1,
+                        Vec::new(),
+                    )),
+                    config_options: Vec::new(),
+                },
+            )
+            .unwrap();
+        let error = match fixture.manager.prompt_session(prompt(id)).await {
+            Ok(_) => panic!("replacement supervisor admitted an old provider channel"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            error.public_error(),
+            &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
+        );
+        assert!(fixture.frames.try_recv().is_err());
+        fixture.shutdown().await;
+        replacement.shutdown().await;
     });
 }
 

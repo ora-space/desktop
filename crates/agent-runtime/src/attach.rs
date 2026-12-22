@@ -82,9 +82,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         model: Option<&str>,
     ) -> Result<Vec<SessionUpdate>, RuntimeError> {
         let attaching = self.channel.is_none();
-        let mut setup = match self.channel {
-            Some(_) => {
-                self.connection.current()?;
+        let mut setup = match self.channel.as_ref() {
+            Some(channel) => {
+                self.connection.ensure_channel_current(channel)?;
                 Vec::new()
             }
             None => self.attach_provider_session(model).await?,
@@ -96,7 +96,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         }
         // A retained channel may outlive admission on its supervisor. Refuse a new operation
         // once that owner begins retirement, even before its loss notification is delivered.
-        self.connection.current()?;
+        let channel = self
+            .channel
+            .as_ref()
+            .ok_or_else(super::support::session_stopped)?;
+        self.connection.ensure_channel_current(channel)?;
         // Taken last: the MCP check may have reloaded the session and adopted other options.
         setup.retain(|update| !matches!(update, SessionUpdate::ConfigOptionUpdate(_)));
         setup.insert(

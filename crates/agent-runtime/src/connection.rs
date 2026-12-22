@@ -401,6 +401,23 @@ impl ConnectionSupervisor {
         }
     }
 
+    /// A retained channel can only admit work on its own live supervisor and process generation.
+    pub(super) fn ensure_channel_current(
+        &self,
+        channel: &SessionChannel,
+    ) -> Result<(), RuntimeError> {
+        let connection = self.current()?;
+        if !channel._registration.belongs_to(&self.routes)
+            || channel.connection.generation != connection.generation
+            || self.active_generation.load(Ordering::Acquire) != connection.generation
+        {
+            return Err(runtime_unavailable_because(
+                "agent session channel belongs to an inactive connection",
+            ));
+        }
+        Ok(())
+    }
+
     /// Registers a bounded ordered event route and independent failure controls for one session.
     pub fn open_session_channel(
         &self,
