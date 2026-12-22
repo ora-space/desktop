@@ -266,12 +266,38 @@ async fn workflow_import_lifecycle_recovers_deleted_copy_after_uninstall_and_reo
     assert_eq!(restored.source_plugin_id.as_deref(), Some(PLUGIN_ID));
     let restored_id = restored.id.clone();
     assert!(
+        matches!(&reinstalled.workflows[2], MarketplaceWorkflowOutcome::Imported { workflow_id, .. } if workflow_id == &restored_id)
+    );
+    assert!(
         plugins
             .list_installed(ListInstalledPluginsRequest {})
             .expect("list packages")
             .plugins
             .iter()
             .any(|item| item.id == PLUGIN_ID)
+    );
+    assert_eq!(workflow_state(&workflows, &blocker_id), blocker_before);
+    drop(workflows);
+    drop(plugins);
+    drop(host);
+    drop(pool);
+
+    let pool = test_pool(root);
+    let (plugins, _host) = pack_test_plugins(root, &pool);
+    let workflows = WorkflowApi::new(pool.clone(), SystemClock);
+    let still_blocked = plugins
+        .retry_workflow_import(RetryWorkflowImportRequest {
+            plugin_id: PLUGIN_ID.into(),
+        })
+        .expect("retry while the name is still occupied after reopen");
+    assert_eq!(
+        still_blocked.workflows.get(1),
+        Some(&MarketplaceWorkflowOutcome::SkippedConflict {
+            plugin_id: PLUGIN_ID.into(),
+            source_file: "assets/workflows/2.0.0.json".into(),
+            name: "发布流程".into(),
+            known_conflict: true,
+        })
     );
     assert_eq!(workflow_state(&workflows, &blocker_id), blocker_before);
     workflows
@@ -286,14 +312,6 @@ async fn workflow_import_lifecycle_recovers_deleted_copy_after_uninstall_and_reo
         })
         .expect("read renamed blocker");
     assert_eq!(renamed_blocker.draft, blocker_before.0.draft);
-    drop(workflows);
-    drop(plugins);
-    drop(host);
-    drop(pool);
-
-    let pool = test_pool(root);
-    let (plugins, _host) = pack_test_plugins(root, &pool);
-    let workflows = WorkflowApi::new(pool.clone(), SystemClock);
     let retried = plugins
         .retry_workflow_import(RetryWorkflowImportRequest {
             plugin_id: PLUGIN_ID.into(),
@@ -518,9 +536,19 @@ async fn workflow_import_lifecycle_isolates_same_path_across_marketplace_namespa
             .any(|item| item.id == official.id
                 && item.source_plugin_id.as_deref() == Some(PLUGIN_ID))
     );
-    assert!(listed.iter().any(|item| item.id != other.id
-        && item.name == other.name
-        && item.source_plugin_id.as_deref() == Some(other_plugin_id.as_str())));
+    let restored = listed
+        .iter()
+        .find(|item| {
+            item.id != other.id
+                && item.name == other.name
+                && item.source_plugin_id.as_deref() == Some(other_plugin_id.as_str())
+        })
+        .expect("find the restored copy from the second source");
+    assert!(matches!(
+        reinstalled.workflows.as_slice(),
+        [MarketplaceWorkflowOutcome::Imported { workflow_id, .. }]
+            if workflow_id == &restored.id
+    ));
     for plugin_id in [PLUGIN_ID, other_plugin_id.as_str()] {
         let retry = plugins
             .retry_workflow_import(RetryWorkflowImportRequest {
