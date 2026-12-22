@@ -43,7 +43,8 @@ async fn pack_hook_partial_uninstall_reopens_and_retries_only_retained_member() 
     );
     host.use_local_marketplace_release(HOOK_ID, artifact);
     host.use_local_marketplace_release(&blocked_id, skill);
-    let runner = Arc::new(ScriptedHookRunner::new([7]));
+    let runner = Arc::new(TimeoutRunner::default());
+    runner.release.notify_one();
     host.install_hook_command_runner(Arc::clone(&runner));
     plugins
         .install(InstallPluginRequest {
@@ -76,14 +77,11 @@ async fn pack_hook_partial_uninstall_reopens_and_retries_only_retained_member() 
     );
     assert_eq!(outcome.hook_deinit_reports.len(), 1);
     assert_eq!(outcome.hook_deinit_reports[0].plugin_id, HOOK_ID);
-    assert!(matches!(
-        outcome.hook_deinit_reports[0].outcome,
-        HookLifecycleOutcome::Failed {
-            exit_code: Some(7),
-            ..
-        }
-    ));
-    assert_eq!(runner.calls().len(), 1);
+    assert!(matches!(&outcome.hook_deinit_reports[0].outcome,
+        HookLifecycleOutcome::Failed { exit_code: None, reason, .. } if reason.contains("120 seconds")));
+    assert_eq!(outcome.hook_deinit_reports[0].output, "e".repeat(4096));
+    assert!(outcome.hook_deinit_reports[0].output_truncated);
+    assert_eq!(runner.calls.lock().unwrap().len(), 1);
     assert_eq!(skills.list_skills().unwrap(), projected);
     let survivor = host.pack_installation(PACK_ID).unwrap().unwrap();
     assert_eq!(
