@@ -26,7 +26,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // The follower's queue is new and empty, so these precede its replay. A turn holds the
         // provider, so the follower starts from the options the session is on, even none.
         let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
-            self.reported_config_options.clone(),
+            channel.view_options(&self.reported_config_options),
         ));
         let _ = output
             .events

@@ -313,7 +313,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // learns what it left the session on from the streams this goes to.
         made.then(|| {
             SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
-                self.reported_config_options.clone(),
+                channel.view_options(&self.reported_config_options),
             ))
         })
     }

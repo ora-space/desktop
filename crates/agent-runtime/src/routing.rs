@@ -60,6 +60,21 @@ pub(super) struct SessionChannel {
 }
 
 impl SessionChannel {
+    /// Add the current handshake to the view only. Never mutate provider options or history.
+    pub(crate) fn view_options(
+        &self,
+        options: &[agent_client_protocol_schema::v1::SessionConfigOption],
+    ) -> Vec<agent_client_protocol_schema::v1::SessionConfigOption> {
+        let mut result = options.to_vec();
+        for option in &mut result {
+            option.meta.get_or_insert_with(Default::default).insert(
+                "space.ora/promptImage".into(),
+                serde_json::Value::Bool(self.connection.image_prompt_supported),
+            );
+        }
+        result
+    }
+
     /// Keeps the channel's command catalog level with what the provider last reported.
     pub(super) fn observe_commands(&mut self, update: &SessionUpdate) {
         if let SessionUpdate::AvailableCommandsUpdate(update) = update {

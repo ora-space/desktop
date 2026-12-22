@@ -56,6 +56,7 @@ pub(super) struct SharedProcess<A: AgentAttach> {
     pub inbound: mpsc::UnboundedReceiver<ReadEvent>,
     pub load_session_supported: bool,
     pub http_mcp_supported: bool,
+    pub image_prompt_supported: bool,
     pub list_session_supported: bool,
     pub close_session_supported: bool,
     pub delete_session_supported: bool,
@@ -116,6 +117,7 @@ pub(super) async fn spawn_initialized_process<A: AgentAttach>(
         inbound,
         load_session_supported: response.agent_capabilities.load_session,
         http_mcp_supported: response.agent_capabilities.mcp_capabilities.http,
+        image_prompt_supported: response.agent_capabilities.prompt_capabilities.image,
         list_session_supported: response
             .agent_capabilities
             .session_capabilities

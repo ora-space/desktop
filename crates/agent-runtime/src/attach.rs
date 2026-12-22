@@ -96,7 +96,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         setup.insert(
             0,
             SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
-                self.reported_config_options.clone(),
+                self.channel.as_ref().map_or_else(
+                    || self.reported_config_options.clone(),
+                    |channel| channel.view_options(&self.reported_config_options),
+                ),
             )),
         );
         Ok(setup)

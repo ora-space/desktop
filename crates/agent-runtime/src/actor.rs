@@ -239,9 +239,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // conversation, so a view starts from the options the session is on, an empty list
         // included, and one without them knows to ask whether the session has a provider. Not
         // recorded — this is the session's present, not its transcript.
-        if self.channel.is_some() {
+        if let Some(channel) = &self.channel {
             let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
-                self.reported_config_options.clone(),
+                channel.view_options(&self.reported_config_options),
             ));
             if events
                 .send(Ok(LoadSessionEvent::session_update(update)))
