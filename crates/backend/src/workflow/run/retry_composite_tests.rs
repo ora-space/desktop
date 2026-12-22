@@ -975,3 +975,69 @@ fn an_outer_final_failure_abandons_a_retry_waiting_inside_an_iteration() {
         json!(["r0", "r1", "r2"])
     );
 }
+
+/// A manually replaced foreach attempt whose graph cannot be loaded must not remain Running.
+#[test]
+fn committed_foreach_task_retry_with_unreadable_graph_fails_without_dispatch() {
+    let h = iteration_run(&iteration_graph(
+        "fail",
+        json!({"schemaVersion":8,"failureBlock":{"criteria":"checks pass"}}),
+        /*sibling*/ None,
+    ));
+    let first = h.running("fix");
+    let repository = h.repository();
+    repository.park_node_run(&first.id, &json!({
+        "taskVerdict":{"status":"failed","reason":"checks failed"},
+        "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[]}
+    }), 50).unwrap();
+    let replacement = repository
+        .retry_blocked_agent(
+            &h.run_id,
+            &first.id,
+            &WorkflowNodeRunId::new("manual-replacement"),
+            Some("check again"),
+            60,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            replacement.scope_id.clone(),
+            replacement.iteration,
+            replacement.status
+        ),
+        (first.scope_id, first.iteration, WorkflowNodeStatus::Running)
+    );
+    let dispatches = h.dispatches();
+    rusqlite::Connection::open(h.temp.path().join("repository.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE workflow_snapshots SET graph = 'not json'
+             WHERE id = (SELECT snapshot_id FROM workflow_runs WHERE id = ?1)",
+            rusqlite::params![h.run_id.as_ref()],
+        )
+        .unwrap();
+    h.set_now(70);
+    let result = h.engine.dispatch_blocked_retry(&h.run_id, &replacement);
+    let failed = repository
+        .find_node_run_by_id(&replacement.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            failed.status,
+            Harness::error_detail(&failed)["kind"].clone(),
+            h.run().status
+        ),
+        (
+            WorkflowNodeStatus::Failed,
+            json!("invalid_run_payload"),
+            WorkflowRunStatus::Failed
+        ),
+        "committed replacement is stranded after {result:?}",
+    );
+    result.unwrap();
+    assert_eq!(h.dispatches(), dispatches);
+    assert!(h.armed().is_empty());
+    assert!(h.rows_of("out").is_empty());
+}
