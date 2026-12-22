@@ -48,6 +48,17 @@ pub struct RuntimeError {
 }
 
 impl RuntimeError {
+    /// Stops a workflow readiness wait before any provider session request was issued.
+    pub(crate) fn workflow_start_cancelled() -> Self {
+        Self::internal("workflow startup was cancelled", WorkflowStartCancelled)
+    }
+
+    /// Indicates cancellation before provider session creation, so no setup teardown is owed.
+    pub fn is_workflow_start_cancelled(&self) -> bool {
+        self.source
+            .as_deref()
+            .is_some_and(<dyn Error + Send + Sync + 'static>::is::<WorkflowStartCancelled>)
+    }
     /// A target changed during replacement; a new explicit attempt must own any next process.
     pub(crate) fn mcp_retry_required() -> Self {
         Self::internal(
@@ -210,6 +221,10 @@ struct McpAdmissionFailure(#[source] RuntimeError);
 #[derive(Debug, thiserror::Error)]
 #[error("turn cancel unanswered")]
 struct TurnCancelUnanswered;
+
+#[derive(Debug, thiserror::Error)]
+#[error("workflow startup cancelled before provider session creation")]
+struct WorkflowStartCancelled;
 
 impl fmt::Display for RuntimeError {
     /// Formats only the semantic context added by the runtime.

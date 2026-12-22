@@ -127,6 +127,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 .session_mcp
                 .with_selection(SessionMcpSelection::Automatic),
             ora_domain::SessionHostCapabilities::None,
+            /*startup_cancel*/ None,
         )
         .await
     }
@@ -141,6 +142,23 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         request: StartSessionRequest,
         selection: SessionMcpSelection,
         host_capabilities: ora_domain::SessionHostCapabilities,
+    ) -> Result<StartSessionResponse, RuntimeError> {
+        self.start_workflow_node_session_with_startup_cancellation(
+            request,
+            selection,
+            host_capabilities,
+            /*startup_cancel*/ None,
+        )
+        .await
+    }
+
+    /// Allows the owning workflow driver to interrupt readiness while no session request exists.
+    pub async fn start_workflow_node_session_with_startup_cancellation(
+        &self,
+        request: StartSessionRequest,
+        selection: SessionMcpSelection,
+        host_capabilities: ora_domain::SessionHostCapabilities,
+        startup_cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<StartSessionResponse, RuntimeError> {
         let session_mcp = self
             .inner
@@ -168,6 +186,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             SessionVisibility::UnpublishedWorkflow,
             session_mcp,
             host_capabilities,
+            startup_cancel,
         )
         .await
     }
@@ -229,6 +248,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             SessionVisibility::Published,
             self.inner.session_mcp.clone(),
             SessionHostCapabilities::None,
+            /*startup_cancel*/ None,
         )
         .await
     }
@@ -241,6 +261,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         visibility: SessionVisibility,
         session_mcp: H::Setup,
         host_capabilities: SessionHostCapabilities,
+        mut startup_cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<StartSessionResponse, RuntimeError> {
         let workspace_id = WorkspaceId::new(request.workspace_id);
         let agent_ref = domain_agent_ref(request.agent_ref)?;
@@ -250,14 +271,29 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             // Startup recovery may admit a workflow before its provider has finished
             // initializing. Keep that wait inside the original node attempt.
             let supervisor = self.inner.connections.for_agent(&agent_ref)?;
-            timeout(crate::limits::SESSION_SETUP_TIMEOUT, supervisor.ready())
-                .await
+            let ready = timeout(crate::limits::SESSION_SETUP_TIMEOUT, supervisor.ready());
+            let readiness = if let Some(cancel) = startup_cancel.as_mut() {
+                tokio::select! {
+                    biased;
+                    _ = cancel.wait_for(|cancelled| *cancelled) => return Err(RuntimeError::workflow_start_cancelled()),
+                    ready = ready => ready,
+                }
+            } else {
+                ready.await
+            };
+            readiness
                 .map_err(|_| {
                     runtime_unavailable_because(format!(
                         "{agent_ref} runtime was not ready by the workflow session deadline (status: {:?})",
                         supervisor.status()
                     ))
                 })??;
+        }
+        if startup_cancel
+            .as_ref()
+            .is_some_and(|cancel| *cancel.borrow())
+        {
+            return Err(RuntimeError::workflow_start_cancelled());
         }
         let PendingProviderSession {
             release,

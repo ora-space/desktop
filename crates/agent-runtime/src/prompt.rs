@@ -66,6 +66,24 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         .await
     }
 
+    /// Admits a workflow's owning prompt only after the host commits its attempt binding.
+    pub async fn prompt_workflow_session_with_admission(
+        &self,
+        request: PromptSessionRequest,
+        inactivity_policy: PromptInactivityPolicy,
+        instruction: Option<AttemptInstruction>,
+        commit: impl FnOnce() -> Result<(), RuntimeError> + Send + Sync + 'static,
+    ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
+        self.send_prompt(
+            request,
+            /*message_id*/ None,
+            inactivity_policy,
+            Some(Box::new(commit)),
+            instruction,
+        )
+        .await
+    }
+
     /// Starts a prompt whose recorded user message carries the host's identity for it.
     ///
     /// A host that tracks turns by its own identifiers, such as a Node relaying Cloud user turns,
