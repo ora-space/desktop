@@ -426,7 +426,9 @@ describe("ScriptNodeDetails", () => {
         .getByRole("textbox", { name: "Mock inputs (JSON)" })
         .closest(".overflow-y-auto");
       expect(scrollPanel).toHaveClass("min-h-0", "flex-1");
-      expect(scrollPanel).toContainElement(screen.getByRole("button", { name: /run node/i }));
+      expect(scrollPanel).toContainElement(
+        screen.getByRole("button", { name: /run node/i }),
+      );
 
       await user.click(screen.getByRole("button", { name: /run node/i }));
       expect(
