@@ -8,6 +8,153 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
 
+/// A close error cannot release cancellation; the original process exit supplies late evidence.
+#[test]
+fn cancelled_startup_waits_for_exit_after_provider_rejects_cleanup() -> Result<(), TestError> {
+    super::current_thread_runtime()?.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            cancelled_startup_with_unconfirmed_cleanup(false),
+        )
+        .await?
+    })
+}
+
+/// The same boundary holds when the original provider never answers session/close.
+#[test]
+fn cancelled_startup_waits_for_exit_after_provider_close_timeout() -> Result<(), TestError> {
+    super::current_thread_runtime()?.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(45),
+            cancelled_startup_with_unconfirmed_cleanup(true),
+        )
+        .await?
+    })
+}
+
+async fn cancelled_startup_with_unconfirmed_cleanup(hold_close: bool) -> Result<(), TestError> {
+    let setup = DesktopTestSetup::new()?;
+    let graph = single_agent_graph(json!({
+        "executor": {"agentCli": agent_ref(), "modelId": "anthropic/claude-sonnet-4"},
+        "prompt": "must not start after cancellation"
+    }));
+    let published = Published::new(&setup, graph)?;
+    let gate = published.package_root.join("hold_session_new");
+    fs::write(&gate, "")?;
+    fs::write(published.package_root.join("observe_session_close"), "")?;
+    fs::write(published.package_root.join("reject_session_cleanup"), "")?;
+    if hold_close {
+        fs::write(published.package_root.join("hold_session_cleanup"), "")?;
+    }
+    let run = published.start_run(None)?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !acp_calls(&published.package_root)
+            .iter()
+            .any(|call| call.starts_with("session/new "))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let check_and_stop = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if published.detail(&run)?.run.status == WorkflowRunStatus::Cancelled {
+                    fs::remove_file(&gate)?;
+                    return Ok::<_, TestError>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !acp_calls(&published.package_root)
+                .iter()
+                .any(|call| call.starts_with("session/close "))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let (expected_teardown, expected_error) = if hold_close {
+            // Both bounded protocol calls have elapsed while the provider has refused to reply.
+            tokio::time::sleep(Duration::from_secs(11)).await;
+            (
+                WorkflowRunCancelTeardown::Stopping,
+                "workflow_run_cancel_teardown_pending",
+            )
+        } else {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while !acp_calls(&published.package_root)
+                    .iter()
+                    .any(|call| call.starts_with("session/delete "))
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?;
+            // The public cancel operation has a finite deadline. Its failed receipt must
+            // continue fencing the run until this same provider generation really exits.
+            tokio::time::timeout(Duration::from_secs(35), async {
+                loop {
+                    if published.detail(&run)?.cancel_teardown
+                        == Some(WorkflowRunCancelTeardown::StopUnconfirmed)
+                    {
+                        return Ok::<_, TestError>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await??;
+            (
+                WorkflowRunCancelTeardown::StopUnconfirmed,
+                "workflow_run_cancel_teardown_unconfirmed",
+            )
+        };
+        let detail = published.detail(&run)?;
+        assert_eq!(detail.cancel_teardown, Some(expected_teardown));
+        let error = published
+            .runs
+            .restart(RestartWorkflowRunRequest {
+                run_id: run.clone(),
+            })
+            .err()
+            .ok_or("provider close was never confirmed")?;
+        assert_eq!(error.public_error().code(), expected_error);
+        published
+            .backend
+            .plugins()
+            .stop(StopPluginRequest {
+                plugin_id: agent_ref(),
+            })
+            .await?;
+        Ok::<_, TestError>(())
+    };
+    let (cancelled, stopped) = tokio::join!(
+        published.runs.cancel(CancelWorkflowRunRequest {
+            run_id: run.clone()
+        }),
+        check_and_stop
+    );
+    stopped?;
+    assert_eq!(cancelled?.run.status, WorkflowRunStatus::Cancelled);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if published.detail(&run)?.cancel_teardown.is_none() {
+                return Ok::<_, TestError>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    assert!(
+        !acp_calls(&published.package_root)
+            .iter()
+            .any(|call| call.starts_with("session/prompt "))
+    );
+    Ok(())
+}
+
 /// Starting from the visible attempt must change only the new dispatch, even after a retry.
 #[test]
 fn editing_a_finished_worker_dispatches_the_new_prompt_once() -> Result<(), TestError> {
@@ -182,63 +329,112 @@ fn editing_a_worker_during_session_new_waits_for_isolation() -> Result<(), TestE
 /// An explicit Loop break drains the other member while its provider is still creating a session.
 #[test]
 fn loop_break_stops_a_member_during_session_new() -> Result<(), TestError> {
-    run_case(async {
-        let setup = DesktopTestSetup::new()?;
-        let package_root =
-            super::install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
-        let journal = package_root.join("acp_calls.txt");
-        let code = format!(
-            "function main() {{ const fs = require('fs'); const until = Date.now() + 4000; while (Date.now() < until) {{ if (fs.existsSync({0}) && fs.readFileSync({0}, 'utf8').includes('session/new')) return {{ result: 'done' }}; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); }} throw new Error('agent never reached session/new'); }}",
-            json!(journal)
-        );
-        let graph = json!({
-            "schemaVersion": 2,
-            "nodes": [
-                {"id":"start","data":{"kind":"start"}},
-                {"id":"loop","data":{"kind":"loop","loopConfig":{"maxIterations":2,"variables":[],"until":{"logic":"and","conditions":[]},"outputs":[{"name":"result","variableSelector":["writer","result"]}]}}},
-                {"id":"entry","data":{"kind":"start","containerId":"loop"}},
-                {"id":"slow","data":{"kind":"agent","containerId":"loop","agentConfig":{"executor":{"agentCli":agent_ref(),"modelId":"anthropic/claude-sonnet-4"},"prompt":"must never reach the agent"}}},
-                {"id":"writer","data":{"kind":"script","containerId":"loop","scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":code},"outputs":[{"name":"result","valueType":"string"}],"timeoutMs":8000,"retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}}}},
-                {"id":"exit","data":{"kind":"loopExit","containerId":"loop"}},
-                {"id":"out","data":{"kind":"output","outputs":[{"name":"result","variableSelector":["loop","result"]}]}}
-            ],
-            "edges":[
-                {"source":"start","target":"loop"},{"source":"loop","target":"out"},
-                {"source":"entry","target":"slow"},{"source":"entry","target":"writer"},
-                {"source":"writer","target":"exit"}
-            ]
-        });
-        let published = Published::new_local(&setup, graph.to_string())?;
-        let gate = published.package_root.join("hold_session_new");
-        fs::write(&gate, "")?;
-        fs::write(published.package_root.join("observe_session_close"), "")?;
-        let run = published.start_run(None)?;
-        tokio::time::timeout(Duration::from_secs(8), async {
-            loop {
-                let detail = published.detail(&run)?;
-                if detail.nodes.iter().any(|node| {
-                    node.node_id == "slow" && node.status == WorkflowNodeStatus::Cancelled
-                }) {
-                    fs::remove_file(&gate)?;
-                    return Ok::<_, TestError>(());
-                }
-                if detail.run.status == WorkflowRunStatus::Failed {
-                    return Err(format!("loop failed before break: {:?}", detail.nodes).into());
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+    run_case(loop_break_during_session_new(false))
+}
+
+/// A whole-run cancel must inherit the in-flight isolation of a member already cancelled by Loop.
+#[test]
+fn whole_run_cancel_inherits_loop_break_startup_fence() -> Result<(), TestError> {
+    run_case(loop_break_during_session_new(true))
+}
+
+async fn loop_break_during_session_new(cancel_entire_run: bool) -> Result<(), TestError> {
+    let setup = DesktopTestSetup::new()?;
+    let package_root = super::install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+    let journal = package_root.join("acp_calls.txt");
+    let code = format!(
+        "function main() {{ const fs = require('fs'); const until = Date.now() + 4000; while (Date.now() < until) {{ if (fs.existsSync({0}) && fs.readFileSync({0}, 'utf8').includes('session/new')) return {{ result: 'done' }}; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); }} throw new Error('agent never reached session/new'); }}",
+        json!(journal)
+    );
+    let graph = json!({
+        "schemaVersion": 2,
+        "nodes": [
+            {"id":"start","data":{"kind":"start"}},
+            {"id":"loop","data":{"kind":"loop","loopConfig":{"maxIterations":2,"variables":[],"until":{"logic":"and","conditions":[]},"outputs":[{"name":"result","variableSelector":["writer","result"]}]}}},
+            {"id":"entry","data":{"kind":"start","containerId":"loop"}},
+            {"id":"slow","data":{"kind":"agent","containerId":"loop","agentConfig":{"executor":{"agentCli":agent_ref(),"modelId":"anthropic/claude-sonnet-4"},"prompt":"must never reach the agent"}}},
+            {"id":"writer","data":{"kind":"script","containerId":"loop","scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":code},"outputs":[{"name":"result","valueType":"string"}],"timeoutMs":8000,"retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}}}},
+            {"id":"exit","data":{"kind":"loopExit","containerId":"loop"}},
+            {"id":"out","data":{"kind":"output","outputs":[{"name":"result","variableSelector":["loop","result"]}]}}
+        ],
+        "edges":[
+            {"source":"start","target":"loop"},{"source":"loop","target":"out"},
+            {"source":"entry","target":"slow"},{"source":"entry","target":"writer"},
+            {"source":"writer","target":"exit"}
+        ]
+    });
+    let published = Published::new_local(&setup, graph.to_string())?;
+    let gate = published.package_root.join("hold_session_new");
+    fs::write(&gate, "")?;
+    fs::write(published.package_root.join("observe_session_close"), "")?;
+    let run = published.start_run(None)?;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let detail = published.detail(&run)?;
+            if detail
+                .nodes
+                .iter()
+                .any(|node| node.node_id == "slow" && node.status == WorkflowNodeStatus::Cancelled)
+            {
+                return Ok::<_, TestError>(());
             }
-        })
-        .await??;
-        published.settle(&run, WorkflowRunStatus::Succeeded).await?;
-        let calls = acp_calls(&published.package_root);
-        assert!(
-            calls.iter().any(|call| call.starts_with("session/close ")),
-            "{calls:?}"
-        );
-        assert!(
-            !calls.iter().any(|call| call.starts_with("session/prompt ")),
-            "{calls:?}"
-        );
-        Ok(())
+            if detail.run.status == WorkflowRunStatus::Failed {
+                return Err(format!("loop failed before break: {:?}", detail.nodes).into());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     })
+    .await??;
+    if cancel_entire_run {
+        let release = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let detail = published.detail(&run)?;
+                    if detail.run.status == WorkflowRunStatus::Cancelled {
+                        assert_eq!(
+                            detail.cancel_teardown,
+                            Some(WorkflowRunCancelTeardown::Stopping)
+                        );
+                        let rejected = published
+                            .runs
+                            .restart(RestartWorkflowRunRequest {
+                                run_id: run.clone(),
+                            })
+                            .err()
+                            .ok_or("restart crossed Loop member cleanup")?;
+                        assert_eq!(
+                            rejected.public_error().code(),
+                            "workflow_run_cancel_teardown_pending"
+                        );
+                        fs::remove_file(&gate)?;
+                        return Ok::<_, TestError>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?
+        };
+        let (cancelled, released) = tokio::join!(
+            published.runs.cancel(CancelWorkflowRunRequest {
+                run_id: run.clone()
+            }),
+            release
+        );
+        released?;
+        assert_eq!(cancelled?.run.status, WorkflowRunStatus::Cancelled);
+        assert_eq!(published.detail(&run)?.cancel_teardown, None);
+    } else {
+        fs::remove_file(&gate)?;
+        published.settle(&run, WorkflowRunStatus::Succeeded).await?;
+    }
+    let calls = acp_calls(&published.package_root);
+    assert!(
+        calls.iter().any(|call| call.starts_with("session/close ")),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.starts_with("session/prompt ")),
+        "{calls:?}"
+    );
+    Ok(())
 }

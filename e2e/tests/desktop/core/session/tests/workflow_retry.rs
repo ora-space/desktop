@@ -42,7 +42,7 @@ pub(super) struct Published {
     workspace_id: String,
     workflow_id: String,
     /// Held so the agent runtime lives as long as the test's runs.
-    _backend: Backend,
+    pub(super) backend: Backend,
 }
 
 enum FixtureGraph {
@@ -98,7 +98,7 @@ impl Published {
             runs: backend.workflow_runs(),
             workspace_id,
             workflow_id: workflow.id,
-            _backend: backend,
+            backend,
         })
     }
 
