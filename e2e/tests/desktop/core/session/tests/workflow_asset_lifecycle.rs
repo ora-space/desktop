@@ -222,8 +222,42 @@ async fn run_order(order: OperationOrder) -> TestResult {
             stopped
         }
         OperationOrder::Concurrent | OperationOrder::MissingSkillFileThenConcurrent => {
+            let gate = package.join("hold_session_cancel");
+            std::fs::write(&gate, "")?;
+            let remove_during_cancel = async {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while !acp_calls(&package)
+                        .iter()
+                        .any(|call| call.starts_with("session/cancel "))
+                    {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    let detail = runs.get(GetWorkflowRunRequest {
+                        run_id: run.id.clone(),
+                    })?;
+                    assert_eq!(detail.run.status, WorkflowRunStatus::Cancelled);
+                    assert_eq!(
+                        detail.cancel_teardown,
+                        Some(WorkflowRunCancelTeardown::Stopping)
+                    );
+                    uninstall(&backend, &skill_id).await?;
+                    assert_eq!(
+                        runs.get(GetWorkflowRunRequest {
+                            run_id: run.id.clone()
+                        })?
+                        .cancel_teardown,
+                        Some(WorkflowRunCancelTeardown::Stopping)
+                    );
+                    Ok::<_, Box<dyn std::error::Error>>(())
+                })
+                .await?
+            };
             let (stopped, removed) = tokio::time::timeout(Duration::from_secs(15), async {
-                tokio::join!(cancel(), uninstall(&backend, &skill_id))
+                tokio::join!(cancel(), async {
+                    let removed = remove_during_cancel.await;
+                    std::fs::remove_file(&gate)?;
+                    removed
+                })
             })
             .await?;
             removed?;
@@ -415,13 +449,14 @@ async fn active_agent_lifecycle() -> TestResult {
             .collect::<Vec<_>>(),
         vec![run.id.as_str()]
     );
-    tokio::time::timeout(
+    let stopped = tokio::time::timeout(
         Duration::from_secs(15),
         backend.plugins().stop(StopPluginRequest {
             plugin_id: AGENT.into(),
         }),
     )
     .await??;
+    assert_eq!(stopped.plugin.runtime, PluginRuntimeStatus::Stopped);
     // Scope teardown is safe regardless of whether plugin stop already settled the node.
     let detail = runs.get(GetWorkflowRunRequest {
         run_id: run.id.clone(),
