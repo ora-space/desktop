@@ -644,14 +644,15 @@ pub(super) async fn drive_agent_node(
             // Report the original node failure without waiting indefinitely for an unprompted
             // provider to acknowledge closure. Keep the same driver alive for cancel/debug/Loop
             // to observe its independent cleanup evidence.
+            driver.retain_failed_startup(&context.run.id);
             let runtime = agent_runtime.clone();
             let mut cleanup_driver = driver.clone();
             let session = session_id.clone();
             tokio::spawn(async move {
-                cleanup_failed_session(&runtime, &session, &mut cleanup_driver).await;
+                cleanup_failed_session(&runtime, &session, &mut cleanup_driver, true).await;
             });
         } else {
-            cleanup_failed_session(agent_runtime, &session_id, driver).await;
+            cleanup_failed_session(agent_runtime, &session_id, driver, false).await;
         }
     }
     // The attempt is over whether it parked, completed, or failed: no token may survive it.
@@ -665,6 +666,7 @@ async fn cleanup_failed_session(
     runtime: &AgentRuntimeManager,
     session_id: &SessionId,
     driver: &mut super::loop_exit::DriverGuard,
+    unpublished: bool,
 ) {
     let isolated = runtime
         .confirm_unpublished_workflow_session_isolation(session_id)
@@ -680,14 +682,27 @@ async fn cleanup_failed_session(
     if let Err(error) = &stopped {
         ora_warn!(%session_id, %error, "failed to stop workflow session after node setup failed");
     }
-    let discarded = runtime
-        .discard_unpublished_workflow_node_session(session_id)
-        .await;
-    if let Err(error) = &discarded {
-        ora_warn!(%session_id, %error, "failed to discard unpublished workflow session after node setup failed");
-    }
-    if isolated.is_ok() && stopped.is_ok() && discarded.is_ok() {
+    if unpublished && isolated.is_ok() {
+        // Preserve the original provider proof. A transient failure persisting local retirement
+        // must not strand an already isolated workflow behind a permanent recovery fence.
+        let mut discarded = runtime.discard_isolated_workflow_session(session_id).await;
+        while let Err(error) = &discarded {
+            ora_warn!(%session_id, %error, "failed to discard isolated workflow session; retrying local cleanup");
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            discarded = runtime.discard_isolated_workflow_session(session_id).await;
+        }
+        // Successful discard stops any remaining actor and removes the unpublished row.
         driver.mark_isolated();
+    } else {
+        let discarded = runtime
+            .discard_unpublished_workflow_node_session(session_id)
+            .await;
+        if let Err(error) = &discarded {
+            ora_warn!(%session_id, %error, "failed to discard unpublished workflow session after node setup failed");
+        }
+        if isolated.is_ok() && stopped.is_ok() && discarded.is_ok() {
+            driver.mark_isolated();
+        }
     }
 }
 

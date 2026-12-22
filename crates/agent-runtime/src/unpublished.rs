@@ -75,6 +75,38 @@ impl UnpublishedProvider {
 }
 
 impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
+    /// Completes local teardown once the original unpublished provider is confirmed isolated.
+    /// A concurrent project or worktree cascade may already have removed its durable session.
+    pub async fn discard_isolated_workflow_session(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<(), RuntimeError> {
+        match self
+            .discard_unpublished_workflow_node_session(session_id)
+            .await
+        {
+            Err(error)
+                if matches!(
+                    error.public_error(),
+                    ora_contracts::PublicError::SessionNotFound(_)
+                ) =>
+            {
+                let _lifecycle = self.inner.lifecycle.lock().await;
+                self.actors_write()?.remove(session_id);
+                self.unpublished_workflow_sessions_write()?
+                    .remove(session_id);
+                if let Err(error) = ora_history::remove_session_history(
+                    &self.inner.sessions_root,
+                    session_id.as_ref(),
+                ) {
+                    ora_warn!(%session_id, %error, "failed to remove isolated session history file");
+                }
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
     /// Whether the workflow attempt still owns an unpublished provider binding.
     pub fn is_unpublished_workflow_session(
         &self,

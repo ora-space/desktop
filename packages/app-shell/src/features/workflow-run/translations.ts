@@ -98,9 +98,9 @@ export const workflowRunTranslations = {
     "workflowRun.scriptConfirm.origin.marketplace": "市场插件导入",
     "workflowRun.scriptConfirm.origin.unknown": "未知来源",
     "errors.workflow_run_cancel_teardown_pending":
-      "上次取消的脚本进程仍在停止中，请等待清理完成后重试。",
+      "上次节点执行仍在停止或清理中，请等待完成后重试。",
     "errors.workflow_run_cancel_teardown_unconfirmed":
-      "尚未确认上次取消的脚本进程树已全部退出，暂时无法重启、续跑或调试。确认停止后可重试；若始终无法确认，请检查残留进程并重启 Desktop。",
+      "尚未确认上次节点执行已停止并完成清理，暂时无法重启、续跑或调试。确认停止后可重试，如仍无法确认，请检查残留进程并重启 Desktop。",
     "errors.workflow_run_not_restartable": "该工作流运行无法重新启动。",
     "errors.workflow_run_not_resumable": "该工作流运行当前无法从失败处继续。",
     "errors.workflow_recovery_git_unsupported":
@@ -951,9 +951,9 @@ export const workflowRunTranslations = {
     "workflowRun.scriptConfirm.origin.marketplace": "Marketplace plugin",
     "workflowRun.scriptConfirm.origin.unknown": "Unknown source",
     "errors.workflow_run_cancel_teardown_pending":
-      "Cancelled script attempts are still stopping. Wait for teardown to finish and try again.",
+      "Previous node execution is still stopping or being cleaned up. Wait for teardown to finish and try again.",
     "errors.workflow_run_cancel_teardown_unconfirmed":
-      "Cancelled script processes have not been confirmed stopped, so restart, resume, and debug are blocked. Try again once they stop. If exit cannot be confirmed, check for leftover processes and restart Desktop.",
+      "Previous node execution has not been confirmed stopped and cleaned up, so restart, resume, and debug are blocked. Try again once cleanup finishes. If stopping cannot be confirmed, check for leftover processes and restart Desktop.",
     "errors.workflow_run_not_restartable":
       "The workflow run cannot be restarted.",
     "errors.workflow_run_not_resumable":

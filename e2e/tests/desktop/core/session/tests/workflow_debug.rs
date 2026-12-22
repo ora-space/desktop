@@ -113,8 +113,66 @@ fn setup_failure_is_reported_even_while_provider_cleanup_remains_unconfirmed()
         })
         .await?;
         let detail = published.settle(&run, WorkflowRunStatus::Failed).await?;
-        let (node, _) = worker(&detail)?;
+        let (node, payload) = worker(&detail)?;
         assert_eq!(node.status, WorkflowNodeStatus::Failed);
+        assert_eq!(
+            payload["error_detail"]["kind"],
+            json!("workflow_model_not_found")
+        );
+        let error = published
+            .runs
+            .restart(RestartWorkflowRunRequest {
+                run_id: run.clone(),
+            })
+            .err()
+            .ok_or("restart admitted while original provider cleanup was unconfirmed")?;
+        assert_eq!(
+            error.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+        assert_eq!(
+            published
+                .runs
+                .resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: None,
+                    run_id: run.clone(),
+                    rollback: Some(ResumeRollbackMode::Keep),
+                    snapshot_id: None,
+                    script_confirmation_fingerprint: None,
+                })
+                .err()
+                .ok_or("resume admitted before provider isolation")?
+                .public_error()
+                .code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+        assert_eq!(
+            published.detail(&run)?.run.status,
+            WorkflowRunStatus::Failed
+        );
+        let delete_run = published
+            .runs
+            .delete(DeleteWorkflowRunRequest {
+                run_id: run.clone(),
+            })
+            .err()
+            .ok_or("failed run was deleted before provider isolation")?;
+        assert_eq!(
+            delete_run.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+        let delete_workflow = published
+            .backend
+            .workflows()
+            .delete(DeleteWorkflowRequest {
+                workflow_id: detail.run.workflow_id.clone(),
+            })
+            .err()
+            .ok_or("workflow was deleted before provider isolation")?;
+        assert_eq!(
+            delete_workflow.public_error().code(),
+            "workflow_active_runs"
+        );
         assert!(
             !acp_calls(&published.package_root)
                 .iter()
@@ -127,6 +185,186 @@ fn setup_failure_is_reported_even_while_provider_cleanup_remains_unconfirmed()
                 plugin_id: agent_ref(),
             })
             .await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if published.detail(&run)?.cancel_teardown.is_none() {
+                    return Ok::<_, TestError>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        fs::remove_file(published.package_root.join("reject_session_cleanup"))?;
+        published
+            .backend
+            .plugins()
+            .activate(ActivatePluginRequest {
+                plugin_id: agent_ref(),
+            })
+            .await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !published
+                .backend
+                .agent_runtime()
+                .status(GetAgentRuntimeStatusRequest {})?
+                .statuses
+                .iter()
+                .any(|runtime| {
+                    runtime.agent_ref == agent_ref() && runtime.status == AgentStatus::Ready
+                })
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, TestError>(())
+        })
+        .await??;
+        published.runs.restart(RestartWorkflowRunRequest {
+            run_id: run.clone(),
+        })?;
+        let restarted = published.settle(&run, WorkflowRunStatus::Failed).await?;
+        let (restarted_node, restarted_payload) = worker(&restarted)?;
+        assert_ne!(restarted_node.id, node.id);
+        assert_eq!(
+            restarted_payload["error_detail"]["kind"],
+            json!("workflow_model_not_found")
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while published.detail(&run)?.cancel_teardown.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, TestError>(())
+        })
+        .await??;
+        published
+            .backend
+            .workflows()
+            .delete(DeleteWorkflowRequest {
+                workflow_id: detail.run.workflow_id,
+            })?;
+        published
+            .runs
+            .delete(DeleteWorkflowRunRequest { run_id: run })?;
+        Ok(())
+    })
+}
+
+/// A transient SQLite failure after confirmed provider close cannot strand the run.
+#[test]
+fn failed_startup_retries_local_cleanup_after_provider_isolated() -> Result<(), TestError> {
+    failed_startup_recovers_local_cleanup(false)
+}
+
+/// Another local deletion can win while the isolated startup is waiting to retry its cleanup.
+#[test]
+fn failed_startup_recovers_when_session_is_already_deleted() -> Result<(), TestError> {
+    failed_startup_recovers_local_cleanup(true)
+}
+
+fn failed_startup_recovers_local_cleanup(delete_externally: bool) -> Result<(), TestError> {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let graph = single_agent_graph(json!({
+            "executor": {"agentCli": agent_ref(), "modelId": "fixture-model-does-not-exist"},
+            "prompt": "must not reach the provider"
+        }));
+        let published = Published::new(&setup, graph)?;
+        fs::write(published.package_root.join("observe_session_close"), "")?;
+        let database = rusqlite::Connection::open(
+            setup.backend_paths().app_data_directory.join("ora.sqlite3"),
+        )?;
+        database.execute_batch(
+            "CREATE TABLE failed_cleanup_witness (attempt INTEGER);
+            CREATE TRIGGER fail_unpublished_session_delete BEFORE UPDATE OF is_deleted ON sessions
+            WHEN NEW.is_deleted = 1 BEGIN
+                INSERT INTO failed_cleanup_witness VALUES (1);
+                SELECT RAISE(FAIL, 'injected session delete failure');
+            END;",
+        )?;
+        let run = published.start_run(None)?;
+        let failed = published.settle(&run, WorkflowRunStatus::Failed).await?;
+        assert_eq!(
+            worker(&failed)?.1["error_detail"]["kind"],
+            json!("workflow_model_not_found")
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while database.query_row("SELECT count(*) FROM failed_cleanup_witness", [], |row| {
+                row.get::<_, i64>(0)
+            })? == 0
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, TestError>(())
+        })
+        .await??;
+        // The close request is observed; while SQLite rejects deletion the original row
+        // must remain and recovery must be fenced.
+        let remaining: i64 = database.query_row(
+            "SELECT count(*) FROM sessions WHERE is_deleted = 0",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(remaining, 1);
+        assert_eq!(
+            published.detail(&run)?.cancel_teardown,
+            Some(WorkflowRunCancelTeardown::Stopping)
+        );
+        let error = published
+            .runs
+            .restart(RestartWorkflowRunRequest {
+                run_id: run.clone(),
+            })
+            .err()
+            .ok_or("local cleanup failure did not fence restart")?;
+        assert_eq!(
+            error.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+        let original_close_calls = acp_calls(&published.package_root)
+            .iter()
+            .filter(|call| call.starts_with("session/close "))
+            .count();
+        assert!(original_close_calls > 0);
+        database.execute_batch("DROP TRIGGER fail_unpublished_session_delete;")?;
+        if delete_externally {
+            // Reproduce the durable row state left by a concurrent project/worktree
+            // cascade while leaving this test run readable for its recovery assertions.
+            assert_eq!(
+                database.execute(
+                    "UPDATE sessions SET is_deleted = 1 WHERE is_deleted = 0",
+                    []
+                )?,
+                1
+            );
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while published.detail(&run)?.cancel_teardown.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, TestError>(())
+        })
+        .await??;
+        let remaining: i64 = database.query_row(
+            "SELECT count(*) FROM sessions WHERE is_deleted = 0",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(remaining, 0);
+        assert_eq!(
+            acp_calls(&published.package_root)
+                .iter()
+                .filter(|call| call.starts_with("session/close "))
+                .count(),
+            original_close_calls
+        );
+        published.runs.restart(RestartWorkflowRunRequest {
+            run_id: run.clone(),
+        })?;
+        let restarted = published.settle(&run, WorkflowRunStatus::Failed).await?;
+        assert_ne!(worker(&restarted)?.0.id, worker(&failed)?.0.id);
+        assert_eq!(
+            worker(&restarted)?.1["error_detail"]["kind"],
+            json!("workflow_model_not_found")
+        );
         Ok(())
     })
 }
