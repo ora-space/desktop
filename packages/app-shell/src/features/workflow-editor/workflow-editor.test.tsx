@@ -3870,6 +3870,9 @@ describe("WorkflowEditor", () => {
     });
     expect(deleteDialog).toHaveTextContent("已停稳的历史运行仍可查看和删除");
     expect(deleteDialog).toHaveTextContent("此操作无法撤销");
+    expect(deleteDialog).toHaveTextContent(
+      "存在待启动、运行中或尚未停稳的执行时，无法删除该工作流。",
+    );
     expect(deleteDialog).not.toHaveTextContent("mock");
   });
 
@@ -5708,10 +5711,13 @@ describe("useDeleteWorkflow", () => {
     const runKeys = [
       workflowRunKeys.byProject("project-1"),
       workflowRunKeys.byProject("project-2"),
-      [...workflowRunKeys.workflowLists, "code-review"],
+      workflowRunKeys.workflowLists,
       workflowRunKeys.detail("run-1"),
       workflowRunKeys.detail("run-2"),
-      workflowRunKeys.assetImpact,
+      [
+        ...workflowRunKeys.assetImpact,
+        { pluginIds: ["official/ora-space.opencode"], skillIds: [] },
+      ],
     ];
     const unrelatedKey = ["unrelated", "cache"];
     for (const key of [...runKeys, unrelatedKey]) {

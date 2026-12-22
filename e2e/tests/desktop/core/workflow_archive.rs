@@ -1,5 +1,7 @@
 //! Public Desktop API regression for archived workflow history and frozen-snapshot ownership.
 
+mod task_cascade;
+
 use crate::git_fixture::fixture_git;
 use crate::setup::DesktopTestSetup;
 use ora_backend::Backend;
@@ -61,7 +63,7 @@ fn create_project(
 ) -> Result<(String, String), Box<dyn std::error::Error>> {
     let path = root.join(name);
     fs::create_dir_all(&path)?;
-    fixture_git(&path, &["init"])?;
+    fixture_git(&path, &["init", "--initial-branch=main"])?;
     fixture_git(
         &path,
         &[
@@ -179,6 +181,7 @@ async fn wait_for_status(
 async fn cancel_parked_run(
     backend: &Backend,
     run: &WorkflowRun,
+    changed_file: Option<&Path>,
 ) -> Result<GetWorkflowRunResponse, Box<dyn std::error::Error>> {
     backend.workflow_runs().start(StartWorkflowRunRequest {
         run_id: run.id.clone(),
@@ -200,6 +203,9 @@ async fn cancel_parked_run(
             .status,
         SessionStatus::Running
     );
+    if let Some(path) = changed_file {
+        fs::write(path, "preserve this user edit")?;
+    }
     backend
         .workflow_runs()
         .cancel(CancelWorkflowRunRequest {
@@ -308,8 +314,42 @@ async fn archived_cancelled_runs_remain_readable_and_reclaim_only_their_final_sn
         interactive_graph("unused current version"),
         "v3",
     )?;
-    let first_cancelled = cancel_parked_run(&backend, &first).await?;
-    let second_cancelled = cancel_parked_run(&backend, &second).await?;
+    let workspace = setup.root().join("project-a");
+    let marker = workspace.join("history.txt");
+    fs::write(&marker, "original")?;
+    fixture_git(&workspace, &["add", "history.txt"])?;
+    fixture_git(
+        &workspace,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            "commit",
+            "-m",
+            "original history",
+        ],
+    )?;
+    let first_cancelled = cancel_parked_run(&backend, &first, Some(&marker)).await?;
+    let second_cancelled = cancel_parked_run(&backend, &second, None).await?;
+    let preview = runs.preview_resume(PreviewWorkflowRunResumeRequest {
+        run_id: first.id.clone(),
+    })?;
+    let node_files = preview
+        .node_files_confirmation
+        .ok_or("live cancelled run must offer node-file rollback")?;
+    let checkpoint = preview
+        .checkpoint_confirmation
+        .ok_or("live cancelled run must offer checkpoint rollback")?;
+    // The manual edit belongs to the whole-worktree checkpoint preview, not the ACP
+    // node's recorded changes. Both modes must carry their live confirmation.
+    assert!(
+        checkpoint
+            .changes
+            .iter()
+            .any(|change| change.path == "history.txt"
+                && change.operation == RollbackRecoveryOperation::Restore)
+    );
     let agent_node = first_cancelled
         .nodes
         .iter()
@@ -347,7 +387,8 @@ async fn archived_cancelled_runs_remain_readable_and_reclaim_only_their_final_sn
             .delete(DeleteWorkflowRequest {
                 workflow_id: other.workflow.id.clone()
             })
-            .unwrap_err()
+            .err()
+            .ok_or("operation unexpectedly succeeded")?
             .public_error()
             .code(),
         "workflow_active_runs"
@@ -390,7 +431,8 @@ async fn archived_cancelled_runs_remain_readable_and_reclaim_only_their_final_sn
                 .get_snapshot(GetWorkflowSnapshotRequest {
                     snapshot_id: removed.clone()
                 })
-                .unwrap_err()
+                .err()
+                .ok_or("operation unexpectedly succeeded")?
                 .public_error()
                 .code(),
             "workflow_snapshot_not_found"
@@ -454,10 +496,7 @@ async fn archived_cancelled_runs_remain_readable_and_reclaim_only_their_final_sn
         .ok_or("rename must retain the archived summary")?;
     assert_eq!(summary, expected_summary);
     let journal = fs::read_to_string(package.join("acp_calls.txt"))?;
-    let workspace = setup.root().join("project-a");
     let refs = fixture_git(&workspace, &["for-each-ref", "refs/ora/checkpoints/"])?;
-    let marker = workspace.join("history.txt");
-    fs::write(&marker, "preserve this user edit")?;
     let review_node_id = expected_first
         .nodes
         .iter()
@@ -469,22 +508,26 @@ async fn archived_cancelled_runs_remain_readable_and_reclaim_only_their_final_sn
         runs.start(StartWorkflowRunRequest {
             run_id: first.id.clone(),
         })
-        .unwrap_err(),
+        .err()
+        .ok_or("operation unexpectedly succeeded")?,
         runs.restart(RestartWorkflowRunRequest {
             run_id: first.id.clone(),
         })
-        .unwrap_err(),
+        .err()
+        .ok_or("operation unexpectedly succeeded")?,
         runs.preview_resume(PreviewWorkflowRunResumeRequest {
             run_id: first.id.clone(),
         })
-        .unwrap_err(),
+        .err()
+        .ok_or("operation unexpectedly succeeded")?,
         runs.debug_preview(PreviewWorkflowDebugRequest {
             run_id: first.id.clone(),
             selection: WorkflowDebugSelection::NodeRunId(review_node_id),
             base_revision: 0,
             patch: vec![],
         })
-        .unwrap_err(),
+        .err()
+        .ok_or("operation unexpectedly succeeded")?,
     ];
     let expected_error =
         PublicError::WorkflowRunWorkflowDeleted(WorkflowRunWorkflowDeletedParams {
@@ -493,10 +536,13 @@ async fn archived_cancelled_runs_remain_readable_and_reclaim_only_their_final_sn
     for error in refusals {
         assert_eq!(error.public_error(), &expected_error);
     }
-    for mode in [
-        ResumeRollbackMode::Keep,
-        ResumeRollbackMode::NodeFiles,
-        ResumeRollbackMode::Checkpoint,
+    for (mode, confirmation) in [
+        (ResumeRollbackMode::Keep, None),
+        (ResumeRollbackMode::NodeFiles, Some(node_files.confirmation)),
+        (
+            ResumeRollbackMode::Checkpoint,
+            Some(checkpoint.confirmation),
+        ),
     ] {
         let error = runs
             .resume_from_failure(ResumeWorkflowRunRequest {
@@ -504,9 +550,10 @@ async fn archived_cancelled_runs_remain_readable_and_reclaim_only_their_final_sn
                 rollback: Some(mode),
                 snapshot_id: None,
                 script_confirmation_fingerprint: None,
-                rollback_confirmation: None,
+                rollback_confirmation: confirmation,
             })
-            .unwrap_err();
+            .err()
+            .ok_or("operation unexpectedly succeeded")?;
         assert_eq!(error.public_error(), &expected_error);
     }
     assert_eq!(
@@ -517,7 +564,8 @@ async fn archived_cancelled_runs_remain_readable_and_reclaim_only_their_final_sn
             &frozen.id,
             "Forbidden"
         )
-        .unwrap_err()
+        .err()
+        .ok_or("operation unexpectedly succeeded")?
         .public_error()
         .code(),
         "workflow_not_found"
@@ -589,7 +637,8 @@ async fn archived_cancelled_runs_remain_readable_and_reclaim_only_their_final_sn
     assert_eq!(snapshot_flags(&db, &other.workflow.id)?, other_flags);
     assert_eq!(
         runs.get(GetWorkflowRunRequest { run_id: second.id })
-            .unwrap_err()
+            .err()
+            .ok_or("operation unexpectedly succeeded")?
             .public_error()
             .code(),
         "workflow_run_not_found"
@@ -598,7 +647,8 @@ async fn archived_cancelled_runs_remain_readable_and_reclaim_only_their_final_sn
         runs.get(GetWorkflowRunRequest {
             run_id: other_run.id
         })
-        .unwrap_err()
+        .err()
+        .ok_or("operation unexpectedly succeeded")?
         .public_error()
         .code(),
         "workflow_run_not_found"
@@ -608,7 +658,8 @@ async fn archived_cancelled_runs_remain_readable_and_reclaim_only_their_final_sn
             .get_snapshot(GetWorkflowSnapshotRequest {
                 snapshot_id: frozen.id
             })
-            .unwrap_err()
+            .err()
+            .ok_or("operation unexpectedly succeeded")?
             .public_error()
             .code(),
         "workflow_snapshot_not_found"
@@ -718,7 +769,8 @@ async fn direct_run_delete_keeps_living_workflow_snapshot_and_reclaims_it_after_
             .get_snapshot(GetWorkflowSnapshotRequest {
                 snapshot_id: snapshot.id
             })
-            .unwrap_err()
+            .err()
+            .ok_or("operation unexpectedly succeeded")?
             .public_error()
             .code(),
         "workflow_snapshot_not_found"
