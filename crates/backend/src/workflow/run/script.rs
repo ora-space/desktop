@@ -199,7 +199,7 @@ async fn execute_prepared_script(
         }
     };
     let ScriptProcessAttempt { raw, output } =
-        run_script_process(config, inputs, launch, backend, cancel, admission).await?;
+        run_script_process(config, inputs, launch, backend, cancel, admission, None).await?;
 
     if raw.exit_code != 0 {
         let stderr_preview = raw.stderr.trim();
@@ -319,6 +319,7 @@ async fn run_script_process(
     backend: &dyn ScriptExecutionBackend,
     cancel: CancellationToken,
     admission: Option<&mut ScriptReservations>,
+    unscoped: Option<&crate::worktree_admission::UnscopedUpdateWork>,
 ) -> Result<ScriptProcessAttempt, ScriptExecutionFailure> {
     let (workspace_root, snapshot, isolated) = match launch {
         ScriptLaunch::Local { workspace_root } => (workspace_root, None, false),
@@ -440,6 +441,11 @@ async fn run_script_process(
             _ = cancel.cancelled() => return Err(map_backend_error(ScriptBackendError::Cancelled)),
             result = admission.admit_cwd(&cwd) => result.map_err(|error| map_backend_error(ScriptBackendError::SpawnOrIo(error.to_string())))?,
         }
+    }
+    if let Some(unscoped) = unscoped {
+        unscoped
+            .check_execution()
+            .map_err(|error| map_backend_error(ScriptBackendError::SpawnOrIo(error.to_string())))?;
     }
     let request = ScriptBackendRequest {
         invocation,

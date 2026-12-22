@@ -57,6 +57,7 @@ pub(super) struct ScheduledTaskRuntime {
     artifacts: ScheduledRunArtifactRuntime,
     clock: SystemClock,
     handles: Mutex<HashMap<String, ScheduledTaskHandle>>,
+    unknown_update_inventory: Mutex<Option<crate::worktree_admission::UnscopedUpdateWork>>,
 }
 
 #[allow(dead_code)] // Ownership, and therefore Drop-based cancellation, is the only use.
@@ -98,9 +99,25 @@ impl ScheduledTaskRuntime {
             artifacts,
             clock,
             handles: Mutex::new(HashMap::new()),
+            unknown_update_inventory: Mutex::new(None),
         });
         runtime.restore();
         runtime
+    }
+
+    /// Marks a partial startup inventory as unknown for this process.
+    fn mark_update_inventory_unknown(&self) {
+        let mut unknown = self
+            .unknown_update_inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if unknown.is_none() {
+            *unknown = self
+                .executor
+                .tasks
+                .reserve_scheduled_inventory_unknown()
+                .ok();
+        }
     }
 
     /// Rebuilds only definitions whose persisted approval and frozen execution inputs permit
@@ -109,23 +126,44 @@ impl ScheduledTaskRuntime {
         let interrupted_at = self.clock.now_timestamp_millis();
         if let Err(error) = self.runs.fail_interrupted_scheduled_runs(interrupted_at) {
             ora_warn!(error = %error, "scheduled task startup recovery could not finish interrupted runs");
+            self.mark_update_inventory_unknown();
         }
         match self.runs.awaiting_worktree_admission() {
             Ok(runs) => {
                 for run in runs {
+                    let name = self
+                        .tasks
+                        .find_scheduled_task(&run.occurrence.task_id)
+                        .ok()
+                        .flatten()
+                        .map_or_else(|| run.occurrence.task_id.to_string(), |task| task.name);
+                    let reservation = match self
+                        .executor
+                        .tasks
+                        .reserve_scheduled_update_work(run.id.to_string(), name)
+                    {
+                        Ok(reservation) => reservation,
+                        Err(error) => {
+                            ora_warn!(error = %error, "scheduled update registration could not restore occurrence");
+                            self.mark_update_inventory_unknown();
+                            continue;
+                        }
+                    };
                     let runtime = self.clone();
                     match self.scheduler.schedule_after(Duration::ZERO, async move {
-                        runtime.executor.execute(run).await
+                        runtime.executor.execute(run, reservation).await
                     }) {
                         Ok(handle) => handle.detach(),
                         Err(error) => {
-                            ora_warn!(error = %error, "scheduled worktree admission retry could not be queued")
+                            ora_warn!(error = %error, "scheduled worktree admission retry could not be queued");
+                            self.mark_update_inventory_unknown();
                         }
                     }
                 }
             }
             Err(error) => {
-                ora_warn!(error = %error, "could not restore scheduled worktree admission obligations")
+                ora_warn!(error = %error, "could not restore scheduled worktree admission obligations");
+                self.mark_update_inventory_unknown();
             }
         }
         match self.tasks.list_scheduled_tasks() {
@@ -294,6 +332,34 @@ impl ScheduledTaskRuntime {
             self.reconcile(task.clone());
         }
 
+        let reservation = loop {
+            match self.executor.tasks.reserve_scheduled_update_work(
+                format!("{}:{scheduled_at}", task.id),
+                task.name.clone(),
+            ) {
+                Ok(reservation) => break reservation,
+                Err(error)
+                    if matches!(
+                        error.public_error(),
+                        ora_contracts::PublicError::WorkspaceBusy(_)
+                    ) =>
+                {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                Err(error) => {
+                    ora_warn!(error = %error, "scheduled update registration failed");
+                    return;
+                }
+            }
+        };
+        // A user may disable or replace the task while its admission waits for an installer.
+        // The replacement definition owns its own future triggers.
+        let task = match self.tasks.find_scheduled_task(&task_id) {
+            Ok(Some(current)) if current.revision == task.revision && is_schedulable(&current) => {
+                current
+            }
+            _ => return,
+        };
         let observed_at = self.clock.now_timestamp_millis();
         let admission = AdmitScheduledOccurrenceHandler::new(
             self.runs.clone(),
@@ -311,7 +377,15 @@ impl ScheduledTaskRuntime {
             self.sweep_artifacts();
         }
         match admission {
-            Ok(ScheduledOccurrenceResolution::Admitted(run)) => self.executor.execute(run).await,
+            Ok(ScheduledOccurrenceResolution::Admitted(run)) => {
+                reservation.set_holder(crate::worktree_admission::Holder {
+                    kind: "scheduled_run",
+                    id: run.id.to_string(),
+                    name: task.name,
+                    status: "queued",
+                });
+                self.executor.execute(run, reservation).await;
+            }
             // A late live observation persists a missed fact; announce it once so the user
             // learns why nothing ran. Replays (ExistingMissed) never re-notify.
             Ok(ScheduledOccurrenceResolution::Missed(missed)) => {

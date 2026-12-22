@@ -329,6 +329,11 @@ pub trait WorkspaceDirectory: Send + Sync + 'static {
 pub trait PromptReservation: Send + Sync + 'static {
     fn mark_stop_unconfirmed(&self);
 
+    /// Checks whether the host still admits a new wire attempt of this turn.
+    fn admit_provider_attempt(&self) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
     /// Verifies the actual provider cwd still belongs to the acquired physical checkout.
     fn verify_cwd(&self, _cwd: &Path) -> Result<(), RuntimeError> {
         Ok(())

@@ -335,6 +335,11 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
             answer: answered_cancel(),
         };
     }
+    if let Some(reservation) = reservation
+        && let Err(error) = reservation.admit_provider_attempt()
+    {
+        return StalledPrompt::Failed(error);
+    }
     ora_debug!(session_id = %actor.session.id, retry = retry.retry, "session/prompt re-sent");
     match crate::prompt_reservation::send_prompt_request(
         &channel.connection,

@@ -30,7 +30,7 @@ use ora_agent_runtime::{
     RuntimeError, SessionMcpRevision, SessionMcpSnapshot, SessionSetup, SessionStore,
     WorkspaceDirectory,
 };
-use ora_application::{RepositoryError, SessionRepository};
+use ora_application::{RepositoryError, SessionRepository, WorkflowRunEngineRepository};
 use ora_contracts::{
     DiscoverAgentRequest, DiscoverAgentResponse, GetAgentRuntimeStatusRequest,
     GetAgentRuntimeStatusResponse, InstalledPluginContribution, ListInstalledPluginsRequest,
@@ -389,9 +389,23 @@ impl WorkspaceDirectory for DesktopWorkspaceDirectory {
         let region = WorktreeRegion::resolve_shared(&path).map_err(|error| {
             BackendError::internal("cannot verify session worktree identity", error)
         })?;
+        let workflow = ora_db::SqliteWorkflowRunEngineRepository::new(self.pool.clone())
+            .find_node_run_by_session_id(&session.id)
+            .map_err(|error| {
+                BackendError::internal("cannot resolve prompt workflow ownership", error)
+            })?;
+        let scheduled = ora_db::SqliteScheduledRunRepository::new(self.pool.clone())
+            .active_run_for_session(&session.id)
+            .map_err(|error| {
+                BackendError::internal("cannot resolve prompt scheduled ownership", error)
+            })?;
+        let parent = workflow
+            .as_ref()
+            .map(|node| ("run", node.run_id.as_ref()))
+            .or_else(|| scheduled.as_ref().map(|id| ("scheduled_run", id.as_ref())));
         let ticket = self
             .admission
-            .try_shared(
+            .try_shared_with_parent(
                 region,
                 Holder {
                     kind: "session",
@@ -403,6 +417,7 @@ impl WorkspaceDirectory for DesktopWorkspaceDirectory {
                         .unwrap_or_else(|| session.id.to_string()),
                     status: "running",
                 },
+                parent,
             )
             .map_err(BackendError::from)?;
         Ok(Some(Arc::new(ticket)))

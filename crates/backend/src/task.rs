@@ -226,7 +226,7 @@ impl TaskApi {
         })?;
         self.git_cleanup
             .admission()
-            .try_shared(
+            .try_shared_with_parent(
                 region,
                 Holder {
                     kind: "scheduled_run",
@@ -234,7 +234,40 @@ impl TaskApi {
                     name: format!("Scheduled run {run_id}"),
                     status: "running",
                 },
+                Some(("scheduled_run", run_id)),
             )
+            .map_err(BackendError::from)
+    }
+
+    /// Registers a local occurrence before its admission transaction creates the durable run.
+    pub(crate) fn reserve_scheduled_update_work(
+        &self,
+        id: String,
+        name: String,
+    ) -> Result<crate::worktree_admission::UnscopedUpdateWork, BackendError> {
+        self.git_cleanup
+            .admission()
+            .reserve_unscoped_work(crate::worktree_admission::Holder {
+                kind: "scheduled_run",
+                id,
+                name,
+                status: "queued",
+            })
+            .map_err(BackendError::from)
+    }
+
+    /// Preserves an uncertain scheduled recovery inventory without blocking Git worktree operations.
+    pub(crate) fn reserve_scheduled_inventory_unknown(
+        &self,
+    ) -> Result<crate::worktree_admission::UnscopedUpdateWork, BackendError> {
+        self.git_cleanup
+            .admission()
+            .reserve_unscoped_work(crate::worktree_admission::Holder {
+                kind: "update_inventory_unknown",
+                id: "scheduled_recovery".into(),
+                name: "Scheduled recovery".into(),
+                status: "stop_unconfirmed",
+            })
             .map_err(BackendError::from)
     }
 

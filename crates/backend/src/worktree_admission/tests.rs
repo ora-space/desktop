@@ -23,6 +23,85 @@ fn holder(id: &str) -> Holder {
     }
 }
 
+#[test]
+fn update_uses_visible_generations_and_keeps_the_parent_until_children_settle() {
+    let temp = plain_tempdir();
+    let region = WorktreeRegion::resolve_shared(temp.path()).unwrap();
+    let gate = WorktreeAdmission::default();
+    let run = gate.try_shared(region.clone(), holder("run")).unwrap();
+    let confirmed = gate.update_impact();
+    let child = gate
+        .try_shared_with_parent(
+            region.clone(),
+            Holder {
+                kind: "session",
+                id: "child".into(),
+                name: "Child".into(),
+                status: "running",
+            },
+            Some(("run", "run")),
+        )
+        .unwrap();
+    assert_eq!(gate.update_impact(), confirmed);
+    let permit = gate.try_install_update(&confirmed).unwrap();
+    assert!(gate.check_update_admission().is_err());
+    assert!(gate.try_shared(region.clone(), holder("new-run")).is_err());
+    drop(run);
+    assert_eq!(gate.update_impact(), confirmed);
+    drop(child);
+    assert_eq!(gate.update_impact(), UpdateImpact::Known { work: vec![] });
+    drop(permit);
+    assert!(gate.check_update_admission().is_ok());
+    assert!(gate.try_shared(region, holder("new-run")).is_ok());
+}
+
+#[test]
+fn update_rejects_a_new_generation_even_when_the_visible_name_is_unchanged() {
+    let temp = plain_tempdir();
+    let region = WorktreeRegion::resolve_shared(temp.path()).unwrap();
+    let gate = WorktreeAdmission::default();
+    let first = gate.try_shared(region.clone(), holder("run")).unwrap();
+    let confirmed = gate.update_impact();
+    drop(first);
+    let _replacement = gate.try_shared(region, holder("run")).unwrap();
+    assert!(gate.try_install_update(&confirmed).is_none());
+    assert!(gate.check_update_admission().is_ok());
+}
+
+#[test]
+fn unscoped_work_does_not_block_physical_exclusivity_but_is_visible_to_update() {
+    let temp = plain_tempdir();
+    let region = WorktreeRegion::resolve_shared(temp.path()).unwrap();
+    let gate = WorktreeAdmission::default();
+    let before = gate.update_impact();
+    let _queued = gate
+        .reserve_unscoped_work(Holder {
+            kind: "scheduled_run",
+            ..holder("queued")
+        })
+        .unwrap();
+    assert!(gate.try_install_update(&before).is_none());
+    let restore = gate.try_exclusive(region, holder("restore")).unwrap();
+    assert!(gate.try_install_update(&gate.update_impact()).is_none());
+    drop(restore);
+    let permit = gate.try_install_update(&gate.update_impact()).unwrap();
+    assert!(gate.reserve_unscoped_work(holder("new")).is_err());
+    drop(permit);
+    assert!(gate.reserve_unscoped_work(holder("new")).is_ok());
+}
+
+#[test]
+fn unknown_obligation_never_authorizes_installation() {
+    let gate = WorktreeAdmission::default();
+    let before = gate.update_impact();
+    let unknown = gate.reserve_unknown(holder("startup"));
+    assert_eq!(gate.update_impact(), UpdateImpact::Unknown);
+    assert!(gate.try_install_update(&before).is_none());
+    assert!(gate.try_install_update(&UpdateImpact::Unknown).is_none());
+    drop(unknown);
+    assert!(gate.try_install_update(&before).is_some());
+}
+
 fn git(cwd: &Path, args: &[&str]) {
     let output = Command::new("git")
         .current_dir(cwd)

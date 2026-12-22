@@ -3,7 +3,11 @@
 use super::*;
 
 impl DesktopScheduledRunExecutor {
-    pub(super) async fn execute(&self, run: ScheduledRun) {
+    pub(super) async fn execute(
+        &self,
+        run: ScheduledRun,
+        update_work: crate::worktree_admission::UnscopedUpdateWork,
+    ) {
         let Some(base_branch) = run
             .snapshot
             .worktree_base_branch
@@ -78,6 +82,7 @@ impl DesktopScheduledRunExecutor {
                 }
             }
         };
+        update_work.set_status("running");
         let started = match self
             .sessions
             .start(StartSessionRequest {

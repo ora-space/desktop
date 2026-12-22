@@ -168,10 +168,10 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
     ) {
         #[cfg(test)]
         TEST_DISPATCH_COUNT.with(|count| count.set(count.get() + 1));
-        let ticket = match self
-            .admissions
-            .reserve_context(&self.agent_runtime, context)
-        {
+        let ticket = match self.admissions.check_update_admission().and_then(|()| {
+            self.admissions
+                .reserve_context(&self.agent_runtime, context)
+        }) {
             Ok(ticket) => ticket,
             Err(error) => {
                 let callback = self.callback.clone();

@@ -45,20 +45,16 @@ impl ScriptReservations {
             .iter()
             .any(|ticket| ticket.matches_region(&region))
         {
-            return Ok(());
+            return self.owner.check_update_admission();
         }
-        let holder = self
-            .tickets
-            .first()
-            .and_then(|ticket| ticket.holder())
-            .ok_or_else(|| {
-                crate::error::BackendError::internal(
-                    "script reservation unavailable",
-                    std::io::Error::other("worktree reservation is missing"),
-                )
-            })?;
+        let parent = self.tickets.first().ok_or_else(|| {
+            crate::error::BackendError::internal(
+                "script reservation unavailable",
+                std::io::Error::other("worktree reservation is missing"),
+            )
+        })?;
         self.tickets
-            .push(self.owner.reserve_region(region, holder)?);
+            .push(self.owner.reserve_region_under(region, parent)?);
         Ok(())
     }
 
