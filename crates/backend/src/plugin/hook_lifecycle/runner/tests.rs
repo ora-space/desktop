@@ -249,3 +249,88 @@ async fn real_timeout_preserves_captured_stderr() {
     assert_eq!(report.text, "0".repeat(MAX_HOOK_REPORT_OUTPUT_BYTES));
     assert!(report.truncated);
 }
+
+/// The timeout must terminate descendants, even when the direct child would also be killed on
+/// drop. Probe the descendant separately before advancing the real runner's deadline.
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn real_timeout_terminates_hook_descendant() {
+    let root = TempDir::new().unwrap();
+    let mut command = timeout_command(root.path());
+    *command.args.last_mut().unwrap() = if cfg!(windows) {
+        "$p=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 300' -NoNewWindow -PassThru; Set-Content -LiteralPath child-pid -Value $p.Id; Start-Sleep -Seconds 300".into()
+    } else {
+        "sleep 300 & printf '%s' \"$!\" > child-pid; wait".into()
+    };
+    let marker = root.path().join("child-pid");
+    let advance = async {
+        let pid = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&marker)
+                    && let Ok(pid) = text.trim().parse::<u32>()
+                {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("Hook must start its descendant before timing out");
+        assert!(descendant_is_running(&command, pid));
+        tokio::time::pause();
+        tokio::time::advance(super::HOOK_COMMAND_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        pid
+    };
+    let (result, pid) = tokio::join!(ProcessHookCommandRunner.run(&command), advance);
+    let terminated = tokio::time::timeout(Duration::from_secs(5), async {
+        while descendant_is_running(&command, pid) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok();
+    if !terminated {
+        // Clean up only the remaining descendant created by this fixture before failing.
+        #[cfg(unix)]
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .output();
+        #[cfg(windows)]
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .output();
+    }
+    assert!(terminated, "Hook timeout did not terminate its descendant");
+    assert!(matches!(
+        result.unwrap().finished,
+        HookCommandFinished::TimedOut
+    ));
+}
+
+#[cfg(unix)]
+fn descendant_is_running(_: &HookCommandSpec, pid: u32) -> bool {
+    let result = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    // An orphan may remain as a zombie until its new parent reaps it; it is no longer running.
+    let state = String::from_utf8_lossy(&result.stdout);
+    result.status.success() && !state.trim().is_empty() && !state.trim_start().starts_with('Z')
+}
+
+#[cfg(windows)]
+fn descendant_is_running(command: &HookCommandSpec, pid: u32) -> bool {
+    std::process::Command::new(&command.program)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 0 }}; exit 1"
+            ),
+        ])
+        .status()
+        .unwrap()
+        .success()
+}
