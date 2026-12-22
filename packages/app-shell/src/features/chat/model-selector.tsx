@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { visionTarget, type VisionTarget } from "./pdf-vision";
+import { useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import {
@@ -71,10 +72,12 @@ import { missingWorkspaceDirectory } from "../../state/hooks/use-missing-workspa
  * one of those models is the other half of the same decision.
  */
 export function ModelSelector({
+  onVisionTarget,
   disabled = false,
   discoveryScope,
   sessionId,
 }: {
+  onVisionTarget?: (target: VisionTarget) => void;
   disabled?: boolean;
   /** What the surface around the picker shows of a discovery, so both ask for it once. */
   discoveryScope: AgentDiscoveryScope;
@@ -278,6 +281,22 @@ export function ModelSelector({
       ? modelOption.currentValue
       : undefined
     : (pendingModel ?? preferredModel ?? discoveredDefault);
+  const activeModel =
+    usesSessionOptions && modelOption
+      ? selectableValues(modelOption).find(
+          (value) => value.value === selectedValue,
+        )
+      : undefined;
+  const target = visionTarget(
+    agentCli,
+    selectedValue,
+    usesSessionOptions && !providerLost ? modelOption?._meta : undefined,
+    activeModel?._meta,
+  );
+  const { key: visionKey, support } = target;
+  useLayoutEffect(() => {
+    onVisionTarget?.({ key: visionKey, support, agent: agentCli ?? undefined });
+  }, [onVisionTarget, visionKey, support, agentCli]);
   // Three states rather than two, because "not answered yet" must not read as
   // "this agent offers no models". A persisted session has said nothing until
   // its conversation is loaded — and replay seeds empty options first, which is

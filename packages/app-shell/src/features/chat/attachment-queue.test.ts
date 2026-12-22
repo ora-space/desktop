@@ -1,0 +1,54 @@
+import { expect, it, vi } from "vitest";
+import { addDocument, current, setDocuments } from "./attachment-queue";
+
+function source(name: string, read: () => Promise<ArrayBuffer>) {
+  const file = new File(["ok"], name);
+  Object.defineProperty(file, "arrayBuffer", { value: read });
+  return file;
+}
+
+const bytes = () => Promise.resolve(new Uint8Array([111, 107]).buffer);
+it("discards a removed pending read and isolates the next conversation", async () => {
+  const a = "draft-a",
+    b = "draft-b";
+  let resolve!: (bytes: ArrayBuffer) => void;
+  const pending = new Promise<ArrayBuffer>((done) => {
+    resolve = done;
+  });
+  const read = vi.fn(() => pending);
+  addDocument(a, source("slow.txt", read));
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  setDocuments(a, []);
+  addDocument(b, source("other.txt", bytes));
+  resolve(await bytes());
+  await vi.waitFor(() => expect(current(b)[0]?.result?.text).toBe("1: ok"));
+  expect(current(a)).toEqual([]);
+  expect(current(b)).toHaveLength(1);
+  setDocuments(b, []);
+});
+
+it("keeps a frozen text result when a later read is denied", async () => {
+  const key = "denied-read";
+  const read = vi.fn(bytes);
+  const file = source("source.txt", read);
+  addDocument(key, file);
+  await vi.waitFor(() => expect(current(key)[0]?.result?.text).toBe("1: ok"));
+  read.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+  addDocument(key, file);
+  await vi.waitFor(() => expect(current(key)[1]?.error).toBe("unreadable"));
+  setDocuments(key, current(key).slice(0, 1));
+  expect(current(key)[0].result?.text).toBe("1: ok");
+  setDocuments(key, []);
+});
+
+it.each(["doc", "xls", "ppt"])(
+  "rejects legacy %s before reading",
+  async (ext) => {
+    const read = vi.fn(bytes);
+    const key = "legacy-" + ext;
+    addDocument(key, source("legacy." + ext, read));
+    await vi.waitFor(() => expect(current(key)[0]?.error).toBe("unsupported"));
+    expect(read).not.toHaveBeenCalled();
+    setDocuments(key, []);
+  },
+);

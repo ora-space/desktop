@@ -21,6 +21,35 @@ afterEach(() => {
 });
 
 describe("composerInputHasContent", () => {
+  it("retains only a reselect marker for document-only drafts across restarts", async () => {
+    const store = useComposerInputStore;
+    store
+      .getState()
+      .setInput("draft:one", {
+        text: "",
+        images: [],
+        documents: [
+          {
+            name: "secret.md",
+            size: 120,
+            extension: "md",
+            id: "item",
+            result: { text: "private data", warnings: [] },
+          },
+        ],
+      });
+    flushDebouncedPersistStorage();
+    const saved = localStorage.getItem(COMPOSER_INPUT_STORAGE_KEY)!;
+    expect(saved).toContain("documentsExpired");
+    expect(saved).not.toContain("secret.md");
+    expect(saved).not.toContain("private data");
+    await store.persist.rehydrate();
+    expect(store.getState().byKey["draft:one"]).toEqual({
+      text: "",
+      images: [],
+      documentsExpired: true,
+    });
+  });
   it("treats whitespace-only text as empty unless images are parked", () => {
     expect(composerInputHasContent({ text: "  ", images: [] })).toBe(false);
     expect(

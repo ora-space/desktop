@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next";
 import { TextEditContextMenu } from "../editor/text-edit-context-menu";
 
 interface ImagePreviewDialogProps {
+  fullscreen?: boolean;
   open: boolean;
   src: string;
   name: string;
@@ -38,6 +39,7 @@ interface PanOffset {
 
 /** Displays an image in a keyboard-accessible lightbox with bounded wheel zoom. */
 export function ImagePreviewDialog({
+  fullscreen = false,
   open,
   src,
   name,
@@ -139,11 +141,21 @@ export function ImagePreviewDialog({
       <DialogContent
         showCloseButton={false}
         className="grid-rows-[3.25rem_1fr] gap-0 overflow-hidden rounded-xl border border-border/40 bg-background/60 p-0 text-foreground shadow-2xl ring-1 ring-foreground/5 backdrop-blur-xl dark:border-border/60 dark:bg-popover/85 dark:ring-foreground/10 sm:max-w-none"
-        style={{
-          width: "calc(100vw - 3rem)",
-          maxWidth: "88rem",
-          height: "calc(100dvh - 3rem)",
-        }}
+        style={
+          fullscreen
+            ? {
+                width: "100vw",
+                maxWidth: "100vw",
+                height: "100dvh",
+                maxHeight: "100dvh",
+                borderRadius: 0,
+              }
+            : {
+                width: "calc(100vw - 3rem)",
+                maxWidth: "88rem",
+                height: "calc(100dvh - 3rem)",
+              }
+        }
       >
         <header className="relative flex items-center border-b border-border/40 bg-background/50 px-2 backdrop-blur-xl dark:border-border/60 dark:bg-popover/80">
           <div data-tauri-drag-region="" className="flex-1 self-stretch" />

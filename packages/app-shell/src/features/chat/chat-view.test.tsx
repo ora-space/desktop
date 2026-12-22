@@ -1,3 +1,7 @@
+import { DocumentList } from "./document-attachments";
+import { preparePdf, unknownTarget } from "./pdf-vision";
+import { selectPages } from "./pdf-pages";
+import { conversationKeyFor } from "../../state/stores/conversation-key";
 import { RemoteContractError } from "@ora/contracts";
 import { createElement, StrictMode, type ReactNode } from "react";
 import {
@@ -1132,6 +1136,172 @@ describe("Composer", () => {
     ]);
   });
 
+  it("keeps documents separate from prompt tokens and sends only retained files", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const view = renderWithI18n(
+      <Composer allowDocuments onSend={onSend} isResponding={false} />,
+    );
+    const picker = view.container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    await user.upload(picker, [
+      new File(["private"], "remove.txt"),
+      new File(["row\n$test"], "notes.md"),
+    ]);
+    await screen.findByText(/2: \$test/);
+    await user.click(
+      screen.getByRole("button", {
+        name: /移除附件 remove\.txt|Remove attachment remove\.txt/i,
+      }),
+    );
+    await user.type(screen.getByRole("textbox"), "compare{Enter}");
+    expect(onSend).toHaveBeenCalledWith(
+      "compare",
+      undefined,
+      undefined,
+      expect.objectContaining({
+        summary: "📎 notes.md",
+        payload: expect.stringContaining("notes.md"),
+      }),
+    );
+    expect(onSend.mock.calls[0][3].payload).not.toContain("private");
+    expect(onSend.mock.calls[0][3].payload).not.toContain("$test");
+  });
+  it("sends complete PDF text directly without a review checkbox", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const key = conversationKeyFor(
+      useWorkspaceSelectionStore.getState().selection,
+    );
+    useComposerInputStore
+      .getState()
+      .setInput(key, {
+        text: "",
+        images: [],
+        documents: [
+          {
+            id: "full",
+            name: "full.pdf",
+            extension: "pdf",
+            size: 10,
+            result: selectPages(["whole", "paper"]),
+          },
+        ],
+      });
+    renderWithI18n(
+      <Composer allowDocuments onSend={onSend} isResponding={false} />,
+    );
+    const toggle = screen.getByRole("button", {
+      name: /展开附件 full.pdf|Expand attachment full.pdf/,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: /发送消息|Send message/ }),
+    );
+    expect(onSend.mock.calls[0][3].payload).toContain("Page 2: paper");
+  });
+  it("requires fresh approval after each PDF mode or range change and excludes unselected pages", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const key = conversationKeyFor(
+      useWorkspaceSelectionStore.getState().selection,
+    );
+    useComposerInputStore.getState().setInput(key, {
+      text: "",
+      images: [],
+      documents: [
+        {
+          id: "pdf",
+          extension: "pdf",
+          name: "doc.pdf",
+          size: 8000,
+          result: selectPages(["one", "two", "private".repeat(19000)]),
+        },
+      ],
+    });
+    renderWithI18n(
+      <Composer allowDocuments onSend={onSend} isResponding={false} />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/128,?000/);
+    const toggle = screen.getByRole("button", {
+      name: /展开附件 doc\.pdf|Expand attachment doc\.pdf/,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    await user.click(toggle);
+    await user.selectOptions(screen.getAllByRole("combobox")[1], "2");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(screen.getAllByRole("combobox")[1]).toHaveValue("2");
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    await user.click(screen.getByRole("checkbox"));
+    expect(screen.getByRole("checkbox")).toBeChecked();
+    await user.selectOptions(screen.getAllByRole("combobox")[2], "text");
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    await user.click(screen.getByRole("checkbox"));
+    await user.selectOptions(screen.getAllByRole("combobox")[0], "2");
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    await user.type(screen.getByRole("textbox"), "read{Enter}");
+    expect(onSend).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(
+      screen.getByRole("button", { name: /发送消息|Send message/ }),
+    );
+    expect(onSend.mock.calls[0][3].summary).toContain("doc.pdf · PDF p.2–2/3");
+    expect(onSend.mock.calls[0][3].payload).toContain("Page 2: two");
+    expect(onSend.mock.calls[0][3].payload).not.toMatch(/private|Page 1:/);
+  });
+  it("blocks failed drops without discarding valid siblings", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const view = renderWithI18n(
+      <Composer allowDocuments onSend={onSend} isResponding={false} />,
+    );
+    fireEvent.drop(view.container.querySelector('[data-slot="composer"]')!, {
+      dataTransfer: {
+        files: [new File(["ok"], "good.txt"), new File(["x"], "bad.xls")],
+      },
+    });
+    await screen.findByText("1: ok");
+    await user.type(screen.getByRole("textbox"), "check{Enter}");
+    expect(onSend).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", {
+        name: /移除附件 bad\.xls|Remove attachment bad\.xls/i,
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: /发送消息|Send message/ }),
+    );
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+  it("restores attachments on rejection without duplicating their text", async () => {
+    const user = userEvent.setup();
+    const onSend = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("refused"))
+      .mockResolvedValueOnce(undefined);
+    const view = renderWithI18n(
+      <Composer allowDocuments onSend={onSend} isResponding={false} />,
+    );
+    await user.upload(
+      view.container.querySelector<HTMLInputElement>('input[type="file"]')!,
+      new File(["retained"], "facts.txt"),
+    );
+    await screen.findByText("1: retained");
+    await user.type(screen.getByRole("textbox"), "retry{Enter}");
+    await screen.findByText("1: retained");
+    expect(composerText(screen.getByRole("textbox"))).toBe("retry");
+    await user.click(
+      screen.getByRole("button", { name: /发送消息|Send message/ }),
+    );
+    expect(onSend.mock.calls[1]).toEqual(onSend.mock.calls[0]);
+    expect(screen.queryByText("facts.txt")).toBeNull();
+  });
   it("pastes a clipboard image into the attachment list", async () => {
     const onSend = vi.fn();
     renderWithI18n(<Composer onSend={onSend} isResponding={false} />);
@@ -3237,6 +3407,76 @@ describe("MessageList", () => {
     expect(screen.getByText("gone").tagName).toBe("DEL");
   });
 
+  it("collapses user PDF images together and preserves the prompt", async () => {
+    const media = turn(
+      "pdf-prompt",
+      "Summarize · PDF p.1–3/3 · JPEG p.2,3",
+      100,
+    );
+    media.userMessage.structuredContent = [2, 3].map(() => ({
+      type: "image" as const,
+      mimeType: "image/jpeg",
+      data: "AAAA",
+    }));
+    const user = userEvent.setup();
+    renderWithI18n(
+      <MessageList turns={[media]} userName="Eric" isResponding={false} />,
+    );
+    const toggle = screen.getByRole("button", {
+      name: /附加图片|Attached images/,
+    });
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.getByText(/Summarize/)).toBeVisible();
+    await user.click(toggle);
+    expect(
+      screen.getAllByRole("img", { name: /附加图片|Attached image/ }),
+    ).toHaveLength(2);
+    await user.click(toggle);
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+  it("requires explicit approval for risky PDF image delivery and opens the selected page at full window size", async () => {
+    const user = userEvent.setup();
+    const images = [{ page: 2, size: 3, data: "AAAA" }];
+    const pdf = preparePdf(
+      {
+        id: "doc",
+        name: "paper.pdf",
+        extension: "pdf",
+        size: 50,
+        mode: "mixed",
+        result: selectPages(["a", "b�"]),
+      },
+      unknownTarget,
+      images,
+      0,
+    );
+    renderWithI18n(
+      <DocumentList
+        chatKey="test"
+        delivery={{
+          target: unknownTarget,
+          pictures: images,
+          documents: [pdf],
+          status: undefined,
+          byId: new Map([["doc", { images, omitted: [] }]]),
+        }}
+      />,
+    );
+    await user.click(
+      screen.getByRole("button", { name: /展开附件|Expand attachment/ }),
+    );
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    await user.click(screen.getByText(/图片预览|Preview images/));
+    await user.click(
+      screen.getByRole("button", { name: /paper.pdf · PDF p.2/ }),
+    );
+    expect(screen.getByRole("dialog")).toHaveStyle({
+      width: "100vw",
+      height: "100dvh",
+    });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
   it("still shows image-only user messages without a text bubble", () => {
     const mediaTurn = turn("turn-media", "", 100);
     mediaTurn.userMessage.structuredContent = [

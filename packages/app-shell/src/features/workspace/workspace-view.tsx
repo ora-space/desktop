@@ -322,6 +322,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     agentText: string | undefined,
     images: acp.ImageContent[] = [],
     selectedSkills: SelectedSkill[] = [],
+    draftText = displayText,
   ) => {
     if (targetAgentCli === null) return;
     const currentKey = conversationKeyFor(
@@ -479,7 +480,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       if (draftIdAtSend === null) return;
       reparkDraftComposerContent({
         draftId: draftIdAtSend,
-        text: displayText,
+        text: draftText,
         images,
       });
       throw new DraftSendAbandonedError();
@@ -552,7 +553,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       if (draftIdAtSend !== null) {
         reparkDraftComposerContent({
           draftId: draftIdAtSend,
-          text: displayText,
+          text: draftText,
           images,
         });
       }
@@ -678,6 +679,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     text: string,
     images: acp.ImageContent[] = [],
     skillPicks?: SkillPicks,
+    files?: { summary: string; payload: string },
   ) => {
     const roleExpansion = await expandPromptRoleTokens(
       text,
@@ -689,6 +691,17 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       roleExpansion === null
         ? skillPicks?.agentText
         : `${messageText}\n\n${roleExpansion}`;
+    if (files) {
+      if (!targetAgentCli) throw new Error("No Agent selected");
+      await dispatchSend(
+        [text, files.summary].filter(Boolean).join("\n\n"),
+        [agentText ?? text, files.payload].filter(Boolean).join("\n\n"),
+        images,
+        skillPicks?.skills,
+        text,
+      );
+      return;
+    }
     await dispatchSend(text, agentText, images, skillPicks?.skills);
   };
 
