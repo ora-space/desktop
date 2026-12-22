@@ -45,10 +45,42 @@ menu stays dynamic and never crowds the header as more agents are added.
   directory names are a lossy encoding of the working directory and are never decoded: the
   authoritative `cwd` comes from the records themselves. Streamed assistant chunks sharing one
   `message.id` merge into a single message, and usage is taken from each message's last chunk
-  (the first chunk carries zero usage on real machines).
+  (the first chunk carries zero usage on real machines). Claude Code and CodeAgentCLI sessions
+  may consist of a main file plus subagent files: each file keeps its own 64 MiB tail window,
+  and one transcript request additionally stays within a 128 MiB session budget. The main file
+  is read first (up to 64 MiB), then subagent files are admitted in descending source mtime
+  order (path ascending on ties, unreadable mtime treated as Unix epoch), so only older
+  subagents are dropped whole once the budget is exhausted; the newest oversized subagent is
+  windowed rather than dropped. `truncated: true` is reported when an admitted file is
+  windowed or any subagent is dropped, while an exact limit is not truncated. Dropped older
+  subagents still contribute to the `generation` fingerprint. CodeAgentCLI's `.meta.json`
+  subagent labels are re-read from the current sidecar on every response (falling back to the
+  file stem) and are not stored in cached parse results.
+- **JSONL transcript cache**: the host native-session reader owns an in-memory cache of fully
+  parsed Claude Code, CodeAgentCLI, and Pi Agent transcripts keyed by harness, storage root,
+  session id, and parse limits. Entries are charged the source window bytes they read (at most
+  128 MiB total, LRU eviction, exact caps preserved), expire actively after 30 s idle or 120 s
+  from write time (hits refresh only the idle timer), and are swept every 5 s by a task owned by
+  the reader lifecycle (stopped and cleared on exit). Entries are reused only when the current
+  pre-read `(path, len, mtime)` candidate list (including budget-dropped subagents) equals the
+  recorded list and every admitted file can still be opened read-only; parsing is only cached
+  when a post-parse re-read matches the pre-read candidates. Misses for the same key merge into
+  one parse, failures are never cached, and a hit returns the same entries, usage, skipped
+  count, `truncated`, and `generation` as an uncached read.
 - **OpenCode SQLite** is opened with `immutable=1`, taking no locks and creating no `-shm`
-  sidecar; when a non-empty WAL is present, the database and WAL are copied to a private
-  snapshot directory for the duration of the read.
+  sidecar when there is no non-empty WAL. When a non-empty WAL is present, the database and WAL
+  are copied into the current user's application cache directory under the Ora-owned
+  `native-session-snapshots/` subtree; directories are 0700 and files 0600 (Windows: current
+  user only), explicitly reset after copying because `fs::copy` preserves source permissions.
+  Snapshots are reused inside the same process only for an identical full source fingerprint
+  (including both DB and WAL modification times), capped at 256 MiB / 4 entries LRU, expired
+  actively after 15 s idle or 60 s from copy time (hits do not extend the absolute cap), and
+  removed on fingerprint invalidation, WAL disappearance or zero-byte WAL, eviction, expiry, and
+  normal exit; in-flight connections keep their shared snapshot until the last one closes. Each
+  process holds an OS exclusive liveness lock on a hidden staging holder published with the
+  instance directory; the next startup sweeps only published instance directories whose lock
+  can be acquired, skipping live, staging, link, or unrecognized entries, and cleanup failures
+  only log warnings without blocking startup or reads.
 
 ## Sessions Ora created itself
 
@@ -93,8 +125,10 @@ without bound:
 | List rows per harness             | 2000, newest activity first     | Older rows dropped; descriptor `truncationReason: "session_cap"`; sidebar notice                                                                             |
 | List metadata scan per JSONL file | 8 MiB (4 MiB head + 4 MiB tail) | Identity from the head (`cwd` may fall back to the tail), last activity from the tail; counts/usage are lower bounds (`statsTruncated`, shown as "at least") |
 | Total list scan per harness query | 256 MiB, newest files first     | Remaining files dropped; descriptor `truncationReason: "scan_budget"`; sidebar notice                                                                        |
-| Bytes read per JSONL transcript   | 64 MiB tail window              | Window starts at the first complete line; response `truncated: true`; reader notice                                                                          |
+| Bytes read per JSONL transcript   | 64 MiB per file; 128 MiB per multi-file session | Per-file tail window plus 128 MiB session budget (main first, subagents newest-mtime first); `truncated: true` when windowed, dropped, or budget-exceeded (exact limit is not truncated); reader notice |
+| JSONL transcript cache            | 128 MiB source bytes, 30 s idle / 120 s absolute | LRU eviction; active 5 s sweep; candidate/readability validation on hit; cleared on exit; entries reused only for the identical pre-read candidate list |
 | SQLite snapshot copy (main + WAL) | 256 MiB combined                | Nothing copied or opened; harness status `read_failed`                                                                                                       |
+| SQLite snapshot cache             | 256 MiB copied bytes / 4 entries, 15 s idle / 60 s absolute | LRU eviction; active 5 s sweep; deleted on invalidation, eviction, expiry, exit and next-startup sweep of terminated instances; in-flight connections defer deletion |
 | Transcript entries per page       | 500 (default 200)               | Larger requests rejected                                                                                                                                     |
 
 The full history always remains with the owning agent; use its own CLI to read beyond these

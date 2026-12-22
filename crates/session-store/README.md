@@ -35,14 +35,27 @@ harness-wide until the official plugin's ACP-id-to-store-id mapping is verified
 - Keep JSONL reading byte-oriented: a tail window may start inside a multi-byte character and a
   corrupted line is skipped like a malformed one, so neither fails the whole harness list.
 - Enforce the declared hard limits: at most `MAX_LIST_SESSIONS` (2000) newest rows per harness,
-  a `MAX_TRANSCRIPT_FILE_BYTES` (64 MiB) tail window per JSONL transcript read, a
-  `MAX_SNAPSHOT_BYTES` (256 MiB) cap on the main-database + WAL snapshot copy, and bounded list
-  scans (`MAX_LIST_SCAN_FILE_BYTES` 8 MiB head/tail windows per file — identity columns from
-  the head window only, `cwd` may fall back to the tail — `MAX_LIST_SCAN_TOTAL_BYTES`
-  256 MiB per harness query, newest-mtime first); each overflow degrades explicitly
-  (`truncated` / `statsTruncated` flags, `StoreTooLarge`) instead of reading without bound.
+  a `MAX_TRANSCRIPT_FILE_BYTES` (64 MiB) tail window per JSONL file and a
+  `MAX_TRANSCRIPT_SESSION_BYTES` (128 MiB) session budget for multi-file Claude Code and
+  CodeAgentCLI transcripts (main first, subagents newest-mtime first, older subagents dropped
+  whole), a `MAX_SNAPSHOT_BYTES` (256 MiB) cap on the main-database + WAL snapshot copy, and
+  bounded list scans (`MAX_LIST_SCAN_FILE_BYTES` 8 MiB head/tail windows per file — identity
+  columns from the head window only, `cwd` may fall back to the tail —
+  `MAX_LIST_SCAN_TOTAL_BYTES` 256 MiB per harness query, newest-mtime first); each overflow
+  degrades explicitly (`truncated` / `statsTruncated` flags, `StoreTooLarge`) instead of
+  reading without bound.
 - Refuse a snapshot whose source changed between the two file copies (`SnapshotInconsistent`),
   so a mixed-generation copy is never served.
+- `NativeSessionReader` owns the host lifecycle caches: an in-memory JSONL transcript cache
+  (`MAX_TRANSCRIPT_CACHE_BYTES` 128 MiB source bytes, LRU, 30 s idle / 120 s absolute active
+  expiry, candidate-list and readability validation, same-key miss coalescing) and the
+  OpenCode snapshot cache (256 MiB / 4 entries LRU, 15 s idle / 60 s absolute active expiry),
+  plus the 5 s active sweeper stopped and cleared on shutdown. Snapshots live only in the
+  current user's application cache directory under `native-session-snapshots/` with 0700
+  directories and 0600 files, are reused only for an identical full fingerprint (including
+  both DB and WAL modification times), and are cleaned by invalidation, eviction, expiry,
+  normal shutdown and the next startup's terminated-instance sweep (OS exclusive per-instance
+  liveness lock; hidden staging publication).
 
 ## Non-responsibilities
 
@@ -56,7 +69,10 @@ harness-wide until the official plugin's ACP-id-to-store-id mapping is verified
 
 `resolve_stores(&lookup)` discovers every installed store and returns `Vec<NativeStore>`.
 `NativeStore` implements `NativeSessionStore` (`harness_id`, `list_sessions`, `session_summary`,
-`read_transcript`); `list_sessions` returns a `SessionListRead` carrying the `truncated` flag,
+`read_transcript`); `NativeSessionReader` wraps the same operations with the host-owned
+transcript and snapshot caches, lifecycle sweeper and shutdown hook, and `NativeSessionReaderConfig`
+injects limits, policies, clock, snapshot root and sweep interval for deterministic tests.
+`list_sessions` returns a `SessionListRead` carrying the `truncated` flag,
 `session_summary` reads one session's own record without scanning the store, and transcripts carry
 their own `truncated` flag when a byte window was applied. Transcript paging cursors count source
 records (entries for JSONL, conversation rows for OpenCode), so rows that render nothing still
@@ -75,12 +91,22 @@ agents (such as Codex) are added.
   filtering.
 - `codeagent/transcript.rs`: streamed-chunk merging by `message.id`, last-chunk usage accounting,
   subagent interleaving, and content-block projection.
-- `sqlite.rs`: lock-free `immutable=1` connection and size-capped WAL snapshot copy. The WAL is
-  located by SQLite's own rule (`<database file name>-wal`, whatever the database is called).
+- `sqlite.rs`: lock-free `immutable=1` connection and full source fingerprint (DB/WAL lengths,
+  modification times and header fields). The WAL is located by SQLite's own rule
+  (`<database file name>-wal`, whatever the database is called).
+- `transcript_budget.rs` / `transcript_cache.rs` / `transcript_page.rs`: shared 128 MiB session
+  budget planning, byte-accounted LRU/TTL transcript cache with miss coalescing, and shared
+  page assembly with fresh CodeAgentCLI sidecar labels.
+- `reader.rs`: `NativeSessionReader` lifecycle object combining both caches, active sweeper,
+  explicit sweeps and shutdown.
+- `snapshot.rs` + `snapshot/`: owner-private snapshot root, OS-locked instance lifecycle,
+  startup sweep, fingerprinted reuse/LRU/TTL cache and deferred directory cleanup.
 - `json.rs`: byte-oriented JSONL reader tolerating in-flight trailing writes and undecodable
   lines, with a capped tail-window open for transcript and list reads.
 - `tests/golden_fixtures.rs`: redacted real-world fixtures for Claude Code, OpenCode, Pi Agent,
   and CodeAgentCLI.
 - `tests/hard_limits.rs`: boundary tests for the list, transcript-byte, and snapshot caps.
+- `tests/session_budget.rs`: the D1 128 MiB session-budget boundary table for Claude Code
+  and CodeAgentCLI, mtime ordering, internal-prefix filtering and Pi exact-window boundaries.
 
 See [Native Sessions](../../docs/agents/native-sessions.md) for the user-facing behaviour.
