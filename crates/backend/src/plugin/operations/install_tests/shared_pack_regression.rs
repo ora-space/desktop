@@ -4,6 +4,109 @@ use ora_db::PackMemberOwnership;
 use pretty_assertions::assert_eq;
 
 const OTHER: &str = "official/surviving-pack";
+const LATER: &str = "official/aaa-later-pack";
+
+/// The oldest matching reference wins adoption even when a later Pack sorts first by ID.
+#[tokio::test]
+async fn shared_skill_adoption_prefers_earliest_reference_then_reclaims() {
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    let member = install_shared(dir.path(), &plugins, &host).await;
+    plugins
+        .install(InstallPluginRequest {
+            plugin_id: LATER.into(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .unwrap();
+    // Fix creation order explicitly to avoid relying on wall-clock resolution or scheduling.
+    {
+        let connection = rusqlite::Connection::open(dir.path().join("test.sqlite")).unwrap();
+        connection
+            .execute(
+                "UPDATE pack_installation_member SET created_at = 10 WHERE pack_id = ?1",
+                [OTHER],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE pack_installation_member SET created_at = 20 WHERE pack_id = ?1",
+                [LATER],
+            )
+            .unwrap();
+    }
+    let journal = SqlitePackInstallationRepository::new(pool);
+    let first = uninstall_test_pack(&plugins).await.unwrap();
+    assert_eq!(first.failed, None);
+    assert_eq!(
+        first.preserved_members,
+        vec![ora_contracts::PackPreservedMember {
+            member_id: member.clone(),
+            adopted_by_pack_id: Some(OTHER.into())
+        }]
+    );
+    assert_eq!(
+        journal
+            .load_member(OTHER, &member)
+            .unwrap()
+            .unwrap()
+            .ownership,
+        PackMemberOwnership::Adopted
+    );
+    assert_eq!(
+        journal
+            .load_member(LATER, &member)
+            .unwrap()
+            .unwrap()
+            .ownership,
+        PackMemberOwnership::PreExisting
+    );
+    let next = plugins
+        .uninstall_pack(UninstallPackRequest {
+            pack_id: LATER.into(),
+            data_disposition: PluginDataDisposition::Delete,
+            expected_remove_member_ids: vec![],
+            force_remove_member_ids: vec![],
+            force_remove_data_disposition: PluginDataDisposition::Retain,
+            acknowledged_hooks: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(next.failed, None);
+    assert_eq!(
+        next.preserved_members,
+        vec![ora_contracts::PackPreservedMember {
+            member_id: member.clone(),
+            adopted_by_pack_id: None
+        }]
+    );
+    assert_eq!(
+        journal
+            .load_member(OTHER, &member)
+            .unwrap()
+            .unwrap()
+            .ownership,
+        PackMemberOwnership::Adopted
+    );
+    assert!(member_installed(dir.path(), HIDDEN_MEMBER, "1.0.0"));
+    let last = plugins
+        .uninstall_pack(UninstallPackRequest {
+            pack_id: OTHER.into(),
+            data_disposition: PluginDataDisposition::Delete,
+            expected_remove_member_ids: vec![member.clone()],
+            force_remove_member_ids: vec![],
+            force_remove_data_disposition: PluginDataDisposition::Retain,
+            acknowledged_hooks: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(last.failed, None);
+    assert_eq!(last.removed_member_ids, vec![member]);
+    assert!(!member_installed(dir.path(), HIDDEN_MEMBER, "1.0.0"));
+    assert!(host.pack_installation(OTHER).unwrap().is_none());
+}
 
 /// Independent upgrades do not make a shared member eligible for forced removal or adoption.
 #[tokio::test]
@@ -78,6 +181,10 @@ async fn install_shared(root: &Path, plugins: &Plugins, host: &PluginApi) -> Str
             (
                 "surviving-pack",
                 pack_listing("surviving-pack", &member_table(HIDDEN_MEMBER)),
+            ),
+            (
+                "aaa-later-pack",
+                pack_listing("aaa-later-pack", &member_table(HIDDEN_MEMBER)),
             ),
         ],
     );
