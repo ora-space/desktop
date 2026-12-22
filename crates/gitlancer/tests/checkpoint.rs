@@ -497,6 +497,29 @@ fn restored_file_preview_bounds_filter_diagnostics_and_time() {
         matches!(git.read_restored_file(&worktree, &checkpoint.commit_oid, "entry.txt", 64), Err(gitlancer::GitlancerError::Exec(gitlancer::GitExecError::OutputReadFailed { source, .. })) if source.kind() == std::io::ErrorKind::TimedOut)
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(12));
+    scaffold
+        .run_git([
+            "config",
+            "filter.preview.smudge",
+            "i=0; while test $i -lt 500; do printf 1234567890 >&2; i=$((i+1)); done; sleep 20; cat",
+        ])
+        .unwrap();
+    let started = std::time::Instant::now();
+    let error = git
+        .read_restored_file(&worktree, &checkpoint.commit_oid, "entry.txt", 64)
+        .unwrap_err();
+    assert!(
+        matches!(&error, gitlancer::GitlancerError::Exec(gitlancer::GitExecError::OutputReadFailed { source, .. }) if source.kind() == std::io::ErrorKind::TimedOut)
+            || matches!(
+                &error,
+                gitlancer::GitlancerError::Exec(gitlancer::GitExecError::OutputTooLarge {
+                    stream: "stderr",
+                    limit: 4096
+                })
+            ),
+        "unexpected filter failure: {error:?}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
     assert_eq!(std::fs::read_to_string(entry).unwrap(), "current\n");
     assert_eq!(
         std::fs::read(scaffold.repo_path().join(".git/index")).unwrap(),
