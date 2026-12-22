@@ -7,6 +7,7 @@
 //! own text to expand them (Hook decision D4/D5). Everything else — which phase runs, whether the
 //! user authorized it, what the result means for the install — stays with the orchestrator.
 
+use futures::FutureExt;
 use ora_logging::ora_warn;
 use ora_process::{ManagedProcess, ProcessSpawner, ProcessSpec, ProcessStdio, TokioProcessSpawner};
 use std::future::Future;
@@ -244,15 +245,34 @@ where
     Stdout: AsyncRead + Unpin,
     Stderr: AsyncRead + Unpin,
 {
-    let mut sink = tokio::io::sink();
-    let (_, stderr, status) = tokio::join!(
-        tokio::io::copy(&mut stdout, &mut sink),
-        read_bounded(stderr, captured_stderr),
-        process.wait()
-    );
-    stderr.map_err(|error| HookCommandError {
-        message: format!("failed to read the command's standard error: {error}"),
-    })?;
+    let status = {
+        let drain = async {
+            let mut sink = tokio::io::sink();
+            let (_, stderr) = tokio::join!(
+                tokio::io::copy(&mut stdout, &mut sink),
+                read_bounded(stderr, captured_stderr),
+            );
+            stderr.map_err(|error| HookCommandError {
+                message: format!("failed to read the command's standard error: {error}"),
+            })
+        };
+        tokio::pin!(drain);
+        tokio::select! {
+            // Give the pipe readers any ready bytes before observing process exit. A descendant
+            // may still hold either pipe open, so EOF must not determine the command's status.
+            biased;
+            output = &mut drain => {
+                output?;
+                process.wait().await
+            }
+            status = process.wait() => {
+                if let Some(output) = drain.as_mut().now_or_never() {
+                    output?;
+                }
+                status
+            }
+        }
+    };
     let status = status.map_err(|error| HookCommandError {
         message: format!("failed to wait for the command: {error}"),
     })?;

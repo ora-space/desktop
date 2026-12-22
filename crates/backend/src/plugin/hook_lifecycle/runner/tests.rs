@@ -13,7 +13,8 @@ use tokio::io::AsyncWriteExt;
 #[tokio::test]
 async fn bounded_capture_drains_overflow_without_losing_the_prefix() {
     let (mut writer, reader) = tokio::io::duplex(4096);
-    let bytes = vec![b'x'; MAX_HOOK_OUTPUT_BYTES * 2];
+    let mut bytes = vec![b'y'; MAX_HOOK_OUTPUT_BYTES * 2];
+    bytes[..MAX_HOOK_OUTPUT_BYTES].fill(b'x');
     let mut capture = Vec::new();
     let write = async move { writer.write_all(&bytes).await.unwrap() };
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -28,6 +29,44 @@ async fn bounded_capture_drains_overflow_without_losing_the_prefix() {
     assert!(output.truncated);
 }
 
+/// The direct child's exit determines the outcome even if a descendant inherited its pipes.
+#[cfg(unix)]
+#[tokio::test]
+async fn exiting_hook_does_not_wait_for_inherited_pipes() {
+    let root = TempDir::new().unwrap();
+    let command = HookCommandSpec {
+        program: PathBuf::from("/bin/sh"),
+        args: vec![
+            "-c".into(),
+            format!(
+                "head -c {} /dev/zero; printf normal-stderr >&2; sleep 20 & printf '%s' \"$!\" > child-pid; exit 0",
+                MAX_HOOK_OUTPUT_BYTES + 1
+            ),
+        ],
+        working_directory: root.path().to_path_buf(),
+    };
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        ProcessHookCommandRunner.run(&command),
+    )
+    .await;
+    // A background child is only a fixture for the inherited pipe, so end its own bounded sleep.
+    if let Ok(pid) = std::fs::read_to_string(root.path().join("child-pid")) {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid])
+            .output();
+    }
+    let result = result
+        .expect("a descendant holding output pipes must not delay completed Hook")
+        .unwrap();
+    assert!(matches!(
+        result.finished,
+        HookCommandFinished::Exited { code: Some(0) }
+    ));
+    assert_eq!(result.stderr.text, "normal-stderr");
+    assert!(!result.stderr.truncated);
+}
+
 /// Starts a platform-native command which emits diagnostic stderr before signalling readiness.
 #[cfg(unix)]
 fn timeout_command(root: &Path) -> HookCommandSpec {
@@ -38,6 +77,28 @@ fn timeout_command(root: &Path) -> HookCommandSpec {
             "printf '%05000d' 0 >&2; printf ready > hook-ready; exec sleep 300".into(),
         ],
         working_directory: root.to_path_buf(),
+    }
+}
+
+/// A short-lived Hook's ordinary non-zero exit still returns its diagnostic on either host.
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn real_exit_preserves_stderr_and_exit_code() {
+    let root = TempDir::new().unwrap();
+    let mut command = timeout_command(root.path());
+    *command.args.last_mut().unwrap() = if cfg!(windows) {
+        "[Console]::Error.Write('normal-stderr'); exit 7".into()
+    } else {
+        "printf normal-stderr >&2; exit 7".into()
+    };
+    for _ in 0..3 {
+        let result = ProcessHookCommandRunner.run(&command).await.unwrap();
+        assert!(matches!(
+            result.finished,
+            HookCommandFinished::Exited { code: Some(7) }
+        ));
+        assert_eq!(result.stderr.text, "normal-stderr");
+        assert!(!result.stderr.truncated);
     }
 }
 
