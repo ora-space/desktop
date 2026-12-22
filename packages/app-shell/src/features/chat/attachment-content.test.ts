@@ -11,6 +11,8 @@ import {
 import { describe, it, expect } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import {
+  MAX_CHARACTERS,
+  TextLimit,
   extractText,
   checkedText,
   attachmentPayload,
@@ -116,6 +118,27 @@ describe("workspace attachment extraction", () => {
       text: "Paragraph 2: A & B",
       warnings: [],
     });
+  });
+  it("counts Office text in Unicode code points and reports the actual limit crossing", () => {
+    const read = (count: number) => {
+      const body = "😀".repeat(count - "Paragraph 1: ".length);
+      return extractOffice(
+        zipSync(
+          {
+            "word/document.xml": new Uint8Array(
+              strToU8("<p><t>" + body + "</t></p>"),
+            ),
+          },
+          { level: 0 },
+        ),
+        "docx",
+      );
+    };
+    expect(Array.from(read(MAX_CHARACTERS).text)).toHaveLength(MAX_CHARACTERS);
+    expect(() => read(MAX_CHARACTERS + 1)).toThrow(
+      expect.objectContaining({ actual: MAX_CHARACTERS + 1 }),
+    );
+    expect(() => read(MAX_CHARACTERS + 1)).toThrow(TextLimit);
   });
   it("rejects unsafe archives and XML declarations", () => {
     for (const file of [

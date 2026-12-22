@@ -1,6 +1,11 @@
 import { Unzip, UnzipInflate } from "fflate";
 import { SaxesParser } from "saxes";
-import { checkedText, type Extracted } from "./attachment-content";
+import {
+  checkedText,
+  MAX_CHARACTERS,
+  TextLimit,
+  type Extracted,
+} from "./attachment-content";
 
 function invalid(): never {
   throw new Error("Invalid or unsupported Office package");
@@ -111,9 +116,11 @@ export function extractOffice(bytes: Uint8Array, ext: string): Extracted {
   const parts = unpack(bytes);
   const warnings = new Set<string>();
   let output = "";
+  let count = 0;
   const line = (value: string) => {
-    output += value + "\n";
-    if (output.length > 64000) throw new RangeError();
+    count += (output ? 1 : 0) + Array.from(value).length;
+    if (count > MAX_CHARACTERS) throw new TextLimit(count);
+    output += (output ? "\n" : "") + value;
   };
   if (ext === "xlsx") {
     const strings: string[] = [];
