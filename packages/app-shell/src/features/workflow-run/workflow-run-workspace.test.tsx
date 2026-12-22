@@ -2651,45 +2651,48 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
-  it("keeps archived failed runs readable without previewing recovery or offering execution", async () => {
-    const state = seedRun();
-    state.workflowRuns[0].status = "failed";
-    state.workflowRuns[0].workflowDeleted = true;
-    const handlers = createFixtureHandlers(state);
-    const preview = vi.fn();
-    handlers.previewWorkflowRunResume = preview;
-    const client = createTestClient(handlers);
-    const runtime = createMemoryWorkflowRuntime();
-    const Wrapper = createHookWrapper(
-      client,
-      createTestQueryClient(),
-      createChatStore(client.session),
-      runtime,
-    );
-    const view = render(
-      <PlatformProvider adapter={createStubPlatform()}>
-        <Wrapper>
-          <WorkflowRunWorkspace runId="run-1" />
-        </Wrapper>
-      </PlatformProvider>,
-    );
+  it.each(["failed", "cancelled"] as const)(
+    "keeps archived %s runs readable without previewing recovery or offering execution",
+    async (status) => {
+      const state = seedRun();
+      state.workflowRuns[0].status = status;
+      state.workflowRuns[0].workflowDeleted = true;
+      const handlers = createFixtureHandlers(state);
+      const preview = vi.fn();
+      handlers.previewWorkflowRunResume = preview;
+      const client = createTestClient(handlers);
+      const runtime = createMemoryWorkflowRuntime();
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        createChatStore(client.session),
+        runtime,
+      );
+      const view = render(
+        <PlatformProvider adapter={createStubPlatform()}>
+          <Wrapper>
+            <WorkflowRunWorkspace runId="run-1" />
+          </Wrapper>
+        </PlatformProvider>,
+      );
 
-    expect(await screen.findByText("审查流程 1")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", {
-        name: /从失败处继续|Resume from failure/,
-      }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", {
-        name: /从头重新运行|Run again from start/,
-      }),
-    ).not.toBeInTheDocument();
-    expect(preview).not.toHaveBeenCalled();
+      expect(await screen.findByText("审查流程 1")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", {
+          name: /从失败处继续|Resume from failure/,
+        }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", {
+          name: /从头重新运行|Run again from start/,
+        }),
+      ).not.toBeInTheDocument();
+      expect(preview).not.toHaveBeenCalled();
 
-    view.unmount();
-    runtime.dispose();
-  });
+      view.unmount();
+      runtime.dispose();
+    },
+  );
 
   it("disables resume with an explanatory tooltip while preview.resumable is false", async () => {
     const state = seedRun();

@@ -78,6 +78,8 @@ function renderInspector(
     data?: WorkflowNodeData;
     handlers?: TestHandlers;
     runStatus?: GraphWorkflowRunStatus;
+    runId?: string;
+    archived?: boolean;
     runSnapshotId?: string;
     roundStates?: Record<string, GraphWorkflowNodeState[]>;
     selectedRound?: number | null;
@@ -138,6 +140,8 @@ function renderInspector(
           artifacts={[]}
           revealedArtifactId={null}
           onClose={() => undefined}
+          runId={options.runId}
+          archived={options.archived}
           runStatus={options.runStatus}
           runSnapshotId={options.runSnapshotId}
         />
@@ -146,6 +150,34 @@ function renderInspector(
   };
 }
 
+describe("RunActInspector archived execution", () => {
+  it("keeps a cancelled attempt readable and hides edit-and-resume only when archived", async () => {
+    await appI18n.changeLanguage("en-US");
+    const state: GraphWorkflowNodeState = {
+      status: "cancelled",
+      nodeRunId: "attempt-1",
+    };
+    const live = renderInspector(state, {
+      runId: "run-1",
+      runStatus: "cancelled",
+    });
+    expect(
+      await screen.findByRole("button", { name: "Edit and resume from here" }),
+    ).toBeInTheDocument();
+    live.unmount();
+
+    renderInspector(state, {
+      runId: "run-1",
+      runStatus: "cancelled",
+      archived: true,
+    });
+    expect(await screen.findByText("探索")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Edit and resume from here" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/attempt-1/)).toBeInTheDocument();
+  });
+});
 describe("RunActInspector agent config", () => {
   it.each([
     ["a missing executor", { executor: undefined }],
