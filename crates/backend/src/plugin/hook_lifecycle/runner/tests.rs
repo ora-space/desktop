@@ -1,13 +1,45 @@
 use super::{
     HookCommandFinished, HookCommandRunner, HookCommandSpec, MAX_HOOK_OUTPUT_BYTES,
-    MAX_HOOK_REPORT_OUTPUT_BYTES, ProcessHookCommandRunner, bounded_text, read_bounded,
+    MAX_HOOK_REPORT_OUTPUT_BYTES, ProcessHookCommandRunner, bounded_text, collect, read_bounded,
     report_output,
 };
 use pretty_assertions::assert_eq;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use std::os::windows::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
+
+/// Models a Windows pipe-read completion arriving after status notification, without depending
+/// on a real scheduler race. The delayed output must be retained from the already-exited child.
+#[cfg(any(unix, windows))]
+#[tokio::test(start_paused = true)]
+async fn delayed_stderr_after_exit_status_is_captured() {
+    #[cfg(unix)]
+    let status = std::process::ExitStatus::from_raw(7 << 8);
+    #[cfg(windows)]
+    let status = std::process::ExitStatus::from_raw(7);
+    let (mut writer, reader) = tokio::io::duplex(4096);
+    let delayed_output = async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        writer.write_all(b"late-stderr").await.unwrap();
+    };
+    let mut captured = Vec::new();
+    let (result, ()) = tokio::join!(
+        collect(
+            std::future::ready(Ok(status)),
+            tokio::io::empty(),
+            reader,
+            &mut captured
+        ),
+        delayed_output,
+    );
+    assert_eq!(result.unwrap().unwrap().code(), Some(7));
+    assert_eq!(captured, b"late-stderr");
+}
 
 /// The pipe remains open until EOF, even after the captured prefix reached its capacity.
 #[tokio::test]
