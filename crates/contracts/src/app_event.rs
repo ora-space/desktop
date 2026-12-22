@@ -358,7 +358,6 @@ mod tests {
                     run_id: "run-1".to_string(),
                     failed: Some(FailedNodeRun {
                         node_id: "node-a".to_string(),
-                        node_run_id: None,
                         node_run_id: "node-run-7".to_string(),
                     }),
                 },
