@@ -3,7 +3,7 @@
 use super::connection::ConnectionSupervisors;
 use super::history::RecordOutcome;
 use super::routing::{SessionChannel, SessionEvent, SetupActivity};
-use super::support::{agent_timed_out, map_acp_error, runtime_unavailable_because};
+use super::support::{agent_timed_out, map_acp_error};
 use super::support::{contract_session, domain_agent_ref};
 use super::{ActorSetup, HandoffDebt, SessionVisibility, TitleAcquisition};
 use super::{AgentRuntimeManager, session_setup_window};
@@ -34,6 +34,8 @@ use ora_logging::{ora_debug, ora_info, ora_warn};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::timeout;
+
+mod readiness;
 
 const SESSION_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -127,6 +129,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 .session_mcp
                 .with_selection(SessionMcpSelection::Automatic),
             ora_domain::SessionHostCapabilities::None,
+            /*startup_cancel*/ None,
         )
         .await
     }
@@ -142,6 +145,23 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         selection: SessionMcpSelection,
         host_capabilities: ora_domain::SessionHostCapabilities,
     ) -> Result<StartSessionResponse, RuntimeError> {
+        self.start_workflow_node_session_with_startup_cancellation(
+            request,
+            selection,
+            host_capabilities,
+            /*startup_cancel*/ None,
+        )
+        .await
+    }
+
+    /// Allows the owning workflow driver to interrupt readiness while no session request exists.
+    pub async fn start_workflow_node_session_with_startup_cancellation(
+        &self,
+        request: StartSessionRequest,
+        selection: SessionMcpSelection,
+        host_capabilities: ora_domain::SessionHostCapabilities,
+        startup_cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<StartSessionResponse, RuntimeError> {
         let session_mcp = self
             .inner
             .session_mcp
@@ -152,7 +172,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         {
             return Err(crate::support::runtime_unavailable_because(
                 "workflow task verdict MCP server is unavailable",
-            ));
+            )
+            .before_provider_session());
         }
         if host_capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowHandoff)
             && !session_mcp
@@ -160,7 +181,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         {
             return Err(crate::support::runtime_unavailable_because(
                 "workflow handoff MCP server is unavailable",
-            ));
+            )
+            .before_provider_session());
         }
         self.start_session_with_visibility(
             SessionId::new(uuid::Uuid::new_v4().to_string()),
@@ -168,6 +190,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             SessionVisibility::UnpublishedWorkflow,
             session_mcp,
             host_capabilities,
+            startup_cancel,
         )
         .await
     }
@@ -229,6 +252,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             SessionVisibility::Published,
             self.inner.session_mcp.clone(),
             SessionHostCapabilities::None,
+            /*startup_cancel*/ None,
         )
         .await
     }
@@ -241,24 +265,22 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         visibility: SessionVisibility,
         session_mcp: H::Setup,
         host_capabilities: SessionHostCapabilities,
+        startup_cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<StartSessionResponse, RuntimeError> {
         let workspace_id = WorkspaceId::new(request.workspace_id);
-        let agent_ref = domain_agent_ref(request.agent_ref)?;
-        let cwd = self.workspace_cwd(&workspace_id)?;
+        let agent_ref =
+            domain_agent_ref(request.agent_ref).map_err(RuntimeError::before_provider_session)?;
+        let cwd = self
+            .workspace_cwd(&workspace_id)
+            .map_err(RuntimeError::before_provider_session)?;
         let unpublished = matches!(visibility, SessionVisibility::UnpublishedWorkflow);
-        if unpublished {
-            // Startup recovery may admit a workflow before its provider has finished
-            // initializing. Keep that wait inside the original node attempt.
-            let supervisor = self.inner.connections.for_agent(&agent_ref)?;
-            timeout(crate::limits::SESSION_SETUP_TIMEOUT, supervisor.ready())
-                .await
-                .map_err(|_| {
-                    runtime_unavailable_because(format!(
-                        "{agent_ref} runtime was not ready by the workflow session deadline (status: {:?})",
-                        supervisor.status()
-                    ))
-                })??;
-        }
+        readiness::wait_before_provider_request(
+            &self.inner.connections,
+            &agent_ref,
+            unpublished,
+            startup_cancel,
+        )
+        .await?;
         let PendingProviderSession {
             release,
             agent_session_id,
@@ -281,8 +303,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let mut persisted = false;
 
         if unpublished {
-            self.unpublished_workflow_sessions_write()?
-                .insert(session_id.clone());
+            self.remember_unpublished_provider(
+                &session_id,
+                &channel.connection,
+                &agent_session_id,
+            )?;
         }
         let result = async {
             let _lifecycle = self.inner.lifecycle.lock().await;
@@ -395,39 +420,56 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     cwd: &Path,
     model: Option<&str>,
 ) -> Result<PendingProviderSession<H>, RuntimeError> {
-    let mut supervisor = connections.for_agent(agent_ref)?;
-    let mut connection = supervisor.current()?;
-    let mut mcp = session_mcp.resolve_mcp(
-        cwd,
-        AgentSessionMcpCapabilities::new(
-            connection.load_session_supported,
-            connection.http_mcp_supported,
-        ),
-    )?;
-    if session_mcp.mcp_replacement_required(mcp.revision()) {
-        let plugin = session_mcp
-            .plugin_id_for_agent(agent_ref)
-            .ok_or_else(crate::support::runtime_unavailable)?;
-        connections.suspend_plugin_agent(&plugin.to_string());
-        session_mcp
-            .replace_after_retirement(connections.retire_mcp_agent(&plugin.to_string()))
-            .await?;
-        connections.resume_plugin_agent(&plugin.to_string());
-        connections.sync_plugin_agents();
-        supervisor = connections.for_agent(agent_ref)?;
-        supervisor.ready().await?;
-        connection = supervisor.current()?;
-        mcp = session_mcp.resolve_mcp(
+    let mut supervisor = connections
+        .for_agent(agent_ref)
+        .map_err(RuntimeError::before_provider_session)?;
+    let mut connection = supervisor
+        .current()
+        .map_err(RuntimeError::before_provider_session)?;
+    let mut mcp = session_mcp
+        .resolve_mcp(
             cwd,
             AgentSessionMcpCapabilities::new(
                 connection.load_session_supported,
                 connection.http_mcp_supported,
             ),
-        )?;
+        )
+        .map_err(RuntimeError::before_provider_session)?;
+    if session_mcp.mcp_replacement_required(mcp.revision()) {
+        let plugin = session_mcp
+            .plugin_id_for_agent(agent_ref)
+            .ok_or_else(crate::support::runtime_unavailable)
+            .map_err(RuntimeError::before_provider_session)?;
+        connections.suspend_plugin_agent(&plugin.to_string());
+        session_mcp
+            .replace_after_retirement(connections.retire_plugin_agent(&plugin.to_string()))
+            .await
+            .map_err(RuntimeError::before_provider_session)?;
+        connections.resume_plugin_agent(&plugin.to_string());
+        connections.sync_plugin_agents();
+        supervisor = connections
+            .for_agent(agent_ref)
+            .map_err(RuntimeError::before_provider_session)?;
+        supervisor
+            .ready()
+            .await
+            .map_err(RuntimeError::before_provider_session)?;
+        connection = supervisor
+            .current()
+            .map_err(RuntimeError::before_provider_session)?;
+        mcp = session_mcp
+            .resolve_mcp(
+                cwd,
+                AgentSessionMcpCapabilities::new(
+                    connection.load_session_supported,
+                    connection.http_mcp_supported,
+                ),
+            )
+            .map_err(RuntimeError::before_provider_session)?;
         if session_mcp.mcp_replacement_required(mcp.revision()) {
             let error = RuntimeError::mcp_retry_required();
             session_mcp.mcp_failed(&error);
-            return Err(error);
+            return Err(error.before_provider_session());
         }
     }
     record_session_mcp_boundary(
@@ -452,8 +494,8 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     // is the supervised identity itself, not a re-lookup, so a value is never delivered without a
     // registration (ADR D2).
     let redactable = crate::mcp_resolver::redactable_mcp_values(&mcp, &host_servers);
-    let plugin_id =
-        PluginId::parse(agent_ref.as_str()).map_err(|_| crate::support::runtime_unavailable())?;
+    let plugin_id = PluginId::parse(agent_ref.as_str())
+        .map_err(|_| crate::support::runtime_unavailable().before_provider_session())?;
     connections.redactions().register(&plugin_id, redactable);
     let mut servers = mcp.into_servers();
     servers.extend(host_servers);

@@ -32,6 +32,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             PromptInactivityPolicy::Timeout,
             None,
             None,
+            None,
         )
         .await
     }
@@ -62,6 +63,27 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             inactivity_policy,
             None,
             instruction,
+            None,
+        )
+        .await
+    }
+
+    /// Admits a workflow's owning prompt only after the host commits its attempt binding.
+    pub async fn prompt_workflow_session_with_admission(
+        &self,
+        request: PromptSessionRequest,
+        workflow_owner: &ora_domain::WorkflowRunId,
+        inactivity_policy: PromptInactivityPolicy,
+        instruction: Option<AttemptInstruction>,
+        commit: impl FnOnce() -> Result<(), RuntimeError> + Send + Sync + 'static,
+    ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
+        self.send_prompt(
+            request,
+            /*message_id*/ None,
+            inactivity_policy,
+            Some(Box::new(commit)),
+            instruction,
+            Some(workflow_owner),
         )
         .await
     }
@@ -79,6 +101,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             request,
             Some(message_id),
             PromptInactivityPolicy::Timeout,
+            None,
             None,
             None,
         )
@@ -100,6 +123,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             PromptInactivityPolicy::Timeout,
             Some(Box::new(commit)),
             None,
+            None,
         )
         .await
     }
@@ -112,6 +136,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         inactivity_policy: PromptInactivityPolicy,
         commit_admission: Option<Box<dyn FnOnce() -> Result<(), RuntimeError> + Send + Sync>>,
         attempt_instruction: Option<AttemptInstruction>,
+        workflow_owner: Option<&ora_domain::WorkflowRunId>,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         // Resolving a pick takes the host's Skill catalog, so one that gets here would be lost.
         if !request.selected_skills.is_empty() {
@@ -161,7 +186,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if let HistoryState::Degraded { .. } = session.history_state {
             return Err(history_degraded());
         }
-        record_prompt.reservation = self.inner.directory.admit_prompt(&session)?;
+        record_prompt.reservation = self
+            .inner
+            .directory
+            .admit_prompt(&session, workflow_owner)?;
         let handle = self.actor_for(session)?;
         if let Some(reservation) = &record_prompt.reservation {
             let physical =

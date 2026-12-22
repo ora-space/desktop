@@ -6,9 +6,11 @@ mod tests {
     mod abnormal_support;
     mod iteration;
     mod lifecycle;
+    mod local_agent_version;
     mod selected_skills;
     mod skill_catalog;
     mod workflow_agent_completion;
+    mod workflow_asset_lifecycle;
     mod workflow_debug;
     mod workflow_interactive;
     mod workflow_mcp;

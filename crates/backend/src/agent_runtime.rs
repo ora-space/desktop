@@ -382,6 +382,7 @@ impl WorkspaceDirectory for DesktopWorkspaceDirectory {
     fn admit_prompt(
         &self,
         session: &Session,
+        workflow_owner: Option<&ora_domain::WorkflowRunId>,
     ) -> Result<Option<Arc<dyn ora_agent_runtime::PromptReservation>>, RuntimeError> {
         use crate::worktree_admission::{Holder, WorktreeRegion};
 
@@ -389,19 +390,30 @@ impl WorkspaceDirectory for DesktopWorkspaceDirectory {
         let region = WorktreeRegion::resolve_shared(&path).map_err(|error| {
             BackendError::internal("cannot verify session worktree identity", error)
         })?;
-        let workflow = ora_db::SqliteWorkflowRunEngineRepository::new(self.pool.clone())
-            .find_node_run_by_session_id(&session.id)
-            .map_err(|error| {
-                BackendError::internal("cannot resolve prompt workflow ownership", error)
-            })?;
-        let scheduled = ora_db::SqliteScheduledRunRepository::new(self.pool.clone())
-            .active_run_for_session(&session.id)
-            .map_err(|error| {
-                BackendError::internal("cannot resolve prompt scheduled ownership", error)
-            })?;
-        let parent = workflow
-            .as_ref()
-            .map(|node| ("run", node.run_id.as_ref()))
+        let workflow = if workflow_owner.is_some() {
+            None
+        } else {
+            ora_db::SqliteWorkflowRunEngineRepository::new(self.pool.clone())
+                .find_node_run_by_session_id(&session.id)
+                .map_err(|error| {
+                    BackendError::internal("cannot resolve prompt workflow ownership", error)
+                })?
+        };
+        let scheduled = if workflow_owner.is_some() || workflow.is_some() {
+            None
+        } else {
+            ora_db::SqliteScheduledRunRepository::new(self.pool.clone())
+                .active_run_for_session(&session.id)
+                .map_err(|error| {
+                    BackendError::internal("cannot resolve prompt scheduled ownership", error)
+                })?
+        };
+        // Owning workflow prompts reserve before the actor publishes its session binding.
+        // Their caller supplies the durable run identity; interactive follow-up prompts recover
+        // the already committed binding from the database.
+        let parent = workflow_owner
+            .map(|run| ("run", run.as_ref()))
+            .or_else(|| workflow.as_ref().map(|node| ("run", node.run_id.as_ref())))
             .or_else(|| scheduled.as_ref().map(|id| ("scheduled_run", id.as_ref())));
         let ticket = self
             .admission

@@ -64,6 +64,7 @@ import {
   useCreateWorkflow,
   useDeleteWorkflow,
 } from "../../state/data/workflows";
+import { workflowRunKeys } from "../../state/data/workflow-runs";
 import { WorkflowEditor } from "./workflow-editor";
 import { WorkflowEditorList } from "./workflow-editor-list";
 import { useWorkflowEditorStore } from "./workflow-editor-store";
@@ -3869,7 +3870,33 @@ describe("WorkflowEditor", () => {
     });
     expect(deleteDialog).toHaveTextContent("已停稳的历史运行仍可查看和删除");
     expect(deleteDialog).toHaveTextContent("此操作无法撤销");
+    expect(deleteDialog).toHaveTextContent(
+      "存在待启动、运行中或尚未停稳的执行时，无法删除该工作流。",
+    );
     expect(deleteDialog).not.toHaveTextContent("mock");
+  });
+
+  it("explains the archived history and active-run deletion gate in English", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    renderEditor();
+    await screen.findByText("Code review workflow");
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Open actions for Code review workflow",
+      }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    const deleteDialog = await screen.findByRole("alertdialog", {
+      name: "Delete “Code review workflow”?",
+    });
+    expect(deleteDialog).toHaveTextContent(
+      "Stopped historical runs remain available to view or delete.",
+    );
+    expect(deleteDialog).toHaveTextContent(
+      "Runs that are waiting to start, running, or still stopping block workflow deletion.",
+    );
+    expect(deleteDialog).toHaveTextContent("This action cannot be undone.");
   });
 
   it("copies the current draft, opens the copy, and chains the localized suffix", async () => {
@@ -5671,6 +5698,41 @@ describe("useDeleteWorkflow", () => {
       id: string;
     }>;
     expect(after.some((item) => item.id === "code-review")).toBe(false);
+  });
+
+  it("invalidates every cached run archive view when deleting its workflow", async () => {
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const client = createTestClient(createFixtureHandlers(state));
+    const { result, queryClient } = renderHookWithClient(
+      () => useDeleteWorkflow(),
+      client,
+    );
+    const runKeys = [
+      workflowRunKeys.byProject("project-1"),
+      workflowRunKeys.byProject("project-2"),
+      workflowRunKeys.workflowLists,
+      workflowRunKeys.detail("run-1"),
+      workflowRunKeys.detail("run-2"),
+      [
+        ...workflowRunKeys.assetImpact,
+        { pluginIds: ["official/ora-space.opencode"], skillIds: [] },
+      ],
+    ];
+    const unrelatedKey = ["unrelated", "cache"];
+    for (const key of [...runKeys, unrelatedKey]) {
+      queryClient.setQueryData(key, { workflowDeleted: false });
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    }
+
+    await act(async () => {
+      await result.current.mutateAsync("code-review");
+    });
+
+    for (const key of runKeys) {
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    }
+    expect(queryClient.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
   });
 
   it("resizes an iteration frame from its corner as one undoable edit", async () => {

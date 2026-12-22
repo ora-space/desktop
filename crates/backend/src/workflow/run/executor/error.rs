@@ -53,6 +53,12 @@ pub enum NodeExecutionError {
 impl From<RuntimeError> for NodeExecutionError {
     /// Runtime failures reach a node exactly as the Desktop session API reports them.
     fn from(error: RuntimeError) -> Self {
+        if std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<Self>())
+            .is_some_and(|source| matches!(source, Self::SessionBindingRejected))
+        {
+            return Self::SessionBindingRejected;
+        }
         Self::Session(error.into())
     }
 }

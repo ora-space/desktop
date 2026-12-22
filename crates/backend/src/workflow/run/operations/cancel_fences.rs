@@ -196,11 +196,24 @@ impl RunCancelFences {
 
     /// Settle the initial cancel only after its original cleanup is complete. The same generation
     /// owns the only waiter; a newer or already-settled fence cannot be modified.
+    #[cfg(test)]
     pub(super) fn finish(
         &self,
         run_id: &str,
         generation: Uuid,
+        failures: Vec<ScriptStopFailure>,
+        run_locks: &Arc<KeyedResourceLocks>,
+    ) {
+        self.finish_with_startup(run_id, generation, failures, Vec::new(), run_locks);
+    }
+
+    /// Settles the same cancel generation only after script exits and startup isolation are proven.
+    pub(super) fn finish_with_startup(
+        &self,
+        run_id: &str,
+        generation: Uuid,
         mut failures: Vec<ScriptStopFailure>,
+        mut startup_failures: Vec<crate::workflow::run::executor::DriverStopFailure>,
         run_locks: &Arc<KeyedResourceLocks>,
     ) {
         let mut states = self
@@ -213,11 +226,16 @@ impl RunCancelFences {
             return;
         };
         failures.retain(|failure| !failure.is_confirmed());
-        let Some(first) = failures.first() else {
+        startup_failures.retain(|failure| !failure.is_confirmed());
+        let reason = failures
+            .first()
+            .map(|first| first.reason.clone())
+            .or_else(|| startup_failures.first().map(|first| first.reason.clone()));
+        let Some(reason) = reason else {
             states.remove(run_id);
             return;
         };
-        fence.state = CancelFenceState::StopFailed(first.reason.clone());
+        fence.state = CancelFenceState::StopFailed(reason);
         let cancelled = fence.waiter.clone();
         // Weak ownership prevents the waiter from extending the application's lifetime.
         let states = Arc::downgrade(&self.states);
@@ -226,6 +244,9 @@ impl RunCancelFences {
         tokio::spawn(async move {
             let confirmed = async {
                 for failure in failures {
+                    failure.wait_for_confirmation().await;
+                }
+                for failure in startup_failures {
                     failure.wait_for_confirmation().await;
                 }
             };

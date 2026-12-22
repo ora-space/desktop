@@ -958,6 +958,14 @@ fn a_stopped_opening_turn_waits_for_the_user() -> TestResult {
             node.status == WorkflowNodeStatus::Running && node.session_id.is_some()
         })
         .await?;
+        // The opening prompt's physical reservation is created before its session binding
+        // commits. Its explicit workflow owner must already be the visible update root.
+        let ora_backend::UpdateImpact::Known { work } = backend.update_impact() else {
+            panic!("opening workflow Agent must have known update impact");
+        };
+        assert_eq!(work.len(), 1, "a workflow's opening Agent is counted once");
+        assert_eq!(work[0].kind, "run");
+        assert_eq!(work[0].id, run_id);
         let session_id = running.session_id.ok_or("the node owns a session")?;
         backend
             .sessions()
@@ -967,6 +975,18 @@ fn a_stopped_opening_turn_waits_for_the_user() -> TestResult {
 
         let parked = wait_for_node(&backend, &run_id, "agent", |node| {
             node.status == WorkflowNodeStatus::Pending && !completion_blockers(node).is_empty()
+        })
+        .await?;
+        tokio::time::timeout(RUN_DEADLINE, async {
+            loop {
+                let impact = backend.update_impact();
+                if matches!(impact, ora_backend::UpdateImpact::Known { work }
+                    if work.len() == 1 && work[0].id == run_id && work[0].status == "waiting_input")
+                {
+                    break;
+                }
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
         })
         .await?;
         assert_eq!(

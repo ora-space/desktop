@@ -11,7 +11,7 @@ use crate::{
     RuntimeError,
 };
 use ora_domain::SessionStatus;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, RwLock};
 
@@ -40,7 +40,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 store,
                 directory,
                 actors: RwLock::new(HashMap::new()),
-                unpublished_workflow_sessions: RwLock::new(HashSet::new()),
+                unpublished_workflow_sessions: RwLock::new(HashMap::new()),
                 lifecycle: tokio::sync::Mutex::new(()),
                 next_operation_id: AtomicU64::new(1),
                 #[cfg(feature = "test-support")]

@@ -51,6 +51,7 @@ mod title_acquisition;
 mod tool_timing;
 mod turn_cancel;
 mod turn_failure;
+mod unpublished;
 
 #[cfg(feature = "test-support")]
 mod test_support;
@@ -149,7 +150,7 @@ struct ManagerInner<H: AgentRuntimeHost> {
     directory: H::Directory,
     actors: RwLock<HashMap<SessionId, RuntimeActorHandle>>,
     /// Workflow sessions stay unpublished here until their durable node-run binding exists.
-    unpublished_workflow_sessions: RwLock<HashSet<SessionId>>,
+    unpublished_workflow_sessions: RwLock<HashMap<SessionId, unpublished::UnpublishedProvider>>,
     lifecycle: tokio::sync::Mutex<()>,
     next_operation_id: AtomicU64,
     /// Counts model discovery attempts before workspace or provider I/O can fail.
@@ -344,7 +345,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         self.inner
             .unpublished_workflow_sessions
             .read()
-            .map(|sessions| sessions.iter().map(ToString::to_string).collect())
+            .map(|sessions| sessions.keys().map(ToString::to_string).collect())
             .map_err(|_poisoned| runtime_unavailable())
     }
 
@@ -367,7 +368,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .inner
             .unpublished_workflow_sessions
             .read()
-            .map(|sessions| sessions.contains(session_id))
+            .map(|sessions| sessions.contains_key(session_id))
             .map_err(|_poisoned| runtime_unavailable())?;
         if !is_unpublished {
             return Ok(());
@@ -806,7 +807,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     /// Locks the unpublished workflow Session set for one ownership transition.
     fn unpublished_workflow_sessions_write(
         &self,
-    ) -> Result<std::sync::RwLockWriteGuard<'_, HashSet<SessionId>>, RuntimeError> {
+    ) -> Result<
+        std::sync::RwLockWriteGuard<'_, HashMap<SessionId, unpublished::UnpublishedProvider>>,
+        RuntimeError,
+    > {
         self.inner
             .unpublished_workflow_sessions
             .write()

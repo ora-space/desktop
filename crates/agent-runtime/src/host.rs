@@ -315,10 +315,12 @@ pub trait WorkspaceDirectory: Send + Sync + 'static {
     fn workspace_cwd(&self, workspace_id: &WorkspaceId) -> Result<PathBuf, RuntimeError>;
 
     /// Reserves the actual workspace for a new prompt before any user-turn side effects. Hosts
-    /// without a worktree coordinator need no reservation.
+    /// without a worktree coordinator need no reservation. The owning workflow is supplied before
+    /// its opening session has a published binding.
     fn admit_prompt(
         &self,
         _session: &Session,
+        _workflow_owner: Option<&ora_domain::WorkflowRunId>,
     ) -> Result<Option<std::sync::Arc<dyn PromptReservation>>, RuntimeError> {
         Ok(None)
     }

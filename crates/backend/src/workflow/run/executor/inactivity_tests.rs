@@ -162,6 +162,8 @@ fn assert_unavailable_start_retries(criteria: Option<&str>) {
                 &payload.variable_pool,
                 &mut None,
                 &mut None,
+                &mut std::sync::Arc::new(super::LoopExitTasks::default())
+                    .register(node_run.id.clone()),
                 #[cfg(feature = "test-support")]
                 &owner_stream_drop,
             )
