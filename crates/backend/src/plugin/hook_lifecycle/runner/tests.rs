@@ -13,6 +13,56 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
 
+/// On Windows a descendant can keep both streams open after the Hook has exited. Dropping the
+/// runtime must release pending output reads without waiting for that unrelated process to exit.
+#[cfg(windows)]
+#[test]
+fn windows_inherited_output_does_not_keep_runtime_alive() {
+    let root = TempDir::new().unwrap();
+    let mut command = timeout_command(root.path());
+    *command.args.last_mut().unwrap() = format!(
+        "[Console]::Out.Write(('x' * {})); [Console]::Error.Write(('e' * {})); $p=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 30' -NoNewWindow -PassThru; Set-Content -LiteralPath child-pid -Value $p.Id; exit 0",
+        MAX_HOOK_OUTPUT_BYTES + 1,
+        MAX_HOOK_OUTPUT_BYTES + 1
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let outcome = runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            ProcessHookCommandRunner.run(&command),
+        )
+        .await
+    });
+    let pid = std::fs::read_to_string(root.path().join("child-pid"));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let shutdown = std::thread::spawn(move || {
+        drop(runtime);
+        sender.send(()).unwrap();
+    });
+    let stopped = receiver.recv_timeout(Duration::from_secs(3)).is_ok();
+    // Terminate only the background child spawned by this fixture, after observing shutdown.
+    if let Ok(pid) = pid.as_ref() {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", pid.trim(), "/F"])
+            .output();
+    }
+    shutdown.join().unwrap();
+    let result = outcome
+        .expect("Hook must finish within the fixture deadline")
+        .unwrap();
+    assert!(pid.is_ok(), "Hook must start the inherited-pipe fixture");
+    assert!(stopped, "runtime drop waited for inherited Windows pipes");
+    assert!(matches!(
+        result.finished,
+        HookCommandFinished::Exited { code: Some(0) }
+    ));
+    assert_eq!(result.stderr.text, "e".repeat(MAX_HOOK_OUTPUT_BYTES));
+    assert!(result.stderr.truncated);
+}
+
 /// Models a Windows pipe-read completion arriving after status notification, without depending
 /// on a real scheduler race. The delayed output must be retained from the already-exited child.
 #[cfg(any(unix, windows))]
@@ -39,6 +89,32 @@ async fn delayed_stderr_after_exit_status_is_captured() {
     );
     assert_eq!(result.unwrap().unwrap().code(), Some(7));
     assert_eq!(captured, b"late-stderr");
+}
+
+/// Filling a small duplex pipe proves the host has consumed diagnostic bytes before the clock
+/// advances, independent of the scheduling of real process-read completion notifications.
+#[tokio::test(start_paused = true)]
+async fn timeout_preserves_output_already_consumed_by_host() {
+    let (mut writer, reader) = tokio::io::duplex(1024);
+    let trigger = async move {
+        writer.write_all(&vec![b'e'; 8192]).await.unwrap();
+        tokio::time::advance(super::HOOK_COMMAND_TIMEOUT + Duration::from_secs(1)).await;
+        drop(writer);
+    };
+    let mut captured = Vec::new();
+    let (result, ()) = tokio::join!(
+        collect(
+            std::future::pending(),
+            tokio::io::empty(),
+            reader,
+            &mut captured
+        ),
+        trigger,
+    );
+    assert!(result.unwrap().is_none());
+    let report = report_output(&bounded_text(&captured, MAX_HOOK_OUTPUT_BYTES));
+    assert_eq!(report.text, "e".repeat(MAX_HOOK_REPORT_OUTPUT_BYTES));
+    assert!(report.truncated);
 }
 
 /// The pipe remains open until EOF, even after the captured prefix reached its capacity.

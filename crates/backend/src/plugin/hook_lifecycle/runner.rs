@@ -8,9 +8,9 @@
 //! user authorized it, what the result means for the install — stays with the orchestrator.
 
 use ora_logging::ora_warn;
-use ora_process::{ManagedProcess, ProcessSpawner, ProcessSpec, ProcessStdio, TokioProcessSpawner};
+use ora_process::{ManagedProcess, ProcessSpec, ProcessStdio, TokioProcessSpawner};
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::ExitStatus;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -189,13 +189,13 @@ impl HookCommandRunner for ProcessHookCommandRunner {
             .stdout(ProcessStdio::Piped)
             .stderr(ProcessStdio::Piped)
             .skip_reaper_registration();
-        let mut process = TokioProcessSpawner::new()
-            .spawn(process_spec)
+        let spawner = TokioProcessSpawner::new();
+        let (process, stdout, stderr) = spawner
+            .spawn_with_cancellable_output(process_spec)
+            .await
             .map_err(|error| HookCommandError {
-                message: format!("failed to start `{}`: {error}", spec.program.display()),
-            })?;
-        let stdout = take_pipe(process.take_stdout(), &spec.program, "stdout")?;
-        let stderr = take_pipe(process.take_stderr(), &spec.program, "stderr")?;
+            message: format!("failed to start `{}`: {error}", spec.program.display()),
+        })?;
 
         // Keep the capture outside the timed future so cancelling the pipe readers does not
         // discard the diagnostic bytes already received from a command that never exits.
@@ -223,17 +223,6 @@ impl HookCommandRunner for ProcessHookCommandRunner {
             stderr: bounded_text(&captured_stderr, MAX_HOOK_OUTPUT_BYTES),
         })
     }
-}
-
-/// Takes one stdio pipe out of the spawned handle, reporting an unavailable pipe as a start error.
-fn take_pipe<Pipe>(
-    pipe: Option<Pipe>,
-    program: &Path,
-    name: &str,
-) -> Result<Pipe, HookCommandError> {
-    pipe.ok_or_else(|| HookCommandError {
-        message: format!("`{}` did not expose a {name} pipe", program.display()),
-    })
 }
 
 /// Reads both pipes concurrently while the process exits so neither pipe can deadlock the child.
