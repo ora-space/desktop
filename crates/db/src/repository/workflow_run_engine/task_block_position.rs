@@ -61,7 +61,7 @@ fn iteration_position_in_graph(
     Some(IterationPosition {
         owner: owner.to_owned(),
         index,
-        members: region.member_ids.iter().cloned().collect(),
+        members: region.member_ids.clone(),
     })
 }
 
@@ -87,6 +87,48 @@ pub(super) fn iteration_has_failed(
         ],
         |r| r.get(0),
     )?)
+}
+
+/// Resolves the unbooked current item's physical owner, including during terminal run convergence.
+pub(super) fn current_iteration_owner(
+    db: &Connection,
+    row: &WorkflowNodeRun,
+    position: &IterationPosition,
+    payload: Option<&str>,
+) -> Result<Option<String>, DatabaseError> {
+    let Some(payload) =
+        payload.and_then(|raw| serde_json::from_str::<WorkflowRunPayload>(raw).ok())
+    else {
+        return Ok(None);
+    };
+    if payload
+        .iteration_ledger(&position.owner)
+        .is_some_and(|ledger| ledger.contains_key(&position.index))
+    {
+        return Ok(None);
+    }
+    let members = serde_json::to_string(&position.members)?;
+    Ok(db
+        .query_row(
+            "SELECT n.id FROM workflow_node_runs n
+         JOIN workflow_run_root_scopes root ON root.scope_id=n.scope_id
+         WHERE n.scope_id=?1 AND n.node_id=?2
+           AND n.iteration IS NULL AND n.status=?3 AND n.is_deleted=0
+           AND NOT EXISTS(SELECT 1 FROM workflow_debug_attempts a WHERE a.node_run_id=?6
+               AND a.container_attempt IS NOT NULL AND a.container_attempt<>n.id)
+           AND (SELECT MAX(iteration) FROM workflow_node_runs WHERE scope_id=?1 AND is_deleted=0
+               AND node_id IN (SELECT value FROM json_each(?4)))=?5",
+            params![
+                row.scope_id.as_ref(),
+                position.owner,
+                WorkflowNodeStatus::Running.database_value(),
+                members,
+                position.index,
+                row.id.as_ref(),
+            ],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// Proves live task-blocking ownership without publishing any output or changing the position.
@@ -142,27 +184,7 @@ pub(super) fn active_position(
         if parent.is_some() || iteration_has_failed(db, row, &position)? {
             return Ok(false);
         }
-        let Some(payload) =
-            payload.and_then(|raw| serde_json::from_str::<WorkflowRunPayload>(&raw).ok())
-        else {
-            return Ok(false);
-        };
-        if payload
-            .iteration_ledger(&position.owner)
-            .is_some_and(|ledger| ledger.contains_key(&position.index))
-        {
-            return Ok(false);
-        }
-        let members = serde_json::to_string(&position.members)?;
-        return Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workflow_node_runs n WHERE n.scope_id=?1 AND n.node_id=?2
-              AND n.iteration IS NULL AND n.status=?3 AND n.is_deleted=0
-              AND NOT EXISTS (SELECT 1 FROM workflow_debug_attempts a WHERE a.node_run_id=?6
-                  AND a.container_attempt IS NOT NULL AND a.container_attempt<>n.id))
-              AND COALESCE((SELECT MAX(iteration) FROM workflow_node_runs WHERE scope_id=?1 AND is_deleted=0
-                AND node_id IN (SELECT value FROM json_each(?4)))=?5,0)",
-            params![root,position.owner,WorkflowNodeStatus::Running.database_value(),members,position.index,row.id.as_ref()], |r| r.get(0),
-        )?);
+        return Ok(current_iteration_owner(db, row, &position, payload.as_deref())?.is_some());
     }
     let Some(parent) = parent else {
         return Ok(false);
@@ -172,9 +194,9 @@ pub(super) fn active_position(
     };
     if row.iteration.is_some()
         || scope_status != Some(WorkflowScopeStatus::Running.database_value())
-        || !state
+        || state
             .and_then(|raw| serde_json::from_str::<LoopRoundExecutionState>(&raw).ok())
-            .is_some_and(|state| state.exit.is_none())
+            .is_none_or(|state| state.exit.is_some())
     {
         return Ok(false);
     }

@@ -6,8 +6,11 @@ use crate::{DatabaseError, repository::workflow_run::find_node_run_by_id};
 use ora_application::{
     BlockedTaskOutcome, BlockedTaskVerdict, NodeFailure, RETRY_CHAIN_KEY, retry_chain_from_payload,
 };
-use ora_domain::{WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId};
-use rusqlite::{Transaction, TransactionBehavior, params};
+use ora_domain::{
+    WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus,
+    WorkflowScopeStatus,
+};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
 impl SqliteWorkflowRunEngineRepository {
@@ -118,6 +121,184 @@ pub(super) fn settle_blocked_agents(
             persist_failed_node_run(tx, &id, run, &node, &failure, payload.as_deref(), now)?;
         }
     }
+    settle_drained_task_blocked_containers(tx, run, now)?;
+    Ok(())
+}
+
+/// Stops only drained containers of a terminal run. Ordinary execution callbacks remain eligible.
+pub(super) fn settle_drained_task_blocked_containers(
+    tx: &Transaction<'_>,
+    run: &str,
+    now: i64,
+) -> Result<(), DatabaseError> {
+    let failed: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE id=?1 AND run_status=?2 AND is_deleted=0)",
+        params![run, WorkflowRunStatus::Failed.database_value()],
+        |r| r.get(0),
+    )?;
+    if !failed {
+        return Ok(());
+    }
+    settle_drained_task_blocked_loops(tx, run, now)?;
+    settle_drained_task_blocked_iterations(tx, run, now)
+}
+
+/// Finalizes a current foreach owner after its failed run has consumed the parked candidate.
+/// The ledger stays unchanged because an unrelated run failure ended the iteration, not a
+/// successful item advance. Running siblings finish through their existing callbacks.
+fn settle_drained_task_blocked_iterations(
+    tx: &Transaction<'_>,
+    run: &str,
+    now: i64,
+) -> Result<(), DatabaseError> {
+    let Some((run_payload, error)) = tx
+        .query_row(
+            "SELECT payload, error FROM workflow_runs
+         WHERE id=?1 AND run_status=?2 AND is_deleted=0",
+            params![run, WorkflowRunStatus::Failed.database_value()],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let candidates = {
+        let mut statement = tx.prepare(
+            "SELECT n.id FROM workflow_node_runs n
+             JOIN workflow_run_root_scopes root ON root.scope_id=n.scope_id
+             WHERE n.run_id=?1 AND n.iteration IS NOT NULL AND n.status=?2
+               AND n.node_type='agent' AND n.is_deleted=0",
+        )?;
+        let rows = statement.query_map(
+            params![run, WorkflowNodeStatus::Failed.database_value()],
+            |r| r.get::<_, String>(0),
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for id in candidates {
+        let Some(row) = find_node_run_by_id(tx, &WorkflowNodeRunId::new(id))? else {
+            continue;
+        };
+        if blocked_failure(row.payload.as_deref()).is_none() {
+            continue;
+        }
+        let Some(position) = super::task_block_position::iteration_position(tx, &row)? else {
+            continue;
+        };
+        let Some(owner) = super::task_block_position::current_iteration_owner(
+            tx,
+            &row,
+            &position,
+            run_payload.as_deref(),
+        )?
+        else {
+            continue;
+        };
+        let members = serde_json::to_string(&position.members)?;
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workflow_node_runs n
+             WHERE n.scope_id=?1 AND n.iteration=?2
+               AND n.node_id IN (SELECT value FROM json_each(?3))
+               AND n.status IN (?4,?5) AND n.is_deleted=0)",
+            params![
+                row.scope_id.as_ref(),
+                position.index,
+                members,
+                WorkflowNodeStatus::Pending.database_value(),
+                WorkflowNodeStatus::Running.database_value(),
+            ],
+            |row| row.get(0),
+        )?;
+        if !active {
+            settle_drained_owner(tx, &owner, error.as_deref(), now)?;
+        }
+    }
+    Ok(())
+}
+
+/// Closes a failed run's Loop owners whose verdict wait was settled and whose round has drained.
+/// Running independent members retain their existing completion and evidence callbacks. The last
+/// callback (or the initial run failure when none remain) closes the owner and its round together.
+fn settle_drained_task_blocked_loops(
+    tx: &Transaction<'_>,
+    run: &str,
+    now: i64,
+) -> Result<(), DatabaseError> {
+    let candidates = {
+        let mut statement = tx.prepare(
+            "SELECT s.id, owner.id, r.error, n.payload
+             FROM workflow_execution_scopes s
+             JOIN workflow_runs r ON r.id=s.run_id AND r.run_status=?2 AND r.is_deleted=0
+             JOIN workflow_node_runs owner ON owner.id=s.parent_loop_node_run_id
+               AND owner.is_deleted=0 AND owner.status=?3
+             JOIN workflow_node_runs n ON n.scope_id=s.id AND n.is_deleted=0 AND n.status=?4
+             WHERE r.id=?1 AND s.status=?5
+               AND COALESCE(json_type(s.state,'$.exit'),'null')='null'
+               AND NOT EXISTS(SELECT 1 FROM workflow_node_runs active WHERE active.scope_id=s.id
+                   AND active.status IN (?6,?7) AND active.is_deleted=0)",
+        )?;
+        let rows = statement.query_map(
+            params![
+                run,
+                WorkflowRunStatus::Failed.database_value(),
+                WorkflowNodeStatus::Running.database_value(),
+                WorkflowNodeStatus::Failed.database_value(),
+                WorkflowScopeStatus::Running.database_value(),
+                WorkflowNodeStatus::Pending.database_value(),
+                WorkflowNodeStatus::Running.database_value()
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for (scope, owner, error, payload) in candidates {
+        if blocked_failure(payload.as_deref()).is_none() {
+            continue;
+        }
+        tx.execute(
+            "UPDATE workflow_execution_scopes SET status=?2, updated_at=?3 WHERE id=?1 AND status=?4",
+            params![
+                scope,
+                WorkflowScopeStatus::Failed.database_value(),
+                now,
+                WorkflowScopeStatus::Running.database_value(),
+            ],
+        )?;
+        settle_drained_owner(tx, &owner, error.as_deref(), now)?;
+    }
+    Ok(())
+}
+
+/// Finishes a drained owner's coordination row with the enclosing run's existing failure reason.
+fn settle_drained_owner(
+    tx: &Transaction<'_>,
+    owner: &str,
+    error: Option<&str>,
+    now: i64,
+) -> Result<(), DatabaseError> {
+    tx.execute(
+        "UPDATE workflow_node_runs SET status=?2,error=?3,finished_at=?4,updated_at=?4
+         WHERE id=?1 AND status=?5 AND is_deleted=0",
+        params![
+            owner,
+            WorkflowNodeStatus::Failed.database_value(),
+            error,
+            now,
+            WorkflowNodeStatus::Running.database_value(),
+        ],
+    )?;
     Ok(())
 }
 

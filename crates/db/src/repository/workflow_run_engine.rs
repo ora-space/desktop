@@ -762,10 +762,10 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
                             retry::RETRY_WAIT_PATH,
                         ],
                     )?;
-                    if let Some(row) = super::workflow_run::find_node_run_by_id(&transaction, node_run_id)? {
-                        if row.status == WorkflowNodeStatus::Failed {
-                            blocked_retry::cancel_failed_iteration_candidates(&transaction, &row, now)?;
-                        }
+                    if let Some(row) = super::workflow_run::find_node_run_by_id(&transaction, node_run_id)?
+                        && row.status == WorkflowNodeStatus::Failed
+                    {
+                        blocked_retry::cancel_failed_iteration_candidates(&transaction, &row, now)?;
                     }
                 }
                 transaction.execute(

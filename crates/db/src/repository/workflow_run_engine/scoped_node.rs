@@ -128,11 +128,12 @@ pub(super) fn complete(
                 ],
             )?;
             if scope_id == root_scope_id {
-                let run_id = WorkflowRunId::new(run_id);
+                let run_id = WorkflowRunId::new(&run_id);
                 rewrite_current_nodes(&transaction, &run_id, now, |current_nodes| {
                     current_nodes.retain(|id| id != &node_id);
                 })?;
             }
+            super::blocked_retry::settle_drained_task_blocked_containers(&transaction, &run_id, now)?;
             transaction.commit()?;
             Ok(AdvanceWorkflowRunResult::Advanced)
         })
@@ -200,10 +201,11 @@ pub(super) fn fail(
             if propagation == FailurePropagation::FailureRoute {
                 commit_failure_route(&transaction, node_run_id, &failure, now)?;
                 if scope_id == root_scope_id {
-                    rewrite_current_nodes(&transaction, &WorkflowRunId::new(run_id), now, |nodes| {
+                    rewrite_current_nodes(&transaction, &WorkflowRunId::new(&run_id), now, |nodes| {
                         nodes.retain(|id| id != &node_id);
                     })?;
                 }
+                super::blocked_retry::settle_drained_task_blocked_containers(&transaction, &run_id, now)?;
                 transaction.commit()?;
                 return Ok(RunEndingAdvanceResult::Advanced {
                     run: RunTransition::Unchanged,
@@ -214,9 +216,10 @@ pub(super) fn fail(
             }
             let error = failure.message;
             if propagation == FailurePropagation::Composite {
-                rewrite_current_nodes(&transaction, &WorkflowRunId::new(run_id), now, |nodes| {
+                rewrite_current_nodes(&transaction, &WorkflowRunId::new(&run_id), now, |nodes| {
                     nodes.retain(|id| id != &node_id);
                 })?;
+                super::blocked_retry::settle_drained_task_blocked_containers(&transaction, &run_id, now)?;
                 transaction.commit()?;
                 return Ok(RunEndingAdvanceResult::Advanced {
                     run: RunTransition::Unchanged,
@@ -262,11 +265,6 @@ pub(super) fn fail(
                 }
             }
             let run_id = WorkflowRunId::new(run_id);
-            let anchor = parent_node_id.unwrap_or(node_id);
-            rewrite_current_nodes(&transaction, &run_id, now, |current_nodes| {
-                current_nodes.clear();
-                current_nodes.push(anchor.clone());
-            })?;
             // D2: only promote the run while it is still Running so a late sibling failure
             // cannot overwrite an already-terminal run.
             let changed = transaction.execute(
@@ -281,7 +279,14 @@ pub(super) fn fail(
                 ],
             )?;
             if changed > 0 {
+                let anchor = parent_node_id.unwrap_or(node_id);
+                rewrite_current_nodes(&transaction, &run_id, now, |current_nodes| {
+                    current_nodes.clear();
+                    current_nodes.push(anchor.clone());
+                })?;
                 super::blocked_retry::settle_blocked_agents(&transaction, run_id.as_ref(), now)?;
+            } else {
+                super::blocked_retry::settle_drained_task_blocked_containers(&transaction, run_id.as_ref(), now)?;
             }
             transaction.commit()?;
             Ok(RunEndingAdvanceResult::Advanced {
