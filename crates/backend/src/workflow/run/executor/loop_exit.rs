@@ -155,9 +155,9 @@ impl Drop for DriverLifetime {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // An unverified failed startup must not disappear merely because its driver ended.
         if isolated
-            || !drivers
+            || drivers
                 .get(&self.id)
-                .is_some_and(|control| control.failed_startup.is_some())
+                .is_none_or(|control| control.failed_startup.is_none())
         {
             drivers.remove(&self.id);
         }
