@@ -718,6 +718,7 @@ fn overwrite_decision_replaces_package_that_became_unreadable_before_commit() {
         ora_contracts::SkillImportCandidateStatus::Conflict
     );
     storage.make_unreadable("review");
+    let reads_before_commit = storage.manifest_read_count();
 
     service
         .commit(CommitSkillImportRequest {
@@ -729,6 +730,7 @@ fn overwrite_decision_replaces_package_that_became_unreadable_before_commit() {
         })
         .unwrap();
     let completed = wait_for_completion(&service, &session.session_id);
+    assert_eq!(storage.manifest_read_count(), reads_before_commit);
 
     assert_eq!(
         completed.progress.results[0].status,

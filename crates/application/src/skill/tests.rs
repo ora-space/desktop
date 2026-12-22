@@ -632,14 +632,17 @@ fn list_reports_unknown_for_unreadable_packages_without_failing_the_list() {
             ("kept", ora_contracts::SkillAvailability::Available),
         ]
     );
-    assert!(
-        logged.contains(
-            "failed to read skill package manifest; treating skill availability as unknown"
-        ),
-        "{logged}"
-    );
-    assert!(logged.contains("skill_id=skill-1"), "{logged}");
-    assert!(logged.contains("skill_name=review"), "{logged}");
+    let warning = logged
+        .lines()
+        .find(|line| {
+            line.contains(
+                "failed to read skill package manifest; treating skill availability as unknown",
+            )
+        })
+        .unwrap_or_else(|| panic!("missing read-failure warning: {logged}"));
+    assert!(warning.contains(" WARN "), "{logged}");
+    assert!(warning.contains("skill_id=skill-1"), "{logged}");
+    assert!(warning.contains("skill_name=review"), "{logged}");
 }
 
 #[test]
@@ -700,6 +703,7 @@ fn create_rejects_unreadable_same_name_package_without_overwriting_it() {
     );
     assert_eq!(repository.skills.borrow().clone(), vec![original]);
     assert_eq!(storage.manifest("review"), original_manifest);
+    assert!(storage.staged.borrow().is_empty());
 }
 
 #[test]
@@ -729,6 +733,7 @@ fn update_rejects_unreadable_package_without_overwriting_it() {
     );
     assert_eq!(repository.skills.borrow().clone(), vec![original]);
     assert_eq!(storage.manifest("review"), original_manifest);
+    assert!(storage.staged.borrow().is_empty());
 }
 
 #[test]

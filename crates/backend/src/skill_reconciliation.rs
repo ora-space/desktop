@@ -999,11 +999,14 @@ mod tests {
             reconcile_skill_storage(&pool(&temp.path().join("ora.sqlite3")), &skills_root).unwrap();
         });
 
-        assert!(
-            logged.contains("leaving untracked skill package in place after a read failure"),
-            "{logged}"
-        );
-        assert!(logged.contains("skill_name=\"stray\""), "{logged}");
+        let warning = logged
+            .lines()
+            .find(|line| {
+                line.contains("leaving untracked skill package in place after a read failure")
+            })
+            .unwrap_or_else(|| panic!("missing read-failure warning: {logged}"));
+        assert!(warning.contains(" WARN "), "{logged}");
+        assert!(warning.contains("skill_name=\"stray\""), "{logged}");
         // The unreadable package stays; unrelated leftovers are still reclaimed.
         assert!(stray.is_dir());
         assert!(!skills_root.join("orphan").exists());
@@ -1049,13 +1052,17 @@ mod tests {
             reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap();
         });
 
-        assert!(
-            logged
-                .contains("skill package could not be read; keeping its catalog row and directory"),
-            "{logged}"
-        );
-        assert!(logged.contains("skill_id=\"skill-1\""), "{logged}");
-        assert!(logged.contains("skill_name=\"locked-dir\""), "{logged}");
+        let warning = logged
+            .lines()
+            .find(|line| {
+                line.contains(
+                    "skill package could not be read; keeping its catalog row and directory",
+                )
+            })
+            .unwrap_or_else(|| panic!("missing read-failure warning: {logged}"));
+        assert!(warning.contains(" WARN "), "{logged}");
+        assert!(warning.contains("skill_id=\"skill-1\""), "{logged}");
+        assert!(warning.contains("skill_name=\"locked-dir\""), "{logged}");
         assert!(
             repository
                 .find_skill_by_name(&Namespace::local(), "locked-dir")

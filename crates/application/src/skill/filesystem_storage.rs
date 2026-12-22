@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 /// Default filesystem implementation of [`SkillStorage`] rooted at the formal skills tree.
@@ -28,6 +28,8 @@ pub struct FilesystemSkillStorage {
     fail_next_journal_phase_update: Arc<AtomicBool>,
     #[cfg(test)]
     unreadable_packages: Arc<std::sync::Mutex<Vec<String>>>,
+    #[cfg(test)]
+    manifest_reads: Arc<AtomicUsize>,
 }
 
 impl FilesystemSkillStorage {
@@ -40,6 +42,8 @@ impl FilesystemSkillStorage {
             fail_next_journal_phase_update: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             unreadable_packages: Arc::new(std::sync::Mutex::new(Vec::new())),
+            #[cfg(test)]
+            manifest_reads: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -57,6 +61,12 @@ impl FilesystemSkillStorage {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(name.to_string());
+    }
+
+    /// Counts manifest read attempts made through this storage handle.
+    #[cfg(test)]
+    pub(crate) fn manifest_read_count(&self) -> usize {
+        self.manifest_reads.load(Ordering::SeqCst)
     }
 
     /// Returns the formal directory for one skill name.
@@ -408,6 +418,8 @@ impl SkillStorage for FilesystemSkillStorage {
     }
 
     fn read_manifest(&self, name: &str) -> Result<Option<Vec<u8>>, SkillStorageError> {
+        #[cfg(test)]
+        self.manifest_reads.fetch_add(1, Ordering::SeqCst);
         #[cfg(test)]
         if self
             .unreadable_packages
