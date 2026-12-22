@@ -637,6 +637,12 @@ pub(super) async fn drive_agent_node(
     .await;
 
     if outcome.is_err() {
+        let isolated = agent_runtime
+            .confirm_unpublished_workflow_session_isolation(&session_id)
+            .await;
+        if let Err(error) = &isolated {
+            ora_warn!(session_id = %session_id, error = %error, "unpublished workflow provider isolation was not confirmed");
+        }
         let stopped = agent_runtime
             .stop_session(StopSessionRequest {
                 session_id: session_id.to_string(),
@@ -651,7 +657,7 @@ pub(super) async fn drive_agent_node(
         if let Err(error) = &discarded {
             ora_warn!(session_id = %session_id, error = %error, "failed to discard unpublished workflow session after node setup failed");
         }
-        if stopped.is_ok() && discarded.is_ok() {
+        if isolated.is_ok() && stopped.is_ok() && discarded.is_ok() {
             driver.mark_isolated();
         }
     }

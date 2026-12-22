@@ -303,8 +303,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let mut persisted = false;
 
         if unpublished {
-            self.unpublished_workflow_sessions_write()?
-                .insert(session_id.clone());
+            self.remember_unpublished_provider(
+                &session_id,
+                &channel.connection,
+                &agent_session_id,
+            )?;
         }
         let result = async {
             let _lifecycle = self.inner.lifecycle.lock().await;
