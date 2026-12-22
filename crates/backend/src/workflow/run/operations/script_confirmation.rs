@@ -22,6 +22,7 @@ impl WorkflowRuns {
         let result = self
             .debug
             .commit_checked(request, |_graph| {
+                self.run_admissions.check_update_admission()?;
                 crate::workflow::run::script::ensure_debug_scripts_confirmed(
                     &self.pool,
                     &self.agent_runtime,

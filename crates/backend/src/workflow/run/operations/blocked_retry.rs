@@ -26,11 +26,13 @@ impl WorkflowRuns {
         let pool = self.pool.clone();
         let run_locks = self.run_locks.clone();
         let cancel_fences = self.cancel_fences.clone();
+        let admissions = self.run_admissions.clone();
         let engine = self.engine.clone();
         spawn_repository_work(move || {
             let run_id = WorkflowRunId::new(&request.run_id);
             let _gate = run_locks.acquire_exclusive(run_id.as_ref());
             cancel_fences.ensure_open(run_id.as_ref())?;
+            admissions.check_update_admission()?;
             let previous = WorkflowNodeRunId::new(&request.node_run_id);
             let next = WorkflowNodeRunId::new(uuid::Uuid::new_v4().to_string());
             let row = SqliteWorkflowRunEngineRepository::new(pool)

@@ -48,6 +48,13 @@ fn update_uses_visible_generations_and_keeps_the_parent_until_children_settle() 
     assert!(gate.try_shared(region.clone(), holder("new-run")).is_err());
     drop(run);
     assert_eq!(gate.update_impact(), confirmed);
+    child.set_status("stop_unconfirmed");
+    let UpdateImpact::Known { work } = gate.update_impact() else {
+        panic!("child must retain known parent impact");
+    };
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0].id, "run");
+    assert_eq!(work[0].status, "stop_unconfirmed");
     drop(child);
     assert_eq!(gate.update_impact(), UpdateImpact::Known { work: vec![] });
     drop(permit);

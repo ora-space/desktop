@@ -194,6 +194,12 @@ pub(super) fn update_installation_busy() -> WorktreeBusy {
     }
 }
 
+/// Distinguishes the application-wide installation fence from physical workspace conflicts.
+pub(crate) fn is_installation_busy(error: &ora_contracts::PublicError) -> bool {
+    matches!(error, ora_contracts::PublicError::WorkspaceBusy(params)
+        if params.holders.iter().any(|holder| holder.kind == "desktop_update"))
+}
+
 impl State {
     /// Looks up the real parent registration while it is still protected by the table lock.
     pub(super) fn update_parent(
@@ -257,8 +263,12 @@ impl State {
         }
         for entry in self.entries.values() {
             if let Some(parent) = &entry.update_parent {
-                work.entry(parent.generation)
+                let item = work
+                    .entry(parent.generation)
                     .or_insert_with(|| parent.clone());
+                if entry.holder.status == "stop_unconfirmed" {
+                    item.status = "stop_unconfirmed";
+                }
             }
         }
         UpdateImpact::Known {

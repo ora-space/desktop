@@ -624,6 +624,7 @@ impl ExclusiveTicket {
 mod update;
 pub(crate) use update::UnscopedUpdateWork;
 pub(crate) use update::describe_update_work;
+pub(crate) use update::is_installation_busy;
 pub use update::{UpdateImpact, UpdateInstallAdmission, UpdateWorkItem};
 use update::{is_update_work, update_installation_busy};
 

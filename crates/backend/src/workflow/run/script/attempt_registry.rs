@@ -40,22 +40,33 @@ impl ScriptReservations {
         .map_err(|error| {
             crate::error::BackendError::internal("cannot verify script worktree identity", error)
         })?;
-        if self
-            .tickets
-            .iter()
-            .any(|ticket| ticket.matches_region(&region))
-        {
-            return self.owner.check_update_admission();
+        loop {
+            let result = if self
+                .tickets
+                .iter()
+                .any(|ticket| ticket.matches_region(&region))
+            {
+                self.owner.check_update_admission()
+            } else {
+                let parent = self.tickets.first().ok_or_else(|| {
+                    crate::error::BackendError::internal(
+                        "script reservation unavailable",
+                        std::io::Error::other("worktree reservation is missing"),
+                    )
+                })?;
+                self.owner
+                    .reserve_region_under(region.clone(), parent)
+                    .map(|ticket| self.tickets.push(ticket))
+            };
+            match result {
+                Err(error)
+                    if crate::worktree_admission::is_installation_busy(error.public_error()) =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                result => return result,
+            }
         }
-        let parent = self.tickets.first().ok_or_else(|| {
-            crate::error::BackendError::internal(
-                "script reservation unavailable",
-                std::io::Error::other("worktree reservation is missing"),
-            )
-        })?;
-        self.tickets
-            .push(self.owner.reserve_region_under(region, parent)?);
-        Ok(())
     }
 
     pub(super) fn retain(self, confirmation: Option<watch::Receiver<bool>>) {

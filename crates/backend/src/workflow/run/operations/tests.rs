@@ -340,6 +340,58 @@ fn forcing_a_completion_records_file_blockers_in_its_audit() {
     });
 }
 
+#[test]
+fn completing_a_node_during_installation_defers_the_next_dispatch() {
+    run_test(async {
+        let mut graph: serde_json::Value = serde_json::from_str(COMPLETION_AGENT_GRAPH).unwrap();
+        graph["nodes"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": "next", "data": { "kind": "script", "scriptConfig": {
+                "runtime": "javascript", "source": { "kind": "inline", "code": "function main(){return {}; }" },
+                "outputs": [], "timeoutMs": 15000, "retry": { "enabled": false, "maxRetries": 0, "initialDelaySeconds": 1 }
+            }}
+        }));
+        graph["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"source":"agent","target":"next"}));
+        let fixture = Fixture::awaiting_on_git_graph(&graph.to_string(), |_| {});
+        fixture.settle_turn();
+        let installation = fixture
+            .backend
+            .try_install_update(&fixture.backend.update_impact())
+            .unwrap();
+        crate::workflow::run::executor::take_test_dispatch_count();
+        fixture
+            .complete(true)
+            .await
+            .expect("settlement is allowed during installation");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let repository = SqliteWorkflowRunRepository::new(fixture.runs.pool.clone());
+        let next = repository
+            .list_node_runs(&WorkflowRunId::new("run-1"))
+            .unwrap()
+            .into_iter()
+            .find(|node| node.node_id == "next")
+            .unwrap();
+        assert_eq!(next.status, ora_domain::WorkflowNodeStatus::Running);
+        assert_eq!(
+            crate::workflow::run::executor::take_test_dispatch_count(),
+            0
+        );
+        drop(installation);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if crate::workflow::run::executor::take_test_dispatch_count() == 1 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the same attempt dispatches when installation releases admission");
+    });
+}
+
 /// A missing baseline warns at completion, skips `mustChange`, and the warning survives success.
 #[test]
 fn a_missing_baseline_degrades_must_change_to_a_visible_warning() {

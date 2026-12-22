@@ -443,9 +443,25 @@ async fn run_script_process(
         }
     }
     if let Some(unscoped) = unscoped {
-        unscoped
-            .check_execution()
-            .map_err(|error| map_backend_error(ScriptBackendError::SpawnOrIo(error.to_string())))?;
+        loop {
+            match unscoped.check_execution() {
+                Ok(()) => break,
+                Err(error)
+                    if crate::worktree_admission::is_installation_busy(error.public_error()) =>
+                {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(map_backend_error(ScriptBackendError::Cancelled)),
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
+                    }
+                }
+                Err(error) => {
+                    return Err(map_backend_error(ScriptBackendError::SpawnOrIo(
+                        error.to_string(),
+                    )));
+                }
+            }
+        }
     }
     let request = ScriptBackendRequest {
         invocation,

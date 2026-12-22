@@ -368,8 +368,7 @@ pub(crate) async fn drive_agent_node(
         )?;
         let baseline = capture_agent_baseline(&workspace_root, config);
 
-        let mut stream = agent_runtime
-            .prompt_session_with_attempt_instruction(PromptSessionRequest {
+        let request = PromptSessionRequest {
                 session_id: session_id.to_string(),
                 prompt,
                 record_prompt: None,
@@ -377,8 +376,24 @@ pub(crate) async fn drive_agent_node(
                 // The node's executor model was applied by the `startSession` above, which is
                 // still holding this session's provider; there is no attach left to carry one.
                 model: None,
-            }, config.prompt_inactivity, instruction)
-            .await?;
+            };
+        let instruction = instruction.map(Arc::new);
+        let mut stream = loop {
+            let attempt_instruction = instruction.as_ref().map(|instruction| {
+                let instruction = instruction.clone();
+                Box::new(move || instruction()) as ora_agent_runtime::AttemptInstruction
+            });
+            match agent_runtime.prompt_session_with_attempt_instruction(request.clone(), config.prompt_inactivity, attempt_instruction).await {
+                Ok(stream) => break stream,
+                Err(error) if crate::worktree_admission::is_installation_busy(error.public_error()) => {
+                    if !repository.find_node_run_by_id(node_run_id)?.is_some_and(|row| row.status == ora_domain::WorkflowNodeStatus::Running) {
+                        return Err(NodeExecutionError::SessionBindingRejected);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         // Only an attempt that actually entered a model send contributes a handoff observation.
         handoff_started = handoff_meta.is_some();
 

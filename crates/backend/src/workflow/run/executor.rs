@@ -166,12 +166,45 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
         scope_id: &ora_domain::WorkflowScopeId,
         variable_pool: &ora_application::WorkflowVariablePool,
     ) {
+        if self.admissions.check_update_admission().is_err() {
+            // The engine already committed this attempt. A temporary installer must not
+            // turn that durable scheduling decision into a business failure.
+            let executor = self.clone();
+            let node_run_id = node_run_id.clone();
+            let node = node.clone();
+            let graph = graph.clone();
+            let context = context.clone();
+            let scope_id = scope_id.clone();
+            let variable_pool = variable_pool.clone();
+            tokio::spawn(async move {
+                loop {
+                    let repository = SqliteWorkflowRunEngineRepository::new(executor.pool.clone());
+                    match repository.find_node_run_by_id(&node_run_id) {
+                        Ok(Some(row)) if row.status == ora_domain::WorkflowNodeStatus::Running => {}
+                        _ => return,
+                    }
+                    if executor.admissions.check_update_admission().is_ok() {
+                        executor.dispatch(
+                            &node_run_id,
+                            &node,
+                            &graph,
+                            &context,
+                            &scope_id,
+                            &variable_pool,
+                        );
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            });
+            return;
+        }
         #[cfg(test)]
         TEST_DISPATCH_COUNT.with(|count| count.set(count.get() + 1));
-        let ticket = match self.admissions.check_update_admission().and_then(|()| {
-            self.admissions
-                .reserve_context(&self.agent_runtime, context)
-        }) {
+        let ticket = match self
+            .admissions
+            .reserve_context(&self.agent_runtime, context)
+        {
             Ok(ticket) => ticket,
             Err(error) => {
                 let callback = self.callback.clone();
