@@ -519,6 +519,83 @@ fn shutting_down_runtime_releases_unfinished_probe() {
     );
 }
 
+/// A surviving Host can claim the same abandoned identity when its new runtime starts.
+#[test]
+fn surviving_store_reprobes_same_identity_after_runtime_shutdown() {
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = Fixture::new();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("silent listener");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let address = listener.local_addr().expect("listener address");
+    let hub = AppEventHub::new();
+    let store = McpHealthStore::new(hub.publisher(), Duration::from_secs(10));
+    let member = http_member_with_secret(
+        &fixture,
+        "http-tool",
+        Url::parse(&format!("http://{address}/mcp")).expect("fixture URL"),
+    );
+    let catalog = FakeCatalog::new(vec![member.candidate.clone()]);
+    let configurations = complete_configurations(std::slice::from_ref(&member));
+    let identity = McpHealthIdentity::for_member(&member, /*cwd*/ None);
+    let request = ProbeMcpHealthRequest {
+        plugin_id: member.candidate.plugin_id.canonical(),
+        cwd: None,
+    };
+
+    // Hold the first real connection open while its runtime drops both the trigger and driver.
+    let first_peer = with_scoped_trace(async {
+        let listener =
+            tokio::net::TcpListener::from_std(listener.try_clone().expect("clone listener"))
+                .expect("async listener");
+        let mut probe = Box::pin(store.probe(&catalog, &configurations, request.clone()));
+        let (peer, _) = tokio::select! {
+            accepted = listener.accept() => accepted.expect("first connection"),
+            outcome = &mut probe => panic!("first probe settled before the peer accepted: {outcome:?}"),
+        };
+        assert_eq!(
+            store.status_for(&identity),
+            McpHealthStatus::Unknown {
+                reason: McpHealthUnknownReason::NotProbed
+            }
+        );
+        drop(probe);
+        peer.into_std().expect("retain held connection")
+    });
+    assert!(matches!(
+        store.status_for(&identity),
+        McpHealthStatus::Unknown {
+            reason: McpHealthUnknownReason::NotProbed
+        }
+    ));
+    drop(first_peer);
+
+    // The same Store and exact identity must start a new connection, then cache the new result.
+    with_scoped_trace(async {
+        let listener = tokio::net::TcpListener::from_std(listener).expect("new runtime listener");
+        let (outcome, _second_peer) =
+            tokio::join!(store.probe(&catalog, &configurations, request), async {
+                let (mut peer, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .expect("same identity must establish a fresh connection")
+                    .expect("second connection");
+                peer.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write fixture response");
+                peer
+            });
+        let expected = McpHealthStatus::Unhealthy {
+            error_code: McpHealthErrorCode::McpHttpUnauthorized,
+        };
+        assert_eq!(outcome.expect("second probe").entry.status, expected);
+        assert_eq!(store.status_for(&identity), expected);
+    });
+}
+
 /// A Session backfill reuses a result whose identity already matches, instead of probing again.
 #[test]
 fn session_observation_reuses_a_matching_identity() {
