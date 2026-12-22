@@ -479,12 +479,10 @@ impl McpHealthStore {
         .boxed()
         .shared();
 
-        {
-            let mut guard = self.lock();
-            guard.statuses.insert(
-                identity.clone(),
-                Slot::InFlight(flight.downgrade().expect("new flight is pending")),
-            );
+        if let Some(pending) = flight.downgrade() {
+            self.lock()
+                .statuses
+                .insert(identity.clone(), Slot::InFlight(pending));
         }
 
         let driver = flight.clone();
