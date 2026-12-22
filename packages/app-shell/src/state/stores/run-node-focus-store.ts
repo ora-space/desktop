@@ -6,6 +6,8 @@ export interface RunNodeFocusRequest {
   runId: string;
   view: "node";
   nodeId: string;
+  /** Exact attempt named by a task verdict notification. */
+  nodeRunId?: string;
   /**
    * For a container member, the round to show: the stage shows one round at a time, opening a loop
    * on its first and an iteration on its latest. `null` asks for that default, even
@@ -20,7 +22,14 @@ export interface RunResultFocusRequest {
   view: "result";
 }
 
-export type RunFocusRequest = RunNodeFocusRequest | RunResultFocusRequest;
+/** Opens the run without selecting an execution attempt. */
+export interface RunOverviewFocusRequest {
+  runId: string;
+  view: "overview";
+}
+
+export type RunFocusRequest =
+  RunNodeFocusRequest | RunResultFocusRequest | RunOverviewFocusRequest;
 
 /** The node, and for a loop member the round, on the mounted run view's stage. */
 export interface StagedRunNode {
@@ -34,8 +43,14 @@ export interface StagedRunNode {
 interface RunNodeFocusState {
   /** The newest unconsumed request; the run view clears it once it has shown the target. */
   request: RunFocusRequest | null;
-  requestFocus(runId: string, nodeId: string, round: NodeRunRound | null): void;
+  requestFocus(
+    runId: string,
+    nodeId: string,
+    round: NodeRunRound | null,
+    nodeRunId?: string,
+  ): void;
   requestResult(runId: string): void;
+  requestOverview(runId: string): void;
   /** Clears `request` only if it is still the current one, so a newer request survives. */
   consume(request: RunFocusRequest): void;
   /**
@@ -57,9 +72,18 @@ interface RunNodeFocusState {
  */
 export const useRunNodeFocusStore = create<RunNodeFocusState>()((set) => ({
   request: null,
-  requestFocus: (runId, nodeId, round) =>
-    set({ request: { runId, view: "node", nodeId, round } }),
+  requestFocus: (runId, nodeId, round, nodeRunId) =>
+    set({
+      request: {
+        runId,
+        view: "node",
+        nodeId,
+        round,
+        ...(nodeRunId !== undefined && { nodeRunId }),
+      },
+    }),
   requestResult: (runId) => set({ request: { runId, view: "result" } }),
+  requestOverview: (runId) => set({ request: { runId, view: "overview" } }),
   consume: (request) =>
     set((state) => (state.request === request ? { request: null } : state)),
   staged: null,

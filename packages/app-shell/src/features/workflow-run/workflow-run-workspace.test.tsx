@@ -344,7 +344,7 @@ describe("WorkflowRunWorkspace", () => {
     });
   });
 
-  it("opens an iteration member in the round a reminder names, then the result over that pin", async () => {
+  async function checkIterationReminderFocus(runStatus: "failed" | "running") {
     const graph = JSON.stringify({
       nodes: [
         {
@@ -376,7 +376,7 @@ describe("WorkflowRunWorkspace", () => {
       description: "",
     });
     const state = seedRun(graph);
-    state.workflowRuns[0].status = "failed";
+    state.workflowRuns[0].status = runStatus;
     const baseHandlers = createFixtureHandlers(state);
     const row = (
       id: string,
@@ -389,7 +389,10 @@ describe("WorkflowRunWorkspace", () => {
       scopeId: "root",
       nodeId,
       nodeType,
-      status: "failed" as const,
+      status:
+        runStatus === "running" && (nodeType === "iteration" || iteration === 2)
+          ? ("running" as const)
+          : ("failed" as const),
       iteration,
       sessionId: null,
       input: null,
@@ -421,7 +424,12 @@ describe("WorkflowRunWorkspace", () => {
       runtime,
     );
     const focus = useRunNodeFocusStore.getState();
-    focus.requestFocus("run-1", "fix", { kind: "iteration", iteration: 1 });
+    focus.requestFocus(
+      "run-1",
+      "fix",
+      { kind: "iteration", iteration: 1 },
+      "fix-run-1",
+    );
     const view = render(
       <PlatformProvider adapter={createStubPlatform()}>
         <Wrapper>
@@ -454,7 +462,10 @@ describe("WorkflowRunWorkspace", () => {
           name: appI18n.t("workflowRun.theater.selectRound"),
         }),
       ).toHaveTextContent(
-        appI18n.t("workflowRun.theater.roundPosition", { round: 1, total: 3 }),
+        appI18n.t("workflowRun.theater.roundPosition", {
+          round: 1,
+          total: 3,
+        }),
       ),
     );
     // The request is done once its round is shown, so a round picked afterwards stays.
@@ -479,15 +490,37 @@ describe("WorkflowRunWorkspace", () => {
           name: appI18n.t("workflowRun.theater.selectRound"),
         }),
       ).toHaveTextContent(
-        appI18n.t("workflowRun.theater.roundPosition", { round: 3, total: 3 }),
+        appI18n.t("workflowRun.theater.roundPosition", {
+          round: 3,
+          total: 3,
+        }),
       ),
     );
-    act(() => focus.requestResult("run-1"));
-    expect(
-      await screen.findByRole("heading", {
-        name: appI18n.t("workflowRun.result.title.failed"),
-      }),
-    ).toBeVisible();
+    // The notification click resolved an older attempt at this same item, but the run
+    // page only received its replacement. Do not expose the replacement's actions.
+    act(() =>
+      focus.requestFocus(
+        "run-1",
+        "fix",
+        { kind: "iteration", iteration: 1 },
+        "retired-fix-run-1",
+      ),
+    );
+    if (runStatus === "failed") {
+      expect(
+        await screen.findByRole("heading", {
+          name: appI18n.t("workflowRun.result.title.failed"),
+        }),
+      ).toBeVisible();
+    } else {
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", {
+            name: appI18n.t("workflowRun.viewMode.overview"),
+          }),
+        ).toHaveAttribute("aria-pressed", "true"),
+      );
+    }
     await waitFor(() =>
       expect([
         useRunNodeFocusStore.getState().staged,
@@ -496,6 +529,14 @@ describe("WorkflowRunWorkspace", () => {
     );
     view.unmount();
     runtime.dispose();
+  }
+
+  it("opens an iteration reminder and falls back to a terminal result if its attempt is retired", async () => {
+    await checkIterationReminderFocus("failed");
+  });
+
+  it("opens an iteration reminder and falls back to the live overview if its attempt is retired", async () => {
+    await checkIterationReminderFocus("running");
   });
 
   it("opens the loop round a reminder asked for", async () => {

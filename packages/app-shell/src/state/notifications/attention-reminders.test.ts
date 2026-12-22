@@ -500,12 +500,13 @@ describe("attention reminders", () => {
         runId: "run-1",
         view: "node",
         nodeId,
+        nodeRunId,
         round,
       });
     },
   );
 
-  it("opens a retired task verdict notification on the run result instead of a newer attempt", async () => {
+  it("opens a retired task verdict notification on the live run overview instead of a newer attempt", async () => {
     const fact = nodeFact("node_task_blocked", "review");
     const reminder = await remind({
       ...fact,
@@ -520,7 +521,7 @@ describe("attention reminders", () => {
     expect(await reminder!.open(onlyClick)).toBe(true);
     expect(useRunNodeFocusStore.getState().request).toEqual({
       runId: "run-1",
-      view: "result",
+      view: "overview",
     });
   });
 

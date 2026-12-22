@@ -14,6 +14,7 @@ import {
   type GraphWorkflowRun,
   latestMemberRoundId,
   locateNodeRun,
+  isTerminalRunStatus,
   memberLoopId,
   workflowGraphRecord,
 } from "@ora/workflow-runtime";
@@ -442,7 +443,12 @@ async function nodeReminder(
               nodeRunId === undefined ? null : locateNodeRun(run, nodeRunId);
             const focus = useRunNodeFocusStore.getState();
             if (located !== null && located.nodeId === nodeId) {
-              focus.requestFocus(run.id, located.nodeId, located.round);
+              focus.requestFocus(
+                run.id,
+                located.nodeId,
+                located.round,
+                nodeRunId,
+              );
               return;
             }
             // Old reminders and retired attempts do not identify the current container position.
@@ -455,7 +461,8 @@ async function nodeReminder(
               node.parentId != null ||
               node?.data.containerId != null
             ) {
-              focus.requestResult(run.id);
+              if (isTerminalRunStatus(run.status)) focus.requestResult(run.id);
+              else focus.requestOverview(run.id);
               return;
             }
           }
