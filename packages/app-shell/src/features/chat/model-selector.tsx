@@ -72,11 +72,13 @@ import { missingWorkspaceDirectory } from "../../state/hooks/use-missing-workspa
  * one of those models is the other half of the same decision.
  */
 export function ModelSelector({
+  hidden = false,
   onVisionTarget,
   disabled = false,
   discoveryScope,
   sessionId,
 }: {
+  hidden?: boolean;
   onVisionTarget?: (target: VisionTarget) => void;
   disabled?: boolean;
   /** What the surface around the picker shows of a discovery, so both ask for it once. */
@@ -290,7 +292,16 @@ export function ModelSelector({
   const target = visionTarget(
     agentCli,
     selectedValue,
-    usesSessionOptions && !providerLost ? modelOption?._meta : undefined,
+    // An empty live report has no handshake carrier. Fail closed until an
+    // option arrives, even if discovery lists a vision-capable model.
+    optionsSessionId !== null && !providerLost && liveOptions?.length === 0
+      ? { "space.ora/promptImage": false }
+      : usesSessionOptions && !providerLost
+        ? configOptions?.find(
+            (option) =>
+              typeof option._meta?.["space.ora/promptImage"] === "boolean",
+          )?._meta
+        : undefined,
     activeModel?._meta,
   );
   const { key: visionKey, support } = target;
@@ -381,6 +392,7 @@ export function ModelSelector({
     }
   };
 
+  if (hidden) return null;
   const needle = modelQuery.trim().toLowerCase();
   const visibleModelValues = needle
     ? modelValues.filter((value) => value.name.toLowerCase().includes(needle))

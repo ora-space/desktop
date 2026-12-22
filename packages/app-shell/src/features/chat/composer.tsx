@@ -103,7 +103,7 @@ interface ComposerProps {
     text: string,
     images?: acp.ImageContent[],
     skillPicks?: SkillPicks,
-    files?: { summary: string; payload: string },
+    files?: { summary: string; payload: string; userImageCount?: number },
   ) => void | Promise<void>;
   onStop?: () => void;
   isResponding: boolean;
@@ -257,11 +257,7 @@ export function Composer({
   const fullRightControlsWidthRef = useRef<number | null>(null);
   const [showModelSelector, setShowModelSelector] = useState(true);
   const [visionTarget, setVisionTarget] = useState(unknownTarget);
-  const delivery = usePdfDelivery(
-    documents,
-    showModelSelector ? visionTarget : unknownTarget,
-    attachments,
-  );
+  const delivery = usePdfDelivery(documents, visionTarget, attachments);
   const actionOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const actionMenuId = useId();
   // Bumped on every submit so an older send's reject cannot restore text over a
@@ -685,6 +681,7 @@ export function Composer({
       if (payload)
         await onSend(text, sentImages, skillPicks, {
           payload,
+          userImageCount: sentAttachments.length,
           summary: delivery.documents
             .map((item) => {
               const pdf = item.result?.pdf;
@@ -735,13 +732,22 @@ export function Composer({
       try {
         await sendResult;
       } catch (error: unknown) {
+        const failedKey = failedSendSession(error) ?? sendConversationKey;
+        const existing = useComposerInputStore.getState().byKey[failedKey];
+        // Check for newer input before restoring documents creates a fresh array.
+        if (
+          isSelectedSkillRefusal(error) &&
+          existing &&
+          composerInputHasContent(existing)
+        )
+          return;
         if (
           documents.length &&
           lastSubmitByConversationRef.current.get(sendConversationKey) ===
             submitGeneration
         ) {
-          const key = failedSendSession(error) ?? sendConversationKey;
-          const parked = useComposerInputStore.getState().byKey[key];
+          const key = failedKey;
+          const parked = existing;
           if (!parked?.documents?.length) {
             useComposerInputStore.getState().setInput(key, {
               ...(parked ?? { text, images: sentAttachments, doc: sentDoc }),
@@ -765,14 +771,6 @@ export function Composer({
         if (isSelectedSkillRefusal(error)) {
           const refusedKey = failedSendSession(error) ?? sendConversationKey;
           const inputs = useComposerInputStore.getState();
-          const current = inputs.byKey[refusedKey];
-          if (
-            current !== undefined &&
-            current.documents !== documents &&
-            composerInputHasContent(current)
-          ) {
-            return;
-          }
           if (conversationKeyFor(selection) !== refusedKey) {
             inputs.setInput(refusedKey, {
               text,
@@ -1447,14 +1445,17 @@ export function Composer({
             ref={rightControlsRef}
             className="flex shrink-0 items-center gap-2"
           >
+            {(allowDocuments || showModelSelector) && (
+              <ModelSelector
+                hidden={!showModelSelector}
+                onVisionTarget={allowDocuments ? setVisionTarget : undefined}
+                disabled={modelSelectorDisabled}
+                discoveryScope={discoveryScope}
+                sessionId={modelSelectorSessionId}
+              />
+            )}
             {showModelSelector && (
               <>
-                <ModelSelector
-                  onVisionTarget={allowDocuments ? setVisionTarget : undefined}
-                  disabled={modelSelectorDisabled}
-                  discoveryScope={discoveryScope}
-                  sessionId={modelSelectorSessionId}
-                />
                 {/* Shares the model picker's overflow gate: both describe the
                     session's provider configuration and collapse together. */}
                 <ThoughtLevelSelector

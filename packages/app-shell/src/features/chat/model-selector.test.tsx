@@ -97,6 +97,7 @@ function renderModelSelector(
   sessionId?: string,
   discoveryScope: AgentDiscoveryScope = "modelsAndCommands",
   disabled = false,
+  onVisionTarget?: (target: import("./pdf-vision").VisionTarget) => void,
 ) {
   const state = createFixtureState();
   state.tasks = [
@@ -137,6 +138,8 @@ function renderModelSelector(
               discoveryScope={discoveryScope}
               sessionId={sessionId}
               disabled={disabled}
+              onVisionTarget={onVisionTarget}
+              hidden={!!onVisionTarget}
             />
           </TooltipProvider>
         </PlatformProvider>
@@ -271,6 +274,59 @@ describe("ModelSelector for a session that has not attached", () => {
    * authoritative about its own model, and the agent's pre-session catalog must not be asked for
    * or shown — it lists what the agent can serve, not what this conversation is running.
    */
+  it("tracks handshake changes with the picker hidden, including missing model and empty reports", async () => {
+    const report = vi.fn();
+    const { chatStore } = renderModelSelector(
+      selectPersistedSession,
+      "s1",
+      "models",
+      false,
+      report,
+    );
+    const set = (options: acp.SessionConfigOption[]) =>
+      act(() => {
+        chatStore.getState().setConfigOptions("s1", options);
+      });
+    const model = {
+      ...sessionOptions()[0]!,
+      _meta: { "space.ora/promptImage": true },
+      type: "select" as const,
+      currentValue: "session/current",
+      options: [
+        {
+          value: "session/current",
+          name: "Current",
+          _meta: { supportsVision: true },
+        },
+      ],
+    };
+    set([model]);
+    await waitFor(() =>
+      expect(report).toHaveBeenLastCalledWith(
+        expect.objectContaining({ support: "yes" }),
+      ),
+    );
+    set([
+      {
+        ...model,
+        id: "mode",
+        category: "mode",
+        _meta: { "space.ora/promptImage": false },
+      },
+    ]);
+    expect(report).toHaveBeenLastCalledWith(
+      expect.objectContaining({ support: "no" }),
+    );
+    set([model]);
+    expect(report).toHaveBeenLastCalledWith(
+      expect.objectContaining({ support: "yes" }),
+    );
+    set([]);
+    expect(report).toHaveBeenLastCalledWith(
+      expect.objectContaining({ support: "no" }),
+    );
+  });
+
   it("configures the live session once it reports options of its own", async () => {
     const { discover, setConfig, chatStore } = renderModelSelector((state) => {
       selectPersistedSession(state);

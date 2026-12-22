@@ -323,6 +323,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     images: acp.ImageContent[] = [],
     selectedSkills: SelectedSkill[] = [],
     draftText = displayText,
+    draftImages = images,
   ) => {
     if (targetAgentCli === null) return;
     const currentKey = conversationKeyFor(
@@ -481,7 +482,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       reparkDraftComposerContent({
         draftId: draftIdAtSend,
         text: draftText,
-        images,
+        images: draftImages,
       });
       throw new DraftSendAbandonedError();
     };
@@ -554,7 +555,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         reparkDraftComposerContent({
           draftId: draftIdAtSend,
           text: draftText,
-          images,
+          images: draftImages,
         });
       }
       endDraftSend();
@@ -679,7 +680,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     text: string,
     images: acp.ImageContent[] = [],
     skillPicks?: SkillPicks,
-    files?: { summary: string; payload: string },
+    files?: { summary: string; payload: string; userImageCount?: number },
   ) => {
     const roleExpansion = await expandPromptRoleTokens(
       text,
@@ -699,6 +700,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         images,
         skillPicks?.skills,
         text,
+        images?.slice(0, files.userImageCount),
       );
       return;
     }

@@ -1,3 +1,6 @@
+import * as picker from "./model-selector";
+import { testedProvider, visionTarget } from "./pdf-vision";
+import { useLayoutEffect } from "react";
 import { DocumentList } from "./document-attachments";
 import { preparePdf, unknownTarget } from "./pdf-vision";
 import { selectPages } from "./pdf-pages";
@@ -718,11 +721,28 @@ describe("Composer", () => {
     const parked = (key: string) => useComposerInputStore.getState().byKey[key];
 
     /** Sends `$review` with an image from `sendKey` and returns how to refuse it later. */
-    async function sendPicked(sendKey: string, open: () => void) {
+    async function sendPicked(
+      sendKey: string,
+      open: () => void,
+      withFile = false,
+    ) {
       useComposerInputStore.getState().setInput(sendKey, {
         text: "$review",
         images: [image],
         doc: pickedDoc,
+        ...(withFile
+          ? {
+              documents: [
+                {
+                  id: "full",
+                  name: "full.pdf",
+                  extension: "pdf",
+                  size: 10,
+                  result: selectPages(["paper"]),
+                },
+              ],
+            }
+          : {}),
       });
       select("elsewhere");
       let refuse: (error: unknown) => void = () => undefined;
@@ -730,7 +750,13 @@ describe("Composer", () => {
         refuse = reject;
       });
       const onSend = vi.fn(() => sent);
-      renderWithI18n(<Composer onSend={onSend} isResponding={false} />);
+      renderWithI18n(
+        <Composer
+          allowDocuments={withFile}
+          onSend={onSend}
+          isResponding={false}
+        />,
+      );
       const textarea = screen.getByRole("textbox");
       await flushComposerEffects();
       open();
@@ -784,6 +810,25 @@ describe("Composer", () => {
       expect(parked("session-a")?.images).toEqual([image]);
     });
 
+    it("restores the skill, text, image and PDF together on refusal", async () => {
+      const { textarea, refuse } = await sendPicked(
+        "session-a",
+        () => select("session-a"),
+        true,
+      );
+      await refuse();
+      await waitFor(() => expect(composerText(textarea)).toBe("$review"));
+      expect(
+        textarea.querySelector("[data-prompt-token='skill']"),
+      ).toHaveAttribute("data-skill-id", "gone");
+      expect(parked("session-a")?.images).toEqual([image]);
+      expect(
+        screen.getByRole("button", {
+          name: /展开附件 full.pdf|Expand attachment full.pdf/,
+        }),
+      ).toBeInTheDocument();
+    });
+
     it("keeps what the user typed there since", async () => {
       const { refuse } = await sendPicked("session-a", () =>
         select("session-a"),
@@ -799,8 +844,10 @@ describe("Composer", () => {
     });
 
     it("keeps what the user typed next without leaving", async () => {
-      const { textarea, refuse } = await sendPicked("session-a", () =>
-        select("session-a"),
+      const { textarea, refuse } = await sendPicked(
+        "session-a",
+        () => select("session-a"),
+        true,
       );
       await userEvent.type(textarea, "next message");
 
@@ -808,6 +855,7 @@ describe("Composer", () => {
 
       expect(composerText(textarea)).toBe("next message");
       expect(parked("session-a")?.text).toBe("next message");
+      expect(parked("session-a")?.documents).toBeUndefined();
     });
 
     it("parks a first message on the session its send created", async () => {
@@ -1168,15 +1216,44 @@ describe("Composer", () => {
     expect(onSend.mock.calls[0][3].payload).not.toContain("private");
     expect(onSend.mock.calls[0][3].payload).not.toContain("$test");
   });
-  it("sends complete PDF text directly without a review checkbox", async () => {
-    const user = userEvent.setup();
-    const onSend = vi.fn();
-    const key = conversationKeyFor(
-      useWorkspaceSelectionStore.getState().selection,
+  it("sends the same automatic PDF page image after the footer hides the picker", async () => {
+    const target = visionTarget(
+      testedProvider,
+      "m",
+      { "space.ora/promptImage": true },
+      { supportsVision: true },
     );
-    useComposerInputStore
-      .getState()
-      .setInput(key, {
+    const selector = vi
+      .spyOn(picker, "ModelSelector")
+      .mockImplementation(function Picker({ hidden, onVisionTarget }) {
+        useLayoutEffect(() => onVisionTarget?.(target), [onVisionTarget]);
+        return hidden ? null : <span>Visible picker</span>;
+      });
+    const renderPages = vi
+      .fn()
+      .mockResolvedValue({
+        images: [{ page: 1, data: "YWJj", size: 3 }],
+        omitted: [],
+      });
+    vi.doMock("./pdf-attachment", () => ({ renderPages }));
+    let resize = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: () => void) {}
+        observe(node: Element) {
+          if (node.contains(screen.queryByText("Visible picker")))
+            resize = this.callback;
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    try {
+      const key = conversationKeyFor(
+        useWorkspaceSelectionStore.getState().selection,
+      );
+      useComposerInputStore.getState().setInput(key, {
         text: "",
         images: [],
         documents: [
@@ -1185,10 +1262,57 @@ describe("Composer", () => {
             name: "full.pdf",
             extension: "pdf",
             size: 10,
-            result: selectPages(["whole", "paper"]),
+            source: new File(["pdf"], "full.pdf"),
+            result: selectPages(["paper"]),
           },
         ],
       });
+      const onSend = vi.fn();
+      renderWithI18n(
+        <Composer allowDocuments onSend={onSend} isResponding={false} />,
+      );
+      const send = screen.getByRole("button", {
+        name: /发送消息|Send message/,
+      });
+      await waitFor(() => expect(renderPages).toHaveBeenCalledOnce());
+      await waitFor(() => expect(send).toBeEnabled());
+      const right = screen.getByText("Visible picker").parentElement!;
+      Object.defineProperty(right.parentElement!, "clientWidth", {
+        value: 100,
+      });
+      right.getBoundingClientRect = () => new DOMRect(0, 0, 200, 30);
+      act(() => resize());
+      expect(screen.queryByText("Visible picker")).toBeNull();
+      await userEvent.click(send);
+      expect(onSend.mock.calls[0][1]).toEqual([
+        { type: "image", mimeType: "image/jpeg", data: "YWJj" },
+      ]);
+      expect(renderPages).toHaveBeenCalledOnce();
+    } finally {
+      selector.mockRestore();
+      vi.doUnmock("./pdf-attachment");
+    }
+  });
+
+  it("sends complete PDF text directly without a review checkbox", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const key = conversationKeyFor(
+      useWorkspaceSelectionStore.getState().selection,
+    );
+    useComposerInputStore.getState().setInput(key, {
+      text: "",
+      images: [],
+      documents: [
+        {
+          id: "full",
+          name: "full.pdf",
+          extension: "pdf",
+          size: 10,
+          result: selectPages(["whole", "paper"]),
+        },
+      ],
+    });
     renderWithI18n(
       <Composer allowDocuments onSend={onSend} isResponding={false} />,
     );
