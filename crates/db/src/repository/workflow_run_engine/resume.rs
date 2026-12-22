@@ -2,7 +2,8 @@ use super::current_nodes::current_nodes_to_state;
 use super::engine_repository_error_from_database;
 use crate::repository::RepositoryPool;
 use ora_application::{
-    RepositoryError, ResumeWorkflowRunResult, WorkflowRunPayload, running_row_blocks_resume,
+    NodeRunToStart, RepositoryError, ResumeWorkflowRunResult, WorkflowRunPayload,
+    running_row_blocks_resume,
 };
 use ora_domain::{WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus, WorkflowScopeStatus};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter};
@@ -22,6 +23,45 @@ pub(super) fn resume_from_failure(
         Ok(result)
     })
     .map_err(engine_repository_error_from_database)
+}
+
+/// Binds a newly inserted composite owner to the exact source retired by ordinary resume.
+pub(super) fn bind_replacement_owner(
+    transaction: &Transaction<'_>,
+    run_id: &WorkflowRunId,
+    node_run: &NodeRunToStart,
+) -> Result<(), rusqlite::Error> {
+    if node_run.iteration.is_none() && matches!(node_run.node_type.as_str(), "iteration" | "loop") {
+        // The marker is set only by the ordinary recovery transaction retiring this owner.
+        // Consume it together with the replacement insert so a crash or a later fresh run
+        // cannot accidentally inherit unrelated history.
+        let predecessor: Option<(String, i64)> = transaction.query_row(
+            "SELECT MIN(id), MIN(json_extract(payload,'$.resumeOwnerPending')) FROM workflow_node_runs
+             WHERE run_id=?1 AND scope_id=?2 AND node_id=?3 AND node_type=?4
+               AND is_deleted=1 AND CASE WHEN json_valid(payload)
+                   THEN json_type(payload,'$.resumeOwnerPending') END='integer'
+             HAVING COUNT(*)=1",
+            params![run_id.as_ref(),node_run.scope_id.as_ref(),node_run.node_id,node_run.node_type],
+            |row| Ok((row.get(0)?,row.get(1)?)),
+        ).optional()?;
+        if let Some((predecessor, item)) = predecessor {
+            transaction.execute(
+                "UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),
+                  '$.resumePredecessor',?2,'$.resumePredecessorIndex',?3)
+                 WHERE id=?1",
+                params![
+                    node_run.id.as_ref(),
+                    predecessor,
+                    (item >= 0).then_some(item)
+                ],
+            )?;
+            transaction.execute(
+                "UPDATE workflow_node_runs SET payload=json_remove(payload,'$.resumeOwnerPending') WHERE id=?1",
+                [&predecessor],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Applies the recovery transition within the caller's transaction.

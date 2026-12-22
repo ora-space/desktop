@@ -149,8 +149,8 @@ impl WorkflowRunTransitions {
     /// the gate across the commit is what makes a park serialize against a completion, a cancel,
     /// and the next scheduling wave instead of relying on the guard alone.
     ///
-    /// A rejected guard (a cancel or completion won the race) is an idempotent no-op: no payload
-    /// is written and no invalidation or attention fact is published.
+    /// A rejected guard is an idempotent no-op. A cancelled automatic task verdict can still
+    /// commit its candidate evidence and publish an invalidation, without publishing attention.
     ///
     /// A committed park also yields the node's attention fact (ADR "desktop notification" D2):
     /// published here for `ParkAttention::Publish`, or returned in `Parked::deferred` for the
@@ -339,6 +339,61 @@ mod tests {
             assert_eq!(payload["completion"]["turnKey"]["userSeq"], 1);
             assert_eq!(payload["completion"]["turnKey"]["endedSeq"], 2);
         });
+    }
+
+    /// A late task verdict may add evidence to an already cancelled attempt. Readers must
+    /// refresh, while duplicate callbacks and attention remain suppressed.
+    #[test]
+    fn cancelled_task_verdict_evidence_invalidates_once_without_attention() {
+        use crate::workflow::run::test_fixture::RecordingAttention;
+        use ora_application::{AdvanceWorkflowRunResult, WorkflowRunEngineRepository};
+        use ora_db::SqliteWorkflowRunEngineRepository;
+        use serde_json::json;
+
+        let (temp, pool) = bootstrap();
+        let (run, rows) = started_run(&temp, &pool, AGENT_GRAPH);
+        let agent = rows.iter().find(|row| row.node_id == "agent").unwrap();
+        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        let recording = Arc::new(RecordingInvalidations::default());
+        let attention = Arc::new(RecordingAttention::default());
+        let transitions = WorkflowRunTransitions::new(
+            pool.clone(),
+            recording.clone(),
+            KeyedResourceLocks::new(),
+        )
+        .with_attention(attention.clone());
+        transitions
+            .transition_node_run_status(
+                &agent.id,
+                WorkflowNodeStatus::Running,
+                WorkflowNodeStatus::Cancelled,
+            )
+            .unwrap();
+        recording.published.lock().unwrap().clear();
+        let snapshot = json!({
+            "taskVerdict":{"status":"failed","reason":"checks failed"},
+            "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,
+                "stopReason":"end_turn","fileChanges":[{"path":"changed.rs","additions":2,"deletions":1}]}
+        });
+
+        let park = || {
+            transitions
+                .park_node_run(&run, &agent.id, &snapshot, ParkAttention::Publish)
+                .unwrap()
+        };
+        assert_eq!(park().result, AdvanceWorkflowRunResult::Advanced);
+        assert_eq!(park().result, AdvanceWorkflowRunResult::NotRunning);
+        assert_eq!(*recording.published.lock().unwrap(), vec![run.to_string()]);
+        assert!(attention.published.lock().unwrap().is_empty());
+        let row = repository.find_node_run_by_id(&agent.id).unwrap().unwrap();
+        assert_eq!(row.status, WorkflowNodeStatus::Cancelled);
+        assert!(row.output.is_none());
+        let payload: serde_json::Value =
+            serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload["file_changes"],
+            snapshot["blockedOutcome"]["fileChanges"]
+        );
     }
 
     /// A rejected park guard writes neither the snapshot nor an invalidation.

@@ -768,6 +768,9 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
                         blocked_retry::cancel_failed_iteration_candidates(&transaction, &row, now)?;
                     }
                 }
+                blocked_retry::settle_drained_task_blocked_containers(
+                    &transaction, run_id.as_ref(), now,
+                )?;
                 transaction.execute(
                     "UPDATE sessions SET status = ?2, updated_at = ?3
                      WHERE workspace_id = (SELECT workspace_id FROM workflow_runs WHERE id = ?1 AND is_deleted = 0)
@@ -826,36 +829,7 @@ fn insert_node_run(
             node_run.scope_id.as_ref(),
         ],
     )?;
-    if node_run.iteration.is_none() && matches!(node_run.node_type.as_str(), "iteration" | "loop") {
-        // The marker is set only by the ordinary recovery transaction retiring this owner.
-        // Consume it together with the replacement insert so a crash or a later fresh run
-        // cannot accidentally inherit unrelated history.
-        let predecessor: Option<(String, i64)> = transaction.query_row(
-            "SELECT MIN(id), MIN(json_extract(payload,'$.resumeOwnerPending')) FROM workflow_node_runs
-             WHERE run_id=?1 AND scope_id=?2 AND node_id=?3 AND node_type=?4
-               AND is_deleted=1 AND CASE WHEN json_valid(payload)
-                   THEN json_type(payload,'$.resumeOwnerPending') END='integer'
-             HAVING COUNT(*)=1",
-            params![run_id.as_ref(),node_run.scope_id.as_ref(),node_run.node_id,node_run.node_type],
-            |row| Ok((row.get(0)?,row.get(1)?)),
-        ).optional()?;
-        if let Some((predecessor, item)) = predecessor {
-            transaction.execute(
-                "UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),
-                  '$.resumePredecessor',?2,'$.resumePredecessorIndex',?3)
-                 WHERE id=?1",
-                params![
-                    node_run.id.as_ref(),
-                    predecessor,
-                    (item >= 0).then_some(item)
-                ],
-            )?;
-            transaction.execute(
-                "UPDATE workflow_node_runs SET payload=json_remove(payload,'$.resumeOwnerPending') WHERE id=?1",
-                [&predecessor],
-            )?;
-        }
-    }
+    resume::bind_replacement_owner(transaction, run_id, node_run)?;
     Ok(())
 }
 

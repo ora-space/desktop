@@ -67,18 +67,19 @@ impl SqliteWorkflowRunEngineRepository {
                     return Ok(AdvanceWorkflowRunResult::Advanced);
                 }
                 // A cancelled attempt can receive its final observed evidence, but never its
-                // former operation eligibility or any output in the variable pool.
+                // former operation eligibility or any output in the variable pool. Report the
+                // persisted evidence as a committed advancement so readers refresh their view.
                 if is_task_block
                     && let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)?
                     && row.status == WorkflowNodeStatus::Cancelled
                     && ora_application::BlockedTaskOutcome::from_payload(row.payload.as_deref()).is_none()
                 {
-                    transaction.execute("UPDATE workflow_node_runs SET payload=json_patch(COALESCE(NULLIF(payload, ''), '{}'),?2) WHERE id=?1", params![row.id.as_ref(),completion])?;
+                    transaction.execute("UPDATE workflow_node_runs SET payload=json_patch(COALESCE(NULLIF(payload, ''), '{}'),?2),updated_at=?3 WHERE id=?1", params![row.id.as_ref(),completion,now])?;
                     if let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)? {
                         super::blocked_retry::preserve_candidate(&transaction,row.id.as_ref(),row.payload.as_deref())?;
                     }
                     transaction.commit()?;
-                    return Ok(AdvanceWorkflowRunResult::NotRunning);
+                    return Ok(AdvanceWorkflowRunResult::Advanced);
                 }
                 let exists = transaction
                     .query_row(

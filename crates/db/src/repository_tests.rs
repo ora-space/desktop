@@ -3465,7 +3465,7 @@ fn outer_failure_settles_task_blocked_loop_on_last_executor() {
     use ora_application::FailurePropagation;
     use ora_domain::WorkflowScopeStatus;
     use serde_json::json;
-    for sibling_running in [false, true] {
+    for (sibling_running, interrupted) in [(false, false), (true, false), (true, true)] {
         let (temp, pool) = bootstrapped_pool();
         let (run, round) = seed_while_task_block_fixture(&temp, &pool);
         let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
@@ -3532,24 +3532,34 @@ fn outer_failure_settles_task_blocked_loop_on_last_executor() {
                     .status,
                 WorkflowNodeStatus::Running
             );
-            repository
-                .complete_node(
-                    &sibling,
-                    Some("done".into()),
-                    None,
-                    None,
-                    Vec::new(),
-                    None,
-                    26,
-                )
-                .unwrap();
+            if interrupted {
+                repository
+                    .fail_interrupted_node_runs(&run, std::slice::from_ref(&sibling), 26)
+                    .unwrap();
+            } else {
+                repository
+                    .complete_node(
+                        &sibling,
+                        Some("done".into()),
+                        None,
+                        None,
+                        Vec::new(),
+                        None,
+                        26,
+                    )
+                    .unwrap();
+            }
             assert_eq!(
                 repository
                     .find_node_run_by_id(&sibling)
                     .unwrap()
                     .unwrap()
                     .status,
-                WorkflowNodeStatus::Succeeded
+                if interrupted {
+                    WorkflowNodeStatus::Failed
+                } else {
+                    WorkflowNodeStatus::Succeeded
+                }
             );
         }
         assert_eq!(
@@ -3591,7 +3601,12 @@ fn outer_failure_settles_task_blocked_loop_on_last_executor() {
 fn outer_failure_settles_task_blocked_foreach_on_last_executor() {
     use ora_application::FailurePropagation;
     use serde_json::json;
-    for sibling_succeeds in [None, Some(true), Some(false)] {
+    for (sibling_succeeds, interrupted) in [
+        (None, false),
+        (Some(true), false),
+        (Some(false), false),
+        (Some(false), true),
+    ] {
         let (temp, pool) = bootstrapped_pool();
         let (run, _) = seed_foreach_task_block_fixture(&temp, &pool, sibling_succeeds.is_some());
         let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
@@ -3634,7 +3649,11 @@ fn outer_failure_settles_task_blocked_foreach_on_last_executor() {
                     .status,
                 WorkflowNodeStatus::Running
             );
-            if succeeds {
+            if interrupted {
+                repository
+                    .fail_interrupted_node_runs(&run, std::slice::from_ref(&sibling), 24)
+                    .unwrap();
+            } else if succeeds {
                 repository
                     .complete_node(
                         &sibling,
