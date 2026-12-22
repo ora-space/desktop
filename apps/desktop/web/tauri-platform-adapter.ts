@@ -457,6 +457,41 @@ export class TauriPlatformAdapter implements PlatformAdapter {
    * Forwards native OS file drops. WebView2 leaves HTML5 `dataTransfer.files` empty,
    * so the import picker must use this event instead of the browser drop payload.
    */
+  subscribeChatDrop(
+    listener: (drop: {
+      x: number;
+      y: number;
+      names: string[];
+      overflow: boolean;
+      read: (index: number) => Promise<ArrayBuffer>;
+    }) => void,
+  ): () => void {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
+      return () => undefined;
+    let active = true;
+    const remove = listen<{
+      id: number;
+      x: number;
+      y: number;
+      names: string[];
+      overflow: boolean;
+    }>("chat-file-drop", ({ payload }) => {
+      if (!active) return;
+      const { id, x, y, names, overflow } = payload;
+      listener({
+        x: x / window.devicePixelRatio,
+        y: y / window.devicePixelRatio,
+        names,
+        overflow,
+        read: (index) => invoke<ArrayBuffer>("read_chat_drop", { id, index }),
+      });
+    });
+    return () => {
+      active = false;
+      void remove.then((stop) => stop());
+    };
+  }
+
   subscribeOsFileDrop(
     listener: (paths: readonly string[]) => void,
   ): () => void {

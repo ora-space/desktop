@@ -398,6 +398,16 @@ export interface PlatformAdapter {
    * the app.
    */
   openExternalUrl(url: string): Promise<void>;
+  /** Screen hit-testing happens before the composer redeems these one-use grants. */
+  subscribeChatDrop?(
+    listener: (drop: {
+      x: number;
+      y: number;
+      names: string[];
+      overflow: boolean;
+      read: (index: number) => Promise<ArrayBuffer>;
+    }) => void,
+  ): () => void;
   /**
    * Host OS file drops (Explorer → WebView2) never fill HTML5 `dataTransfer.files`.
    * Desktop listens to the native drag-drop event and reports dropped paths.

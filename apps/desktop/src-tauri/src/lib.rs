@@ -1,3 +1,4 @@
+mod chat_drop;
 mod cli;
 mod cloud_connection;
 mod commands;
@@ -104,6 +105,8 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         // Regaining focus is when someone may have just revoked or re-approved access elsewhere,
         // so the Cloud token is re-checked then (the service throttles it).
+        .manage(chat_drop::Drops::default())
+        .on_webview_event(chat_drop::capture)
         .on_window_event(|window, event| {
             if window.label() == "main"
                 && matches!(event, tauri::WindowEvent::Focused(true))
