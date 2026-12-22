@@ -2,7 +2,7 @@
 
 use super::{TestResult, create_project, create_run, snapshot_flags, wait_for_status};
 use crate::setup::DesktopTestSetup;
-use ora_backend::Backend;
+use ora_backend::{Backend, BackendError};
 use ora_contracts::*;
 use pretty_assertions::assert_eq;
 use rusqlite::Connection;
@@ -44,6 +44,16 @@ async fn completed_run(
     Ok((workflow, detail))
 }
 
+/// Proves that the intended SQLite trigger fired, rather than an earlier admission or lock error.
+fn assert_trigger_failure<T>(result: Result<T, BackendError>, fault: &str) -> TestResult {
+    let error = result.err().ok_or("deletion unexpectedly succeeded")?;
+    assert!(
+        format!("{error:?}").contains(fault),
+        "expected {fault}, observed {error:?}"
+    );
+    Ok(())
+}
+
 /// Both workflow deletion and final-reference deletion roll back earlier snapshot writes
 /// if a subsequent SQLite statement aborts. Removing the fault permits the same operation.
 #[tokio::test(flavor = "current_thread")]
@@ -68,13 +78,12 @@ async fn workflow_and_final_run_deletion_roll_back_snapshot_writes_on_late_failu
          )
          BEGIN SELECT RAISE(ABORT, 'archive definition fault'); END;",
     )?;
-    assert!(
-        workflows
-            .delete(DeleteWorkflowRequest {
-                workflow_id: workflow_id.clone()
-            })
-            .is_err()
-    );
+    assert_trigger_failure(
+        workflows.delete(DeleteWorkflowRequest {
+            workflow_id: workflow_id.clone(),
+        }),
+        "archive definition fault",
+    )?;
     assert_eq!(snapshot_flags(&db, &workflow_id)?, flags_before);
     assert_eq!(
         workflows.get(GetWorkflowRequest {
@@ -109,12 +118,12 @@ async fn workflow_and_final_run_deletion_roll_back_snapshot_writes_on_late_failu
          )
          BEGIN SELECT RAISE(ABORT, 'archive run fault'); END;",
     )?;
-    assert!(
+    assert_trigger_failure(
         runs.delete(DeleteWorkflowRunRequest {
-            run_id: run_id.clone()
-        })
-        .is_err()
-    );
+            run_id: run_id.clone(),
+        }),
+        "archive run fault",
+    )?;
     assert_eq!(snapshot_flags(&db, &workflow_id)?, archive_flags);
     assert_eq!(
         runs.get(GetWorkflowRunRequest {
@@ -191,15 +200,15 @@ async fn project_and_task_cascade_roll_back_snapshot_writes_on_late_failure() ->
          )
          BEGIN SELECT RAISE(ABORT, 'archive project fault'); END;",
     )?;
-    assert!(
+    assert_trigger_failure(
         backend
             .projects()
             .delete(DeleteProjectRequest {
-                project_id: project_id.clone()
+                project_id: project_id.clone(),
             })
-            .await
-            .is_err()
-    );
+            .await,
+        "archive project fault",
+    )?;
     assert_eq!(snapshot_flags(&db, &workflow_id)?, flags);
     assert_eq!(
         runs.get(GetWorkflowRunRequest {
@@ -235,15 +244,15 @@ async fn project_and_task_cascade_roll_back_snapshot_writes_on_late_failure() ->
          )
          BEGIN SELECT RAISE(ABORT, 'archive task fault'); END;",
     )?;
-    assert!(
+    assert_trigger_failure(
         backend
             .tasks()
             .delete(DeleteTaskRequest {
-                task_id: task.id.clone()
+                task_id: task.id.clone(),
             })
-            .await
-            .is_err()
-    );
+            .await,
+        "archive task fault",
+    )?;
     assert_eq!(snapshot_flags(&db, &workflow_id)?, flags);
     assert_eq!(
         runs.get(GetWorkflowRunRequest {
