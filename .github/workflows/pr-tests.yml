@@ -191,6 +191,16 @@ jobs:
         env:
           RG_VERSION: 15.2.0
       - run: task test:crates
+      - name: Verify real script interpreters with the Desktop host reaper
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          cargo build --locked -p ora-reaper
+          reaper="$PWD/target/debug/ora-reaper"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            reaper="$(cygpath -wa "$reaper.exe")"
+          fi
+          ORA_SCRIPT_ACCEPTANCE_REAPER="$reaper" cargo test --locked -p ora-backend --lib host_reaper_four_language_acceptance -- --ignored --nocapture
       - name: Verify recovery with Ubuntu 22.04 Git 2.34.1
         if: runner.os == 'Linux'
         env:
