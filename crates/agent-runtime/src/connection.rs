@@ -27,7 +27,7 @@ use startup::{SharedProcess, StartFailure, spawn_initialized_process};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -115,6 +115,7 @@ pub(super) struct ConnectionSupervisor {
     active_generation: Arc<AtomicU64>,
     routes: Arc<RouteRegistry>,
     shutdown: mpsc::UnboundedSender<()>,
+    retiring: Arc<AtomicBool>,
 }
 
 /// Owns one independently supervised connection for every agent Ora can reach.
@@ -189,39 +190,66 @@ impl<H: AgentRuntimeHost> ConnectionSupervisors<H> {
         let Ok(plugin_id) = PluginId::parse(plugin_id) else {
             return;
         };
+        let agent_ref = AgentRef::for_plugin(&plugin_id);
+        let _supervisors = self
+            .supervisors
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         self.suspended
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(AgentRef::for_plugin(&plugin_id));
+            .insert(agent_ref);
     }
 
-    /// Lifts a suspension and drops the supervisor so the next reconciliation starts a fresh one
-    /// against the package version that is now installed.
+    /// Lifts suspension and permanently retires the old owner before allowing a fresh one.
     pub(super) fn resume_plugin_agent(&self, plugin_id: &str) {
         let Ok(plugin_id) = PluginId::parse(plugin_id) else {
             return;
         };
         let agent_ref = AgentRef::for_plugin(&plugin_id);
-        self.suspended
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&agent_ref);
-        self.supervisors
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&agent_ref);
+        let old = {
+            let supervisors = self
+                .supervisors
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let old = supervisors.get(&agent_ref).cloned();
+            if let Some(old) = &old {
+                old.begin_retirement();
+            }
+            self.suspended
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&agent_ref);
+            old
+        };
+        let pending = old.filter(|old| old.state.has_changed().is_ok());
+        self.sync_plugin_agents();
+        if let Some(old) = pending {
+            // A cancelled package mutation can release suspension before shutdown completes.
+            let connections = self.clone();
+            let _ = spawn_runtime_thread("plugin-retirement", async move {
+                old.wait_for_retirement().await;
+                connections.sync_plugin_agents();
+            });
+        }
     }
 
     /// Retires the suspended owner before making a replacement attachment available to a new one.
-    pub(super) async fn retire_mcp_agent(&self, plugin_id: &str) {
-        if let Ok(plugin) = PluginId::parse(plugin_id)
-            && let Ok(old) = self.for_agent(&AgentRef::for_plugin(&plugin))
-        {
+    pub(super) async fn retire_plugin_agent(&self, plugin_id: &str) {
+        let Ok(plugin) = PluginId::parse(plugin_id) else {
+            return;
+        };
+        let old = self
+            .supervisors
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&AgentRef::for_plugin(&plugin))
+            .cloned();
+        if let Some(old) = old {
             // Finish the old owner before installing: its cleanup stops by plugin identity,
             // so a late cleanup could otherwise terminate the replacement process.
-            let mut retired = old.state.clone();
-            let _ = old.shutdown.send(());
-            while retired.changed().await.is_ok() {}
+            old.begin_retirement();
+            old.wait_for_retirement().await;
         }
     }
 
@@ -241,7 +269,7 @@ impl<H: AgentRuntimeHost> ConnectionSupervisors<H> {
             .plugin_id_for_agent(agent)
             .ok_or_else(super::support::runtime_unavailable)?;
         setup
-            .replace_after_retirement(self.retire_mcp_agent(&plugin.to_string()))
+            .replace_after_retirement(self.retire_plugin_agent(&plugin.to_string()))
             .await?;
         self.resume_plugin_agent(&plugin.to_string());
         self.sync_plugin_agents();
@@ -281,9 +309,17 @@ impl<H: AgentRuntimeHost> ConnectionSupervisors<H> {
             .iter()
             .map(|(agent_ref, _plugin_id)| agent_ref.clone())
             .collect::<BTreeSet<_>>();
-        // Dropping the map's handle only signals shutdown once every session actor holding a clone
-        // has released it, so an uninstall never severs a conversation that is still open.
-        supervisors.retain(|agent_ref, _supervisor| desired_refs.contains(agent_ref));
+        // Keep a retiring owner until its cleanup finishes. Concurrent reconciliation must not
+        // allow a new owner to attach while the old owner can still stop the process by identity.
+        supervisors.retain(|agent_ref, supervisor| {
+            if is_agent_suspended(&suspended, agent_ref) {
+                return true;
+            }
+            if supervisor.is_retiring() {
+                return supervisor.state.has_changed().is_ok();
+            }
+            desired_refs.contains(agent_ref)
+        });
         for (agent_ref, plugin_id) in desired {
             if supervisors.contains_key(&agent_ref) {
                 continue;
@@ -311,6 +347,7 @@ impl<H: AgentRuntimeHost> ConnectionSupervisors<H> {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(agent_ref)
+            .filter(|supervisor| !supervisor.is_retiring())
             .cloned()
             .ok_or_else(|| runtime_unavailable_because(format!("{agent_ref} is not installed")))
     }
@@ -329,6 +366,7 @@ impl<H: AgentRuntimeHost> ConnectionSupervisors<H> {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
+            .filter(|(_, supervisor)| !supervisor.is_retiring())
             .map(|(agent_ref, supervisor)| (agent_ref.clone(), supervisor.status()))
             .collect()
     }
@@ -387,7 +425,23 @@ impl ConnectionSupervisor {
             active_generation,
             routes,
             shutdown,
+            retiring: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn begin_retirement(&self) {
+        if !self.retiring.swap(true, Ordering::AcqRel) {
+            let _ = self.shutdown.send(());
+        }
+    }
+
+    fn is_retiring(&self) -> bool {
+        self.retiring.load(Ordering::Acquire)
+    }
+
+    async fn wait_for_retirement(&self) {
+        let mut state = self.state.clone();
+        while state.changed().await.is_ok() {}
     }
 
     /// Reports the live tri-state detection status without exposing the connection itself.
@@ -407,6 +461,9 @@ impl ConnectionSupervisor {
     pub async fn ready(&self) -> Result<(), RuntimeError> {
         let mut state = self.state.clone();
         loop {
+            if self.is_retiring() {
+                return Err(runtime_unavailable_because("agent supervisor is retiring"));
+            }
             match &*state.borrow_and_update() {
                 ConnectionState::Ready(_) => return Ok(()),
                 ConnectionState::Failing => {
@@ -428,6 +485,9 @@ impl ConnectionSupervisor {
 
     /// Returns the initialized shared connection or a stable degraded-runtime error.
     pub fn current(&self) -> Result<RuntimeConnection, RuntimeError> {
+        if self.is_retiring() {
+            return Err(runtime_unavailable_because("agent supervisor is retiring"));
+        }
         match self.state.borrow().clone() {
             ConnectionState::Ready(connection) => Ok(connection),
             ConnectionState::Starting | ConnectionState::Unavailable | ConnectionState::Failing => {
@@ -558,7 +618,7 @@ async fn run_supervisor<H: AgentRuntimeHost>(context: SupervisorContext<H>) {
     loop {
         // A suspended supervisor never spawns: package replacement holds this flag while it
         // retires the version directory the plugin process keeps open as its working directory.
-        if is_agent_suspended(&suspended, &agent_ref) {
+        if !shutdown.is_empty() || is_agent_suspended(&suspended, &agent_ref) {
             let _ = state.send(ConnectionState::Unavailable);
             return;
         }

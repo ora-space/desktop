@@ -83,6 +83,16 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         self.inner.connections.suspend_plugin_agent(plugin_id);
     }
 
+    /// Waits for the previous supervisor to finish before changing the package directory.
+    pub async fn retire_plugin_agent(&self, plugin_id: &str) -> Result<(), crate::RuntimeError> {
+        timeout(
+            crate::limits::SESSION_SETUP_TIMEOUT,
+            self.inner.connections.retire_plugin_agent(plugin_id),
+        )
+        .await
+        .map_err(|_| crate::agent_timed_out("agent supervisor retirement timed out"))
+    }
+
     /// Lifts a supervisor suspension and drops the supervisor so the next reconciliation starts
     /// fresh against the package version that is now installed.
     pub fn resume_plugin_agent(&self, plugin_id: &str) {

@@ -1,24 +1,8 @@
 //! Public pack removal orchestration owns mutation admission and Agent runtime coordination.
-use super::Plugins;
-use crate::agent_runtime::AgentRuntimeManager;
+use super::{Plugins, SuspendedAgents};
 use crate::error::{BackendError, ErrorClassification};
 use ora_contracts::{EmptyErrorParams, PublicError, UninstallPackRequest, UninstallPackResponse};
 use ora_domain::PluginId;
-
-/// Resumes all suspended members even when an asynchronous request is cancelled.
-struct SuspendedPackAgents<'a> {
-    runtime: &'a AgentRuntimeManager,
-    members: Vec<String>,
-}
-
-impl Drop for SuspendedPackAgents<'_> {
-    fn drop(&mut self) {
-        for member in &self.members {
-            self.runtime.resume_plugin_agent(member);
-        }
-        self.runtime.sync_plugin_agents();
-    }
-}
 
 impl Plugins {
     /// Validates the confirmed plan while holding the pack and every surviving member key.
@@ -38,13 +22,11 @@ impl Plugins {
                 )
             })?;
         let removals = plan.confirmed_removals(&request)?;
-        let suspended = SuspendedPackAgents {
-            runtime: &self.agent_runtime,
-            members: removals.iter().map(|(id, _)| id.clone()).collect(),
-        };
-        for member_id in &suspended.members {
-            suspended.runtime.suspend_plugin_agent(member_id);
-        }
+        let suspended = SuspendedAgents::retire(
+            &self.agent_runtime,
+            removals.iter().map(|(id, _)| id.clone()).collect(),
+        )
+        .await?;
         let outcome = self
             .host
             .execute_pack_uninstall(&request.pack_id, plan, removals)
