@@ -842,6 +842,25 @@ impl EventTextRecorder {
         }
     }
 
+    /// Retains the redacted production probe events in CI output if a fixture assertion fails.
+    fn with_recorded_probe_failure_diagnostics<R>(&self, action: impl FnOnce() -> R) -> R {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ora_logging::with_recorded_trace_logging(self.layer(), action)
+        }));
+        match result {
+            Ok(value) => value,
+            Err(panic) => {
+                let probe_events: Vec<_> = self
+                    .events()
+                    .into_iter()
+                    .filter(|event| event.fields.contains("host MCP health probe"))
+                    .collect();
+                eprintln!("Host MCP probe events before failure: {probe_events:#?}");
+                std::panic::resume_unwind(panic)
+            }
+        }
+    }
+
     fn events(&self) -> Vec<RecordedEvent> {
         self.events.lock().expect("recorded events lock").clone()
     }
@@ -994,6 +1013,15 @@ fn fake_mcp_stdio_server() {
             }
         }
     }
+    let started = Instant::now();
+    let trace_stage = |stage: &str| {
+        eprintln!(
+            "fixture pid={} stage={stage} elapsed_ms={}",
+            std::process::id(),
+            started.elapsed().as_millis()
+        );
+    };
+    trace_stage("started");
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
     let stdout = std::io::stdout();
@@ -1002,6 +1030,7 @@ fn fake_mcp_stdio_server() {
     loop {
         line.clear();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            trace_stage("stdin_closed");
             return;
         }
         let id = match line.find("\"id\":") {
@@ -1019,6 +1048,7 @@ fn fake_mcp_stdio_server() {
             None => "1".to_string(),
         };
         if line.contains("\"method\":\"initialize\"") {
+            trace_stage("initialize_received");
             if mode == "hold" {
                 // This control connection proves the child read initialize and deliberately
                 // stopped short of answering. Its own deadline bounds a failed shutdown test.
@@ -1037,6 +1067,7 @@ fn fake_mcp_stdio_server() {
                 "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{{}}}}}}"
             );
         } else if line.contains("\"method\":\"tools/list\"") {
+            trace_stage("tools_list_received");
             let _ = writeln!(
                 out,
                 "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"tools\":[]}}}}"
@@ -1049,7 +1080,8 @@ fn fake_mcp_stdio_server() {
 /// A runnable, well-behaved MCP imported through the product path reports Host `Healthy`.
 #[test]
 fn healthy_stdio_mcp_imports_as_healthy() {
-    ora_logging::with_trace_logging(|| {
+    let recorder = EventTextRecorder::default();
+    recorder.with_recorded_probe_failure_diagnostics(|| {
         let temporary = TempDir::new().expect("temp directory");
         let pool = test_pool(temporary.path());
         let (plugins, _hub) = test_plugins(temporary.path(), &pool);
@@ -1097,7 +1129,8 @@ fn healthy_stdio_mcp_imports_as_healthy() {
 /// Closing the runtime during a real card probe must stop its child even if the plugin host survives.
 #[test]
 fn runtime_shutdown_closes_inflight_stdio_probe() {
-    ora_logging::with_trace_logging(|| {
+    let recorder = EventTextRecorder::default();
+    recorder.with_recorded_probe_failure_diagnostics(|| {
         let temporary = TempDir::new().expect("temp directory");
         let pool = test_pool(temporary.path());
         let (plugins, _hub) = test_plugins(temporary.path(), &pool);
@@ -1182,7 +1215,8 @@ fn runtime_shutdown_closes_inflight_stdio_probe() {
 /// Saving a complete configuration starts the server exactly once and never retries on its own.
 #[test]
 fn save_probes_exactly_once_without_automatic_retry() {
-    ora_logging::with_trace_logging(|| {
+    let recorder = EventTextRecorder::default();
+    recorder.with_recorded_probe_failure_diagnostics(|| {
         let temporary = TempDir::new().expect("temp directory");
         let pool = test_pool(temporary.path());
         let (plugins, _hub) = test_plugins(temporary.path(), &pool);
@@ -1453,7 +1487,7 @@ fn card_and_manual_healthy_probes_log_results_without_session_id() {
     let pool = test_pool(temporary.path());
     let (plugins, _hub) = test_plugins(temporary.path(), &pool);
     let recorder = EventTextRecorder::default();
-    ora_logging::with_recorded_trace_logging(recorder.layer(), || {
+    recorder.with_recorded_probe_failure_diagnostics(|| {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1531,8 +1565,8 @@ fn save_and_manual_stdio_failures_log_redacted_diagnostics_and_keep_dtos_clean()
     let recorder = EventTextRecorder::default();
     let mut published_events = Vec::new();
 
-    let (installed_json, listed_json, probed_json) =
-        ora_logging::with_recorded_trace_logging(recorder.layer(), || {
+    let (installed_json, listed_json, probed_json) = recorder
+        .with_recorded_probe_failure_diagnostics(|| {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
