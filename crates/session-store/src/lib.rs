@@ -7,18 +7,31 @@
 //! `projects/`). Stores belong to the agent that wrote them: this crate never
 //! creates, mutates, or locks those files.
 
+mod cache_clock;
 mod claude;
 mod codeagent;
+mod flight;
 mod fs_util;
 mod json;
 mod opencode;
 mod pi;
+mod reader;
+mod snapshot;
 mod sqlite;
 mod timestamp;
+mod transcript_budget;
+mod transcript_cache;
+mod transcript_page;
 
+pub use cache_clock::{NativeSessionClock, SystemCacheClock};
+pub use reader::{NativeSessionReader, NativeSessionReaderConfig};
+pub use snapshot::SnapshotCachePolicy;
 pub use timestamp::cmp_optional_timestamp;
+pub use transcript_budget::TranscriptLimits;
+pub use transcript_cache::TranscriptCachePolicy;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -40,8 +53,35 @@ pub const MAX_LIST_SESSIONS: usize = 2000;
 /// Hard cap on bytes read from one JSONL file for a transcript: the tail window (root ADR D6).
 pub const MAX_TRANSCRIPT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Hard cap on bytes read by one multi-file JSONL transcript request (follow-up ADR D1).
+pub const MAX_TRANSCRIPT_SESSION_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Hard cap on the summed source-byte charge retained in the transcript cache (follow-up D2).
+pub const MAX_TRANSCRIPT_CACHE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Idle expiry of a transcript-cache entry since its last hit or write (follow-up D2).
+pub const TRANSCRIPT_CACHE_IDLE_TTL: Duration = Duration::from_secs(30);
+
+/// Absolute expiry of a transcript-cache entry since it was written; hits never extend it.
+pub const TRANSCRIPT_CACHE_ABSOLUTE_TTL: Duration = Duration::from_secs(120);
+
 /// Hard cap on the combined main-database + WAL size copied into a private snapshot (root ADR D6).
 pub const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Directory name of the Ora-owned snapshot subtree under the user's cache directory.
+pub const SNAPSHOT_ROOT_DIRECTORY_NAME: &str = "native-session-snapshots";
+
+/// Maximum number of cached OpenCode snapshots (follow-up D3).
+pub const SNAPSHOT_CACHE_MAX_ENTRIES: usize = 4;
+
+/// Idle expiry of a cached OpenCode snapshot since its last reuse (follow-up D3).
+pub const SNAPSHOT_CACHE_IDLE_TTL: Duration = Duration::from_secs(15);
+
+/// Absolute expiry of a cached OpenCode snapshot since its copy; hits never extend it.
+pub const SNAPSHOT_CACHE_ABSOLUTE_TTL: Duration = Duration::from_secs(60);
+
+/// Active sweep period for transcript-cache and snapshot-cache expiry (both ADRs specify 5 s).
+pub const NATIVE_SESSION_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Hard cap on list-metadata scanning of one JSONL session file: a head and a tail window of
 /// [`MAX_LIST_SCAN_WINDOW_BYTES`] each (root ADR D6). Identity columns come from the head,
@@ -319,22 +359,6 @@ pub struct SessionListRead {
     pub truncated: bool,
     /// Why older sessions were dropped when `truncated` is true.
     pub truncation_reason: Option<ListTruncationReason>,
-}
-
-/// Formats one file's `(len, mtime_nanos)` fingerprint for transcript generation tokens.
-pub(crate) fn file_stamp(path: &Path) -> Result<String> {
-    // symlink_metadata: fingerprint the entry itself, never a link target outside the store.
-    let meta = std::fs::symlink_metadata(path).map_err(|source| SessionStoreError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    Ok(format!("{}:{mtime}", meta.len()))
 }
 
 /// Orders files by modification time, newest first, so a scan budget keeps the freshest files.

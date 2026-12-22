@@ -12,7 +12,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::{MAX_TRANSCRIPT_FILE_BYTES, SessionStoreError};
+use crate::SessionStoreError;
 
 /// A read-only handle on one JSONL file, tracking how many bytes have been consumed.
 pub(super) struct JsonlFile {
@@ -49,13 +49,6 @@ impl JsonlFile {
             reader: BufReader::new(file),
             tail_exhausted: false,
         })
-    }
-
-    /// Opens `path` for transcript reading under the byte cap (root ADR D6): files larger than
-    /// [`MAX_TRANSCRIPT_FILE_BYTES`] are read as a tail window starting at the first complete
-    /// line inside the window. Returns whether older bytes were dropped.
-    pub(super) fn open_capped(path: &Path) -> Result<(Self, bool, u64), SessionStoreError> {
-        Self::open_tail(path, MAX_TRANSCRIPT_FILE_BYTES)
     }
 
     /// Opens `path` as a tail window of at most `window_bytes`, starting at the first complete
@@ -169,6 +162,23 @@ impl JsonlFile {
             true,
             skipped,
         ))
+    }
+
+    /// Reports whether the open handle still has bytes past the current read position.
+    ///
+    /// Used when a caller's byte budget reaches exactly zero: an exact EOF is not truncation,
+    /// while a concurrently appended record leaves unread bytes and conservatively reports it.
+    pub(super) fn has_unread_bytes(&mut self, path: &Path) -> Result<bool, SessionStoreError> {
+        if self.tail_exhausted {
+            return Ok(false);
+        }
+        self.reader
+            .fill_buf()
+            .map(|buffer| !buffer.is_empty())
+            .map_err(|source| SessionStoreError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
     }
 
     /// Reports the file's current length from the open handle rather than the path, so an

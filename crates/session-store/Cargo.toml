@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 # Match ora-db's feature set so SQLite is compiled in instead of linking a system library.
 rusqlite = { workspace = true, features = ["bundled", "functions"] }
+ora-logging = { workspace = true }
 ora-utils = { path = "../utils", default-features = false }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -21,6 +22,12 @@ tempfile = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
 tracing = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Security", "Win32_Security_Authorization"] }
 
 [dev-dependencies]
 # `hooks` exposes the progress handler used by OpenCode's read-cost regression test.

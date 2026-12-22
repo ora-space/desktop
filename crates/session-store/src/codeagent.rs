@@ -40,6 +40,9 @@ mod transcript;
 
 use self::transcript::UsageByMessage;
 pub(super) use self::transcript::read_transcript;
+pub(crate) use self::transcript::{
+    collect_transcript_session, parse_collected_transcript, subagent_description,
+};
 
 /// Resolves the CodeAgentCLI data root the same way the CLI does: `$CODEAGENT3_CONFIG_DIR`,
 /// else `~/.cac`. Variables are read through `lookup` so tests can inject an environment.
