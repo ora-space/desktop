@@ -10,7 +10,7 @@ use ora_contracts::*;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::{
-    fs::File,
+    fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
     time::Duration,
@@ -42,6 +42,10 @@ async fn import(backend: &Backend, archive: &Path) -> Result<(), TestError> {
         })
         .await?;
     assert_eq!(imported.plugin_id, AGENT);
+    wait_until_ready(backend).await
+}
+
+async fn wait_until_ready(backend: &Backend) -> Result<(), TestError> {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if backend
@@ -59,6 +63,56 @@ async fn import(backend: &Backend, archive: &Path) -> Result<(), TestError> {
     .await?
 }
 
+fn start_count(package: &Path) -> Result<usize, TestError> {
+    Ok(fs::read_to_string(package.join("agent_start_calls.txt"))?
+        .lines()
+        .count())
+}
+
+async fn upgrade_and_abandon_request(
+    backend: &Backend,
+    archive: &Path,
+    old_package: &Path,
+    new_package: &Path,
+) -> Result<(), TestError> {
+    let gate = old_package.join("hold_agent_stop");
+    fs::write(&gate, "")?;
+    let plugins = backend.plugins();
+    let request = ImportPluginRequest {
+        path: archive.to_string_lossy().into_owned(),
+        hook_execution_acknowledged: false,
+    };
+    let task = tokio::spawn(async move { plugins.import(request).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !old_package.join("agent_stop_calls.txt").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    let competing = backend
+        .plugins()
+        .uninstall(UninstallPluginRequest {
+            plugin_id: AGENT.into(),
+            data_disposition: PluginDataDisposition::Delete,
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .err()
+        .ok_or("abandoned import released mutation admission before retirement completed")?;
+    assert_eq!(competing.public_error().code(), "plugin_operation_busy");
+    fs::remove_file(gate)?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !new_package.join("agent_start_calls.txt").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    wait_until_ready(backend).await?;
+    Ok(())
+}
+
 async fn wait_for_prompt(package: &Path) -> Result<(), TestError> {
     tokio::time::timeout(Duration::from_secs(5), async {
         while !acp_calls(package)
@@ -74,6 +128,15 @@ async fn wait_for_prompt(package: &Path) -> Result<(), TestError> {
 
 #[test]
 fn active_local_agent_upgrade_uses_only_the_new_package_generation() -> Result<(), TestError> {
+    check_local_upgrade(false)
+}
+
+#[test]
+fn abandoned_local_agent_upgrade_keeps_admission_until_replacement() -> Result<(), TestError> {
+    check_local_upgrade(true)
+}
+
+fn check_local_upgrade(abandon_request: bool) -> Result<(), TestError> {
     run_case(async {
         let setup = DesktopTestSetup::new()?;
         let unrelated = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
@@ -88,6 +151,8 @@ fn active_local_agent_upgrade_uses_only_the_new_package_generation() -> Result<(
             .join("plugins/installed/local/versioned-fixture-agent");
         let old_package = root.join("1.0.0");
         let new_package = root.join("2.0.0");
+        let old_starts = start_count(&old_package)?;
+        let unrelated_starts = start_count(&unrelated)?;
         let graph = single_agent_graph(json!({
             "executor": {"agentCli": AGENT, "modelId":"anthropic/claude-sonnet-4"},
             "prompt":"[hold-for-cancel]"
@@ -148,7 +213,11 @@ fn active_local_agent_upgrade_uses_only_the_new_package_generation() -> Result<(
                 .any(|agent| agent.agent_ref == AGENT && agent.status == AgentStatus::Ready)
         );
 
-        import(&backend, &new_archive).await?;
+        if abandon_request {
+            upgrade_and_abandon_request(&backend, &new_archive, &old_package, &new_package).await?;
+        } else {
+            import(&backend, &new_archive).await?;
+        }
         let installed = backend
             .plugins()
             .list_installed(ListInstalledPluginsRequest {})?
@@ -182,6 +251,9 @@ fn active_local_agent_upgrade_uses_only_the_new_package_generation() -> Result<(
             1
         );
         assert!(acp_calls(&unrelated).is_empty());
+        assert_eq!(start_count(&old_package)?, old_starts);
+        assert_eq!(start_count(&unrelated)?, unrelated_starts);
+        assert_eq!(start_count(&new_package)?, 1);
         assert!(
             backend
                 .agent_runtime()
