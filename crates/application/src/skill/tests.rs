@@ -611,13 +611,15 @@ fn list_reports_unknown_for_unreadable_packages_without_failing_the_list() {
     let storage = Rc::new(FakeSkillStorage::with_manifest("kept", "Kept"));
     storage.make_unreadable("review");
 
-    let listed = ListSkillsHandler::new(
-        repository.clone(),
-        storage.clone(),
-        PluginOriginCatalog::UNTRACKED,
-    )
-    .handle(ListSkillsRequest {})
-    .unwrap();
+    let (listed, logged) = ora_logging::capture_trace_logging(|| {
+        ListSkillsHandler::new(
+            repository.clone(),
+            storage.clone(),
+            PluginOriginCatalog::UNTRACKED,
+        )
+        .handle(ListSkillsRequest {})
+        .unwrap()
+    });
 
     assert_eq!(
         listed
@@ -630,6 +632,17 @@ fn list_reports_unknown_for_unreadable_packages_without_failing_the_list() {
             ("kept", ora_contracts::SkillAvailability::Available),
         ]
     );
+    let warning = logged
+        .lines()
+        .find(|line| {
+            line.contains(
+                "failed to read skill package manifest; treating skill availability as unknown",
+            )
+        })
+        .unwrap_or_else(|| panic!("missing read-failure warning: {logged}"));
+    assert!(warning.contains(" WARN "), "{logged}");
+    assert!(warning.contains("skill_id=skill-1"), "{logged}");
+    assert!(warning.contains("skill_name=review"), "{logged}");
 }
 
 #[test]
@@ -642,19 +655,107 @@ fn list_observation_excludes_unreadable_packages() {
     storage.make_unreadable("review");
     let observed = Rc::new(RefCell::new(Vec::new()));
 
-    ListSkillsHandler::new(
-        repository.clone(),
-        storage.clone(),
-        PluginOriginCatalog::UNTRACKED,
-    )
-    .handle_observed(ListSkillsRequest {}, |available| {
-        observed
-            .borrow_mut()
-            .extend(available.iter().map(|skill| skill.name.clone()));
-    })
-    .unwrap();
+    ora_logging::with_trace_logging(|| {
+        ListSkillsHandler::new(
+            repository.clone(),
+            storage.clone(),
+            PluginOriginCatalog::UNTRACKED,
+        )
+        .handle_observed(ListSkillsRequest {}, |available| {
+            observed
+                .borrow_mut()
+                .extend(available.iter().map(|skill| skill.name.clone()));
+        })
+        .unwrap();
+    });
 
     assert_eq!(observed.borrow().clone(), vec!["kept".to_string()]);
+}
+
+#[test]
+fn create_rejects_unreadable_same_name_package_without_overwriting_it() {
+    let original = skill("skill-1", "review", "Reviews", 1, 1, false);
+    let repository = Rc::new(FakeSkillRepository::with_skills(vec![original.clone()]));
+    let storage = Rc::new(FakeSkillStorage::with_manifest("review", "Reviews"));
+    storage.make_unreadable("review");
+    let original_manifest = storage.manifest("review");
+
+    let error = CreateSkillHandler::new(
+        repository.clone(),
+        storage.clone(),
+        FixedSkillIdGenerator,
+        FixedClock(4),
+    )
+    .handle(CreateSkillRequest {
+        name: "review".to_string(),
+        description: "Replacement".to_string(),
+        content: Some("# Replacement".to_string()),
+    })
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        ApplicationError::SkillStorage {
+            source: SkillStorageError::OperationFailed {
+                message: "fake unreadable package: review".to_string(),
+            },
+        }
+    );
+    assert_eq!(repository.skills.borrow().clone(), vec![original]);
+    assert_eq!(storage.manifest("review"), original_manifest);
+    assert!(storage.staged.borrow().is_empty());
+}
+
+#[test]
+fn update_rejects_unreadable_package_without_overwriting_it() {
+    let original = skill("skill-1", "review", "Reviews", 10, 20, false);
+    let repository = Rc::new(FakeSkillRepository::with_skills(vec![original.clone()]));
+    let storage = Rc::new(FakeSkillStorage::with_manifest("review", "Reviews"));
+    storage.make_unreadable("review");
+    let original_manifest = storage.manifest("review");
+
+    let error = UpdateSkillHandler::new(repository.clone(), storage.clone(), FixedClock(30))
+        .handle(UpdateSkillRequest {
+            skill_id: "skill-1".to_string(),
+            name: "review".to_string(),
+            description: "Updated".to_string(),
+            content: Some("# Updated".to_string()),
+        })
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        ApplicationError::SkillStorage {
+            source: SkillStorageError::OperationFailed {
+                message: "fake unreadable package: review".to_string(),
+            },
+        }
+    );
+    assert_eq!(repository.skills.borrow().clone(), vec![original]);
+    assert_eq!(storage.manifest("review"), original_manifest);
+    assert!(storage.staged.borrow().is_empty());
+}
+
+#[test]
+fn delete_accepts_an_unreadable_package() {
+    let repository = Rc::new(FakeSkillRepository::with_skills(vec![skill(
+        "skill-1", "review", "Reviews", 10, 20, false,
+    )]));
+    let storage = Rc::new(FakeSkillStorage::with_manifest("review", "Reviews"));
+    storage.make_unreadable("review");
+
+    let response = DeleteSkillHandler::new(repository.clone(), storage.clone(), FixedClock(30))
+        .handle(DeleteSkillRequest {
+            skill_id: "skill-1".to_string(),
+        })
+        .unwrap();
+
+    assert_eq!(response.skill_id, "skill-1");
+    assert_eq!(
+        repository.skills.borrow().clone(),
+        vec![skill("skill-1", "review", "Reviews", 10, 30, true)]
+    );
+    assert!(!storage.formal_exists("review"));
 }
 
 #[test]

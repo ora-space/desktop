@@ -68,6 +68,8 @@ mod rollback_tree_order_tests;
 #[cfg(test)]
 mod run_end_tests;
 #[cfg(test)]
+mod scoped_ledger_round_tests;
+#[cfg(test)]
 mod scoped_verdict_gates_tests;
 pub(crate) mod script;
 #[cfg(test)]

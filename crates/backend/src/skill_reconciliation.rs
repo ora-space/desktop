@@ -995,10 +995,18 @@ mod tests {
         }
         let _restore_perms = RestorePerms(stray.clone());
 
-        ora_logging::with_trace_logging(|| {
+        let ((), logged) = ora_logging::capture_trace_logging(|| {
             reconcile_skill_storage(&pool(&temp.path().join("ora.sqlite3")), &skills_root).unwrap();
         });
 
+        let warning = logged
+            .lines()
+            .find(|line| {
+                line.contains("leaving untracked skill package in place after a read failure")
+            })
+            .unwrap_or_else(|| panic!("missing read-failure warning: {logged}"));
+        assert!(warning.contains(" WARN "), "{logged}");
+        assert!(warning.contains("skill_name=\"stray\""), "{logged}");
         // The unreadable package stays; unrelated leftovers are still reclaimed.
         assert!(stray.is_dir());
         assert!(!skills_root.join("orphan").exists());
@@ -1040,10 +1048,21 @@ mod tests {
         }
         let _restore_perms = RestorePerms(locked.clone());
 
-        ora_logging::with_trace_logging(|| {
+        let ((), logged) = ora_logging::capture_trace_logging(|| {
             reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap();
         });
 
+        let warning = logged
+            .lines()
+            .find(|line| {
+                line.contains(
+                    "skill package could not be read; keeping its catalog row and directory",
+                )
+            })
+            .unwrap_or_else(|| panic!("missing read-failure warning: {logged}"));
+        assert!(warning.contains(" WARN "), "{logged}");
+        assert!(warning.contains("skill_id=\"skill-1\""), "{logged}");
+        assert!(warning.contains("skill_name=\"locked-dir\""), "{logged}");
         assert!(
             repository
                 .find_skill_by_name(&Namespace::local(), "locked-dir")
