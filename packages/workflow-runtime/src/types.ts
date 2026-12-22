@@ -223,7 +223,7 @@ export interface WorkflowAgentCompletion {
 /** Transport-neutral execution contract for an Agent node. */
 export interface WorkflowAgentConfig {
   /** Shape version; declaring `completion` or `completionSignal` requires version 4. */
-  schemaVersion: 3 | 4 | 5 | 6 | 7;
+  schemaVersion: 3 | 4 | 5 | 6 | 7 | 8;
   failureBlock?: { criteria: string } | null;
   executor: {
     agentCli: string;

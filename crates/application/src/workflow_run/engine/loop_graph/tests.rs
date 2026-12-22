@@ -27,9 +27,9 @@ fn snapshot() -> Value {
     })
 }
 
-/// Automatic task verdict gates are rejected inside both round and foreach containers.
+/// Automatic scoped verdict gates require version 8 in either container.
 #[test]
-fn task_verdict_rejects_gate_in_loop_and_foreach_members() {
+fn scoped_task_verdict_requires_v8_in_loop_and_foreach_members() {
     let mut loop_graph = snapshot();
     let agent = &mut loop_graph["nodes"][3]["data"]["agentConfig"];
     agent["schemaVersion"] = json!(5);
@@ -43,13 +43,35 @@ fn task_verdict_rejects_gate_in_loop_and_foreach_members() {
         ],
         "edges":[{"source":"start","target":"iter"},{"source":"iter","target":"fix"},{"source":"iter","target":"out"}]
     });
-    for graph in [loop_graph, foreach_graph] {
+    for mut graph in [loop_graph, foreach_graph] {
         let error = WorkflowGraph::parse(&graph.to_string()).unwrap_err();
         assert!(
             error
                 .to_string()
-                .contains("failureBlock is only supported outside containers"),
+                .contains("failureBlock requires agentConfig.schemaVersion 8"),
             "{error}"
+        );
+        let agent = graph["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|node| node["data"]["kind"] == "agent")
+            .unwrap();
+        agent["data"]["agentConfig"]["schemaVersion"] = json!(8);
+        assert!(WorkflowGraph::parse(&graph.to_string()).is_ok());
+        let config = &mut graph["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|node| node["data"]["kind"] == "agent")
+            .unwrap()["data"]["agentConfig"];
+        config["interactive"] = json!(true);
+        config["completionSignal"] = json!("agent");
+        let error = WorkflowGraph::parse(&graph.to_string()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("interactive failureBlock is only supported outside containers")
         );
     }
 }

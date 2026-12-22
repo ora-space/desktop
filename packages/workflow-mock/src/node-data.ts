@@ -79,7 +79,7 @@ export interface WorkflowAgentCompletion {
 /** Stores the execution contract for an Agent node without relying on display labels. */
 export interface WorkflowAgentConfig {
   /** Shape version; version 4 adds completion fields, 5 failureBlock, 6 node handoff. */
-  schemaVersion: 3 | 4 | 5 | 6 | 7;
+  schemaVersion: 3 | 4 | 5 | 6 | 7 | 8;
   failureBlock?: { criteria: string } | null;
   executor: {
     agentCli: string;

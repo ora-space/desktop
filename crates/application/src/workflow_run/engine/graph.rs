@@ -348,8 +348,8 @@ fn into_global_variables(
 
 impl WorkflowGraph {
     /// Parses one scope after container membership and cross-scope edges have been validated.
-    pub(super) fn parse_flat(source: &str) -> Result<Self, GraphError> {
-        let graph = Self::parse_flat_without_derived_validation(source)?;
+    pub(super) fn parse_flat(source: &str, in_loop: bool) -> Result<Self, GraphError> {
+        let graph = Self::parse_flat_without_derived_validation(source, in_loop)?;
         variable_pool::validate_derived_declarations(&graph)?;
         Ok(graph)
     }
@@ -358,7 +358,10 @@ impl WorkflowGraph {
     ///
     /// Scoped graphs call this for the root scope so Loop bodies can be attached before
     /// `validate_derived_declarations` resolves outer references to Loop named outputs.
-    pub(super) fn parse_flat_without_derived_validation(source: &str) -> Result<Self, GraphError> {
+    pub(super) fn parse_flat_without_derived_validation(
+        source: &str,
+        in_loop: bool,
+    ) -> Result<Self, GraphError> {
         let envelope: ReactFlowEnvelope =
             serde_json::from_str(source).map_err(|_| GraphError::InvalidJson)?;
         let wire_nodes = envelope.nodes.ok_or(GraphError::MissingNodes)?;
@@ -414,7 +417,13 @@ impl WorkflowGraph {
                     },
                     agent_config: data
                         .agent_config
-                        .map(|wire| wire.into_model(&id, node_type == NodeType::Agent))
+                        .map(|wire| {
+                            wire.into_model(
+                                &id,
+                                node_type == NodeType::Agent,
+                                in_loop || wire_node.parent_id.is_some(),
+                            )
+                        })
                         .transpose()?,
                     condition_config: match node_type {
                         NodeType::Condition => {
@@ -463,16 +472,6 @@ impl WorkflowGraph {
                         ),
                     }
                 })?;
-            }
-            if node
-                .agent_config
-                .as_ref()
-                .is_some_and(|config| config.failure_block_criteria.is_some())
-                && (wire_node.parent_id.is_some())
-            {
-                return Err(GraphError::InvalidNode {
-                    reason: format!("node {id} failureBlock is only supported outside containers"),
-                });
             }
             containment.push((
                 id.clone(),

@@ -19,7 +19,7 @@ export function WorkflowAgentFailureBlockField({
   const { t } = useTranslation();
   const id = useId();
   const block = config.failureBlock;
-  const unavailable = inContainer;
+  const unavailable = inContainer && config.interactive === true;
   const [strategyChanged, setStrategyChanged] = useState(false);
   const invalid =
     block != null &&
@@ -36,7 +36,10 @@ export function WorkflowAgentFailureBlockField({
       failureBlock,
       ...(changeStrategy ? { completionSignal: "agent" as const } : {}),
     };
-    onChange({ ...next, schemaVersion: workflowAgentConfigVersion(next) });
+    onChange({
+      ...next,
+      schemaVersion: workflowAgentConfigVersion(next, inContainer),
+    });
   }
 
   return (

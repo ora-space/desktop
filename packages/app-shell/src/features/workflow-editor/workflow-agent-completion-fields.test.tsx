@@ -91,6 +91,31 @@ describe("Agent completion files", () => {
     expect(persistedConfig()).toMatchObject({ schemaVersion: 4, completion });
   });
 
+  it("enables a scoped automatic verdict with v8 and removes the gate with version fallback", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    render(
+      <Harness
+        node={{
+          ...agentNode({ interactive: false, schemaVersion: 3 }),
+          parentId: "iteration",
+        }}
+      />,
+    );
+    const gate = screen.getByRole("switch", {
+      name: "Block the workflow if the task fails its criteria",
+    });
+    await user.click(gate);
+    await user.type(screen.getByLabelText("Success criteria"), "Checks pass");
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 8,
+      failureBlock: { criteria: "Checks pass" },
+    });
+    await user.click(gate);
+    expect(persistedConfig()).not.toHaveProperty("failureBlock");
+    expect(persistedConfig().schemaVersion).toBe(3);
+  });
+
   it("enables interactive verdicts with an explicit agent signal and preserves handoff on removal", async () => {
     await appI18n.changeLanguage("en-US");
     const user = userEvent.setup();
@@ -252,11 +277,7 @@ describe("Agent completion files", () => {
   it("keeps version 6 on a handoff node when the interactive completion policy changes", async () => {
     await appI18n.changeLanguage("en-US");
     const user = userEvent.setup();
-    render(
-      <Harness
-        node={agentNode({ schemaVersion: 6, handoff: true })}
-      />,
-    );
+    render(<Harness node={agentNode({ schemaVersion: 6, handoff: true })} />);
 
     const toggle = document.getElementById(
       "workflow-agent-auto-accept-completion",
@@ -274,11 +295,7 @@ describe("Agent completion files", () => {
   it("keeps version 6 on a node that still carries handoff: false", async () => {
     await appI18n.changeLanguage("en-US");
     const user = userEvent.setup();
-    render(
-      <Harness
-        node={agentNode({ schemaVersion: 6, handoff: false })}
-      />,
-    );
+    render(<Harness node={agentNode({ schemaVersion: 6, handoff: false })} />);
 
     const toggle = document.getElementById(
       "workflow-agent-auto-accept-completion",

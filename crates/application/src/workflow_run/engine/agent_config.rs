@@ -262,6 +262,7 @@ impl WireAgentConfig {
         self,
         node_id: &str,
         is_agent: bool,
+        in_container: bool,
     ) -> Result<AgentConfig, GraphError> {
         let schema_version = parse_schema_version(node_id, self.schema_version.as_ref())?;
         let handoff = match self.handoff {
@@ -317,7 +318,12 @@ impl WireAgentConfig {
         let failure_block_criteria = self
             .failure_block
             .map(|value| {
-                let required_version = if self.interactive == Some(true) { 7 } else { 5 };
+                if in_container && self.interactive == Some(true) {
+                    return Err(GraphError::InvalidNode {
+                        reason: format!("node {node_id} interactive failureBlock is only supported outside containers"),
+                    });
+                }
+                let required_version = if in_container { 8 } else if self.interactive == Some(true) { 7 } else { 5 };
                 if schema_version.unwrap_or_default() < required_version {
                     return Err(GraphError::InvalidNode {
                         reason: format!(
@@ -441,13 +447,13 @@ fn parse_schema_version(
     })?;
     let version = u32::try_from(version).map_err(|_| GraphError::InvalidNode {
         reason: format!(
-            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 7"
+            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 8"
         ),
     })?;
-    if !(3..=7).contains(&version) {
+    if !(3..=8).contains(&version) {
         return Err(GraphError::InvalidNode {
             reason: format!(
-                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 7"
+                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 8"
             ),
         });
     }
@@ -1033,7 +1039,8 @@ mod tests {
                 "{error}"
             );
         }
-        assert!(parse_config(json!({ "schemaVersion": 8 })).is_err());
+        assert!(parse_config(json!({ "schemaVersion": 8 })).is_ok());
+        assert!(parse_config(json!({ "schemaVersion": 9 })).is_err());
     }
 
     /// Only handoff-enabled Agent nodes declare `{node}.handoff` with the 1500-character bound.
