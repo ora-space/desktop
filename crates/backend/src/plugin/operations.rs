@@ -32,6 +32,37 @@ mod tests;
 
 use workflow_import_log::{WorkflowImportOperation, log_local_import, log_marketplace_import};
 
+/// Keeps supervision suspended through package mutation and reconciles on every exit path.
+struct SuspendedAgents<'a> {
+    runtime: &'a AgentRuntimeManager,
+    members: Vec<String>,
+}
+
+impl<'a> SuspendedAgents<'a> {
+    async fn retire(
+        runtime: &'a AgentRuntimeManager,
+        members: Vec<String>,
+    ) -> Result<Self, BackendError> {
+        let guard = Self { runtime, members };
+        for member in &guard.members {
+            runtime.suspend_plugin_agent(member);
+        }
+        for member in &guard.members {
+            runtime.retire_plugin_agent(member).await?;
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for SuspendedAgents<'_> {
+    fn drop(&mut self) {
+        for member in &self.members {
+            self.runtime.resume_plugin_agent(member);
+        }
+        self.runtime.sync_plugin_agents();
+    }
+}
+
 /// Renders one lifecycle level state in the closed wire vocabulary.
 fn plugin_log_level_response(
     plugin_id: String,
@@ -317,7 +348,8 @@ impl Plugins {
             ));
         }
         let plugin_id = request.plugin_id.clone();
-        self.agent_runtime.suspend_plugin_agent(&plugin_id);
+        let suspended =
+            SuspendedAgents::retire(&self.agent_runtime, vec![plugin_id.clone()]).await?;
         // Deinitialization runs before the package is removed, and only when the user authorized
         // it: the command is the package's own program, and it can only run while the package is
         // still on disk. A Hook whose command fails still uninstalls (D8).
@@ -325,7 +357,7 @@ impl Plugins {
             self.host.deinitialize_installed_hook(&plugin_id).await;
         }
         let result = self.host.uninstall(request).await;
-        self.agent_runtime.resume_plugin_agent(&plugin_id);
+        drop(suspended);
         let response = result?;
         // The package is gone, so no identity of it may keep presenting health.
         if let Ok(plugin_id) = PluginId::parse(&plugin_id) {
@@ -430,9 +462,10 @@ impl Plugins {
         let _mutation = self.begin_mutation(vec![request.plugin_id.clone()])?;
         let plugin_id = request.plugin_id.clone();
         let acknowledged = request.hook_execution_acknowledged;
-        self.agent_runtime.suspend_plugin_agent(&plugin_id);
+        let suspended =
+            SuspendedAgents::retire(&self.agent_runtime, vec![plugin_id.clone()]).await?;
         let result = self.host.update(request).await;
-        self.agent_runtime.resume_plugin_agent(&plugin_id);
+        drop(suspended);
         let response = result?;
         // The exact package version is part of the health identity, so the replaced version's
         // result is dropped before the new version is probed once.
@@ -458,9 +491,10 @@ impl Plugins {
         let _mutation = self.begin_mutation(vec![request.plugin_id.clone()])?;
         let plugin_id = request.plugin_id.clone();
         let acknowledged = request.hook_execution_acknowledged;
-        self.agent_runtime.suspend_plugin_agent(&plugin_id);
+        let suspended =
+            SuspendedAgents::retire(&self.agent_runtime, vec![plugin_id.clone()]).await?;
         let result = self.host.update_with_progress(request, progress).await;
-        self.agent_runtime.resume_plugin_agent(&plugin_id);
+        drop(suspended);
         let response = result?;
         if let Ok(plugin_id) = PluginId::parse(&plugin_id) {
             self.refresh_mcp_health(plugin_id);

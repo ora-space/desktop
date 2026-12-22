@@ -410,7 +410,7 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
             .ok_or_else(crate::support::runtime_unavailable)?;
         connections.suspend_plugin_agent(&plugin.to_string());
         session_mcp
-            .replace_after_retirement(connections.retire_mcp_agent(&plugin.to_string()))
+            .replace_after_retirement(connections.retire_plugin_agent(&plugin.to_string()))
             .await?;
         connections.resume_plugin_agent(&plugin.to_string());
         connections.sync_plugin_agents();
