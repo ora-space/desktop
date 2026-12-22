@@ -124,7 +124,7 @@ impl GitRunner for CliGitRunner {
             "git",
             command,
             Some((max_stdout_bytes, max_stderr_bytes)),
-            None,
+            command.time_limit,
             StdoutFormat::StrictText,
         )
     }

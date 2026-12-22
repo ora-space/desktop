@@ -449,6 +449,61 @@ fn restored_file_preview_refuses_invalid_utf8() {
     );
 }
 
+/// Real Git smudge filters run during preview. A noisy or stalled filter must fail within the
+/// same bounded read contract and leave both the worktree entry and the index untouched.
+#[test]
+fn restored_file_preview_bounds_filter_diagnostics_and_time() {
+    let scaffold = TestScaffold::new("checkpoint-filter-bounds").unwrap();
+    seed_repository(&scaffold);
+    std::fs::write(
+        scaffold.repo_path().join(".gitattributes"),
+        "entry.txt filter=preview\n",
+    )
+    .unwrap();
+    std::fs::write(scaffold.repo_path().join("entry.txt"), "original\n").unwrap();
+    scaffold.stage_all_and_commit("seed entry").unwrap();
+    let (git, worktree) = runtime_worktree(&scaffold);
+    let checkpoint = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "filter-bounds",
+            message: "filter bounds",
+        })
+        .unwrap();
+    let entry = scaffold.repo_path().join("entry.txt");
+    std::fs::write(&entry, "current\n").unwrap();
+    let index = std::fs::read(scaffold.repo_path().join(".git/index")).unwrap();
+    scaffold
+        .run_git([
+            "config",
+            "filter.preview.smudge",
+            "i=0; while test $i -lt 500; do printf 1234567890 >&2; i=$((i+1)); done; cat",
+        ])
+        .unwrap();
+    assert!(matches!(
+        git.read_restored_file(&worktree, &checkpoint.commit_oid, "entry.txt", 64),
+        Err(gitlancer::GitlancerError::Exec(
+            gitlancer::GitExecError::OutputTooLarge {
+                stream: "stderr",
+                limit: 4096
+            }
+        ))
+    ));
+    scaffold
+        .run_git(["config", "filter.preview.smudge", "sleep 12; cat"])
+        .unwrap();
+    let started = std::time::Instant::now();
+    assert!(
+        matches!(git.read_restored_file(&worktree, &checkpoint.commit_oid, "entry.txt", 64), Err(gitlancer::GitlancerError::Exec(gitlancer::GitExecError::OutputReadFailed { source, .. })) if source.kind() == std::io::ErrorKind::TimedOut)
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(12));
+    assert_eq!(std::fs::read_to_string(entry).unwrap(), "current\n");
+    assert_eq!(
+        std::fs::read(scaffold.repo_path().join(".git/index")).unwrap(),
+        index
+    );
+}
+
 /// Restore rejects traversal and absolute paths before touching the worktree.
 #[test]
 fn restore_paths_rejects_parent_and_absolute_paths() {
