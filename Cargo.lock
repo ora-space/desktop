@@ -4385,6 +4385,8 @@ dependencies = [
 name = "ora-session-store"
 version = "0.0.0"
 dependencies = [
+ "libc",
+ "ora-logging",
  "ora-utils",
  "pretty_assertions",
  "rusqlite",
@@ -4395,6 +4397,7 @@ dependencies = [
  "time",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

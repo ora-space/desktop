@@ -3,27 +3,38 @@
 //! OpenCode keeps its database in WAL mode while the CLI is running. Opening that file normally
 //! would create `-shm` sidecars and could fail with `SQLITE_BUSY` across a WSL share. The
 //! connection here is therefore opened with `immutable=1`, which takes no locks and writes
-//! nothing, when there is no pending WAL; otherwise the database and its WAL are copied to a
-//! private snapshot directory first, and that directory is removed as soon as the connection
-//! closes so a read never leaves a copy of the user's database behind (root ADR D3).
+//! nothing, when there is no pending WAL; otherwise the database and its WAL are copied to an
+//! owner-private snapshot inside the per-user Ora snapshot subtree, reused only for an identical
+//! source fingerprint, and cleaned up on invalidation, eviction, expiry, exit and next startup
+//! (root ADR D3 and the transcript/snapshot follow-up ADR).
 
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use rusqlite::Connection;
 
-use crate::{MAX_SNAPSHOT_BYTES, SessionStoreError};
+use crate::SessionStoreError;
+use crate::snapshot::{SnapshotDir, SnapshotManager};
 
-/// An open read-only connection plus the temporary snapshot backing it, if one was taken.
+/// An open read-only connection plus the private snapshot backing it, if one was taken.
 ///
 /// `connection` is declared before `_snapshot` so SQLite closes its file handles before the
-/// temporary directory can be removed on drop (required on Windows).
+/// snapshot directory's last shared owner can remove it on drop (required on Windows).
 pub(super) struct UntouchedConnection {
     connection: Connection,
-    /// Removed when dropped so snapshots never accumulate (root ADR D3).
-    _snapshot: Option<tempfile::TempDir>,
+    _snapshot: Option<Arc<SnapshotDir>>,
+}
+
+impl std::fmt::Debug for UntouchedConnection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("UntouchedConnection")
+            .field("has_snapshot", &self._snapshot.is_some())
+            .finish()
+    }
 }
 
 /// Full consistency fingerprint of a live SQLite database plus its WAL.
@@ -32,62 +43,92 @@ pub(super) struct UntouchedConnection {
 /// (`24..28`) and `version-valid-for` (`92..96`) as well as the 32-byte WAL header's magic
 /// (`0..4`), checkpoint sequence (`12..16`), salt-1 (`16..20`), and salt-2 (`20..24`). A
 /// checkpoint followed by a WAL restart can preserve `db_len`, `change_counter`, and `wal_len`,
-/// so WAL salt and checkpoint sequence are essential to detect lost updates.
+/// so WAL salt and checkpoint sequence are essential to detect lost updates. Both modification
+/// times are part of equality: changing only `db_modified` or only `wal_modified` must refuse
+/// reuse and force a fresh copy.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct SnapshotFingerprint {
-    pub(super) db_len: u64,
-    pub(super) db_modified: Option<SystemTime>,
-    pub(super) db_change_counter: u32,
-    pub(super) db_version_valid_for: u32,
-    pub(super) wal_len: u64,
-    pub(super) wal_modified: Option<SystemTime>,
-    pub(super) wal_header_len: u8,
-    pub(super) wal_magic: u32,
-    pub(super) wal_checkpoint_seq: u32,
-    pub(super) wal_salt1: u32,
-    pub(super) wal_salt2: u32,
+pub(crate) struct SnapshotFingerprint {
+    pub(crate) db_len: u64,
+    pub(crate) db_modified: Option<SystemTime>,
+    pub(crate) db_change_counter: u32,
+    pub(crate) db_version_valid_for: u32,
+    pub(crate) wal_len: u64,
+    pub(crate) wal_modified: Option<SystemTime>,
+    pub(crate) wal_header_len: u8,
+    pub(crate) wal_magic: u32,
+    pub(crate) wal_checkpoint_seq: u32,
+    pub(crate) wal_salt1: u32,
+    pub(crate) wal_salt2: u32,
+}
+
+/// Current WAL layout of the source database: either no non-empty WAL (immutable path) or a
+/// regular non-empty WAL beside the database (snapshot path).
+pub(crate) enum DatabaseLayout {
+    /// No WAL sidecar, or a zero-byte WAL: open directly with `immutable=1`.
+    Immutable { db_len: u64 },
+    /// A non-empty regular WAL sidecar exists beside the database.
+    Wal { wal_path: PathBuf },
+}
+
+/// Inspects the source database and its WAL sidecar with symlink-rejecting metadata checks.
+pub(crate) fn inspect_database_layout(path: &Path) -> Result<DatabaseLayout, SessionStoreError> {
+    let wal_path = wal_path(path);
+    let metadata = symlink_checked_metadata(path)?;
+    let wal_metadata = match fs::symlink_metadata(&wal_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(SessionStoreError::UnsupportedLayout { path: wal_path });
+        }
+        Ok(meta) if meta.file_type().is_file() => Some(meta),
+        // A directory (or any other non-regular entry) where the WAL sidecar belongs is a
+        // layout this crate does not know: report it instead of silently opening the database
+        // as if no WAL existed, which could serve stale rows.
+        Ok(_) => return Err(SessionStoreError::UnsupportedLayout { path: wal_path }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(SessionStoreError::Io {
+                path: wal_path,
+                source,
+            });
+        }
+    };
+    let has_wal = wal_metadata.is_some_and(|meta| meta.len() > 0);
+    if !has_wal {
+        return Ok(DatabaseLayout::Immutable {
+            db_len: metadata.len(),
+        });
+    }
+    Ok(DatabaseLayout::Wal { wal_path })
 }
 
 impl UntouchedConnection {
     /// Opens `path` without taking locks against the live database.
     pub(super) fn open(path: &Path) -> Result<Self, SessionStoreError> {
-        let wal_path = wal_path(path);
-        let metadata = symlink_checked_metadata(path)?;
-        let wal_metadata = match fs::symlink_metadata(&wal_path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(SessionStoreError::UnsupportedLayout { path: wal_path });
+        match inspect_database_layout(path)? {
+            DatabaseLayout::Immutable { db_len } => Self::open_immutable(path, db_len),
+            DatabaseLayout::Wal { wal_path } => {
+                // A direct low-level read keeps the same owner-private root and cleanup rules,
+                // but is a one-shot instance without cross-call reuse; the host lifecycle reader
+                // owns the reusable snapshot manager.
+                let manager = SnapshotManager::new_direct();
+                manager.open_wal_connection(path, &wal_path, None)
             }
-            Ok(meta) if meta.file_type().is_file() => Some(meta),
-            // A directory (or any other non-regular entry) where the WAL sidecar belongs is a
-            // layout this crate does not know: report it instead of silently opening the
-            // database as if no WAL existed, which could serve stale rows.
-            Ok(_) => return Err(SessionStoreError::UnsupportedLayout { path: wal_path }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(source) => {
-                return Err(SessionStoreError::Io {
-                    path: wal_path,
-                    source,
-                });
-            }
-        };
-        let has_wal = wal_metadata.is_some_and(|meta| meta.len() > 0);
-        if !has_wal {
-            let connection = Self::open_immutable(path, metadata.len())?;
-            return Ok(Self {
-                connection,
-                _snapshot: None,
-            });
         }
-        Self::open_snapshot(path, &wal_path)
+    }
+
+    /// Opens an `immutable=1` connection without locking or creating any sidecar.
+    pub(crate) fn open_immutable(path: &Path, file_len: u64) -> Result<Self, SessionStoreError> {
+        let connection = Self::open_immutable_connection(path, file_len)?;
+        Ok(Self {
+            connection,
+            _snapshot: None,
+        })
     }
 
     /// Opens `path` with `immutable=1`: no locking, no shared-memory file.
-    ///
-    /// A zero-byte file means the agent created the database but has not written its schema
-    /// yet, and a file that is not a SQLite database at all is a layout this crate does not
-    /// know; both are reported as an unsupported layout so the caller shows the reason
-    /// instead of an empty list or a read failure (root ADR D3).
-    fn open_immutable(path: &Path, file_len: u64) -> Result<Connection, SessionStoreError> {
+    pub(crate) fn open_immutable_connection(
+        path: &Path,
+        file_len: u64,
+    ) -> Result<Connection, SessionStoreError> {
         if file_len == 0 {
             return Err(SessionStoreError::UnsupportedLayout {
                 path: path.to_path_buf(),
@@ -119,13 +160,13 @@ impl UntouchedConnection {
         Ok(connection)
     }
 
-    /// Copies the database and its WAL into a private directory, then opens the copy.
-    ///
-    /// The private copy is read through this connection only, and its directory is removed when
-    /// the connection drops, so no snapshot survives the read that needed it (root ADR D3).
-    fn open_snapshot(path: &Path, wal_path: &Path) -> Result<Self, SessionStoreError> {
-        let (snapshot, snapshot_db) = take_snapshot(path, wal_path, || {})?;
-        Self::open_snapshot_copy(snapshot, &snapshot_db)
+    /// Builds a connection backed by a shared snapshot directory; the directory is removed when
+    /// the last cache/connection owner drops it.
+    pub(crate) fn from_snapshot(connection: Connection, snapshot: Arc<SnapshotDir>) -> Self {
+        Self {
+            connection,
+            _snapshot: Some(snapshot),
+        }
     }
 
     /// Snapshot copy with a test hook between the two file copies, so the consistency guard can
@@ -136,24 +177,14 @@ impl UntouchedConnection {
         wal_path: &Path,
         between_copies: impl FnOnce(),
     ) -> Result<Self, SessionStoreError> {
-        let (snapshot, snapshot_db) = take_snapshot(path, wal_path, between_copies)?;
-        Self::open_snapshot_copy(snapshot, &snapshot_db)
-    }
-
-    /// Opens the private copy; the snapshot directory stays owned by the returned connection.
-    fn open_snapshot_copy(
-        snapshot: tempfile::TempDir,
-        snapshot_db: &Path,
-    ) -> Result<Self, SessionStoreError> {
-        let connection =
-            Connection::open(snapshot_db).map_err(|source| SessionStoreError::Sqlite {
-                path: snapshot_db.to_path_buf(),
-                source,
-            })?;
-        Ok(Self {
-            connection,
-            _snapshot: Some(snapshot),
-        })
+        let manager = SnapshotManager::new_direct();
+        let mut between = Some(between_copies);
+        let mut hook = || {
+            if let Some(between) = between.take() {
+                between();
+            }
+        };
+        manager.open_wal_connection(path, wal_path, Some(&mut hook))
     }
 
     /// Runs a closure with the read-only connection.
@@ -161,80 +192,30 @@ impl UntouchedConnection {
         &self,
         operation: impl FnOnce(&Connection) -> Result<T, SessionStoreError>,
     ) -> Result<T, SessionStoreError> {
-        operation(&self.connection)
+        let result = operation(&self.connection)?;
+        if let Some(snapshot) = &self._snapshot {
+            // SQLite can create -shm/-wal sidecars inside the snapshot directory while querying;
+            // keep every file in that directory owner-only after the query completes.
+            crate::snapshot::private_fs::enforce_tree_private(snapshot.path()).map_err(
+                |source| SessionStoreError::Io {
+                    path: snapshot.path().to_path_buf(),
+                    source,
+                },
+            )?;
+        }
+        Ok(result)
     }
 
-    /// Returns the path of the private snapshot database when a snapshot backs this connection,
+    /// Returns the path of the private snapshot directory when a snapshot backs this connection,
     /// or `None` when opened directly with `immutable=1`.
     #[cfg(test)]
     pub(super) fn snapshot_db_path(&self) -> Option<&Path> {
-        self._snapshot.as_ref().map(tempfile::TempDir::path)
+        self._snapshot.as_deref().map(SnapshotDir::path)
     }
-}
-
-/// Copies the live database and its WAL into a private temporary directory and verifies the
-/// source fingerprint did not change mid-copy.
-///
-/// The two copies are not atomic: an external checkpoint or WAL restart between them could mix
-/// generations, so both files are fingerprinted before and after and an inconsistent copy is
-/// refused instead of served.
-fn take_snapshot(
-    path: &Path,
-    wal_path: &Path,
-    between_copies: impl FnOnce(),
-) -> Result<(tempfile::TempDir, PathBuf), SessionStoreError> {
-    let _ = symlink_checked_metadata(path)?;
-    let _ = symlink_checked_metadata(wal_path)?;
-    let before = snapshot_fingerprint(path, wal_path)?;
-    if before.db_len.saturating_add(before.wal_len) > MAX_SNAPSHOT_BYTES {
-        return Err(SessionStoreError::StoreTooLarge {
-            path: path.to_path_buf(),
-            limit_bytes: MAX_SNAPSHOT_BYTES,
-        });
-    }
-    let snapshot = tempfile::tempdir().map_err(|source| SessionStoreError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let snapshot_db = snapshot.path().join("opencode.db");
-    fs::copy(path, &snapshot_db).map_err(|source| SessionStoreError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    between_copies();
-    if let Err(source) = fs::copy(wal_path, snapshot.path().join("opencode.db-wal")) {
-        // The live agent checkpointed and removed its WAL between the two copies.
-        if source.kind() == std::io::ErrorKind::NotFound {
-            return Err(SessionStoreError::SnapshotInconsistent {
-                path: path.to_path_buf(),
-            });
-        }
-        return Err(SessionStoreError::Io {
-            path: wal_path.to_path_buf(),
-            source,
-        });
-    }
-    let after = match snapshot_fingerprint(path, wal_path) {
-        Ok(after) => after,
-        Err(SessionStoreError::Io { source, .. })
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            return Err(SessionStoreError::SnapshotInconsistent {
-                path: path.to_path_buf(),
-            });
-        }
-        Err(error) => return Err(error),
-    };
-    if before != after {
-        return Err(SessionStoreError::SnapshotInconsistent {
-            path: path.to_path_buf(),
-        });
-    }
-    Ok((snapshot, snapshot_db))
 }
 
 /// Returns file metadata after verifying `path` is a real regular file and not a symlink.
-fn symlink_checked_metadata(path: &Path) -> Result<fs::Metadata, SessionStoreError> {
+pub(crate) fn symlink_checked_metadata(path: &Path) -> Result<fs::Metadata, SessionStoreError> {
     let metadata = fs::symlink_metadata(path).map_err(|source| SessionStoreError::Io {
         path: path.to_path_buf(),
         source,
@@ -255,7 +236,7 @@ fn is_regular_non_symlink(is_symlink: bool, is_file: bool) -> bool {
 
 /// SQLite names the WAL sidecar by appending `-wal` to the database's own file name, so
 /// `opencode.sqlite` keeps `opencode.sqlite-wal`; replacing an extension would miss it.
-fn wal_path(database: &Path) -> PathBuf {
+pub(crate) fn wal_path(database: &Path) -> PathBuf {
     let mut wal = database.as_os_str().to_os_string();
     wal.push("-wal");
     PathBuf::from(wal)
@@ -389,7 +370,7 @@ fn be_u32(bytes: &[u8], offset: usize) -> u32 {
 /// A header read that fails is an error, never a zeroed header: a fingerprint built from bytes
 /// that were never read would compare equal for two different databases and let an inconsistent
 /// snapshot through, so both header reads propagate their I/O error.
-fn snapshot_fingerprint(
+pub(crate) fn snapshot_fingerprint(
     path: &Path,
     wal_path: &Path,
 ) -> Result<SnapshotFingerprint, SessionStoreError> {
@@ -699,12 +680,14 @@ mod tests {
         ));
     }
 
-    /// Every read takes its own private snapshot and removes it when the connection drops, so a
-    /// run never leaves copies of the user's database in the OS temp directory (root ADR D3).
+    /// Snapshots are reused for an identical source fingerprint, invalidated and recopied when a
+    /// WAL write changes the fingerprint, and fully removed (snapshot, instance directory and lock
+    /// holder) on normal shutdown (follow-up ADR D3).
     #[test]
-    fn snapshot_is_private_per_read_and_removed_on_drop() {
-        let root = tempfile::tempdir().unwrap();
-        let db = root.path().join("opencode.db");
+    fn snapshot_is_reused_for_identical_fingerprint_and_removed_on_shutdown() {
+        use crate::snapshot::{SnapshotCachePolicy, SnapshotManager, SnapshotManagerConfig};
+        let store = tempfile::tempdir().unwrap();
+        let db = store.path().join("opencode.db");
         let writer = Connection::open(&db).unwrap();
         writer
             .pragma_update(/*schema_name*/ None, "journal_mode", "WAL")
@@ -717,44 +700,72 @@ mod tests {
             )
             .unwrap();
 
-        let first = UntouchedConnection::open(&db).unwrap();
+        let cache_root = tempfile::tempdir().unwrap();
+        let manager = SnapshotManager::new_with_config(SnapshotManagerConfig {
+            root: Some(cache_root.path().join("native-session-snapshots")),
+            policy: SnapshotCachePolicy::PRODUCTION,
+            clock: std::sync::Arc::new(crate::cache_clock::SystemCacheClock::new()),
+            startup_sweep: true,
+        });
+        let count_items = |connection: &UntouchedConnection| -> i64 {
+            connection
+                .with(|conn| {
+                    conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
+                        .map_err(|source| SessionStoreError::Sqlite {
+                            path: db.clone(),
+                            source,
+                        })
+                })
+                .unwrap()
+        };
+
+        let first = manager.open_connection(&db).unwrap();
         let first_snapshot = first.snapshot_db_path().expect("snapshot").to_path_buf();
-        let count_first: i64 = first
-            .with(|conn| {
-                conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
-                    .map_err(|source| SessionStoreError::Sqlite {
-                        path: db.clone(),
-                        source,
-                    })
-            })
-            .unwrap();
-        assert_eq!(count_first, 1);
+        assert_eq!(count_items(&first), 1);
         drop(first);
+        // The snapshot stays cached (and on disk) after its connection closes so the next read
+        // can reuse it.
         assert!(
-            !first_snapshot.exists(),
-            "the snapshot must be removed as soon as its connection drops"
+            first_snapshot.exists(),
+            "cached snapshot must remain until invalidated or expired"
         );
 
-        // A second read never reuses a snapshot: it copies the source again, so a WAL write
-        // between reads can never be served from a stale copy.
+        // Same source fingerprint: the same snapshot directory is reused without another copy.
+        let reused = manager.open_connection(&db).unwrap();
+        assert_eq!(
+            reused.snapshot_db_path().expect("snapshot"),
+            first_snapshot.as_path()
+        );
+        assert_eq!(count_items(&reused), 1);
+        assert_eq!(manager.copy_count(), 1);
+        drop(reused);
+
+        // A WAL write changes the fingerprint: the old snapshot is invalidated and removed, a
+        // fresh copy sees the new row.
         writer
             .execute("INSERT INTO items VALUES ('two')", [])
             .unwrap();
-        let second = UntouchedConnection::open(&db).unwrap();
+        let second = manager.open_connection(&db).unwrap();
         let second_snapshot = second.snapshot_db_path().expect("snapshot").to_path_buf();
         assert_ne!(second_snapshot, first_snapshot);
-        let count_second: i64 = second
-            .with(|conn| {
-                conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
-                    .map_err(|source| SessionStoreError::Sqlite {
-                        path: db.clone(),
-                        source,
-                    })
-            })
-            .unwrap();
-        assert_eq!(count_second, 2);
+        assert!(
+            !first_snapshot.exists(),
+            "invalidated snapshot directory must be removed"
+        );
+        assert_eq!(count_items(&second), 2);
+        assert_eq!(manager.copy_count(), 2);
         drop(second);
+
+        // Normal shutdown removes the cached snapshot directory, this instance's directory and
+        // its hidden lock holder; no snapshot residue remains.
+        manager.shutdown();
         assert!(!second_snapshot.exists());
+        let ora_root = cache_root.path().join("native-session-snapshots");
+        assert_eq!(
+            std::fs::read_dir(&ora_root).unwrap().count(),
+            0,
+            "normal shutdown must leave no snapshots, instance directory or lock holder"
+        );
     }
 
     /// Symlinked database or WAL files (and non-regular paths) are refused rather than followed

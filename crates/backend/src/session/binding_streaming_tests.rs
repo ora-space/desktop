@@ -61,12 +61,16 @@ pub(super) fn write_claude_native_session(claude_root: &Path, id: &str, cwd: &st
 pub(super) fn native_sessions_for(fixture: &Fixture, claude_root: &Path) -> NativeSessions {
     let claude_dir = OsString::from(claude_root.as_os_str());
     let empty = OsString::from(fixture._temporary.path().join("absent-store").as_os_str());
+    let cache = OsString::from(fixture._temporary.path().join("cache").as_os_str());
+    let home = OsString::from(fixture._temporary.path().join("home").as_os_str());
     NativeSessions::with_lookup(
         fixture.sessions.repository.clone(),
         fixture._temporary.path().join("sessions"),
         move |key| match key {
             "CLAUDE_CONFIG_DIR" => Some(claude_dir.clone()),
             "XDG_DATA_HOME" | "PI_CODING_AGENT_DIR" => Some(empty.clone()),
+            "XDG_CACHE_HOME" | "LOCALAPPDATA" => Some(cache.clone()),
+            "HOME" | "USERPROFILE" => Some(home.clone()),
             _ => None,
         },
     )

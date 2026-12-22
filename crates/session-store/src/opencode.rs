@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use serde_json::Value;
 
+use crate::snapshot::SnapshotManager;
 use crate::sqlite::{UntouchedConnection, table_exists};
 use crate::{
     HARNESS_OPENCODE, NativePart, NativeSessionSummary, NativeTranscript, NativeTranscriptEntry,
@@ -71,23 +72,48 @@ fn generation(connection: &Connection, database: &Path) -> Result<Generation, Se
     })
 }
 
-/// Opens the database once per call and runs the matching generation's reader.
+/// Opens the database once per call and runs the matching generation's reader. When
+/// `snapshots` is present, the connection reuses the lifecycle manager's fingerprinted snapshot;
+/// the uncached low-level path uses a one-shot private instance.
 fn with_generation<T>(
     database: &Path,
+    snapshots: Option<&SnapshotManager>,
     read: impl FnOnce(Generation, &Connection) -> Result<T, SessionStoreError>,
 ) -> Result<T, SessionStoreError> {
-    UntouchedConnection::open(database)?
-        .with(|connection| read(generation(connection, database)?, connection))
+    let connection = match snapshots {
+        Some(manager) => manager.open_connection(database)?,
+        None => UntouchedConnection::open(database)?,
+    };
+    connection.with(|connection| read(generation(connection, database)?, connection))
 }
 
 /// Lists sessions from whichever session table this database has.
 pub(super) fn list_sessions(
     database: &Path,
 ) -> Result<Vec<NativeSessionSummary>, SessionStoreError> {
-    with_generation(database, |generation, connection| match generation {
-        Generation::V1 => list_v1(connection, database, None),
-        Generation::V2 => list_v2(connection, database, None),
-    })
+    list_sessions_with(database, None)
+}
+
+/// Lists sessions using the host lifecycle snapshot manager for fingerprint reuse.
+pub(crate) fn list_sessions_managed(
+    database: &Path,
+    snapshots: &SnapshotManager,
+) -> Result<Vec<NativeSessionSummary>, SessionStoreError> {
+    list_sessions_with(database, Some(snapshots))
+}
+
+fn list_sessions_with(
+    database: &Path,
+    snapshots: Option<&SnapshotManager>,
+) -> Result<Vec<NativeSessionSummary>, SessionStoreError> {
+    with_generation(
+        database,
+        snapshots,
+        |generation, connection| match generation {
+            Generation::V1 => list_v1(connection, database, None),
+            Generation::V2 => list_v2(connection, database, None),
+        },
+    )
 }
 
 /// Returns the summary of the one top-level session `native_session_id` names, or `None` when
@@ -98,10 +124,31 @@ pub(super) fn session_summary(
     database: &Path,
     native_session_id: &str,
 ) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
-    with_generation(database, |generation, connection| match generation {
-        Generation::V1 => list_v1(connection, database, Some(native_session_id)),
-        Generation::V2 => list_v2(connection, database, Some(native_session_id)),
-    })
+    session_summary_with(database, native_session_id, None)
+}
+
+/// Returns one session summary using the host lifecycle snapshot manager.
+pub(crate) fn session_summary_managed(
+    database: &Path,
+    native_session_id: &str,
+    snapshots: &SnapshotManager,
+) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
+    session_summary_with(database, native_session_id, Some(snapshots))
+}
+
+fn session_summary_with(
+    database: &Path,
+    native_session_id: &str,
+    snapshots: Option<&SnapshotManager>,
+) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
+    with_generation(
+        database,
+        snapshots,
+        |generation, connection| match generation {
+            Generation::V1 => list_v1(connection, database, Some(native_session_id)),
+            Generation::V2 => list_v2(connection, database, Some(native_session_id)),
+        },
+    )
     .map(|mut sessions| sessions.pop())
 }
 
@@ -114,8 +161,43 @@ pub(super) fn read_transcript(
     offset_entries: usize,
     max_entries: usize,
 ) -> Result<TranscriptRead, SessionStoreError> {
-    let (page, has_more, next_offset, generation) =
-        with_generation(database, |generation, connection| match generation {
+    read_transcript_with(
+        database,
+        native_session_id,
+        offset_entries,
+        max_entries,
+        None,
+    )
+}
+
+/// Reads one transcript page using the host lifecycle snapshot manager.
+pub(crate) fn read_transcript_managed(
+    database: &Path,
+    native_session_id: &str,
+    offset_entries: usize,
+    max_entries: usize,
+    snapshots: &SnapshotManager,
+) -> Result<TranscriptRead, SessionStoreError> {
+    read_transcript_with(
+        database,
+        native_session_id,
+        offset_entries,
+        max_entries,
+        Some(snapshots),
+    )
+}
+
+fn read_transcript_with(
+    database: &Path,
+    native_session_id: &str,
+    offset_entries: usize,
+    max_entries: usize,
+    snapshots: Option<&SnapshotManager>,
+) -> Result<TranscriptRead, SessionStoreError> {
+    let (page, has_more, next_offset, generation) = with_generation(
+        database,
+        snapshots,
+        |generation, connection| match generation {
             Generation::V1 => read_v1(
                 connection,
                 native_session_id,
@@ -130,7 +212,8 @@ pub(super) fn read_transcript(
                 offset_entries,
                 max_entries,
             ),
-        })?;
+        },
+    )?;
     // Both readers already return rows in the store's own sequence order (`seq` for 2.x,
     // `time_created, id` for 1.x). Nothing is re-sorted here: 2.x user rows carry no
     // timestamp while assistant rows do, so a timestamp sort would move every question ahead

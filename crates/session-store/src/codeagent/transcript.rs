@@ -2,16 +2,20 @@
 //! usage accounting, subagent interleaving by timestamp, and content-block projection.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
 use super::{find_session_file, is_tool_result_record, subagent_files};
 use crate::json::{JsonlFile, parse_line};
 use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
+use crate::transcript_budget::{
+    SessionCandidates, SessionPlan, SourceCandidate, TranscriptLimits, plan_session, subagent_stem,
+};
+use crate::transcript_page::build_transcript_page;
 use crate::{
-    HARNESS_CODEAGENTCLI, MAX_TRANSCRIPT_FILE_BYTES, NativePart, NativeTranscript,
-    NativeTranscriptEntry, NativeUsage, ParsedTranscript, SessionStoreError, TranscriptRead,
+    HARNESS_CODEAGENTCLI, NativePart, NativeTranscriptEntry, NativeUsage, ParsedTranscript,
+    SessionStoreError, TranscriptRead,
 };
 
 /// Reads one page of a session's transcript, merging subagent transcripts alongside the parent.
@@ -49,6 +53,100 @@ pub(super) fn read_transcript_with_hook(
     )
 }
 
+/// Pre-read identity of one CodeAgentCLI session: main file plus every eligible subagent file
+/// collected before parsing, sorted path-ascending for generation/cache order.
+pub(crate) struct CollectedTranscript {
+    pub(crate) candidates: SessionCandidates,
+}
+
+/// Parsed result of one CodeAgentCLI session read plus the budget plan that produced it.
+pub(crate) struct ParsedSession {
+    pub(crate) parsed: ParsedTranscript,
+    pub(crate) plan: SessionPlan,
+    pub(crate) generation: String,
+}
+
+/// Collects the main file and every eligible subagent file with `(path, len, mtime)` identity
+/// before any file is parsed, so generation tokens and cache candidates share one source.
+pub(crate) fn collect_transcript_session(
+    root: &Path,
+    native_session_id: &str,
+) -> Result<CollectedTranscript, SessionStoreError> {
+    let path = find_session_file(root, native_session_id)?;
+    let main = SourceCandidate::from_path(&path)?;
+    let subagents = subagent_files(&path)?
+        .into_iter()
+        .map(|path| SourceCandidate::from_path(&path))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(CollectedTranscript {
+        candidates: SessionCandidates { main, subagents },
+    })
+}
+
+/// Parses a pre-collected session under `limits`: the main file first (at most 64 MiB), then
+/// subagents in descending source-mtime order until the 128 MiB session budget is exhausted.
+/// Dropped older subagents stay in the generation token but contribute no entries or bytes.
+pub(crate) fn parse_collected_transcript(
+    collected: &CollectedTranscript,
+    limits: TranscriptLimits,
+) -> Result<ParsedSession, SessionStoreError> {
+    let mut generation = format!("codeagentcli:{}", collected.candidates.main.stamp());
+    for subagent in &collected.candidates.subagents {
+        generation.push(';');
+        generation.push_str(&subagent_stem(&subagent.path));
+        generation.push('=');
+        generation.push_str(&subagent.stamp());
+    }
+    let plan = plan_session(&collected.candidates, limits);
+    let mut usage = NativeUsage::default();
+    let mut cost_usd = None;
+    let mut skipped = 0usize;
+    let mut entries = Vec::new();
+    let mut truncated = plan.truncated
+        | read_file_into(
+            &plan.main.path,
+            &mut entries,
+            &mut usage,
+            &mut cost_usd,
+            &mut skipped,
+            plan.main.window_bytes,
+        )?;
+    for subagent in &plan.subagents {
+        let before = entries.len();
+        truncated |= read_file_into(
+            &subagent.path,
+            &mut entries,
+            &mut usage,
+            &mut cost_usd,
+            &mut skipped,
+            subagent.window_bytes,
+        )?;
+        // The file stem (`agent-<agentId>`) stays the stable grouping id; the `.meta.json`
+        // description is only read when a page is assembled, never stored in the parsed result.
+        let agent_id = subagent_stem(&subagent.path);
+        for entry in entries.iter_mut().skip(before) {
+            entry.subagent_of = Some(agent_id.clone());
+            entry.subagent_label = None;
+        }
+    }
+    // Subagent entries carry their own timestamps; a stable sort interleaves them with the
+    // parent by time while keeping each file's internal order for equal timestamps.
+    entries.sort_by(|left, right| {
+        cmp_optional_timestamp(left.timestamp.as_deref(), right.timestamp.as_deref())
+    });
+    usage.cost_usd = cost_usd;
+    Ok(ParsedSession {
+        parsed: ParsedTranscript {
+            entries,
+            usage,
+            skipped_entries: skipped,
+            truncated,
+        },
+        plan,
+        generation,
+    })
+}
+
 fn read_transcript_inner(
     root: &Path,
     native_session_id: &str,
@@ -56,57 +154,20 @@ fn read_transcript_inner(
     max_entries: usize,
     between_stamps_and_parse: impl FnOnce(),
 ) -> Result<TranscriptRead, SessionStoreError> {
-    let path = find_session_file(root, native_session_id)?;
-    let subagents = subagent_files(&path)?;
-    // Generation tokens come from stamps taken before any file is parsed, so a write landing
-    // during the read still changes the token the next page compares against (circus#1925).
-    let mut generation = format!("codeagentcli:{}", crate::file_stamp(&path)?);
-    for subagent in &subagents {
-        let agent_id = subagent
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        generation.push(';');
-        generation.push_str(&agent_id);
-        generation.push('=');
-        generation.push_str(&crate::file_stamp(subagent)?);
-    }
+    let collected = collect_transcript_session(root, native_session_id)?;
     between_stamps_and_parse();
-    let (parsed, subagent_descriptions) = parse_transcript(&path, &subagents)?;
-    let total = parsed.entries.len();
-    let start = offset_entries.min(total);
-    let end = start.saturating_add(max_entries).min(total);
-    let has_more = end < total;
-    Ok(TranscriptRead {
-        transcript: NativeTranscript {
-            harness: HARNESS_CODEAGENTCLI.to_owned(),
-            native_session_id: native_session_id.to_owned(),
-            entries: parsed
-                .entries
-                .into_iter()
-                .skip(start)
-                .take(end - start)
-                .map(|mut entry| {
-                    // Labels are attached only to the page entries: keeping one description per
-                    // stem avoids cloning a long description onto every parsed entry before paging.
-                    let label = entry.subagent_of.as_deref().map(|stem| {
-                        subagent_descriptions
-                            .get(stem)
-                            .cloned()
-                            .unwrap_or_else(|| stem.to_owned())
-                    });
-                    entry.subagent_label = label;
-                    entry
-                })
-                .collect(),
-            usage: parsed.usage,
-            skipped_entries: parsed.skipped_entries,
-            truncated: parsed.truncated,
-        },
-        has_more,
-        next_offset: has_more.then_some(end),
+    let parsed = parse_collected_transcript(&collected, TranscriptLimits::PRODUCTION)?;
+    let subagent_paths = collected.candidates.subagent_paths();
+    let generation = parsed.generation;
+    Ok(build_transcript_page(
+        HARNESS_CODEAGENTCLI,
+        native_session_id,
+        &parsed.parsed,
+        &subagent_paths,
         generation,
-    })
+        offset_entries,
+        max_entries,
+    ))
 }
 
 /// Upper bound on a `.meta.json` sidecar the reader will load (plus one probe byte read by the
@@ -118,7 +179,7 @@ const MAX_SUBAGENT_META_BYTES: usize = 64 * 1024;
 /// sidecar is missing, symlinked, oversized, unreadable, malformed, or carries no non-blank
 /// description. The bounded no-follow read validates the opened handle itself so a link swapped
 /// in before the open is rejected, and a growing file can never be read past `64 KiB + 1` bytes.
-fn subagent_description(subagent: &Path) -> Option<String> {
+pub(crate) fn subagent_description(subagent: &Path) -> Option<String> {
     let meta_path = subagent.with_extension("meta.json");
     let bytes =
         ora_utils::fs::read_regular_file_bounded_no_follow(&meta_path, MAX_SUBAGENT_META_BYTES)
@@ -132,68 +193,16 @@ fn subagent_description(subagent: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Parses the main session file and every subagent file, each under its own transcript byte cap.
-/// Usage is scoped per file: parallel dispatch can give a parent turn and a subagent turn the
-/// same `msg_<epoch-ms>` id, and each file's messages must count independently. Returns the
-/// parsed transcript together with one display description per subagent stem; entries only get
-/// their label when a page is sliced.
-fn parse_transcript(
-    path: &Path,
-    subagents: &[PathBuf],
-) -> Result<(ParsedTranscript, HashMap<String, String>), SessionStoreError> {
-    let mut usage = NativeUsage::default();
-    let mut cost_usd = None;
-    let mut skipped = 0usize;
-    let mut entries = Vec::new();
-    let mut subagent_descriptions = HashMap::new();
-    let mut truncated =
-        read_file_into(path, &mut entries, &mut usage, &mut cost_usd, &mut skipped)?;
-    for subagent in subagents {
-        let before = entries.len();
-        truncated |= read_file_into(
-            subagent,
-            &mut entries,
-            &mut usage,
-            &mut cost_usd,
-            &mut skipped,
-        )?;
-        // The file stem (`agent-<agentId>`) stays the stable grouping id; the `.meta.json`
-        // description is only the display label and may repeat across subagents.
-        let agent_id = subagent
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if let Some(description) = subagent_description(subagent) {
-            subagent_descriptions.insert(agent_id.clone(), description);
-        }
-        for entry in entries.iter_mut().skip(before) {
-            entry.subagent_of = Some(agent_id.clone());
-        }
-    }
-    // Subagent entries carry their own timestamps; a stable sort interleaves them with the
-    // parent by time while keeping each file's internal order for equal timestamps.
-    entries.sort_by(|left, right| {
-        cmp_optional_timestamp(left.timestamp.as_deref(), right.timestamp.as_deref())
-    });
-    usage.cost_usd = cost_usd;
-    Ok((
-        ParsedTranscript {
-            entries,
-            usage,
-            skipped_entries: skipped,
-            truncated,
-        },
-        subagent_descriptions,
-    ))
-}
-
 /// Reads one file into entries and folds its own per-message usage into the session total.
+/// Usage is scoped per file: parallel dispatch can give a parent turn and a subagent turn the
+/// same `msg_<epoch-ms>` id, and each file's messages must count independently.
 fn read_file_into(
     path: &Path,
     entries: &mut Vec<NativeTranscriptEntry>,
     usage: &mut NativeUsage,
     cost_usd: &mut Option<f64>,
     skipped: &mut usize,
+    window_bytes: u64,
 ) -> Result<bool, SessionStoreError> {
     let mut file_usage = UsageByMessage::default();
     let mut file_cost = None;
@@ -203,7 +212,7 @@ fn read_file_into(
         &mut file_usage,
         &mut file_cost,
         skipped,
-        MAX_TRANSCRIPT_FILE_BYTES,
+        window_bytes,
     )?;
     let part = file_usage.total();
     usage.input_tokens = usage.input_tokens.saturating_add(part.input_tokens);
@@ -235,7 +244,29 @@ fn read_file(
     skipped: &mut usize,
     byte_budget: u64,
 ) -> Result<bool, SessionStoreError> {
-    let (mut file, truncated, open_skipped) = JsonlFile::open_capped(path)?;
+    read_file_with_after_open(
+        path,
+        entries,
+        usage_by_message,
+        cost_usd,
+        skipped,
+        byte_budget,
+        || {},
+    )
+}
+
+/// Reads one file with a test hook between opening the tail window and consuming records.
+fn read_file_with_after_open(
+    path: &Path,
+    entries: &mut Vec<NativeTranscriptEntry>,
+    usage_by_message: &mut UsageByMessage,
+    cost_usd: &mut Option<f64>,
+    skipped: &mut usize,
+    byte_budget: u64,
+    after_open: impl FnOnce(),
+) -> Result<bool, SessionStoreError> {
+    let (mut file, truncated, open_skipped) = JsonlFile::open_tail(path, byte_budget)?;
+    after_open();
     let mut buffer = Vec::new();
     let mut assistant_slot: HashMap<String, usize> = HashMap::new();
     let mut message_model: HashMap<String, String> = HashMap::new();
@@ -535,6 +566,48 @@ mod tests {
     use super::{UsageByMessage, read_file};
     use pretty_assertions::assert_eq;
 
+    /// CodeAgentCLI's truncation flag is fixed by the file size at open time: a file that grows
+    /// past the remaining budget while being read omits records but still reports
+    /// `truncated: false` (root ADR D6 known boundary, preserved under D1).
+    #[test]
+    fn growth_after_open_omits_records_but_keeps_open_time_truncation_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let line = r#"{"type":"user","uuid":"u","timestamp":"2026-12-14T15:00:00+08:00","message":{"role":"user","content":"hello"}}"#;
+        let initial = format!("{line}\n");
+        std::fs::write(&path, &initial).unwrap();
+        let budget = (initial.len() + 5) as u64;
+        let grown = path.clone();
+        let mut entries = Vec::new();
+        let mut usage = UsageByMessage::default();
+        let mut cost = None;
+        let mut skipped = 0;
+        let truncated = super::read_file_with_after_open(
+            &path,
+            &mut entries,
+            &mut usage,
+            &mut cost,
+            &mut skipped,
+            budget,
+            move || {
+                let mut body = std::fs::read_to_string(&grown).unwrap();
+                body.push_str(line);
+                body.push('\n');
+                std::fs::write(&grown, body).unwrap();
+            },
+        )
+        .unwrap();
+        assert!(
+            !truncated,
+            "CodeAgentCLI keeps the open-time truncation flag"
+        );
+        assert_eq!(
+            entries.len(),
+            1,
+            "the appended record is bounded out by the budget"
+        );
+    }
+
     /// The cumulative byte budget enforces the read's upper endpoint: lines past the budget
     /// are never consumed even though the file continues (the concurrent-append shape).
     #[test]
@@ -562,7 +635,10 @@ mod tests {
             line_bytes * 3,
         )
         .unwrap();
-        assert!(!truncated);
+        assert!(
+            truncated,
+            "a file longer than its allocated window is truncated"
+        );
         assert_eq!(entries.len(), 3);
     }
 }
