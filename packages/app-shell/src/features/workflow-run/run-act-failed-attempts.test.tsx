@@ -100,6 +100,12 @@ afterEach(async () => {
 });
 
 describe("RunActFailedAttempts", () => {
+  it("labels retained foreach history whose owner is different or unproven", () => {
+    const attempt = { ...ATTEMPTS[0], otherContainerExecution: true };
+    delete attempt.replacedBy;
+    renderAttempts([attempt]);
+    expect(screen.getByText("其他或未关联的容器执行")).toBeVisible();
+  });
   it("renders nothing without attempts", () => {
     const empty = renderAttempts([]);
     expect(empty.container).toBeEmptyDOMElement();

@@ -347,6 +347,7 @@ impl WorkflowRunEngineRepository for Harness {
         _run_id: &WorkflowRunId,
         _node_id: &str,
         _iteration: Option<u32>,
+        _scope_id: &ora_domain::WorkflowScopeId,
     ) -> Result<Option<WorkflowNodeRun>, RepositoryError> {
         Ok(None)
     }

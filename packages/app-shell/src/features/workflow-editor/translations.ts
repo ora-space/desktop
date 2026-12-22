@@ -609,7 +609,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.failureBlock.invalid": "请输入 1 到 4000 个字符。",
     "settings.workflow.failureBlock.strategyChanged":
       "完成策略已切换为 Agent 完成信号。",
-    "settings.workflow.failureBlock.unavailable": "仅支持容器外的 Agent 节点。",
+    "settings.workflow.failureBlock.unavailable": "容器内仅自动 Agent 节点支持任务阻塞。",
     "settings.workflow.failureBlock.requiresMcp":
       "Agent 需要支持 HTTP MCP 才能提交任务判定。",
     "settings.workflow.handoff.toggle": "交接说明",
@@ -1394,7 +1394,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.failureBlock.strategyChanged":
       "Completion strategy changed to Agent completion signal.",
     "settings.workflow.failureBlock.unavailable":
-      "Available for Agent nodes outside containers.",
+      "Inside containers, only automatic Agent nodes support task blocking.",
     "settings.workflow.failureBlock.requiresMcp":
       "The Agent needs HTTP MCP support to report a verdict.",
     "settings.workflow.handoff.toggle": "Node handoff",

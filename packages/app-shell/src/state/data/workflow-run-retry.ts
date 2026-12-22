@@ -27,6 +27,10 @@ export type PersistedFailedAttempt = {
 /** The live row an attempt history belongs to, as far as the replacement rules need it. */
 export type AttemptHistoryOwner = {
   scopeId: string | undefined;
+  /** Physical foreach owner time boundary, or null time when its ownership is uncertain. */
+  iterationOwner?: { startedAt: bigint | null; finishedAt: bigint | null };
+  /** Persisted ids of predecessors directly linked to the current attempt. */
+  retryChain?: readonly string[];
   /** `payload.auto_retry` of the live row; absent means it did not start from a retry. */
   autoRetry: WorkflowNodeAutoRetry | undefined;
   /** The live row's attempt number when the payload records it (waiting or failed rows). */
@@ -228,9 +232,34 @@ export function projectFailedAttempts(
   loopRoundIndex: number | undefined,
 ): WorkflowNodeAttemptFailure[] {
   // Fixtures and older adapters may omit scope ids; everything then counts as one execution.
-  const inLiveExecution = (attempt: PersistedFailedAttempt) =>
+  const inLiveScope = (attempt: PersistedFailedAttempt) =>
     owner.scopeId === undefined || attempt.scopeId === owner.scopeId;
-  const marks = markReplacements(attempts.filter(inLiveExecution), owner);
+  // A full foreach resume replaces the physical owner without replacing the shared root
+  // scope. A direct retry link proves membership; otherwise require an unambiguous start
+  // inside the current owner's execution window. Never infer it from an item number alone.
+  const inLiveExecution = (attempt: PersistedFailedAttempt) => {
+    if (!inLiveScope(attempt)) return false;
+    const iterationOwner = owner.iterationOwner;
+    if (iterationOwner === undefined) return true;
+    if (owner.retryChain?.includes(attempt.nodeRunId)) return true;
+    return (
+      iterationOwner.startedAt !== null &&
+      attempt.startedAt !== null &&
+      attempt.startedAt > iterationOwner.startedAt &&
+      (iterationOwner.finishedAt === null ||
+        attempt.startedAt <= iterationOwner.finishedAt)
+    );
+  };
+  const marks = markReplacements(
+    attempts.filter(
+      (attempt) =>
+        inLiveExecution(attempt) &&
+        (owner.iterationOwner === undefined ||
+          owner.retryChain === undefined ||
+          owner.retryChain.includes(attempt.nodeRunId)),
+    ),
+    owner,
+  );
   return attempts.map((attempt) => {
     const liveExecution = inLiveExecution(attempt);
     const replacedBy = marks.get(attempt);
@@ -253,7 +282,10 @@ export function projectFailedAttempts(
       ...(attempt.iteration != null ? { iteration: attempt.iteration } : {}),
       ...(loopRoundIndex !== undefined ? { loopRoundIndex } : {}),
       ...(replacedBy !== undefined ? { replacedBy } : {}),
-      ...(liveExecution ? {} : { beforeRestart: true }),
+      ...(!inLiveScope(attempt) ? { beforeRestart: true } : {}),
+      ...(inLiveScope(attempt) && !liveExecution
+        ? { otherContainerExecution: true }
+        : {}),
     };
   });
 }

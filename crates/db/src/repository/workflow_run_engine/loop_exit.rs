@@ -24,6 +24,7 @@ pub(super) fn request(
     if changed != 1 {
         return Err(crate::DatabaseError::IncompleteWorkflowRunContext);
     }
+    super::blocked_retry::preserve_scope_candidates(transaction, scope_id.as_ref())?;
     // Capture exactly the rows fenced by this exit in the same transaction.
     let mut cancel = transaction.prepare(
         "UPDATE workflow_node_runs SET status=4, finished_at=?2, updated_at=?2

@@ -1777,7 +1777,12 @@ fn find_last_failed_attempt_returns_the_latest_soft_deleted_failure() {
     );
 
     let latest = engine_repository
-        .find_last_failed_attempt(&run_id, "review", None)
+        .find_last_failed_attempt(
+            &run_id,
+            "review",
+            /*iteration*/ None,
+            &ora_domain::WorkflowScopeId::new(format!("root:{run_id}")),
+        )
         .unwrap()
         .expect("soft-deleted failure");
     let parsed: serde_json::Value =
@@ -1822,7 +1827,12 @@ fn find_last_failed_attempt_returns_the_latest_soft_deleted_failure() {
         .unwrap();
     assert_eq!(
         engine_repository
-            .find_last_failed_attempt(&run_id, "ok", None)
+            .find_last_failed_attempt(
+                &run_id,
+                "ok",
+                /*iteration*/ None,
+                &ora_domain::WorkflowScopeId::new(format!("root:{run_id}"))
+            )
             .unwrap(),
         None
     );
@@ -1837,7 +1847,12 @@ fn find_last_failed_attempt_returns_the_latest_soft_deleted_failure() {
         .unwrap();
     assert_eq!(
         engine_repository
-            .find_last_failed_attempt(&run_id, "live", None)
+            .find_last_failed_attempt(
+                &run_id,
+                "live",
+                /*iteration*/ None,
+                &ora_domain::WorkflowScopeId::new(format!("root:{run_id}"))
+            )
             .unwrap(),
         None
     );
@@ -1975,11 +1990,21 @@ fn deleted_attempt_count_is_scoped_by_node_id_and_iteration() {
         .resume_from_failure(&run_id, &["fix".to_string()], 110)
         .unwrap();
     let round0 = engine_repository
-        .find_last_failed_attempt(&run_id, "fix", Some(0))
+        .find_last_failed_attempt(
+            &run_id,
+            "fix",
+            Some(0),
+            &ora_domain::WorkflowScopeId::new(format!("root:{run_id}")),
+        )
         .unwrap()
         .expect("round 0");
     let round1 = engine_repository
-        .find_last_failed_attempt(&run_id, "fix", Some(1))
+        .find_last_failed_attempt(
+            &run_id,
+            "fix",
+            Some(1),
+            &ora_domain::WorkflowScopeId::new(format!("root:{run_id}")),
+        )
         .unwrap()
         .expect("round 1");
     let parsed0: serde_json::Value =
@@ -1992,7 +2017,40 @@ fn deleted_attempt_count_is_scoped_by_node_id_and_iteration() {
     assert_eq!(round1.iteration, Some(1));
     assert_eq!(
         engine_repository
-            .find_last_failed_attempt(&run_id, "fix", None)
+            .find_last_failed_attempt(
+                &run_id,
+                "fix",
+                /*iteration*/ None,
+                &ora_domain::WorkflowScopeId::new(format!("root:{run_id}"))
+            )
+            .unwrap(),
+        None
+    );
+    // The synthetic unbound rows above establish the legacy attempt-number behavior. Once a
+    // foreach owner exists, those old member rows cannot demonstrate the owner generation and
+    // must not be used as a previous failure for a fresh execution.
+    engine_repository
+        .start_ready_nodes(
+            &run_id,
+            &[NodeRunToStart {
+                id: WorkflowNodeRunId::new("nr-foreach"),
+                scope_id: ora_domain::WorkflowScopeId::new(format!("root:{run_id}")),
+                node_id: "foreach".to_string(),
+                node_type: "iteration".to_string(),
+                input: None,
+                iteration: None,
+            }],
+            120,
+        )
+        .unwrap();
+    assert_eq!(
+        engine_repository
+            .find_last_failed_attempt(
+                &run_id,
+                "fix",
+                Some(0),
+                &ora_domain::WorkflowScopeId::new(format!("root:{run_id}")),
+            )
             .unwrap(),
         None
     );
@@ -3048,4 +3106,608 @@ fn shared_worktree_attempts_span_the_workspace_and_exclude_other_workspaces() {
         !ids.contains(&"nr-elsewhere".to_string()),
         "another workspace's run must stay out: {ids:?}"
     );
+}
+
+/// Provides a running foreach, its current blocked-capable member, and an independent root Agent.
+fn seed_foreach_task_block_fixture(
+    temp: &TempDir,
+    pool: &RepositoryPool,
+    start_sibling: bool,
+) -> (WorkflowRunId, ora_domain::WorkflowScopeId) {
+    use serde_json::json;
+    let run = seed_run(
+        temp,
+        pool,
+        WorkflowRunStatus::Running,
+        Some(serde_json::to_string(&WorkflowRunPayload::default()).unwrap()),
+        None,
+        Some(20),
+        None,
+    );
+    let graph = json!({
+        "nodes": [
+            {"id":"start","data":{"kind":"start","inputVariables":[{"name":"prs","valueType":"array[object]"}]}},
+            {"id":"iter","data":{"kind":"iteration","iterationConfig":{"iteratorSelector":["start","prs"],"collectSelector":["fix","output"]}}},
+            {"id":"fix","parentId":"iter","data":{"kind":"agent","agentConfig":{"schemaVersion":8,"executor":{"agentCli":"c","modelId":"m"},"prompt":"fix","failureBlock":{"criteria":"checks pass"}}}},
+            {"id":"sibling","parentId":"iter","data":{"kind":"agent","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"sibling"}}},
+            {"id":"outside","data":{"kind":"agent","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"outside"}}},
+            {"id":"out","data":{"kind":"output"}}
+        ],
+        "edges":[{"source":"start","target":"iter"},{"source":"start","target":"outside"},{"source":"iter","target":"fix"},{"source":"iter","target":"sibling"},{"source":"iter","target":"out"}]
+    });
+    assert!(ora_application::WorkflowGraph::parse(&graph.to_string()).is_ok());
+    pool.with_connection(|db| {
+        db.execute(
+            "UPDATE workflow_snapshots SET graph=?1 WHERE id='snapshot-1'",
+            [graph.to_string()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    let scope = ora_domain::WorkflowScopeId::new(format!("root:{run}"));
+    let node = |name: &str, kind: &str, iteration| NodeRunToStart {
+        id: WorkflowNodeRunId::new(name),
+        scope_id: scope.clone(),
+        node_id: name.to_owned(),
+        node_type: kind.to_owned(),
+        input: None,
+        iteration,
+    };
+    let mut nodes = vec![
+        node("iter", "iteration", None),
+        node("fix", "agent", Some(0)),
+        node("outside", "agent", None),
+    ];
+    if start_sibling {
+        nodes.push(node("sibling", "agent", Some(0)));
+    }
+    repository.start_ready_nodes(&run, &nodes, 21).unwrap();
+    (run, scope)
+}
+
+/// Scoped verdict retry keeps the item's position and a failed sibling retires both parked and late verdicts.
+#[test]
+fn foreach_task_block_retry_and_failed_sibling_settle_only_current_item() {
+    use ora_application::FailurePropagation;
+    use serde_json::json;
+    for park_first in [true, false] {
+        let (temp, pool) = bootstrapped_pool();
+        let (run, scope) = seed_foreach_task_block_fixture(&temp, &pool, true);
+        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        let fix = WorkflowNodeRunId::new("fix");
+        let next = WorkflowNodeRunId::new("fix-retry");
+        let candidate = json!({"taskVerdict":{"status":"failed","reason":"checks failed"}, "blockedOutcome":{"output":"candidate","structuredOutput":null,"stopReason":"completed","outputContractSatisfied":true,"fileChanges":[]}});
+        repository.park_node_run(&fix, &candidate, 22).unwrap();
+        assert!(repository.active_task_block_position(&fix).unwrap());
+        let retry = repository
+            .retry_blocked_agent(&run, &fix, &next, Some("fix it"), 23)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (retry.scope_id, retry.iteration, retry.status),
+            (scope, Some(0), WorkflowNodeStatus::Running)
+        );
+        if park_first {
+            repository.park_node_run(&next, &candidate, 24).unwrap();
+        }
+        repository
+            .fail_node(
+                &WorkflowNodeRunId::new("sibling"),
+                NodeFailure::new(NodeFailureKind::Session, "failed"),
+                FailurePropagation::Composite,
+                25,
+            )
+            .unwrap();
+        if !park_first {
+            repository.park_node_run(&next, &candidate, 26).unwrap();
+        }
+        let retired = repository.find_node_run_by_id(&next).unwrap().unwrap();
+        assert_eq!(retired.status, WorkflowNodeStatus::Cancelled);
+        assert!(!repository.active_task_block_position(&next).unwrap());
+        assert_eq!(
+            repository
+                .find_node_run_by_id(&WorkflowNodeRunId::new("iter"))
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Running
+        );
+        assert!(
+            repository
+                .retry_blocked_agent(&run, &next, &WorkflowNodeRunId::new("stale"), None, 27)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+/// Provides an active Loop and unrelated root Agent for scoped task-verdict transactions.
+fn seed_while_task_block_fixture(
+    temp: &TempDir,
+    pool: &RepositoryPool,
+) -> (WorkflowRunId, ora_domain::WorkflowScopeId) {
+    use ora_application::{LoopRoundExecutionState, LoopRoundToStart};
+    use serde_json::json;
+    let run = seed_run(
+        temp,
+        pool,
+        WorkflowRunStatus::Running,
+        Some(serde_json::to_string(&WorkflowRunPayload::default()).unwrap()),
+        None,
+        Some(20),
+        None,
+    );
+    let graph = json!({"schemaVersion":2,"nodes":[
+        {"id":"start","data":{"kind":"start"}},
+        {"id":"loop","data":{"kind":"loop","loopConfig":{"maxIterations":5,"variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":""},"feedback":["writer","output"]}],"until":{"logic":"and","conditions":[{"variableSelector":["writer","output"],"operator":"equals","value":"done"}]},"outputs":[{"name":"result","variableSelector":["writer","output"]}]}}},
+        {"id":"entry","parentId":"loop","data":{"kind":"start","containerId":"loop"}},
+        {"id":"writer","data":{"kind":"agent","containerId":"loop","agentConfig":{"schemaVersion":8,"executor":{"agentCli":"claude","modelId":"model"},"prompt":"Write","failureBlock":{"criteria":"done"}}}},
+        {"id":"leave","data":{"kind":"loopExit","containerId":"loop"}},
+        {"id":"worker","data":{"kind":"agent","containerId":"loop","agentConfig":{"executor":{"agentCli":"claude","modelId":"model"},"prompt":"Work"}}},
+        {"id":"outside","data":{"kind":"agent","agentConfig":{"executor":{"agentCli":"claude","modelId":"model"},"prompt":"Outside"}}}
+    ],"edges":[{"source":"start","target":"loop"},{"source":"start","target":"outside"},{"source":"entry","target":"writer"},{"source":"entry","target":"leave"},{"source":"entry","target":"worker"}]});
+    assert!(ora_application::WorkflowGraph::parse(&graph.to_string()).is_ok());
+    pool.with_connection(|db| {
+        db.execute(
+            "UPDATE workflow_snapshots SET graph=?1 WHERE id='snapshot-1'",
+            [graph.to_string()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    let root = ora_domain::WorkflowScopeId::new(format!("root:{run}"));
+    let round = ora_domain::WorkflowScopeId::new("round-1");
+    repository
+        .start_ready_nodes(
+            &run,
+            &[
+                while_test_node("loop", "loop", &root),
+                while_test_node("outside", "agent", &root),
+            ],
+            21,
+        )
+        .unwrap();
+    repository
+        .start_loop_round(
+            &run,
+            &LoopRoundToStart {
+                id: round.clone(),
+                parent_loop_node_run_id: WorkflowNodeRunId::new("loop"),
+                round_index: 1,
+                state: serde_json::to_string(&LoopRoundExecutionState::default()).unwrap(),
+                start_node_run: while_test_node("entry", "start", &round),
+            },
+            22,
+        )
+        .unwrap();
+    repository
+        .complete_node(
+            &WorkflowNodeRunId::new("entry"),
+            None,
+            None,
+            None,
+            Vec::new(),
+            None,
+            22,
+        )
+        .unwrap();
+    (run, round)
+}
+
+/// Names a fixture node with the identity of its actual scope.
+fn while_test_node(name: &str, kind: &str, scope: &ora_domain::WorkflowScopeId) -> NodeRunToStart {
+    NodeRunToStart {
+        id: WorkflowNodeRunId::new(name),
+        scope_id: scope.clone(),
+        node_id: name.into(),
+        node_type: kind.into(),
+        input: None,
+        iteration: None,
+    }
+}
+
+/// An early exit fences the exact round and preserves its blocked sibling even after callback races.
+#[test]
+fn while_task_block_retry_and_loop_exit_preserve_candidate() {
+    use ora_application::LoopRoundAdvance;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    let (temp, pool) = bootstrapped_pool();
+    let (run, round) = seed_while_task_block_fixture(&temp, &pool);
+    let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    repository
+        .start_scope_ready_nodes(
+            &round,
+            &[
+                while_test_node("writer", "agent", &round),
+                while_test_node("leave", "loopExit", &round),
+            ],
+            23,
+        )
+        .unwrap();
+    let writer = WorkflowNodeRunId::new("writer");
+    let next = WorkflowNodeRunId::new("writer-retry");
+    let candidate = json!({"taskVerdict":{"status":"missing"},"blockedOutcome":{"output":"candidate","structuredOutput":null,"stopReason":"completed","outputContractSatisfied":true,"fileChanges":[{"path":"file.txt","additions":1,"deletions":0}]}});
+    repository.park_node_run(&writer, &candidate, 24).unwrap();
+    assert!(repository.active_task_block_position(&writer).unwrap());
+    let retry = repository
+        .retry_blocked_agent(&run, &writer, &next, None, 25)
+        .unwrap()
+        .unwrap();
+    assert_eq!((retry.scope_id, retry.iteration), (round.clone(), None));
+    repository.park_node_run(&next, &candidate, 26).unwrap();
+    repository
+        .advance_loop_round(
+            &round,
+            &LoopRoundAdvance::RequestExit {
+                node_run_id: WorkflowNodeRunId::new("leave"),
+                result: Ok(BTreeMap::new()),
+            },
+            27,
+        )
+        .unwrap();
+    let cancelled = repository.find_node_run_by_id(&next).unwrap().unwrap();
+    assert_eq!(cancelled.status, WorkflowNodeStatus::Cancelled);
+    let payload: serde_json::Value =
+        serde_json::from_str(cancelled.payload.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        payload["file_changes"],
+        candidate["blockedOutcome"]["fileChanges"]
+    );
+    assert!(!repository.active_task_block_position(&next).unwrap());
+    assert!(
+        repository
+            .retry_blocked_agent(&run, &next, &WorkflowNodeRunId::new("stale"), None, 28)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A persisted exit intent rejects task-block admission independently of the attempt's status.
+#[test]
+fn committed_loop_exit_rejects_a_stale_pending_task_block_position() {
+    use ora_application::{AdvanceWorkflowRunResult, LoopExitState, LoopRoundExecutionState};
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let (temp, pool) = bootstrapped_pool();
+    let (run, round) = seed_while_task_block_fixture(&temp, &pool);
+    let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    repository
+        .start_scope_ready_nodes(
+            &round,
+            &[
+                while_test_node("writer", "agent", &round),
+                while_test_node("leave", "loopExit", &round),
+            ],
+            23,
+        )
+        .unwrap();
+    let writer = WorkflowNodeRunId::new("writer");
+    let candidate = json!({"taskVerdict":{"status":"missing"},"blockedOutcome":{"output":"candidate","structuredOutput":null,"stopReason":"completed","outputContractSatisfied":true,"fileChanges":[]}});
+    repository.park_node_run(&writer, &candidate, 24).unwrap();
+    assert!(repository.active_task_block_position(&writer).unwrap());
+    let parked = repository.find_node_run_by_id(&writer).unwrap().unwrap();
+
+    // Seed a deliberately inconsistent legacy snapshot: the exit intent committed but its
+    // targeted attempt still says Pending. Using normal loopExit would cancel the row and
+    // test only the node-status guard, which cannot prove the round-level exclusion.
+    let owner = WorkflowNodeRunId::new("loop");
+    let scope = repository.find_active_loop_round(&owner).unwrap().unwrap();
+    let mut state: LoopRoundExecutionState = serde_json::from_str(&scope.state).unwrap();
+    state.exit = Some(LoopExitState {
+        node_run_id: "leave".into(),
+        requested_at: 25,
+        cancelled_attempts: Some(BTreeSet::from(["writer".into()])),
+        cleanup_result: None,
+        result: Ok(BTreeMap::new()),
+    });
+    pool.with_connection(|db| {
+        db.execute(
+            "UPDATE workflow_execution_scopes SET state=?2 WHERE id=?1",
+            rusqlite::params![round.as_ref(), serde_json::to_string(&state)?],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(
+        repository.find_node_run_by_id(&writer).unwrap(),
+        Some(parked.clone())
+    );
+    assert!(!repository.active_task_block_position(&writer).unwrap());
+    assert!(
+        repository
+            .retry_blocked_agent(
+                &run,
+                &writer,
+                &WorkflowNodeRunId::new("invalid-retry"),
+                None,
+                26
+            )
+            .unwrap()
+            .is_none()
+    );
+    let force = json!({"completion_forced":{"by":"human","output_source":"blocked_outcome"}});
+    assert_eq!(
+        repository
+            .complete_node(
+                &writer,
+                Some("candidate".into()),
+                None,
+                Some("completed".into()),
+                Vec::new(),
+                Some(&force),
+                27
+            )
+            .unwrap(),
+        AdvanceWorkflowRunResult::NotRunning
+    );
+    assert_eq!(
+        repository.find_node_run_by_id(&writer).unwrap(),
+        Some(parked)
+    );
+    assert_eq!(
+        repository
+            .find_active_loop_round(&owner)
+            .unwrap()
+            .unwrap()
+            .state,
+        serde_json::to_string(&state).unwrap()
+    );
+}
+
+/// A root failure settles a parked Loop immediately, but an already executing sibling may drain.
+#[test]
+fn outer_failure_settles_task_blocked_loop_on_last_executor() {
+    use ora_application::FailurePropagation;
+    use ora_domain::WorkflowScopeStatus;
+    use serde_json::json;
+    for (sibling_running, interrupted) in [(false, false), (true, false), (true, true)] {
+        let (temp, pool) = bootstrapped_pool();
+        let (run, round) = seed_while_task_block_fixture(&temp, &pool);
+        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        let writer = WorkflowNodeRunId::new("writer");
+        let owner = WorkflowNodeRunId::new("loop");
+        let sibling = WorkflowNodeRunId::new("worker");
+        let mut rows = vec![while_test_node("writer", "agent", &round)];
+        if sibling_running {
+            rows.push(while_test_node("worker", "agent", &round));
+        }
+        repository
+            .start_scope_ready_nodes(&round, &rows, 23)
+            .unwrap();
+        let candidate = json!({"taskVerdict":{"status":"missing"},"blockedOutcome":{"output":"candidate","structuredOutput":null,"stopReason":"completed","outputContractSatisfied":true,"fileChanges":[{"path":"file.txt","additions":1,"deletions":0}]}});
+        repository.park_node_run(&writer, &candidate, 24).unwrap();
+        assert!(repository.active_task_block_position(&writer).unwrap());
+        repository
+            .fail_node(
+                &WorkflowNodeRunId::new("outside"),
+                NodeFailure::new(NodeFailureKind::Session, "outside failed"),
+                FailurePropagation::Run,
+                25,
+            )
+            .unwrap();
+        assert_eq!(
+            SqliteWorkflowRunRepository::new(pool.clone())
+                .find_run(&run)
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowRunStatus::Failed
+        );
+        let blocked = repository.find_node_run_by_id(&writer).unwrap().unwrap();
+        assert_eq!(blocked.status, WorkflowNodeStatus::Failed);
+        let payload: serde_json::Value =
+            serde_json::from_str(blocked.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload["file_changes"],
+            candidate["blockedOutcome"]["fileChanges"]
+        );
+        assert!(!repository.active_task_block_position(&writer).unwrap());
+        if sibling_running {
+            assert_eq!(
+                repository
+                    .find_node_run_by_id(&owner)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                WorkflowNodeStatus::Running
+            );
+            assert_eq!(
+                repository
+                    .find_active_loop_round(&owner)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                WorkflowScopeStatus::Running
+            );
+            assert_eq!(
+                repository
+                    .find_node_run_by_id(&sibling)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                WorkflowNodeStatus::Running
+            );
+            if interrupted {
+                repository
+                    .fail_interrupted_node_runs(&run, std::slice::from_ref(&sibling), 26)
+                    .unwrap();
+            } else {
+                repository
+                    .complete_node(
+                        &sibling,
+                        Some("done".into()),
+                        None,
+                        None,
+                        Vec::new(),
+                        None,
+                        26,
+                    )
+                    .unwrap();
+            }
+            assert_eq!(
+                repository
+                    .find_node_run_by_id(&sibling)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                if interrupted {
+                    WorkflowNodeStatus::Failed
+                } else {
+                    WorkflowNodeStatus::Succeeded
+                }
+            );
+        }
+        assert_eq!(
+            repository
+                .find_node_run_by_id(&owner)
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Failed
+        );
+        assert!(repository.find_active_loop_round(&owner).unwrap().is_none());
+        let scope_status: i64 = pool
+            .with_connection(|db| {
+                Ok(db.query_row(
+                    "SELECT status FROM workflow_execution_scopes WHERE id=?1",
+                    [round.as_ref()],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(scope_status, WorkflowScopeStatus::Failed.database_value());
+        assert!(
+            repository
+                .retry_blocked_agent(
+                    &run,
+                    &writer,
+                    &WorkflowNodeRunId::new("invalid-retry"),
+                    None,
+                    27
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+/// An externally failed run closes only the drained current foreach owner without booking an item.
+#[test]
+fn outer_failure_settles_task_blocked_foreach_on_last_executor() {
+    use ora_application::FailurePropagation;
+    use serde_json::json;
+    for (sibling_succeeds, interrupted) in [
+        (None, false),
+        (Some(true), false),
+        (Some(false), false),
+        (Some(false), true),
+    ] {
+        let (temp, pool) = bootstrapped_pool();
+        let (run, _) = seed_foreach_task_block_fixture(&temp, &pool, sibling_succeeds.is_some());
+        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        let blocked = WorkflowNodeRunId::new("fix");
+        let owner = WorkflowNodeRunId::new("iter");
+        let sibling = WorkflowNodeRunId::new("sibling");
+        let candidate = json!({"taskVerdict":{"status":"missing"},"blockedOutcome":{"output":"candidate","structuredOutput":null,"stopReason":"completed","outputContractSatisfied":true,"fileChanges":[{"path":"file.txt","additions":1,"deletions":0}]}});
+        repository.park_node_run(&blocked, &candidate, 22).unwrap();
+        assert!(repository.active_task_block_position(&blocked).unwrap());
+        repository
+            .fail_node(
+                &WorkflowNodeRunId::new("outside"),
+                NodeFailure::new(NodeFailureKind::Session, "outside failed"),
+                FailurePropagation::Run,
+                23,
+            )
+            .unwrap();
+        assert_eq!(
+            repository
+                .find_node_run_by_id(&blocked)
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Failed
+        );
+        if let Some(succeeds) = sibling_succeeds {
+            assert_eq!(
+                repository
+                    .find_node_run_by_id(&owner)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                WorkflowNodeStatus::Running
+            );
+            assert_eq!(
+                repository
+                    .find_node_run_by_id(&sibling)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                WorkflowNodeStatus::Running
+            );
+            if interrupted {
+                repository
+                    .fail_interrupted_node_runs(&run, std::slice::from_ref(&sibling), 24)
+                    .unwrap();
+            } else if succeeds {
+                repository
+                    .complete_node(
+                        &sibling,
+                        Some("done".into()),
+                        None,
+                        None,
+                        Vec::new(),
+                        None,
+                        24,
+                    )
+                    .unwrap();
+            } else {
+                repository
+                    .fail_node(
+                        &sibling,
+                        NodeFailure::new(NodeFailureKind::Session, "late failed"),
+                        FailurePropagation::Run,
+                        24,
+                    )
+                    .unwrap();
+            }
+            assert_eq!(
+                repository
+                    .find_node_run_by_id(&sibling)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                if succeeds {
+                    WorkflowNodeStatus::Succeeded
+                } else {
+                    WorkflowNodeStatus::Failed
+                }
+            );
+        }
+        assert_eq!(
+            repository
+                .find_node_run_by_id(&owner)
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Failed
+        );
+        let run = SqliteWorkflowRunRepository::new(pool.clone())
+            .find_run(&run)
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, WorkflowRunStatus::Failed);
+        assert_eq!(run.error.as_deref(), Some("outside failed"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(run.state.as_deref().unwrap()).unwrap()["current_nodes"],
+            json!(["outside"])
+        );
+        let payload: WorkflowRunPayload =
+            serde_json::from_str(run.payload.as_deref().unwrap()).unwrap();
+        assert!(payload.iteration_ledger("iter").is_none());
+    }
 }

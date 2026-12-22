@@ -268,7 +268,7 @@ impl Harness {
             serde_json::from_str(context.run.payload.as_deref().unwrap()).unwrap();
         let previous = self
             .repository()
-            .find_last_failed_attempt(&self.run_id, node_id, live.iteration)
+            .find_last_failed_attempt(&self.run_id, node_id, live.iteration, &live.scope_id)
             .unwrap();
         let injected =
             previous_failure_for_injection(payload.inject_last_failure, previous.as_ref());

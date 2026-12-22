@@ -18,9 +18,7 @@ use ora_db::{
     RepositoryPool, SqliteAgentDefinitionRepository, SqliteWorkflowRunEngineRepository,
     SqliteWorkflowRunRepository,
 };
-use ora_domain::{
-    WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus,
-};
+use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus};
 use ora_logging::{ora_error, ora_warn};
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -116,6 +114,18 @@ impl WorkflowRunCallback for WorkflowRunEngineCallback {
             )
         {
             ora_error!(run_id = %run_id, node_run_id = %node_run_id, error = %error, "node completion callback failed");
+        }
+    }
+
+    /// Reprojects every committed automatic verdict park or late settlement. A late verdict can settle the
+    /// final active sibling of a failed foreach item, so the owner needs a scheduling wave.
+    fn advance_after_task_verdict(&self, run_id: &WorkflowRunId) {
+        let _gate = self.run_locks.acquire_exclusive(run_id.as_ref());
+        if let Ok(guard) = self.engine.read()
+            && let Some(engine) = guard.as_ref()
+            && let Err(error) = engine.resume(run_id)
+        {
+            ora_error!(run_id=%run_id,error=%error,"task verdict callback advance failed");
         }
     }
 
@@ -280,11 +290,10 @@ pub(crate) fn build_workflow_run_engine(
 /// Reconciles `Running` runs left by a previous process, after the orphan sweep has failed any run
 /// still actively generating.
 ///
-/// A `Pending` node survives only when the frozen graph proves it is an interactive Agent node
-/// with a bound session (a genuine awaiting node). Any other `Pending` node is a persistence
-/// inconsistency and fails closed rather than being re-dispatched. A `Running` run with neither a
-/// running node nor an awaiting node resumes scheduling from persisted state, so a crash between a
-/// node completion and its successor scheduling cannot strand the run in `Running`.
+/// A `Pending` node survives only as a legal interactive wait or a valid task block in its active
+/// execution position. Otherwise the persistence inconsistency fails closed. Ordinary scheduling
+/// resumes from persisted state even when a legitimate wait remains: ready independent branches
+/// can dispatch while projection keeps the parked attempt in flight.
 pub(crate) fn reconcile_running_workflow_runs(
     engine: &Arc<ConcreteWorkflowRunEngine>,
     run_locks: &Arc<KeyedResourceLocks>,
@@ -299,6 +308,7 @@ pub(crate) fn reconcile_running_workflow_runs(
         }
     };
     for run_id in run_ids {
+        let _gate = run_locks.acquire_exclusive(run_id.as_ref());
         let context = match repository.find_execution_context(&run_id) {
             Ok(Some(context)) => context,
             Ok(None) => continue,
@@ -326,8 +336,6 @@ pub(crate) fn reconcile_running_workflow_runs(
             }
         };
 
-        let _gate = run_locks.acquire_exclusive(run_id.as_ref());
-
         // The sweep has dealt with independent interrupted attempts. A failed stop still owns
         // its old round/ledger: an ordinary reconciliation wave must not consume it.
         match repository.debug_dispatch_fence(&run_id) {
@@ -338,13 +346,36 @@ pub(crate) fn reconcile_running_workflow_runs(
             }
             Ok(None) => {}
         }
+        let waiting = match super::recovery::stable_waiting_nodes(&repository, &graph, &node_runs) {
+            Ok(waiting) => waiting,
+            Err(error) => {
+                ora_error!(run_id=%run_id,error=%error,"could not validate waiting positions on boot");
+                continue;
+            }
+        };
+        if node_runs
+            .iter()
+            .any(|row| row.status == WorkflowNodeStatus::Pending && !waiting.contains(&row.id))
+        {
+            // Invalid Pending must close the affected run and scopes, rather than remain in
+            // flight or attempt a Running-only failure transition.
+            ora_warn!(run_id=%run_id, "failing run with invalid pending position after restart");
+            if let Err(error) = repository.fail_invalid_pending_run(
+                &run_id,
+                ora_application::Clock::now_timestamp_millis(&SystemClock),
+            ) {
+                ora_error!(run_id=%run_id,error=%error,"failed to settle invalid pending run");
+            }
+            continue;
+        }
         // Pending exits resume their cleanup, and a round reopened by an applied debug edit
         // awaits its first dispatch: neither Loop row is generating work.
         let exiting_loops = match super::recovery::pending_loop_exits(&repository, &node_runs)
             .and_then(|mut ids| {
-                ids.extend(super::recovery::loops_only_waiting_for_script_retries(
+                ids.extend(super::recovery::loops_only_waiting(
                     &repository,
                     &node_runs,
+                    &waiting,
                 )?);
                 ids.extend(
                     ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone())
@@ -389,73 +420,16 @@ pub(crate) fn reconcile_running_workflow_runs(
                     );
                 }
             }
-            continue;
-        }
-        let invalid_pending: Vec<_> = node_runs
-            .iter()
-            .filter(|node_run| {
-                node_run.status == WorkflowNodeStatus::Pending
-                    && !is_awaiting_input(node_run, &graph)
-            })
-            .collect();
-        if !invalid_pending.is_empty() {
-            for node_run in invalid_pending {
-                ora_warn!(run_id = %run_id, node_run_id = %node_run.id, "failing invalid pending node after restart");
-                if let Err(error) = engine.fail_node(
-                    &run_id,
-                    &node_run.id,
-                    ora_application::NodeFailure::new(
-                        ora_application::NodeFailureKind::InterruptedByRestart,
-                        "invalid pending node after restart",
-                    ),
-                ) {
-                    ora_error!(run_id = %run_id, node_run_id = %node_run.id, error = %error, "failed to fail invalid pending node");
-                }
-            }
-            continue;
-        }
-        if node_runs
-            .iter()
-            .any(|node_run| is_awaiting_input(node_run, &graph))
-        {
-            match ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone())
-                .has_dispatch(run_id.as_ref())
-            {
-                Ok(true) => {} // the ordinary ready projection still preserves the parked attempt
-                Ok(false) => continue,
-                Err(error) => {
-                    ora_error!(run_id=%run_id,error=%error,"could not read pending debug dispatch");
-                    continue;
-                }
+            if waiting.is_empty() {
+                continue;
             }
         }
-        // No running node and no awaiting node: resume scheduling. A dispatch failure is handled
-        // by the normal execution path, which fails the node and run.
+        // Legal stable waits stay in flight while the ordinary projection dispatches any
+        // independent ready work. No special resume path can replace or resend the parked row.
         if let Err(error) = engine.resume(&run_id) {
             ora_error!(run_id = %run_id, error = %error, "workflow run reconcile failed to resume scheduling");
         }
     }
-}
-
-/// Whether a persisted `Pending` node is a genuine interactive awaiting node, proven by the frozen
-/// graph. Any other `Pending` node is a persistence-integrity failure that must fail closed.
-fn is_awaiting_input(node_run: &WorkflowNodeRun, graph: &WorkflowGraph) -> bool {
-    node_run.status == WorkflowNodeStatus::Pending
-        && node_run.node_type == "agent"
-        && graph
-            .execution_node(&node_run.node_id)
-            .and_then(|node| node.agent_config.as_ref())
-            .is_some_and(|config| {
-                if config.interactive {
-                    node_run.session_id.is_some()
-                } else {
-                    config.failure_block_criteria.is_some()
-                        && ora_application::BlockedTaskVerdict::from_payload(
-                            node_run.payload.as_deref(),
-                        )
-                        .is_some()
-                }
-            })
 }
 
 #[cfg(test)]
@@ -464,8 +438,9 @@ mod tests {
         CONDITION_GRAPH, CONTROL_GRAPH, ClockAt, NoopExecutor, RecordingInvalidations, SeqGen,
         TWO_AGENT_GRAPH, bootstrap, run_test, seeded_pending_run, started_run,
     };
-    use super::{WorkflowRunInvalidations, is_awaiting_input};
+    use super::WorkflowRunInvalidations;
     use crate::app_event::AppEventHub;
+    use crate::workflow::run::recovery::is_interactive_awaiting_input as is_awaiting_input;
     use ora_application::{
         UuidWorkflowNodeRunIdGenerator, WorkflowGraph, WorkflowRunEngine,
         WorkflowRunEngineRepository, WorkflowRunInvalidationPublisher, WorkflowRunRepository,
@@ -549,6 +524,155 @@ mod tests {
             &node_run(WorkflowNodeStatus::Pending, Some("s")),
             &missing
         ));
+    }
+
+    /// A root Pending task must not suppress an independent ready branch after its predecessor
+    /// committed before the old process could issue the next wave.
+    #[test]
+    fn root_wait_does_not_suppress_independent_ready_node_on_boot() {
+        let (temp, pool) = bootstrap();
+        let mut graph: serde_json::Value = serde_json::from_str(TWO_AGENT_GRAPH).unwrap();
+        graph["nodes"][1]["data"]["agentConfig"]["schemaVersion"] = serde_json::json!(5);
+        graph["nodes"][1]["data"]["agentConfig"]["failureBlock"] =
+            serde_json::json!({"criteria":"done"});
+        graph["nodes"].as_array_mut().unwrap().push(serde_json::json!({
+            "id":"next","data":{"kind":"agent","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"next"}}
+        }));
+        graph["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"source":"r","target":"next"}));
+        let (run_id, nodes) = started_run(&temp, &pool, &graph.to_string());
+        let parked = nodes.iter().find(|node| node.node_id == "l").unwrap();
+        let predecessor = nodes.iter().find(|node| node.node_id == "r").unwrap();
+        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        repository.park_node_run(&parked.id, &serde_json::json!({
+            "taskVerdict":{"status":"missing"},
+            "blockedOutcome":{"output":"draft","outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[]}
+        }), 45).unwrap();
+        repository
+            .complete_node(
+                &predecessor.id,
+                Some("ready".into()),
+                /*structured_output*/ None,
+                /*stop_reason*/ None,
+                vec![],
+                /*payload_patch*/ None,
+                46,
+            )
+            .unwrap();
+        let engine = Arc::new(WorkflowRunEngine::new(
+            repository.clone(),
+            NoopExecutor,
+            UuidWorkflowNodeRunIdGenerator,
+            crate::clock::SystemClock,
+        ));
+        let locks = crate::workflow::run::test_fixture::locks().0;
+        crate::workflow::run::recovery::sweep_one_run(&repository, &run_id, 50).unwrap();
+        super::reconcile_running_workflow_runs(&engine, &locks, &pool);
+        let rows = repository.list_node_runs(&run_id).unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.node_id == "l")
+                .map(|row| (&row.id, row.status))
+                .collect::<Vec<_>>(),
+            vec![(&parked.id, WorkflowNodeStatus::Pending)]
+        );
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.node_id == "next")
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Running,
+        );
+    }
+
+    /// A durably parked Loop remains in its original round, even through repeated boot sweeps.
+    #[test]
+    fn scoped_task_wait_survives_restart_and_reconciles_without_restarting_attempt() {
+        let (temp, pool) = bootstrap();
+        let mut graph: serde_json::Value = serde_json::from_str(LOOP_GRAPH).unwrap();
+        graph["nodes"][4]["data"]["agentConfig"]["schemaVersion"] = serde_json::json!(8);
+        graph["nodes"][4]["data"]["agentConfig"]["failureBlock"] =
+            serde_json::json!({"criteria":"done"});
+        let (run_id, nodes) = started_run(&temp, &pool, &graph.to_string());
+        let writer = nodes.iter().find(|node| node.node_id == "writer").unwrap();
+        let owner = nodes.iter().find(|node| node.node_id == "loop").unwrap();
+        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        repository.park_node_run(&writer.id, &serde_json::json!({
+            "taskVerdict":{"status":"failed"},
+            "blockedOutcome":{"output":"draft","outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[]}
+        }), 45).unwrap();
+        let before = repository
+            .find_active_loop_round(&owner.id)
+            .unwrap()
+            .unwrap();
+        let engine = Arc::new(WorkflowRunEngine::new(
+            repository.clone(),
+            NoopExecutor,
+            UuidWorkflowNodeRunIdGenerator,
+            crate::clock::SystemClock,
+        ));
+        let locks = crate::workflow::run::test_fixture::locks().0;
+        for _ in 0..2 {
+            crate::workflow::run::recovery::sweep_one_run(&repository, &run_id, 50).unwrap();
+            super::reconcile_running_workflow_runs(&engine, &locks, &pool);
+            let context = repository.find_execution_context(&run_id).unwrap().unwrap();
+            assert_eq!(context.run.status, WorkflowRunStatus::Running);
+            assert_eq!(
+                repository.find_active_loop_round(&owner.id).unwrap(),
+                Some(before.clone())
+            );
+            assert_eq!(
+                repository
+                    .list_node_runs(&run_id)
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row.node_id == "writer")
+                    .map(|row| (&row.id, &row.scope_id, row.status))
+                    .collect::<Vec<_>>(),
+                vec![(&writer.id, &writer.scope_id, WorkflowNodeStatus::Pending)]
+            );
+        }
+    }
+
+    /// A legitimate task wait does not protect an interrupted ordinary child in its Loop.
+    #[test]
+    fn scoped_task_wait_does_not_mask_interrupted_while_child() {
+        let (temp, pool) = bootstrap();
+        let mut graph: serde_json::Value = serde_json::from_str(LOOP_GRAPH).unwrap();
+        graph["nodes"][4]["data"]["agentConfig"]["schemaVersion"] = serde_json::json!(8);
+        graph["nodes"][4]["data"]["agentConfig"]["failureBlock"] =
+            serde_json::json!({"criteria":"done"});
+        graph["nodes"].as_array_mut().unwrap().push(serde_json::json!({
+            "id":"sibling","data":{"kind":"agent","containerId":"loop","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"other"}}
+        }));
+        graph["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"source":"entry","target":"sibling"}));
+        let (run_id, nodes) = started_run(&temp, &pool, &graph.to_string());
+        let writer = nodes.iter().find(|node| node.node_id == "writer").unwrap();
+        let sibling = nodes.iter().find(|node| node.node_id == "sibling").unwrap();
+        let owner = nodes.iter().find(|node| node.node_id == "loop").unwrap();
+        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        repository.park_node_run(&writer.id, &serde_json::json!({
+            "taskVerdict":{"status":"failed"},
+            "blockedOutcome":{"output":"draft","outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[{"path":"draft","additions":1,"deletions":0}]}
+        }), 45).unwrap();
+        assert_eq!(sibling.status, WorkflowNodeStatus::Running);
+        crate::workflow::run::recovery::sweep_one_run(&repository, &run_id, 50).unwrap();
+        let context = repository.find_execution_context(&run_id).unwrap().unwrap();
+        assert_eq!(context.run.status, WorkflowRunStatus::Failed);
+        let writer = repository.find_node_run_by_id(&writer.id).unwrap().unwrap();
+        assert_eq!(writer.status, WorkflowNodeStatus::Failed);
+        let snapshot: serde_json::Value =
+            serde_json::from_str(writer.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            snapshot["file_changes"],
+            snapshot["blockedOutcome"]["fileChanges"]
+        );
+        assert_eq!(repository.find_active_loop_round(&owner.id).unwrap(), None);
     }
 
     /// The production repository and scheduler execute isolated rounds and publish only final output.

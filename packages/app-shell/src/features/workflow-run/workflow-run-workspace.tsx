@@ -18,6 +18,7 @@ import {
   type GraphWorkflowNodeState,
   type GraphWorkflowRun,
   isTerminalRunStatus,
+  locateNodeRun,
 } from "@ora/workflow-runtime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -469,17 +470,48 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     nodeFocusRequest !== null &&
     nodeFocusRequest !== appliedNodeFocus &&
     nodeFocusRequest.runId === runId &&
+    run !== null &&
+    run.id === runId &&
     primedRunId === runId
   ) {
     setAppliedNodeFocus(nodeFocusRequest);
-    const toNode = nodeFocusRequest.view === "node" ? nodeFocusRequest : null;
+    let toNode = nodeFocusRequest.view === "node" ? nodeFocusRequest : null;
+    if (toNode?.nodeRunId !== undefined) {
+      const located = locateNodeRun(run, toNode.nodeRunId);
+      toNode =
+        located?.nodeId === toNode.nodeId
+          ? { ...toNode, round: located.round }
+          : null;
+    }
+    const retiredAttempt = nodeFocusRequest.view === "node" && toNode === null;
     setRequestedRound(toNode);
     setConversationNodeId(null);
     // The result act owns the stage only while nothing is pinned.
     setFocusNodeId(toNode?.nodeId ?? null);
     if (toNode === null) setCompletionAdvanceFromNodeId(null);
     setOpenInspectorOnTheaterEnter(false);
-    setViewMode("theater");
+    setViewMode(
+      nodeFocusRequest.view === "overview" ||
+        (retiredAttempt && !isTerminalRunStatus(run.status))
+        ? "overview"
+        : "theater",
+    );
+  }
+  // Query data can be replaced before Theater consumes the request. Recheck the exact
+  // attempt against the data that the stage would render.
+  if (
+    (nodeFocusRequest === null || nodeFocusRequest === appliedNodeFocus) &&
+    requestedRound?.nodeRunId !== undefined &&
+    run !== null &&
+    requestedRound.runId === run.id &&
+    locateNodeRun(run, requestedRound.nodeRunId)?.nodeId !==
+      requestedRound.nodeId
+  ) {
+    setRequestedRound(null);
+    setConversationNodeId(null);
+    setFocusNodeId(null);
+    setCompletionAdvanceFromNodeId(null);
+    setViewMode(isTerminalRunStatus(run.status) ? "theater" : "overview");
   }
   useEffect(() => {
     if (appliedNodeFocus !== null) {

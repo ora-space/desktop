@@ -99,6 +99,11 @@ function FailedAttemptEntry({
             {t("workflowRun.failedAttempts.beforeRestart")}
           </AttemptChip>
         )}
+        {attempt.otherContainerExecution === true && (
+          <AttemptChip automatic={false}>
+            {t("workflowRun.failedAttempts.otherContainerExecution")}
+          </AttemptChip>
+        )}
         <span className="ml-auto text-[10px] tabular-nums text-muted-foreground/80">
           {timeLabel}
         </span>

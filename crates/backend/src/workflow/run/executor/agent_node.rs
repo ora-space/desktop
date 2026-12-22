@@ -23,6 +23,8 @@ pub(crate) enum AgentNodeOutcome {
     },
     /// A node parked while awaiting user action.
     AwaitingInput,
+    /// A task verdict was committed independently of the engine's completion callback.
+    TaskVerdictSettled,
 }
 
 /// Captures the baseline for one Agent node.
@@ -230,7 +232,7 @@ pub(super) async fn drive_agent_node(
         let attempt = repository.find_node_run_by_id(node_run_id)?;
         let iteration = attempt.as_ref().and_then(|row| row.iteration);
         let previous =
-            repository.find_last_failed_attempt(&context.run.id, &node.id, iteration)?;
+            repository.find_last_failed_attempt(&context.run.id, &node.id, iteration, scope_id)?;
         let previous_failure =
             previous_failure_for_injection(run_payload.inject_last_failure, previous.as_ref());
         let previous_handoff = previous_handoff_for_dispatch(
@@ -595,7 +597,7 @@ pub(super) async fn drive_agent_node(
                 let transitions = transitions.clone();
                 let run_id = context.run.id.clone();
                 let node_run_id = node_run_id.clone();
-                tokio::task::spawn_blocking(move || {
+                let parked = tokio::task::spawn_blocking(move || {
                     transitions.park_node_run(
                         &run_id,
                         &node_run_id,
@@ -605,7 +607,11 @@ pub(super) async fn drive_agent_node(
                 })
                 .await
                 .map_err(|source| RepositoryError::from_message(format!("task verdict park did not complete: {source}")))??;
-                return Ok(AgentNodeOutcome::AwaitingInput);
+                return Ok(if parked.result == ora_application::AdvanceWorkflowRunResult::Advanced {
+                    AgentNodeOutcome::TaskVerdictSettled
+                } else {
+                    AgentNodeOutcome::AwaitingInput
+                });
             }
             payload_patch = Some(serde_json::json!({ "taskVerdict": verdict }));
         }

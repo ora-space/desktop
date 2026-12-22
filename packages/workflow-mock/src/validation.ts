@@ -160,17 +160,20 @@ export function workflowAgentFailureBlockIssue(
 ): string | null {
   const block = config.failureBlock;
   if (block == null) return null;
-  if (inContainer)
-    return "agentConfig.failureBlock is only available outside containers";
+  if (inContainer && config.interactive === true)
+    return "agentConfig.failureBlock on an interactive Agent is only available outside containers";
+  if (inContainer && config.schemaVersion !== 8)
+    return "agentConfig.failureBlock in containers requires agentConfig.schemaVersion 8";
   if (config.interactive === true) {
-    if (config.schemaVersion !== 7)
+    if (config.schemaVersion !== 7 && config.schemaVersion !== 8)
       return "agentConfig.failureBlock requires agentConfig.schemaVersion 7";
     if (config.completionSignal !== "agent")
       return "agentConfig.failureBlock on an interactive Agent requires completionSignal agent";
   } else if (
     config.schemaVersion !== 5 &&
     config.schemaVersion !== 6 &&
-    config.schemaVersion !== 7
+    config.schemaVersion !== 7 &&
+    config.schemaVersion !== 8
   ) {
     return "agentConfig.failureBlock requires agentConfig.schemaVersion 5";
   }
@@ -209,8 +212,15 @@ export function workflowAgentConfigVersion(
     | "failureBlock"
     | "handoff"
     | "interactive"
-  >,
+  > &
+    Partial<Pick<WorkflowAgentConfig, "schemaVersion">>,
+  inContainer = false,
 ): WorkflowAgentConfig["schemaVersion"] {
+  if (
+    config.failureBlock != null &&
+    (inContainer || config.schemaVersion === 8)
+  )
+    return 8;
   if (config.interactive === true && config.failureBlock != null) return 7;
   // Any present `handoff` key requires version 6, including an explicit `false` or `null`:
   // the graph gate rejects a `handoff` key below version 6, so downgrading a node that keeps the
@@ -234,10 +244,13 @@ function isWorkflowAgentConfig(value: unknown): value is WorkflowAgentConfig {
       config.schemaVersion === 4 ||
       config.schemaVersion === 5 ||
       config.schemaVersion === 6 ||
-      config.schemaVersion === 7) &&
+      config.schemaVersion === 7 ||
+      config.schemaVersion === 8) &&
     // Any present `handoff` key requires version 6 and a boolean value.
     (!hasHandoff ||
-      ((config.schemaVersion === 6 || config.schemaVersion === 7) &&
+      ((config.schemaVersion === 6 ||
+        config.schemaVersion === 7 ||
+        config.schemaVersion === 8) &&
         typeof handoffValue === "boolean")) &&
     // Version 3 forbids every field that belongs to the version-4 shape.
     (!agentConfigNeedsSchemaVersion4(config) || config.schemaVersion !== 3) &&

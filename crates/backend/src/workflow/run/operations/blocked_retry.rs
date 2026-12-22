@@ -26,12 +26,23 @@ impl WorkflowRuns {
         let pool = self.pool.clone();
         let run_locks = self.run_locks.clone();
         let cancel_fences = self.cancel_fences.clone();
+        let completing = self.completing_node_runs.clone();
         let engine = self.engine.clone();
         spawn_repository_work(move || {
             let run_id = WorkflowRunId::new(&request.run_id);
             let _gate = run_locks.acquire_exclusive(run_id.as_ref());
             cancel_fences.ensure_open(run_id.as_ref())?;
             let previous = WorkflowNodeRunId::new(&request.node_run_id);
+            if completing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&previous)
+            {
+                return Err(ApplicationError::WorkflowNodeNotAwaitingInput {
+                    node_id: request.node_run_id,
+                }
+                .into());
+            }
             let next = WorkflowNodeRunId::new(uuid::Uuid::new_v4().to_string());
             let row = SqliteWorkflowRunEngineRepository::new(pool)
                 .retry_blocked_agent(
@@ -123,7 +134,12 @@ mod tests {
             vec![blocked.id.to_string()]
         );
         let prior = repository
-            .find_last_failed_attempt(&run, "agent", None)
+            .find_last_failed_attempt(
+                &run,
+                "agent",
+                /*iteration*/ None,
+                &replacement.scope_id,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(prior.output.as_deref(), Some("candidate"));

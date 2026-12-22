@@ -223,6 +223,7 @@ mod tests {
                     target: AttentionTarget::WorkflowNode {
                         run_id: run_id.to_string(),
                         node_id: "agent".to_string(),
+                        node_run_id: Some(agent.id.to_string()),
                     },
                     kind: AttentionKind::NodeAwaitingInput,
                 }]
@@ -308,6 +309,7 @@ mod tests {
                     target: AttentionTarget::WorkflowNode {
                         run_id: run_id.to_string(),
                         node_id: "agent".to_string(),
+                        node_run_id: Some(agent.id.to_string()),
                     },
                     kind: AttentionKind::NodeTaskBlocked,
                 }]

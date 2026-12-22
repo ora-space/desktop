@@ -248,6 +248,7 @@ mod tests {
                 target: AttentionTarget::WorkflowNode {
                     run_id: run_id.to_string(),
                     node_id: agent.node_id.clone(),
+                    node_run_id: Some(agent.id.to_string()),
                 },
                 kind: AttentionKind::NodeTaskBlocked,
             });

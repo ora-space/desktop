@@ -153,6 +153,33 @@ pub(super) fn fail_orphaned_run(
     if !has_generating {
         return Ok(());
     }
+    fail_interrupted_run(transaction, run_id, now)
+}
+
+/// Fails a run after recovery identified a malformed or stranded pending attempt.
+pub(super) fn fail_invalid_pending_run(
+    transaction: &Transaction<'_>,
+    run_id: &WorkflowRunId,
+    now: i64,
+) -> Result<(), crate::DatabaseError> {
+    let pending: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow_node_runs WHERE run_id=?1 AND status=?2
+         AND is_deleted=0 AND id NOT IN (SELECT id FROM workflow_debug_boot_protected WHERE run_id=?1))",
+        params![run_id.as_ref(), WorkflowNodeStatus::Pending.database_value()],
+        |row| row.get(0),
+    )?;
+    if pending {
+        fail_interrupted_run(transaction, run_id, now)?;
+    }
+    Ok(())
+}
+
+/// Shares failure convergence and candidate preservation for interrupted and invalid waits.
+fn fail_interrupted_run(
+    transaction: &Transaction<'_>,
+    run_id: &WorkflowRunId,
+    now: i64,
+) -> Result<(), crate::DatabaseError> {
     let nodes = {
         // A Loop round or foreach item reopened by an applied debug edit has nothing in flight:
         // it waits for its first dispatch, which ordinary recovery performs after the run's

@@ -1,11 +1,9 @@
 use super::current_nodes::current_nodes_to_state;
 use super::engine_repository_error_from_database;
-use super::payload_json::{file_changes_json, merge_payload_keys};
+
 use super::retry::settle_retry_waits;
 use crate::repository::RepositoryPool;
-use ora_application::{
-    BlockedTaskOutcome, BlockedTaskVerdict, CancelWorkflowRunResult, RepositoryError,
-};
+use ora_application::{CancelWorkflowRunResult, RepositoryError};
 use ora_domain::{WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus, WorkflowScopeStatus};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -51,7 +49,7 @@ pub(super) fn cancel_run(
             /*error*/ None,
             now,
         )?;
-        preserve_blocked_agent_file_changes(&transaction, run_id.as_ref())?;
+        super::blocked_retry::preserve_run_candidates(&transaction, run_id.as_ref())?;
         transaction.execute(
             "UPDATE workflow_node_runs SET status = ?2, finished_at = ?3, updated_at = ?3
              WHERE run_id = ?1 AND status IN (0, 1) AND is_deleted = 0",
@@ -86,39 +84,4 @@ pub(super) fn cancel_run(
         Ok(CancelWorkflowRunResult::Cancelled)
     })
     .map_err(engine_repository_error_from_database)
-}
-
-/// Preserves the parked attempt's file changes before cancellation makes it resumable.
-fn preserve_blocked_agent_file_changes(
-    transaction: &Transaction<'_>,
-    run_id: &str,
-) -> Result<(), crate::DatabaseError> {
-    let rows = {
-        let mut statement = transaction.prepare(
-            "SELECT id, payload FROM workflow_node_runs
-             WHERE run_id = ?1 AND status = ?2 AND node_type = 'agent' AND is_deleted = 0",
-        )?;
-        let rows = statement.query_map(
-            params![run_id, WorkflowNodeStatus::Pending.database_value()],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
-        )?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    for (id, payload) in rows {
-        let raw = payload.as_deref();
-        if BlockedTaskVerdict::from_payload(raw).is_some()
-            && let Some(outcome) = BlockedTaskOutcome::from_payload(raw)
-            && !outcome.file_changes.is_empty()
-        {
-            let payload = merge_payload_keys(
-                raw,
-                [("file_changes", file_changes_json(&outcome.file_changes))],
-            )?;
-            transaction.execute(
-                "UPDATE workflow_node_runs SET payload = ?2 WHERE id = ?1",
-                params![id, payload],
-            )?;
-        }
-    }
-    Ok(())
 }

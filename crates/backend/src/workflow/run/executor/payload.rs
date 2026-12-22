@@ -39,7 +39,11 @@ pub(super) fn report_outcome(
         handoff,
     } = outcome
     else {
-        // An interactive node parked at `Pending` reports nothing; the human drives completion.
+        // A committed automatic park may instead be the last cancelled member of a failed item.
+        // In either case the ordinary scheduling wave preserves every still-pending dependency.
+        if matches!(outcome, AgentNodeOutcome::TaskVerdictSettled) {
+            callback.advance_after_task_verdict(run_id);
+        }
         return;
     };
     let file_changes_status = payload_patch
