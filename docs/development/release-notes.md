@@ -95,3 +95,10 @@ Settings → Release notes shows the offered release above the history, with the
 stable version up to the offered one, and the install action, which still asks for one confirmation because
 installing restarts the app. Manifest notes never enter the history and are not stored. An installation that must be updated
 manually sees the notes without that action.
+
+Before installation Ora checks local Agent turns, workflow runs, scheduled runs and other unsettled work.
+If work is in progress, the confirmation lists what restarting may interrupt and defaults to **Update later**.
+After all local work is confirmed finished, a lightweight reminder appears once. Installing still requires explicit
+confirmation of the release. Unknown work impact can be checked again, and newly admitted work requires a new
+confirmation. Checking, downloading and viewing notes leave execution running. External package updates retain their
+manual installation instructions.

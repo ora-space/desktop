@@ -45,15 +45,20 @@ impl WorkflowRuns {
                     .map_err(|err| format!("could not resolve workspace `{id}`: {err}"))
             });
         let backend = crate::workflow::run::script::LocalProcessBackend;
+        let holder = crate::worktree_admission::Holder {
+            kind: "script_dry_run",
+            id: request.dry_run_id.clone(),
+            name: "Script dry run".into(),
+            status: "running",
+        };
+        let unscoped = if !matches!(&workspace_cwd, Some(Ok(_))) {
+            Some(self.run_admissions.reserve_unscoped_work(holder.clone())?)
+        } else {
+            None
+        };
         let admission = if let Some(Ok(path)) = &workspace_cwd {
             let owner = self.run_admissions.clone();
             let root = path.clone();
-            let holder = crate::worktree_admission::Holder {
-                kind: "script_dry_run",
-                id: request.dry_run_id.clone(),
-                name: "Script dry run".into(),
-                status: "running",
-            };
             let ticket =
                 spawn_repository_work(move || owner.reserve_operation(&root, holder)).await?;
             let mut reservations = crate::workflow::run::script::ScriptReservations::new(
@@ -81,6 +86,7 @@ impl WorkflowRuns {
                 &backend,
                 &self.script_dry_runs,
                 admission,
+                unscoped,
             )
             .await,
         )
@@ -203,19 +209,27 @@ mod tests {
         })
         .to_string();
 
-        let result = runs
-            .dry_run_script(DryRunWorkflowScriptRequest {
-                dry_run_id: "no-persist-no-retry".to_owned(),
-                workflow_id: Some(local.workflow_id),
-                workspace_id: None,
-                script_config,
-                mock_inputs: json!({
-                    "attemptsPath": attempts_file.to_string_lossy()
-                })
-                .to_string(),
+        let request = DryRunWorkflowScriptRequest {
+            dry_run_id: "no-persist-no-retry".to_owned(),
+            workflow_id: Some(local.workflow_id),
+            workspace_id: None,
+            script_config,
+            mock_inputs: json!({
+                "attemptsPath": attempts_file.to_string_lossy()
             })
-            .await
-            .unwrap();
+            .to_string(),
+        };
+        let permit = backend
+            .try_install_update(&backend.update_impact())
+            .expect("idle update confirmation");
+        let refused = runs.dry_run_script(request.clone()).await.unwrap_err();
+        assert!(matches!(
+            refused.public_error(),
+            ora_contracts::PublicError::WorkspaceBusy(_)
+        ));
+        assert!(!attempts_file.exists());
+        drop(permit);
+        let result = runs.dry_run_script(request).await.unwrap();
 
         assert_eq!(result.status, ScriptDryRunStatus::Failed);
         assert_eq!(result.failure_kind.as_deref(), Some("script_non_zero_exit"));
@@ -326,6 +340,20 @@ mod tests {
         })
         .await
         .unwrap();
+        let impact = backend.update_impact();
+        assert!(matches!(&impact, crate::UpdateImpact::Known { work }
+            if work.len() == 1 && work[0].kind == "run" && work[0].id == run));
+        // A real nested script has two physical reservations but one confirmed work identity.
+        // Installation freezes the next dry-run at the public operation without stopping this one.
+        let permit = backend
+            .try_install_update(&impact)
+            .expect("confirmed workflow work");
+        let rejected = runs.dry_run_script(request.clone()).await.unwrap_err();
+        assert!(matches!(
+            rejected.public_error(),
+            ora_contracts::PublicError::WorkspaceBusy(_)
+        ));
+        drop(permit);
         assert!(
             gate.try_exclusive(
                 WorktreeRegion::resolve(&nested).unwrap(),

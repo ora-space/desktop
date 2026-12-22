@@ -399,14 +399,7 @@ pub(super) async fn drive_agent_node(
         // now decide their order: a cancelled row rejects the send, while an admitted session
         // is already visible to cancellation. A chat load cannot overtake the owning actor
         // command because it is still being processed.
-        let binding_transitions = transitions.clone();
-        let binding_run = context.run.id.clone();
-        let binding_node = node_run_id.clone();
-        let binding_session = session_id.clone();
-        let binding_runtime = agent_runtime.clone();
-        let binding_clock = *clock;
-        let mut stream = agent_runtime
-            .prompt_workflow_session_with_admission(PromptSessionRequest {
+        let request = PromptSessionRequest {
                 session_id: session_id.to_string(),
                 prompt,
                 record_prompt: None,
@@ -414,24 +407,44 @@ pub(super) async fn drive_agent_node(
                 // The node's executor model was applied by the `startSession` above, which is
                 // still holding this session's provider; there is no attach left to carry one.
                 model: None,
-            }, config.prompt_inactivity, instruction, move || {
-                match binding_transitions.bind_agent_session(
-                    &binding_run,
-                    &binding_node,
-                    &binding_session,
-                    binding_clock.now_timestamp_millis(),
-                ).map_err(|source| RuntimeError::internal("failed to bind workflow node session", source))? {
-                    BindWorkflowNodeSessionResult::Bound => {
-                        binding_runtime.publish_workflow_node_session(&binding_session)
+            };
+        let instruction = instruction.map(Arc::new);
+        let mut stream = loop {
+            let attempt_instruction = instruction.as_ref().map(|instruction| {
+                let instruction = instruction.clone();
+                Box::new(move || instruction()) as ora_agent_runtime::AttemptInstruction
+            });
+            let binding_transitions = transitions.clone();
+            let binding_run = context.run.id.clone();
+            let binding_node = node_run_id.clone();
+            let binding_session = session_id.clone();
+            let binding_runtime = agent_runtime.clone();
+            let binding_clock = *clock;
+            match agent_runtime.prompt_workflow_session_with_admission(
+                request.clone(), &context.run.id, config.prompt_inactivity, attempt_instruction, move || {
+                    match binding_transitions.bind_agent_session(
+                        &binding_run,
+                        &binding_node,
+                        &binding_session,
+                        binding_clock.now_timestamp_millis(),
+                    ).map_err(|source| RuntimeError::internal("failed to bind workflow node session", source))? {
+                        BindWorkflowNodeSessionResult::Bound => binding_runtime.publish_workflow_node_session(&binding_session),
+                        BindWorkflowNodeSessionResult::NotRunning | BindWorkflowNodeSessionResult::NotFound => Err(RuntimeError::internal(
+                            "workflow node stopped before prompt admission", NodeExecutionError::SessionBindingRejected,
+                        )),
                     }
-                    BindWorkflowNodeSessionResult::NotRunning
-                    | BindWorkflowNodeSessionResult::NotFound => Err(RuntimeError::internal(
-                        "workflow node stopped before prompt admission",
-                        NodeExecutionError::SessionBindingRejected,
-                    )),
                 }
-            })
-            .await?;
+            ).await {
+                Ok(stream) => break stream,
+                Err(error) if crate::worktree_admission::is_installation_busy(error.public_error()) => {
+                    if !repository.find_node_run_by_id(node_run_id)?.is_some_and(|row| row.status == ora_domain::WorkflowNodeStatus::Running) {
+                        return Err(NodeExecutionError::SessionBindingRejected);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         // Only an attempt that actually entered a model send contributes a handoff observation.
         handoff_started = handoff_meta.is_some();
 

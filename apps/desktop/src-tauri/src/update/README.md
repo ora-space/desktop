@@ -13,6 +13,7 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 - Read the unsigned release notes a manifest may carry, apart from the check, so they are only ever
   shown or hidden and never change an update outcome.
 - Decide whether the running installation is one the updater is allowed to replace in place.
+- Issue version-bound, process-local confirmation references for the backend's current work impact.
 
 ## Non-responsibilities
 
@@ -25,8 +26,8 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 
 ## Boundaries
 
-- `UpdateService` is the only public entry point besides the three Tauri commands re-exported from
-  the module root (status, install, and an on-demand check). `DesktopUpdateStatus` and
+- `UpdateService` is the only public entry point besides the Tauri commands for status, work
+  impact and confirmation, install, and an on-demand check. `DesktopUpdateStatus` and
   `ManualUpdateReason` are the wire contract shared with
   `packages/app-shell/src/platform/types.ts`.
 - `DesktopUpdateMode` lets the composition root disable network work in development builds while
@@ -48,8 +49,12 @@ Desktop application self-update orchestration around Tauri's signed updater plug
    verifies a package.
 4. A new package and record are prepared below `staging/` and the whole directory is renamed into
    `entries/<artifact-id>/`. Only after that commit does it replace an older ready artifact.
-5. `install` re-reads and re-verifies the committed artifact immediately before handing the bytes
-   to the plugin. Non-Windows platforms restart; Windows is terminated by the installer.
+5. Preparing a confirmation reads the backend's application-wide work impact and returns a
+   process-local reference for the exact release and admitted work.
+6. `install` validates the reference under the update operation lock, atomically obtains the
+   backend's installation admission, then re-reads and re-verifies the committed artifact before
+   handing the bytes to the plugin. Any failure releases admission; successful handoff retains it
+   until process exit. Non-Windows platforms restart; Windows is terminated by the installer.
 
 ## Invariants
 
@@ -83,7 +88,8 @@ Desktop application self-update orchestration around Tauri's signed updater plug
   installed on that confirmation; the webview ignores the refusal because the new `Ready` already
   reached it.
 - An installation request waits for any in-progress check, download, or installation to finish; if
-  the same version is still `Ready` afterwards, it installs as usual. A confirmation that finds
+  the same version is still `Ready` afterwards, it additionally validates the work confirmation.
+  Changed or unknown impact refuses admission and asks the webview to query again. A confirmation that finds
   nothing `Ready` once it can proceed — a check withdrew the release or discarded its package, or
   an earlier installation already finished — is refused with `UpdateError::NoPendingUpdate`, mapped
   to the public `Conflict` error `desktop_update_no_pending_update` and logged at WARN. The webview

@@ -101,6 +101,7 @@ pub struct WorkflowRunNodeExecutor {
     /// Active script attempts shared with run cancel, loop-exit drain, and debug quiescence.
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
     admissions: Arc<super::admission::RunAdmissions>,
+    run_locks: Arc<crate::git_cleanup::KeyedResourceLocks>,
     /// Execution backend for Script nodes; defaults to `LocalProcessBackend`, injectable in tests.
     script_backend: Arc<dyn super::script::ScriptExecutionBackend>,
     loop_exit_tasks: Arc<loop_exit::LoopExitTasks>,
@@ -130,6 +131,7 @@ impl WorkflowRunNodeExecutor {
         agent_signals: Arc<AgentSignalStore>,
         script_attempts: Arc<super::script::ScriptAttemptRegistry>,
         admissions: Arc<super::admission::RunAdmissions>,
+        run_locks: Arc<crate::git_cleanup::KeyedResourceLocks>,
     ) -> Self {
         Self {
             agent_runtime,
@@ -144,6 +146,7 @@ impl WorkflowRunNodeExecutor {
             agent_signals,
             script_attempts,
             admissions,
+            run_locks,
             script_backend: Arc::new(super::script::LocalProcessBackend),
             loop_exit_tasks: Arc::default(),
             #[cfg(feature = "test-support")]
@@ -172,6 +175,55 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
         scope_id: &ora_domain::WorkflowScopeId,
         variable_pool: &ora_application::WorkflowVariablePool,
     ) {
+        if self.admissions.check_update_admission().is_err() {
+            // The engine already committed this attempt. A temporary installer must not
+            // turn that durable scheduling decision into a business failure.
+            let executor = self.clone();
+            let node_run_id = node_run_id.clone();
+            let node = node.clone();
+            let graph = graph.clone();
+            let context = context.clone();
+            let scope_id = scope_id.clone();
+            let variable_pool = variable_pool.clone();
+            tokio::spawn(async move {
+                loop {
+                    if executor.admissions.check_update_admission().is_ok() {
+                        let executor = executor.clone();
+                        let dispatch_node_id = node_run_id.clone();
+                        let node = node.clone();
+                        let graph = graph.clone();
+                        let context = context.clone();
+                        let scope_id = scope_id.clone();
+                        let variable_pool = variable_pool.clone();
+                        let dispatch = tokio::task::spawn_blocking(move || {
+                            let _gate = executor.run_locks.acquire_exclusive(context.run.id.as_ref());
+                            let repository = SqliteWorkflowRunEngineRepository::new(executor.pool.clone());
+                            match repository.find_node_run_by_id(&dispatch_node_id) {
+                                Ok(Some(row)) if row.status == ora_domain::WorkflowNodeStatus::Running => {
+                                    executor.dispatch(&dispatch_node_id, &node, &graph, &context, &scope_id, &variable_pool);
+                                    true
+                                }
+                                Ok(_) => true,
+                                Err(error) => {
+                                    ora_warn!(node_run_id = %dispatch_node_id, error = ?error, "could not recheck deferred workflow node");
+                                    false
+                                }
+                            }
+                        }).await;
+                        match dispatch {
+                            Ok(true) => return,
+                            Ok(false) => {}
+                            Err(error) => {
+                                ora_warn!(node_run_id = %node_run_id, error = %error, "deferred workflow dispatch worker panicked");
+                                return;
+                            }
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            });
+            return;
+        }
         #[cfg(test)]
         TEST_DISPATCH_COUNT.with(|count| count.set(count.get() + 1));
         let ticket = match self

@@ -130,6 +130,7 @@ function describeStatus(
   t: (key: string, options?: Record<string, unknown>) => string,
 ): string {
   switch (status.kind) {
+    case "unchecked":
     case "current":
       return t("update.currentVersion", { version: appVersion });
     case "checking":

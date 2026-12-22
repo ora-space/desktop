@@ -116,6 +116,14 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Native {
+        handler: "update::commands::get_desktop_update_impact",
+        permission: Permission::MainWebview,
+    },
+    Binding::Native {
+        handler: "update::commands::prepare_desktop_update_confirmation",
+        permission: Permission::MainWebview,
+    },
+    Binding::Native {
         handler: "update::commands::install_desktop_update",
         permission: Permission::MainWebview,
     },

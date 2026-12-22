@@ -42,6 +42,22 @@ impl RecoveryReservation {
 }
 
 impl RunAdmissions {
+    /// Prevents a fresh node attempt from borrowing an old run ticket during installation.
+    pub(super) fn check_update_admission(&self) -> Result<(), BackendError> {
+        self.admission
+            .check_update_admission()
+            .map_err(BackendError::from)
+    }
+
+    /// Tracks a dry-run that does not use a physical worktree.
+    pub(super) fn reserve_unscoped_work(
+        &self,
+        holder: Holder,
+    ) -> Result<crate::worktree_admission::UnscopedUpdateWork, BackendError> {
+        self.admission
+            .reserve_unscoped_work(holder)
+            .map_err(BackendError::from)
+    }
     #[cfg(test)]
     pub(super) fn coordinator_for_test(&self) -> &WorktreeAdmission {
         &self.admission
@@ -74,6 +90,17 @@ impl RunAdmissions {
         holder: Holder,
     ) -> Result<Arc<SharedTicket>, BackendError> {
         Ok(Arc::new(self.admission.try_shared(region, holder)?))
+    }
+
+    /// A secondary physical script reservation shares the same visible work identity.
+    pub(super) fn reserve_region_under(
+        &self,
+        region: WorktreeRegion,
+        parent: &SharedTicket,
+    ) -> Result<Arc<SharedTicket>, BackendError> {
+        Ok(Arc::new(
+            self.admission.try_shared_under_ticket(region, parent)?,
+        ))
     }
 
     /// Restores persisted eligibility before the boot sweep can dispatch or expose destructive

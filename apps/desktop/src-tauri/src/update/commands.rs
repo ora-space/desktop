@@ -6,6 +6,33 @@ use crate::state::DesktopState;
 use ora_backend::{BackendError, ErrorClassification};
 use ora_contracts::{EmptyErrorParams, PublicError};
 
+/// Reads current local work for manual update details and deferred reminders.
+#[tauri::command]
+pub async fn get_desktop_update_impact(
+    state: tauri::State<'_, DesktopState>,
+) -> Result<ora_backend::UpdateImpact, CommandError> {
+    let backend = state.backend.clone();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || backend.update_impact())
+            .await
+            .unwrap_or(ora_backend::UpdateImpact::Unknown),
+    )
+}
+
+/// Issues an opaque confirmation for the release and its currently displayed impact.
+#[tauri::command]
+pub async fn prepare_desktop_update_confirmation(
+    version: String,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<super::service::UpdateConfirmation, CommandError> {
+    let backend = state.backend.clone();
+    let update = state.update.clone();
+    tauri::async_runtime::spawn_blocking(move || update.prepare_confirmation(&version, &backend))
+        .await
+        .map_err(|_| install_command_error(UpdateError::ImpactChanged))?
+        .map_err(install_command_error)
+}
+
 /// Exposes the current status so a freshly mounted webview does not have to wait for an event.
 #[tauri::command]
 pub async fn get_desktop_update_status(
@@ -18,13 +45,22 @@ pub async fn get_desktop_update_status(
 #[tauri::command]
 pub async fn install_desktop_update(
     version: String,
+    confirmation: String,
     state: tauri::State<'_, DesktopState>,
-) -> Result<(), CommandError> {
+) -> Result<bool, CommandError> {
     // Boxed for the same IPC-stack reason every deep domain future is; see
     // `commands::run_async_backend`.
-    Box::pin(state.update.install(&version))
-        .await
-        .map_err(install_command_error)
+    match Box::pin(
+        state
+            .update
+            .install(&version, &confirmation, &state.backend),
+    )
+    .await
+    {
+        Ok(()) => Ok(true),
+        Err(UpdateError::ImpactChanged) => Ok(false),
+        Err(error) => Err(install_command_error(error)),
+    }
 }
 
 /// Completes a refused installation request and projects it for the webview.

@@ -10,7 +10,7 @@ use ora_domain::{
     ScheduledRunTransition, ScheduledRunVerdict, ScheduledTaskHistoryEntry, ScheduledTaskId,
     SessionId, TaskId,
 };
-use rusqlite::{Row, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 use crate::repository::RepositoryPool;
 use crate::repository::scheduled_approval::{approval_columns, map_approval_columns};
@@ -25,6 +25,37 @@ impl SqliteScheduledRunRepository {
     /// Builds a Scheduled occurrence repository from the shared SQLite connection pool.
     pub fn new(pool: RepositoryPool) -> Self {
         Self { pool }
+    }
+
+    /// Finds the executing scheduled occurrence that owns this session.
+    pub fn active_run_for_session(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Option<ScheduledRunId>, RepositoryError> {
+        self.pool
+            .with_connection(|connection| {
+                let id = connection.query_row(
+                "SELECT id FROM scheduled_runs WHERE session_id = ?1 AND status = 'running'",
+                [session_id.as_ref()], |row| row.get::<_, String>(0),
+            ).optional()?;
+                Ok(id.map(ScheduledRunId::new))
+            })
+            .map_err(repository_error_from_database)
+    }
+
+    /// Loads the persisted occurrence for a work-impact label and navigation target.
+    pub fn find_run_by_id(
+        &self,
+        run_id: &ScheduledRunId,
+    ) -> Result<Option<ScheduledRun>, RepositoryError> {
+        self.pool
+            .with_connection_mut(|connection| {
+                let transaction = connection.transaction()?;
+                let run = load_scheduled_run_by_id(&transaction, run_id)?;
+                transaction.commit()?;
+                Ok(run)
+            })
+            .map_err(repository_error_from_database)
     }
 
     /// Restores accepted occurrences that own a worktree but have not started a session/turn.

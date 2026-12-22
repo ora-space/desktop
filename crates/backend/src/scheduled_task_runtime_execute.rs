@@ -3,7 +3,11 @@
 use super::*;
 
 impl DesktopScheduledRunExecutor {
-    pub(super) async fn execute(&self, run: ScheduledRun) {
+    pub(super) async fn execute(
+        &self,
+        run: ScheduledRun,
+        update_work: crate::worktree_admission::UnscopedUpdateWork,
+    ) {
         let Some(base_branch) = run
             .snapshot
             .worktree_base_branch
@@ -78,6 +82,7 @@ impl DesktopScheduledRunExecutor {
                 }
             }
         };
+        update_work.set_status("running");
         let started = match self
             .sessions
             .start(StartSessionRequest {
@@ -131,33 +136,37 @@ impl DesktopScheduledRunExecutor {
                     project_id: run.snapshot.project_id.to_string(),
                 },
             ));
-        let mut stream = match self
-            .sessions
-            .prompt(PromptSessionRequest {
-                session_id: session_id.to_string(),
-                prompt: vec![ContentBlock::Text(TextContent::new(
-                    run.snapshot.prompt.clone(),
-                ))],
-                record_prompt: None,
-                selected_skills: Vec::new(),
-                model: None,
-            })
-            .await
-        {
-            Ok(stream) => stream,
-            Err(error) => {
-                ora_warn!(run_id = %run.id, error = %error, "scheduled run prompt start failed");
-                self.stop_session_quietly(&session_id).await;
-                self.finish(
-                    &run,
-                    Some(&worktree_task_id),
-                    Some(&worktree_path),
-                    ScheduledRunTransition::Fail {
-                        reason: ScheduledRunFailureReason::ExecutionError,
-                    },
-                )
-                .await;
-                return;
+        let request = PromptSessionRequest {
+            session_id: session_id.to_string(),
+            prompt: vec![ContentBlock::Text(TextContent::new(
+                run.snapshot.prompt.clone(),
+            ))],
+            record_prompt: None,
+            selected_skills: Vec::new(),
+            model: None,
+        };
+        let mut stream = loop {
+            match self.sessions.prompt(request.clone()).await {
+                Ok(stream) => break stream,
+                Err(error)
+                    if crate::worktree_admission::is_installation_busy(error.public_error()) =>
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(error) => {
+                    ora_warn!(run_id = %run.id, error = %error, "scheduled run prompt start failed");
+                    self.stop_session_quietly(&session_id).await;
+                    self.finish(
+                        &run,
+                        Some(&worktree_task_id),
+                        Some(&worktree_path),
+                        ScheduledRunTransition::Fail {
+                            reason: ScheduledRunFailureReason::ExecutionError,
+                        },
+                    )
+                    .await;
+                    return;
+                }
             }
         };
         let timeout = tokio::time::sleep(SCHEDULED_RUN_TIMEOUT);

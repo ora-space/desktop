@@ -212,6 +212,15 @@ pub(crate) struct WorktreeBusy {
 
 impl From<WorktreeBusy> for crate::error::BackendError {
     fn from(busy: WorktreeBusy) -> Self {
+        let message = if busy
+            .holders
+            .iter()
+            .any(|holder| holder.kind == "desktop_update")
+        {
+            "Ora is installing an update"
+        } else {
+            "physical worktree is busy"
+        };
         Self::new(
             crate::error::ErrorClassification::Conflict,
             ora_contracts::PublicError::WorkspaceBusy(ora_contracts::WorkspaceBusyParams {
@@ -226,7 +235,7 @@ impl From<WorktreeBusy> for crate::error::BackendError {
                     })
                     .collect(),
             }),
-            "physical worktree is busy",
+            message,
         )
     }
 }
@@ -242,6 +251,7 @@ struct Entry {
     region: WorktreeRegion,
     holder: Holder,
     access: Access,
+    update_parent: Option<UpdateWorkItem>,
 }
 
 #[derive(Debug, Default)]
@@ -249,6 +259,8 @@ struct State {
     next_ticket: u64,
     entries: std::collections::BTreeMap<u64, Entry>,
     unknown: std::collections::BTreeMap<u64, Holder>,
+    unscoped: std::collections::BTreeMap<u64, Holder>,
+    installing: bool,
 }
 
 /// The mutex only protects the compatibility table; holders never keep it across execution or IO.
@@ -290,6 +302,41 @@ impl WorktreeAdmission {
     ) -> Result<SharedTicket, WorktreeBusy> {
         self.try_acquire(region, holder, Access::Shared)
             .map(SharedTicket)
+    }
+
+    /// Registers a prompt under its already admitted parent work, or as an independent turn.
+    pub(crate) fn try_shared_with_parent(
+        &self,
+        region: WorktreeRegion,
+        holder: Holder,
+        parent: Option<(&str, &str)>,
+    ) -> Result<SharedTicket, WorktreeBusy> {
+        self.try_acquire_all_with_parent(vec![(region, Access::Shared)], holder, parent, None)
+            .map(|mut tickets| SharedTicket(tickets.remove(0)))
+    }
+
+    /// Adds another physical region to the exact existing generation, even when its logical ID
+    /// is shared with an older or newer generation still owned by another driver.
+    pub(crate) fn try_shared_under_ticket(
+        &self,
+        region: WorktreeRegion,
+        parent: &SharedTicket,
+    ) -> Result<SharedTicket, WorktreeBusy> {
+        if !Arc::ptr_eq(&self.state, &parent.0.admission.state) {
+            return Err(WorktreeBusy { holders: vec![] });
+        }
+        let state = self.state();
+        let Some(entry) = state.entries.get(&parent.0.id) else {
+            return Err(WorktreeBusy { holders: vec![] });
+        };
+        let holder = entry.holder.clone();
+        let work = entry
+            .update_parent
+            .clone()
+            .unwrap_or_else(|| UpdateWorkItem::from_holder(parent.0.id, &holder));
+        drop(state);
+        self.try_acquire_all_with_parent(vec![(region, Access::Shared)], holder, None, Some(work))
+            .map(|mut tickets| SharedTicket(tickets.remove(0)))
     }
 
     /// Acquires an exclusive reservation immediately, without queuing a writer that blocks readers.
@@ -373,7 +420,28 @@ impl WorktreeAdmission {
         regions: Vec<(WorktreeRegion, Access)>,
         holder: Holder,
     ) -> Result<Vec<Ticket>, WorktreeBusy> {
+        self.try_acquire_all_with_parent(regions, holder, None, None)
+    }
+
+    /// Checks physical compatibility and update admission in the same registration transaction.
+    #[allow(
+        clippy::expect_used,
+        reason = "Ticket generations must not wrap or overwrite live work"
+    )]
+    fn try_acquire_all_with_parent(
+        &self,
+        regions: Vec<(WorktreeRegion, Access)>,
+        holder: Holder,
+        parent: Option<(&str, &str)>,
+        parent_work: Option<UpdateWorkItem>,
+    ) -> Result<Vec<Ticket>, WorktreeBusy> {
         let mut state = self.state();
+        if state.installing && is_update_work(&holder) {
+            return Err(update_installation_busy());
+        }
+        let update_parent = parent_work.or(parent
+            .map(|(kind, id)| state.update_parent(kind, id))
+            .transpose()?);
         let mut holders: Vec<Holder> = state
             .entries
             .values()
@@ -408,6 +476,7 @@ impl WorktreeAdmission {
                         region,
                         holder: holder.clone(),
                         access,
+                        update_parent: update_parent.clone(),
                     },
                 );
                 Ticket {
@@ -442,6 +511,7 @@ impl Drop for Ticket {
         // Release only this generation, even when another ticket has the same run or session ID.
         state.entries.remove(&self.id);
         state.unknown.remove(&self.id);
+        state.unscoped.remove(&self.id);
     }
 }
 
@@ -455,6 +525,19 @@ pub(crate) struct SharedTicket(Ticket);
 impl ora_agent_runtime::PromptReservation for SharedTicket {
     fn mark_stop_unconfirmed(&self) {
         self.set_status("stop_unconfirmed");
+    }
+
+    fn admit_provider_attempt(&self) -> Result<(), ora_agent_runtime::RuntimeError> {
+        self.0.admission.check_update_admission().map_err(|error| {
+            ora_agent_runtime::RuntimeError::from(crate::BackendError::from(error))
+        })
+    }
+
+    fn is_provider_attempt_temporarily_blocked(
+        &self,
+        error: &ora_agent_runtime::RuntimeError,
+    ) -> bool {
+        update::is_installation_busy(error.public_error())
     }
 
     fn verify_cwd(&self, cwd: &Path) -> Result<(), ora_agent_runtime::RuntimeError> {
@@ -476,15 +559,6 @@ impl ora_agent_runtime::PromptReservation for SharedTicket {
 }
 
 impl SharedTicket {
-    pub(crate) fn holder(&self) -> Option<Holder> {
-        self.0
-            .admission
-            .state()
-            .entries
-            .get(&self.0.id)
-            .map(|entry| entry.holder.clone())
-    }
-
     /// Checks the newly resolved region against the admitted checkout object before dispatch.
     pub(crate) fn matches_region(&self, region: &WorktreeRegion) -> bool {
         self.0
@@ -553,6 +627,13 @@ impl ExclusiveTicket {
         SharedTicket(self.0)
     }
 }
+
+mod update;
+pub(crate) use update::UnscopedUpdateWork;
+pub(crate) use update::describe_update_work;
+pub(crate) use update::is_installation_busy;
+pub use update::{UpdateImpact, UpdateInstallAdmission, UpdateWorkItem};
+use update::{is_update_work, update_installation_busy};
 
 #[cfg(test)]
 mod tests;

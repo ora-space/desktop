@@ -398,6 +398,96 @@ async fn a_package_that_fails_its_last_verification_is_an_install_failure() {
     );
 }
 
+#[tokio::test]
+async fn changed_work_impact_does_not_mutate_the_ready_update_or_invoke_the_installer() {
+    let home = TempDir::new().expect("temp home");
+    let release = FakeRelease::new("0.3.0", manifest());
+    let installed = release.installed.clone();
+    let engine = engine(home.path(), "0.2.0", vec![Ok(Some(release))]);
+    assert_eq!(engine.status(), DesktopUpdateStatus::Unchecked);
+    engine.check_and_download().await;
+    let ready = engine.status();
+    engine.host().take_published();
+
+    let rejected = engine
+        .install_with_admission("0.3.0", || Err::<(), _>(UpdateError::ImpactChanged))
+        .await;
+    assert!(matches!(rejected, Err(UpdateError::ImpactChanged)));
+    assert_eq!(engine.status(), ready);
+    assert!(installed.lock().expect("installed").is_empty());
+    assert!(engine.host().take_published().is_empty());
+}
+
+#[tokio::test]
+async fn a_withdrawn_then_reoffered_version_invalidates_its_original_confirmation_generation() {
+    let home = TempDir::new().expect("temp home");
+    let release = FakeRelease::new("0.3.0", manifest());
+    let engine = engine(
+        home.path(),
+        "0.2.0",
+        vec![
+            Ok(Some(release.clone())),
+            Ok(Some(release.clone())),
+            Ok(None),
+            Ok(Some(release)),
+        ],
+    );
+    engine.check_and_download().await;
+    let original = engine.confirmation_generation("0.3.0").expect("ready");
+    engine.check_and_download().await;
+    assert_eq!(engine.confirmation_generation("0.3.0").unwrap(), original);
+    engine.check_and_download().await;
+    assert!(matches!(
+        engine.confirmation_generation("0.3.0"),
+        Err(UpdateError::NoPendingUpdate)
+    ));
+    engine.check_and_download().await;
+    assert_ne!(engine.confirmation_generation("0.3.0").unwrap(), original);
+}
+
+#[tokio::test]
+async fn installation_failure_drops_admission_and_success_retains_it_for_the_host() {
+    let home = TempDir::new().expect("temp home");
+    let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct Permit(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let admit = || {
+        blocked.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(Permit(blocked.clone()))
+    };
+    let refused = engine(
+        home.path(),
+        "0.2.0",
+        vec![Ok(Some(FakeRelease::refused("0.3.0", manifest())))],
+    );
+    refused.check_and_download().await;
+    assert!(
+        refused
+            .install_with_admission("0.3.0", admit)
+            .await
+            .is_err()
+    );
+    assert!(!blocked.load(std::sync::atomic::Ordering::SeqCst));
+    drop(refused);
+    let success = engine(
+        home.path(),
+        "0.2.0",
+        vec![Ok(Some(FakeRelease::new("0.3.0", manifest())))],
+    );
+    success.check_and_download().await;
+    let permit = success
+        .install_with_admission("0.3.0", admit)
+        .await
+        .expect("permit reaches host");
+    assert!(blocked.load(std::sync::atomic::Ordering::SeqCst));
+    drop(permit);
+    assert!(!blocked.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 /// A package the platform installer refuses stays ready with its bytes, so the user can retry.
 #[tokio::test]
 async fn a_refused_installation_leaves_the_release_ready_to_retry() {

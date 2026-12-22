@@ -26,12 +26,14 @@ impl WorkflowRuns {
         let pool = self.pool.clone();
         let run_locks = self.run_locks.clone();
         let cancel_fences = self.cancel_fences.clone();
+        let admissions = self.run_admissions.clone();
         let completing = self.completing_node_runs.clone();
         let engine = self.engine.clone();
         spawn_repository_work(move || {
             let run_id = WorkflowRunId::new(&request.run_id);
             let _gate = run_locks.acquire_exclusive(run_id.as_ref());
             cancel_fences.ensure_open(run_id.as_ref())?;
+            admissions.check_update_admission()?;
             let previous = WorkflowNodeRunId::new(&request.node_run_id);
             if completing
                 .lock()

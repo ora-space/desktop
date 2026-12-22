@@ -251,6 +251,16 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         if let Some(instruction) = &record_prompt.attempt_instruction {
             request.prompt.push(instruction());
         }
+        if let Some(reservation) = &record_prompt.reservation
+            && let Err(error) = reservation.admit_provider_attempt()
+        {
+            end_report.record(PromptEndCause::Unknown);
+            self.end_turn_with(StopReason::Cancelled, None, error.turn_failure().cloned());
+            let _ = events.try_send(Err(error));
+            self.channel = Some(channel);
+            followers.finish(StopReason::Cancelled);
+            return;
+        }
         ora_debug!(session_id = %self.session.id, content_count = content_count, policy = ?inactivity_policy, "session/prompt sent");
         let mut pending = match crate::prompt_reservation::send_prompt_request(
             &channel.connection,

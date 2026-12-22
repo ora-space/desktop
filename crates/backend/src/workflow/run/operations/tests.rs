@@ -340,6 +340,151 @@ fn forcing_a_completion_records_file_blockers_in_its_audit() {
     });
 }
 
+struct UpdateDispatchProbe;
+
+impl crate::workflow::run::script::ScriptExecutionBackend for UpdateDispatchProbe {
+    fn execute<'a>(
+        &'a self,
+        request: crate::workflow::run::script::ScriptBackendRequest,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        crate::workflow::run::script::RawProcessOutput,
+                        crate::workflow::run::script::ScriptBackendError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            std::fs::write(request.cwd.join("update-dispatch-marker"), "ran").unwrap();
+            Ok(crate::workflow::run::script::RawProcessOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                exit_code: 0,
+                duration_ms: 1,
+            })
+        })
+    }
+}
+
+fn awaiting_agent_then_script() -> Fixture {
+    let mut graph: serde_json::Value = serde_json::from_str(COMPLETION_AGENT_GRAPH).unwrap();
+    graph["nodes"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": "next", "data": { "kind": "script", "scriptConfig": {
+            "runtime": "javascript", "source": { "kind": "inline", "code": "function main(){ return {}; }" },
+                "outputs": [], "timeoutMs": 15000, "retry": { "enabled": false, "maxRetries": 0, "initialDelaySeconds": 1 }
+            }}
+        }));
+    graph["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"source":"agent","target":"next"}));
+    let fixture = Fixture::awaiting_on_git_graph(&graph.to_string(), |_| {});
+    fixture
+        .runs
+        .script_attempts_for_test()
+        .set_backend_override(Some(Arc::new(UpdateDispatchProbe)));
+    fixture.settle_turn();
+    fixture
+}
+
+#[test]
+fn completing_a_node_during_installation_defers_the_next_dispatch() {
+    run_test(async {
+        let fixture = awaiting_agent_then_script();
+        let installation = fixture
+            .backend
+            .try_install_update(&fixture.backend.update_impact())
+            .unwrap();
+        fixture
+            .complete(true)
+            .await
+            .expect("settlement is allowed during installation");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let repository = SqliteWorkflowRunRepository::new(fixture.runs.pool.clone());
+        let next = repository
+            .list_node_runs(&WorkflowRunId::new("run-1"))
+            .unwrap()
+            .into_iter()
+            .find(|node| node.node_id == "next")
+            .unwrap();
+        assert_eq!(next.status, ora_domain::WorkflowNodeStatus::Running);
+        assert!(!fixture.workspace.join("update-dispatch-marker").exists());
+        drop(installation);
+        let engine_repository = SqliteWorkflowRunEngineRepository::new(fixture.runs.pool.clone());
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let node = engine_repository
+                    .find_node_run_by_id(&next.id)
+                    .unwrap()
+                    .unwrap();
+                if node.status != ora_domain::WorkflowNodeStatus::Running {
+                    assert_eq!(
+                        node.status,
+                        ora_domain::WorkflowNodeStatus::Succeeded,
+                        "script error: {:?}",
+                        node.error
+                    );
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the same attempt dispatches when installation releases admission");
+        assert!(fixture.workspace.join("update-dispatch-marker").exists());
+    });
+}
+
+#[test]
+fn cancelling_a_deferred_node_prevents_dispatch_after_installation() {
+    run_test(async {
+        let fixture = awaiting_agent_then_script();
+        let installation = fixture
+            .backend
+            .try_install_update(&fixture.backend.update_impact())
+            .unwrap();
+        fixture.complete(true).await.unwrap();
+        // Model cancellation acquiring its real scheduling gate just before the installer
+        // releases admission. The deferred dispatcher must queue behind that same writer.
+        let locks = fixture.runs.run_locks_for_test();
+        let cancel_gate = locks.acquire_exclusive("run-1");
+        drop(installation);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while locks.waiting_writers_for_test("run-1") == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("deferred dispatcher must wait on the cancellation gate");
+        assert!(!fixture.workspace.join("update-dispatch-marker").exists());
+        fixture
+            .runs
+            .engine
+            .cancel_transition(&WorkflowRunId::new("run-1"))
+            .unwrap();
+        drop(cancel_gate);
+        // A best-effort shared acquisition succeeds only once the queued dispatcher has
+        // acquired and released the exclusive gate, proving the stale attempt was examined.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while locks.try_acquire_shared("run-1").is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("deferred dispatcher must release the gate after observing cancellation");
+        // A dispatched script writes its marker asynchronously after the worker releases the gate.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        assert!(!fixture.workspace.join("update-dispatch-marker").exists());
+        assert_eq!(fixture.detail().run.status, WorkflowRunStatus::Cancelled);
+    });
+}
+
 /// A missing baseline warns at completion, skips `mustChange`, and the warning survives success.
 #[test]
 fn a_missing_baseline_degrades_must_change_to_a_visible_warning() {

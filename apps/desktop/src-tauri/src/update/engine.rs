@@ -14,6 +14,7 @@ use semver::Version;
 use serde_json::Value;
 use std::future::Future;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
@@ -72,6 +73,7 @@ pub(super) struct UpdateEngine<H: UpdateHost, V> {
     artifacts: UpdateArtifactStore,
     verifier: V,
     state: Mutex<RuntimeUpdateState<H::Release>>,
+    offer_generation: AtomicU64,
     operation: AsyncMutex<()>,
 }
 
@@ -83,7 +85,8 @@ impl<H: UpdateHost, V: ArtifactVerifier + Send + Sync> UpdateEngine<H, V> {
             host,
             artifacts,
             verifier,
-            state: Mutex::new(RuntimeUpdateState::Current),
+            state: Mutex::new(RuntimeUpdateState::Unchecked),
+            offer_generation: AtomicU64::new(0),
             operation: AsyncMutex::new(()),
         }
     }
@@ -100,6 +103,27 @@ impl<H: UpdateHost, V: ArtifactVerifier + Send + Sync> UpdateEngine<H, V> {
             .lock()
             .expect("update state mutex is not poisoned")
             .status()
+    }
+
+    /// A reoffered or replaced artifact belongs to a new confirmation generation, even if its
+    /// version text matches a previous release. Rechecking an unchanged ready artifact preserves it.
+    pub(super) fn confirmation_generation(&self, version: &str) -> Result<u64, UpdateError> {
+        let state = self
+            .state
+            .lock()
+            .expect("update state mutex is not poisoned");
+        match state.ready() {
+            Some(ready) if ready.descriptor.identity.release_version == version => {
+                Ok(self.offer_generation.load(Ordering::Relaxed))
+            }
+            Some(_) => Err(UpdateError::ReleaseReplaced),
+            None => Err(UpdateError::NoPendingUpdate),
+        }
+    }
+
+    /// Reads the generation under the caller's existing update operation/state lock.
+    pub(super) fn current_offer_generation(&self) -> u64 {
+        self.offer_generation.load(Ordering::Relaxed)
     }
 
     /// Checks for a release and recovers matching verified bytes before spending another download.
@@ -138,18 +162,34 @@ impl<H: UpdateHost, V: ArtifactVerifier + Send + Sync> UpdateEngine<H, V> {
     /// Installs the confirmed release after re-reading its record and signature from disk.
     ///
     /// Returns once the platform installer has accepted the package; restarting is the host's job.
+    #[cfg(test)]
     pub(super) async fn install(&self, version: &str) -> Result<(), UpdateError> {
+        self.install_with_admission(version, || Ok(())).await
+    }
+
+    /// Keeps the application's admission permit alive from final confirmation through installer handoff.
+    pub(super) async fn install_with_admission<G>(
+        &self,
+        version: &str,
+        admit: impl FnOnce() -> Result<G, UpdateError>,
+    ) -> Result<G, UpdateError> {
         let _operation = self.operation.lock().await;
-        let ready = {
+        let (ready, admission) = {
             let mut state = self
                 .state
                 .lock()
                 .expect("update state mutex is not poisoned");
+            match state.status() {
+                DesktopUpdateStatus::Ready { version: ready, .. } if ready == version => {}
+                DesktopUpdateStatus::Ready { .. } => return Err(UpdateError::ReleaseReplaced),
+                _ => return Err(UpdateError::NoPendingUpdate),
+            }
+            let admission = admit()?;
             let ready = state.begin_install(version)?;
             let status = state.status();
             drop(state);
             self.host.publish(status);
-            ready
+            (ready, admission)
         };
 
         let bytes = match self
@@ -172,7 +212,7 @@ impl<H: UpdateHost, V: ArtifactVerifier + Send + Sync> UpdateEngine<H, V> {
         }
         self.set_state(RuntimeUpdateState::Current);
         self.artifacts.clear();
-        Ok(())
+        Ok(admission)
     }
 
     /// Reconciles the current manifest with an existing artifact or a newly verified download.
@@ -258,10 +298,17 @@ impl<H: UpdateHost, V: ArtifactVerifier + Send + Sync> UpdateEngine<H, V> {
     /// Replaces the complete runtime state and publishes its derived webview status.
     fn set_state(&self, state: RuntimeUpdateState<H::Release>) {
         let status = state.status();
-        *self
+        let mut current = self
             .state
             .lock()
-            .expect("update state mutex is not poisoned") = state;
+            .expect("update state mutex is not poisoned");
+        let previous = current.ready().map(|ready| ready.descriptor.identity);
+        let next = state.ready().map(|ready| ready.descriptor.identity);
+        if previous != next {
+            self.offer_generation.fetch_add(1, Ordering::Relaxed);
+        }
+        *current = state;
+        drop(current);
         self.host.publish(status);
     }
 }

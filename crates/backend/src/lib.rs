@@ -56,6 +56,7 @@ pub use task::TaskApi;
 pub use workflow::WorkflowApi;
 pub use workflow::run::WorkflowRuns;
 pub use workspace::{WorkspaceApi, WorkspaceFileMutation, WorkspaceFileMutationGuard};
+pub use worktree_admission::{UpdateImpact, UpdateInstallAdmission, UpdateWorkItem};
 
 #[cfg(test)]
 mod local_agent_package_tests;

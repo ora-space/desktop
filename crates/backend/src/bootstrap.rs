@@ -99,6 +99,8 @@ pub struct Backend {
     workflow_run: Arc<WorkflowRuns>,
     app_events: Arc<AppEventHub>,
     database_origin: DatabaseOrigin,
+    update_admission: crate::worktree_admission::WorktreeAdmission,
+    update_metadata_pool: ora_db::RepositoryPool,
     /// Keeps the loopback completion MCP server alive for this backend composition.
     _completion_server: Arc<crate::workflow::run::interactive::CompletionMcpServer>,
 }
@@ -260,7 +262,7 @@ impl Backend {
             let runtime = agent_runtime.clone();
             Arc::new(move || runtime.notify_mcp_desired_changed())
         });
-        let run_admissions = Arc::new(crate::workflow::run::RunAdmissions::new(admission));
+        let run_admissions = Arc::new(crate::workflow::run::RunAdmissions::new(admission.clone()));
         let restored_admissions = run_admissions
             .restore_running(&pool, &agent_runtime)
             .unwrap_or_default();
@@ -395,12 +397,14 @@ impl Backend {
             )),
             agent: Arc::new(AgentApi::new(pool.clone(), clock)),
             workflow: Arc::new(
-                WorkflowApi::with_skills_root(pool, skills_root, clock)
+                WorkflowApi::with_skills_root(pool.clone(), skills_root, clock)
                     .with_cancel_fences(workflow_run.cancel_fences()),
             ),
             workflow_run,
             app_events,
             database_origin,
+            update_admission: admission,
+            update_metadata_pool: pool,
             _completion_server: completion_server,
         })
     }
@@ -408,6 +412,23 @@ impl Backend {
     /// Shares run use cases, including scheduling serialization and terminal session cleanup.
     pub fn workflow_runs(&self) -> Arc<WorkflowRuns> {
         self.workflow_run.clone()
+    }
+
+    /// Reads the application-wide impact without retaining an execution reservation.
+    pub fn update_impact(&self) -> crate::UpdateImpact {
+        let mut impact = self.update_admission.update_impact();
+        if let crate::UpdateImpact::Known { work } = &mut impact {
+            crate::worktree_admission::describe_update_work(&self.update_metadata_pool, work);
+        }
+        impact
+    }
+
+    /// Atomically validates the previously displayed work and prevents new execution starts.
+    pub fn try_install_update(
+        &self,
+        impact: &crate::UpdateImpact,
+    ) -> Option<crate::UpdateInstallAdmission> {
+        self.update_admission.try_install_update(impact)
     }
 
     /// Returns the settings interface without exposing storage or runtime internals.

@@ -56,6 +56,7 @@ impl OfferedRelease {
 
 /// Keeps the webview status and installable data in one state so they cannot diverge.
 pub(super) enum RuntimeUpdateState<I> {
+    Unchecked,
     Current,
     Checking,
     Downloading {
@@ -80,6 +81,7 @@ impl<I: Clone> RuntimeUpdateState<I> {
     /// Projects the internal state into the stable wire contract consumed by the webview.
     pub(super) fn status(&self) -> DesktopUpdateStatus {
         match self {
+            Self::Unchecked => DesktopUpdateStatus::Unchecked,
             Self::Current => DesktopUpdateStatus::Current,
             Self::Checking => DesktopUpdateStatus::Checking,
             Self::Downloading {
@@ -118,7 +120,8 @@ impl<I: Clone> RuntimeUpdateState<I> {
     pub(super) fn ready(&self) -> Option<ReadyUpdate<I>> {
         match self {
             Self::Ready(ready) => Some(ready.clone()),
-            Self::Current
+            Self::Unchecked
+            | Self::Current
             | Self::Checking
             | Self::Downloading { .. }
             | Self::ManualUpdate { .. }

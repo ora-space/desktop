@@ -427,9 +427,31 @@ fn replay_phase_initial_and_in_process() {
         );
 
         let mut events = backend.app_events().subscribe();
-        Arc::clone(&backend.scheduled_tasks().runtime)
-            .trigger(task.id.clone(), scheduled_at)
-            .await;
+        let installation = backend
+            .try_install_update(&backend.update_impact())
+            .expect("acquire installation admission before occurrence");
+        let mut trigger = Box::pin(
+            Arc::clone(&backend.scheduled_tasks().runtime).trigger(task.id.clone(), scheduled_at),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut trigger)
+                .await
+                .is_err(),
+            "the due occurrence must wait for installation admission to be released"
+        );
+        assert!(
+            backend
+                .scheduled_tasks()
+                .list_history(ListScheduledTaskHistoryRequest {
+                    task_id: task.id.to_string(),
+                })
+                .expect("history while installation owns admission")
+                .entries
+                .is_empty(),
+            "installation admission must prevent persisted occurrence acceptance"
+        );
+        drop(installation);
+        trigger.await;
 
         let initial_history = backend
             .scheduled_tasks()

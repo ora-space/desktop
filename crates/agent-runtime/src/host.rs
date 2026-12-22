@@ -315,10 +315,12 @@ pub trait WorkspaceDirectory: Send + Sync + 'static {
     fn workspace_cwd(&self, workspace_id: &WorkspaceId) -> Result<PathBuf, RuntimeError>;
 
     /// Reserves the actual workspace for a new prompt before any user-turn side effects. Hosts
-    /// without a worktree coordinator need no reservation.
+    /// without a worktree coordinator need no reservation. The owning workflow is supplied before
+    /// its opening session has a published binding.
     fn admit_prompt(
         &self,
         _session: &Session,
+        _workflow_owner: Option<&ora_domain::WorkflowRunId>,
     ) -> Result<Option<std::sync::Arc<dyn PromptReservation>>, RuntimeError> {
         Ok(None)
     }
@@ -328,6 +330,16 @@ pub trait WorkspaceDirectory: Send + Sync + 'static {
 /// owner until the exact response or confirmed process exit, even if the actor stops waiting.
 pub trait PromptReservation: Send + Sync + 'static {
     fn mark_stop_unconfirmed(&self);
+
+    /// Checks whether the host still admits a new wire attempt of this turn.
+    fn admit_provider_attempt(&self) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    /// Identifies a temporary host admission failure that permits an existing turn to wait.
+    fn is_provider_attempt_temporarily_blocked(&self, _error: &RuntimeError) -> bool {
+        false
+    }
 
     /// Verifies the actual provider cwd still belongs to the acquired physical checkout.
     fn verify_cwd(&self, _cwd: &Path) -> Result<(), RuntimeError> {

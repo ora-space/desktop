@@ -29,23 +29,35 @@ pub(crate) async fn execute_script_dry_run(
     backend: &dyn ScriptExecutionBackend,
     registry: &Arc<ScriptDryRunRegistry>,
 ) -> DryRunWorkflowScriptResponse {
-    execute_script_dry_run_admitted(request, origin, workspace_cwd, backend, registry, None).await
+    execute_script_dry_run_admitted(
+        request,
+        origin,
+        workspace_cwd,
+        backend,
+        registry,
+        None,
+        None,
+    )
+    .await
 }
 
 /// A physical dry-run reservation is released only after the actual script process settles.
 struct DryRunAdmission {
     reservations: Option<super::ScriptReservations>,
+    unscoped: Option<crate::worktree_admission::UnscopedUpdateWork>,
     started: bool,
     confirmed: bool,
 }
 
 impl Drop for DryRunAdmission {
     fn drop(&mut self) {
-        if self.started
-            && !self.confirmed
-            && let Some(reservations) = self.reservations.take()
-        {
-            reservations.retain(None);
+        if self.started && !self.confirmed {
+            if let Some(reservations) = self.reservations.take() {
+                reservations.retain(None);
+            }
+            if let Some(unscoped) = self.unscoped.take() {
+                unscoped.retain_until_confirmed(None);
+            }
         }
     }
 }
@@ -57,9 +69,11 @@ pub(in crate::workflow::run) async fn execute_script_dry_run_admitted(
     backend: &dyn ScriptExecutionBackend,
     registry: &Arc<ScriptDryRunRegistry>,
     reservation: Option<super::ScriptReservations>,
+    unscoped: Option<crate::worktree_admission::UnscopedUpdateWork>,
 ) -> DryRunWorkflowScriptResponse {
-    let mut reservation = reservation.map(|reservations| DryRunAdmission {
-        reservations: Some(reservations),
+    let mut reservation = Some(DryRunAdmission {
+        reservations: reservation,
+        unscoped,
         started: false,
         confirmed: false,
     });
@@ -154,13 +168,17 @@ pub(in crate::workflow::run) async fn execute_script_dry_run_admitted(
     if let Some(reservation) = &mut reservation {
         reservation.started = true;
     }
+    let (physical, pathless) = reservation.as_mut().map_or((None, None), |guard| {
+        (guard.reservations.as_mut(), guard.unscoped.as_ref())
+    });
     let ScriptProcessAttempt { raw, output } = match run_script_process(
         &config,
         &inputs,
         launch,
         backend,
         guard.cancel_token(),
-        reservation.as_mut().and_then(|r| r.reservations.as_mut()),
+        physical,
+        pathless,
     )
     .await
     {
@@ -172,6 +190,11 @@ pub(in crate::workflow::run) async fn execute_script_dry_run_admitted(
                     && let Some(reservations) = reservation.reservations.take()
                 {
                     reservations.retain(Some(confirmation));
+                }
+                if let Some(confirmation) = failure.stop_confirmation.clone()
+                    && let Some(unscoped) = reservation.unscoped.take()
+                {
+                    unscoped.retain_until_confirmed(Some(confirmation));
                 }
             }
             return map_attempt_failure(dry_run_id, failure);

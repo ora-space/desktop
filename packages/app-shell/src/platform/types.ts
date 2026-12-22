@@ -84,6 +84,7 @@ export type ManualUpdateReason = "system_package" | "unpackaged_binary";
  * the unsigned manifest; the host has bounded them, and an empty list means there are none to show.
  */
 export type DesktopUpdateStatus =
+  | { kind: "unchecked" }
   | { kind: "current" }
   | { kind: "checking" }
   | {
@@ -109,15 +110,35 @@ export type DesktopUpdateStatus =
 export type DesktopUpdateFailure =
   { operation: "check" } | { operation: "install"; version: string };
 
+export interface DesktopUpdateWork {
+  kind: string;
+  id: string;
+  identity: string;
+  name: string;
+  status: string;
+  workspace?: string | null;
+  scheduledTaskId?: string | null;
+}
+
+export type DesktopUpdateImpact =
+  { kind: "unknown" } | { kind: "known"; work: DesktopUpdateWork[] };
+
+export interface DesktopUpdateConfirmation {
+  impact: DesktopUpdateImpact;
+  token: string | null;
+}
+
 /** Exposes update status and installation without coupling shared UI to Tauri IPC. */
 export interface DesktopUpdateCapability {
   getStatus(): Promise<DesktopUpdateStatus>;
+  getImpact(): Promise<DesktopUpdateImpact>;
+  prepareConfirmation(version: string): Promise<DesktopUpdateConfirmation>;
   /**
    * Installs the confirmed version. When another release replaced it, the host rejects with the
    * `desktop_update_release_replaced` contract error; when nothing is ready any more, with
    * `desktop_update_no_pending_update`. Either way it has already published the current status.
    */
-  install(version: string): Promise<void>;
+  install(version: string, confirmation: string): Promise<boolean>;
   /** Runs an update check on demand, outside the scheduled delayed and cron checks. */
   check(): Promise<void>;
   onStatus(

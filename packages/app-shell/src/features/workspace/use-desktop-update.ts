@@ -9,11 +9,13 @@ import type {
 export function useDesktopUpdate(): {
   updates: DesktopUpdateCapability | undefined;
   status: DesktopUpdateStatus;
+  observed: boolean;
 } {
   const updates = useOptionalPlatform()?.updates;
   const [status, setStatus] = useState<DesktopUpdateStatus>({
     kind: "current",
   });
+  const [observedStatus, setObservedStatus] = useState(false);
 
   useEffect(() => {
     if (updates === undefined) return;
@@ -23,7 +25,10 @@ export function useDesktopUpdate(): {
     void updates
       .onStatus((next) => {
         observed = true;
-        if (active) setStatus(next);
+        if (active) {
+          setStatus(next);
+          setObservedStatus(true);
+        }
       })
       .then((stop) => {
         unsubscribe = stop;
@@ -35,7 +40,10 @@ export function useDesktopUpdate(): {
         // Events from before this request may be older than the snapshot; later ones are newer.
         observed = false;
         return updates.getStatus().then((next) => {
-          if (active && !observed) setStatus(next);
+          if (active && !observed) {
+            setStatus(next);
+            setObservedStatus(true);
+          }
         });
       });
     return () => {
@@ -44,5 +52,5 @@ export function useDesktopUpdate(): {
     };
   }, [updates]);
 
-  return { updates, status };
+  return { updates, status, observed: observedStatus };
 }

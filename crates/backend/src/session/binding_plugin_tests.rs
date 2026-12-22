@@ -431,6 +431,24 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
         };
         observe("session/prompt").await;
         let admission = fixture.runs.worktree_admission_for_test();
+        let impact = admission.update_impact();
+        assert!(matches!(&impact, crate::UpdateImpact::Known { work }
+            if work.len() == 1 && work[0].kind == "session" && work[0].id == id));
+        let crate::UpdateImpact::Known { work: mut original } = impact.clone() else {
+            unreachable!("the active session has known impact");
+        };
+        fixture
+            .sessions
+            .rename(RenameSessionRequest {
+                session_id: id.clone(),
+                title: "Renamed during execution".into(),
+            })
+            .await
+            .unwrap();
+        crate::worktree_admission::describe_update_work(&pool, &mut original);
+        assert_eq!(original[0].name, "Renamed during execution");
+        assert!(matches!(&impact, crate::UpdateImpact::Known { work }
+            if work[0].identity == original[0].identity));
         let region = WorktreeRegion::resolve(fixture._temporary.path()).unwrap();
         let recovery = Holder {
             kind: "run",
@@ -450,6 +468,26 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
             );
         };
         assert_busy();
+        let update_permit = admission
+            .try_install_update(&impact)
+            .expect("confirmed active turn");
+        let rejected = fixture
+            .sessions
+            .prompt(PromptSessionRequest {
+                session_id: id.clone(),
+                prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
+                    agent_client_protocol_schema::v1::TextContent::new(
+                        "must not dispatch during update",
+                    ),
+                )],
+                model: None,
+                record_prompt: None,
+                selected_skills: vec![],
+            })
+            .await;
+        assert!(
+            matches!(rejected, Err(error) if matches!(error.public_error(), PublicError::WorkspaceBusy(_)))
+        );
         fixture
             .sessions
             .cancel_prompt(CancelSessionPromptRequest {
@@ -464,6 +502,10 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
         })
         .await
         .unwrap();
+        assert!(
+            matches!(admission.update_impact(), crate::UpdateImpact::Known { work } if work.iter().any(|item| item.id == id))
+        );
+        drop(update_permit);
         assert_busy();
         lease
             .invoke("probe/release", serde_json::json!({}))
