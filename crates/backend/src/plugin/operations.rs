@@ -515,14 +515,35 @@ impl Plugins {
         request: ImportPluginRequest,
     ) -> Result<ImportPluginResponse, BackendError> {
         let prepared = self.host.prepare_import(&request).await?;
-        let mutation = self.begin_mutation(vec![prepared.id().canonical()])?;
+        let mutation = Arc::new(self.begin_mutation(vec![prepared.id().canonical()])?);
+        let replaces_agent = self
+            .host
+            .lifecycle
+            .installed_plugin(prepared.id())
+            .is_some_and(|installed| {
+                installed.contributes.kind() == "agent" && prepared.version() > &installed.version
+            });
+        if !replaces_agent {
+            return self
+                .commit_local_import(
+                    prepared,
+                    request.hook_execution_acknowledged,
+                    mutation,
+                    false,
+                )
+                .await;
+        }
         let plugins = self.clone();
         // The submitted import owns admission through both commit and finalization. Dropping
         // the request must not resume a retired owner while its package mutation is unfinished.
         tokio::spawn(async move {
-            let _mutation = mutation;
             plugins
-                .commit_local_import(prepared, request.hook_execution_acknowledged)
+                .commit_local_import(
+                    prepared,
+                    request.hook_execution_acknowledged,
+                    mutation,
+                    true,
+                )
                 .await
         })
         .await
@@ -533,14 +554,11 @@ impl Plugins {
         &self,
         prepared: ora_plugin_manager::PreparedLocalInstall,
         acknowledged: bool,
+        mutation: Arc<MutationGuard>,
+        replaces_agent: bool,
     ) -> Result<ImportPluginResponse, BackendError> {
         let id = prepared.id().canonical();
-        let replaces = self
-            .host
-            .lifecycle
-            .installed_plugin(prepared.id())
-            .is_some_and(|installed| prepared.version() > &installed.version);
-        let suspended = if replaces {
+        let suspended = if replaces_agent {
             let guard = SuspendedAgents::retire(&self.agent_runtime, vec![id.clone()]).await?;
             self.host
                 .lifecycle
@@ -550,12 +568,16 @@ impl Plugins {
         } else {
             None
         };
-        let committed = tokio::task::spawn_blocking(move || prepared.commit())
-            .await
-            .map_err(|error| BackendError::internal("failed to join plugin import task", error))?
-            .map_err(|error| {
-                super::marketplace::map_install_error("failed to import plugin archive", error)
-            })?;
+        let commit_guard = Arc::clone(&mutation);
+        let committed = tokio::task::spawn_blocking(move || {
+            let _guard = commit_guard;
+            prepared.commit()
+        })
+        .await
+        .map_err(|error| BackendError::internal("failed to join plugin import task", error))?
+        .map_err(|error| {
+            super::marketplace::map_install_error("failed to import plugin archive", error)
+        })?;
         let ImportedPlugin {
             plugin_id,
             outcome,
