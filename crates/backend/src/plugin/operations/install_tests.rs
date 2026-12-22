@@ -49,6 +49,8 @@ const SOURCE_URL: &str = "https://github.com/ora-space/marketplace";
 const PACK_ID: &str = "official/ora-space.python-extension-pack";
 const PACK_IDENTIFIER: &str = "ora-space.python-extension-pack";
 
+mod pack_hook_regression;
+
 /// Opens a throwaway SQLite pool under `root` for PluginApi tests.
 fn test_pool(root: &Path) -> RepositoryPool {
     ora_logging::initialize_test_clock();
