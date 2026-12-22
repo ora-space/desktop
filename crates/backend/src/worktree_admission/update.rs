@@ -57,12 +57,20 @@ pub(crate) fn describe_update_work(pool: &ora_db::RepositoryPool, work: &mut [Up
                 .find_session(&ora_domain::SessionId::new(&item.id))
                 .ok()
                 .flatten()
-                .map(|session| session.workspace_id),
+                .map(|session| {
+                    if let Some(title) = session.title {
+                        item.name = title.as_str().to_owned();
+                    }
+                    session.workspace_id
+                }),
             "run" => runs
                 .find_execution_context(&ora_domain::WorkflowRunId::new(&item.id))
                 .ok()
                 .flatten()
-                .map(|context| context.workspace.id),
+                .map(|context| {
+                    item.name = context.run.name;
+                    context.workspace.id
+                }),
             "scheduled_run" => {
                 if let Some(run) = scheduled_runs
                     .find_run_by_id(&ora_domain::ScheduledRunId::new(&item.id))
