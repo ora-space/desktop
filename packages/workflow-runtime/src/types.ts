@@ -651,6 +651,8 @@ export interface WorkflowNodeAttemptFailure {
   replacedBy?: WorkflowNodeAttemptReplacement;
   /** The attempt ran before the run was restarted from its start node. */
   beforeRestart?: boolean;
+  /** The attempt is retained history outside or unlinked to the current foreach execution. */
+  otherContainerExecution?: boolean;
 }
 
 export interface WorkflowTaskVerdict {

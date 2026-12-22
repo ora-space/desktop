@@ -609,6 +609,58 @@ describe("buildDisplayRun failed attempts", () => {
     });
   });
 
+  it("keeps failed attempts from a retired foreach owner out of the new item's retry history", () => {
+    const retired = { id: "old-fix", nodeId: "fix", attempt: 1, at: 10_000 };
+    const ambiguous = {
+      id: "same-clock-fix",
+      nodeId: "fix",
+      attempt: 2,
+      at: 30_000,
+    };
+    const current = { id: "new-fix", nodeId: "fix", attempt: 3, at: 35_000 };
+    const projected = (retryChain?: string[]) =>
+      buildDisplayRun(
+        runDetail(
+          [
+            START_ROW,
+            nodeRow("iter", {
+              id: "new-owner",
+              status: "running",
+              startedAt: ms(30_000),
+              finishedAt: null,
+            }),
+            nodeRow("fix", {
+              id: "current-fix",
+              iteration: 0,
+              status: "running",
+              startedAt: ms(40_000),
+              finishedAt: null,
+              payload: payload({
+                ...(retryChain !== undefined && { retry_chain: retryChain }),
+              }),
+            }),
+          ],
+          {
+            failedAttempts: [retired, ambiguous, current].map((attempt) =>
+              persistedAttempt(attempt, { iteration: 0 }),
+            ),
+          },
+        ),
+        ITERATION_GRAPH,
+      ).roundStates?.fix[0]?.failedAttempts;
+
+    expect(projected()).toStrictEqual([
+      shownAttempt(retired, { iteration: 0, otherContainerExecution: true }),
+      shownAttempt(ambiguous, { iteration: 0, otherContainerExecution: true }),
+      shownAttempt(current, { iteration: 0 }),
+    ]);
+    expect(projected([ambiguous.id, current.id])).toStrictEqual([
+      shownAttempt(retired, { iteration: 0, otherContainerExecution: true }),
+      shownAttempt(ambiguous, { iteration: 0 }),
+      shownAttempt(current, { iteration: 0 }),
+    ]);
+  });
+
   it("puts region attempts on the matching round of roundStates", () => {
     const fixRound0: AttemptFixture = {
       id: "fix-round-0-attempt-1",

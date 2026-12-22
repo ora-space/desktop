@@ -55,6 +55,10 @@ const RETRY_STRINGS: Record<string, { "zh-CN": string; "en-US": string }> = {
     "zh-CN": "从头重新运行前",
     "en-US": "Before “Run again from start”",
   },
+  "workflowRun.failedAttempts.otherContainerExecution": {
+    "zh-CN": "其他或未关联的容器执行",
+    "en-US": "Other or unlinked container execution",
+  },
   "workflowRun.failedAttempts.rootCause": {
     "zh-CN": "底层原因",
     "en-US": "Underlying error",

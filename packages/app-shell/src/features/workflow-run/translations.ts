@@ -839,6 +839,8 @@ export const workflowRunTranslations = {
       "已安排自动重试（未开始）",
     "workflowRun.failedAttempts.replacedByResume": "已手动续跑",
     "workflowRun.failedAttempts.beforeRestart": "从头重新运行前",
+    "workflowRun.failedAttempts.otherContainerExecution":
+      "其他或未关联的容器执行",
     "workflowRun.failedAttempts.rootCause": "底层原因",
     "workflowRun.failedAttempts.chain": "完整错误链（{{levels}} 层）",
     "workflowRun.retry.exhausted_one": "已自动重试 {{count}} 次，仍然失败",
@@ -1766,6 +1768,8 @@ export const workflowRunTranslations = {
       "Automatic retry scheduled (not started)",
     "workflowRun.failedAttempts.replacedByResume": "Resumed manually",
     "workflowRun.failedAttempts.beforeRestart": "Before “Run again from start”",
+    "workflowRun.failedAttempts.otherContainerExecution":
+      "Other or unlinked container execution",
     "workflowRun.failedAttempts.rootCause": "Underlying error",
     "workflowRun.failedAttempts.chain": "Full error chain ({{levels}} levels)",
     "workflowRun.retry.exhausted_one":
