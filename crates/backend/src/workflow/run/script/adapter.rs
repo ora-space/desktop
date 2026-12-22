@@ -368,9 +368,50 @@ impl ScriptLanguageAdapter for JavaScriptAdapter {
 
 struct BashAdapter;
 
+/// Finds a host-native Bash on Windows. The WSL launcher cannot consume host script paths or
+/// participate in the Windows script process tree; Git for Windows often exposes only git.exe
+/// on PATH through its cmd directory, so also inspect the matching installation's bin directory.
+#[cfg(windows)]
+pub(super) fn find_windows_bash(paths: &[PathBuf]) -> Option<ResolvedInterpreter> {
+    let program = paths
+        .iter()
+        .filter(|directory| {
+            !directory.file_name().is_some_and(|name| {
+                ["System32", "SysWOW64", "WindowsApps"]
+                    .iter()
+                    .any(|reserved| name.to_string_lossy().eq_ignore_ascii_case(reserved))
+            })
+        })
+        .map(|directory| directory.join("bash.exe"))
+        .find(|candidate| candidate.is_file())
+        .or_else(|| {
+            paths.iter().find_map(|directory| {
+                if !directory
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("cmd"))
+                    || !directory.join("git.exe").is_file()
+                {
+                    return None;
+                }
+                let candidate = directory.parent()?.join("bin").join("bash.exe");
+                candidate.is_file().then_some(candidate)
+            })
+        })?;
+    Some(ResolvedInterpreter {
+        program,
+        prefix_args: Vec::new(),
+        display_name: "bash".to_string(),
+    })
+}
+
 impl ScriptLanguageAdapter for BashAdapter {
     fn resolve_interpreter(&self) -> Result<ResolvedInterpreter, AdapterError> {
-        find_in_path(&[("bash", &[])]).ok_or(AdapterError::InterpreterNotFound {
+        #[cfg(windows)]
+        let interpreter = std::env::var_os("PATH")
+            .and_then(|path| find_windows_bash(&std::env::split_paths(&path).collect::<Vec<_>>()));
+        #[cfg(not(windows))]
+        let interpreter = find_in_path(&[("bash", &[])]);
+        interpreter.ok_or(AdapterError::InterpreterNotFound {
             runtime: ScriptRuntime::Bash.as_str(),
         })
     }
@@ -393,7 +434,7 @@ impl ScriptLanguageAdapter for BashAdapter {
         match &config.source {
             ScriptSource::Inline { code } => {
                 let script_file = temp_dir.join("user_script.sh");
-                // Normalize CRLF to LF so bash on Windows/WSL/Linux never trips on `\r`.
+                // Normalize CRLF to LF so Bash never trips on a Windows line ending.
                 let normalized = code.replace("\r\n", "\n");
                 std::fs::write(&script_file, normalized.as_bytes())?;
                 args.push(script_file.into_os_string());
