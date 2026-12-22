@@ -3,7 +3,7 @@
 use super::connection::ConnectionSupervisors;
 use super::history::RecordOutcome;
 use super::routing::{SessionChannel, SessionEvent, SetupActivity};
-use super::support::{agent_timed_out, map_acp_error, runtime_unavailable_because};
+use super::support::{agent_timed_out, map_acp_error};
 use super::support::{contract_session, domain_agent_ref};
 use super::{ActorSetup, HandoffDebt, SessionVisibility, TitleAcquisition};
 use super::{AgentRuntimeManager, session_setup_window};
@@ -34,6 +34,8 @@ use ora_logging::{ora_debug, ora_info, ora_warn};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::timeout;
+
+mod readiness;
 
 const SESSION_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -263,7 +265,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         visibility: SessionVisibility,
         session_mcp: H::Setup,
         host_capabilities: SessionHostCapabilities,
-        mut startup_cancel: Option<tokio::sync::watch::Receiver<bool>>,
+        startup_cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<StartSessionResponse, RuntimeError> {
         let workspace_id = WorkspaceId::new(request.workspace_id);
         let agent_ref =
@@ -272,39 +274,13 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .workspace_cwd(&workspace_id)
             .map_err(RuntimeError::before_provider_session)?;
         let unpublished = matches!(visibility, SessionVisibility::UnpublishedWorkflow);
-        if unpublished {
-            // Startup recovery may admit a workflow before its provider has finished
-            // initializing. Keep that wait inside the original node attempt.
-            let supervisor = self
-                .inner
-                .connections
-                .for_agent(&agent_ref)
-                .map_err(RuntimeError::before_provider_session)?;
-            let ready = timeout(crate::limits::SESSION_SETUP_TIMEOUT, supervisor.ready());
-            let readiness = if let Some(cancel) = startup_cancel.as_mut() {
-                tokio::select! {
-                    biased;
-                    _ = cancel.wait_for(|cancelled| *cancelled) => return Err(RuntimeError::workflow_start_cancelled()),
-                    ready = ready => ready,
-                }
-            } else {
-                ready.await
-            };
-            readiness
-                .map_err(|_| {
-                    runtime_unavailable_because(format!(
-                        "{agent_ref} runtime was not ready by the workflow session deadline (status: {:?})",
-                        supervisor.status()
-                    )).before_provider_session()
-                })?
-                .map_err(RuntimeError::before_provider_session)?;
-        }
-        if startup_cancel
-            .as_ref()
-            .is_some_and(|cancel| *cancel.borrow())
-        {
-            return Err(RuntimeError::workflow_start_cancelled());
-        }
+        readiness::wait_before_provider_request(
+            &self.inner.connections,
+            &agent_ref,
+            unpublished,
+            startup_cancel,
+        )
+        .await?;
         let PendingProviderSession {
             release,
             agent_session_id,
