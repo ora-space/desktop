@@ -1,4 +1,4 @@
-import type { Attachment } from "../../features/chat/attachment-content";
+import type { Attachment } from "./composer-attachment";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type * as acp from "@agentclientprotocol/sdk";

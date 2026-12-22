@@ -1,3 +1,12 @@
+import type {
+  Attachment,
+  Extracted,
+} from "../../state/stores/composer-attachment";
+export type {
+  Attachment,
+  Extracted,
+} from "../../state/stores/composer-attachment";
+
 export const MAX_CHARACTERS = 128_000;
 export const MAX_BYTES = 10 * 1024 * 1024;
 export const textExtensions = [
@@ -34,51 +43,6 @@ export const documentExtensions = [
   "pptx",
   "xlsx",
 ];
-
-export type Extracted = {
-  text: string;
-  warnings: string[];
-  imagePages?: { image: number; page: number }[];
-  visualOnly?: boolean;
-  pdf?: {
-    pages: readonly string[];
-    start: number;
-    end: number;
-    total: number;
-    selected: number;
-  };
-};
-export interface Attachment {
-  id: string;
-  name: string;
-  size: number;
-  extension: string;
-  result?: Extracted;
-  source?: File;
-  allFigures?: boolean;
-  mode?: "auto" | "text" | "mixed" | "vision";
-  approvedTarget?: string;
-  confirmed?: boolean;
-  actual?: number;
-  error?:
-    | "pdfPages"
-    | "pdfMemory"
-    | "textLimit"
-    | "decodeLimit"
-    | "count"
-    | "fileSize"
-    | "batchSize"
-    | "imageSize"
-    | "imageTotal"
-    | "encoding"
-    | "empty"
-    | "unsupported"
-    | "limit"
-    | "invalid"
-    | "timeout"
-    | "unreadable"
-    | "missing";
-}
 
 export function extensionOf(name: string) {
   return name.includes(".") ? name.split(".").at(-1)!.toLowerCase() : "";
