@@ -45,6 +45,8 @@ use tempfile::TempDir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+mod shared_pack_regression;
+
 const SOURCE_URL: &str = "https://github.com/ora-space/marketplace";
 const PACK_ID: &str = "official/ora-space.python-extension-pack";
 const PACK_IDENTIFIER: &str = "ora-space.python-extension-pack";
