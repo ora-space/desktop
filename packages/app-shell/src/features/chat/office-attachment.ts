@@ -118,8 +118,11 @@ export function extractOffice(bytes: Uint8Array, ext: string): Extracted {
   let output = "";
   let count = 0;
   const line = (value: string) => {
-    count += (output ? 1 : 0) + Array.from(value).length;
-    if (count > MAX_CHARACTERS) throw new TextLimit(count);
+    const trimmed = value.trimEnd();
+    const actual = count + (output ? 1 : 0) + Array.from(trimmed).length;
+    if (actual > MAX_CHARACTERS) throw new TextLimit(actual);
+    // Only the final line loses trailing whitespace in the delivered text.
+    count = actual + (value.length - trimmed.length);
     output += (output ? "\n" : "") + value;
   };
   if (ext === "xlsx") {

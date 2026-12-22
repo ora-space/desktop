@@ -120,13 +120,13 @@ describe("workspace attachment extraction", () => {
     });
   });
   it("counts Office text in Unicode code points and reports the actual limit crossing", () => {
-    const read = (count: number) => {
+    const read = (count: number, suffix = "") => {
       const body = "😀".repeat(count - "Paragraph 1: ".length);
       return extractOffice(
         zipSync(
           {
             "word/document.xml": new Uint8Array(
-              strToU8("<p><t>" + body + "</t></p>"),
+              strToU8("<body><p><t>" + body + suffix + "</t></p></body>"),
             ),
           },
           { level: 0 },
@@ -135,6 +135,12 @@ describe("workspace attachment extraction", () => {
       );
     };
     expect(Array.from(read(MAX_CHARACTERS).text)).toHaveLength(MAX_CHARACTERS);
+    expect(read(MAX_CHARACTERS, "  ").text).toEqual(read(MAX_CHARACTERS).text);
+    expect(() => read(MAX_CHARACTERS, "  </t></p><p><t>x")).toThrow(
+      expect.objectContaining({
+        actual: MAX_CHARACTERS + 2 + 1 + "Paragraph 2: x".length,
+      }),
+    );
     expect(() => read(MAX_CHARACTERS + 1)).toThrow(
       expect.objectContaining({ actual: MAX_CHARACTERS + 1 }),
     );
