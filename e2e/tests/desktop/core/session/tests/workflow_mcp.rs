@@ -1,5 +1,6 @@
 //! Node allowlists must survive actual ACP creation, restore, rebuild, and plugin wakeups.
 
+use super::abnormal_support::{SILENT_MARKER, wait_for_prompt_marker};
 use super::{
     acp_calls, agent_ref, current_thread_runtime, drain_prompt, install_fake_opencode_plugin,
     install_mcp_plugin, open_ready_backend, seed_workspace,
@@ -233,12 +234,14 @@ fn workflow_mcp_allowlists_survive_restore_rebuild_and_refresh() -> TestResult {
     })
 }
 
-/// Polls a run until it is terminal, returning the last public detail.
+/// Polls for a terminal run and captures the last observed state and ACP history on timeout.
 async fn terminal(
     backend: &Backend,
     run_id: &str,
+    package_root: &Path,
 ) -> Result<GetWorkflowRunResponse, Box<dyn std::error::Error>> {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    let mut last_detail = None;
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let detail = backend.workflow_runs().get(GetWorkflowRunRequest {
                 run_id: run_id.to_string(),
@@ -251,10 +254,39 @@ async fn terminal(
             ) {
                 return Ok(detail);
             }
+            last_detail = Some(detail);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?
+    .await;
+    match result {
+        Ok(result) => result,
+        Err(_) => {
+            let node_sessions: Vec<_> = last_detail
+                .iter()
+                .flat_map(|detail| &detail.nodes)
+                .filter_map(|node| node.session_id.as_ref())
+                .map(|session_id| {
+                    let status = backend
+                        .sessions()
+                        .get(GetSessionRequest {
+                            session_id: session_id.clone(),
+                        })
+                        .map(|response| response.session.status);
+                    (session_id, status)
+                })
+                .collect();
+            Err(std::io::Error::other(format!(
+                "workflow {run_id} did not reach a terminal state within 20s; \
+                 last detail: {last_detail:#?}; node sessions: {node_sessions:?}; \
+                 visible sessions: {:#?}; ACP calls: {:#?}; MCP calls: {:#?}",
+                backend.sessions().list(ListSessionsRequest {}),
+                acp_calls(package_root),
+                mcp_calls(package_root),
+            ))
+            .into())
+        }
+    }
 }
 
 /// One agent node that binds the MCP plugin and completes on its own.
@@ -569,7 +601,7 @@ fn bindings_inside_skipped_branches_and_loops_block_start() -> TestResult {
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let home = &setup.backend_paths().home_directory;
-        install_fake_opencode_plugin(home)?;
+        let package_root = install_fake_opencode_plugin(home)?;
         install_mcp_plugin(home, "first")?;
         let backend = open_ready_backend(&setup)?;
         let workspace_id = seed_workspace(&setup, &backend)?;
@@ -584,7 +616,7 @@ fn bindings_inside_skipped_branches_and_loops_block_start() -> TestResult {
             backend.workflow_runs().start(StartWorkflowRunRequest {
                 run_id: control.id.clone(),
             })?;
-            let detail = terminal(&backend, &control.id).await?;
+            let detail = terminal(&backend, &control.id, &package_root).await?;
             assert_eq!(
                 detail.run.status,
                 WorkflowRunStatus::Succeeded,
@@ -656,6 +688,61 @@ fn a_rejected_start_leaves_no_node_run_session_or_acp_call() -> TestResult {
     })
 }
 
+/// A deliberately held ACP prompt proves that a timed-out wait reports the in-flight run.
+#[test]
+fn terminal_timeout_reports_run_session_and_acp_journal() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let setup = DesktopTestSetup::new()?;
+        let home = &setup.backend_paths().home_directory;
+        let package_root = install_fake_opencode_plugin(home)?;
+        install_mcp_plugin(home, "first")?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace_id = seed_workspace(&setup, &backend)?;
+        let mut graph = single_agent_graph();
+        graph["nodes"][1]["data"]["agentConfig"]["prompt"] = json!(SILENT_MARKER);
+        let run = pending_run(&backend, &workspace_id, &graph)?;
+        backend.workflow_runs().start(StartWorkflowRunRequest {
+            run_id: run.id.clone(),
+        })?;
+        wait_for_prompt_marker(&package_root, SILENT_MARKER).await?;
+        let detail = backend.workflow_runs().get(GetWorkflowRunRequest {
+            run_id: run.id.clone(),
+        })?;
+        let session_id = detail
+            .nodes
+            .iter()
+            .find_map(|node| node.session_id.as_ref())
+            .ok_or("in-flight node must have a Session")?;
+        assert_eq!(detail.run.status, WorkflowRunStatus::Running);
+
+        // Advance only after the real provider has acknowledged receipt, and stop short of the
+        // runtime's first prompt inactivity expiry. No wall-clock stall is required.
+        tokio::time::pause();
+        let (result, ()) = tokio::join!(
+            terminal(&backend, &run.id, &package_root),
+            tokio::time::advance(Duration::from_secs(20)),
+        );
+        tokio::time::resume();
+        let error = result
+            .err()
+            .ok_or("a held prompt must time out")?
+            .to_string();
+        assert!(error.contains(&run.id), "{error}");
+        assert!(error.contains("status: Running"), "{error}");
+        assert!(
+            error.contains(&format!("({session_id:?}, Ok(Running))")),
+            "{error}"
+        );
+        assert!(error.contains("session/prompt "), "{error}");
+        assert!(error.contains("official/first"), "{error}");
+        backend
+            .workflow_runs()
+            .cancel(CancelWorkflowRunRequest { run_id: run.id })
+            .await?;
+        Ok(())
+    })
+}
+
 /// A finished run whose MCP disappeared cannot restart, and the refusal dispatches nothing.
 #[test]
 fn a_succeeded_run_cannot_restart_after_its_mcp_plugin_is_gone() -> TestResult {
@@ -672,7 +759,7 @@ fn a_succeeded_run_cannot_restart_after_its_mcp_plugin_is_gone() -> TestResult {
         backend.workflow_runs().start(StartWorkflowRunRequest {
             run_id: run.id.clone(),
         })?;
-        let succeeded = terminal(&backend, &run.id).await?;
+        let succeeded = terminal(&backend, &run.id, &package_root).await?;
         assert_eq!(
             succeeded.run.status,
             WorkflowRunStatus::Succeeded,
@@ -715,7 +802,7 @@ fn a_failed_run_can_resume_around_a_succeeded_nodes_mcp() -> TestResult {
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let home = &setup.backend_paths().home_directory;
-        install_fake_opencode_plugin(home)?;
+        let package_root = install_fake_opencode_plugin(home)?;
         install_mcp_plugin(home, "first")?;
         let backend = open_ready_backend(&setup)?;
         let workspace_id = seed_workspace(&setup, &backend)?;
@@ -723,7 +810,7 @@ fn a_failed_run_can_resume_around_a_succeeded_nodes_mcp() -> TestResult {
         backend.workflow_runs().start(StartWorkflowRunRequest {
             run_id: run.id.clone(),
         })?;
-        let failed = terminal(&backend, &run.id).await?;
+        let failed = terminal(&backend, &run.id, &package_root).await?;
         assert_eq!(failed.run.status, WorkflowRunStatus::Failed);
         let first = failed
             .nodes
@@ -749,7 +836,7 @@ fn a_failed_run_can_resume_around_a_succeeded_nodes_mcp() -> TestResult {
                 snapshot_id: None,
                 script_confirmation_fingerprint: None,
             })?;
-        let resumed = terminal(&backend, &run.id).await?;
+        let resumed = terminal(&backend, &run.id, &package_root).await?;
         assert_eq!(
             resumed.nodes.iter().find(|node| node.node_id == "first"),
             Some(first)
@@ -786,7 +873,7 @@ fn an_incomplete_mcp_passes_precheck_and_fails_the_node_session() -> TestResult 
         })?;
         assert_eq!(started.run.status, WorkflowRunStatus::Running);
 
-        let failed = terminal(&backend, &run.id).await?;
+        let failed = terminal(&backend, &run.id, &package_root).await?;
         assert_eq!(failed.run.status, WorkflowRunStatus::Failed);
         let node = failed
             .nodes
@@ -832,7 +919,7 @@ fn uninstalling_between_precheck_and_dispatch_fails_the_node_session() -> TestRe
         // lets the dispatch spawned by start resolve the MCP selection.
         uninstall_mcp(&backend, "official/first").await?;
 
-        let failed = terminal(&backend, &run.id).await?;
+        let failed = terminal(&backend, &run.id, &package_root).await?;
         assert_eq!(failed.run.status, WorkflowRunStatus::Failed);
         let node = failed
             .nodes
