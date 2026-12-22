@@ -637,28 +637,21 @@ pub(super) async fn drive_agent_node(
     .await;
 
     if outcome.is_err() {
-        let isolated = agent_runtime
-            .confirm_unpublished_workflow_session_isolation(&session_id)
-            .await;
-        if let Err(error) = &isolated {
-            ora_warn!(session_id = %session_id, error = %error, "unpublished workflow provider isolation was not confirmed");
-        }
-        let stopped = agent_runtime
-            .stop_session(StopSessionRequest {
-                session_id: session_id.to_string(),
-            })
-            .await;
-        if let Err(error) = &stopped {
-            ora_warn!(session_id = %session_id, error = %error, "failed to stop workflow session after node setup failed");
-        }
-        let discarded = agent_runtime
-            .discard_unpublished_workflow_node_session(&session_id)
-            .await;
-        if let Err(error) = &discarded {
-            ora_warn!(session_id = %session_id, error = %error, "failed to discard unpublished workflow session after node setup failed");
-        }
-        if isolated.is_ok() && stopped.is_ok() && discarded.is_ok() {
-            driver.mark_isolated();
+        if agent_runtime
+            .is_unpublished_workflow_session(&session_id)
+            .unwrap_or(false)
+        {
+            // Report the original node failure without waiting indefinitely for an unprompted
+            // provider to acknowledge closure. Keep the same driver alive for cancel/debug/Loop
+            // to observe its independent cleanup evidence.
+            let runtime = agent_runtime.clone();
+            let mut cleanup_driver = driver.clone();
+            let session = session_id.clone();
+            tokio::spawn(async move {
+                cleanup_failed_session(&runtime, &session, &mut cleanup_driver).await;
+            });
+        } else {
+            cleanup_failed_session(agent_runtime, &session_id, driver).await;
         }
     }
     // The attempt is over whether it parked, completed, or failed: no token may survive it.
@@ -666,6 +659,36 @@ pub(super) async fn drive_agent_node(
         agent_signals.revoke_attempt(&format!("{node_run_id}"), attempt);
     }
     outcome
+}
+
+async fn cleanup_failed_session(
+    runtime: &AgentRuntimeManager,
+    session_id: &SessionId,
+    driver: &mut super::loop_exit::DriverGuard,
+) {
+    let isolated = runtime
+        .confirm_unpublished_workflow_session_isolation(session_id)
+        .await;
+    if let Err(error) = &isolated {
+        ora_warn!(%session_id, %error, "unpublished workflow provider isolation was not confirmed");
+    }
+    let stopped = runtime
+        .stop_session(StopSessionRequest {
+            session_id: session_id.to_string(),
+        })
+        .await;
+    if let Err(error) = &stopped {
+        ora_warn!(%session_id, %error, "failed to stop workflow session after node setup failed");
+    }
+    let discarded = runtime
+        .discard_unpublished_workflow_node_session(session_id)
+        .await;
+    if let Err(error) = &discarded {
+        ora_warn!(%session_id, %error, "failed to discard unpublished workflow session after node setup failed");
+    }
+    if isolated.is_ok() && stopped.is_ok() && discarded.is_ok() {
+        driver.mark_isolated();
+    }
 }
 
 /// Waits for the next prompt event, or abandons the real owning stream when the E2E seam asks.

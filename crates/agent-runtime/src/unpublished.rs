@@ -10,7 +10,7 @@ use agent_client_protocol_schema::v1::{
 };
 use ora_domain::SessionId;
 use ora_logging::ora_warn;
-use tokio::time::timeout;
+use tokio::time::sleep;
 
 #[derive(Clone)]
 pub(super) struct UnpublishedProvider {
@@ -21,51 +21,71 @@ pub(super) struct UnpublishedProvider {
 impl UnpublishedProvider {
     async fn confirm_isolated(&self) -> Result<(), RuntimeError> {
         let connection = &self.connection;
-        if connection.close_session_supported {
-            let closed = timeout(
-                CANCELLATION_GRACE,
-                connection.client.request::<_, CloseSessionResponse>(
-                    AGENT_METHOD_NAMES.session_close,
-                    &CloseSessionRequest::new(self.session_id.clone()),
-                ),
-            )
-            .await;
-            if matches!(closed, Ok(Ok(_))) {
-                return Ok(());
-            }
-        }
-        if connection.delete_session_supported {
-            let deleted = timeout(
-                CANCELLATION_GRACE,
-                connection.client.request::<_, DeleteSessionResponse>(
-                    AGENT_METHOD_NAMES.session_delete,
-                    &DeleteSessionRequest::new(self.session_id.clone()),
-                ),
-            )
-            .await;
-            if matches!(deleted, Ok(Ok(_))) {
-                return Ok(());
-            }
-        }
         // Providers without either optional operation can only detach the unprompted route.
         if !connection.close_session_supported && !connection.delete_session_supported {
             return Ok(());
         }
-        ora_warn!(agent_session_id = %self.session_id, "unpublished workflow provider close was not confirmed; awaiting original process exit");
-        // A runtime with unanswered close/delete may remain live. Do not stop its sibling
-        // sessions, and do not accept a replacement generation or a local row deletion as proof.
-        // The workflow's existing bounded cancel receipt retains this late evidence.
-        if connection.runtime.wait_for_confirmed_exit().await {
-            Ok(())
-        } else {
-            Err(agent_not_stopped(
-                "unpublished workflow provider session isolation was not confirmed",
-            ))
+        let close_request = CloseSessionRequest::new(self.session_id.clone());
+        let delete_request = DeleteSessionRequest::new(self.session_id.clone());
+        let close = connection
+            .client
+            .request::<_, CloseSessionResponse>(AGENT_METHOD_NAMES.session_close, &close_request);
+        let delete = connection.client.request::<_, DeleteSessionResponse>(
+            AGENT_METHOD_NAMES.session_delete,
+            &delete_request,
+        );
+        let close_grace = sleep(CANCELLATION_GRACE);
+        let exited = connection.runtime.wait_for_confirmed_exit();
+        tokio::pin!(close, delete, close_grace, exited);
+        let mut close_pending = connection.close_session_supported;
+        let mut delete_pending = connection.delete_session_supported;
+        let mut delete_started = !close_pending;
+        loop {
+            tokio::select! {
+                result = &mut close, if close_pending => {
+                    if result.is_ok() {
+                        return Ok(());
+                    }
+                    close_pending = false;
+                    delete_started = true;
+                }
+                _ = &mut close_grace, if !delete_started => {
+                    // Allow an alternative cleanup request after the first deadline without
+                    // dropping the original response correlation.
+                    delete_started = true;
+                    ora_warn!(agent_session_id = %self.session_id, "unpublished provider close still pending; retaining original response");
+                }
+                result = &mut delete, if delete_started && delete_pending => {
+                    if result.is_ok() {
+                        return Ok(());
+                    }
+                    delete_pending = false;
+                }
+                confirmed = &mut exited => {
+                    // Only this exact process's exit is evidence, never a replacement generation.
+                    return if confirmed {
+                        Ok(())
+                    } else {
+                        Err(agent_not_stopped("unpublished workflow provider session isolation was not confirmed"))
+                    };
+                }
+            }
         }
     }
 }
 
 impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
+    /// Whether the workflow attempt still owns an unpublished provider binding.
+    pub fn is_unpublished_workflow_session(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<bool, RuntimeError> {
+        self.inner
+            .unpublished_workflow_sessions
+            .read()
+            .map(|sessions| sessions.contains_key(session_id))
+            .map_err(|_| runtime_unavailable())
+    }
     pub(super) fn remember_unpublished_provider(
         &self,
         session_id: &SessionId,

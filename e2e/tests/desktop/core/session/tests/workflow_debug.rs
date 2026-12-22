@@ -8,6 +8,129 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
 
+/// A provider can confirm the original close after the first cleanup grace has elapsed.
+#[test]
+fn late_provider_close_releases_the_original_cancel_fence() -> Result<(), TestError> {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let graph = single_agent_graph(json!({
+            "executor": {"agentCli": agent_ref(), "modelId": "anthropic/claude-sonnet-4"},
+            "prompt": "must not start after cancellation"
+        }));
+        let published = Published::new(&setup, graph)?;
+        let startup = published.package_root.join("hold_session_new");
+        let close = published.package_root.join("hold_session_cleanup");
+        fs::write(&startup, "")?;
+        fs::write(&close, "")?;
+        fs::write(published.package_root.join("observe_session_close"), "")?;
+        fs::write(published.package_root.join("reject_session_delete"), "")?;
+        let run = published.start_run(None)?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !acp_calls(&published.package_root)
+                .iter()
+                .any(|call| call.starts_with("session/new "))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let release = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while published.detail(&run)?.run.status != WorkflowRunStatus::Cancelled {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok::<_, TestError>(())
+            })
+            .await??;
+            fs::remove_file(startup)?;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !acp_calls(&published.package_root)
+                    .iter()
+                    .any(|call| call.starts_with("session/close "))
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?;
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            assert_eq!(
+                published.detail(&run)?.cancel_teardown,
+                Some(WorkflowRunCancelTeardown::Stopping)
+            );
+            fs::remove_file(close)?;
+            Ok::<_, TestError>(())
+        };
+        let (cancelled, released) = tokio::join!(
+            published.runs.cancel(CancelWorkflowRunRequest {
+                run_id: run.clone()
+            }),
+            release
+        );
+        released?;
+        assert_eq!(cancelled?.run.status, WorkflowRunStatus::Cancelled);
+        assert_eq!(published.detail(&run)?.cancel_teardown, None);
+        assert!(
+            published
+                .backend
+                .agent_runtime()
+                .status(GetAgentRuntimeStatusRequest {})?
+                .statuses
+                .iter()
+                .any(|runtime| runtime.agent_ref == agent_ref()
+                    && runtime.status == AgentStatus::Ready)
+        );
+        assert!(
+            !acp_calls(&published.package_root)
+                .iter()
+                .any(|call| call.starts_with("session/prompt "))
+        );
+        Ok(())
+    })
+}
+
+/// The workflow reports a real model-setup failure even if its unpublished provider refuses
+/// cleanup. The same driver keeps the independent cleanup alive until the provider exits.
+#[test]
+fn setup_failure_is_reported_even_while_provider_cleanup_remains_unconfirmed()
+-> Result<(), TestError> {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let graph = single_agent_graph(json!({
+            "executor": {"agentCli": agent_ref(), "modelId": "fixture-model-does-not-exist"},
+            "prompt": "must not reach the provider"
+        }));
+        let published = Published::new(&setup, graph)?;
+        fs::write(published.package_root.join("observe_session_close"), "")?;
+        fs::write(published.package_root.join("reject_session_cleanup"), "")?;
+        let run = published.start_run(None)?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !acp_calls(&published.package_root)
+                .iter()
+                .any(|call| call.starts_with("session/delete "))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let detail = published.settle(&run, WorkflowRunStatus::Failed).await?;
+        let (node, _) = worker(&detail)?;
+        assert_eq!(node.status, WorkflowNodeStatus::Failed);
+        assert!(
+            !acp_calls(&published.package_root)
+                .iter()
+                .any(|call| call.starts_with("session/prompt "))
+        );
+        published
+            .backend
+            .plugins()
+            .stop(StopPluginRequest {
+                plugin_id: agent_ref(),
+            })
+            .await?;
+        Ok(())
+    })
+}
+
 /// A close error cannot release cancellation; the original process exit supplies late evidence.
 #[test]
 fn cancelled_startup_waits_for_exit_after_provider_rejects_cleanup() -> Result<(), TestError> {

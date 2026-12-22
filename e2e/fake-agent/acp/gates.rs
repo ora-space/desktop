@@ -28,7 +28,9 @@ pub(super) fn observe_cleanup(method: &str, session_id: &str, close: bool) -> Re
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    if Path::new("reject_session_cleanup").exists() {
+    if Path::new("reject_session_cleanup").exists()
+        || (!close && Path::new("reject_session_delete").exists())
+    {
         return Err(AcpError::invalid_params(
             method,
             "fixture refuses session cleanup",

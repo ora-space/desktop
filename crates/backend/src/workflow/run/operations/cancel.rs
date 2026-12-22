@@ -62,15 +62,7 @@ impl WorkflowRuns {
                 .as_ref()
                 .into_iter()
                 .flatten()
-                .filter(|node| {
-                    node.node_type == "agent"
-                        && node.session_id.is_none()
-                        && matches!(
-                            node.status,
-                            ora_domain::WorkflowNodeStatus::Running
-                                | ora_domain::WorkflowNodeStatus::Cancelled
-                        )
-                })
+                .filter(|node| node.node_type == "agent" && node.session_id.is_none())
                 .filter_map(|node| driver_tasks.pin(&node.id))
                 .collect::<Vec<_>>();
             agent_signals.task_verdicts.cancel_nodes(&pinned_ids, || {

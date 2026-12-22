@@ -5,6 +5,7 @@ use ora_contracts::StopSessionRequest;
 use ora_db::SqliteWorkflowRunEngineRepository;
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowScopeId};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,12 +17,17 @@ pub(crate) struct LoopExitTasks {
 }
 
 /// Removes the driver fence on completion, cancellation, or task unwinding.
+#[derive(Clone)]
 pub(super) struct DriverGuard {
+    lifetime: Arc<DriverLifetime>,
+}
+
+struct DriverLifetime {
     tasks: Arc<LoopExitTasks>,
     id: WorkflowNodeRunId,
     settlement: tokio::sync::watch::Sender<DriverSettlement>,
     startup_cancel: tokio::sync::watch::Sender<bool>,
-    isolated: bool,
+    isolated: AtomicBool,
 }
 
 /// An ended driver only proves isolation after its unpublished session was cleaned up.
@@ -107,25 +113,26 @@ impl DriverStopReceipt {
 impl DriverGuard {
     /// Subscribes before the session setup so cancellation can interrupt the readiness phase.
     pub(super) fn startup_cancellation(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.startup_cancel.subscribe()
+        self.lifetime.startup_cancel.subscribe()
     }
     /// Records successful cleanup of the provider session.
     pub(super) fn mark_isolated(&mut self) {
-        self.isolated = true;
+        self.lifetime.isolated.store(true, Ordering::Release);
     }
     /// A provider session may be allocated once the startup call begins.
     pub(super) fn mark_starting(&mut self) {
-        self.isolated = false;
+        self.lifetime.isolated.store(false, Ordering::Release);
     }
 }
-impl Drop for DriverGuard {
+impl Drop for DriverLifetime {
     /// A finished driver cannot create or mutate another session after releasing this fence.
     fn drop(&mut self) {
-        self.settlement.send_replace(if self.isolated {
-            DriverSettlement::Isolated
-        } else {
-            DriverSettlement::Unverified
-        });
+        self.settlement
+            .send_replace(if self.isolated.load(Ordering::Acquire) {
+                DriverSettlement::Isolated
+            } else {
+                DriverSettlement::Unverified
+            });
         self.tasks
             .drivers
             .lock()
@@ -149,11 +156,13 @@ impl LoopExitTasks {
                 },
             );
         DriverGuard {
-            tasks: self.clone(),
-            id,
-            settlement,
-            startup_cancel,
-            isolated: false,
+            lifetime: Arc::new(DriverLifetime {
+                tasks: self.clone(),
+                id,
+                settlement,
+                startup_cancel,
+                isolated: AtomicBool::new(false),
+            }),
         }
     }
 
