@@ -331,3 +331,75 @@ fn an_error_while_deciding_a_retry_falls_back_to_the_normal_failure() {
     );
     assert_eq!(h.run().status, WorkflowRunStatus::Failed);
 }
+
+/// A manual task retry committed in a while round must terminate if its round cannot be decoded.
+#[test]
+fn committed_while_task_retry_with_unreadable_round_fails_without_dispatch() {
+    let mut graph: Value = serde_json::from_str(&loop_with_checker()).unwrap();
+    graph["nodes"][3]["data"]["agentConfig"]["schemaVersion"] = json!(8);
+    graph["nodes"][3]["data"]["agentConfig"]["failureBlock"] = json!({"criteria":"checks pass"});
+    let h = Harness::start(&graph.to_string());
+    let first = h.running("writer");
+    let repository = h.repository();
+    repository.park_node_run(&first.id, &json!({
+        "taskVerdict":{"status":"failed","reason":"checks failed"},
+        "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[]}
+    }), 50).unwrap();
+    let replacement = repository
+        .retry_blocked_agent(
+            &h.run_id,
+            &first.id,
+            &ora_domain::WorkflowNodeRunId::new("manual-replacement"),
+            Some("check again"),
+            60,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (replacement.scope_id.clone(), replacement.status),
+        (first.scope_id, WorkflowNodeStatus::Running)
+    );
+    let dispatches = h.dispatches();
+    rusqlite::Connection::open(h.temp.path().join("repository.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE workflow_execution_scopes SET state = 'null' WHERE id = ?1",
+            rusqlite::params![replacement.scope_id.as_ref()],
+        )
+        .unwrap();
+    h.set_now(70);
+    h.engine
+        .dispatch_blocked_retry(&h.run_id, &replacement)
+        .unwrap();
+    let failed = repository
+        .find_node_run_by_id(&replacement.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            failed.status,
+            Harness::error_detail(&failed)["kind"].clone(),
+            h.run().status
+        ),
+        (
+            WorkflowNodeStatus::Failed,
+            json!("invalid_run_payload"),
+            WorkflowRunStatus::Failed
+        ),
+    );
+    assert_eq!(h.dispatches(), dispatches);
+    assert!(h.armed().is_empty());
+    assert!(h.rows_of("checker").is_empty());
+    assert!(
+        repository
+            .retry_blocked_agent(
+                &h.run_id,
+                &first.id,
+                &ora_domain::WorkflowNodeRunId::new("stale-replacement"),
+                /*additional_prompt*/ None,
+                80,
+            )
+            .unwrap()
+            .is_none()
+    );
+}

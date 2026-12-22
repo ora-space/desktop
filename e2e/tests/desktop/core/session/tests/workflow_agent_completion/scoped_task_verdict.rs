@@ -65,6 +65,25 @@ async fn parked_attempt(
     }
 }
 
+/// A real plain-text ACP reply is kept as a candidate without publishing business output.
+fn assert_candidate(row: &WorkflowNodeRun, marker: &str) -> TestResult {
+    let snapshot = payload(row);
+    let candidate = &snapshot["blockedOutcome"];
+    let output = candidate["output"]
+        .as_str()
+        .ok_or("missing candidate output")?;
+    assert!(
+        output.contains(marker) || output == r#"{"ok":true}"#,
+        "{output}"
+    );
+    assert_eq!(candidate["structuredOutput"], Value::Null);
+    assert_eq!(candidate["outputContractSatisfied"], true);
+    assert_eq!(candidate["outputContractError"], Value::Null);
+    assert_eq!(candidate["stopReason"], "end_turn");
+    assert_eq!(candidate["fileChanges"], json!([]));
+    assert!(row.output.is_none());
+    Ok(())
+}
 /// Both positions keep prior completed work and survive a process restart without beginning a
 /// new item or round; retry and force each settle only the selected attempt.
 fn retry_and_restart_scoped(is_while: bool) -> TestResult {
@@ -78,6 +97,7 @@ fn retry_and_restart_scoped(is_while: bool) -> TestResult {
             let first = parked_attempt(&backend, &run_id).await?;
             assert_eq!(payload(&first)["taskVerdict"]["status"], "failed");
             assert!(first.output.is_none());
+            assert_candidate(&first, "[fake-fail-verdict]")?;
             let before = backend.workflow_runs().get(GetWorkflowRunRequest {
                 run_id: run_id.clone(),
             })?;
@@ -145,11 +165,13 @@ fn retry_and_restart_scoped(is_while: bool) -> TestResult {
                     assert_eq!(response["result"]["content"][0]["text"], "stale_attempt");
                 }
             }
+            assert_candidate(&second, "[fake-fail-verdict]")?;
             let unchanged = parked_attempt(&backend, &run_id).await?;
             assert_eq!(
                 payload(&unchanged)["taskVerdict"],
                 payload(&second)["taskVerdict"]
             );
+            assert_eq!(payload(&unchanged)["blockedOutcome"], payload(&second)["blockedOutcome"]);
             (run_id, first, replacement, second)
         };
 
@@ -158,6 +180,7 @@ fn retry_and_restart_scoped(is_while: bool) -> TestResult {
         assert_eq!(restored.id, second.id);
         assert_eq!(restored.scope_id, second.scope_id);
         assert_eq!(restored.iteration, second.iteration);
+        assert_eq!(payload(&restored)["blockedOutcome"], payload(&second)["blockedOutcome"]);
         let force = CompleteWorkflowNodeRequest {
             run_id: run_id.clone(),
             node_id: "agent".into(),
@@ -197,6 +220,7 @@ fn retry_and_restart_scoped(is_while: bool) -> TestResult {
             .ok_or("missing forced node")?;
         assert_eq!(forced.status, WorkflowNodeStatus::Succeeded);
         assert!(payload(forced)["completion_forced"].is_object());
+        assert_eq!(forced.output.as_deref(), payload(&restored)["blockedOutcome"]["output"].as_str());
         assert_eq!(
             finished
                 .nodes
@@ -238,6 +262,7 @@ fn scoped_task_verdict_missing_retries_without_consuming_technical_budget() -> T
             let first = parked_attempt(&backend, &run_id).await?;
             assert_eq!(payload(&first)["taskVerdict"]["status"], "missing");
             assert!(first.output.is_none());
+            assert_candidate(&first, "[fake-skip-verdict]")?;
             let replacement = backend
                 .workflow_runs()
                 .retry_blocked_node(RetryBlockedWorkflowNodeRequest {
@@ -253,6 +278,36 @@ fn scoped_task_verdict_missing_retries_without_consuming_technical_budget() -> T
             assert_eq!(retry.iteration, first.iteration);
             assert_eq!(payload(&retry)["taskVerdict"]["status"], "missing");
             assert!(retry.output.is_none());
+            assert_candidate(&retry, "[fake-skip-verdict]")?;
+            let journal = std::fs::read_to_string(package.join("acp_prompts.jsonl"))?;
+            let prompts = journal
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(prompts.len(), 2);
+            let first_token = super::remaining_evidence::physical_token(&prompts[0])?;
+            let retry_token = super::remaining_evidence::physical_token(&prompts[1])?;
+            assert!(!first_token.is_empty() && !retry_token.is_empty());
+            assert_ne!(first_token, retry_token);
+            let endpoint = std::fs::read_to_string(package.join("verdict_endpoint.txt"))?;
+            let stale = super::remaining_evidence::probe_mcp(&endpoint, &json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                    "name":"ora_report_task_verdict","arguments":{
+                        "attemptToken":first_token,"passed":true,"reason":"stale","unmetCriteria":[]
+                    }
+                }
+            })).await?;
+            assert_eq!(stale["result"]["isError"], true);
+            assert_eq!(stale["result"]["content"][0]["text"], "stale_attempt");
+            let unchanged = parked_attempt(&backend, &run_id).await?;
+            assert_eq!(
+                payload(&unchanged)["taskVerdict"],
+                payload(&retry)["taskVerdict"]
+            );
+            assert_eq!(
+                payload(&unchanged)["blockedOutcome"],
+                payload(&retry)["blockedOutcome"]
+            );
             let calls = std::fs::read_to_string(package.join("acp_calls.txt"))?;
             assert_eq!(calls.matches("session/prompt").count(), 2);
             let detail = backend.workflow_runs().get(GetWorkflowRunRequest {
@@ -270,6 +325,106 @@ fn scoped_task_verdict_missing_retries_without_consuming_technical_budget() -> T
                 first.id,
             );
         }
+        Ok(())
+    })
+}
+
+/// Faults the actual public retry after the replacement INSERT, so the commit is durable.
+#[test]
+fn while_public_task_retry_closes_a_committed_attempt_when_dispatch_fails() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let setup = DesktopTestSetup::new()?;
+        let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace = seeded_workspace(&setup, &backend)?;
+        let run_id = start_run_graph(
+            &backend,
+            &workspace,
+            scoped_graph(true, "[fake-fail-verdict] [fail-delay-ms:3000]")?,
+        )?;
+        let journal = package.join("acp_prompts.jsonl");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while std::fs::read_to_string(&journal)
+            .unwrap_or_default()
+            .is_empty()
+        {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        std::fs::write(
+            setup.root().join("workspace").join("candidate.txt"),
+            "candidate change\n",
+        )?;
+        let first = parked_attempt(&backend, &run_id).await?;
+        let candidate = payload(&first)["blockedOutcome"].clone();
+        assert!(
+            candidate["fileChanges"]
+                .as_array()
+                .ok_or("missing file changes")?
+                .iter()
+                .any(|change| change["path"] == "candidate.txt")
+        );
+        let db = rusqlite::Connection::open(
+            setup.backend_paths().app_data_directory.join("ora.sqlite3"),
+        )?;
+        db.execute_batch(
+            "CREATE TRIGGER corrupt_committed_retry AFTER INSERT ON workflow_node_runs
+            WHEN NEW.node_type = 'agent' BEGIN
+            UPDATE workflow_execution_scopes SET state = 'null' WHERE id = NEW.scope_id;
+            END;",
+        )?;
+        let replacement = backend
+            .workflow_runs()
+            .retry_blocked_node(RetryBlockedWorkflowNodeRequest {
+                run_id: run_id.clone(),
+                node_run_id: first.id.clone(),
+                additional_prompt: None,
+            })
+            .await?;
+        db.execute_batch("DROP TRIGGER corrupt_committed_retry;")?;
+        let finished = wait_for_run_end(&backend, &run_id).await?;
+        assert_eq!(finished.run.status, WorkflowRunStatus::Failed);
+        let failed = finished
+            .nodes
+            .iter()
+            .find(|row| row.id == replacement.node_run_id)
+            .ok_or("missing committed replacement")?;
+        assert_eq!(
+            (
+                failed.scope_id.clone(),
+                failed.status,
+                failed.output.as_deref()
+            ),
+            (first.scope_id, WorkflowNodeStatus::Failed, None)
+        );
+        assert_eq!(
+            payload(failed)["error_detail"]["kind"],
+            "invalid_run_payload"
+        );
+        let retired: (Option<String>, String) = db.query_row(
+            "SELECT output,payload FROM workflow_node_runs WHERE id=?1 AND is_deleted=1",
+            [&first.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(retired.0.as_deref(), candidate["output"].as_str());
+        assert_eq!(
+            serde_json::from_str::<Value>(&retired.1)?["file_changes"],
+            candidate["fileChanges"]
+        );
+        assert!(!finished.nodes.iter().any(|row| row.node_id == "output"));
+        let calls = std::fs::read_to_string(package.join("acp_calls.txt"))?;
+        assert_eq!(calls.matches("session/prompt").count(), 1);
+        assert!(
+            backend
+                .workflow_runs()
+                .retry_blocked_node(RetryBlockedWorkflowNodeRequest {
+                    run_id,
+                    node_run_id: first.id,
+                    additional_prompt: None,
+                })
+                .await
+                .is_err()
+        );
         Ok(())
     })
 }
