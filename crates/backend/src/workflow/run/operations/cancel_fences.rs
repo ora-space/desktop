@@ -51,6 +51,7 @@ impl Drop for CancelFence {
 pub(crate) struct RunCancelFences {
     pub(super) states: Arc<std::sync::Mutex<std::collections::HashMap<String, CancelFence>>>,
     diagnoses: Arc<std::sync::Mutex<std::collections::HashMap<ora_domain::WorkflowId, usize>>>,
+    driver_tasks: Arc<crate::workflow::run::executor::LoopExitTasks>,
 }
 
 /// Holds the workflow deletion gate for an in-flight AI diagnosis, including errors/cancellation.
@@ -76,6 +77,14 @@ impl Drop for DiagnosisGuard {
 }
 
 impl RunCancelFences {
+    pub(super) fn with_driver_tasks(
+        mut self,
+        driver_tasks: Arc<crate::workflow::run::executor::LoopExitTasks>,
+    ) -> Self {
+        self.driver_tasks = driver_tasks;
+        self
+    }
+
     /// Registers diagnosis before starting its agent and serializes admission with workflow deletion.
     pub(super) fn begin_diagnosis(
         &self,
@@ -112,7 +121,22 @@ impl RunCancelFences {
             .get(run_id)
             .map(|fence| fence.state.clone());
         match state {
-            None => Ok(()),
+            None => match self.driver_tasks.failed_startup_state(run_id) {
+                None => Ok(()),
+                Some(ora_contracts::WorkflowRunCancelTeardown::Stopping) => {
+                    Err(ApplicationError::WorkflowRunCancelTeardownPending {
+                        run_id: run_id.to_owned(),
+                    }
+                    .into())
+                }
+                Some(ora_contracts::WorkflowRunCancelTeardown::StopUnconfirmed) => {
+                    Err(ApplicationError::WorkflowRunCancelTeardownUnconfirmed {
+                        run_id: run_id.to_owned(),
+                        reason: "failed Agent startup has not confirmed provider isolation".into(),
+                    }
+                    .into())
+                }
+            },
             Some(CancelFenceState::Stopping) => {
                 Err(ApplicationError::WorkflowRunCancelTeardownPending {
                     run_id: run_id.to_string(),
@@ -148,15 +172,20 @@ impl RunCancelFences {
         if diagnoses.contains_key(workflow_id) {
             return Err(ApplicationError::WorkflowActiveRuns.into());
         }
-        if !states.is_empty() {
-            let runs = ora_db::SqliteWorkflowRunRepository::new(pool.clone())
-                .list_runs_by_workflow(workflow_id)
-                .map_err(|source| ApplicationError::WorkflowRunRepository { source })?;
-            if runs.iter().any(|run| states.contains_key(run.id.as_ref())) {
-                return Err(ApplicationError::WorkflowActiveRuns.into());
+        self.driver_tasks.with_failed_startups(|failed| {
+            if !states.is_empty() || !failed.is_empty() {
+                let runs = ora_db::SqliteWorkflowRunRepository::new(pool.clone())
+                    .list_runs_by_workflow(workflow_id)
+                    .map_err(|source| ApplicationError::WorkflowRunRepository { source })?;
+                if runs
+                    .iter()
+                    .any(|run| states.contains_key(run.id.as_ref()) || failed.contains(&run.id))
+                {
+                    return Err(ApplicationError::WorkflowActiveRuns.into());
+                }
             }
-        }
-        delete()
+            delete()
+        })
     }
 
     #[cfg(test)]
@@ -192,6 +221,7 @@ impl RunCancelFences {
                 CancelFenceState::Stopping => WorkflowRunCancelTeardown::Stopping,
                 CancelFenceState::StopFailed(_) => WorkflowRunCancelTeardown::StopUnconfirmed,
             })
+            .or_else(|| self.driver_tasks.failed_startup_state(run_id))
     }
 
     /// Settle the initial cancel only after its original cleanup is complete. The same generation

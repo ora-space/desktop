@@ -644,6 +644,7 @@ pub(super) async fn drive_agent_node(
             // Report the original node failure without waiting indefinitely for an unprompted
             // provider to acknowledge closure. Keep the same driver alive for cancel/debug/Loop
             // to observe its independent cleanup evidence.
+            driver.retain_failed_startup(&context.run.id);
             let runtime = agent_runtime.clone();
             let mut cleanup_driver = driver.clone();
             let session = session_id.clone();

@@ -1,7 +1,7 @@
 //! Owns cancellation and driver lifetime fencing for a committed Loop break.
 use super::WorkflowRunNodeExecutor;
 use ora_application::{ExecutionContext, LoopExitCleanup, WorkflowRunEngineRepository};
-use ora_contracts::StopSessionRequest;
+use ora_contracts::{StopSessionRequest, WorkflowRunCancelTeardown};
 use ora_db::SqliteWorkflowRunEngineRepository;
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowScopeId};
 use std::collections::{HashMap, HashSet};
@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Tracks live drivers, including the window before a new session is attached to its row.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct LoopExitTasks {
     drivers: Mutex<HashMap<WorkflowNodeRunId, DriverControl>>,
     cleanups: Mutex<HashSet<WorkflowScopeId>>,
@@ -31,16 +31,18 @@ struct DriverLifetime {
 }
 
 /// An ended driver only proves isolation after its unpublished session was cleaned up.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DriverSettlement {
     Active,
     Isolated,
     Unverified,
 }
 
+#[derive(Debug)]
 struct DriverControl {
     settlement: tokio::sync::watch::Sender<DriverSettlement>,
     startup_cancel: tokio::sync::watch::Sender<bool>,
+    failed_startup: Option<(ora_domain::WorkflowRunId, std::time::Instant)>,
 }
 
 /// Pins one actual driver before the stop transaction retires its node.
@@ -123,21 +125,42 @@ impl DriverGuard {
     pub(super) fn mark_starting(&mut self) {
         self.lifetime.isolated.store(false, Ordering::Release);
     }
+
+    /// Registers the exact unbound attempt before publishing its failure to the scheduler.
+    pub(super) fn retain_failed_startup(&self, run_id: &ora_domain::WorkflowRunId) {
+        let mut drivers = self
+            .lifetime
+            .tasks
+            .drivers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(control) = drivers.get_mut(&self.lifetime.id) {
+            control.failed_startup = Some((run_id.clone(), std::time::Instant::now()));
+        }
+    }
 }
 impl Drop for DriverLifetime {
     /// A finished driver cannot create or mutate another session after releasing this fence.
     fn drop(&mut self) {
-        self.settlement
-            .send_replace(if self.isolated.load(Ordering::Acquire) {
-                DriverSettlement::Isolated
-            } else {
-                DriverSettlement::Unverified
-            });
-        self.tasks
+        let isolated = self.isolated.load(Ordering::Acquire);
+        self.settlement.send_replace(if isolated {
+            DriverSettlement::Isolated
+        } else {
+            DriverSettlement::Unverified
+        });
+        let mut drivers = self
+            .tasks
             .drivers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // An unverified failed startup must not disappear merely because its driver ended.
+        if isolated
+            || !drivers
+                .get(&self.id)
+                .is_some_and(|control| control.failed_startup.is_some())
+        {
+            drivers.remove(&self.id);
+        }
     }
 }
 impl LoopExitTasks {
@@ -153,6 +176,7 @@ impl LoopExitTasks {
                 DriverControl {
                     settlement: settlement.clone(),
                     startup_cancel: startup_cancel.clone(),
+                    failed_startup: None,
                 },
             );
         DriverGuard {
@@ -176,6 +200,52 @@ impl LoopExitTasks {
                 settlement: control.settlement.subscribe(),
                 startup_cancel: control.startup_cancel.clone(),
             })
+    }
+
+    /// Projects unsettled failed startups independently of a user-initiated cancel generation.
+    pub(crate) fn failed_startup_state(&self, run_id: &str) -> Option<WorkflowRunCancelTeardown> {
+        let drivers = self
+            .drivers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = None;
+        for control in drivers.values() {
+            let Some((owner, started)) = &control.failed_startup else {
+                continue;
+            };
+            if owner.as_ref() != run_id {
+                continue;
+            }
+            match *control.settlement.borrow() {
+                DriverSettlement::Isolated => {}
+                DriverSettlement::Unverified => {
+                    return Some(WorkflowRunCancelTeardown::StopUnconfirmed);
+                }
+                DriverSettlement::Active if started.elapsed() >= Duration::from_secs(30) => {
+                    return Some(WorkflowRunCancelTeardown::StopUnconfirmed);
+                }
+                DriverSettlement::Active => state = Some(WorkflowRunCancelTeardown::Stopping),
+            }
+        }
+        state
+    }
+
+    /// Keeps a deletion from crossing the registration of a failed startup before its
+    /// terminal workflow state becomes visible.
+    pub(crate) fn with_failed_startups<T>(
+        &self,
+        check: impl FnOnce(&HashSet<ora_domain::WorkflowRunId>) -> T,
+    ) -> T {
+        let drivers = self
+            .drivers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let failed = drivers
+            .values()
+            .filter(|control| *control.settlement.borrow() != DriverSettlement::Isolated)
+            .filter_map(|control| control.failed_startup.as_ref().map(|(run, _)| run.clone()))
+            .collect();
+        check(&failed)
     }
 }
 

@@ -115,6 +115,37 @@ fn setup_failure_is_reported_even_while_provider_cleanup_remains_unconfirmed()
         let detail = published.settle(&run, WorkflowRunStatus::Failed).await?;
         let (node, _) = worker(&detail)?;
         assert_eq!(node.status, WorkflowNodeStatus::Failed);
+        let error = published
+            .runs
+            .restart(RestartWorkflowRunRequest {
+                run_id: run.clone(),
+            })
+            .err()
+            .ok_or("restart admitted while original provider cleanup was unconfirmed")?;
+        assert_eq!(
+            error.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+        assert_eq!(
+            published
+                .runs
+                .resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: None,
+                    run_id: run.clone(),
+                    rollback: Some(ResumeRollbackMode::Keep),
+                    snapshot_id: None,
+                    script_confirmation_fingerprint: None,
+                })
+                .err()
+                .ok_or("resume admitted before provider isolation")?
+                .public_error()
+                .code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+        assert_eq!(
+            published.detail(&run)?.run.status,
+            WorkflowRunStatus::Failed
+        );
         assert!(
             !acp_calls(&published.package_root)
                 .iter()
@@ -127,6 +158,43 @@ fn setup_failure_is_reported_even_while_provider_cleanup_remains_unconfirmed()
                 plugin_id: agent_ref(),
             })
             .await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if published.detail(&run)?.cancel_teardown.is_none() {
+                    return Ok::<_, TestError>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        fs::remove_file(published.package_root.join("reject_session_cleanup"))?;
+        published
+            .backend
+            .plugins()
+            .activate(ActivatePluginRequest {
+                plugin_id: agent_ref(),
+            })
+            .await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !published
+                .backend
+                .agent_runtime()
+                .status(GetAgentRuntimeStatusRequest {})?
+                .statuses
+                .iter()
+                .any(|runtime| {
+                    runtime.agent_ref == agent_ref() && runtime.status == AgentStatus::Ready
+                })
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, TestError>(())
+        })
+        .await??;
+        published.runs.restart(RestartWorkflowRunRequest {
+            run_id: run.clone(),
+        })?;
+        published.settle(&run, WorkflowRunStatus::Failed).await?;
         Ok(())
     })
 }
