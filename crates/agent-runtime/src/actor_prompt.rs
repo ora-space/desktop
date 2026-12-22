@@ -482,18 +482,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         None => self.recorder.record_update(&update),
                     };
                     self.settle_record(outcome);
-                    let mut update = update;
-                    if let SessionUpdate::ConfigOptionUpdate(config) = &mut update {
-                        config.config_options = channel.view_options(&config.config_options);
-                    }
-                    followers.send_update(&update, tool_timing.clone());
-                    if events
-                        .try_send(Ok(PromptSessionEvent::SessionUpdate {
-                            update,
-                            tool_timing,
-                        }))
-                        .is_err()
-                    {
+                    if !follow::forward_update(
+                        &channel,
+                        &mut followers,
+                        &events,
+                        update,
+                        tool_timing,
+                    ) {
                         // The turn's owner stopped reading, so nobody is left to answer it: the
                         // host only does so when it ends the session or exits (D1).
                         end_report.record(PromptEndCause::StreamDropped);

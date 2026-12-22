@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// Publish the live view only after the unmodified provider update has been recorded.
+/// A disconnected owner ends the turn, even if other views are still following.
+pub(super) fn forward_update(
+    channel: &SessionChannel,
+    followers: &mut SessionFollowers,
+    events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
+    mut update: SessionUpdate,
+    tool_timing: Option<ora_contracts::ToolCallTiming>,
+) -> bool {
+    if let SessionUpdate::ConfigOptionUpdate(config) = &mut update {
+        config.config_options = channel.view_options(&config.config_options);
+    }
+    followers.send_update(&update, tool_timing.clone());
+    events
+        .try_send(Ok(PromptSessionEvent::SessionUpdate {
+            update,
+            tool_timing,
+        }))
+        .is_ok()
+}
+
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Extends the running prompt to one more view of its session.
     ///
