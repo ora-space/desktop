@@ -42,6 +42,20 @@ fn scoped_graph(
         }
         node
     };
+    let gate_agent =
+        |id: &str, parent: Option<&str>| -> Result<Value, Box<dyn std::error::Error>> {
+            let mut node =
+                super::task_verdict::task_graph("[fake-fail-verdict]", false)?["nodes"][1].clone();
+            node["id"] = json!(id);
+            if let Some(owner) = parent {
+                node["parentId"] = json!(owner);
+                node["data"]["agentConfig"]["schemaVersion"] = json!(8);
+                if is_while {
+                    node["data"]["containerId"] = json!(owner);
+                }
+            }
+            Ok(node)
+        };
     if is_while {
         agent["data"]["containerId"] = json!("container");
         nodes.push(json!({"id":"container","data":{"kind":"loop","loopConfig":{
@@ -57,8 +71,10 @@ fn scoped_graph(
         );
         edges.push(json!({"source":"entry","target":"agent"}));
         if with_siblings {
+            nodes.push(gate_agent("inner_gate", Some("container"))?);
             nodes.push(sibling_agent("inner_side", "inner-ok", Some("container")));
-            edges.push(json!({"source":"entry","target":"inner_side"}));
+            edges.push(json!({"source":"entry","target":"inner_gate"}));
+            edges.push(json!({"source":"inner_gate","target":"inner_side"}));
         }
     } else {
         nodes.push(
@@ -69,13 +85,18 @@ fn scoped_graph(
         );
         edges.push(json!({"source":"container","target":"agent"}));
         if with_siblings {
+            // Foreach advances wave-by-wave (`has_in_flight()` waits before starting a new inner
+            // wave), so an in-flight same-item sibling runs alongside `agent` while the root
+            // branch is gated behind `root_gate` to prove post-park scheduling.
             nodes.push(sibling_agent("inner_side", "inner-ok", Some("container")));
             edges.push(json!({"source":"container","target":"inner_side"}));
         }
     }
     if with_siblings {
+        nodes.push(gate_agent("root_gate", None)?);
         nodes.push(sibling_agent("root_side", "root-ok", None));
-        edges.push(json!({"source":"start","target":"root_side"}));
+        edges.push(json!({"source":"start","target":"root_gate"}));
+        edges.push(json!({"source":"root_gate","target":"root_side"}));
     }
     nodes.push(agent);
     nodes.push(json!({"id":"output","data":{"kind":"output"}}));
@@ -89,30 +110,45 @@ fn scoped_graph(
     Ok(doc)
 }
 
-/// Polls until `agent` is parked in `Pending`.
-async fn wait_parked_agent(
+/// Polls until a named node is parked in `Pending`, asserting no duplicate visible attempt exists.
+async fn wait_parked_node(
     backend: &Backend,
     run_id: &str,
+    node_id: &str,
 ) -> Result<WorkflowNodeRun, Box<dyn std::error::Error>> {
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
         let detail = backend.workflow_runs().get(GetWorkflowRunRequest {
             run_id: run_id.into(),
         })?;
-        if let Some(row) = detail
+        let mut attempts = detail
             .nodes
             .into_iter()
-            .find(|row| row.node_id == "agent" && row.status == WorkflowNodeStatus::Pending)
-        {
-            return Ok(row);
+            .filter(|row| row.node_id == node_id);
+        if let Some(row) = attempts.next() {
+            assert!(
+                attempts.next().is_none(),
+                "duplicate visible scoped Agent attempt for {node_id}"
+            );
+            if row.status == WorkflowNodeStatus::Pending {
+                return Ok(row);
+            }
         }
         assert!(
             Instant::now() < deadline,
-            "scoped Agent did not park: {:?}",
+            "scoped Agent {node_id} did not park: {:?}",
             detail.run.status
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// Polls until `agent` is parked in `Pending`, asserting no duplicate visible attempt exists.
+async fn wait_parked_agent(
+    backend: &Backend,
+    run_id: &str,
+) -> Result<WorkflowNodeRun, Box<dyn std::error::Error>> {
+    wait_parked_node(backend, run_id, "agent").await
 }
 
 /// Polls until a named node succeeds within the requested scope and iteration.
@@ -128,18 +164,23 @@ async fn wait_node_succeeded(
         let detail = backend.workflow_runs().get(GetWorkflowRunRequest {
             run_id: run_id.into(),
         })?;
-        if let Some(row) = detail.nodes.into_iter().find(|row| {
+        if let Some(row) = detail.nodes.iter().find(|row| {
             row.node_id == node_id
                 && row.status == WorkflowNodeStatus::Succeeded
                 && scope_id.is_none_or(|scope| row.scope_id == scope)
                 && (scope_id.is_none() || row.iteration == iteration)
         }) {
-            return Ok(row);
+            return Ok(row.clone());
         }
         assert!(
             Instant::now() < deadline,
-            "independent sibling {node_id} did not succeed while agent parked: {:?}",
-            detail.run.status
+            "independent sibling {node_id} did not succeed while agent parked: {:?}, nodes={:?}",
+            detail.run.status,
+            detail
+                .nodes
+                .iter()
+                .map(|r| (&r.node_id, &r.scope_id, r.iteration, r.status, &r.error))
+                .collect::<Vec<_>>()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -161,6 +202,51 @@ fn scoped_parked_verdict_allows_independent_branches_and_audits_force() -> TestR
                 scoped_graph(is_while, "[fake-fail-verdict]", true)?,
             )?;
             let parked = wait_parked_agent(&backend, &run_id).await?;
+            let root_gate = wait_parked_node(&backend, &run_id, "root_gate").await?;
+            let inner_gate = if is_while {
+                Some(wait_parked_node(&backend, &run_id, "inner_gate").await?)
+            } else {
+                None
+            };
+            // Confirm gated independent downstream branches have not started yet while `agent`
+            // is parked (root branch in both containers; inner branch in `while`).
+            let before_release = backend.workflow_runs().get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })?;
+            assert!(
+                !before_release
+                    .nodes
+                    .iter()
+                    .any(|row| matches!(row.node_id.as_str(), "root_side" | "output"))
+            );
+            if is_while {
+                assert!(
+                    !before_release
+                        .nodes
+                        .iter()
+                        .any(|row| row.node_id == "inner_side")
+                );
+            }
+            // Release gated independent branches while `agent` remains parked; they must be
+            // scheduled and finish BEFORE `agent` is forced.
+            let mut gates = vec![("root_gate", root_gate.id)];
+            if let Some(gate) = inner_gate {
+                gates.push(("inner_gate", gate.id));
+            }
+            for (node_id, node_run_id) in gates {
+                backend
+                    .workflow_runs()
+                    .complete_node(CompleteWorkflowNodeRequest {
+                        run_id: run_id.clone(),
+                        node_id: node_id.into(),
+                        node_run_id: Some(node_run_id),
+                        force: true,
+                        confirm_initial_turn: None,
+                        confirm_agent_completion: None,
+                        requester: None,
+                    })
+                    .await?;
+            }
             let root_side = wait_node_succeeded(&backend, &run_id, "root_side", None, None).await?;
             let inner_side = wait_node_succeeded(
                 &backend,
@@ -176,6 +262,12 @@ fn scoped_parked_verdict_allows_independent_branches_and_audits_force() -> TestR
                 run_id: run_id.clone(),
             })?;
             assert_eq!(while_parked.run.status, WorkflowRunStatus::AwaitingInput);
+            assert!(
+                while_parked
+                    .nodes
+                    .iter()
+                    .any(|row| row.id == parked.id && row.status == WorkflowNodeStatus::Pending)
+            );
             assert!(!while_parked.nodes.iter().any(|row| row.node_id == "output"));
             backend
                 .workflow_runs()

@@ -76,18 +76,37 @@ fn start_scoped(is_while: bool) -> Harness {
     h
 }
 
-/// Repeated semantic park -> manual retry -> park again -> manual retry with hint -> technical
-/// failure auto-retry preserves the same position, full retry chain, reset technical budget, and
-/// manual additional prompt in both foreach and while (V07).
+/// Exhausted technical budget -> semantic park -> manual retry (budget reset) -> park again ->
+/// manual retry with hint -> technical failure auto-retry preserves the same position, full retry
+/// chain, reset technical budget, and manual additional prompt in both foreach and while (V07).
 #[test]
 fn scoped_repeated_park_then_technical_retry_preserves_chain_budget_and_prompt() {
     for is_while in [false, true] {
         let h = start_scoped(is_while);
         let first = h.running("worker");
         let repository = h.repository();
+
+        // Exhaust the 1/1 technical retry budget before the first semantic park so we prove
+        // manual retry genuinely resets the budget rather than carrying an unused budget forward.
+        h.fail_with(
+            &first.id,
+            NodeFailure::new(NodeFailureKind::StructuredOutput, "initial bad json")
+                .with_output(Some("bad-0".to_string())),
+            80,
+        );
+        let first_auto = h.running("worker");
+        assert_ne!(first_auto.id, first.id);
+        assert_eq!(
+            NodeAutoRetry::from_payload(first_auto.payload.as_deref()),
+            Some(NodeAutoRetry {
+                retry: 1,
+                max_retries: 1
+            })
+        );
+        h.wake(&first_auto.id, 90);
         repository
             .park_node_run(
-                &first.id,
+                &first_auto.id,
                 &json!({
                     "taskVerdict": {"status": "failed", "reason": "first miss"},
                     "blockedOutcome": {
@@ -103,7 +122,13 @@ fn scoped_repeated_park_then_technical_retry_preserves_chain_budget_and_prompt()
 
         let second_id = WorkflowNodeRunId::new("manual-retry-1");
         let second = repository
-            .retry_blocked_agent(&h.run_id, &first.id, &second_id, Some("manual hint 1"), 200)
+            .retry_blocked_agent(
+                &h.run_id,
+                &first_auto.id,
+                &second_id,
+                Some("manual hint 1"),
+                200,
+            )
             .unwrap()
             .unwrap();
         h.engine.dispatch_blocked_retry(&h.run_id, &second).unwrap();
@@ -114,7 +139,7 @@ fn scoped_repeated_park_then_technical_retry_preserves_chain_budget_and_prompt()
         assert_eq!(NodeAutoRetry::from_payload(second.payload.as_deref()), None);
         assert_eq!(
             retry_chain_from_payload(second.payload.as_deref()),
-            vec![first.id.to_string()]
+            vec![first.id.to_string(), first_auto.id.to_string()]
         );
 
         // Park the manual retry a second time before retrying again with a new hint.
@@ -143,7 +168,11 @@ fn scoped_repeated_park_then_technical_retry_preserves_chain_budget_and_prompt()
         assert_eq!(NodeAutoRetry::from_payload(third.payload.as_deref()), None);
         assert_eq!(
             retry_chain_from_payload(third.payload.as_deref()),
-            vec![first.id.to_string(), second.id.to_string()]
+            vec![
+                first.id.to_string(),
+                first_auto.id.to_string(),
+                second.id.to_string()
+            ]
         );
         let third_payload: Value = serde_json::from_str(third.payload.as_deref().unwrap()).unwrap();
         assert_eq!(
@@ -175,6 +204,7 @@ fn scoped_repeated_park_then_technical_retry_preserves_chain_budget_and_prompt()
             retry_chain_from_payload(fourth.payload.as_deref()),
             vec![
                 first.id.to_string(),
+                first_auto.id.to_string(),
                 second.id.to_string(),
                 third.id.to_string()
             ]
