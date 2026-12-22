@@ -154,6 +154,8 @@ async fn shared_restored_skill_does_not_adopt_when_another_pack_owns_it() {
         assert_eq!(source.ownership, PackMemberOwnership::ManagedByPack);
         assert_eq!(candidate.ownership, PackMemberOwnership::PreExisting);
         assert_eq!(owner.ownership, PackMemberOwnership::ManagedByPack);
+        assert_eq!(source.version_at_install, "1.0.0");
+        assert_eq!(candidate.version_at_install, "1.0.0");
         let version = if drifted {
             install_member_version(dir.path(), HIDDEN_MEMBER, "2.0.0").await;
             "2.0.0"
@@ -209,16 +211,12 @@ async fn shared_restored_skill_does_not_adopt_when_another_pack_adopted_it() {
             .await
             .unwrap();
     }
-    assert_eq!(
-        journal
-            .load_member(LATER, &member)
-            .unwrap()
-            .unwrap()
-            .ownership,
-        PackMemberOwnership::ManagedByPack
-    );
+    let source = journal.load_member(LATER, &member).unwrap().unwrap();
+    assert_eq!(source.ownership, PackMemberOwnership::ManagedByPack);
+    assert_eq!(source.version_at_install, "1.0.0");
     let candidate = journal.load_member(PACK_ID, &member).unwrap().unwrap();
     assert_eq!(candidate.ownership, PackMemberOwnership::PreExisting);
+    assert_eq!(candidate.version_at_install, "1.0.0");
     assert_eq!(
         journal.load_member(OTHER, &member).unwrap(),
         Some(owner.clone())
