@@ -226,6 +226,144 @@ fn retired_blocked_candidate_keeps_shared_rollback_guard_after_technical_failure
     );
 }
 
+/// A composite restart rewinds the entire owning region, including a successful task-block retry.
+/// That retry's retired candidate activates the shared-worktree checkpoint guard even when a
+/// different member, rather than the replacement, produced the terminal failure.
+#[test]
+fn successful_scoped_task_retry_guards_checkpoint_when_another_member_fails() {
+    use ora_application::WorkflowRunRepository;
+    let mut graph: serde_json::Value =
+        serde_json::from_str(super::loop_resume_tests::LOOP_GRAPH).unwrap();
+    graph["nodes"][3]["data"]["agentConfig"]["schemaVersion"] = serde_json::json!(8);
+    graph["nodes"][3]["data"]["agentConfig"]["failureBlock"] =
+        serde_json::json!({"criteria":"checks pass"});
+    let mut checker = graph["nodes"][3].clone();
+    checker["id"] = serde_json::json!("checker");
+    checker["data"]["agentConfig"]
+        .as_object_mut()
+        .unwrap()
+        .remove("failureBlock");
+    graph["nodes"].as_array_mut().unwrap().push(checker);
+    graph["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"source":"writer","target":"checker"}));
+    let h = Harness::start(&graph.to_string());
+    let root = seeded_workspace(&h);
+    let owner = h.running("loop");
+    let writer = h.running("writer");
+    checkpoint(&h, &root, &owner);
+    checkpoint(&h, &root, &writer);
+    let repository = h.repository();
+    repository
+        .park_node_run(
+            &writer.id,
+            &serde_json::json!({
+                "taskVerdict":{"status":"failed"},
+                "blockedOutcome":{"output":"draft","outputContractSatisfied":true,
+                    "stopReason":"end_turn","fileChanges":changed("f1.txt")}
+            }),
+            50,
+        )
+        .unwrap();
+    write(&root, "f1.txt", "first blocked attempt\n");
+    let replacement = repository
+        .retry_blocked_agent(
+            &h.run_id,
+            &writer.id,
+            &ora_domain::WorkflowNodeRunId::new("scoped-retry"),
+            /*additional_prompt*/ None,
+            60,
+        )
+        .unwrap()
+        .unwrap();
+    h.engine
+        .dispatch_blocked_retry(&h.run_id, &replacement)
+        .unwrap();
+    checkpoint(&h, &root, &replacement);
+    h.complete(&replacement.id, "done", 70);
+    let checker = h.running("checker");
+    checkpoint(&h, &root, &checker);
+    h.fail_with(&checker.id, session_failure("checker failed", "f2.txt"), 80);
+    assert_eq!(h.run().status, WorkflowRunStatus::Failed);
+    assert_eq!(
+        h.rows_of("writer").last().unwrap().status,
+        ora_domain::WorkflowNodeStatus::Succeeded
+    );
+    assert_eq!(
+        retry_chain_from_payload(h.rows_of("writer").last().unwrap().payload.as_deref()),
+        vec![writer.id.to_string()],
+    );
+
+    let before_other = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
+    assert!(
+        before_other.checkpoint_available,
+        "{:?}",
+        before_other.checkpoint_unavailable_reason
+    );
+    // A confirmed earlier preview must be refreshed before applying, so a recently successful
+    // independent run is still protected even if its live rows are later deleted.
+    let repo = ora_db::SqliteWorkflowRunRepository::new(h.pool.clone());
+    let mut other = h.run();
+    other.id = ora_domain::WorkflowRunId::new("other-composite-run");
+    other.status = WorkflowRunStatus::Pending;
+    other.started_at = None;
+    other.finished_at = None;
+    other.state = Some(r#"{"current_nodes":[]}"#.into());
+    repo.create_run(other.clone()).unwrap();
+    h.set_now(85);
+    h.engine.start(&other.id).unwrap();
+    write(&root, "other-run.txt", "another run's output\n");
+    for node_id in ["writer", "checker"] {
+        let attempt = repository
+            .list_node_runs(&other.id)
+            .unwrap()
+            .into_iter()
+            .find(|row| {
+                row.node_id == node_id && row.status == ora_domain::WorkflowNodeStatus::Running
+            })
+            .unwrap();
+        h.set_now(90);
+        h.engine
+            .complete_node(
+                &other.id,
+                &attempt.id,
+                Some("done".into()),
+                /*structured_output*/ None,
+                /*stop_reason*/ None,
+                Vec::new(),
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        repo.find_run(&other.id).unwrap().unwrap().status,
+        WorkflowRunStatus::Succeeded
+    );
+    for deleted in [false, true] {
+        if deleted {
+            // Even soft-deleted run history retains on-disk ownership.
+            repo.soft_delete_run(&other.id, 95).unwrap();
+            assert!(repo.find_run(&other.id).unwrap().is_none());
+        }
+        let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
+        assert_eq!(
+            plan.checkpoint_unavailable_reason,
+            Some("siblings_ran_after_checkpoint")
+        );
+        assert!(!plan.checkpoint_available);
+        assert!(
+            apply_rollback(
+                &root,
+                &plan,
+                ResumeRollbackMode::Checkpoint,
+                &h.run_id,
+                PRE_ROLLBACK_NOW
+            )
+            .is_err()
+        );
+        assert_eq!(read(&root, "other-run.txt"), "another run's output\n");
+    }
+}
 /// Equal dispatch timestamps cannot order asynchronously captured checkpoints for a shared path.
 #[test]
 fn overlapping_blocked_checkpoints_refuse_ambiguous_node_file_rollback() {
