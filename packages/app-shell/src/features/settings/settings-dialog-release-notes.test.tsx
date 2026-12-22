@@ -198,10 +198,12 @@ describe("SettingsDialog release notes", () => {
       version: "0.8.0",
       notes: [],
     };
-    act(() => first.publish(ready));
+    await act(async () => first.publish(ready));
     expect(screen.queryByRole("button", { name: "查看更新" })).toBeNull();
-    first.setImpact({ kind: "unknown" });
-    await new Promise((resolve) => setTimeout(resolve, 1600));
+    await act(async () => {
+      first.setImpact({ kind: "unknown" });
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+    });
     expect(screen.queryByRole("button", { name: "查看更新" })).toBeNull();
     first.setImpact({ kind: "known", work: [] });
     await waitFor(
