@@ -311,26 +311,47 @@ async fn real_timeout_terminates_hook_descendant() {
 #[cfg(unix)]
 fn descendant_is_running(_: &HookCommandSpec, pid: u32) -> bool {
     let result = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .args(["-A", "-o", "pid=", "-o", "stat="])
+        .env("LC_ALL", "C")
         .output()
         .unwrap();
-    // An orphan may remain as a zombie until its new parent reaps it; it is no longer running.
-    let state = String::from_utf8_lossy(&result.stdout);
-    result.status.success() && !state.trim().is_empty() && !state.trim_start().starts_with('Z')
+    assert!(
+        result.status.success(),
+        "process liveness probe failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let processes = String::from_utf8(result.stdout).expect("invalid process listing");
+    processes.lines().any(|line| {
+        let mut columns = line.split_whitespace();
+        if columns.next().and_then(|value| value.parse::<u32>().ok()) != Some(pid) {
+            return false;
+        }
+        // An orphan may remain as a zombie until its new parent reaps it.
+        let state = columns.next().expect("missing process state");
+        !state.starts_with(['Z', 'X'])
+    })
 }
 
 #[cfg(windows)]
 fn descendant_is_running(command: &HookCommandSpec, pid: u32) -> bool {
-    std::process::Command::new(&command.program)
+    let result = std::process::Command::new(&command.program)
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",
             &format!(
-                "if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 0 }}; exit 1"
+                "$ErrorActionPreference = 'Stop'; $processes = Get-Process; if ($processes.Id -contains {pid}) {{ exit 0 }}; exit 2"
             ),
         ])
-        .status()
-        .unwrap()
-        .success()
+        .output()
+        .unwrap();
+    match result.status.code() {
+        Some(0) => true,
+        Some(2) => false,
+        _ => panic!(
+            "process liveness probe failed ({}): {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        ),
+    }
 }
