@@ -169,7 +169,7 @@ impl TokioProcessSpawner {
 
     /// Shares the process identity, tree, drop and reaper setup for the two output strategies.
     fn spawn_with_stdio(
-        &self,
+        self,
         spec: ProcessSpec,
         stdout: Stdio,
         stderr: Stdio,
