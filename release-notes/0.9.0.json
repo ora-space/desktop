@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "version": "0.9.0",
+  "date": "2026-12-22",
+  "entries": [
+    {
+      "category": "feature",
+      "zh-CN": "导出工作流时，本地 Skill 记为“本地”来源：导入方只在自己的本地库里找它，不再与同名插件 Skill 冲突；本地没有时可以一次替换为同名的插件版，导入后的结果窗口会在同一步里改写并发布新版本。",
+      "en-US": "Exported workflows now mark local Skills as local: the recipient looks them up only in their own library, so they no longer clash with plugin Skills of the same name. When a local Skill is missing, it can be replaced with a same-named plugin Skill in one step, and the import result rewrites and publishes a new version at once."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "支持在工作流循环内配置交互式与自动 Agent 任务判定、作用域重试及恢复，并在节点间传递上下文交接信息。",
+      "en-US": "Added interactive and automatic Agent task verdict checks, scoped retries, and recovery inside workflow loops, along with node context handoff between workflow steps."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "应用更新安装前会检查并提示正在进行的本机工作，支持延后提醒，避免更新重启打断未完成的会话或工作流。",
+      "en-US": "Update installation now checks for active local work before restarting and lets you snooze the reminder so ongoing chats or workflow runs are not interrupted."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "支持在构建期内置默认 Cloud 服务器地址，首次启动且尚未配置服务器地址时自动写入配置；同时优化了工作流 Agent 启动取消与旧版 Git 环境下的回滚恢复兼容性。",
+      "en-US": "Added support for a build-time default Cloud server address that populates settings on first launch when no server is configured, and improved workflow Agent startup cancellation and rollback recovery compatibility on older Git versions."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复多处稳定性与隔离问题，包括宿主 Git 环境变量干扰、插件升级前 Agent 进程退场、Host MCP 探测资源释放以及 Windows 进程 stderr 读取句柄泄漏。",
+      "en-US": "Fixed several stability and isolation issues, including host Git environment leakage, retiring Agent supervisors before plugin updates, releasing Host MCP probe resources on shutdown, and Windows process stderr reader leaks."
+    }
+  ]
+}
