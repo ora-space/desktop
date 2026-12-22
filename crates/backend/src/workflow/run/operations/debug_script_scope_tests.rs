@@ -992,6 +992,15 @@ fn script_debug_boot_worker() {
             }
         );
         if std::env::var_os("ORA_SCRIPT_DEBUG_BOOT_WAVE").is_some() {
+            assert!(
+                detail
+                    .run
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("contains unconfirmed script node(s)")),
+                "expected the script confirmation gate to reject the wave: {:?}",
+                detail.run.error
+            );
             assert_eq!(
                 runs.debug_history(GetWorkflowDebugHistoryRequest { run_id })
                     .unwrap()
