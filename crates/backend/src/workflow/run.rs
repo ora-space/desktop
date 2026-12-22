@@ -67,6 +67,8 @@ mod rollback_tests;
 mod rollback_tree_order_tests;
 #[cfg(test)]
 mod run_end_tests;
+#[cfg(test)]
+mod scoped_recovery_cancel_tests;
 pub(crate) mod script;
 #[cfg(test)]
 mod script_confirmation_tests;
