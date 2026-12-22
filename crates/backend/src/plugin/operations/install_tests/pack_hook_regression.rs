@@ -3,6 +3,7 @@ use pretty_assertions::assert_eq;
 
 const RETAINED: &str = "zz.shared-hook";
 const OTHER_PACK: &str = "surviving-hook-pack";
+const TAIL: &str = "zz.pack-tail";
 
 /// A blocked later member preserves the failure report in the response and can be removed
 /// after reopening SQLite and the host without calling the already-released Hook again.
@@ -181,14 +182,20 @@ async fn real_pack_hook_timeout_kills_child_and_releases_ownership() {
     assert!(
         matches!(&outcome.hook_deinit_reports[0].outcome, HookLifecycleOutcome::Failed { exit_code: None, reason, .. } if reason.contains("120 seconds"))
     );
-    assert!(
-        !Command::new("kill")
+    // Process kill acknowledges signal submission; the lifecycle task reaps asynchronously.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while Command::new("kill")
             .args(["-0", &pid])
             .output()
             .unwrap()
             .status
             .success()
-    );
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the terminated Hook process must be reaped");
     assert!(!executable.exists());
     assert!(host.pack_installation(PACK_ID).unwrap().is_none());
 }
@@ -232,19 +239,15 @@ async fn pack_hook_timeout_continues_without_touching_shared_hook() {
     let (hook, digest) = write_hook_artifact(dir.path(), HOOK_MEMBER, target.as_str());
     let (retained, retained_digest) = write_hook_artifact(dir.path(), RETAINED, target.as_str());
     let skill = dir.path().join("artifacts").join("tail.orax");
-    let skill_digest = write_skill_orax(&skill, TRAILING_MEMBER);
+    let skill_digest = write_skill_orax(&skill, TAIL);
     stage_marketplace_checkout(
         dir.path(),
         &[
             (HOOK_MEMBER, hook_listing(HOOK_MEMBER, &digest)),
             (RETAINED, hook_listing(RETAINED, &retained_digest)),
             (
-                TRAILING_MEMBER,
-                skill_listing(
-                    TRAILING_MEMBER,
-                    &skill_digest,
-                    /*marketplace_visible*/ false,
-                ),
+                TAIL,
+                skill_listing(TAIL, &skill_digest, /*marketplace_visible*/ false),
             ),
             (
                 PACK_IDENTIFIER,
@@ -253,7 +256,7 @@ async fn pack_hook_timeout_continues_without_touching_shared_hook() {
                     &format!(
                         "{}{}{}",
                         member_table(HOOK_MEMBER),
-                        member_table(TRAILING_MEMBER),
+                        member_table(TAIL),
                         member_table(RETAINED)
                     ),
                 ),
@@ -265,7 +268,7 @@ async fn pack_hook_timeout_continues_without_touching_shared_hook() {
         ],
     );
     let shared_id = format!("official/{RETAINED}");
-    let tail_id = format!("official/{TRAILING_MEMBER}");
+    let tail_id = format!("official/{TAIL}");
     let other_id = format!("official/{OTHER_PACK}");
     host.use_local_marketplace_release(HOOK_ID, hook);
     host.use_local_marketplace_release(&shared_id, retained);
@@ -344,7 +347,7 @@ async fn pack_hook_timeout_continues_without_touching_shared_hook() {
         vec![executable.clone(), executable]
     );
     assert!(!member_installed(dir.path(), HOOK_MEMBER, "0.1.0"));
-    assert!(!member_installed(dir.path(), TRAILING_MEMBER, "1.0.0"));
+    assert!(!member_installed(dir.path(), TAIL, "1.0.0"));
     assert!(shared_executable.is_file());
     assert_eq!(result.hook_deinit_reports.len(), 1);
     let report = &result.hook_deinit_reports[0];
