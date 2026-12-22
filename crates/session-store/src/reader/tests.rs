@@ -1047,13 +1047,20 @@ fn same_key_concurrent_misses_merge_and_retry_on_change() {
         assert_eq!(result.transcript, results[0].transcript);
     }
 
-    // Now change the source during the first parse: waiters retry under the new fingerprint
-    // rather than returning or caching a mismatched entry.
+    // Now change the source while the first parse is in flight: the changed source is not
+    // cached under the pre-parse fingerprint and the next caller retries under the new
+    // fingerprint. The mutation completes before the second caller starts and the leader stays
+    // parked until it has started, so no thread reads a half-written file and either scheduling
+    // order produces the same result.
     let root2 = tempfile::tempdir().unwrap();
     let count2 = Arc::new(AtomicUsize::new(0));
     let (store2, main2) = claude_fixture(root2.path(), "retry", &[claude_user_line("old")], &[]);
     let counter2 = Arc::clone(&count2);
     let main_hook = main2.clone();
+    let mutated = Arc::new(Barrier::new(2));
+    let release_first = Arc::new(Barrier::new(2));
+    let mutated_hook = Arc::clone(&mutated);
+    let release_hook = Arc::clone(&release_first);
     let mut config2 = test_reader_config(
         root2.path(),
         FakeClock::new(),
@@ -1067,33 +1074,34 @@ fn same_key_concurrent_misses_merge_and_retry_on_change() {
             body.push_str(&claude_user_line("new"));
             body.push('\n');
             fs::write(&main_hook, body).unwrap();
+            mutated_hook.wait();
+            release_hook.wait();
         }
     }));
     let reader2 = NativeSessionReader::with_config(config2);
-    let start2 = Arc::new(Barrier::new(3));
-    let mut handles2 = Vec::new();
-    for _ in 0..2 {
-        let worker = reader2.clone();
-        let store = store2.clone();
-        let barrier = Arc::clone(&start2);
-        handles2.push(std::thread::spawn(move || {
-            barrier.wait();
-            worker.read_transcript(&store, "retry", 0, 50).unwrap()
-        }));
-    }
-    start2.wait();
-    let retried = handles2
-        .into_iter()
-        .map(|handle| handle.join().unwrap())
-        .collect::<Vec<_>>();
+    let first_reader = reader2.clone();
+    let first_store = store2.clone();
+    let first = std::thread::spawn(move || {
+        first_reader
+            .read_transcript(&first_store, "retry", 0, 50)
+            .unwrap()
+    });
+    mutated.wait();
+    let second_reader = reader2.clone();
+    let second_store = store2.clone();
+    let second = std::thread::spawn(move || {
+        second_reader
+            .read_transcript(&second_store, "retry", 0, 50)
+            .unwrap()
+    });
+    release_first.wait();
+    let retried = vec![first.join().unwrap(), second.join().unwrap()];
     assert_eq!(count2.load(Ordering::SeqCst), 2);
     let cached = reader2.read_transcript(&store2, "retry", 0, 50).unwrap();
     assert_eq!(count2.load(Ordering::SeqCst), 2);
-    assert!(
-        retried
-            .iter()
-            .any(|result| texts(result).iter().any(|text| text == "new"))
-    );
+    for result in &retried {
+        assert_eq!(texts(result), vec!["old".to_owned(), "new".to_owned()]);
+    }
     // The cached entry matches the current source fingerprint and includes both entries.
     assert_eq!(texts(&cached), vec!["old".to_owned(), "new".to_owned()]);
     assert!(!cached.generation.is_empty());
@@ -1107,7 +1115,12 @@ fn different_keys_parse_independently_and_each_charge_bytes() {
     let count = Arc::new(AtomicUsize::new(0));
     let (store, _) = claude_fixture(root.path(), "k1", &[claude_user_line("q")], &[]);
     let project = root.path().join("stores/claude/projects/-repo");
-    write_file(&project.join("k2.jsonl"), &[&claude_user_line("2")]);
+    // A different line length guarantees distinct generation tokens even when the two files
+    // share an mtime; generation deliberately carries no path component.
+    write_file(
+        &project.join("k2.jsonl"),
+        &[&claude_user_line("second-key")],
+    );
     let counter = Arc::clone(&count);
     let mut config = test_reader_config(
         root.path(),
@@ -1126,6 +1139,8 @@ fn different_keys_parse_independently_and_each_charge_bytes() {
     let second = reader.read_transcript(&store, "k2", 0, 50).unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 2);
     assert_eq!(reader.transcript_cache().len(), 2);
+    assert_eq!(texts(&first), vec!["q".to_owned()]);
+    assert_eq!(texts(&second), vec!["second-key".to_owned()]);
     assert_eq!(reader.transcript_cache().total_bytes(), {
         let a = fs::metadata(project.join("k1.jsonl")).unwrap().len();
         let b = fs::metadata(project.join("k2.jsonl")).unwrap().len();

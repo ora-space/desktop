@@ -10,13 +10,13 @@ use ora_contracts::*;
 use ora_db::SqliteSessionRepository;
 use ora_logging::ora_warn;
 use ora_session_store::{
-    ListTruncationReason, NativeSessionReader, TranscriptRead, known_harnesses, process_env_lookup,
-    resolve_stores, resume_cli_command,
+    ListTruncationReason, NativeSessionReader, NativeSessionReaderConfig, TranscriptRead,
+    default_snapshot_root, known_harnesses, process_env_lookup, resolve_stores, resume_cli_command,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Largest transcript page a client may request, so one call cannot read an unbounded file.
 const MAX_PAGE_ENTRIES: usize = 500;
@@ -26,6 +26,45 @@ const DEFAULT_PAGE_ENTRIES: usize = 200;
 
 /// Reads one environment variable; store discovery is routed through this seam.
 type EnvLookup = dyn Fn(&str) -> Option<OsString> + Send + Sync;
+
+/// Lazily creates the lifecycle reader from the handle's environment lookup. Deferring
+/// construction keeps a backend that never touches native sessions from creating a snapshot
+/// instance under the real user cache directory, and a handle that replaces its lookup gets a
+/// fresh slot whose snapshot root follows that lookup.
+struct ReaderSlot {
+    lookup: Arc<EnvLookup>,
+    reader: OnceLock<NativeSessionReader>,
+}
+
+impl ReaderSlot {
+    fn new(lookup: Arc<EnvLookup>) -> Arc<Self> {
+        Arc::new(Self {
+            lookup,
+            reader: OnceLock::new(),
+        })
+    }
+
+    fn get(&self) -> &NativeSessionReader {
+        self.reader.get_or_init(|| {
+            let lookup = Arc::clone(&self.lookup);
+            let mut config = NativeSessionReaderConfig::production();
+            config.snapshot_root = default_snapshot_root(&|name| lookup(name));
+            NativeSessionReader::with_config(config)
+        })
+    }
+
+    fn shutdown(&self) {
+        if let Some(reader) = self.reader.get() {
+            reader.shutdown();
+        }
+    }
+}
+
+impl Drop for ReaderSlot {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
 
 /// Read-only use cases over agent-native session stores, reached through a narrow handle so the
 /// Desktop adapter never touches store discovery or error mapping itself.
@@ -37,7 +76,7 @@ type EnvLookup = dyn Fn(&str) -> Option<OsString> + Send + Sync;
 pub struct NativeSessions {
     lookup: Arc<EnvLookup>,
     bindings: OraBindingSource,
-    reader: NativeSessionReader,
+    reader: Arc<ReaderSlot>,
 }
 
 /// The Ora-owned facts behind native-session ownership: the session repository's current
@@ -71,15 +110,16 @@ impl NativeSessions {
         sessions_root: PathBuf,
         lookup: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
     ) -> Self {
+        let lookup: Arc<EnvLookup> = Arc::new(lookup);
         Self {
-            lookup: Arc::new(lookup),
+            lookup: Arc::clone(&lookup),
             bindings: OraBindingSource {
                 repository,
                 sessions_root,
                 cache: Arc::new(crate::session::bindings::BindingProjectionCache::new()),
                 limits: crate::session::bindings::BindingLimits::DEFAULT,
             },
-            reader: NativeSessionReader::new(),
+            reader: ReaderSlot::new(lookup),
         }
     }
 
@@ -96,6 +136,7 @@ impl NativeSessions {
         lookup: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
     ) -> Self {
         self.lookup = Arc::new(lookup);
+        self.reader = ReaderSlot::new(Arc::clone(&self.lookup));
         self
     }
 
@@ -121,7 +162,7 @@ impl NativeSessions {
         let _ = request;
         let lookup = Arc::clone(&self.lookup);
         let bindings = self.bindings.clone();
-        let reader = self.reader.clone();
+        let reader = self.reader.get().clone();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         tokio::task::spawn_blocking(move || {
             tracing::dispatcher::with_default(&dispatch, || {
@@ -245,7 +286,7 @@ impl NativeSessions {
         let native_session_id = request.native_session_id;
         let offset_entries = request.offset_entries;
         let lookup = Arc::clone(&self.lookup);
-        let reader = self.reader.clone();
+        let reader = self.reader.get().clone();
         tokio::task::spawn_blocking(move || {
             let stores = resolve_stores(&*lookup);
             let store = stores
@@ -295,7 +336,7 @@ impl NativeSessions {
         let shell = request.shell;
         let lookup = Arc::clone(&self.lookup);
         let bindings = self.bindings.clone();
-        let reader = self.reader.clone();
+        let reader = self.reader.get().clone();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         tokio::task::spawn_blocking(move || {
             tracing::dispatcher::with_default(&dispatch, || {
@@ -800,6 +841,8 @@ mod tests {
         /// temporary root while ownership reads the real composed session repository.
         fn native(&self) -> NativeSessions {
             let root = self.temporary.path().to_path_buf();
+            let cache = root.join("cache");
+            let home = root.join("home");
             self.backend
                 .native_sessions()
                 .with_store_lookup(move |name| match name {
@@ -809,6 +852,8 @@ mod tests {
                         Some(root.join("pi-sessions").into_os_string())
                     }
                     "CODEAGENT3_CONFIG_DIR" => Some(root.join("cac").into_os_string()),
+                    "XDG_CACHE_HOME" | "LOCALAPPDATA" => Some(cache.clone().into_os_string()),
+                    "HOME" | "USERPROFILE" => Some(home.clone().into_os_string()),
                     _ => None,
                 })
         }

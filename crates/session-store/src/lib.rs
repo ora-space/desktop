@@ -25,7 +25,7 @@ mod transcript_page;
 
 pub use cache_clock::{NativeSessionClock, SystemCacheClock};
 pub use reader::{NativeSessionReader, NativeSessionReaderConfig};
-pub use snapshot::SnapshotCachePolicy;
+pub use snapshot::{SnapshotCachePolicy, default_snapshot_root};
 pub use timestamp::cmp_optional_timestamp;
 pub use transcript_budget::TranscriptLimits;
 pub use transcript_cache::TranscriptCachePolicy;

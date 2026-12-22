@@ -48,7 +48,7 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `native-session-snapshots/` (on Windows under `%LOCALAPPDATA%`, on macOS under
 /// `~/Library/Caches`, and on other Unix hosts under `$XDG_CACHE_HOME` or `~/.cache`). Shared
 /// temporary directories and `$XDG_RUNTIME_DIR` are deliberately never consulted.
-pub(crate) fn default_snapshot_root(
+pub fn default_snapshot_root(
     lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Option<PathBuf> {
     let nonempty = |name: &str| {
@@ -318,6 +318,19 @@ fn sweep_published_instances_with_after_remove(
         };
         let name = entry.file_name();
         let name_text = name.to_string_lossy();
+        if name_text.starts_with(RETIRED_PREFIX) {
+            // A crash between retiring and deleting an emptied instance leaves an empty
+            // `.retired-*` directory behind. Reclaim only empty real directories; never touch
+            // links or directories that still contain data.
+            let path = entry.path();
+            if let Ok(metadata) = fs::symlink_metadata(&path)
+                && !private_fs::is_link_or_reparse(&metadata)
+                && metadata.file_type().is_dir()
+            {
+                let _ = fs::remove_dir(&path);
+            }
+            continue;
+        }
         let Some(suffix) = name_text.strip_prefix(PUBLISHED_INSTANCE_PREFIX) else {
             continue;
         };
@@ -426,13 +439,21 @@ fn cleanup_instance_dir(
     private_fs::remove_dir_all_if_present(&retired)
 }
 
-/// Why an instance liveness lock could not be taken.
+/// Removes a directory symlink using the platform call: Windows treats a directory symlink as
+/// a directory entry (`remove_dir`), while Unix unlinks it like a file (`remove_file`).
+#[cfg(test)]
+fn remove_directory_link(link: &Path) {
+    #[cfg(windows)]
+    std::fs::remove_dir(link).unwrap();
+    #[cfg(not(windows))]
+    std::fs::remove_file(link).unwrap();
+}
 
 #[cfg(test)]
 mod tests {
     use super::{
         INSTANCE_LOCK_FILE_NAME, PUBLISHED_INSTANCE_PREFIX, RETIRED_PREFIX, STAGING_PREFIX,
-        default_snapshot_root, sweep_published_instances_with_after_remove,
+        default_snapshot_root, remove_directory_link, sweep_published_instances_with_after_remove,
     };
     use crate::SNAPSHOT_ROOT_DIRECTORY_NAME;
     use pretty_assertions::assert_eq;
@@ -526,6 +547,21 @@ mod tests {
         (holder, directory)
     }
 
+    /// Startup sweep reclaims empty `.retired-*` crash leftovers but keeps retired directories
+    /// that still contain data.
+    #[test]
+    fn sweep_reclaims_empty_retired_directories_only() {
+        let root = tempfile::tempdir().unwrap();
+        let empty = root.path().join(format!("{RETIRED_PREFIX}empty"));
+        std::fs::create_dir(&empty).unwrap();
+        let non_empty = root.path().join(format!("{RETIRED_PREFIX}data"));
+        std::fs::create_dir(&non_empty).unwrap();
+        std::fs::write(non_empty.join("keep"), b"data").unwrap();
+        let _ = sweep_published_instances_with_after_remove(root.path(), |_| Ok(()));
+        assert!(!empty.exists());
+        assert!(non_empty.join("keep").exists());
+    }
+
     /// A stale published instance (lock free because its process terminated) is deleted together
     /// with all snapshot dirs, its lock file and the instance directory.
     #[test]
@@ -605,7 +641,7 @@ mod tests {
                 stale.exists(),
                 "instance with an unrecognized link stays untouched"
             );
-            std::fs::remove_file(&link).unwrap();
+            remove_directory_link(&link);
         }
 
         // A published directory backed by a symlink is skipped too.

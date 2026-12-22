@@ -26,7 +26,8 @@ use rusqlite::Connection;
 
 use crate::cache_clock::{NativeSessionClock, SystemCacheClock};
 use crate::flight::Flight;
-use crate::snapshot::instance::{InstanceShared, default_snapshot_root, sweep_published_instances};
+pub use crate::snapshot::instance::default_snapshot_root;
+use crate::snapshot::instance::{InstanceShared, sweep_published_instances};
 use crate::sqlite::{
     DatabaseLayout, SnapshotFingerprint, UntouchedConnection, inspect_database_layout,
     snapshot_fingerprint, symlink_checked_metadata,
@@ -78,7 +79,7 @@ pub(crate) struct SnapshotManagerConfig {
 impl SnapshotManagerConfig {
     pub(crate) fn production() -> Self {
         Self {
-            root: None,
+            root: default_snapshot_root(&crate::process_env_lookup),
             policy: SnapshotCachePolicy::PRODUCTION,
             clock: Arc::new(SystemCacheClock::new()),
             startup_sweep: true,
@@ -268,10 +269,7 @@ impl SnapshotManager {
 
     /// Builds a manager with an injected root, policy, clock and sweep toggle.
     pub(crate) fn new_with_config(config: SnapshotManagerConfig) -> Self {
-        let root = config
-            .root
-            .or_else(|| default_snapshot_root(&crate::process_env_lookup));
-        let Some(root) = root else {
+        let Some(root) = config.root else {
             return Self {
                 state: None,
                 failure: Some(SetupFailure {
@@ -346,17 +344,22 @@ impl SnapshotManager {
         database: &Path,
         hook: Option<&mut dyn FnMut()>,
     ) -> Result<UntouchedConnection, SessionStoreError> {
-        let state = self.state()?;
         let mut hook = hook;
         loop {
+            // Inspect the layout before touching the snapshot manager so a no-WAL database
+            // keeps reading through `immutable=1` even when the snapshot root could not be
+            // initialized; only the WAL branch requires the private snapshot manager.
             match inspect_database_layout(database)? {
                 DatabaseLayout::Immutable { db_len } => {
                     // WAL disappeared or became zero bytes: invalidate any old snapshot and read
                     // directly with immutable=1 without creating a new snapshot.
-                    state.invalidate(database);
+                    if let Some(state) = &self.state {
+                        state.invalidate(database);
+                    }
                     return UntouchedConnection::open_immutable(database, db_len);
                 }
                 DatabaseLayout::Wal { wal_path } => {
+                    let state = self.state()?;
                     let attempt = hook.take();
                     match state.try_open_wal(database, &wal_path, attempt)? {
                         WalAttempt::Opened(connection) => return Ok(connection),

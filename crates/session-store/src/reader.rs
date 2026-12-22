@@ -13,7 +13,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::cache_clock::{NativeSessionClock, SystemCacheClock};
-use crate::snapshot::{SnapshotCachePolicy, SnapshotManager, SnapshotManagerConfig};
+use crate::snapshot::{
+    SnapshotCachePolicy, SnapshotManager, SnapshotManagerConfig, default_snapshot_root,
+};
 use crate::transcript_budget::{
     SessionCandidates, SourceCandidate, TranscriptLimits, subagent_stem,
 };
@@ -36,7 +38,8 @@ pub struct NativeSessionReaderConfig {
     pub transcript_cache: TranscriptCachePolicy,
     /// Snapshot cache capacity and TTL policy (production: 256 MiB / 4, 15 s idle, 60 s absolute).
     pub snapshot_cache: SnapshotCachePolicy,
-    /// Explicit Ora snapshot root; `None` resolves the current user's application cache directory.
+    /// Ora snapshot root; production resolves the current user's application cache directory
+    /// from the process environment. `None` disables snapshot setup (no-WAL reads still work).
     pub snapshot_root: Option<PathBuf>,
     /// Clock used for all cache expiry decisions.
     pub clock: Arc<dyn NativeSessionClock>,
@@ -57,7 +60,7 @@ impl NativeSessionReaderConfig {
             transcript_limits: TranscriptLimits::PRODUCTION,
             transcript_cache: TranscriptCachePolicy::PRODUCTION,
             snapshot_cache: SnapshotCachePolicy::PRODUCTION,
-            snapshot_root: None,
+            snapshot_root: default_snapshot_root(&crate::process_env_lookup),
             clock: Arc::new(SystemCacheClock::new()),
             sweep_interval: Some(NATIVE_SESSION_SWEEP_INTERVAL),
             #[cfg(test)]
@@ -136,7 +139,11 @@ impl ReaderInner {
             sweeper.take()
         };
         if let Some(handle) = handle {
-            let _ = handle.join();
+            // The sweeper's temporary Arc upgrade can drop the last ReaderInner on the sweeper
+            // thread itself; joining self would panic on Unix or hang on Windows.
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = handle.join();
+            }
         }
         let _ = self.transcript_cache.clear();
         self.snapshots.shutdown();

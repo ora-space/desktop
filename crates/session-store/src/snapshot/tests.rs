@@ -481,6 +481,66 @@ fn snapshot_root_placeholders_are_rejected() {
     }
 }
 
+/// A no-WAL OpenCode store keeps using the immutable read path when the snapshot root cannot
+/// be initialized; only the WAL branch requires the private snapshot manager.
+#[test]
+fn managed_reads_without_wal_work_when_snapshot_root_setup_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("opencode.db");
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT,
+                title TEXT, time_created INTEGER, time_updated INTEGER, tokens_input INTEGER,
+                tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER,
+                tokens_cache_write INTEGER, cost REAL, model TEXT);
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+                seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
+             INSERT INTO session_v2 VALUES ('ses_1', NULL, '/repo', 'One', 1767225600000,
+                1767225600000, 0, 0, 0, 0, 0, NULL, NULL);
+             INSERT INTO session_message VALUES ('m1', 'ses_1', 'user', 0, 1767225600000,
+                1767225600000, '{\"text\":\"hello\"}');",
+        )
+        .unwrap();
+    assert!(!wal_path(&db).exists());
+    let blocked = root.path().join("native-session-snapshots");
+    fs::write(&blocked, b"not a directory").unwrap();
+    let clock = FakeClock::new();
+    let mut config = NativeSessionReaderConfig::production();
+    config.clock = Arc::clone(&clock) as Arc<dyn NativeSessionClock>;
+    config.snapshot_root = Some(blocked.clone());
+    config.sweep_interval = None;
+    let reader = NativeSessionReader::with_config(config);
+    let store = NativeStore::OpenCode {
+        database: db.clone(),
+    };
+
+    let listed = reader.list_sessions(&store).unwrap();
+    assert_eq!(listed.sessions.len(), 1);
+    assert!(reader.session_summary(&store, "ses_1").unwrap().is_some());
+    let read = reader.read_transcript(&store, "ses_1", 0, 50).unwrap();
+    assert_eq!(read.transcript.entries.len(), 1);
+    assert!(!wal_path(&db).exists());
+    assert!(!root.path().join("opencode.db-shm").exists());
+    assert_eq!(fs::read(&blocked).unwrap(), b"not a directory");
+    reader.shutdown();
+
+    let wal_root = tempfile::tempdir().unwrap();
+    let wal_db = make_wal_fixture(wal_root.path(), "blocked_wal");
+    let wal_blocked = wal_root.path().join("native-session-snapshots");
+    fs::write(&wal_blocked, b"not a directory").unwrap();
+    let mut wal_config = NativeSessionReaderConfig::production();
+    wal_config.clock = Arc::clone(&clock) as Arc<dyn NativeSessionClock>;
+    wal_config.snapshot_root = Some(wal_blocked);
+    wal_config.sweep_interval = None;
+    let wal_reader = NativeSessionReader::with_config(wal_config);
+    let error = wal_reader
+        .list_sessions(&NativeStore::OpenCode { database: wal_db })
+        .unwrap_err();
+    assert!(matches!(error, SessionStoreError::Io { .. }));
+    wal_reader.shutdown();
+}
+
 /// Snapshot root, instance, holder and snapshot directories and files are owner-private:
 /// 0700 directories and 0600 files on Unix (including resetting a 0644 source copy and any
 /// SQLite sidecars), and a single current-user-only DACL on Windows.

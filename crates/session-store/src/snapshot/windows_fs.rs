@@ -11,7 +11,7 @@ use windows_sys::Win32::Security::Authorization::{
     SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
 };
 #[cfg(test)]
-use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, GetAce};
+use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, ACE_HEADER, GetAce};
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, EqualSid, GetLengthSid, GetTokenInformation,
     OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
@@ -143,7 +143,9 @@ pub(super) fn is_owned_by_current_user(path: &Path) -> std::io::Result<bool> {
     Ok(owned)
 }
 
-/// Replaces inherited Windows permissions with one protected current-user-only DACL.
+/// Replaces inherited Windows permissions with one protected current-user-only DACL and makes
+/// the current process user the owner. Elevated processes can otherwise create objects owned by
+/// the Administrators group, which the strict owner check would reject.
 pub(super) fn restrict_to_current_user(
     path: &Path,
     target: AccessControlTarget,
@@ -175,14 +177,17 @@ pub(super) fn restrict_to_current_user(
     }
     let acl = OwnedAcl(acl);
     let mut wide = wide_path(path);
-    // SAFETY: `wide` is a NUL-terminated Win32 path, `acl.0` is the ACL SetEntriesInAclW
-    // allocated, and owner/group/SACL pointers are null because this call only replaces the DACL.
+    // SAFETY: `wide` is a NUL-terminated Win32 path, `current` lives for the call, `acl.0` is
+    // the ACL SetEntriesInAclW allocated, and group/SACL pointers are null because this call
+    // sets the owner and replaces the DACL.
     let status = unsafe {
         SetNamedSecurityInfoW(
             wide.as_mut_ptr(),
             SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            null_mut(),
+            OWNER_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | PROTECTED_DACL_SECURITY_INFORMATION,
+            current.as_psid(),
             null_mut(),
             acl.0,
             null(),
@@ -245,6 +250,13 @@ pub(super) fn is_restricted_to_current_user(path: &Path) -> std::io::Result<bool
                 let mut ace: *mut c_void = null_mut();
                 // SAFETY: The index is inside the DACL's ACE count and `ace` is a valid pointer.
                 if unsafe { GetAce(dacl, index, &mut ace) } == 0 || ace.is_null() {
+                    all_current_user = false;
+                    break;
+                }
+                // SAFETY: GetAce returned a pointer to a valid ACE in the DACL.
+                let header = unsafe { &*(ace.cast::<ACE_HEADER>()) };
+                // ACCESS_ALLOWED_ACE_TYPE is 0; deny and other ACE kinds do not grant access.
+                if header.AceType != 0 {
                     all_current_user = false;
                     break;
                 }
