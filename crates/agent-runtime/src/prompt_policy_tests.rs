@@ -418,9 +418,19 @@ fn attached_actor_refuses_new_prompt_during_supervisor_retirement() {
 /// provider. Generation numbers are local to supervisors, so equal numbers prove nothing.
 #[test]
 fn attached_actor_refuses_channel_from_replaced_supervisor() {
+    check_replaced_supervisor_channel(false);
+}
+
+/// A provider that supports MCP reload also receives no stale session/load or cancel frame.
+#[test]
+fn mcp_refresh_refuses_load_on_channel_from_replaced_supervisor() {
+    check_replaced_supervisor_channel(true);
+}
+
+fn check_replaced_supervisor_channel(load_session_supported: bool) {
     run_case(async {
-        let mut fixture = Fixture::new().await;
-        let replacement = Fixture::new().await;
+        let mut fixture = Fixture::with_load_support(load_session_supported).await;
+        let replacement = Fixture::with_load_support(load_session_supported).await;
         let id = "old-channel";
         let session = fixture.seed_session(id);
         let recorder = fixture.manager.open_recorder(&session).unwrap().recorder;

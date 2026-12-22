@@ -274,6 +274,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             }
             return Err(session_stopped());
         };
+        // Refresh may have selected a replacement supervisor while this actor still holds the
+        // old route. Never send its MCP configuration or any new request to that old provider.
+        if let Err(error) = self.connection.ensure_channel_current(&channel) {
+            drop(channel);
+            self.mark_stopped();
+            return Err(error);
+        }
         if !snapshot.revision().is_empty() && !channel.connection.load_session_supported {
             self.isolate_channel(channel).await;
             return Err(mcp_load_unsupported());

@@ -38,6 +38,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             self.mark_stopped();
             return;
         };
+        if self.connection.ensure_channel_current(&channel).is_err() {
+            drop(channel);
+            self.mark_stopped();
+            return;
+        }
         let client = channel.connection.client.clone();
         let request = ListSessionsRequest::new().cwd(self.cwd.clone());
         let request = timeout(
