@@ -353,6 +353,10 @@ async fn command_scripts_succeed_without_declared_outputs_or_output_file() {
             "Write-Output 'command-completed'",
         ),
     ] {
+        if probe_interpreter(runtime).is_err() {
+            eprintln!("skipping unavailable interpreter: {runtime:?}");
+            continue;
+        }
         let workspace = tempfile::tempdir().unwrap();
         let config = base_config(runtime, ScriptSource::Inline { code: code.into() });
         let result = execute_script_once(

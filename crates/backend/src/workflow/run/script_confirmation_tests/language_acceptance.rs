@@ -12,6 +12,15 @@ const TEXT: &str = "脚本验收";
 #[test]
 #[ignore = "requires an explicit compiled reaper path and an isolated single-test process"]
 fn host_reaper_four_language_acceptance() {
+    for runtime in [
+        ScriptRuntime::Python,
+        ScriptRuntime::JavaScript,
+        ScriptRuntime::Bash,
+        ScriptRuntime::PowerShell,
+    ] {
+        super::super::script::probe_interpreter(runtime)
+            .expect("host acceptance requires all four interpreters");
+    }
     let reaper = std::env::var_os("ORA_SCRIPT_ACCEPTANCE_REAPER").expect("compiled reaper path");
     ora_process::initialize_reaper(reaper).expect("initialize real host reaper");
     python_real_workflow();
@@ -24,6 +33,10 @@ fn host_reaper_four_language_acceptance() {
 
 /// Confirms nonzero exit, timeout and explicit workflow cancellation through real interpreters.
 async fn accepts_lifecycle(runtime: ScriptRuntime, failure: &str, slow: &str) {
+    if super::super::script::probe_interpreter(runtime).is_err() {
+        eprintln!("skipping unavailable interpreter: {runtime:?}");
+        return;
+    }
     for (code, timeout, expected_kind) in [
         (failure, 15_000, Some("script_non_zero_exit")),
         (slow, 1_000, Some("script_timeout")),
@@ -159,8 +172,10 @@ fn each_language_real_workflow_failure_timeout_and_cancel() {
 
 /// Runs the same acceptance graph with both sources, confirming imported bytes before execution.
 async fn accepts_language(runtime: ScriptRuntime, extension: &str, inline: &str, file: &str) {
-    let interpreter = super::super::script::probe_interpreter(runtime)
-        .expect("acceptance requires a real interpreter");
+    let Ok(interpreter) = super::super::script::probe_interpreter(runtime) else {
+        eprintln!("skipping unavailable interpreter: {runtime:?}");
+        return;
+    };
     eprintln!("acceptance interpreter: {}", interpreter.program.display());
     for source in [
         json!({"kind": "inline", "code": inline}),
