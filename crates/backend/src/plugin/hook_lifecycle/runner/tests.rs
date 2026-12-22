@@ -1,0 +1,82 @@
+use super::{
+    HookCommandFinished, HookCommandRunner, HookCommandSpec, MAX_HOOK_OUTPUT_BYTES,
+    MAX_HOOK_REPORT_OUTPUT_BYTES, ProcessHookCommandRunner, bounded_text, read_bounded,
+    report_output,
+};
+use pretty_assertions::assert_eq;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tempfile::TempDir;
+use tokio::io::AsyncWriteExt;
+
+/// The pipe remains open until EOF, even after the captured prefix reached its capacity.
+#[tokio::test]
+async fn bounded_capture_drains_overflow_without_losing_the_prefix() {
+    let (mut writer, reader) = tokio::io::duplex(4096);
+    let bytes = vec![b'x'; MAX_HOOK_OUTPUT_BYTES * 2];
+    let mut capture = Vec::new();
+    let write = async move { writer.write_all(&bytes).await.unwrap() };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (read, ()) = tokio::join!(read_bounded(reader, &mut capture), write);
+        read.unwrap();
+    })
+    .await
+    .expect("overflow must drain without closing the writer");
+    assert_eq!(capture.len(), MAX_HOOK_OUTPUT_BYTES + 1);
+    let output = bounded_text(&capture, MAX_HOOK_OUTPUT_BYTES);
+    assert_eq!(output.text, "x".repeat(MAX_HOOK_OUTPUT_BYTES));
+    assert!(output.truncated);
+}
+
+/// Starts a platform-native command which emits diagnostic stderr before signalling readiness.
+#[cfg(unix)]
+fn timeout_command(root: &Path) -> HookCommandSpec {
+    HookCommandSpec {
+        program: PathBuf::from("/bin/sh"),
+        args: vec![
+            "-c".into(),
+            "printf '%05000d' 0 >&2; printf ready > hook-ready; exec sleep 300".into(),
+        ],
+        working_directory: root.to_path_buf(),
+    }
+}
+
+/// Starts a platform-native command which emits diagnostic stderr before signalling readiness.
+#[cfg(windows)]
+fn timeout_command(root: &Path) -> HookCommandSpec {
+    let system_root = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows system root"));
+    HookCommandSpec {
+        program: system_root.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe"),
+        args: vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), "[Console]::Error.Write(('0' * 5000)); Set-Content -LiteralPath hook-ready -Value ready; Start-Sleep -Seconds 300".into()],
+        working_directory: root.to_path_buf(),
+    }
+}
+
+/// A real timeout preserves the emitted diagnostic and reports it with the same display cap.
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn real_timeout_preserves_captured_stderr() {
+    let root = TempDir::new().unwrap();
+    let command = timeout_command(root.path());
+    let ready = root.path().join("hook-ready");
+    let advance = async {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !ready.is_file() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("child must emit its diagnostic before the deadline is advanced");
+        tokio::time::pause();
+        tokio::time::advance(super::HOOK_COMMAND_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::resume();
+    };
+    let (result, ()) = tokio::join!(ProcessHookCommandRunner.run(&command), advance);
+    let result = result.unwrap();
+    assert!(matches!(result.finished, HookCommandFinished::TimedOut));
+    assert_eq!(result.stderr.text, "0".repeat(5000));
+    assert!(!result.stderr.truncated);
+    let report = report_output(&result.stderr);
+    assert_eq!(report.text, "0".repeat(MAX_HOOK_REPORT_OUTPUT_BYTES));
+    assert!(report.truncated);
+}

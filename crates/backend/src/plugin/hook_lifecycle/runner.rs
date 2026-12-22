@@ -192,7 +192,10 @@ impl HookCommandRunner for ProcessHookCommandRunner {
         let stdout = take_pipe(process.take_stdout(), &spec.program, "stdout")?;
         let stderr = take_pipe(process.take_stderr(), &spec.program, "stderr")?;
 
-        let completion = collect(&process, stdout, stderr);
+        // Keep the capture outside the timed future so cancelling the pipe readers does not
+        // discard the diagnostic bytes already received from a command that never exits.
+        let mut captured_stderr = Vec::new();
+        let completion = collect(&process, stdout, stderr, &mut captured_stderr);
         match tokio::time::timeout(HOOK_COMMAND_TIMEOUT, completion).await {
             Ok(result) => result,
             Err(_) => {
@@ -208,12 +211,7 @@ impl HookCommandRunner for ProcessHookCommandRunner {
                 }
                 Ok(HookCommandExecution {
                     finished: HookCommandFinished::TimedOut,
-                    // Whatever the command wrote before the kill is lost with the dropped readers;
-                    // the reason in the report names the limit instead of pretending to quote it.
-                    stderr: HookCommandOutput {
-                        text: String::new(),
-                        truncated: false,
-                    },
+                    stderr: bounded_text(&captured_stderr, MAX_HOOK_OUTPUT_BYTES),
                 })
             }
         }
@@ -237,17 +235,22 @@ fn take_pipe<Pipe>(
 /// interpreted, and only standard error is kept to explain a failure.
 async fn collect<Process, Stdout, Stderr>(
     process: &Process,
-    stdout: Stdout,
+    mut stdout: Stdout,
     stderr: Stderr,
+    captured_stderr: &mut Vec<u8>,
 ) -> Result<HookCommandExecution, HookCommandError>
 where
     Process: ManagedProcess,
     Stdout: AsyncRead + Unpin,
     Stderr: AsyncRead + Unpin,
 {
-    let (_, stderr, status) =
-        tokio::join!(read_bounded(stdout), read_bounded(stderr), process.wait());
-    let stderr = stderr.map_err(|error| HookCommandError {
+    let mut sink = tokio::io::sink();
+    let (_, stderr, status) = tokio::join!(
+        tokio::io::copy(&mut stdout, &mut sink),
+        read_bounded(stderr, captured_stderr),
+        process.wait()
+    );
+    stderr.map_err(|error| HookCommandError {
         message: format!("failed to read the command's standard error: {error}"),
     })?;
     let status = status.map_err(|error| HookCommandError {
@@ -257,21 +260,25 @@ where
         finished: HookCommandFinished::Exited {
             code: status.code(),
         },
-        stderr: bounded_text(&stderr, MAX_HOOK_OUTPUT_BYTES),
+        stderr: bounded_text(captured_stderr, MAX_HOOK_OUTPUT_BYTES),
     })
 }
 
-/// Reads one pipe with a sentinel byte so callers can distinguish exact-limit output from overflow.
-async fn read_bounded<R>(reader: R) -> std::io::Result<Vec<u8>>
+/// Retains a bounded prefix and sentinel in the caller's buffer, continuing to drain overflow
+/// so a verbose command can finish without blocking or having its pipe closed prematurely.
+async fn read_bounded<R>(mut reader: R, output: &mut Vec<u8>) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
 {
-    let mut output = Vec::new();
-    reader
-        .take((MAX_HOOK_OUTPUT_BYTES + 1) as u64)
-        .read_to_end(&mut output)
-        .await?;
-    Ok(output)
+    let mut chunk = [0; 8192];
+    loop {
+        let read = reader.read(&mut chunk).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        let remaining = (MAX_HOOK_OUTPUT_BYTES + 1).saturating_sub(output.len());
+        output.extend_from_slice(&chunk[..read.min(remaining)]);
+    }
 }
 
 /// Renders one captured stream as trimmed text and reports whether the capture was cut short.
@@ -304,3 +311,6 @@ pub(crate) fn report_output(output: &HookCommandOutput) -> HookCommandOutput {
         truncated: true,
     }
 }
+
+#[cfg(test)]
+mod tests;
