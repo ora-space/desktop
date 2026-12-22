@@ -1,15 +1,16 @@
 use std::future::Future;
 use std::io;
-use std::process::ExitStatus;
+use std::process::{ExitStatus, Stdio};
 use std::sync::{Mutex, PoisonError};
 
+use tokio::io::AsyncRead;
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::spec::ReaperRegistration;
 use crate::tree::ProcessTree;
-use crate::{ManagedProcess, ProcessIdentity, ProcessSpawner, ProcessSpec};
+use crate::{ManagedProcess, ProcessIdentity, ProcessSpawner, ProcessSpec, ProcessStdio};
 
 /// Tokio-backed process spawner for real OS child processes.
 #[derive(Debug, Clone, Copy, Default)]
@@ -120,6 +121,59 @@ impl ProcessSpawner for TokioProcessSpawner {
     type Process = TokioManagedProcess;
 
     fn spawn(&self, spec: ProcessSpec) -> io::Result<Self::Process> {
+        let stdout = spec.stdout_policy().as_stdio();
+        let stderr = spec.stderr_policy().as_stdio();
+        self.spawn_with_stdio(spec, stdout, stderr)
+    }
+}
+
+impl TokioProcessSpawner {
+    /// Spawns a command with output pipes that can be dropped without leaving a blocking read
+    /// alive after the command exits. The caller owns and must drain the returned pipes.
+    /// On Windows use overlapped named-pipe readers instead of Tokio's blocking anonymous pipes.
+    pub async fn spawn_with_cancellable_output(
+        &self,
+        spec: ProcessSpec,
+    ) -> io::Result<(
+        TokioManagedProcess,
+        impl AsyncRead + Unpin + Send,
+        impl AsyncRead + Unpin + Send,
+    )> {
+        if spec.stdout_policy() != ProcessStdio::Piped
+            || spec.stderr_policy() != ProcessStdio::Piped
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cancellable output requires piped stdout and stderr",
+            ));
+        }
+        #[cfg(windows)]
+        {
+            let (stdout, child_stdout) = crate::windows_output_pipe::create_output_pipe().await?;
+            let (stderr, child_stderr) = crate::windows_output_pipe::create_output_pipe().await?;
+            let child = self.spawn_with_stdio(spec, child_stdout, child_stderr)?;
+            Ok((child, stdout, stderr))
+        }
+        #[cfg(not(windows))]
+        {
+            let mut child = self.spawn(spec)?;
+            let stdout = child
+                .take_stdout()
+                .ok_or_else(|| io::Error::other("child has no stdout pipe"))?;
+            let stderr = child
+                .take_stderr()
+                .ok_or_else(|| io::Error::other("child has no stderr pipe"))?;
+            Ok((child, stdout, stderr))
+        }
+    }
+
+    /// Shares the process identity, tree, drop and reaper setup for the two output strategies.
+    fn spawn_with_stdio(
+        self,
+        spec: ProcessSpec,
+        stdout: Stdio,
+        stderr: Stdio,
+    ) -> io::Result<TokioManagedProcess> {
         let handle = Handle::try_current().map_err(|error| {
             io::Error::other(format!(
                 "TokioProcessSpawner requires an active Tokio runtime: {error}"
@@ -149,8 +203,8 @@ impl ProcessSpawner for TokioProcessSpawner {
         }
 
         command.stdin(spec.stdin_policy().as_stdio());
-        command.stdout(spec.stdout_policy().as_stdio());
-        command.stderr(spec.stderr_policy().as_stdio());
+        command.stdout(stdout);
+        command.stderr(stderr);
         command.kill_on_drop(spec.should_kill_on_drop());
         ProcessTree::configure_command(&mut command);
         configure_identity(&mut command, self.identity);
