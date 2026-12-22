@@ -62,6 +62,7 @@ pub(crate) struct WorkflowDebugCoordinator {
     run_locks: Arc<KeyedResourceLocks>,
     stopper: Arc<dyn DebugSessionStopper>,
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+    driver_tasks: Arc<super::executor::LoopExitTasks>,
     cancel_fences: RunCancelFences,
     engine: Arc<ConcreteWorkflowRunEngine>,
     transitions: Arc<WorkflowRunTransitions>,
@@ -84,6 +85,7 @@ impl WorkflowDebugCoordinator {
             run_locks,
             stopper,
             script_attempts: Arc::default(),
+            driver_tasks: Arc::default(),
             cancel_fences: RunCancelFences::default(),
             engine,
             transitions,
@@ -105,6 +107,15 @@ impl WorkflowDebugCoordinator {
         script_attempts: Arc<super::script::ScriptAttemptRegistry>,
     ) -> Self {
         self.script_attempts = script_attempts;
+        self
+    }
+
+    /// Observes the same startup drivers as the executor before their session is bound.
+    pub(crate) fn with_driver_tasks(
+        mut self,
+        driver_tasks: Arc<super::executor::LoopExitTasks>,
+    ) -> Self {
+        self.driver_tasks = driver_tasks;
         self
     }
 
@@ -156,7 +167,7 @@ impl WorkflowDebugCoordinator {
     ) -> Result<WorkflowDebugOperation, BackendError> {
         let store = WorkflowDebugStore::new(self.pool.clone());
         let run_id = WorkflowRunId::new(&request.run_id);
-        let stop_ids = {
+        let (stop_ids, mut driver_receipts) = {
             let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
             if let Some(operation) = store.existing_operation(&request).map_err(store_error)? {
                 return Ok(operation);
@@ -215,6 +226,14 @@ impl WorkflowDebugCoordinator {
                 .iter()
                 .map(WorkflowNodeRunId::new)
                 .collect();
+            let driver_receipts = stop_ids
+                .iter()
+                .filter_map(|id| {
+                    self.driver_tasks
+                        .pin(id)
+                        .map(|receipt| (id.clone(), receipt))
+                })
+                .collect::<std::collections::HashMap<_, _>>();
 
             // Cancel the affected attempts under the gate so their late callbacks and retries become
             // no-ops through the existing status guards, without failing the run or its siblings.
@@ -236,8 +255,11 @@ impl WorkflowDebugCoordinator {
             // Stop the bound sessions outside the gate: a driver callback acquires the gate on its own,
             // so waiting here must never hold it. A stop that cannot be proven records stop_failed and
             // keeps the fence; no revision and no new dispatch follow.
-            stop_ids
+            (stop_ids, driver_receipts)
         };
+        for receipt in driver_receipts.values() {
+            receipt.cancel_startup();
+        }
         let repository = SqliteWorkflowRunEngineRepository::new(self.pool.clone());
         for (index, id) in stop_ids.iter().enumerate() {
             let row = repository.find_node_run_by_id(id).map_err(|source| {
@@ -276,6 +298,10 @@ impl WorkflowDebugCoordinator {
                 {
                     Ok(())
                 }
+                Some(node) if node.node_type == "agent" => match driver_receipts.remove(id) {
+                    Some(receipt) => receipt.wait().await,
+                    None => Err("cannot prove isolation before session binding".to_owned()),
+                },
                 _ => Err("cannot prove isolation before session binding".to_owned()),
             };
             if let Err(error) = result {

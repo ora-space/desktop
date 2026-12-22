@@ -943,3 +943,97 @@ fn uninstalling_between_precheck_and_dispatch_fails_the_node_session() -> TestRe
         Ok(())
     })
 }
+
+/// A cancellation committed while the provider creates a session must prevent its first prompt.
+#[test]
+fn cancelled_workflow_does_not_prompt_after_session_new_returns() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let setup = DesktopTestSetup::new()?;
+        let home = &setup.backend_paths().home_directory;
+        let package_root = install_fake_opencode_plugin(home)?;
+        install_mcp_plugin(home, "first")?;
+        let gate = package_root.join("hold_session_new");
+        fs::write(&gate, "")?;
+        fs::write(package_root.join("observe_session_close"), "")?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace_id = seed_workspace(&setup, &backend)?;
+        let run = pending_run(&backend, &workspace_id, &single_agent_graph())?;
+        backend.workflow_runs().start(StartWorkflowRunRequest {
+            run_id: run.id.clone(),
+        })?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !acp_calls(&package_root)
+                .iter()
+                .any(|call| call.starts_with("session/new "))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let runs = backend.workflow_runs();
+        let release_gate = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let detail = runs.get(GetWorkflowRunRequest {
+                        run_id: run.id.clone(),
+                    })?;
+                    if detail.run.status == WorkflowRunStatus::Cancelled {
+                        // The run commits cancellation earlier than provider cleanup, but
+                        // destructive/restarting operations must remain behind its fence.
+                        assert_eq!(
+                            detail.cancel_teardown,
+                            Some(WorkflowRunCancelTeardown::Stopping)
+                        );
+                        let rejected = runs
+                            .restart(RestartWorkflowRunRequest {
+                                run_id: run.id.clone(),
+                            })
+                            .err()
+                            .ok_or("startup teardown must block restart")?;
+                        assert_eq!(
+                            rejected.public_error().code(),
+                            "workflow_run_cancel_teardown_pending"
+                        );
+                        fs::remove_file(&gate)?;
+                        return Ok::<_, Box<dyn std::error::Error>>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?
+        };
+        let (cancelled, released) = tokio::join!(
+            runs.cancel(CancelWorkflowRunRequest {
+                run_id: run.id.clone(),
+            }),
+            release_gate
+        );
+        released?;
+        let cancelled = cancelled?;
+        assert_eq!(cancelled.run.status, WorkflowRunStatus::Cancelled);
+        assert_eq!(
+            runs.get(GetWorkflowRunRequest {
+                run_id: run.id.clone()
+            })?
+            .cancel_teardown,
+            None
+        );
+
+        // Await actual provider cleanup, so a test that simply abandons the setup cannot pass.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let calls = acp_calls(&package_root);
+                assert!(
+                    !calls.iter().any(|call| call.starts_with("session/prompt ")),
+                    "cancelled workflow sent a prompt: {calls:?}"
+                );
+                if calls.iter().any(|call| call.starts_with("session/close ")) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    })
+}

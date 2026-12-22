@@ -72,6 +72,7 @@ pub struct WorkflowRuns {
     #[allow(dead_code)]
     agent_signals: Arc<AgentSignalStore>,
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+    driver_tasks: Arc<super::executor::LoopExitTasks>,
     run_admissions: Arc<super::admission::RunAdmissions>,
     script_dry_runs: Arc<super::script::ScriptDryRunRegistry>,
     cancel_fences: RunCancelFences,
@@ -154,6 +155,7 @@ impl WorkflowRuns {
         )
         .with_skills_root(setup.skills_root.clone())
         .with_script_attempts(setup.script_attempts.clone())
+        .with_driver_tasks(setup.driver_tasks.clone())
         .with_cancel_fences(cancel_fences.clone());
         Self {
             records: WorkflowRunApi::new(
@@ -176,6 +178,7 @@ impl WorkflowRuns {
             owner_stream_drop: setup.owner_stream_drop,
             agent_signals: setup.agent_signals,
             script_attempts: setup.script_attempts,
+            driver_tasks: setup.driver_tasks,
             run_admissions: setup.run_admissions,
             script_dry_runs: Arc::new(super::script::ScriptDryRunRegistry::default()),
             cancel_fences,

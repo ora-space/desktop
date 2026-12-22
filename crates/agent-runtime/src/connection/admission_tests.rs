@@ -91,6 +91,7 @@ async fn reconciliation_waits_for_retired_owner_even_after_suspension_is_release
 async fn refused_start(
     state: ConnectionState,
     visibility: SessionVisibility,
+    cancel_after: Option<Duration>,
 ) -> (Duration, RuntimeError) {
     let root = tempdir().unwrap();
     let scheduler = Scheduler::new(chrono_tz::UTC);
@@ -127,15 +128,24 @@ async fn refused_start(
         model: None,
     };
     let started = Instant::now();
+    let cancellation = cancel_after.map(|delay| {
+        let (sender, receiver) = watch::channel(false);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            sender.send_replace(true);
+        });
+        receiver
+    });
     let result = timeout(SESSION_SETUP_TIMEOUT + Duration::from_secs(1), async {
         match visibility {
             SessionVisibility::Published => manager.start_session(request).await,
             SessionVisibility::UnpublishedWorkflow => {
                 manager
-                    .start_workflow_node_session(
+                    .start_workflow_node_session_with_startup_cancellation(
                         request,
                         SessionMcpSelection::Automatic,
                         SessionHostCapabilities::None,
+                        cancellation,
                     )
                     .await
             }
@@ -154,6 +164,7 @@ async fn unavailable_workflow_agent_fails_at_the_setup_deadline() {
     let (elapsed, error) = refused_start(
         ConnectionState::Unavailable,
         SessionVisibility::UnpublishedWorkflow,
+        /*cancel_after*/ None,
     )
     .await;
     assert_eq!(elapsed, SESSION_SETUP_TIMEOUT);
@@ -162,6 +173,7 @@ async fn unavailable_workflow_agent_fails_at_the_setup_deadline() {
         &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
     );
     assert!(error.to_string().contains("Unavailable"), "{error}");
+    assert!(error.is_before_provider_session());
 }
 
 /// The supervisor's terminal rejection reaches the workflow without spending the readiness window.
@@ -170,6 +182,7 @@ async fn failing_workflow_agent_is_refused_immediately() {
     let (elapsed, error) = refused_start(
         ConnectionState::Failing,
         SessionVisibility::UnpublishedWorkflow,
+        /*cancel_after*/ None,
     )
     .await;
     assert_eq!(elapsed, Duration::ZERO);
@@ -178,16 +191,35 @@ async fn failing_workflow_agent_is_refused_immediately() {
         &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
     );
     assert!(error.to_string().contains("stopped retrying"), "{error}");
+    assert!(error.is_before_provider_session());
 }
 
 /// An ordinary chat retains its immediate degraded-mode response.
 #[tokio::test(start_paused = true)]
 async fn published_session_does_not_wait_for_an_unavailable_agent() {
-    let (elapsed, error) =
-        refused_start(ConnectionState::Unavailable, SessionVisibility::Published).await;
+    let (elapsed, error) = refused_start(
+        ConnectionState::Unavailable,
+        SessionVisibility::Published,
+        /*cancel_after*/ None,
+    )
+    .await;
     assert_eq!(elapsed, Duration::ZERO);
     assert_eq!(
         error.public_error(),
         &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
     );
+}
+
+/// Workflow cancellation interrupts the readiness timeout before any provider session can exist.
+#[tokio::test(start_paused = true)]
+async fn cancelled_workflow_readiness_never_waits_for_the_setup_deadline() {
+    let (elapsed, error) = refused_start(
+        ConnectionState::Unavailable,
+        SessionVisibility::UnpublishedWorkflow,
+        Some(Duration::from_secs(1)),
+    )
+    .await;
+    assert_eq!(elapsed, Duration::from_secs(1));
+    assert!(error.is_workflow_start_cancelled(), "{error}");
+    assert!(error.is_before_provider_session());
 }

@@ -281,6 +281,7 @@ impl Backend {
         let workflow_engine = workflow_run_assembly.engine;
         let workflow_transitions = workflow_run_assembly.transitions;
         let script_attempts = workflow_run_assembly.script_attempts;
+        let driver_tasks = workflow_run_assembly.driver_tasks;
         #[cfg(feature = "test-support")]
         let owner_stream_drop = workflow_run_assembly.owner_stream_drop;
 
@@ -316,6 +317,7 @@ impl Backend {
             owner_stream_drop,
             agent_signals,
             script_attempts,
+            driver_tasks,
             run_admissions,
         }));
 

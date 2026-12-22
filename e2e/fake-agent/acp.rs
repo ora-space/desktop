@@ -5,6 +5,7 @@ use super::journal::{
     record_setup_call,
 };
 use super::mcp_http::post_mcp;
+mod gates;
 mod handoff;
 use agent_client_protocol_schema::v1::*;
 use handoff::{HANDOFF_SERVER_NAME, SKIP_HANDOFF_MARKER, handoff_call, handoff_token};
@@ -282,6 +283,7 @@ impl FakeAcpAgent {
                 },
             );
             record_acp_call(method, &session_id);
+            gates::hold_session_new(self.next_session_id);
             record_mcp_call(method, &session_id, &request.mcp_servers);
             return success(
                 NewSessionResponse::new(session_id).config_options(config_options(&model)),
@@ -344,6 +346,7 @@ impl FakeAcpAgent {
         if method == AGENT_METHOD_NAMES.session_close {
             let request: CloseSessionRequest = parse_params(method, params)?;
             let session_id = request.session_id.to_string();
+            gates::observe_cleanup(method, &session_id, true)?;
             let session = self
                 .sessions
                 .get_mut(&session_id)
@@ -354,6 +357,7 @@ impl FakeAcpAgent {
         if method == AGENT_METHOD_NAMES.session_delete {
             let request: DeleteSessionRequest = parse_params(method, params)?;
             let session_id = request.session_id.to_string();
+            gates::observe_cleanup(method, &session_id, false)?;
             if self.sessions.remove(&session_id).is_none() {
                 return Err(AcpError::unknown_session(&session_id));
             }

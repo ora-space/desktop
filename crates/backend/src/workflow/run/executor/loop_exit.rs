@@ -4,25 +4,135 @@ use ora_application::{ExecutionContext, LoopExitCleanup, WorkflowRunEngineReposi
 use ora_contracts::StopSessionRequest;
 use ora_db::SqliteWorkflowRunEngineRepository;
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowScopeId};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Tracks live drivers, including the window before a new session is attached to its row.
 #[derive(Default)]
-pub(super) struct LoopExitTasks {
-    drivers: Mutex<HashSet<WorkflowNodeRunId>>,
+pub(crate) struct LoopExitTasks {
+    drivers: Mutex<HashMap<WorkflowNodeRunId, DriverControl>>,
     cleanups: Mutex<HashSet<WorkflowScopeId>>,
 }
 
 /// Removes the driver fence on completion, cancellation, or task unwinding.
+#[derive(Clone)]
 pub(super) struct DriverGuard {
+    lifetime: Arc<DriverLifetime>,
+}
+
+struct DriverLifetime {
     tasks: Arc<LoopExitTasks>,
     id: WorkflowNodeRunId,
+    settlement: tokio::sync::watch::Sender<DriverSettlement>,
+    startup_cancel: tokio::sync::watch::Sender<bool>,
+    isolated: AtomicBool,
 }
-impl Drop for DriverGuard {
+
+/// An ended driver only proves isolation after its unpublished session was cleaned up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DriverSettlement {
+    Active,
+    Isolated,
+    Unverified,
+}
+
+struct DriverControl {
+    settlement: tokio::sync::watch::Sender<DriverSettlement>,
+    startup_cancel: tokio::sync::watch::Sender<bool>,
+}
+
+/// Pins one actual driver before the stop transaction retires its node.
+pub(crate) struct DriverStopReceipt {
+    settlement: tokio::sync::watch::Receiver<DriverSettlement>,
+    startup_cancel: tokio::sync::watch::Sender<bool>,
+}
+
+/// A timed-out startup retains its original isolation evidence for late settlement.
+pub(crate) struct DriverStopFailure {
+    pub reason: String,
+    receipt: DriverStopReceipt,
+}
+
+impl DriverStopFailure {
+    /// True only after this same driver confirmed its own provider isolation.
+    pub(crate) fn is_confirmed(&self) -> bool {
+        *self.receipt.settlement.borrow() == DriverSettlement::Isolated
+    }
+
+    /// Waits for trustworthy late evidence; an ended unverified driver never confirms.
+    pub(crate) async fn wait_for_confirmation(mut self) {
+        if self.receipt.wait_for_isolation().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+impl DriverStopReceipt {
+    /// Signals a readiness wait before the provider has created its session.
+    pub(crate) fn cancel_startup(&self) {
+        self.startup_cancel.send_replace(true);
+    }
+
+    /// Waits outside the run gate for the driver to confirm provider cleanup.
+    pub(crate) async fn wait(self) -> Result<(), String> {
+        self.stop().await.map_err(|failure| failure.reason)
+    }
+
+    /// Preserves the exact driver's receipt when the initial stop deadline expires.
+    pub(crate) async fn stop(mut self) -> Result<(), DriverStopFailure> {
+        self.cancel_startup();
+        let result = tokio::time::timeout(Duration::from_secs(30), self.wait_for_isolation())
+            .await
+            .unwrap_or_else(|_| Err("timed out waiting for session setup to stop".to_owned()));
+        result.map_err(|reason| DriverStopFailure {
+            reason,
+            receipt: self,
+        })
+    }
+
+    /// Checks only this receipt and never treats the absence of a driver as proof.
+    async fn wait_for_isolation(&mut self) -> Result<(), String> {
+        loop {
+            match *self.settlement.borrow_and_update() {
+                DriverSettlement::Active => {}
+                DriverSettlement::Isolated => return Ok(()),
+                DriverSettlement::Unverified => {
+                    return Err("driver ended without verified session isolation".into());
+                }
+            }
+            self.settlement
+                .changed()
+                .await
+                .map_err(|_| "driver stop receipt closed".to_owned())?;
+        }
+    }
+}
+
+impl DriverGuard {
+    /// Subscribes before the session setup so cancellation can interrupt the readiness phase.
+    pub(super) fn startup_cancellation(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.lifetime.startup_cancel.subscribe()
+    }
+    /// Records successful cleanup of the provider session.
+    pub(super) fn mark_isolated(&mut self) {
+        self.lifetime.isolated.store(true, Ordering::Release);
+    }
+    /// A provider session may be allocated once the startup call begins.
+    pub(super) fn mark_starting(&mut self) {
+        self.lifetime.isolated.store(false, Ordering::Release);
+    }
+}
+impl Drop for DriverLifetime {
     /// A finished driver cannot create or mutate another session after releasing this fence.
     fn drop(&mut self) {
+        self.settlement
+            .send_replace(if self.isolated.load(Ordering::Acquire) {
+                DriverSettlement::Isolated
+            } else {
+                DriverSettlement::Unverified
+            });
         self.tasks
             .drivers
             .lock()
@@ -33,14 +143,39 @@ impl Drop for DriverGuard {
 impl LoopExitTasks {
     /// Registers before spawning so cleanup never misses a not-yet-polled driver.
     pub(super) fn register(self: &Arc<Self>, id: WorkflowNodeRunId) -> DriverGuard {
+        let (settlement, _) = tokio::sync::watch::channel(DriverSettlement::Active);
+        let (startup_cancel, _) = tokio::sync::watch::channel(false);
         self.drivers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id.clone());
+            .insert(
+                id.clone(),
+                DriverControl {
+                    settlement: settlement.clone(),
+                    startup_cancel: startup_cancel.clone(),
+                },
+            );
         DriverGuard {
-            tasks: self.clone(),
-            id,
+            lifetime: Arc::new(DriverLifetime {
+                tasks: self.clone(),
+                id,
+                settlement,
+                startup_cancel,
+                isolated: AtomicBool::new(false),
+            }),
         }
+    }
+
+    /// Pins a live driver; absence cannot prove that an unbound attempt is stopped.
+    pub(crate) fn pin(&self, id: &WorkflowNodeRunId) -> Option<DriverStopReceipt> {
+        self.drivers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .map(|control| DriverStopReceipt {
+                settlement: control.settlement.subscribe(),
+                startup_cancel: control.startup_cancel.clone(),
+            })
     }
 }
 
@@ -90,6 +225,7 @@ async fn drain(
 ) -> Result<(), String> {
     let repository = SqliteWorkflowRunEngineRepository::new(executor.pool.clone());
     let mut stopped = HashSet::new();
+    let mut startup_receipts = HashMap::new();
     loop {
         let nodes = repository
             .list_node_runs_in_scope(scope_id)
@@ -99,6 +235,12 @@ async fn drain(
             .filter(|node| node.status == WorkflowNodeStatus::Cancelled)
             .collect();
         for node in &cancelled {
+            if let Some(receipt) = executor.loop_exit_tasks.pin(&node.id) {
+                receipt.cancel_startup();
+                if node.node_type == "agent" && node.session_id.is_none() {
+                    startup_receipts.entry(node.id.clone()).or_insert(receipt);
+                }
+            }
             if node.node_type == "script" {
                 executor.script_attempts.stop_and_wait(&node.id).await?;
             }
@@ -121,12 +263,55 @@ async fn drain(
                 .drivers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            cancelled.iter().any(|node| drivers.contains(&node.id))
+            cancelled.iter().any(|node| drivers.contains_key(&node.id))
         };
         if !active {
+            for receipt in startup_receipts.into_values() {
+                receipt.wait().await?;
+            }
             return Ok(());
         }
         // Driver callbacks acquire the run gate independently; never wait under that gate.
         tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A late setup cleanup confirms only the driver whose original stop timed out.
+    #[tokio::test(start_paused = true)]
+    async fn startup_stop_receipt_keeps_late_isolation_evidence() {
+        let tasks = Arc::new(LoopExitTasks::default());
+        let id = WorkflowNodeRunId::new("startup");
+        let mut driver = tasks.register(id.clone());
+        let receipt = tasks.pin(&id).expect("active driver");
+        let failure = match receipt.stop().await {
+            Ok(()) => panic!("unsettled startup must time out"),
+            Err(failure) => failure,
+        };
+        assert!(!failure.is_confirmed());
+        assert!(*driver.startup_cancellation().borrow());
+        driver.mark_isolated();
+        drop(driver);
+        assert!(failure.is_confirmed());
+        failure.wait_for_confirmation().await;
+        assert!(tasks.pin(&id).is_none());
+    }
+
+    /// Dropping a driver without cleanup evidence must not release an unconfirmed stop.
+    #[tokio::test]
+    async fn unverified_startup_driver_retirement_is_not_isolation() {
+        let tasks = Arc::new(LoopExitTasks::default());
+        let id = WorkflowNodeRunId::new("startup");
+        let driver = tasks.register(id.clone());
+        let receipt = tasks.pin(&id).expect("active driver");
+        drop(driver);
+        let failure = match receipt.stop().await {
+            Ok(()) => panic!("unverified retirement must not prove isolation"),
+            Err(failure) => failure,
+        };
+        assert!(!failure.is_confirmed());
     }
 }

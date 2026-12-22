@@ -137,6 +137,7 @@ impl WorkflowRunCallback for WorkflowRunEngineCallback {
 
 /// The run engine control handler and the shared per-run lock, as built by the composition root.
 pub(crate) struct WorkflowRunEngineAssembly {
+    pub driver_tasks: Arc<super::executor::LoopExitTasks>,
     pub control: Arc<ConcreteWorkflowRunControl>,
     /// Serializes every scheduling-affecting mutation per run. Shared with the callback and the
     /// workflow-run control entry points so no two engine mutations for one run interleave.
@@ -243,6 +244,7 @@ pub(crate) fn build_workflow_run_engine(
     );
     #[cfg(feature = "test-support")]
     let executor = executor.with_test_owner_stream_drop(owner_stream_drop.clone());
+    let driver_tasks = executor.driver_tasks();
     let retry_timers = Arc::new(WorkflowRetryTimers::new(run_locks.clone(), clock));
     let engine = Arc::new(
         WorkflowRunEngine::with_run_events(
@@ -264,6 +266,7 @@ pub(crate) fn build_workflow_run_engine(
         Arc::new(SqliteWorkflowRunRepository::new(pool)),
     ));
     WorkflowRunEngineAssembly {
+        driver_tasks,
         control,
         run_locks,
         engine,

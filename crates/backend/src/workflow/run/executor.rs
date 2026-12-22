@@ -63,11 +63,13 @@ mod agent_node;
 #[cfg(test)]
 mod inactivity_tests;
 mod loop_exit;
+pub(crate) use loop_exit::{DriverStopFailure, DriverStopReceipt, LoopExitTasks};
 mod output;
 mod payload;
 mod session;
 pub(crate) use agent_node::compose_attempt_instructions;
-pub(crate) use agent_node::{AgentNodeOutcome, drive_agent_node, resolve_agent_ref};
+use agent_node::drive_agent_node;
+pub(crate) use agent_node::{AgentNodeOutcome, resolve_agent_ref};
 #[cfg(test)]
 pub(crate) use agent_node::{capture_agent_baseline, resolve_required_skills};
 pub(super) use output::AssistantOutputAccumulator;
@@ -108,6 +110,10 @@ pub struct WorkflowRunNodeExecutor {
 }
 
 impl WorkflowRunNodeExecutor {
+    /// Shares the real driver registry with the debug stop coordinator.
+    pub(crate) fn driver_tasks(&self) -> Arc<LoopExitTasks> {
+        self.loop_exit_tasks.clone()
+    }
     /// Builds an executor from the session runtime, persistence, role catalog, engine callback,
     /// and the shared transition sink.
     #[allow(clippy::too_many_arguments)]
@@ -236,7 +242,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
             return;
         }
         tokio::spawn(async move {
-            let _driver = driver;
+            let mut driver = driver;
             // The run reservation covers session setup, file provenance and settlement. The
             // runtime separately pins the actual prompt through its correlated response/exit.
             let _ticket = ticket;
@@ -260,6 +266,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                 &variable_pool,
                 &mut handoff_record,
                 &mut file_observation,
+                &mut driver,
                 #[cfg(feature = "test-support")]
                 &owner_stream_drop,
             )
