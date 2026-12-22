@@ -91,10 +91,23 @@ export function PendingUpdate({
         .getImpact()
         .catch((): DesktopUpdateImpact => ({ kind: "unknown" }));
       if (!active) return;
-      if (JSON.stringify(impact) !== JSON.stringify(confirmation.impact)) {
+      const previous = confirmation.impact;
+      const changed =
+        impact.kind !== previous.kind ||
+        (impact.kind === "known" &&
+          previous.kind === "known" &&
+          (impact.work.length !== previous.work.length ||
+            impact.work.some(
+              (item) =>
+                !previous.work.some((old) => old.identity === item.identity),
+            )));
+      if (changed) {
         setConfirmation(null);
         setImpactChanged(true);
         setQueryRevision((value) => value + 1);
+      } else if (JSON.stringify(impact) !== JSON.stringify(previous)) {
+        // A display-only change must not discard the host's generation-bound token.
+        setConfirmation({ ...confirmation, impact });
       } else {
         timer = setTimeout(() => void refresh(), 1500);
       }

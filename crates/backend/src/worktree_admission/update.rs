@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 pub struct UpdateWorkItem {
     pub kind: &'static str,
     pub id: String,
+    pub identity: String,
     pub name: String,
     pub status: &'static str,
     pub workspace: Option<String>,
@@ -26,6 +27,7 @@ impl UpdateWorkItem {
         Self {
             kind: holder.kind,
             id: holder.id.clone(),
+            identity: generation.to_string(),
             name: holder.name.clone(),
             status: holder.status,
             workspace: None,
@@ -220,6 +222,14 @@ impl State {
                 self.unscoped
                     .iter()
                     .filter(|(_, holder)| holder.kind == kind && holder.id == id)
+                    .map(|(&generation, holder)| UpdateWorkItem::from_holder(generation, holder)),
+            )
+            .chain(
+                self.unknown
+                    .iter()
+                    .filter(|(_, holder)| {
+                        holder.kind == kind && holder.id == id && holder.id != "startup"
+                    })
                     .map(|(&generation, holder)| UpdateWorkItem::from_holder(generation, holder)),
             )
             .max_by_key(|item| item.generation)

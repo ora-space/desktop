@@ -24,6 +24,32 @@ fn holder(id: &str) -> Holder {
 }
 
 #[test]
+fn a_known_unresolved_run_can_own_an_interactive_prompt() {
+    let temp = plain_tempdir();
+    let region = WorktreeRegion::resolve_shared(temp.path()).unwrap();
+    let gate = WorktreeAdmission::default();
+    let run = gate.reserve_unknown(holder("recovering-run"));
+    let before = gate.update_impact();
+    let child = gate
+        .try_shared_with_parent(
+            region,
+            Holder {
+                kind: "session",
+                id: "child".into(),
+                name: "child".into(),
+                status: "running",
+            },
+            Some(("run", "recovering-run")),
+        )
+        .unwrap();
+    assert_eq!(gate.update_impact(), before);
+    drop(run);
+    assert_eq!(gate.update_impact(), before);
+    drop(child);
+    assert_eq!(gate.update_impact(), UpdateImpact::Known { work: vec![] });
+}
+
+#[test]
 fn update_uses_visible_generations_and_keeps_the_parent_until_children_settle() {
     let temp = plain_tempdir();
     let region = WorktreeRegion::resolve_shared(temp.path()).unwrap();

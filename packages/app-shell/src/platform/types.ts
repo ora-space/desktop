@@ -113,6 +113,7 @@ export type DesktopUpdateFailure =
 export interface DesktopUpdateWork {
   kind: string;
   id: string;
+  identity: string;
   name: string;
   status: string;
   workspace?: string | null;

@@ -478,6 +478,8 @@ fn cancelling_a_deferred_node_prevents_dispatch_after_installation() {
         })
         .await
         .expect("deferred dispatcher must release the gate after observing cancellation");
+        // A dispatched script writes its marker asynchronously after the worker releases the gate.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         assert!(!fixture.workspace.join("update-dispatch-marker").exists());
         assert_eq!(fixture.detail().run.status, WorkflowRunStatus::Cancelled);
     });

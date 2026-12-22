@@ -32,14 +32,15 @@ function renderPending(
   const check = vi.fn().mockResolvedValue(undefined);
   const getStatus = vi.fn(async () => status);
   let impact = initialImpact;
+  const prepareConfirmation = vi.fn(async () => ({
+    impact,
+    token: impact.kind === "known" ? "token" : null,
+  }));
   let publish: (next: DesktopUpdateStatus) => void = () => undefined;
   const updates: DesktopUpdateCapability = {
     getStatus,
     getImpact: async () => impact,
-    prepareConfirmation: async () => ({
-      impact,
-      token: impact.kind === "known" ? "token" : null,
-    }),
+    prepareConfirmation,
     install,
     check,
     onStatus: async (listener) => {
@@ -59,6 +60,7 @@ function renderPending(
     container,
     getStatus,
     install,
+    prepareConfirmation,
     setImpact: (next: DesktopUpdateImpact) => {
       impact = next;
     },
@@ -85,6 +87,7 @@ describe("PendingUpdate", () => {
           {
             kind: "session",
             id: "s1",
+            identity: "s1-generation",
             name: "Compile fix",
             status: "running",
             workspace: "Project A",
@@ -92,6 +95,7 @@ describe("PendingUpdate", () => {
           {
             kind: "run",
             id: "r1",
+            identity: "r1-generation",
             name: "Weekly check",
             status: "waiting_input",
             workspace: "Project B",
@@ -128,7 +132,13 @@ describe("PendingUpdate", () => {
       setImpact({
         kind: "known",
         work: [
-          { kind: "session", id: "new", name: "New turn", status: "running" },
+          {
+            kind: "session",
+            id: "new",
+            identity: "new-generation",
+            name: "New turn",
+            status: "running",
+          },
         ],
       });
       return false;
@@ -145,6 +155,35 @@ describe("PendingUpdate", () => {
       within(second).getByRole("button", { name: "仍然更新并重启" }),
     );
     expect(install).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes display data without replacing a confirmation for the same generation", async () => {
+    const user = userEvent.setup();
+    const work = {
+      kind: "run",
+      id: "r1",
+      identity: "generation-1",
+      name: "Workflow",
+      status: "running",
+    };
+    const { install, prepareConfirmation, setImpact } = renderPending(
+      { kind: "ready", version: "0.3.0", notes: [] },
+      { kind: "known", work: [work] },
+    );
+    await user.click(await screen.findByRole("button", { name: "立即更新" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await within(dialog).findByText("Workflow");
+    setImpact({
+      kind: "known",
+      work: [{ ...work, name: "Renamed workflow", status: "waiting_input" }],
+    });
+    await within(dialog).findByText("Renamed workflow", {}, { timeout: 3000 });
+    expect(prepareConfirmation).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByText(/等待人工介入/)).not.toBeNull();
+    await user.click(
+      within(dialog).getByRole("button", { name: "仍然更新并重启" }),
+    );
+    expect(install).toHaveBeenCalledWith("0.3.0", "token");
   });
 
   it("never exposes an installation action for unknown impact", async () => {

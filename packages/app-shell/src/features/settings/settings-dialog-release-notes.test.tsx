@@ -185,7 +185,13 @@ describe("SettingsDialog release notes", () => {
     const work = {
       kind: "known" as const,
       work: [
-        { kind: "run", id: "r1", name: "Workflow", status: "waiting_input" },
+        {
+          kind: "run",
+          id: "r1",
+          identity: "r1-generation",
+          name: "Workflow",
+          status: "waiting_input",
+        },
       ],
     };
     const first = renderDialog({ kind: "unchecked" }, true, work);
