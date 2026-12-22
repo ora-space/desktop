@@ -261,14 +261,31 @@ async fn terminal(
     .await;
     match result {
         Ok(result) => result,
-        Err(_) => Err(std::io::Error::other(format!(
-            "workflow {run_id} did not reach a terminal state within 20s; \
-             last detail: {last_detail:#?}; sessions: {:#?}; ACP calls: {:#?}; MCP calls: {:#?}",
-            backend.sessions().list(ListSessionsRequest {}),
-            acp_calls(package_root),
-            mcp_calls(package_root),
-        ))
-        .into()),
+        Err(_) => {
+            let node_sessions: Vec<_> = last_detail
+                .iter()
+                .flat_map(|detail| &detail.nodes)
+                .filter_map(|node| node.session_id.as_ref())
+                .map(|session_id| {
+                    let status = backend
+                        .sessions()
+                        .get(GetSessionRequest {
+                            session_id: session_id.clone(),
+                        })
+                        .map(|response| response.session.status);
+                    (session_id, status)
+                })
+                .collect();
+            Err(std::io::Error::other(format!(
+                "workflow {run_id} did not reach a terminal state within 20s; \
+                 last detail: {last_detail:#?}; node sessions: {node_sessions:?}; \
+                 visible sessions: {:#?}; ACP calls: {:#?}; MCP calls: {:#?}",
+                backend.sessions().list(ListSessionsRequest {}),
+                acp_calls(package_root),
+                mcp_calls(package_root),
+            ))
+            .into())
+        }
     }
 }
 
@@ -712,7 +729,10 @@ fn terminal_timeout_reports_run_session_and_acp_journal() -> TestResult {
             .to_string();
         assert!(error.contains(&run.id), "{error}");
         assert!(error.contains("status: Running"), "{error}");
-        assert!(error.contains(session_id), "{error}");
+        assert!(
+            error.contains(&format!("({session_id:?}, Ok(Running))")),
+            "{error}"
+        );
         assert!(error.contains("session/prompt "), "{error}");
         assert!(error.contains("official/first"), "{error}");
         backend
