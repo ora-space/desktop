@@ -178,11 +178,26 @@ impl RuntimeEvents for RecordedEvents {
 /// Resolves every Workspace to one existing directory.
 pub(crate) struct FixedDirectory {
     root: PathBuf,
+    reservation: Mutex<Option<Arc<dyn crate::PromptReservation>>>,
+}
+
+impl FixedDirectory {
+    pub(crate) fn set_reservation(&self, reservation: Arc<dyn crate::PromptReservation>) {
+        *self.reservation.lock().unwrap() = Some(reservation);
+    }
 }
 
 impl WorkspaceDirectory for FixedDirectory {
     fn workspace_cwd(&self, _workspace_id: &WorkspaceId) -> Result<PathBuf, RuntimeError> {
         Ok(self.root.clone())
+    }
+
+    fn admit_prompt(
+        &self,
+        _session: &ora_domain::Session,
+        _workflow_owner: Option<&ora_domain::WorkflowRunId>,
+    ) -> Result<Option<Arc<dyn crate::PromptReservation>>, RuntimeError> {
+        Ok(self.reservation.lock().unwrap().clone())
     }
 }
 
@@ -204,6 +219,7 @@ pub(crate) fn test_runtime(
         store,
         directory: FixedDirectory {
             root: root.to_path_buf(),
+            reservation: Mutex::new(None),
         },
         session_setup: NoSessionMcp::default(),
         skill_catalog: NoSkillCatalog,

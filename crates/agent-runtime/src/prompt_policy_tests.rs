@@ -1679,6 +1679,66 @@ fn cleared_child_source_keeps_the_delegate_pause_and_settles_on_completion() {
     });
 }
 
+/// A temporarily blocked re-send retains the existing turn until the host admits it.
+#[test]
+fn provider_retry_waits_until_temporary_admission_is_released() {
+    struct Gate(std::sync::atomic::AtomicBool);
+    impl crate::PromptReservation for Gate {
+        fn mark_stop_unconfirmed(&self) {}
+
+        fn admit_provider_attempt(&self) -> Result<(), crate::RuntimeError> {
+            if self.0.load(Ordering::Acquire) {
+                Err(crate::RuntimeError::internal(
+                    "temporary test admission block",
+                    io::Error::other("blocked"),
+                ))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn is_provider_attempt_temporarily_blocked(&self, _error: &crate::RuntimeError) -> bool {
+            true
+        }
+    }
+
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let gate = Arc::new(Gate(std::sync::atomic::AtomicBool::new(false)));
+        fixture
+            .manager
+            .inner
+            .directory
+            .set_reservation(gate.clone());
+        fixture.add_session("deferred-retry");
+        let mut stream = opened(
+            fixture
+                .manager
+                .prompt_session(prompt("deferred-retry"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        gate.0.store(true, Ordering::Release);
+        tokio::time::advance(Duration::from_secs(45)).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        assert!(matches!(
+            stream.recv().await.unwrap().unwrap(),
+            PromptSessionEvent::Retrying { retry: 1, .. }
+        ));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert!(fixture.frames.try_recv().is_err());
+        assert!(stream.try_recv().is_none());
+        gate.0.store(false, Ordering::Release);
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        stream.cancel_and_wait().await.unwrap();
+        fixture.shutdown().await;
+    });
+}
+
 /// The unchanged default exhausts precisely three confirmed retries and then isolates its session.
 #[test]
 fn default_policy_exhausts_three_retries() {

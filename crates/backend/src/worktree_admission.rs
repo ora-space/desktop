@@ -533,6 +533,13 @@ impl ora_agent_runtime::PromptReservation for SharedTicket {
         })
     }
 
+    fn is_provider_attempt_temporarily_blocked(
+        &self,
+        error: &ora_agent_runtime::RuntimeError,
+    ) -> bool {
+        update::is_installation_busy(error.public_error())
+    }
+
     fn verify_cwd(&self, cwd: &Path) -> Result<(), ora_agent_runtime::RuntimeError> {
         let region = WorktreeRegion::resolve_shared(cwd).map_err(|error| {
             ora_agent_runtime::RuntimeError::internal(

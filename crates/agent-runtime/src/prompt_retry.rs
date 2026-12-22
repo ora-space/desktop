@@ -335,10 +335,25 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
             answer: answered_cancel(),
         };
     }
-    if let Some(reservation) = reservation
-        && let Err(error) = reservation.admit_provider_attempt()
-    {
-        return StalledPrompt::Failed(error);
+    if let Some(reservation) = reservation {
+        loop {
+            if let Some(stop) = stop_before_write(actor, &turn_cancel, operation_id) {
+                return StalledPrompt::Cancelled {
+                    stop,
+                    answer: answered_cancel(),
+                };
+            }
+            match reservation.admit_provider_attempt() {
+                Ok(()) => break,
+                Err(error) if reservation.is_provider_attempt_temporarily_blocked(&error) => {
+                    if events.is_closed() {
+                        return StalledPrompt::Failed(agent_timed_out("prompt owner disconnected"));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                Err(error) => return StalledPrompt::Failed(error),
+            }
+        }
     }
     ora_debug!(session_id = %actor.session.id, retry = retry.retry, "session/prompt re-sent");
     match crate::prompt_reservation::send_prompt_request(

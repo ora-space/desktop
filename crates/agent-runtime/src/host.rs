@@ -336,6 +336,11 @@ pub trait PromptReservation: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Identifies a temporary host admission failure that permits an existing turn to wait.
+    fn is_provider_attempt_temporarily_blocked(&self, _error: &RuntimeError) -> bool {
+        false
+    }
+
     /// Verifies the actual provider cwd still belongs to the acquired physical checkout.
     fn verify_cwd(&self, _cwd: &Path) -> Result<(), RuntimeError> {
         Ok(())
