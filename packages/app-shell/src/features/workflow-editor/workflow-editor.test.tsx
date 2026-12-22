@@ -3873,6 +3873,29 @@ describe("WorkflowEditor", () => {
     expect(deleteDialog).not.toHaveTextContent("mock");
   });
 
+  it("explains the archived history and active-run deletion gate in English", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    renderEditor();
+    await screen.findByText("Code review workflow");
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Open actions for Code review workflow",
+      }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    const deleteDialog = await screen.findByRole("alertdialog", {
+      name: "Delete “Code review workflow”?",
+    });
+    expect(deleteDialog).toHaveTextContent(
+      "Stopped historical runs remain available to view or delete.",
+    );
+    expect(deleteDialog).toHaveTextContent(
+      "Runs that are waiting to start, running, or still stopping block workflow deletion.",
+    );
+    expect(deleteDialog).toHaveTextContent("This action cannot be undone.");
+  });
+
   it("copies the current draft, opens the copy, and chains the localized suffix", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();

@@ -151,6 +151,33 @@ describe("plugin package failures", () => {
   });
 });
 
+describe("workflow archive deletion gate", () => {
+  it.each([
+    [
+      "zh-CN",
+      "该工作流有待启动、运行中或尚未停稳的执行。请在执行停稳或清除待启动的运行后重试。",
+    ],
+    [
+      "en-US",
+      "This workflow has runs waiting to start, still running, or still stopping. Try again once they have stopped or you have removed the runs waiting to start.",
+    ],
+  ] as const)(
+    "explains the active run states in %s",
+    async (locale, expected) => {
+      await appI18n.changeLanguage(locale);
+      const error = new RemoteContractError(
+        {
+          code: "workflow_active_runs",
+          requestId: "00000000-0000-4000-8000-000000000112",
+          params: {},
+        },
+        {},
+      );
+      expect(localizeContractError(error, appI18n.t)).toBe(expected);
+    },
+  );
+});
+
 describe("workflow dependency failures", () => {
   it("names the node and the dependency a start could not resolve", () => {
     const skill = new RemoteContractError(
