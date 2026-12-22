@@ -653,6 +653,8 @@ mod tests {
     use ora_application::{AgentCompletion, CompletionFile, FileChange};
     use ora_utils::path::RelativeGlob;
     use pretty_assertions::assert_eq;
+    use std::path::PathBuf;
+    use std::process::Command;
 
     /// Builds a text entry for fixture maps.
     fn text(value: &str) -> Option<WorktreeFile> {
@@ -1258,6 +1260,231 @@ mod tests {
                 additions: 1,
                 deletions: 0
             }]
+        );
+    }
+
+    const GIT_ENV_CHILD_MARKER: &str = "ORA_TEST_WORKFLOW_WORKTREE_GIT_ENV_CHILD";
+    const GIT_ENV_TEST_NAME: &str =
+        "worktree_baseline_capture_ignores_ambient_repository_overrides";
+
+    /// Uses lowercase variable names on Windows so the regression proves the isolation is
+    /// case-insensitive wherever the operating system treats environment names that way.
+    fn decoy_name(name: &str) -> String {
+        if cfg!(windows) {
+            name.to_ascii_lowercase()
+        } else {
+            name.to_owned()
+        }
+    }
+
+    /// Lists every file below `directory` as sorted relative paths so any write stands out.
+    fn directory_files(directory: &Path) -> Vec<PathBuf> {
+        fn collect(base: &Path, current: &Path, files: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(current)
+                .unwrap_or_else(|error| panic!("read {}: {error}", current.display()))
+                .filter_map(Result::ok)
+            {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect(base, &path, files);
+                } else {
+                    files.push(
+                        path.strip_prefix(base)
+                            .expect("entry stays below base")
+                            .to_path_buf(),
+                    );
+                }
+            }
+        }
+        let mut files = Vec::new();
+        collect(directory, directory, &mut files);
+        files.sort();
+        files
+    }
+
+    /// Captures the workflow baseline readers under the polluted child environment: both reads
+    /// must return the real checkout's files, never paths resolved through the decoy repository.
+    fn run_polluted_worktree_child() {
+        let root = PathBuf::from(
+            std::env::var_os("ORA_TEST_WORKFLOW_WORKTREE_REAL")
+                .expect("fixture real repository root"),
+        );
+        let expected = BTreeMap::from([
+            ("real-untracked.txt".to_string(), text("real untracked\n")),
+            ("real.txt".to_string(), text("real tracked\n")),
+        ]);
+        assert_eq!(
+            capture_worktree_snapshot(&root),
+            Some(expected.clone()),
+            "worktree snapshot must read the real repository under decoy GIT_* variables"
+        );
+        assert_eq!(
+            capture_declared_worktree_files(&root, &declared_completion("*.txt")),
+            expected,
+            "declared capture must read the real repository under decoy GIT_* variables"
+        );
+    }
+
+    /// Verifies the workflow baseline snapshot and declared-file capture stay in the requested
+    /// checkout while the host carries all eight repository overrides, and that no decoy refs,
+    /// index, objects, common directory, config, or worktree content change.
+    #[test]
+    fn worktree_baseline_capture_ignores_ambient_repository_overrides() {
+        if std::env::var_os(GIT_ENV_CHILD_MARKER).is_some() {
+            run_polluted_worktree_child();
+            return;
+        }
+
+        let real = ora_test_support::GitTestScaffold::new("backend-workflow-git-env-real")
+            .expect("create real Git test scaffold");
+        let real_root = real.repo_path();
+        real.write_file(real_root, "real.txt", "real tracked\n")
+            .expect("write real tracked file");
+        real.stage_all_and_commit("chore: seed real repository")
+            .expect("commit real repository seed");
+        real.write_file(real_root, "real-untracked.txt", "real untracked\n")
+            .expect("write real untracked file");
+
+        let decoy = ora_test_support::GitTestScaffold::new("backend-workflow-git-env-decoy")
+            .expect("create decoy Git test scaffold");
+        decoy
+            .write_file(decoy.repo_path(), "decoy.txt", "decoy tracked\n")
+            .expect("write decoy tracked file");
+        decoy
+            .stage_all_and_commit("chore: seed decoy repository")
+            .expect("commit decoy repository seed");
+        decoy
+            .write_file(
+                decoy.repo_path(),
+                "decoy-untracked.txt",
+                "decoy untracked\n",
+            )
+            .expect("write decoy untracked file");
+
+        let decoy_root = decoy.sandbox_root();
+        let decoy_objects = decoy_root.join("decoy-objects");
+        let decoy_common = decoy_root.join("decoy-common");
+        let decoy_index = decoy_root.join("decoy-index");
+        let decoy_config = decoy_root.join("decoy-config");
+        let decoy_ignore = decoy_root.join("decoy-ignore");
+        std::fs::create_dir_all(&decoy_objects).expect("create decoy objects directory");
+        std::fs::create_dir_all(&decoy_common).expect("create decoy common directory");
+        let decoy_git_index = decoy.repo_path().join(".git").join("index");
+        std::fs::copy(&decoy_git_index, &decoy_index).expect("copy decoy index target");
+        std::fs::write(&decoy_ignore, "real-untracked.txt\n").expect("write decoy ignore file");
+        // A leaked GIT_CONFIG / GIT_CONFIG_PARAMETERS / GIT_CONFIG_COUNT would hide the real
+        // untracked file through core.excludesFile, so every config decoy is observable here.
+        let ignore_path = decoy_ignore.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            &decoy_config,
+            format!("[ora]\n\tdecoyfile = 1\n[core]\n\texcludesFile = {ignore_path}\n"),
+        )
+        .expect("write decoy config");
+
+        let decoy_refs_before = decoy
+            .run_git(["for-each-ref", "--format=%(refname) %(objectname)"])
+            .expect("list decoy refs");
+        let decoy_index_before = std::fs::read(&decoy_git_index).expect("read decoy git index");
+        let decoy_index_target_before = std::fs::read(&decoy_index).expect("read decoy index");
+        let decoy_objects_before = directory_files(&decoy.repo_path().join(".git").join("objects"));
+        let decoy_config_before = std::fs::read(&decoy_config).expect("read decoy config");
+        let decoy_ignore_before = std::fs::read(&decoy_ignore).expect("read decoy ignore file");
+
+        let test_name = format!("{}::{GIT_ENV_TEST_NAME}", module_path!());
+        let output = Command::new(std::env::current_exe().expect("current test executable"))
+            .args([
+                "--exact",
+                test_name.split_once("::").expect("crate prefix").1,
+                "--nocapture",
+            ])
+            .env(GIT_ENV_CHILD_MARKER, "1")
+            .env("ORA_TEST_WORKFLOW_WORKTREE_REAL", real_root)
+            .env(decoy_name("GIT_DIR"), decoy.repo_path().join(".git"))
+            .env(decoy_name("GIT_WORK_TREE"), decoy.repo_path())
+            .env(decoy_name("GIT_COMMON_DIR"), &decoy_common)
+            .env(decoy_name("GIT_INDEX_FILE"), &decoy_index)
+            .env(decoy_name("GIT_OBJECT_DIRECTORY"), &decoy_objects)
+            .env(decoy_name("GIT_CONFIG"), &decoy_config)
+            .env(
+                decoy_name("GIT_CONFIG_PARAMETERS"),
+                format!("'core.excludesFile'='{ignore_path}'"),
+            )
+            .env(decoy_name("GIT_CONFIG_COUNT"), "1")
+            .env(decoy_name("GIT_CONFIG_KEY_0"), "core.excludesFile")
+            .env(decoy_name("GIT_CONFIG_VALUE_0"), &ignore_path)
+            .output()
+            .expect("run polluted child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "child failed\nstdout: {stdout}\nstderr: {stderr}"
+        );
+
+        assert_eq!(
+            decoy
+                .run_git(["for-each-ref", "--format=%(refname) %(objectname)"])
+                .expect("list decoy refs"),
+            decoy_refs_before,
+            "decoy repository refs changed"
+        );
+        assert_eq!(
+            std::fs::read(&decoy_git_index).expect("read decoy git index"),
+            decoy_index_before,
+            "decoy repository index changed"
+        );
+        assert_eq!(
+            std::fs::read(&decoy_index).expect("read decoy index"),
+            decoy_index_target_before,
+            "decoy GIT_INDEX_FILE was modified"
+        );
+        assert_eq!(
+            directory_files(&decoy.repo_path().join(".git").join("objects")),
+            decoy_objects_before,
+            "decoy repository objects changed"
+        );
+        assert_eq!(
+            std::fs::read_dir(&decoy_objects)
+                .expect("read decoy objects")
+                .count(),
+            0,
+            "decoy GIT_OBJECT_DIRECTORY was written"
+        );
+        assert_eq!(
+            std::fs::read_dir(&decoy_common)
+                .expect("read decoy common")
+                .count(),
+            0,
+            "decoy GIT_COMMON_DIR was written"
+        );
+        assert_eq!(
+            std::fs::read(&decoy_config).expect("read decoy config"),
+            decoy_config_before,
+            "decoy GIT_CONFIG was modified"
+        );
+        assert_eq!(
+            std::fs::read(&decoy_ignore).expect("read decoy ignore file"),
+            decoy_ignore_before,
+            "decoy ignore file was modified"
+        );
+        assert_eq!(
+            std::fs::read_to_string(decoy.repo_path().join("decoy.txt"))
+                .expect("read decoy worktree"),
+            "decoy tracked\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(decoy.repo_path().join("decoy-untracked.txt"))
+                .expect("read decoy worktree"),
+            "decoy untracked\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(real_root.join("real.txt")).expect("read real worktree"),
+            "real tracked\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(real_root.join("real-untracked.txt"))
+                .expect("read real worktree"),
+            "real untracked\n"
         );
     }
 }
