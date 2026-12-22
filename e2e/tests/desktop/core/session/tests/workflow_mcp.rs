@@ -901,7 +901,8 @@ fn cancelled_workflow_does_not_prompt_after_session_new_returns() -> TestResult 
                             .restart(RestartWorkflowRunRequest {
                                 run_id: run.id.clone(),
                             })
-                            .expect_err("startup teardown must block restart");
+                            .err()
+                            .ok_or("startup teardown must block restart")?;
                         assert_eq!(
                             rejected.public_error().code(),
                             "workflow_run_cancel_teardown_pending"
