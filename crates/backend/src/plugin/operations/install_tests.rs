@@ -1,5 +1,7 @@
 //! Covers Hook and pack install outcomes after the host dropped plugin enablement.
 
+mod workflow_import_lifecycle;
+
 use super::Plugins;
 use crate::agent_runtime::{AgentRuntimeSetup, open_agent_runtime};
 use crate::app_event::AppEventHub;
