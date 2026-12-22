@@ -77,7 +77,7 @@ ora-controller --config /absolute/path/controller.json [--single-node]
 }
 ```
 
-可执行文件拒绝没有 `management_tls` 或 endpoint 不是 `https://` 的 cloud 配置，也拒绝 effects URL 不是 `https://` 或路由器不是 `wss://` 的 `substrate`。Cloud 通过客户端证书认证 Controller；每次调用还以 `x-ora-controller-id` metadata 携带 `controller_id`，Cloud 把它记为租约和提交的持有者。通道是惰性连接的，所以 Cloud 不可达只是调用时权威方不可用，而不是启动失败。HTTP/2 keepalive 每 30 秒发一次 PING，10 秒内没有回应就关闭连接，所以悄悄断掉的连接会暴露出来。
+可执行文件拒绝没有 `management_tls` 或 endpoint 不是 `https://` 的 cloud 配置，也拒绝 effects URL 不是 `https://` 或路由器不是 `wss://` 的 `substrate`。Cloud 通过客户端证书认证 Controller；每次调用还以 `x-ora-controller-id` metadata 携带 `controller_id`，并以 `x-ora-controller-instance` 携带本进程启动时生成的随机实例标识，Cloud 把这对值记为租约持有者（提交仍记 `controller_id`）。同一 `controller_id` 的另一个进程不能确认或续期当前租约。通道是惰性连接的，所以 Cloud 不可达只是调用时权威方不可用，而不是启动失败。HTTP/2 keepalive 每 30 秒发一次 PING，10 秒内没有回应就关闭连接，所以悄悄断掉的连接会暴露出来。
 
 ### 租约、认领与派发
 

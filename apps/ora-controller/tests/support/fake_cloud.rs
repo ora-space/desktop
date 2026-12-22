@@ -66,6 +66,8 @@ pub struct State {
     queue: VecDeque<proto::WorkItem>,
     /// Operation identities `ClaimWork` handed out, in claim order.
     pub claimed: Vec<String>,
+    /// The instance metadata presented by each `AcquireLease` call, in call order.
+    pub lease_instances: Vec<String>,
     pub dispatches: Vec<proto::ExecutionRecord>,
     watch: WatchPolicy,
     subscriber: Option<mpsc::Sender<Result<proto::WatchResponse, Status>>>,
@@ -122,6 +124,7 @@ impl FakeCloud {
                 next_epoch: 1,
                 queue: VecDeque::new(),
                 claimed: Vec::new(),
+                lease_instances: Vec::new(),
                 dispatches: Vec::new(),
                 watch: WatchPolicy::Accept,
                 subscriber: None,
@@ -219,6 +222,11 @@ impl FakeCloud {
         self.lock().dispatched()
     }
 
+    /// The Controller process instance named by each lease acquisition, in call order.
+    pub fn lease_instances(&self) -> Vec<String> {
+        self.lock().lease_instances.clone()
+    }
+
     /// Restores a durable dispatch before a replacement Controller reconciles its Node.
     pub fn seed_record(&self, record: proto::ExecutionRecord) {
         self.update(|state| state.dispatches.push(record));
@@ -305,6 +313,16 @@ fn holder<T>(request: &Request<T>) -> String {
         .into()
 }
 
+/// The Controller process instance the adapter declares on every call.
+fn instance<T>(request: &Request<T>) -> String {
+    request
+        .metadata()
+        .get("x-ora-controller-instance")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .into()
+}
+
 #[tonic::async_trait]
 impl ControllerLeaseService for FakeCloud {
     async fn acquire_lease(
@@ -312,8 +330,10 @@ impl ControllerLeaseService for FakeCloud {
         request: Request<proto::AcquireLeaseRequest>,
     ) -> Result<Response<proto::AcquireLeaseResponse>, Status> {
         let holder = holder(&request);
+        let instance = instance(&request);
         let epoch = self.update(|state| {
             state.calls.push(Call::AcquireLease);
+            state.lease_instances.push(instance);
             let epoch = state.next_epoch;
             state.next_epoch += 1;
             state.epoch = Some(epoch);
