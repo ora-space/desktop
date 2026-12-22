@@ -27,6 +27,8 @@ export interface StagedRunNode {
   runId: string;
   nodeId: string;
   roundId: string | null;
+  /** Current blocked attempt, so older reminders cannot match a replacement. */
+  blockedNodeRunId?: string;
 }
 
 interface RunNodeFocusState {

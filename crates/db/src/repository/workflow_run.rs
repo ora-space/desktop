@@ -429,7 +429,7 @@ pub(crate) fn list_node_runs(
     Ok(node_runs)
 }
 
-/// Returns the most recent soft-deleted failed attempt of one `(node_id, iteration)` pair.
+/// Returns the most recent soft-deleted failure at the requested execution position.
 ///
 /// A failure that a later attempt of the same pair already recovered from (an automatic retry
 /// that succeeded) is history, not the previous attempt: a Loop round that follows it must not
@@ -443,19 +443,60 @@ pub(super) fn find_last_failed_attempt(
     run_id: &WorkflowRunId,
     node_id: &str,
     iteration: Option<u32>,
+    scope_id: &ora_domain::WorkflowScopeId,
 ) -> Result<Option<WorkflowNodeRun>, crate::DatabaseError> {
     let mut statement = connection.prepare(
-        "SELECT id, run_id, scope_id, node_id, node_type, session_id, status, input, output, error, payload, iteration,
+        "WITH related_scopes(id) AS (
+             SELECT id FROM workflow_execution_scopes WHERE id = ?6 AND run_id = ?1
+             UNION
+             SELECT historical.id FROM workflow_execution_scopes current_round
+             JOIN workflow_node_runs current_owner ON current_owner.id = current_round.parent_loop_node_run_id
+             JOIN workflow_node_runs retired_owner ON retired_owner.run_id = current_owner.run_id
+                  AND retired_owner.scope_id = current_owner.scope_id
+                  AND retired_owner.node_id = current_owner.node_id
+                  AND retired_owner.is_deleted = 1
+                  AND retired_owner.created_at <= current_owner.created_at
+             JOIN workflow_execution_scopes historical ON historical.parent_loop_node_run_id = retired_owner.id
+                  AND historical.round_index = current_round.round_index
+             WHERE current_round.id = ?6 AND current_round.run_id = ?1
+         ), live_position(id, payload, container_attempt) AS (
+             SELECT live.id, live.payload, binding.container_attempt FROM workflow_node_runs live
+             LEFT JOIN workflow_debug_attempts binding ON binding.node_run_id = live.id
+             WHERE live.run_id = ?1 AND live.node_id = ?2 AND live.scope_id = ?6
+                   AND live.iteration IS ?4 AND live.is_deleted = 0
+         ), related_owners(id) AS (
+             SELECT container_attempt FROM live_position
+             UNION
+             SELECT prior.id FROM live_position
+             JOIN workflow_node_runs current_owner ON current_owner.id = live_position.container_attempt
+             JOIN workflow_node_runs prior ON prior.run_id = current_owner.run_id
+                  AND prior.scope_id = current_owner.scope_id AND prior.node_id = current_owner.node_id
+                  AND prior.is_deleted = 1 AND prior.created_at <= current_owner.created_at
+         ), direct_chain(id, ordinal) AS (
+             SELECT chain.value, chain.key FROM live_position,
+                  json_each(CASE WHEN json_valid(live_position.payload) THEN
+                      CASE WHEN json_type(live_position.payload, '$.retry_chain') = 'array'
+                           THEN json_extract(live_position.payload, '$.retry_chain') END END) chain
+         ), eligible_attempts AS (
+             SELECT n.* FROM workflow_node_runs n
+             LEFT JOIN workflow_debug_attempts binding ON binding.node_run_id = n.id
+             WHERE n.run_id = ?1 AND n.node_id = ?2 AND n.iteration IS ?4
+               AND n.scope_id IN (SELECT id FROM related_scopes)
+               AND (?4 IS NULL OR NOT EXISTS (SELECT 1 FROM live_position)
+                    OR binding.container_attempt IN (SELECT id FROM related_owners)
+                    OR (binding.container_attempt IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM related_owners WHERE id IS NOT NULL)))
+         )
+         SELECT id, run_id, scope_id, node_id, node_type, session_id, status, input, output, error, payload, iteration,
                 started_at, finished_at, created_at, updated_at, is_deleted
-         FROM workflow_node_runs failed
-         WHERE run_id = ?1 AND node_id = ?2 AND is_deleted = 1 AND status = ?3 AND iteration IS ?4
+         FROM eligible_attempts failed
+         WHERE is_deleted = 1 AND status = ?3
            AND started_at IS NOT NULL
-           AND NOT EXISTS (
-               SELECT 1 FROM workflow_node_runs later
-               WHERE later.run_id = failed.run_id AND later.node_id = failed.node_id
-                 AND later.iteration IS failed.iteration AND later.status = ?5
-                 AND later.created_at >= failed.created_at)
-         ORDER BY created_at DESC, id DESC
+           AND (id IN (SELECT id FROM direct_chain) OR NOT EXISTS (
+               SELECT 1 FROM eligible_attempts later WHERE later.status = ?5
+                 AND later.created_at >= failed.created_at))
+         ORDER BY COALESCE((SELECT MAX(ordinal) FROM direct_chain WHERE direct_chain.id = failed.id), -1) DESC,
+                  created_at DESC, id DESC
          LIMIT 1",
     )?;
     let mut rows = statement.query(params![
@@ -464,6 +505,7 @@ pub(super) fn find_last_failed_attempt(
         WorkflowNodeStatus::Failed.database_value(),
         iteration,
         WorkflowNodeStatus::Succeeded.database_value(),
+        scope_id.as_ref(),
     ])?;
     match rows.next()? {
         Some(row) => Ok(Some(map_node_run_row(row)?)),

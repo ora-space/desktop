@@ -268,6 +268,7 @@ pub(super) fn advance(
                         Some(super::retry::RETRY_ABANDONED),
                         now,
                     )?;
+                    super::blocked_retry::preserve_scope_candidates(&transaction, scope_id.as_ref())?;
                     transaction.execute(
                         "UPDATE workflow_node_runs SET status = ?2, error = ?3,
                                 finished_at = ?4, updated_at = ?4
@@ -302,6 +303,9 @@ pub(super) fn advance(
                             now,
                         ],
                     )?;
+                    if changed > 0 {
+                        super::blocked_retry::settle_blocked_agents(&transaction, &run_id, now)?;
+                    }
                     RunTransition::from_changed_rows(changed)
                 }
             };

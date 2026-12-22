@@ -471,6 +471,59 @@ describe("attention reminders", () => {
       nodeId: "review",
     });
   });
+  it.each([
+    {
+      nodeId: "fixer",
+      nodeRunId: "node-run-fixer-1",
+      round: { kind: "loop", roundId: "round-1" },
+      makeHandlers: loopHandlers,
+    },
+    {
+      nodeId: "fix",
+      nodeRunId: "node-run-fix-0",
+      round: { kind: "iteration", iteration: 0 },
+      makeHandlers: iterationHandlers,
+    },
+  ] as const)(
+    "opens the original blocked container position for $nodeRunId",
+    async ({ nodeId, nodeRunId, round, makeHandlers }) => {
+      const fact = nodeFact("node_task_blocked", nodeId);
+      const reminder = await remind(
+        {
+          ...fact,
+          target: { kind: "workflow_node", runId: "run-1", nodeId, nodeRunId },
+        },
+        makeHandlers(),
+      );
+      expect(await reminder!.open(onlyClick)).toBe(true);
+      expect(useRunNodeFocusStore.getState().request).toEqual({
+        runId: "run-1",
+        view: "node",
+        nodeId,
+        round,
+      });
+    },
+  );
+
+  it("opens a retired task verdict notification on the run result instead of a newer attempt", async () => {
+    const fact = nodeFact("node_task_blocked", "review");
+    const reminder = await remind({
+      ...fact,
+      target: {
+        kind: "workflow_node",
+        runId: "run-1",
+        nodeId: "review",
+        nodeRunId: "old-attempt",
+      },
+    });
+    expect(reminder?.target).toBe("node:run-1:review:old-attempt");
+    expect(await reminder!.open(onlyClick)).toBe(true);
+    expect(useRunNodeFocusStore.getState().request).toEqual({
+      runId: "run-1",
+      view: "result",
+    });
+  });
+
   it("presents distinct blocked nodes without leaking verdict content and opens the correct node", async () => {
     const base = handlers();
     const graph = JSON.parse(GRAPH);

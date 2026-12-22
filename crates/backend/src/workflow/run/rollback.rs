@@ -156,11 +156,21 @@ pub(super) fn plan_rollback(
             )
         })
         .collect();
-    let blocked_agent_rollback = failed_rows.iter().any(|row| {
-        row.node_type == "agent"
-            && BlockedTaskVerdict::from_payload(row.payload.as_deref()).is_some()
-    });
     let earlier_attempts = load_earlier_attempts(pool, run_id, &failed_rows)?;
+    // A manual retry can end with an ordinary failure while the earlier blocked candidate
+    // remains part of its rollback unit. Inspect only the actual chains being rolled back.
+    let blocked_agent_rollback = failed_rows
+        .iter()
+        .copied()
+        .chain(
+            chain::chain_ids(failed_rows.iter().copied())
+                .iter()
+                .filter_map(|id| earlier_attempts.get(id)),
+        )
+        .any(|row| {
+            row.node_type == "agent"
+                && BlockedTaskVerdict::from_payload(row.payload.as_deref()).is_some()
+        });
     let mut failed: Vec<FailedNodeCheckpoint> = failed_rows
         .into_iter()
         .map(|node_run| {

@@ -448,6 +448,7 @@ mod tests {
                     target: AttentionTarget::WorkflowNode {
                         run_id: run_id.clone(),
                         node_id: "agent".to_string(),
+                        node_run_id: Some(row.id.to_string()),
                     },
                     kind: AttentionKind::NodeAwaitingInput,
                 }]
@@ -470,6 +471,7 @@ mod tests {
                     target: AttentionTarget::WorkflowNode {
                         run_id,
                         node_id: "agent".to_string(),
+                        node_run_id: Some(row.id.to_string()),
                     },
                     kind: AttentionKind::NodeParkedAbnormally,
                 }]
@@ -493,6 +495,7 @@ mod tests {
                     target: AttentionTarget::WorkflowNode {
                         run_id,
                         node_id: "agent".to_string(),
+                        node_run_id: Some(row.id.to_string()),
                     },
                     kind: AttentionKind::NodeAwaitingInput,
                 }]
@@ -527,6 +530,7 @@ mod tests {
                                 target: AttentionTarget::WorkflowNode {
                                     run_id,
                                     node_id: "agent".to_string(),
+                                    node_run_id: Some(row.id.to_string()),
                                 },
                                 kind: AttentionKind::NodeAwaitingInput,
                             },
@@ -792,6 +796,7 @@ mod tests {
                     target: AttentionTarget::WorkflowNode {
                         run_id: run.to_string(),
                         node_id: blocked.node_id.clone(),
+                        node_run_id: Some(blocked.id.to_string()),
                     },
                     kind: AttentionKind::NodeTaskBlocked,
                 }]

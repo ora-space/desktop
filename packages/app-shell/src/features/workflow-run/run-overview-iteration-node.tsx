@@ -71,11 +71,13 @@ export function RunOverviewIterationNode({
         tone.ring,
         focused && "shadow-md ring-2",
         state.status === "running" && "ring-sky-500/35 theater-live-breathe",
-        state.status === "awaiting_input" &&
+        (state.status === "awaiting_input" ||
+          state.status === "task_blocked") &&
           "ring-amber-500/35 theater-live-breathe-amber",
         peerActive &&
           state.status !== "running" &&
           state.status !== "awaiting_input" &&
+          state.status !== "task_blocked" &&
           "ring-sky-500/20",
       )}
     >

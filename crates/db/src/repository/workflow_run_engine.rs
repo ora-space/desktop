@@ -34,6 +34,7 @@ mod resume;
 mod retry;
 mod scoped_node;
 mod snapshot_switch;
+mod task_block_position;
 pub use snapshot_switch::SnapshotResumeBasis;
 
 use super::workflow_run::map_run_row;
@@ -59,6 +60,22 @@ impl SqliteWorkflowRunEngineRepository {
     /// Builds an engine repository from the shared repository pool.
     pub fn new(pool: RepositoryPool) -> Self {
         Self { pool }
+    }
+
+    /// Closes invalid pending recovery facts even when no ordinary attempt was generating.
+    pub fn fail_invalid_pending_run(
+        &self,
+        run_id: &WorkflowRunId,
+        now: i64,
+    ) -> Result<(), RepositoryError> {
+        self.pool
+            .with_connection_mut(|connection| {
+                let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
+                failure_detail::fail_invalid_pending_run(&transaction, run_id, now)?;
+                transaction.commit()?;
+                Ok(())
+            })
+            .map_err(engine_repository_error_from_database)
     }
 
     /// Runs the same recovery and compatibility checks for preview and commit. Only a commit
@@ -305,11 +322,12 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         run_id: &WorkflowRunId,
         node_id: &str,
         iteration: Option<u32>,
+        scope_id: &WorkflowScopeId,
     ) -> Result<Option<WorkflowNodeRun>, RepositoryError> {
         self.pool
             .with_connection(|connection| {
                 super::workflow_run::find_last_failed_attempt(
-                    connection, run_id, node_id, iteration,
+                    connection, run_id, node_id, iteration, scope_id,
                 )
             })
             .map_err(engine_repository_error_from_database)
@@ -744,6 +762,11 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
                             retry::RETRY_WAIT_PATH,
                         ],
                     )?;
+                    if let Some(row) = super::workflow_run::find_node_run_by_id(&transaction, node_run_id)? {
+                        if row.status == WorkflowNodeStatus::Failed {
+                            blocked_retry::cancel_failed_iteration_candidates(&transaction, &row, now)?;
+                        }
+                    }
                 }
                 transaction.execute(
                     "UPDATE sessions SET status = ?2, updated_at = ?3

@@ -176,6 +176,12 @@ pub(crate) fn claim_node_for_completion(
     }
     if BlockedTaskVerdict::from_payload(node_run.payload.as_deref()).is_some() {
         ensure_debug_inactive(pool, run_id)?;
+        if !repository
+            .active_task_block_position(&attempt)
+            .map_err(repository_error)?
+        {
+            return Err(rejected().into());
+        }
         if observed.is_none()
             || approval.confirm_initial_turn
             || approval.confirm_agent_completion.is_some()
@@ -270,6 +276,15 @@ pub(crate) fn revalidate_completion(
         })?;
     if BlockedTaskVerdict::from_payload(node_run.payload.as_deref()).is_some() {
         ensure_debug_inactive(pool, run_id)?;
+        if !repository
+            .active_task_block_position(node_run_id)
+            .map_err(repository_error)?
+        {
+            return Err(ApplicationError::WorkflowNodeNotAwaitingInput {
+                node_id: node_id.to_string(),
+            }
+            .into());
+        }
     }
     if context.run.status != WorkflowRunStatus::Running
         || &node_run.run_id != run_id
@@ -330,19 +345,24 @@ pub(crate) fn prepare_completion(
         }
         .into());
     }
-    // Defensive: a `Pending` node run can only be produced by an interactive node, but the
-    // completion contract also requires the frozen graph to declare it interactive.
+    if let Some(verdict) = BlockedTaskVerdict::from_payload(node_run.payload.as_deref()) {
+        if !repository
+            .active_task_block_position(attempt)
+            .map_err(repository_error)?
+        {
+            return Err(ApplicationError::WorkflowNodeNotAwaitingInput {
+                node_id: node_run.node_id,
+            }
+            .into());
+        }
+        return prepare_blocked_completion(node_run, approval, verdict);
+    }
+    // Ordinary interactive completion still needs the frozen graph's declaration.
     let graph = WorkflowGraph::parse(&context.graph_json)
         .map_err(ApplicationError::WorkflowRunGraphParse)?;
     let agent_config = graph
         .execution_node(&node_run.node_id)
         .and_then(|node| node.agent_config.as_ref());
-    if agent_config
-        .is_some_and(|config| !config.interactive && config.failure_block_criteria.is_some())
-        && let Some(verdict) = BlockedTaskVerdict::from_payload(node_run.payload.as_deref())
-    {
-        return prepare_blocked_completion(node_run, approval, verdict);
-    }
     let interactive = agent_config.is_some_and(|config| config.interactive);
     if !interactive {
         return Err(ApplicationError::WorkflowNodeNotAwaitingInput {

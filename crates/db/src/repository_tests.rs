@@ -1777,7 +1777,12 @@ fn find_last_failed_attempt_returns_the_latest_soft_deleted_failure() {
     );
 
     let latest = engine_repository
-        .find_last_failed_attempt(&run_id, "review", None)
+        .find_last_failed_attempt(
+            &run_id,
+            "review",
+            /*iteration*/ None,
+            &ora_domain::WorkflowScopeId::new(format!("root:{run_id}")),
+        )
         .unwrap()
         .expect("soft-deleted failure");
     let parsed: serde_json::Value =
@@ -1822,7 +1827,12 @@ fn find_last_failed_attempt_returns_the_latest_soft_deleted_failure() {
         .unwrap();
     assert_eq!(
         engine_repository
-            .find_last_failed_attempt(&run_id, "ok", None)
+            .find_last_failed_attempt(
+                &run_id,
+                "ok",
+                /*iteration*/ None,
+                &ora_domain::WorkflowScopeId::new(format!("root:{run_id}"))
+            )
             .unwrap(),
         None
     );
@@ -1837,7 +1847,12 @@ fn find_last_failed_attempt_returns_the_latest_soft_deleted_failure() {
         .unwrap();
     assert_eq!(
         engine_repository
-            .find_last_failed_attempt(&run_id, "live", None)
+            .find_last_failed_attempt(
+                &run_id,
+                "live",
+                /*iteration*/ None,
+                &ora_domain::WorkflowScopeId::new(format!("root:{run_id}"))
+            )
             .unwrap(),
         None
     );
@@ -1975,11 +1990,21 @@ fn deleted_attempt_count_is_scoped_by_node_id_and_iteration() {
         .resume_from_failure(&run_id, &["fix".to_string()], 110)
         .unwrap();
     let round0 = engine_repository
-        .find_last_failed_attempt(&run_id, "fix", Some(0))
+        .find_last_failed_attempt(
+            &run_id,
+            "fix",
+            Some(0),
+            &ora_domain::WorkflowScopeId::new(format!("root:{run_id}")),
+        )
         .unwrap()
         .expect("round 0");
     let round1 = engine_repository
-        .find_last_failed_attempt(&run_id, "fix", Some(1))
+        .find_last_failed_attempt(
+            &run_id,
+            "fix",
+            Some(1),
+            &ora_domain::WorkflowScopeId::new(format!("root:{run_id}")),
+        )
         .unwrap()
         .expect("round 1");
     let parsed0: serde_json::Value =
@@ -1992,7 +2017,12 @@ fn deleted_attempt_count_is_scoped_by_node_id_and_iteration() {
     assert_eq!(round1.iteration, Some(1));
     assert_eq!(
         engine_repository
-            .find_last_failed_attempt(&run_id, "fix", None)
+            .find_last_failed_attempt(
+                &run_id,
+                "fix",
+                /*iteration*/ None,
+                &ora_domain::WorkflowScopeId::new(format!("root:{run_id}"))
+            )
             .unwrap(),
         None
     );
@@ -3047,5 +3077,216 @@ fn shared_worktree_attempts_span_the_workspace_and_exclude_other_workspaces() {
     assert!(
         !ids.contains(&"nr-elsewhere".to_string()),
         "another workspace's run must stay out: {ids:?}"
+    );
+}
+
+/// Scoped verdict retry keeps the item's position and a failed sibling retires both parked and late verdicts.
+#[test]
+fn foreach_task_block_retry_and_failed_sibling_settle_only_current_item() {
+    use ora_application::FailurePropagation;
+    use serde_json::json;
+
+    for park_first in [true, false] {
+        let (temp, pool) = bootstrapped_pool();
+        let run = seed_run(
+            &temp,
+            &pool,
+            WorkflowRunStatus::Running,
+            Some(serde_json::to_string(&WorkflowRunPayload::default()).unwrap()),
+            None,
+            Some(20),
+            None,
+        );
+        let graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start","inputVariables":[{"name":"prs","valueType":"array[object]"}]}},
+                {"id":"iter","data":{"kind":"iteration","iterationConfig":{"iteratorSelector":["start","prs"],"collectSelector":["fix","output"]}}},
+                {"id":"fix","parentId":"iter","data":{"kind":"agent","agentConfig":{"schemaVersion":8,"executor":{"agentCli":"c","modelId":"m"},"prompt":"fix","failureBlock":{"criteria":"checks pass"}}}},
+                {"id":"sibling","parentId":"iter","data":{"kind":"agent","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"sibling"}}},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[{"source":"start","target":"iter"},{"source":"iter","target":"fix"},{"source":"iter","target":"sibling"},{"source":"iter","target":"out"}]
+        });
+        assert!(ora_application::WorkflowGraph::parse(&graph.to_string()).is_ok());
+        pool.with_connection(|db| {
+            db.execute(
+                "UPDATE workflow_snapshots SET graph=?1 WHERE id='snapshot-1'",
+                [graph.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        let scope = ora_domain::WorkflowScopeId::new(format!("root:{run}"));
+        let node = |name: &str, kind: &str, iteration| NodeRunToStart {
+            id: WorkflowNodeRunId::new(name),
+            scope_id: scope.clone(),
+            node_id: name.to_owned(),
+            node_type: kind.to_owned(),
+            input: None,
+            iteration,
+        };
+        repository
+            .start_ready_nodes(
+                &run,
+                &[
+                    node("iter", "iteration", None),
+                    node("fix", "agent", Some(0)),
+                    node("sibling", "agent", Some(0)),
+                ],
+                21,
+            )
+            .unwrap();
+        let fix = WorkflowNodeRunId::new("fix");
+        let next = WorkflowNodeRunId::new("fix-retry");
+        let candidate = json!({"taskVerdict":{"status":"failed","reason":"checks failed"}, "blockedOutcome":{"output":"candidate","structuredOutput":null,"stopReason":"completed","outputContractSatisfied":true,"fileChanges":[]}});
+        repository.park_node_run(&fix, &candidate, 22).unwrap();
+        assert!(repository.active_task_block_position(&fix).unwrap());
+        let retry = repository
+            .retry_blocked_agent(&run, &fix, &next, Some("fix it"), 23)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (retry.scope_id, retry.iteration, retry.status),
+            (scope, Some(0), WorkflowNodeStatus::Running)
+        );
+        if park_first {
+            repository.park_node_run(&next, &candidate, 24).unwrap();
+        }
+        repository
+            .fail_node(
+                &WorkflowNodeRunId::new("sibling"),
+                NodeFailure::new(NodeFailureKind::Session, "failed"),
+                FailurePropagation::Composite,
+                25,
+            )
+            .unwrap();
+        if !park_first {
+            repository.park_node_run(&next, &candidate, 26).unwrap();
+        }
+        let retired = repository.find_node_run_by_id(&next).unwrap().unwrap();
+        assert_eq!(retired.status, WorkflowNodeStatus::Cancelled);
+        assert!(!repository.active_task_block_position(&next).unwrap());
+        assert_eq!(
+            repository
+                .find_node_run_by_id(&WorkflowNodeRunId::new("iter"))
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Running
+        );
+        assert!(
+            repository
+                .retry_blocked_agent(&run, &next, &WorkflowNodeRunId::new("stale"), None, 27)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+/// An early exit fences the exact round and preserves its blocked sibling even after callback races.
+#[test]
+fn while_task_block_retry_and_loop_exit_preserve_candidate() {
+    use ora_application::{LoopRoundAdvance, LoopRoundExecutionState, LoopRoundToStart};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    let (temp, pool) = bootstrapped_pool();
+    let run = seed_run(
+        &temp,
+        &pool,
+        WorkflowRunStatus::Running,
+        Some(serde_json::to_string(&WorkflowRunPayload::default()).unwrap()),
+        None,
+        Some(20),
+        None,
+    );
+    let graph = json!({"schemaVersion":2,"nodes":[
+        {"id":"start","data":{"kind":"start"}},
+        {"id":"loop","data":{"kind":"loop","loopConfig":{"maxIterations":5,"variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":""},"feedback":["writer","output"]}],"until":{"logic":"and","conditions":[{"variableSelector":["writer","output"],"operator":"equals","value":"done"}]},"outputs":[{"name":"result","variableSelector":["writer","output"]}]}}},
+        {"id":"entry","parentId":"loop","data":{"kind":"start","containerId":"loop"}},
+        {"id":"writer","data":{"kind":"agent","containerId":"loop","agentConfig":{"schemaVersion":8,"executor":{"agentCli":"claude","modelId":"model"},"prompt":"Write","failureBlock":{"criteria":"done"}}}},
+        {"id":"leave","data":{"kind":"loopExit","containerId":"loop"}}
+    ],"edges":[{"source":"start","target":"loop"},{"source":"entry","target":"writer"},{"source":"entry","target":"leave"}]});
+    assert!(ora_application::WorkflowGraph::parse(&graph.to_string()).is_ok());
+    pool.with_connection(|db| {
+        db.execute(
+            "UPDATE workflow_snapshots SET graph=?1 WHERE id='snapshot-1'",
+            [graph.to_string()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    let root = ora_domain::WorkflowScopeId::new(format!("root:{run}"));
+    let round = ora_domain::WorkflowScopeId::new("round-1");
+    let node = |name: &str, kind: &str, scope: ora_domain::WorkflowScopeId| NodeRunToStart {
+        id: WorkflowNodeRunId::new(name),
+        scope_id: scope,
+        node_id: name.into(),
+        node_type: kind.into(),
+        input: None,
+        iteration: None,
+    };
+    repository
+        .start_ready_nodes(&run, &[node("loop", "loop", root)], 21)
+        .unwrap();
+    repository
+        .start_loop_round(
+            &run,
+            &LoopRoundToStart {
+                id: round.clone(),
+                parent_loop_node_run_id: WorkflowNodeRunId::new("loop"),
+                round_index: 1,
+                state: serde_json::to_string(&LoopRoundExecutionState::default()).unwrap(),
+                start_node_run: node("entry", "start", round.clone()),
+            },
+            22,
+        )
+        .unwrap();
+    repository
+        .start_scope_ready_nodes(
+            &round,
+            &[
+                node("writer", "agent", round.clone()),
+                node("leave", "loopExit", round.clone()),
+            ],
+            23,
+        )
+        .unwrap();
+    let writer = WorkflowNodeRunId::new("writer");
+    let next = WorkflowNodeRunId::new("writer-retry");
+    let candidate = json!({"taskVerdict":{"status":"missing"},"blockedOutcome":{"output":"candidate","structuredOutput":null,"stopReason":"completed","outputContractSatisfied":true,"fileChanges":[{"path":"file.txt","additions":1,"deletions":0}]}});
+    repository.park_node_run(&writer, &candidate, 24).unwrap();
+    assert!(repository.active_task_block_position(&writer).unwrap());
+    let retry = repository
+        .retry_blocked_agent(&run, &writer, &next, None, 25)
+        .unwrap()
+        .unwrap();
+    assert_eq!((retry.scope_id, retry.iteration), (round.clone(), None));
+    repository.park_node_run(&next, &candidate, 26).unwrap();
+    repository
+        .advance_loop_round(
+            &round,
+            &LoopRoundAdvance::RequestExit {
+                node_run_id: WorkflowNodeRunId::new("leave"),
+                result: Ok(BTreeMap::new()),
+            },
+            27,
+        )
+        .unwrap();
+    let cancelled = repository.find_node_run_by_id(&next).unwrap().unwrap();
+    assert_eq!(cancelled.status, WorkflowNodeStatus::Cancelled);
+    let payload: serde_json::Value =
+        serde_json::from_str(cancelled.payload.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        payload["file_changes"],
+        candidate["blockedOutcome"]["fileChanges"]
+    );
+    assert!(!repository.active_task_block_position(&next).unwrap());
+    assert!(
+        repository
+            .retry_blocked_agent(&run, &next, &WorkflowNodeRunId::new("stale"), None, 28)
+            .unwrap()
+            .is_none()
     );
 }

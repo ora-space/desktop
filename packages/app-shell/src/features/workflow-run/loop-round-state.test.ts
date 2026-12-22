@@ -117,6 +117,14 @@ function createRun(): GraphWorkflowRun {
 }
 
 describe("Loop round state projection", () => {
+  it("shows a running coordination scope with a parked member as waiting", () => {
+    const run = createRun();
+    const round = run.rounds![1];
+    round.status = "running";
+    round.nodeStates.writer = { status: "task_blocked" };
+    expect(loopRoundOutcome(run, round)).toBe("workflowRun.loopView.waiting");
+  });
+
   it("distinguishes budget exhaustion from a met condition only on the last round", () => {
     const run = createRun();
     run.nodeStates.loop = {

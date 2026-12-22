@@ -95,6 +95,10 @@ impl NodeExecutor for SharedNodeExecutor {
 /// The backend session driver invokes this when an agent node's session finishes; callbacks MUST
 /// be routed through the run's serial executor so state transitions stay serial.
 pub trait WorkflowRunCallback: Send + Sync {
+    /// Advances the run after a task verdict settles outside the engine's completion path.
+    /// A doomed foreach item may have just lost its last in-flight member.
+    fn advance_after_task_verdict(&self, _run_id: &WorkflowRunId) {}
+
     /// Acknowledges scoped cleanup after workers have stopped, under the run's serial gate.
     fn finish_loop_exit(
         &self,

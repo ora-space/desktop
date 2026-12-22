@@ -196,7 +196,7 @@ fn record_injection_like_executor(
     let payload = run_payload(pool, run_id);
     let live_row = live(&live_nodes(pool, run_id), node_id).clone();
     let previous = repository(pool)
-        .find_last_failed_attempt(run_id, node_id, live_row.iteration)
+        .find_last_failed_attempt(run_id, node_id, live_row.iteration, &live_row.scope_id)
         .unwrap();
     let injected = previous_failure_for_injection(payload.inject_last_failure, previous.as_ref());
     if let Some(previous) = injected.as_ref() {
@@ -306,7 +306,12 @@ fn third_resume_attempt_injects_the_second_failure() {
         assert!(block.contains("second-bad-json"), "{block}");
         assert!(!block.contains("first-bad-json"), "{block}");
         let previous = repository(&pool)
-            .find_last_failed_attempt(&run_id, "c", None)
+            .find_last_failed_attempt(
+                &run_id,
+                "c",
+                /*iteration*/ None,
+                &live(&live_nodes(&pool, &run_id), "c").scope_id,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -352,7 +357,12 @@ fn inject_last_failure_false_skips_the_prompt_block_and_payload_key() {
         let parsed = parse_payload(live_c.payload.as_deref());
         assert_eq!(parsed.get("injected_failure_context"), None);
         let previous = repository(&pool)
-            .find_last_failed_attempt(&run_id, "c", None)
+            .find_last_failed_attempt(
+                &run_id,
+                "c",
+                /*iteration*/ None,
+                &live(&live_nodes(&pool, &run_id), "c").scope_id,
+            )
             .unwrap();
         let prompt = assembled_prompt(
             LINEAR_GRAPH,
@@ -428,7 +438,12 @@ fn prompt_template_failure_is_not_injected_after_snapshot_switch() {
         .unwrap();
         engine.resume(&run_id).unwrap();
         let previous = repository(&pool)
-            .find_last_failed_attempt(&run_id, "c", None)
+            .find_last_failed_attempt(
+                &run_id,
+                "c",
+                /*iteration*/ None,
+                &live(&live_nodes(&pool, &run_id), "c").scope_id,
+            )
             .unwrap();
         assert_eq!(
             parse_payload(previous.as_ref().unwrap().payload.as_deref())["error_detail"]["kind"],

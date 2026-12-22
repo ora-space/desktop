@@ -172,6 +172,60 @@ fn orphan_restart_preserves_blocked_agent_candidate_files_for_rollback() {
     );
 }
 
+/// A manually replaced verdict attempt remains part of the later technical failure's rollback
+/// unit. Its shared diff must still use the conservative same-tick sibling ownership guard.
+#[test]
+fn retired_blocked_candidate_keeps_shared_rollback_guard_after_technical_failure() {
+    let mut config = retry(false, 0, 0);
+    config["schemaVersion"] = serde_json::json!(5);
+    config["failureBlock"] = serde_json::json!({"criteria":"checks pass"});
+    let h = Harness::start(&siblings(config, serde_json::json!({})));
+    let root = seeded_workspace(&h);
+    let first = h.running("a");
+    let sibling = h.running("b");
+    checkpoint(&h, &root, &first);
+    write(&root, "f1.txt", "sibling and candidate share this path\n");
+    h.complete(&sibling.id, "done", first.started_at.unwrap());
+    let repository = h.repository();
+    repository
+        .park_node_run(
+            &first.id,
+            &serde_json::json!({
+                "taskVerdict":{"status":"failed"},
+                "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,
+                    "stopReason":"end_turn","fileChanges":changed("f1.txt")}
+            }),
+            50,
+        )
+        .unwrap();
+    let replacement = repository
+        .retry_blocked_agent(
+            &h.run_id,
+            &first.id,
+            &ora_domain::WorkflowNodeRunId::new("manual-retry"),
+            /*additional_prompt*/ None,
+            60,
+        )
+        .unwrap()
+        .unwrap();
+    h.engine
+        .dispatch_blocked_retry(&h.run_id, &replacement)
+        .unwrap();
+    checkpoint(&h, &root, &replacement);
+    h.fail_with(
+        &replacement.id,
+        session_failure("later technical failure", "f2.txt"),
+        70,
+    );
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
+    assert!(!plan.node_files_available());
+    assert!(!plan.checkpoint_available);
+    assert_eq!(
+        read(&root, "f1.txt"),
+        "sibling and candidate share this path\n"
+    );
+}
+
 /// Equal dispatch timestamps cannot order asynchronously captured checkpoints for a shared path.
 #[test]
 fn overlapping_blocked_checkpoints_refuse_ambiguous_node_file_rollback() {

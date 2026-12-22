@@ -114,6 +114,7 @@ pub(crate) fn parked_node_attention(
             target: AttentionTarget::WorkflowNode {
                 run_id: node_run.run_id.to_string(),
                 node_id: node_run.node_id.clone(),
+                node_run_id: Some(node_run.id.to_string()),
             },
             kind: AttentionKind::NodeTaskBlocked,
         };
@@ -149,6 +150,7 @@ pub(crate) fn parked_node_attention(
         target: AttentionTarget::WorkflowNode {
             run_id: node_run.run_id.to_string(),
             node_id: node_run.node_id.clone(),
+            node_run_id: Some(node_run.id.to_string()),
         },
         kind,
     }

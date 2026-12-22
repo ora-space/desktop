@@ -1,0 +1,214 @@
+//! Admission for a task-blocked attempt at its persisted execution position.
+
+use super::*;
+use crate::{DatabaseError, repository::workflow_run::find_node_run_by_id};
+use ora_application::{BlockedTaskOutcome, BlockedTaskVerdict, WorkflowGraph};
+use rusqlite::Connection;
+
+/// Identifies the owning foreach item when a failed or parked node is in a region.
+pub(super) struct IterationPosition {
+    pub owner: String,
+    pub index: u32,
+    pub members: Vec<String>,
+}
+
+/// Loads the effective graph for this exact attempt, including an applied debug revision.
+fn effective_graph(
+    db: &Connection,
+    row: &WorkflowNodeRun,
+) -> Result<Option<WorkflowGraph>, DatabaseError> {
+    match crate::workflow_debug::revised_graph_at(db, row.run_id.as_ref(), row.id.as_ref()) {
+        Ok(Some(graph)) => return Ok(Some(graph)),
+        Ok(None) => {}
+        Err(DatabaseError::WorkflowDebug(_) | DatabaseError::CorruptWorkflowRunState(_)) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    }
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT s.graph FROM workflow_runs r JOIN workflow_snapshots s ON s.id=r.snapshot_id
+         WHERE r.id=?1 AND r.is_deleted=0 AND s.is_deleted=0",
+            [row.run_id.as_ref()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.and_then(|raw| WorkflowGraph::parse(&raw).ok()))
+}
+
+/// Resolves the region owner and exact iteration from persisted node ownership.
+pub(super) fn iteration_position(
+    db: &Connection,
+    row: &WorkflowNodeRun,
+) -> Result<Option<IterationPosition>, DatabaseError> {
+    if row.iteration.is_none() {
+        return Ok(None);
+    }
+    let Some(graph) = effective_graph(db, row)? else {
+        return Ok(None);
+    };
+    Ok(iteration_position_in_graph(&graph, row))
+}
+
+/// Uses already resolved graph ownership without reparsing the attempt revision.
+fn iteration_position_in_graph(
+    graph: &WorkflowGraph,
+    row: &WorkflowNodeRun,
+) -> Option<IterationPosition> {
+    let index = row.iteration?;
+    let owner = graph.region_owner(&row.node_id)?;
+    let region = graph.region(owner)?;
+    Some(IterationPosition {
+        owner: owner.to_owned(),
+        index,
+        members: region.member_ids.iter().cloned().collect(),
+    })
+}
+
+/// A live iteration member with an unhandled failed sibling has no valid task-wait destination.
+pub(super) fn iteration_has_failed(
+    db: &Connection,
+    row: &WorkflowNodeRun,
+    position: &IterationPosition,
+) -> Result<bool, DatabaseError> {
+    let members = serde_json::to_string(&position.members)?;
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow_node_runs n WHERE n.scope_id=?1 AND n.iteration=?2
+          AND n.node_id IN (SELECT value FROM json_each(?3)) AND n.is_deleted=0 AND n.status=?4
+          AND NOT EXISTS(SELECT 1 FROM workflow_debug_attempts a, workflow_debug_attempts b
+              WHERE a.node_run_id=?5 AND b.node_run_id=n.id AND a.container_attempt IS NOT NULL
+                AND b.container_attempt IS NOT NULL AND a.container_attempt<>b.container_attempt))",
+        params![
+            row.scope_id.as_ref(),
+            position.index,
+            members,
+            WorkflowNodeStatus::Failed.database_value(),
+            row.id.as_ref()
+        ],
+        |r| r.get(0),
+    )?)
+}
+
+/// Proves live task-blocking ownership without publishing any output or changing the position.
+pub(super) fn active_position(
+    db: &Connection,
+    row: &WorkflowNodeRun,
+) -> Result<bool, DatabaseError> {
+    let Some(graph) = effective_graph(db, row)? else {
+        return Ok(false);
+    };
+    if !graph
+        .execution_node(&row.node_id)
+        .and_then(|node| node.agent_config.as_ref())
+        .is_some_and(|config| !config.interactive && config.failure_block_criteria.is_some())
+    {
+        return Ok(false);
+    }
+    let Some((root, payload, parent, state, scope_status)) = db
+        .query_row(
+            "SELECT root.scope_id, r.payload, s.parent_loop_node_run_id, s.state,s.status
+         FROM workflow_runs r JOIN workflow_run_root_scopes root ON root.run_id=r.id
+         JOIN workflow_execution_scopes s ON s.id=?2 AND s.run_id=r.id
+         JOIN workflows w ON w.id=r.workflow_id AND w.is_deleted=0
+         WHERE r.id=?1 AND r.run_status=?3 AND r.is_deleted=0",
+            params![
+                row.run_id.as_ref(),
+                row.scope_id.as_ref(),
+                WorkflowRunStatus::Running.database_value()
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    if row.scope_id.as_ref() == root {
+        if row.iteration.is_none() {
+            return Ok(parent.is_none()
+                && graph.region_owner(&row.node_id).is_none()
+                && graph.loop_owner(&row.node_id).is_none());
+        }
+        let Some(position) = iteration_position_in_graph(&graph, row) else {
+            return Ok(false);
+        };
+        if parent.is_some() || iteration_has_failed(db, row, &position)? {
+            return Ok(false);
+        }
+        let Some(payload) =
+            payload.and_then(|raw| serde_json::from_str::<WorkflowRunPayload>(&raw).ok())
+        else {
+            return Ok(false);
+        };
+        if payload
+            .iteration_ledger(&position.owner)
+            .is_some_and(|ledger| ledger.contains_key(&position.index))
+        {
+            return Ok(false);
+        }
+        let members = serde_json::to_string(&position.members)?;
+        return Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workflow_node_runs n WHERE n.scope_id=?1 AND n.node_id=?2
+              AND n.iteration IS NULL AND n.status=?3 AND n.is_deleted=0
+              AND NOT EXISTS (SELECT 1 FROM workflow_debug_attempts a WHERE a.node_run_id=?6
+                  AND a.container_attempt IS NOT NULL AND a.container_attempt<>n.id))
+              AND COALESCE((SELECT MAX(iteration) FROM workflow_node_runs WHERE scope_id=?1 AND is_deleted=0
+                AND node_id IN (SELECT value FROM json_each(?4)))=?5,0)",
+            params![root,position.owner,WorkflowNodeStatus::Running.database_value(),members,position.index,row.id.as_ref()], |r| r.get(0),
+        )?);
+    }
+    let Some(parent) = parent else {
+        return Ok(false);
+    };
+    let Some(owner) = graph.loop_owner(&row.node_id) else {
+        return Ok(false);
+    };
+    if row.iteration.is_some()
+        || scope_status != Some(WorkflowScopeStatus::Running.database_value())
+        || !state
+            .and_then(|raw| serde_json::from_str::<LoopRoundExecutionState>(&raw).ok())
+            .is_some_and(|state| state.exit.is_none())
+    {
+        return Ok(false);
+    }
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow_node_runs n WHERE n.id=?1 AND n.scope_id=?2 AND n.node_id=?3
+           AND n.status=?4 AND n.is_deleted=0)", params![parent,root,owner,WorkflowNodeStatus::Running.database_value()], |r| r.get(0),
+    )?)
+}
+
+/// Checks the complete parked candidate for admission by retry, force, and boot recovery.
+pub(super) fn active_task_block(
+    db: &Connection,
+    row: &WorkflowNodeRun,
+) -> Result<bool, DatabaseError> {
+    Ok(row.status == WorkflowNodeStatus::Pending
+        && row.node_type == "agent"
+        && BlockedTaskVerdict::from_payload(row.payload.as_deref()).is_some()
+        && BlockedTaskOutcome::from_payload(row.payload.as_deref()).is_some()
+        && active_position(db, row)?)
+}
+
+impl SqliteWorkflowRunEngineRepository {
+    /// Validates one observed task-blocked attempt against its current execution position.
+    pub fn active_task_block_position(
+        &self,
+        node_run_id: &WorkflowNodeRunId,
+    ) -> Result<bool, RepositoryError> {
+        self.pool
+            .with_connection(|db| {
+                let Some(row) = find_node_run_by_id(db, node_run_id)? else {
+                    return Ok(false);
+                };
+                active_task_block(db, &row)
+            })
+            .map_err(engine_repository_error_from_database)
+    }
+}

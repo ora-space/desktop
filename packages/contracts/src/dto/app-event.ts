@@ -55,6 +55,10 @@ export type AttentionTarget = { "kind": "session"; sessionId: string } | {
   "kind": "workflow_node";
   runId: string;
   nodeId: string;
+  /**
+   * Pins the original attempt; old reminders without an attempt open the node overview.
+   */
+  nodeRunId?: string;
 } | { "kind": "workflow_run"; runId: string; failed: FailedNodeRun | null };
 
 /**

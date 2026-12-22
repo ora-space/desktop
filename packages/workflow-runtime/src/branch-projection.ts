@@ -41,7 +41,8 @@ export function computeInactiveNodes(
               // still in flight and its successors must not be projected inactive.
               status === "running" ||
                 status === "retry_waiting" ||
-                status === "awaiting_input"
+                status === "awaiting_input" ||
+                status === "task_blocked"
               ? ("running" as const)
               : null;
     if (projection !== null) {

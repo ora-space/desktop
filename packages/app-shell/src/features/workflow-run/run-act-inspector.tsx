@@ -459,7 +459,9 @@ function RunActInspectorPanel({
                       round.status === "inactive" ||
                       round.status === "cancelled") &&
                       "bg-muted-foreground/40",
-                    round.status === "awaiting_input" && "bg-amber-500",
+                    (round.status === "awaiting_input" ||
+                      round.status === "task_blocked") &&
+                      "bg-amber-500",
                     round.status === "retry_waiting" && "bg-orange-500",
                   )}
                 />
