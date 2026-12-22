@@ -240,6 +240,7 @@ pub(crate) fn build_workflow_run_engine(
         agent_signals,
         script_attempts.clone(),
         admissions,
+        run_locks.clone(),
     );
     #[cfg(feature = "test-support")]
     let executor = executor.with_test_owner_stream_drop(owner_stream_drop.clone());

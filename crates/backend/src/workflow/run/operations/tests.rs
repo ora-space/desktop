@@ -340,27 +340,67 @@ fn forcing_a_completion_records_file_blockers_in_its_audit() {
     });
 }
 
-#[test]
-fn completing_a_node_during_installation_defers_the_next_dispatch() {
-    run_test(async {
-        let mut graph: serde_json::Value = serde_json::from_str(COMPLETION_AGENT_GRAPH).unwrap();
-        graph["nodes"].as_array_mut().unwrap().push(serde_json::json!({
+struct UpdateDispatchProbe;
+
+impl crate::workflow::run::script::ScriptExecutionBackend for UpdateDispatchProbe {
+    fn execute<'a>(
+        &'a self,
+        request: crate::workflow::run::script::ScriptBackendRequest,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        crate::workflow::run::script::RawProcessOutput,
+                        crate::workflow::run::script::ScriptBackendError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            std::fs::write(request.cwd.join("update-dispatch-marker"), "ran").unwrap();
+            Ok(crate::workflow::run::script::RawProcessOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                exit_code: 0,
+                duration_ms: 1,
+            })
+        })
+    }
+}
+
+fn awaiting_agent_then_script() -> Fixture {
+    let mut graph: serde_json::Value = serde_json::from_str(COMPLETION_AGENT_GRAPH).unwrap();
+    graph["nodes"].as_array_mut().unwrap().push(serde_json::json!({
             "id": "next", "data": { "kind": "script", "scriptConfig": {
-                "runtime": "javascript", "source": { "kind": "inline", "code": "function main(){return {}; }" },
+            "runtime": "javascript", "source": { "kind": "inline", "code": "function main(){ return {}; }" },
                 "outputs": [], "timeoutMs": 15000, "retry": { "enabled": false, "maxRetries": 0, "initialDelaySeconds": 1 }
             }}
         }));
-        graph["edges"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({"source":"agent","target":"next"}));
-        let fixture = Fixture::awaiting_on_git_graph(&graph.to_string(), |_| {});
-        fixture.settle_turn();
+    graph["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"source":"agent","target":"next"}));
+    let fixture = Fixture::awaiting_on_git_graph(&graph.to_string(), |_| {});
+    fixture
+        .runs
+        .script_attempts_for_test()
+        .set_backend_override(Some(Arc::new(UpdateDispatchProbe)));
+    fixture.settle_turn();
+    fixture
+}
+
+#[test]
+fn completing_a_node_during_installation_defers_the_next_dispatch() {
+    run_test(async {
+        let fixture = awaiting_agent_then_script();
         let installation = fixture
             .backend
             .try_install_update(&fixture.backend.update_impact())
             .unwrap();
-        crate::workflow::run::executor::take_test_dispatch_count();
         fixture
             .complete(true)
             .await
@@ -374,14 +414,22 @@ fn completing_a_node_during_installation_defers_the_next_dispatch() {
             .find(|node| node.node_id == "next")
             .unwrap();
         assert_eq!(next.status, ora_domain::WorkflowNodeStatus::Running);
-        assert_eq!(
-            crate::workflow::run::executor::take_test_dispatch_count(),
-            0
-        );
+        assert!(!fixture.workspace.join("update-dispatch-marker").exists());
         drop(installation);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let engine_repository = SqliteWorkflowRunEngineRepository::new(fixture.runs.pool.clone());
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
             loop {
-                if crate::workflow::run::executor::take_test_dispatch_count() == 1 {
+                let node = engine_repository
+                    .find_node_run_by_id(&next.id)
+                    .unwrap()
+                    .unwrap();
+                if node.status != ora_domain::WorkflowNodeStatus::Running {
+                    assert_eq!(
+                        node.status,
+                        ora_domain::WorkflowNodeStatus::Succeeded,
+                        "script error: {:?}",
+                        node.error
+                    );
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -389,6 +437,31 @@ fn completing_a_node_during_installation_defers_the_next_dispatch() {
         })
         .await
         .expect("the same attempt dispatches when installation releases admission");
+        assert!(fixture.workspace.join("update-dispatch-marker").exists());
+    });
+}
+
+#[test]
+fn cancelling_a_deferred_node_prevents_dispatch_after_installation() {
+    run_test(async {
+        let fixture = awaiting_agent_then_script();
+        let installation = fixture
+            .backend
+            .try_install_update(&fixture.backend.update_impact())
+            .unwrap();
+        fixture.complete(true).await.unwrap();
+        let response = fixture
+            .runs
+            .cancel(CancelWorkflowRunRequest {
+                run_id: "run-1".to_string(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.run.status, WorkflowRunStatus::Cancelled);
+        drop(installation);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!fixture.workspace.join("update-dispatch-marker").exists());
+        assert_eq!(fixture.detail().run.status, WorkflowRunStatus::Cancelled);
     });
 }
 
