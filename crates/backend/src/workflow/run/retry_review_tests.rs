@@ -101,7 +101,7 @@ fn a_failure_a_retry_fixed_is_not_injected_again_after_a_resume_clears_the_fix()
     assert_ne!(rerun.id, fixed.id);
     assert_eq!(
         h.repository()
-            .find_last_failed_attempt(&h.run_id, "writer", rerun.iteration)
+            .find_last_failed_attempt(&h.run_id, "writer", rerun.iteration, &rerun.scope_id)
             .unwrap()
             .map(|row| row.id),
         None
@@ -113,6 +113,110 @@ fn a_failure_a_retry_fixed_is_not_injected_again_after_a_resume_clears_the_fix()
     let prompt = h.prompt_for("checker");
     assert!(prompt.contains("Previous attempt (1) failed"), "{prompt}");
     assert!(prompt.contains("checker reply is not JSON"), "{prompt}");
+}
+
+/// A Loop that handles `checker` exhaustion by running a non-retrying fallback in the same round.
+fn loop_with_handled_checker() -> String {
+    let mut body: Value = serde_json::from_str(&loop_with_checker()).unwrap();
+    body["nodes"][4]["data"]["agentConfig"]["retry"] = retry(true, 1, 1)["retry"].clone();
+    body["nodes"][4]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = agent("fallback", retry(false, 0, 0));
+    fallback["parentId"] = json!("loop");
+    fallback["data"]["containerId"] = json!("loop");
+    body["nodes"].as_array_mut().unwrap().push(fallback);
+    body["edges"].as_array_mut().unwrap().push(json!({
+        "source": "checker", "target": "fallback", "sourceHandle": "fail"
+    }));
+    json!({"schemaVersion":3,"graph":body}).to_string()
+}
+
+/// A failed retry history from a handled round stays historical when the same member executes
+/// in a fresh round. A new retry still receives the failure of its own round.
+#[test]
+fn handled_loop_failure_history_does_not_leak_into_the_next_round() {
+    let h = Harness::start(&loop_with_handled_checker());
+    h.complete(&h.running("writer").id, "draft", 100);
+    let first = h.running("checker");
+    h.fail_with(
+        &first.id,
+        structured_output_failure("first round failure"),
+        1_000,
+    );
+    let retry = h.running("checker");
+    h.wake(&retry.id, 2_000);
+    assert!(h.prompt_for("checker").contains("first round failure"));
+    h.fail_with(&retry.id, structured_output_failure("handled"), 2_100);
+    h.complete(&h.running("fallback").id, "handled", 2_200);
+    h.complete(&h.running("writer").id, "done", 2_300);
+    let second = h.running("checker");
+    assert_ne!(first.scope_id, second.scope_id);
+    assert!(!h.prompt_for("checker").contains("Previous attempt"));
+    h.fail_with(
+        &second.id,
+        structured_output_failure("second round failure"),
+        3_000,
+    );
+    let retry = h.running("checker");
+    h.wake(&retry.id, 4_000);
+    let prompt = h.prompt_for("checker");
+    assert!(prompt.contains("second round failure"));
+    assert!(!prompt.contains("first round failure"));
+}
+
+/// Ordinary resume creates a new owner and round. The predecessor's handled checker failure
+/// is history, even though another member failed the round. Only its unresolved fallback error
+/// belongs to the new execution, and the new checker retry receives its own failure.
+#[test]
+fn handled_loop_failure_history_does_not_leak_into_a_resumed_owner() {
+    let h = Harness::start(&loop_with_handled_checker());
+    h.complete(&h.running("writer").id, "draft", 100);
+    let first = h.running("checker");
+    h.fail_with(
+        &first.id,
+        structured_output_failure("old handled history"),
+        1_000,
+    );
+    let retry = h.running("checker");
+    h.wake(&retry.id, 2_000);
+    h.fail_with(
+        &retry.id,
+        structured_output_failure("old final handled"),
+        2_100,
+    );
+    let fallback = h.running("fallback");
+    h.fail_with(
+        &fallback.id,
+        structured_output_failure("unresolved fallback"),
+        2_200,
+    );
+    assert_eq!(h.run().status, WorkflowRunStatus::Failed);
+
+    h.set_now(3_000);
+    assert_eq!(
+        h.engine.resume_from_failure(&h.run_id).unwrap(),
+        ResumeWorkflowRunResult::Resumed
+    );
+    h.complete(&h.running("writer").id, "done", 3_100);
+    let fresh = h.running("checker");
+    assert_ne!(fresh.scope_id, first.scope_id);
+    assert!(!h.prompt_for("checker").contains("Previous attempt"));
+    h.fail_with(
+        &fresh.id,
+        structured_output_failure("fresh checker retry"),
+        4_000,
+    );
+    let retry = h.running("checker");
+    h.wake(&retry.id, 5_000);
+    let prompt = h.prompt_for("checker");
+    assert!(prompt.contains("fresh checker retry"), "{prompt}");
+    assert!(!prompt.contains("old handled history"), "{prompt}");
+    h.fail_with(
+        &retry.id,
+        structured_output_failure("fresh final handled"),
+        5_100,
+    );
+    let prompt = h.prompt_for("fallback");
+    assert!(prompt.contains("unresolved fallback"), "{prompt}");
 }
 
 /// A restart during the wait fails the waiting row, which never ran. After a resume the new

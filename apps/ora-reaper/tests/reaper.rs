@@ -10,7 +10,7 @@ const READY_FRAME: &[u8; 4] = b"ORA1";
 const REGISTER: u8 = 1;
 const SHUTDOWN: u8 = 3;
 
-/// Verifies the shared reaper Job can contain multiple independently managed process trees.
+/// Verifies the reaper can contain multiple independently managed process trees.
 #[cfg(windows)]
 #[tokio::test]
 async fn registers_multiple_managed_process_trees() {
@@ -42,6 +42,74 @@ async fn registers_multiple_managed_process_trees() {
         .unwrap_or_else(|error| panic!("wait for second managed target: {error}"));
     ora_process::shutdown_reaper()
         .unwrap_or_else(|error| panic!("shut down process reaper: {error}"));
+}
+
+/// Windows Store interpreters and other packaged children may already have distinct Jobs.
+/// Registering both must preserve each tree without nesting a shared Job in the first parent.
+#[cfg(windows)]
+#[tokio::test]
+async fn registers_children_with_distinct_existing_job_hierarchies() {
+    let mut reaper = spawn_reaper();
+    assert_ready(&mut reaper);
+    let spawner = TokioProcessSpawner::new();
+    let first = spawner
+        .spawn(managed_long_running_target().skip_reaper_registration())
+        .unwrap();
+    let second = spawner
+        .spawn(managed_long_running_target().skip_reaper_registration())
+        .unwrap();
+    register(&mut reaper, first.id().unwrap());
+    register(&mut reaper, second.id().unwrap());
+    drop(reaper.stdin.take());
+    wait_for_successful_exit(&mut reaper, "reaper");
+    tokio::time::timeout(Duration::from_secs(10), first.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), second.wait())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// Unregistering an exited leader must retain its outer Job while a descendant remains alive.
+#[cfg(windows)]
+#[test]
+fn unregistering_leader_keeps_live_descendant_until_reaper_exit() {
+    let mut reaper = spawn_reaper();
+    assert_ready(&mut reaper);
+    let mut leader = Command::new("powershell")
+        .args([
+            "-NoProfile", "-NonInteractive", "-Command",
+            "$null = [Console]::ReadLine(); $child = Start-Process powershell -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -WindowStyle Hidden -PassThru; [Console]::WriteLine($child.Id)",
+        ])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let leader_id = leader.id();
+    register(&mut reaper, leader_id);
+    leader.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let mut output = String::new();
+    leader
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut output)
+        .unwrap();
+    wait_for_successful_exit(&mut leader, "leader");
+    let descendant: u32 = output.trim().parse().unwrap();
+    let alive = || {
+        Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            &format!("if (Get-Process -Id {descendant} -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}")])
+        .status().unwrap().success()
+    };
+    request(&mut reaper, 2, leader_id);
+    assert!(alive(), "unregister must retain the descendant's Job");
+    drop(reaper.stdin.take());
+    wait_for_successful_exit(&mut reaper, "reaper with retired Job");
+    assert!(
+        !alive(),
+        "reaper exit must terminate the retired Job's descendant"
+    );
 }
 
 /// Verifies parent EOF makes the sidecar terminate a registered live process.

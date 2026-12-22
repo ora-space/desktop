@@ -145,7 +145,7 @@ describe("computeInactiveNodes", () => {
     expect(inactive.has("no")).toBe(true);
   });
 
-  it.each(["running", "retry_waiting"] as const)(
+  it.each(["running", "retry_waiting", "task_blocked"] as const)(
     "never marks a node with a live %s row inactive, whatever the branch decision says",
     (status) => {
       // A waiting retry is a live `running` row on the backend: the node did run, so its

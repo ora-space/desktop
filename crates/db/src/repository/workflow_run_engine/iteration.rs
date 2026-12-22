@@ -460,6 +460,9 @@ fn fail_owner_row(
             ora_domain::WorkflowRunStatus::Running.database_value(),
         ],
     )?;
+    if changed > 0 {
+        super::blocked_retry::settle_blocked_agents(transaction, run_id.as_ref(), now)?;
+    }
     Ok(RunTransition::from_changed_rows(changed))
 }
 

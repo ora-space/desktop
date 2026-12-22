@@ -125,6 +125,8 @@ enum SweepDecision {
     AbsorbIntoComposite(Vec<WorkflowNodeRunId>),
     /// Fail everything non-terminal together with the run (the pre-composite behavior).
     FailRun,
+    /// Invalid durable waiting state can fail even when no executing row remains.
+    InvalidPending,
 }
 
 /// Applies the crash sweep to one recoverable run.
@@ -152,6 +154,7 @@ fn sweep_except(
         SweepDecision::FailRun => {
             repository.fail_orphaned_node_runs(std::slice::from_ref(run_id), now)
         }
+        SweepDecision::InvalidPending => repository.fail_invalid_pending_run(run_id, now),
     }
 }
 
@@ -162,8 +165,38 @@ fn decide_sweep(
     protected: &std::collections::HashSet<WorkflowNodeRunId>,
 ) -> Result<SweepDecision, RepositoryError> {
     let node_runs = repository.list_node_runs(run_id)?;
+    let context = repository.find_execution_context(run_id)?;
+    let graph = context
+        .as_ref()
+        .and_then(|context| WorkflowGraph::parse(&context.graph_json).ok());
+    // Without a parseable graph, a running or parked row cannot prove a valid waiting position.
+    let Some(graph) = graph else {
+        if node_runs
+            .iter()
+            .any(|row| row.status == WorkflowNodeStatus::Pending && !protected.contains(&row.id))
+        {
+            return Ok(SweepDecision::InvalidPending);
+        }
+        return Ok(
+            if node_runs.iter().any(|row| {
+                row.status == WorkflowNodeStatus::Running && !protected.contains(&row.id)
+            }) {
+                SweepDecision::FailRun
+            } else {
+                SweepDecision::Skip
+            },
+        );
+    };
+    let waiting = stable_waiting_nodes(repository, &graph, &node_runs)?;
+    if node_runs.iter().any(|row| {
+        row.status == WorkflowNodeStatus::Pending
+            && !protected.contains(&row.id)
+            && !waiting.contains(&row.id)
+    }) {
+        return Ok(SweepDecision::InvalidPending);
+    }
     let exiting_loops = pending_loop_exits(repository, &node_runs)?;
-    let retry_waiting_loops = loops_only_waiting_for_script_retries(repository, &node_runs)?;
+    let retry_waiting_loops = loops_only_waiting(repository, &node_runs, &waiting)?;
     let running: Vec<&WorkflowNodeRun> = node_runs
         .iter()
         .filter(|node_run| {
@@ -179,16 +212,6 @@ fn decide_sweep(
     if running.is_empty() {
         return Ok(SweepDecision::Skip);
     }
-    let context = repository.find_execution_context(run_id)?;
-    let graph = context
-        .as_ref()
-        .and_then(|context| WorkflowGraph::parse(&context.graph_json).ok());
-    // Without a parseable graph, membership cannot be proven; stay conservative and fail the
-    // run exactly like the pre-composite sweep.
-    let Some(graph) = graph else {
-        return Ok(SweepDecision::FailRun);
-    };
-
     let running_composites: Vec<&CompositeRegion> = running
         .iter()
         .filter(|node_run| is_composite_row(node_run))
@@ -237,11 +260,45 @@ pub(super) fn pending_loop_exits(
     Ok(ids)
 }
 
-/// Loops whose active round has no in-flight work other than scheduled script retry waits must
-/// survive Desktop restart so reconcile re-arms their backoff timers (ADR D5.3).
-pub(super) fn loops_only_waiting_for_script_retries(
+/// Recognizes interactive waits under their existing completion contract.
+pub(super) fn is_interactive_awaiting_input(node: &WorkflowNodeRun, graph: &WorkflowGraph) -> bool {
+    node.status == WorkflowNodeStatus::Pending
+        && node.node_type == "agent"
+        && node.session_id.is_some()
+        && graph
+            .execution_node(&node.node_id)
+            .and_then(|node| node.agent_config.as_ref())
+            .is_some_and(|config| config.interactive)
+}
+
+/// A persisted task block only protects an active execution position with a valid candidate.
+/// The same authoritative repository admission is consumed by boot sweep and reconcile.
+pub(super) fn stable_waiting_nodes(
+    repository: &SqliteWorkflowRunEngineRepository,
+    graph: &WorkflowGraph,
+    nodes: &[WorkflowNodeRun],
+) -> Result<std::collections::HashSet<WorkflowNodeRunId>, RepositoryError> {
+    let mut waiting = std::collections::HashSet::new();
+    for node in nodes
+        .iter()
+        .filter(|row| row.status == WorkflowNodeStatus::Pending)
+    {
+        let revised = repository.revised_graph(&node.run_id, &node.id)?;
+        if is_interactive_awaiting_input(node, revised.as_ref().unwrap_or(graph))
+            || repository.active_task_block_position(&node.id)?
+        {
+            waiting.insert(node.id.clone());
+        }
+    }
+    Ok(waiting)
+}
+
+/// A running Loop owner is only coordinating if its active round has a stable wait or a
+/// persisted retry timer, and no child is actually executing. Preserve that scope on restart.
+pub(super) fn loops_only_waiting(
     repository: &SqliteWorkflowRunEngineRepository,
     nodes: &[WorkflowNodeRun],
+    waiting: &std::collections::HashSet<WorkflowNodeRunId>,
 ) -> Result<std::collections::HashSet<WorkflowNodeRunId>, RepositoryError> {
     let mut ids = std::collections::HashSet::new();
     for node in nodes
@@ -252,15 +309,16 @@ pub(super) fn loops_only_waiting_for_script_retries(
             continue;
         };
         let scope_nodes = repository.list_node_runs_in_scope(&scope.id)?;
-        let running_children: Vec<_> = scope_nodes
-            .iter()
-            .filter(|child| child.status == WorkflowNodeStatus::Running)
-            .collect();
-        if !running_children.is_empty()
-            && running_children
-                .iter()
-                .all(|child| is_scheduled_script_retry_wait(child))
-        {
+        let has_wait = scope_nodes.iter().any(|child| {
+            (waiting.contains(&child.id)
+                && ora_application::BlockedTaskVerdict::from_payload(child.payload.as_deref())
+                    .is_some())
+                || is_scheduled_script_retry_wait(child)
+        });
+        let has_execution = scope_nodes.iter().any(|child| {
+            child.status == WorkflowNodeStatus::Running && !is_scheduled_script_retry_wait(child)
+        });
+        if has_wait && !has_execution {
             ids.insert(node.id.clone());
         }
     }
@@ -327,6 +385,38 @@ mod tests {
     use ora_db::SqliteWorkflowRunEngineRepository;
     use ora_domain::WorkflowNodeStatus;
     use pretty_assertions::assert_eq;
+
+    /// An ordinary automatic row that lost its driver but has no durable task gate cannot
+    /// leave a root run waiting indefinitely merely because no Running row remains.
+    #[test]
+    fn invalid_pending_without_running_rows_fails_closed_on_boot() {
+        use crate::workflow::run::test_fixture::{AGENT_GRAPH, started_run};
+        let (temp, pool) = bootstrap();
+        let (run, rows) = started_run(&temp, &pool, AGENT_GRAPH);
+        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        let agent = rows.iter().find(|row| row.node_type == "agent").unwrap();
+        repository
+            .transition_node_run_status(
+                &agent.id,
+                WorkflowNodeStatus::Running,
+                WorkflowNodeStatus::Pending,
+                45,
+            )
+            .unwrap();
+        for _ in 0..2 {
+            sweep_one_run(&repository, &run, 50).unwrap();
+            let context = repository.find_execution_context(&run).unwrap().unwrap();
+            assert_eq!(context.run.status, ora_domain::WorkflowRunStatus::Failed);
+            assert_eq!(
+                repository
+                    .find_node_run_by_id(&agent.id)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                WorkflowNodeStatus::Failed,
+            );
+        }
+    }
 
     /// A task gate survives alone, but a crash with another generating root settles all rows.
     #[test]

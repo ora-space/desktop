@@ -475,13 +475,14 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
         run_id: &WorkflowRunId,
     ) -> Result<Vec<WorkflowNodeRun>, RepositoryError>;
 
-    /// Returns the most recent soft-deleted `Failed` run of `(node_id, iteration)` inside `run_id`
-    /// (the attempt that `resume_from_failure` cleared), or `None` when that pair never failed.
+    /// Returns the last eligible failed attempt of this execution position. A Loop round's scope
+    /// separates it from other rounds, including when their node identifiers are identical.
     fn find_last_failed_attempt(
         &self,
         run_id: &WorkflowRunId,
         node_id: &str,
         iteration: Option<u32>,
+        scope_id: &WorkflowScopeId,
     ) -> Result<Option<WorkflowNodeRun>, RepositoryError>;
 
     /// Loads one Loop's active round, if it has already been created.

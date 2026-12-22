@@ -57,6 +57,13 @@ pub(super) fn complete(
             ) {
                 return Ok(AdvanceWorkflowRunResult::NotRunning);
             }
+            if ora_application::BlockedTaskVerdict::from_payload(node_payload.as_deref()).is_some() && WorkflowNodeStatus::from_database_value(status)? == WorkflowNodeStatus::Pending {
+                let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)? else { return Ok(AdvanceWorkflowRunResult::NotFound); };
+                let force = payload_patch.and_then(|patch| patch.get("completion_forced")).is_some();
+                let valid_candidate = ora_application::BlockedTaskOutcome::from_payload(node_payload.as_deref())
+                    .is_some_and(|candidate| candidate.output_contract_satisfied);
+                if !force || !valid_candidate || !super::task_block_position::active_task_block(&transaction, &row)? || crate::workflow_debug::attempt_fenced(&transaction, node_run_id.as_ref())? { return Ok(AdvanceWorkflowRunResult::NotRunning); }
+            }
             // Merge onto the existing payload so a success never drops the checkpoint keys.
             let mut patch = payload_patch.cloned();
             if node_type == "condition"
@@ -121,11 +128,12 @@ pub(super) fn complete(
                 ],
             )?;
             if scope_id == root_scope_id {
-                let run_id = WorkflowRunId::new(run_id);
+                let run_id = WorkflowRunId::new(&run_id);
                 rewrite_current_nodes(&transaction, &run_id, now, |current_nodes| {
                     current_nodes.retain(|id| id != &node_id);
                 })?;
             }
+            super::blocked_retry::settle_drained_task_blocked_containers(&transaction, &run_id, now)?;
             transaction.commit()?;
             Ok(AdvanceWorkflowRunResult::Advanced)
         })
@@ -193,20 +201,25 @@ pub(super) fn fail(
             if propagation == FailurePropagation::FailureRoute {
                 commit_failure_route(&transaction, node_run_id, &failure, now)?;
                 if scope_id == root_scope_id {
-                    rewrite_current_nodes(&transaction, &WorkflowRunId::new(run_id), now, |nodes| {
+                    rewrite_current_nodes(&transaction, &WorkflowRunId::new(&run_id), now, |nodes| {
                         nodes.retain(|id| id != &node_id);
                     })?;
                 }
+                super::blocked_retry::settle_drained_task_blocked_containers(&transaction, &run_id, now)?;
                 transaction.commit()?;
                 return Ok(RunEndingAdvanceResult::Advanced {
                     run: RunTransition::Unchanged,
                 });
             }
+            if let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)? {
+                super::blocked_retry::cancel_failed_iteration_candidates(&transaction, &row, now)?;
+            }
             let error = failure.message;
             if propagation == FailurePropagation::Composite {
-                rewrite_current_nodes(&transaction, &WorkflowRunId::new(run_id), now, |nodes| {
+                rewrite_current_nodes(&transaction, &WorkflowRunId::new(&run_id), now, |nodes| {
                     nodes.retain(|id| id != &node_id);
                 })?;
+                super::blocked_retry::settle_drained_task_blocked_containers(&transaction, &run_id, now)?;
                 transaction.commit()?;
                 return Ok(RunEndingAdvanceResult::Advanced {
                     run: RunTransition::Unchanged,
@@ -215,6 +228,7 @@ pub(super) fn fail(
             // The run fails now, so no pending retry of any node may fire into it.
             SqliteWorkflowRunEngineRepository::abandon_retry_waits(&transaction, &run_id, now)?;
             if scope_id != root_scope_id {
+                super::blocked_retry::preserve_scope_candidates(&transaction, &scope_id)?;
                 transaction.execute(
                     "UPDATE workflow_node_runs SET status = ?2,
                             error = COALESCE(error, '{\"reason\":\"sibling_failed\"}'),
@@ -251,11 +265,6 @@ pub(super) fn fail(
                 }
             }
             let run_id = WorkflowRunId::new(run_id);
-            let anchor = parent_node_id.unwrap_or(node_id);
-            rewrite_current_nodes(&transaction, &run_id, now, |current_nodes| {
-                current_nodes.clear();
-                current_nodes.push(anchor.clone());
-            })?;
             // D2: only promote the run while it is still Running so a late sibling failure
             // cannot overwrite an already-terminal run.
             let changed = transaction.execute(
@@ -270,7 +279,14 @@ pub(super) fn fail(
                 ],
             )?;
             if changed > 0 {
+                let anchor = parent_node_id.unwrap_or(node_id);
+                rewrite_current_nodes(&transaction, &run_id, now, |current_nodes| {
+                    current_nodes.clear();
+                    current_nodes.push(anchor.clone());
+                })?;
                 super::blocked_retry::settle_blocked_agents(&transaction, run_id.as_ref(), now)?;
+            } else {
+                super::blocked_retry::settle_drained_task_blocked_containers(&transaction, run_id.as_ref(), now)?;
             }
             transaction.commit()?;
             Ok(RunEndingAdvanceResult::Advanced {

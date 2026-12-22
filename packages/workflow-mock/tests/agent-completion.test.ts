@@ -208,7 +208,7 @@ describe("agent completion declarations", () => {
       failureBlock: { criteria: "All checks pass" },
       handoff: true,
     };
-    for (const schemaVersion of [3, 4, 5, 6, 7]) {
+    for (const schemaVersion of [3, 4, 5, 6, 7, 8]) {
       expect(
         isDemoWorkflow(
           workflowWithAgentConfig({
@@ -217,7 +217,7 @@ describe("agent completion declarations", () => {
             completionSignal: "agent",
           }),
         ),
-      ).toBe(schemaVersion === 7);
+      ).toBe(schemaVersion >= 7);
     }
     for (const completionSignal of ["end_turn", undefined]) {
       expect(
@@ -282,7 +282,16 @@ describe("agent completion declarations", () => {
     );
     expect(
       workflowAgentFailureBlockIssue(config, /* inContainer */ true),
-    ).toContain("outside containers");
+    ).toContain("schemaVersion 8");
+    const scoped = { ...config, schemaVersion: 8 as const };
+    expect(workflowAgentFailureBlockIssue(scoped, true)).toBeNull();
+    expect(
+      workflowAgentFailureBlockIssue({ ...scoped, interactive: true }, true),
+    ).not.toBeNull();
+    expect(workflowAgentConfigVersion(scoped, true)).toBe(8);
+    expect(
+      workflowAgentConfigVersion({ ...scoped, failureBlock: undefined }, true),
+    ).toBe(4);
     for (const containment of ["parentId", "containerId"] as const) {
       const workflow = workflowWithAgentConfig(disabled);
       const nodes = workflow.nodes.map((node) => {

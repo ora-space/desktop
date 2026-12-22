@@ -144,7 +144,8 @@ impl WorkflowRuns {
 
     /// Captures the instances composed at startup; no lock, worker, or supervisor is restarted.
     pub(crate) fn new(setup: WorkflowRunSetup) -> Self {
-        let cancel_fences = RunCancelFences::default();
+        let cancel_fences =
+            RunCancelFences::default().with_driver_tasks(setup.driver_tasks.clone());
         let debug = WorkflowDebugCoordinator::new(
             setup.pool.clone(),
             setup.run_locks.clone(),

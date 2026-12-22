@@ -362,7 +362,13 @@ export function ScriptDryRunPanel({
           }}
         >
           <SelectTrigger id={workspaceSelectId} className="h-8 text-xs">
-            <SelectValue />
+            <SelectValue>
+              {resolvedWorkspaceId === undefined
+                ? t("settings.workflow.script.dryRunTemporaryDirectory")
+                : workspaces.find(
+                    (workspace) => workspace.id === resolvedWorkspaceId,
+                  )?.label}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={TEMPORARY_WORKSPACE_VALUE}>

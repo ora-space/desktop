@@ -2,9 +2,8 @@
 //!
 //! Parent EOF, an explicit `SHUTDOWN` request and a termination signal can race. All of them end
 //! in [`SharedTargets::finish`], so exactly one caller runs `kill_all` and no request registers a
-//! tree after cleanup started. The mutex stays held for the whole `kill_all`; that only submits
-//! `SIGKILL`s or one `TerminateJobObject` and never waits for a process to exit, so a competing
-//! caller waits for a bounded time.
+//! tree after cleanup started. The mutex stays held for the whole `kill_all`, which requests
+//! termination and waits until all registered trees are confirmed stopped.
 //!
 //! Signals are never handled in a signal handler. On Unix the termination signals are blocked
 //! before the reaper starts any other thread, so every thread inherits the mask, and one dedicated
@@ -18,7 +17,7 @@
 //! ignores SIGHUP. No tree is stranded, because the signal runs the same final cleanup.
 //!
 //! Windows has no termination signals. Anything that ends the reaper there, `TerminateProcess`
-//! and console control events included, closes the only handle to its aggregate Job Object, whose
+//! and console control events included, closes the handles to its Job Objects, whose
 //! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` limit makes the kernel end every registered tree. Windows
 //! therefore installs nothing here.
 

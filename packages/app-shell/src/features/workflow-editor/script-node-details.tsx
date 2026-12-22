@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import type {
@@ -88,6 +88,7 @@ export function ScriptNodeDetails({
   workspaces,
 }: ScriptNodeDetailsProps) {
   const { t } = useTranslation();
+  const fieldId = useId();
   const config = node.data.scriptConfig ?? defaultScriptConfig();
   const env = config.env ?? {};
   const retry = config.retry ?? {
@@ -137,12 +138,12 @@ export function ScriptNodeDetails({
   }
 
   return (
-    <div className="space-y-4 p-4">
+    <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-4">
       {header}
 
       <div className="grid grid-cols-2 gap-2">
         <div className="space-y-1.5">
-          <Label className="text-xs font-medium">
+          <Label htmlFor={`${fieldId}-runtime`} className="text-xs font-medium">
             {t("settings.workflow.script.runtime")}
           </Label>
           <Select
@@ -151,8 +152,13 @@ export function ScriptNodeDetails({
               handleRuntimeChange(value as WorkflowScriptRuntime)
             }
           >
-            <SelectTrigger className="h-8 text-xs">
-              <SelectValue />
+            <SelectTrigger id={`${fieldId}-runtime`} className="h-8 text-xs">
+              <SelectValue>
+                {
+                  SCRIPT_RUNTIMES.find((item) => item.value === config.runtime)
+                    ?.label
+                }
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
               {SCRIPT_RUNTIMES.map((item) => (
@@ -165,7 +171,7 @@ export function ScriptNodeDetails({
         </div>
 
         <div className="space-y-1.5">
-          <Label className="text-xs font-medium">
+          <Label htmlFor={`${fieldId}-source`} className="text-xs font-medium">
             {t("settings.workflow.script.sourceKind")}
           </Label>
           <Select
@@ -187,8 +193,14 @@ export function ScriptNodeDetails({
               }
             }}
           >
-            <SelectTrigger className="h-8 text-xs">
-              <SelectValue />
+            <SelectTrigger id={`${fieldId}-source`} className="h-8 text-xs">
+              <SelectValue>
+                {t(
+                  config.source.kind === "inline"
+                    ? "settings.workflow.script.sourceInline"
+                    : "settings.workflow.script.sourceWorkspaceFile",
+                )}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="inline">
@@ -202,12 +214,18 @@ export function ScriptNodeDetails({
         </div>
       </div>
 
+      {config.runtime === "bash" && (
+        <p className="text-xs text-muted-foreground">
+          {t("settings.workflow.script.bashHostHint")}
+        </p>
+      )}
       {config.source.kind === "inline" ? (
         <div className="space-y-1.5">
-          <Label className="text-xs font-medium">
+          <Label htmlFor={`${fieldId}-code`} className="text-xs font-medium">
             {t("settings.workflow.script.code")}
           </Label>
           <Textarea
+            id={`${fieldId}-code`}
             value={config.source.code}
             onChange={(event) =>
               patchConfig({
@@ -223,10 +241,11 @@ export function ScriptNodeDetails({
       ) : (
         <div className="space-y-2">
           <div className="space-y-1.5">
-            <Label className="text-xs font-medium">
+            <Label htmlFor={`${fieldId}-path`} className="text-xs font-medium">
               {t("settings.workflow.script.filePath")}
             </Label>
             <Input
+              id={`${fieldId}-path`}
               value={config.source.path}
               placeholder="scripts/transform.py"
               onChange={(event) =>
@@ -246,10 +265,11 @@ export function ScriptNodeDetails({
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs font-medium">
+            <Label htmlFor={`${fieldId}-args`} className="text-xs font-medium">
               {t("settings.workflow.script.fileArgs")}
             </Label>
             <Input
+              id={`${fieldId}-args`}
               value={displayedArgs}
               placeholder="--strict --format json"
               onChange={(event) => {

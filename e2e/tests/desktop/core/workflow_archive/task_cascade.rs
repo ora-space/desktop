@@ -9,11 +9,30 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::json;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArchiveReferenceOrder {
+    MainFirst,
+    TaskFirst,
+}
+
 /// Deleting an actual task Workspace reclaims the final archived reference without retiring
 /// either another live workflow's snapshot or its run in the main Workspace of the same project.
 #[tokio::test(flavor = "current_thread")]
 async fn task_workspace_cascade_reclaims_archived_snapshot_without_affecting_sibling_workspace()
 -> TestResult {
+    exercise_task_cascade(ArchiveReferenceOrder::MainFirst).await
+}
+
+/// A task cascade must retain a shared archived snapshot until the sibling main workspace's
+/// own run is deleted.
+#[tokio::test(flavor = "current_thread")]
+async fn task_workspace_cascade_preserves_shared_archived_snapshot_until_main_run_is_deleted()
+-> TestResult {
+    exercise_task_cascade(ArchiveReferenceOrder::TaskFirst).await
+}
+
+/// Exercises both deletion orders with the same real project, worktree, and snapshot fixture.
+async fn exercise_task_cascade(order: ArchiveReferenceOrder) -> TestResult {
     let setup = DesktopTestSetup::new()?;
     let backend = Backend::open(setup.backend_paths().clone())?;
     let (project_id, main_workspace) = create_project(&backend, setup.root(), "project")?;
@@ -96,9 +115,15 @@ async fn task_workspace_cascade_reclaims_archived_snapshot_without_affecting_sib
     workflows.delete(DeleteWorkflowRequest {
         workflow_id: archived.workflow.id.clone(),
     })?;
-    runs.delete(DeleteWorkflowRunRequest {
-        run_id: archive_main.id,
+    let archive_main_before = runs.get(GetWorkflowRunRequest {
+        run_id: archive_main.id.clone(),
     })?;
+    assert!(archive_main_before.workflow_deleted);
+    if order == ArchiveReferenceOrder::MainFirst {
+        runs.delete(DeleteWorkflowRunRequest {
+            run_id: archive_main.id.clone(),
+        })?;
+    }
     assert_eq!(
         snapshot_flags(&db, &archived.workflow.id)?,
         BTreeMap::from([
@@ -118,6 +143,44 @@ async fn task_workspace_cascade_reclaims_archived_snapshot_without_affecting_sib
             task_id: task.id.clone(),
         })
         .await?;
+    if order == ArchiveReferenceOrder::TaskFirst {
+        assert_eq!(
+            snapshot_flags(&db, &archived.workflow.id)?,
+            BTreeMap::from([
+                (archived.draft.id.clone(), true),
+                (archive_snapshot.id.clone(), false)
+            ])
+        );
+        assert_eq!(
+            runs.get(GetWorkflowRunRequest {
+                run_id: archive_main.id.clone(),
+            })?,
+            archive_main_before
+        );
+        assert_eq!(
+            workflows
+                .get_snapshot(GetWorkflowSnapshotRequest {
+                    snapshot_id: archive_snapshot.id.clone(),
+                })?
+                .snapshot,
+            archive_snapshot
+        );
+        let project_runs = runs
+            .list(ListWorkflowRunsRequest {
+                project_id: project_id.clone(),
+            })?
+            .runs;
+        assert!(
+            project_runs
+                .iter()
+                .any(|run| run.id == archive_main.id && run.workflow_deleted)
+        );
+        assert!(!project_runs.iter().any(|run| run.id == archive_task.id));
+        assert_eq!(snapshot_flags(&db, &live.workflow.id)?, live_flags);
+        runs.delete(DeleteWorkflowRunRequest {
+            run_id: archive_main.id.clone(),
+        })?;
+    }
     assert_eq!(
         snapshot_flags(&db, &archived.workflow.id)?,
         BTreeMap::from([
@@ -132,7 +195,7 @@ async fn task_workspace_cascade_reclaims_archived_snapshot_without_affecting_sib
         })?,
         live_main_before
     );
-    for deleted in [archive_task.id, live_task.id] {
+    for deleted in [archive_main.id, archive_task.id, live_task.id] {
         assert_eq!(
             runs.get(GetWorkflowRunRequest { run_id: deleted })
                 .err()

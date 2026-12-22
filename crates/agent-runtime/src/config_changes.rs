@@ -250,6 +250,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             let _ = accepted.send(Err(session_stopped()));
             return;
         };
+        if let Err(error) = self.connection.ensure_channel_current(channel) {
+            let _ = accepted.send(Err(error));
+            return;
+        }
         let (pending, mut write) = prepare(channel, self.provider_session_id(), &config_id, &value);
         // Written here while the agent reads, which keeps changes in the order they were asked for.
         // An agent that does not must hold up its caller alone: this actor still has to stop.

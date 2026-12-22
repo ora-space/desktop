@@ -40,7 +40,8 @@ export function loopRoundOutcome(
   if (round.status === "cancelled") return "workflowRun.loopView.cancelled";
   if (
     Object.values(round.nodeStates).some(
-      (state) => state.status === "awaiting_input",
+      (state) =>
+        state.status === "awaiting_input" || state.status === "task_blocked",
     )
   )
     return "workflowRun.loopView.waiting";

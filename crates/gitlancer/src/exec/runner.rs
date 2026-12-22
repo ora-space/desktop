@@ -124,7 +124,7 @@ impl GitRunner for CliGitRunner {
             "git",
             command,
             Some((max_stdout_bytes, max_stderr_bytes)),
-            None,
+            command.time_limit,
             StdoutFormat::StrictText,
         )
     }
@@ -308,7 +308,7 @@ fn run_cli(
         let mut state = state_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while !state.output_exceeded && state.completed_readers < 2 {
+        while state.completed_readers < 2 {
             let remaining = limit.saturating_sub(started_at.elapsed());
             if remaining.is_zero() {
                 drop(state);

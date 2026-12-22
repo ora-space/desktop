@@ -3,6 +3,7 @@
 //! workflow passthrough (ADR `20261208-script-execution-node.md` D4 / Invariant 3, #1869).
 
 mod backup_fidelity;
+mod language_acceptance;
 mod recovery;
 mod resume;
 
@@ -2378,6 +2379,8 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
         let graph = json!({
             "nodes": [
                 {"id":"start","data":{"kind":"start"}},
+                {"id":"choice","data":{"kind":"condition","cases":[{"id":"unused","logic":"and","conditions":[{"variableSelector":["start","input"],"operator":"is","value":"unused"}]}]}},
+                {"id":"unselected","data":{"kind":"script","scriptConfig":{"runtime":"javascript","source":{"kind":"workspaceFile","path":"unused.cjs"}}}},
                 {"id":"mutator","data":{"kind":"script","scriptConfig":{
                     "runtime":"javascript",
                     "source":{"kind":"workspaceFile","path":"mutator.cjs","args":[]},
@@ -2397,16 +2400,22 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
                 {"id":"out","data":{"kind":"output"}}
             ],
             "edges":[
-                {"source":"start","target":"mutator"},{"source":"mutator","target":"iter"},
+                {"source":"start","target":"choice"},{"source":"choice","sourceHandle":"else","target":"mutator"},
+                {"source":"choice","sourceHandle":"unused","target":"unselected"},{"source":"mutator","target":"iter"},
                 {"source":"iter","target":"child"},{"source":"iter","target":"out"}
             ]
         })
         .to_string();
         let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
         set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::Marketplace);
-        let workspace = temp.path().join("fixture-project");
-        std::fs::create_dir_all(&workspace).unwrap();
-        std::fs::write(workspace.join("child.cjs"), "const fs = require('node:fs'); fs.writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({val: 1}));").unwrap();
+        let workspace = super::test_fixture::init_git_workspace(&temp);
+        let child_code = "const fs = require('node:fs'); fs.writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({val: 1}));";
+        std::fs::write(workspace.join("child.cjs"), child_code).unwrap();
+        std::fs::write(
+            workspace.join("unused.cjs"),
+            "throw Error('unselected branch must never execute');",
+        )
+        .unwrap();
         std::fs::write(workspace.join("mutator.cjs"), r#"const fs = require('node:fs');
             fs.writeFileSync('child.cjs', "require('node:fs').writeFileSync('unexpected-dispatch', 'ran');");
             fs.writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({items: [1, 2]}));"#).unwrap();
@@ -2416,13 +2425,21 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
                 workflow_id: seeded.workflow_id,
                 locale: WorkflowRunLocale::EnUs,
                 snapshot_id: None,
-                kickoff_input: None,
+                kickoff_input: Some("selected".into()),
                 name: None,
                 inject_last_failure: None,
             })
             .unwrap()
             .run
             .id;
+        let checkpoint = super::checkpoint::take_checkpoint(
+            &workspace,
+            &WorkflowRunId::new(&run_id),
+            "child",
+            &ora_domain::WorkflowNodeRunId::new("foreach-rollback-fixture"),
+        )
+        .commit_oid
+        .unwrap();
         let preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 rollback: None,
@@ -2432,7 +2449,7 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
                 snapshot_id: None,
             })
             .unwrap();
-        assert_eq!(preview.scripts.len(), 2);
+        assert_eq!(preview.scripts.len(), 3);
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             rollback: None,
             resume_plan_fingerprint: None,
@@ -2474,5 +2491,44 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
             json!("script_origin_blocked")
         );
         assert!(!workspace.join("unexpected-dispatch").exists());
+        // The failed member is replayed, the settled mutator and unchosen branch are excluded,
+        // and both rollback previews use the restored entry. Remove the unchosen trust record to
+        // prove that being in the original graph does not expand the resume confirmation scope.
+        let db = rusqlite::Connection::open(temp.path().join("ora.sqlite3")).unwrap();
+        db.execute("UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2,'$.file_changes',json(?3)) WHERE id=?1", rusqlite::params![child.id.as_ref(),checkpoint,r#"[{"path":"child.cjs","additions":1,"deletions":1}]"#]).unwrap();
+        db.execute("UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2) WHERE run_id=?1 AND node_id='iter' AND is_deleted=0", rusqlite::params![run_id, checkpoint]).unwrap();
+        assert_eq!(db.execute("DELETE FROM workflow_script_confirmations WHERE workflow_id='workflow-1' AND node_id='unselected'", []).unwrap(),1);
+        drop(db);
+        let node_files =
+            runs.preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                run_id: run_id.clone(),
+                intent: Some(WorkflowRunScriptConfirmationIntent::Resume),
+                preview_id: None,
+                snapshot_id: None,
+                rollback: Some(ora_contracts::ResumeRollbackMode::NodeFiles),
+            });
+        assert!(
+            node_files.is_err(),
+            "composite recovery cannot roll back individual member files"
+        );
+        {
+            let mode = ora_contracts::ResumeRollbackMode::Checkpoint;
+            let preview = runs
+                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    run_id: run_id.clone(),
+                    intent: Some(WorkflowRunScriptConfirmationIntent::Resume),
+                    preview_id: None,
+                    snapshot_id: None,
+                    rollback: Some(mode),
+                })
+                .unwrap();
+            assert_eq!(preview.scripts.len(), 1);
+            assert_eq!(preview.scripts[0].node_id, "child");
+            assert_eq!(preview.scripts[0].file_content.as_deref(), Some(child_code));
+            assert_ne!(
+                std::fs::read_to_string(workspace.join("child.cjs")).unwrap(),
+                child_code
+            );
+        }
     });
 }

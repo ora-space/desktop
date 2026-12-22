@@ -182,6 +182,7 @@ pub(crate) async fn begin_human_turn(
                             &context.run.id,
                             &node_run.node_id,
                             node_run.iteration,
+                            &node_run.scope_id,
                         )
                         .map_err(repository_error)?;
                     Some(super::super::handoff::attempt_number_after(

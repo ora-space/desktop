@@ -499,6 +499,41 @@ describe("projectFailedAttempts", () => {
     ).toStrictEqual([projectedAttempt(1, { beforeRestart: true })]);
   });
 
+  it("does not attribute a prior foreach owner's failure to an adjacent replacement number", () => {
+    expect(
+      projectFailedAttempts(
+        [failedAttempt(1)],
+        owner({
+          attempt: 2,
+          iterationOwner: {
+            startedAt: BigInt(BASE_MS + 20_000),
+            finishedAt: null,
+          },
+        }),
+        undefined,
+      ),
+    ).toStrictEqual([projectedAttempt(1, { otherContainerExecution: true })]);
+  });
+
+  it("uses an explicit foreach retry chain rather than guessing replacement across an earlier chain", () => {
+    const attempts = [failedAttempt(1), failedAttempt(2)];
+    expect(
+      projectFailedAttempts(
+        attempts,
+        owner({
+          attempt: 3,
+          autoRetry: { retry: 2, maxRetries: 3 },
+          iterationOwner: { startedAt: BigInt(BASE_MS), finishedAt: null },
+          retryChain: [attempts[1].nodeRunId],
+        }),
+        undefined,
+      ),
+    ).toStrictEqual([
+      projectedAttempt(1),
+      projectedAttempt(2, { replacedBy: "automatic_retry" }),
+    ]);
+  });
+
   it("treats every attempt as the live execution when the owner's scope is unknown", () => {
     expect(
       projectFailedAttempts(

@@ -15,6 +15,8 @@ impl SqliteWorkflowRunEngineRepository {
         now: i64,
     ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
         let completion = completion.to_string();
+        let is_task_block =
+            ora_application::BlockedTaskVerdict::from_payload(Some(&completion)).is_some();
         self.pool
             .with_connection_mut(|connection| {
                 let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
@@ -42,6 +44,39 @@ impl SqliteWorkflowRunEngineRepository {
                     ).optional()?;
                     if let Some(run) = failed_run {
                         blocked_retry::settle_blocked_agents(&transaction, &run, now)?;
+                    }
+                    if is_task_block
+                        && let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)?
+                        && row.status == WorkflowNodeStatus::Pending
+                        && !super::task_block_position::active_task_block(&transaction, &row)?
+                    {
+                        if let Some(position) = super::task_block_position::iteration_position(&transaction, &row)?
+                            && super::task_block_position::iteration_has_failed(&transaction, &row, &position)?
+                        {
+                            super::blocked_retry::cancel_failed_iteration_candidates(&transaction, &row, now)?;
+                        } else if super::task_block_position::active_position(&transaction, &row)? {
+                            // A malformed candidate at a live position cannot become a successful
+                            // empty output through the normal projection.
+                            super::failure_detail::fail_invalid_pending_run(&transaction, &row.run_id, now)?;
+                        } else {
+                            super::blocked_retry::preserve_candidate(&transaction, row.id.as_ref(), row.payload.as_deref())?;
+                            transaction.execute("UPDATE workflow_node_runs SET status=?2,finished_at=?3,updated_at=?3 WHERE id=?1",params![row.id.as_ref(),WorkflowNodeStatus::Cancelled.database_value(),now])?;
+                        }
+                    }
+                    transaction.commit()?;
+                    return Ok(AdvanceWorkflowRunResult::Advanced);
+                }
+                // A cancelled attempt can receive its final observed evidence, but never its
+                // former operation eligibility or any output in the variable pool. Report the
+                // persisted evidence as a committed advancement so readers refresh their view.
+                if is_task_block
+                    && let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)?
+                    && row.status == WorkflowNodeStatus::Cancelled
+                    && ora_application::BlockedTaskOutcome::from_payload(row.payload.as_deref()).is_none()
+                {
+                    transaction.execute("UPDATE workflow_node_runs SET payload=json_patch(COALESCE(NULLIF(payload, ''), '{}'),?2),updated_at=?3 WHERE id=?1", params![row.id.as_ref(),completion,now])?;
+                    if let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)? {
+                        super::blocked_retry::preserve_candidate(&transaction,row.id.as_ref(),row.payload.as_deref())?;
                     }
                     transaction.commit()?;
                     return Ok(AdvanceWorkflowRunResult::Advanced);

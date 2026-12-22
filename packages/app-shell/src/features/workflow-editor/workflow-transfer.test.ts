@@ -305,9 +305,9 @@ describe("completion declaration transfer", () => {
     },
     {
       name: "an unsupported version",
-      config: { schemaVersion: 8 },
+      config: { schemaVersion: 9 },
       detail:
-        "unsupported agentConfig.schemaVersion 8; supported versions are 3 through 7",
+        "unsupported agentConfig.schemaVersion 9; supported versions are 3 through 8",
     },
     {
       name: "handoff without version 6",

@@ -19,6 +19,8 @@ tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "s
 tracing = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+tokio = { workspace = true, features = ["net"] }
+uuid = { workspace = true }
 windows-sys = { workspace = true }
 
 [dev-dependencies]

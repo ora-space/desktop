@@ -14,6 +14,7 @@ import {
   type GraphWorkflowRun,
   latestMemberRoundId,
   locateNodeRun,
+  isTerminalRunStatus,
   memberLoopId,
   workflowGraphRecord,
 } from "@ora/workflow-runtime";
@@ -199,12 +200,16 @@ async function sessionReminder(
 ): Promise<Reminder> {
   const t = appI18n.t.bind(appI18n);
   const placement = await sessionPlacement(deps, sessionId);
-  const projects = placement === null ? [] : await list<Project>(
-    deps.queryClient,
-    workspaceKeys.projects,
-    () => deps.client.project.list({}).then((response) => response.projects),
-    (project) => project.id === placement.projectId,
-  );
+  const projects =
+    placement === null
+      ? []
+      : await list<Project>(
+          deps.queryClient,
+          workspaceKeys.projects,
+          () =>
+            deps.client.project.list({}).then((response) => response.projects),
+          (project) => project.id === placement.projectId,
+        );
   const projectName = projects.find(
     (project) => project.id === placement?.projectId,
   )?.name;
@@ -361,16 +366,29 @@ async function nodeReminder(
   runId: string,
   nodeId: string,
   kind: "node_awaiting_input" | "node_parked_abnormally" | "node_task_blocked",
+  nodeRunId?: string,
 ): Promise<Reminder> {
   const t = appI18n.t.bind(appI18n);
   const cached = await runDetail(deps, runId, "cached");
   // A loop member waits in one round of its loop, and the stage shows one round at a time. The
   // round is read fresh: the cached run may predate it.
   const inLoop = cached !== null && memberLoopId(cached.run, nodeId) !== null;
-  const detail = inLoop ? await runDetail(deps, runId, "fresh") : cached;
-  const roundId = detail === null
-    ? null
-    : latestMemberRoundId(detail.run, nodeId);
+  const detail =
+    inLoop || nodeRunId !== undefined
+      ? await runDetail(deps, runId, "fresh")
+      : cached;
+  const original =
+    detail !== null && nodeRunId !== undefined
+      ? locateNodeRun(detail.run, nodeRunId)
+      : null;
+  const roundId =
+    nodeRunId !== undefined
+      ? original?.round?.kind === "loop"
+        ? original.round.roundId
+        : null
+      : detail === null
+        ? null
+        : latestMemberRoundId(detail.run, nodeId);
   const title = nodeTitle(detail, nodeId);
   const awaiting = kind === "node_awaiting_input";
   const body =
@@ -392,7 +410,10 @@ async function nodeReminder(
           );
   return {
     key: fact.key,
-    target: `node:${runId}:${nodeId}`,
+    target:
+      nodeRunId === undefined
+        ? `node:${runId}:${nodeId}`
+        : `node:${runId}:${nodeId}:${nodeRunId}`,
     group: "workflow",
     title: detail?.run.name || t("notification.workflowFallbackTitle"),
     body,
@@ -403,6 +424,7 @@ async function nodeReminder(
     isViewing: () => {
       const staged = useRunNodeFocusStore.getState().staged;
       return (
+        (nodeRunId === undefined || staged?.blockedNodeRunId === nodeRunId) &&
         workspaceInView() &&
         useWorkspaceSelectionStore.getState().selection.workflowRunId ===
           runId &&
@@ -415,7 +437,38 @@ async function nodeReminder(
       openRun(deps, runId, isLatestClick, (run) =>
         // The round the reminder named, as `isViewing` compares it: the loop may have moved on
         // before the click. Unknown only when the run could not be read back then.
-        requestNode(run, nodeId, roundId ?? latestMemberRoundId(run, nodeId))),
+        {
+          if (kind === "node_task_blocked") {
+            const located =
+              nodeRunId === undefined ? null : locateNodeRun(run, nodeRunId);
+            const focus = useRunNodeFocusStore.getState();
+            if (located !== null && located.nodeId === nodeId) {
+              focus.requestFocus(
+                run.id,
+                located.nodeId,
+                located.round,
+                nodeRunId,
+              );
+              return;
+            }
+            // Old reminders and retired attempts do not identify the current container position.
+            const node = run.definitionSnapshot.nodes.find(
+              (candidate) => candidate.id === nodeId,
+            );
+            if (
+              nodeRunId !== undefined ||
+              node === undefined ||
+              node.parentId != null ||
+              node?.data.containerId != null
+            ) {
+              if (isTerminalRunStatus(run.status)) focus.requestResult(run.id);
+              else focus.requestOverview(run.id);
+              return;
+            }
+          }
+          requestNode(run, nodeId, roundId ?? latestMemberRoundId(run, nodeId));
+        },
+      ),
   };
 }
 
@@ -506,7 +559,14 @@ export async function attentionReminder(
     case "node_task_blocked":
     case "node_parked_abnormally":
       return target.kind === "workflow_node"
-        ? nodeReminder(deps, fact, target.runId, target.nodeId, kind)
+        ? nodeReminder(
+            deps,
+            fact,
+            target.runId,
+            target.nodeId,
+            kind,
+            kind === "node_task_blocked" ? target.nodeRunId : undefined,
+          )
         : null;
     case "run_succeeded":
     case "run_failed":

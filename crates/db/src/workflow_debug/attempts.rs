@@ -101,29 +101,37 @@ impl WorkflowDebugStore {
         run: &str,
         node_run: &str,
     ) -> Result<Option<WorkflowGraph>, DatabaseError> {
-        const BINDING: &str = "SELECT n.id,n.scope_id,n.node_id,e.container_attempt,s.round_index,n.iteration,e.snapshot_id,e.revision
+        self.pool.with_connection_mut(|connection| {
+            let tx = connection.transaction()?;
+            revised_graph_at(&tx, run, node_run)
+        })
+    }
+}
+
+/// Reads an attempt's effective revision inside the caller's transaction.
+pub(crate) fn revised_graph_at(
+    db: &Connection,
+    run: &str,
+    node_run: &str,
+) -> Result<Option<WorkflowGraph>, DatabaseError> {
+    const BINDING: &str = "SELECT n.id,n.scope_id,n.node_id,e.container_attempt,s.round_index,n.iteration,e.snapshot_id,e.revision
             FROM workflow_debug_attempts e JOIN workflow_node_runs n ON n.id=e.node_run_id
             JOIN workflow_execution_scopes s ON s.id=n.scope_id
             WHERE n.run_id=?1 AND n.id=?2 AND e.revision>0 AND n.is_deleted=0";
-        self.pool.with_connection_mut(|connection| {
-            let tx = connection.transaction()?;
-            let binding = tx
-                .query_row(BINDING, params![run, node_run], |row| {
-                    Ok((
-                        read_target(row)?,
-                        row.get::<_, String>("snapshot_id")?,
-                        row.get::<_, u32>("revision")?,
-                    ))
-                })
-                .optional()?;
-            let Some((target, snapshot, revision)) = binding else {
-                return Ok(None);
-            };
-            let graph = bound_graph(&tx, run, &target, &snapshot, revision)?;
-            Ok(Some(
-                WorkflowGraph::parse(&graph.to_string())
-                    .map_err(|_| DebugRejection::InvalidTarget)?,
+    let binding = db
+        .query_row(BINDING, params![run, node_run], |row| {
+            Ok((
+                read_target(row)?,
+                row.get::<_, String>("snapshot_id")?,
+                row.get::<_, u32>("revision")?,
             ))
         })
-    }
+        .optional()?;
+    let Some((target, snapshot, revision)) = binding else {
+        return Ok(None);
+    };
+    let graph = bound_graph(db, run, &target, &snapshot, revision)?;
+    Ok(Some(
+        WorkflowGraph::parse(&graph.to_string()).map_err(|_| DebugRejection::InvalidTarget)?,
+    ))
 }

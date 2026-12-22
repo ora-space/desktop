@@ -20,7 +20,7 @@ use super::{
 use crate::app_event::AppEventPublisher;
 use crate::error::{BackendError, ErrorClassification};
 use futures::FutureExt;
-use futures::future::{BoxFuture, Shared};
+use futures::future::{BoxFuture, Shared, WeakShared};
 use ora_contracts::{
     AppEvent, EmptyErrorParams, ListMcpHealthRequest, ListMcpHealthResponse, McpHealthEntry,
     McpHealthIdentity as ContractIdentity, McpHealthStatus, McpHealthTransport,
@@ -142,7 +142,9 @@ type ProbeFlight = Shared<BoxFuture<'static, ProbeAttempt>>;
 
 enum Slot {
     Ready(SettledProbe),
-    InFlight(ProbeFlight),
+    // The runtime driver and active callers own the flight. A cached weak handle avoids a
+    // cycle through the store captured by the future, and expires if the runtime shuts down.
+    InFlight(WeakShared<BoxFuture<'static, ProbeAttempt>>),
 }
 
 struct StoreInner {
@@ -404,7 +406,7 @@ impl McpHealthStore {
             Some(Slot::Ready(settled)) if reuse == ProbeReuse::Cached => {
                 Claim::Ready(settled.clone())
             }
-            Some(Slot::InFlight(flight)) => Claim::Join(flight.clone()),
+            Some(Slot::InFlight(flight)) => flight.upgrade().map_or(Claim::Owned, Claim::Join),
             Some(Slot::Ready(_)) | None => Claim::Owned,
         }
     }
@@ -477,11 +479,10 @@ impl McpHealthStore {
         .boxed()
         .shared();
 
-        {
-            let mut guard = self.lock();
-            guard
+        if let Some(pending) = flight.downgrade() {
+            self.lock()
                 .statuses
-                .insert(identity.clone(), Slot::InFlight(flight.clone()));
+                .insert(identity.clone(), Slot::InFlight(pending));
         }
 
         let driver = flight.clone();

@@ -12,6 +12,7 @@ use uuid::Uuid;
 pub use rusqlite::Transaction;
 
 mod attempts;
+pub(crate) use attempts::revised_graph_at;
 mod configuration;
 mod context;
 mod foreach_replay;

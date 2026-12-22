@@ -298,16 +298,6 @@ export function RunTheater({
     primaryLoopId !== null && primaryLoopId !== primaryId
       ? (primaryLoopRound?.id ?? null)
       : null;
-  useEffect(() => {
-    if (stagedNodeId === null) return;
-    const staged = {
-      runId: run.id,
-      nodeId: stagedNodeId,
-      roundId: stagedRoundId,
-    };
-    useRunNodeFocusStore.getState().stage(staged);
-    return () => useRunNodeFocusStore.getState().unstage(staged);
-  }, [run.id, stagedNodeId, stagedRoundId]);
 
   const {
     openHitls,
@@ -415,6 +405,23 @@ export function RunTheater({
           iteration: effectiveRegionRound,
         })
       : primaryState;
+  const stagedBlockedNodeRunId =
+    primaryDisplayState?.status === "task_blocked"
+      ? primaryDisplayState.nodeRunId
+      : undefined;
+  useEffect(() => {
+    if (stagedNodeId === null) return;
+    const staged = {
+      runId: run.id,
+      nodeId: stagedNodeId,
+      roundId: stagedRoundId,
+      ...(stagedBlockedNodeRunId !== undefined && {
+        blockedNodeRunId: stagedBlockedNodeRunId,
+      }),
+    };
+    useRunNodeFocusStore.getState().stage(staged);
+    return () => useRunNodeFocusStore.getState().unstage(staged);
+  }, [run.id, stagedNodeId, stagedRoundId, stagedBlockedNodeRunId]);
   // The Start input is editable whenever the run is not executing — a not-started pending
   // run or any terminal run — so the kickoff input can be changed before a restart re-runs it.
   const isEditableStart =

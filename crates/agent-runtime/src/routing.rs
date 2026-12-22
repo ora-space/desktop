@@ -324,6 +324,13 @@ pub(super) struct RouteRegistration {
     registry: Arc<RouteRegistry>,
 }
 
+impl RouteRegistration {
+    /// Each supervisor has its own routes, even if process generation numbers coincide.
+    pub(super) fn belongs_to(&self, registry: &Arc<RouteRegistry>) -> bool {
+        Arc::ptr_eq(&self.registry, registry)
+    }
+}
+
 /// Bounds the lifetime in which an as-yet-unknown session id may emit setup updates.
 pub(super) struct SetupRegistration {
     registry: Arc<RouteRegistry>,

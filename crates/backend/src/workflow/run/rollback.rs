@@ -156,11 +156,37 @@ pub(super) fn plan_rollback(
             )
         })
         .collect();
-    let blocked_agent_rollback = failed_rows.iter().any(|row| {
-        row.node_type == "agent"
-            && BlockedTaskVerdict::from_payload(row.payload.as_deref()).is_some()
-    });
-    let earlier_attempts = load_earlier_attempts(pool, run_id, &failed_rows)?;
+    // A whole composite rewind includes all its live members, including earlier successful
+    // rounds and successful manual retries. Their retired task verdicts may contain files
+    // from a different run sharing this workspace, so they also activate the ownership guard.
+    let mut unit_ids = std::collections::HashSet::new();
+    for row in &failed_rows {
+        if let Some(graph) = graph.as_ref()
+            && let Some(owner) = resume_unit_owner_id(graph, &row.node_id)
+        {
+            unit_ids.extend(resume_unit_member_ids(graph, &owner));
+            unit_ids.insert(owner);
+        } else {
+            unit_ids.insert(row.node_id.clone());
+        }
+    }
+    let rollback_rows: Vec<_> = node_runs
+        .iter()
+        .filter(|row| unit_ids.contains(&row.node_id))
+        .collect();
+    let earlier_attempts = load_earlier_attempts(pool, run_id, &rollback_rows)?;
+    let blocked_agent_rollback = rollback_rows
+        .iter()
+        .copied()
+        .chain(
+            chain::chain_ids(rollback_rows.iter().copied())
+                .iter()
+                .filter_map(|id| earlier_attempts.get(id)),
+        )
+        .any(|row| {
+            row.node_type == "agent"
+                && BlockedTaskVerdict::from_payload(row.payload.as_deref()).is_some()
+        });
     let mut failed: Vec<FailedNodeCheckpoint> = failed_rows
         .into_iter()
         .map(|node_run| {
@@ -192,17 +218,6 @@ pub(super) fn plan_rollback(
     ) && !has_running_node
         && !failed.is_empty();
     let composite_unit = failed.iter().any(|node| node.resume_unit_node_id.is_some());
-    let mut unit_ids = std::collections::HashSet::new();
-    for node in &failed {
-        if let Some(owner) = node.resume_unit_node_id.as_deref() {
-            unit_ids.insert(owner.to_string());
-            if let Some(graph) = graph.as_ref() {
-                unit_ids.extend(resume_unit_member_ids(graph, owner));
-            }
-        } else {
-            unit_ids.insert(node.node_id.clone());
-        }
-    }
     // A composite unit starts with its own row; an ordinary node starts with the first attempt
     // of its retry chain (its own row when it has no chain).
     let unit_started_at =
@@ -310,16 +325,16 @@ pub(super) fn plan_rollback(
     })
 }
 
-/// Reads the earlier attempts the failed rows' retry chains refer to, keyed by node-run id.
+/// Reads the earlier attempts the rollback unit's retry chains refer to, keyed by node-run id.
 ///
 /// Every attempt an automatic retry replaced stays as a soft-deleted `Failed` row, so the run's
 /// failed-attempt history holds all of them.
 fn load_earlier_attempts(
     pool: &RepositoryPool,
     run_id: &WorkflowRunId,
-    failed_rows: &[&WorkflowNodeRun],
+    rollback_rows: &[&WorkflowNodeRun],
 ) -> Result<HashMap<String, WorkflowNodeRun>, BackendError> {
-    if chain::chain_ids(failed_rows.iter().copied()).is_empty() {
+    if chain::chain_ids(rollback_rows.iter().copied()).is_empty() {
         return Ok(HashMap::new());
     }
     let detail = SqliteWorkflowRunRepository::new(pool.clone())

@@ -444,6 +444,158 @@ fn concurrent_triggers_share_one_probe() {
     });
 }
 
+/// Cancelling one trigger must leave its detached driver responsible for settling the flight.
+#[test]
+fn cancelled_trigger_still_settles_on_live_runtime() {
+    with_scoped_trace(async {
+        let fixture = Fixture::new();
+        let server = SilentHttpServer::start();
+        let (store, _) = store();
+        let member = http_member_with_secret(&fixture, "http-tool", server.url.clone());
+        let catalog = FakeCatalog::new(vec![member.candidate.clone()]);
+        let configurations = complete_configurations(std::slice::from_ref(&member));
+        let identity = McpHealthIdentity::for_member(&member, /*cwd*/ None);
+        let mut probe = Box::pin(store.probe(
+            &catalog,
+            &configurations,
+            ProbeMcpHealthRequest {
+                plugin_id: member.candidate.plugin_id.canonical(),
+                cwd: None,
+            },
+        ));
+        assert!(futures::poll!(&mut probe).is_pending());
+        drop(probe);
+
+        wait_ready(&store, &identity).await;
+        assert_eq!(
+            store.status_for(&identity),
+            McpHealthStatus::Unhealthy {
+                error_code: McpHealthErrorCode::McpProbeTimeout
+            }
+        );
+        wait_accepted(&server, 1).await;
+        assert_eq!(server.accepts(), 1);
+    });
+}
+
+/// Shutting down the probe runtime must release an unfinished shared flight and its resources.
+#[test]
+fn shutting_down_runtime_releases_unfinished_probe() {
+    let weak_store = with_scoped_trace(async {
+        let fixture = Fixture::new();
+        let server = SilentHttpServer::start();
+        let (store, _) = store();
+        let member = http_member_with_secret(&fixture, "http-tool", server.url.clone());
+        let catalog = FakeCatalog::new(vec![member.candidate.clone()]);
+        let configurations = complete_configurations(std::slice::from_ref(&member));
+        let weak_store = Arc::downgrade(&store.inner);
+        let mut probe = Box::pin(store.probe(
+            &catalog,
+            &configurations,
+            ProbeMcpHealthRequest {
+                plugin_id: member.candidate.plugin_id.canonical(),
+                cwd: None,
+            },
+        ));
+
+        // Establish the flight synchronously before stopping its runtime. No wall-clock race
+        // against the probe timeout is needed to exercise this ownership boundary.
+        assert!(futures::poll!(&mut probe).is_pending());
+        assert!(matches!(
+            store
+                .lock()
+                .statuses
+                .get(&McpHealthIdentity::for_member(&member, /*cwd*/ None)),
+            Some(super::Slot::InFlight(_))
+        ));
+        drop(probe);
+        drop(store);
+        weak_store
+    });
+
+    assert!(
+        weak_store.upgrade().is_none(),
+        "unfinished flight retained the store after shutdown"
+    );
+}
+
+/// A surviving Host can claim the same abandoned identity when its new runtime starts.
+#[test]
+fn surviving_store_reprobes_same_identity_after_runtime_shutdown() {
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = Fixture::new();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("silent listener");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let address = listener.local_addr().expect("listener address");
+    let hub = AppEventHub::new();
+    let store = McpHealthStore::new(hub.publisher(), Duration::from_secs(10));
+    let member = http_member_with_secret(
+        &fixture,
+        "http-tool",
+        Url::parse(&format!("http://{address}/mcp")).expect("fixture URL"),
+    );
+    let catalog = FakeCatalog::new(vec![member.candidate.clone()]);
+    let configurations = complete_configurations(std::slice::from_ref(&member));
+    let identity = McpHealthIdentity::for_member(&member, /*cwd*/ None);
+    let request = ProbeMcpHealthRequest {
+        plugin_id: member.candidate.plugin_id.canonical(),
+        cwd: None,
+    };
+
+    // Hold the first real connection open while its runtime drops both the trigger and driver.
+    let first_peer = with_scoped_trace(async {
+        let listener =
+            tokio::net::TcpListener::from_std(listener.try_clone().expect("clone listener"))
+                .expect("async listener");
+        let mut probe = Box::pin(store.probe(&catalog, &configurations, request.clone()));
+        let (peer, _) = tokio::select! {
+            accepted = listener.accept() => accepted.expect("first connection"),
+            outcome = &mut probe => panic!("first probe settled before the peer accepted: {outcome:?}"),
+        };
+        assert_eq!(
+            store.status_for(&identity),
+            McpHealthStatus::Unknown {
+                reason: McpHealthUnknownReason::NotProbed
+            }
+        );
+        drop(probe);
+        peer.into_std().expect("retain held connection")
+    });
+    assert!(matches!(
+        store.status_for(&identity),
+        McpHealthStatus::Unknown {
+            reason: McpHealthUnknownReason::NotProbed
+        }
+    ));
+    drop(first_peer);
+
+    // The same Store and exact identity must start a new connection, then cache the new result.
+    with_scoped_trace(async {
+        let listener = tokio::net::TcpListener::from_std(listener).expect("new runtime listener");
+        let (outcome, _second_peer) =
+            tokio::join!(store.probe(&catalog, &configurations, request), async {
+                let (mut peer, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .expect("same identity must establish a fresh connection")
+                    .expect("second connection");
+                peer.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write fixture response");
+                peer
+            });
+        let expected = McpHealthStatus::Unhealthy {
+            error_code: McpHealthErrorCode::McpHttpUnauthorized,
+        };
+        assert_eq!(outcome.expect("second probe").entry.status, expected);
+        assert_eq!(store.status_for(&identity), expected);
+    });
+}
+
 /// A Session backfill reuses a result whose identity already matches, instead of probing again.
 #[test]
 fn session_observation_reuses_a_matching_identity() {

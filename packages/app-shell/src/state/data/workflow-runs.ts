@@ -701,14 +701,30 @@ export function buildDisplayRun(
       nodeStates[node.id] = { status: "idle" };
       continue;
     }
-    const states = rows.map((row) =>
-      projectPersistedNodeState(node.data.kind, row, detail.run.id, {
+    const states = rows.map((row) => {
+      // Foreach members share the root scope even across a full container resume.
+      // Its current physical owner bounds historical fallback matching.
+      const ownerRows =
+        row.iteration != null && node.parentId !== undefined
+          ? (rowsByNodeId.get(node.parentId) ?? []).filter(
+              (owner) =>
+                owner.iteration == null && owner.scopeId === row.scopeId,
+            )
+          : [];
+      const owner = ownerRows.length === 1 ? ownerRows[0] : undefined;
+      return projectPersistedNodeState(node.data.kind, row, detail.run.id, {
         attempts:
           attemptGroups.get(
             attemptHistoryKey(row.nodeId, row.iteration, null),
           ) ?? [],
-      }),
-    );
+        ...(row.iteration != null && {
+          iterationOwner: {
+            startedAt: owner?.startedAt ?? null,
+            finishedAt: owner?.finishedAt ?? null,
+          },
+        }),
+      });
+    });
     if (states.length > 1 || states[0]?.iteration != null) {
       roundStates[node.id] = states;
     }
@@ -870,6 +886,8 @@ function projectPersistedNodeState(
     attempts: PersistedFailedAttempt[];
     /** Loop round of a Loop body row, so each attempt can name its round. */
     loopRoundIndex?: number;
+    /** Live foreach owner, when this row belongs to an iteration. */
+    iterationOwner?: { startedAt: bigint | null; finishedAt: bigint | null };
   },
 ): GraphWorkflowNodeState {
   const payload =
@@ -902,6 +920,8 @@ function projectPersistedNodeState(
     history.attempts,
     {
       scopeId: nodeRun.scopeId,
+      iterationOwner: history.iterationOwner,
+      retryChain: payload?.retry_chain,
       autoRetry,
       attempt:
         retryWait?.attempt ?? recordedAttemptNumber(payload?.error_detail),
@@ -1026,6 +1046,7 @@ function parseNodePayload(payload: string): {
   injected_failure_context?: string;
   ai_diagnosis?: unknown;
   retry_wait?: unknown;
+  retry_chain?: string[];
   auto_retry?: unknown;
   completion?: unknown;
   completionPolicy?: unknown;
@@ -1050,6 +1071,7 @@ function parseNodePayload(payload: string): {
       injected_failure_context?: unknown;
       ai_diagnosis?: unknown;
       retry_wait?: unknown;
+      retry_chain?: unknown;
       auto_retry?: unknown;
       completion?: unknown;
       completionPolicy?: unknown;
@@ -1096,6 +1118,10 @@ function parseNodePayload(payload: string): {
         : {}),
       ...(value.retry_wait !== undefined
         ? { retry_wait: value.retry_wait }
+        : {}),
+      ...(Array.isArray(value.retry_chain) &&
+      value.retry_chain.every((id) => typeof id === "string")
+        ? { retry_chain: value.retry_chain }
         : {}),
       ...(value.auto_retry !== undefined
         ? { auto_retry: value.auto_retry }

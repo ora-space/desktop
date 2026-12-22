@@ -453,6 +453,51 @@ fn debug_candidate_deduplicates_container_breakpoints_and_rejects_stale_entry_by
                 .as_deref()
                 .is_some_and(|output| output.contains('9'))
         }));
+
+        // An explicit whole-run restart opens a new root and container. The prior member's
+        // inline edit remains historical; all new items must actually run the entry file.
+        let old_member = recovered_outputs[0].id.clone();
+        runs.restart(ora_contracts::RestartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
+        let restarted = runs
+            .get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap();
+        let restarted_owner = restarted
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "iter")
+            .unwrap();
+        assert_ne!(restarted_owner.id, new_owner);
+        let members = restarted
+            .nodes
+            .iter()
+            .filter(|node| node.node_id == "member")
+            .collect::<Vec<_>>();
+        assert_eq!(members.len(), 3);
+        for node in members {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(node.output.as_deref().unwrap()).unwrap()
+                    ["val"],
+                json!(1),
+            );
+        }
+        let history = runs
+            .debug_attempt(ora_contracts::GetWorkflowDebugAttemptRequest {
+                run_id: run_id.clone(),
+                node_run_id: old_member,
+            })
+            .unwrap()
+            .configuration
+            .unwrap();
+        assert_eq!(history["scriptConfig"]["source"]["code"], parked_code);
     });
 }
 

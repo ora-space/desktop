@@ -61,6 +61,7 @@ pub(super) fn fail_run(
             ],
         )?;
         if changed > 0 {
+            super::blocked_retry::settle_blocked_agents(&transaction, run_id.as_ref(), now)?;
             let non_terminal_nodes = {
                 let mut statement = transaction.prepare(
                     "SELECT id, node_id, payload FROM workflow_node_runs

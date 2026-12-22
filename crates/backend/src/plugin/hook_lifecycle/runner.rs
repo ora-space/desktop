@@ -8,10 +8,11 @@
 //! user authorized it, what the result means for the install — stays with the orchestrator.
 
 use ora_logging::ora_warn;
-use ora_process::{ManagedProcess, ProcessSpawner, ProcessSpec, ProcessStdio, TokioProcessSpawner};
+use ora_process::{ManagedProcess, ProcessSpec, ProcessStdio, TokioProcessSpawner};
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
+use std::process::ExitStatus;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -23,6 +24,10 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 /// deadline. It exists because a package program is third-party code the host cannot inspect: an
 /// operation that never returns would hold the plugin's operation lock forever.
 pub(crate) const HOOK_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Allow pending pipe reads to finish after the direct command exits. Descendants may inherit
+/// those handles, so this grace is independent of the command deadline and is itself bounded.
+const POST_EXIT_OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 /// How many bytes of one output stream the host captures.
 ///
@@ -184,18 +189,22 @@ impl HookCommandRunner for ProcessHookCommandRunner {
             .stdout(ProcessStdio::Piped)
             .stderr(ProcessStdio::Piped)
             .skip_reaper_registration();
-        let mut process = TokioProcessSpawner::new()
-            .spawn(process_spec)
+        let spawner = TokioProcessSpawner::new();
+        let (process, stdout, stderr) = spawner
+            .spawn_with_cancellable_output(process_spec)
+            .await
             .map_err(|error| HookCommandError {
-                message: format!("failed to start `{}`: {error}", spec.program.display()),
-            })?;
-        let stdout = take_pipe(process.take_stdout(), &spec.program, "stdout")?;
-        let stderr = take_pipe(process.take_stderr(), &spec.program, "stderr")?;
+            message: format!("failed to start `{}`: {error}", spec.program.display()),
+        })?;
 
-        let completion = collect(&process, stdout, stderr);
-        match tokio::time::timeout(HOOK_COMMAND_TIMEOUT, completion).await {
-            Ok(result) => result,
-            Err(_) => {
+        // Keep the capture outside the timed future so cancelling the pipe readers does not
+        // discard the diagnostic bytes already received from a command that never exits.
+        let mut captured_stderr = Vec::new();
+        let finished = match collect(process.wait(), stdout, stderr, &mut captured_stderr).await? {
+            Some(status) => HookCommandFinished::Exited {
+                code: status.code(),
+            },
+            None => {
                 // The kill is tree-wide, so a tool that spawned helpers of its own leaves nothing
                 // running behind it. A refused kill still ends the attempt as a timeout: the
                 // command did not finish, and the report says so either way.
@@ -206,72 +215,80 @@ impl HookCommandRunner for ProcessHookCommandRunner {
                         "failed to kill a Hook lifecycle command after the timeout"
                     );
                 }
-                Ok(HookCommandExecution {
-                    finished: HookCommandFinished::TimedOut,
-                    // Whatever the command wrote before the kill is lost with the dropped readers;
-                    // the reason in the report names the limit instead of pretending to quote it.
-                    stderr: HookCommandOutput {
-                        text: String::new(),
-                        truncated: false,
-                    },
-                })
+                HookCommandFinished::TimedOut
             }
-        }
+        };
+        Ok(HookCommandExecution {
+            finished,
+            stderr: bounded_text(&captured_stderr, MAX_HOOK_OUTPUT_BYTES),
+        })
     }
-}
-
-/// Takes one stdio pipe out of the spawned handle, reporting an unavailable pipe as a start error.
-fn take_pipe<Pipe>(
-    pipe: Option<Pipe>,
-    program: &Path,
-    name: &str,
-) -> Result<Pipe, HookCommandError> {
-    pipe.ok_or_else(|| HookCommandError {
-        message: format!("`{}` did not expose a {name} pipe", program.display()),
-    })
 }
 
 /// Reads both pipes concurrently while the process exits so neither pipe can deadlock the child.
 ///
 /// Standard output is drained and discarded: nothing in a lifecycle command's success path is
 /// interpreted, and only standard error is kept to explain a failure.
-async fn collect<Process, Stdout, Stderr>(
-    process: &Process,
-    stdout: Stdout,
+async fn collect<Status, Stdout, Stderr>(
+    status: Status,
+    mut stdout: Stdout,
     stderr: Stderr,
-) -> Result<HookCommandExecution, HookCommandError>
+    captured_stderr: &mut Vec<u8>,
+) -> Result<Option<ExitStatus>, HookCommandError>
 where
-    Process: ManagedProcess,
+    Status: Future<Output = std::io::Result<ExitStatus>>,
     Stdout: AsyncRead + Unpin,
     Stderr: AsyncRead + Unpin,
 {
-    let (_, stderr, status) =
-        tokio::join!(read_bounded(stdout), read_bounded(stderr), process.wait());
-    let stderr = stderr.map_err(|error| HookCommandError {
-        message: format!("failed to read the command's standard error: {error}"),
-    })?;
+    let drain = async {
+        let mut sink = tokio::io::sink();
+        let (_, stderr) = tokio::join!(
+            tokio::io::copy(&mut stdout, &mut sink),
+            read_bounded(stderr, captured_stderr),
+        );
+        stderr.map_err(|error| HookCommandError {
+            message: format!("failed to read the command's standard error: {error}"),
+        })
+    };
+    tokio::pin!(drain, status);
+    let completion = tokio::time::timeout(HOOK_COMMAND_TIMEOUT, async {
+        tokio::select! {
+            output = &mut drain => {
+                output?;
+                Ok::<_, HookCommandError>(((&mut status).await, true))
+            }
+            status = &mut status => Ok((status, false)),
+        }
+    })
+    .await;
+    let (status, drained) = match completion {
+        Ok(result) => result?,
+        Err(_) => return Ok(None),
+    };
     let status = status.map_err(|error| HookCommandError {
         message: format!("failed to wait for the command: {error}"),
     })?;
-    Ok(HookCommandExecution {
-        finished: HookCommandFinished::Exited {
-            code: status.code(),
-        },
-        stderr: bounded_text(&stderr, MAX_HOOK_OUTPUT_BYTES),
-    })
+    if !drained && let Ok(output) = tokio::time::timeout(POST_EXIT_OUTPUT_GRACE, &mut drain).await {
+        output?;
+    }
+    Ok(Some(status))
 }
 
-/// Reads one pipe with a sentinel byte so callers can distinguish exact-limit output from overflow.
-async fn read_bounded<R>(reader: R) -> std::io::Result<Vec<u8>>
+/// Retains a bounded prefix and sentinel in the caller's buffer, continuing to drain overflow
+/// so a verbose command can finish without blocking or having its pipe closed prematurely.
+async fn read_bounded<R>(mut reader: R, output: &mut Vec<u8>) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
 {
-    let mut output = Vec::new();
-    reader
-        .take((MAX_HOOK_OUTPUT_BYTES + 1) as u64)
-        .read_to_end(&mut output)
-        .await?;
-    Ok(output)
+    let mut chunk = [0; 8192];
+    loop {
+        let read = reader.read(&mut chunk).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        let remaining = (MAX_HOOK_OUTPUT_BYTES + 1).saturating_sub(output.len());
+        output.extend_from_slice(&chunk[..read.min(remaining)]);
+    }
 }
 
 /// Renders one captured stream as trimmed text and reports whether the capture was cut short.
@@ -304,3 +321,6 @@ pub(crate) fn report_output(output: &HookCommandOutput) -> HookCommandOutput {
         truncated: true,
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -379,7 +379,12 @@ fn task_verdict_debug_recompute_retires_park_without_failure_history() {
         assert!(repository.find_node_run_by_id(&old.id).unwrap().is_none());
         assert!(
             repository
-                .find_last_failed_attempt(&f.run_id, "x", None)
+                .find_last_failed_attempt(
+                    &f.run_id,
+                    "x",
+                    /*iteration*/ None,
+                    &replacement.scope_id
+                )
                 .unwrap()
                 .is_none()
         );

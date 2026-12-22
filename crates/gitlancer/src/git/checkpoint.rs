@@ -141,7 +141,8 @@ impl<R: GitRunner> Git<R> {
                     ],
                     GitEnv::default(),
                     GitIntent::ReadOnly,
-                ),
+                )
+                .with_time_limit(std::time::Duration::from_secs(10)),
                 max_bytes,
                 4096,
             )?

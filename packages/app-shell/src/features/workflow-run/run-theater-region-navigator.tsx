@@ -76,6 +76,12 @@ export function RunTheaterRegionNavigator({
           round: effectiveRound + 1,
           total: rounds.length,
         });
+  const blockedMember =
+    effectiveRound !== null &&
+    memberIds.some(
+      (nodeId) =>
+        stateForRound(run, nodeId, effectiveRound)?.status === "task_blocked",
+    );
   const completedMembers =
     effectiveRound === null
       ? 0
@@ -118,6 +124,9 @@ export function RunTheaterRegionNavigator({
                       members: region.memberCount,
                     })}
             </span>
+            {!isLoop && blockedMember && (
+              <span>{t("workflowRun.status.task_blocked")}</span>
+            )}
             {!isLoop && effectiveRound !== null && (
               <span>
                 {t("workflowRun.theater.iterationRoundProgress", {

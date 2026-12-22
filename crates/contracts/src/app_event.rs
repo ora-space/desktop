@@ -74,7 +74,14 @@ pub enum AttentionTarget {
     /// An ordinary chat session whose turn settled.
     Session { session_id: String },
     /// A workflow run's node that parked waiting for the user.
-    WorkflowNode { run_id: String, node_id: String },
+    WorkflowNode {
+        run_id: String,
+        node_id: String,
+        /// Pins the original attempt; old reminders without an attempt open the node overview.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        node_run_id: Option<String>,
+    },
     /// A workflow run that a transition just ended.
     ///
     /// Only `run_id` identifies the target: a reminder for the same run replaces the previous
@@ -294,6 +301,7 @@ mod tests {
                 target: AttentionTarget::WorkflowNode {
                     run_id: "run-1".to_string(),
                     node_id: "node-a".to_string(),
+                    node_run_id: None,
                 },
                 kind: AttentionKind::NodeParkedAbnormally,
             }))
@@ -304,6 +312,30 @@ mod tests {
                 "target": { "kind": "workflow_node", "runId": "run-1", "nodeId": "node-a" },
                 "kind": "node_parked_abnormally",
             }),
+        );
+    }
+
+    /// A newly emitted task reminder pins the original attempt; a persisted legacy reminder
+    /// without that field remains readable without guessing its attempt.
+    #[test]
+    fn workflow_attention_pins_attempt_and_reads_legacy_target() {
+        let legacy = serde_json::json!({"kind":"workflow_node","runId":"run-1","nodeId":"agent"});
+        assert_eq!(
+            serde_json::from_value::<AttentionTarget>(legacy).unwrap(),
+            AttentionTarget::WorkflowNode {
+                run_id: "run-1".into(),
+                node_id: "agent".into(),
+                node_run_id: None,
+            }
+        );
+        let target = AttentionTarget::WorkflowNode {
+            run_id: "run-1".into(),
+            node_id: "agent".into(),
+            node_run_id: Some("attempt-9".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(target).unwrap(),
+            serde_json::json!({"kind":"workflow_node","runId":"run-1","nodeId":"agent","nodeRunId":"attempt-9"})
         );
     }
 

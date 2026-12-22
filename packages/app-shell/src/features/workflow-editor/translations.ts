@@ -477,6 +477,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.role": "角色",
     "settings.workflow.nodeParameters": "配置参数",
     "settings.workflow.script.runtime": "脚本语言",
+    "settings.workflow.script.bashHostHint":
+      "Windows 上请安装 Git for Windows 或将本机 Bash 加入 PATH。",
     "settings.workflow.script.sourceKind": "脚本来源",
     "settings.workflow.script.sourceInline": "内联脚本",
     "settings.workflow.script.sourceWorkspaceFile": "工作区文件",
@@ -607,7 +609,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.failureBlock.invalid": "请输入 1 到 4000 个字符。",
     "settings.workflow.failureBlock.strategyChanged":
       "完成策略已切换为 Agent 完成信号。",
-    "settings.workflow.failureBlock.unavailable": "仅支持容器外的 Agent 节点。",
+    "settings.workflow.failureBlock.unavailable": "容器内仅自动 Agent 节点支持任务阻塞。",
     "settings.workflow.failureBlock.requiresMcp":
       "Agent 需要支持 HTTP MCP 才能提交任务判定。",
     "settings.workflow.handoff.toggle": "交接说明",
@@ -1245,6 +1247,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.role": "Role",
     "settings.workflow.nodeParameters": "Configured parameters",
     "settings.workflow.script.runtime": "Runtime",
+    "settings.workflow.script.bashHostHint":
+      "On Windows, install Git for Windows or add a native Bash to PATH.",
     "settings.workflow.script.sourceKind": "Source",
     "settings.workflow.script.sourceInline": "Inline script",
     "settings.workflow.script.sourceWorkspaceFile": "Workspace file",
@@ -1390,7 +1394,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.failureBlock.strategyChanged":
       "Completion strategy changed to Agent completion signal.",
     "settings.workflow.failureBlock.unavailable":
-      "Available for Agent nodes outside containers.",
+      "Inside containers, only automatic Agent nodes support task blocking.",
     "settings.workflow.failureBlock.requiresMcp":
       "The Agent needs HTTP MCP support to report a verdict.",
     "settings.workflow.handoff.toggle": "Node handoff",
