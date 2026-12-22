@@ -171,9 +171,8 @@ impl ProcessSpawner for TokioProcessSpawner {
         if reaper_registration == ReaperRegistration::Register
             && let Err(error) = crate::reaper::register_process(process_id)
         {
-            // Register before assigning the per-process Job so the reaper's shared Job becomes
-            // the common outer Job. Reversing that order makes the shared Job a child of the
-            // first process's private Job, so Windows rejects a second private Job hierarchy.
+            // Enroll the child in its reaper-owned Job before creating the local private Job.
+            // The reaper can still own the whole tree after this process exits.
             match ProcessTree::from_spawned(&child) {
                 Ok(tree) => {
                     let _ = tree.kill();
@@ -191,7 +190,7 @@ impl ProcessSpawner for TokioProcessSpawner {
             ));
         }
         // Build the tree handle after spawn so the child can be enrolled in its tree-wide
-        // termination group. On Windows the shared reaper Job must already be the outer Job
+        // termination group. On Windows the reaper-owned Job must already be the outer Job
         // before this per-process Job is assigned.
         let tree = match ProcessTree::from_spawned(&child) {
             Ok(tree) => tree,

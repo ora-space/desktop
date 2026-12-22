@@ -477,6 +477,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.role": "角色",
     "settings.workflow.nodeParameters": "配置参数",
     "settings.workflow.script.runtime": "脚本语言",
+    "settings.workflow.script.bashHostHint":
+      "Windows 上请安装 Git for Windows 或将本机 Bash 加入 PATH。",
     "settings.workflow.script.sourceKind": "脚本来源",
     "settings.workflow.script.sourceInline": "内联脚本",
     "settings.workflow.script.sourceWorkspaceFile": "工作区文件",
@@ -1245,6 +1247,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.role": "Role",
     "settings.workflow.nodeParameters": "Configured parameters",
     "settings.workflow.script.runtime": "Runtime",
+    "settings.workflow.script.bashHostHint":
+      "On Windows, install Git for Windows or add a native Bash to PATH.",
     "settings.workflow.script.sourceKind": "Source",
     "settings.workflow.script.sourceInline": "Inline script",
     "settings.workflow.script.sourceWorkspaceFile": "Workspace file",

@@ -42,13 +42,27 @@ pub(crate) struct ProcessTree {
 
 /// Tracks every process tree registered with the external reaper.
 ///
-/// Unix stores independent process-group identifiers, while Windows enrolls direct children in
-/// one aggregate Job Object whose membership follows process lifetime automatically. Dropping
-/// this value is a fail-safe cleanup path for malformed IPC or other sidecar failures.
+/// Unix stores independent process-group identifiers. Windows retains one outer Job per tree
+/// because already-enrolled children can have different, incompatible parent Job hierarchies.
+/// Dropping this value is a fail-safe cleanup path for malformed IPC or other sidecar failures.
 pub(crate) struct ReaperTargets {
     registered: BTreeSet<u32>,
     #[cfg(windows)]
-    job: windows_sys::Win32::Foundation::HANDLE,
+    jobs: Vec<ReaperJob>,
+}
+
+#[cfg(windows)]
+struct ReaperJob {
+    /// A retired leader's PID must no longer identify its Job, but live descendants still do.
+    process_id: Option<u32>,
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl Drop for ReaperJob {
+    fn drop(&mut self) {
+        close_handle(self.handle);
+    }
 }
 
 // SAFETY: On Windows the Job Object handle is owned exclusively by this struct and only ever
@@ -59,7 +73,7 @@ pub(crate) struct ReaperTargets {
 unsafe impl Send for ProcessTree {}
 #[cfg(windows)]
 unsafe impl Sync for ProcessTree {}
-// SAFETY: The aggregate Job Object handle is likewise owned exclusively by `ReaperTargets` and only
+// SAFETY: The Job Object handles are likewise owned exclusively by `ReaperTargets` and only
 // used through synchronous win32 calls. The reaper shares the value behind a `Mutex`, so only
 // `Send` is needed for one thread at a time to use and drop it.
 #[cfg(windows)]
@@ -90,7 +104,7 @@ impl ProcessTree {
     /// Builds a process-tree handle from a freshly-spawned child.
     ///
     /// On Windows this creates the Job Object with `KILL_ON_JOB_CLOSE` and assigns the running
-    /// child to it after the external reaper has assigned its shared outer Job. There is a small
+    /// child to it after the external reaper has assigned its outer Job. There is a small
     /// race window between spawn and assignment where the child could fork a subprocess that
     /// escapes the private Job; the shared reaper Job still contains that descendant. Avoiding
     /// the private-Job race entirely would require `CREATE_SUSPENDED` plumbing that the Tokio
@@ -170,7 +184,7 @@ impl ReaperTargets {
         Ok(Self {
             registered: BTreeSet::new(),
             #[cfg(windows)]
-            job: create_kill_on_close_job()?,
+            jobs: Vec::new(),
         })
     }
 
@@ -186,8 +200,16 @@ impl ReaperTargets {
         }
 
         #[cfg(windows)]
-        if !assign_child_to_job_if_running(self.job, process_id)? {
-            return Ok(());
+        {
+            self.prune_retired_jobs();
+            let job = ReaperJob {
+                process_id: Some(process_id),
+                handle: create_kill_on_close_job()?,
+            };
+            if !assign_child_to_job_if_running(job.handle, process_id)? {
+                return Ok(());
+            }
+            self.jobs.push(job);
         }
 
         self.registered.insert(process_id);
@@ -205,9 +227,20 @@ impl ReaperTargets {
             }
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            // Windows Job membership, rather than this identifier set, retains descendants.
+            if let Some(job) = self
+                .jobs
+                .iter_mut()
+                .find(|job| job.process_id == Some(process_id))
+            {
+                job.process_id = None;
+            }
+            self.registered.remove(&process_id);
+            self.prune_retired_jobs();
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
             self.registered.remove(&process_id);
         }
         Ok(())
@@ -236,9 +269,23 @@ impl ReaperTargets {
         #[cfg(windows)]
         {
             wait_for_job_exit(
-                || terminate_job(self.job),
-                || job_has_live_processes(self.job),
+                || {
+                    // Request termination in every Job before waiting for any single tree.
+                    let mut result = Ok(());
+                    for job in &self.jobs {
+                        if let Err(error) = terminate_job(job.handle) {
+                            result = Err(error);
+                        }
+                    }
+                    result
+                },
+                || {
+                    self.jobs.iter().try_fold(false, |any_live, job| {
+                        job_has_live_processes(job.handle).map(|live| any_live || live)
+                    })
+                },
             );
+            self.jobs.clear();
             self.registered.clear();
             Ok(())
         }
@@ -248,6 +295,14 @@ impl ReaperTargets {
             self.registered.clear();
             Ok(())
         }
+    }
+
+    /// Closing a retired Job is safe only once no descendant remains in it.
+    #[cfg(windows)]
+    fn prune_retired_jobs(&mut self) {
+        self.jobs.retain(|job| {
+            job.process_id.is_some() || !matches!(job_has_live_processes(job.handle), Ok(false))
+        });
     }
 }
 
@@ -315,8 +370,6 @@ mod admission_tests {
 impl Drop for ReaperTargets {
     fn drop(&mut self) {
         let _ = self.kill_all();
-        #[cfg(windows)]
-        close_handle(self.job);
     }
 }
 

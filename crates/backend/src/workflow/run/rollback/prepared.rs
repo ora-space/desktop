@@ -10,12 +10,13 @@ use ora_contracts::{
 };
 use ora_domain::WorkflowRunId;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Describes the files the rollback will overwrite or delete, in terms of their final checkpoint.
 pub(in crate::workflow::run) struct PreparedRollback {
     pub(super) git: Option<OpenGit>,
     sources: HashMap<String, (String, String)>,
+    workspace_prefix: PathBuf,
     pub(super) steps: Vec<(String, Vec<String>)>,
     plan_fingerprint: String,
 }
@@ -102,7 +103,7 @@ impl PreparedRollback {
 
     /// True when rollback changes an ancestor entry, such as a directory symlink.
     pub(in crate::workflow::run) fn affects_ancestor(&self, path: &str) -> bool {
-        let key = rollback_script_path(path);
+        let key = rollback_script_path(&self.workspace_prefix.join(path).to_string_lossy());
         key.match_indices('/')
             .any(|(index, _)| self.sources.contains_key(&key[..index]))
     }
@@ -112,7 +113,8 @@ impl PreparedRollback {
         path: &str,
         max_bytes: usize,
     ) -> Result<Option<Option<String>>, GitlancerError> {
-        let Some((restore_path, checkpoint)) = self.sources.get(&rollback_script_path(path)) else {
+        let key = rollback_script_path(&self.workspace_prefix.join(path).to_string_lossy());
+        let Some((restore_path, checkpoint)) = self.sources.get(&key) else {
             return Ok(None);
         };
         // Git applies working-tree attributes when restoring a blob. A plan that also rewrites
@@ -176,6 +178,26 @@ pub(in crate::workflow::run) fn prepare_rollback(
     let git = (mode != ResumeRollbackMode::Keep)
         .then(|| open_git(workspace_root.ok_or_else(not_resumable)?))
         .transpose()?;
+    // Git reports paths relative to the checkout, while script sources are workspace-relative.
+    // Preserve that distinction for workspaces located inside a repository subdirectory.
+    let workspace_prefix = if let Some(git) = &git {
+        let workspace = workspace_root
+            .ok_or_else(not_resumable)?
+            .canonicalize()
+            .map_err(|error| git_failure(error.to_string()))?;
+        let checkout = git
+            .worktree
+            .worktree_root()
+            .as_path()
+            .canonicalize()
+            .map_err(|error| git_failure(error.to_string()))?;
+        workspace
+            .strip_prefix(checkout)
+            .map_err(|error| git_failure(error.to_string()))?
+            .to_path_buf()
+    } else {
+        PathBuf::new()
+    };
     match mode {
         ResumeRollbackMode::NodeFiles => {
             for node in plan.failed.iter().rev() {
@@ -228,6 +250,7 @@ pub(in crate::workflow::run) fn prepare_rollback(
     Ok(PreparedRollback {
         git,
         sources,
+        workspace_prefix,
         steps,
         plan_fingerprint,
     })
