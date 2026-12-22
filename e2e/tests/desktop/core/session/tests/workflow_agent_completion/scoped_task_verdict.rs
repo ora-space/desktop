@@ -6,9 +6,8 @@ use std::time::{Duration, Instant};
 
 /// Two sequential items or rounds with the same Agent node identity and a distinct execution
 /// position for each invocation. The fake agent initially fails every verdict.
-fn scoped_graph(is_while: bool) -> Result<Value, Box<dyn std::error::Error>> {
-    let mut agent =
-        super::task_verdict::task_graph("[fake-fail-verdict]", false)?["nodes"][1].clone();
+fn scoped_graph(is_while: bool, prompt: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let mut agent = super::task_verdict::task_graph(prompt, false)?["nodes"][1].clone();
     agent["parentId"] = json!("container");
     agent["data"]["agentConfig"]["schemaVersion"] = json!(8);
     let start = json!({"id":"start","data":{"kind":"start"}});
@@ -75,7 +74,7 @@ fn retry_and_restart_scoped(is_while: bool) -> TestResult {
         let (run_id, first, replacement, second) = {
             let backend = open_ready_backend(&setup)?;
             let workspace = seeded_workspace(&setup, &backend)?;
-            let run_id = start_run_graph(&backend, &workspace, scoped_graph(is_while)?)?;
+            let run_id = start_run_graph(&backend, &workspace, scoped_graph(is_while, "[fake-fail-verdict]")?)?;
             let first = parked_attempt(&backend, &run_id).await?;
             assert_eq!(payload(&first)["taskVerdict"]["status"], "failed");
             assert!(first.output.is_none());
@@ -218,4 +217,59 @@ fn foreach_task_verdict_retry_force_restart_keeps_item_identity() -> TestResult 
 #[test]
 fn while_task_verdict_retry_force_restart_keeps_round_identity() -> TestResult {
     retry_and_restart_scoped(/*is_while*/ true)
+}
+
+#[test]
+fn scoped_task_verdict_missing_retries_without_consuming_technical_budget() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        for is_while in [false, true] {
+            let setup = DesktopTestSetup::new()?;
+            let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+            let backend = open_ready_backend(&setup)?;
+            let workspace = seeded_workspace(&setup, &backend)?;
+            let mut graph = scoped_graph(is_while, "[fake-skip-verdict]")?;
+            let agent = graph["nodes"]
+                .as_array_mut()
+                .and_then(|nodes| nodes.iter_mut().find(|node| node["id"] == "agent"))
+                .ok_or("missing Agent fixture config")?;
+            agent["data"]["agentConfig"]["retry"] =
+                json!({"enabled":true,"maxRetries":2,"initialDelaySeconds":0});
+            let run_id = start_run_graph(&backend, &workspace, graph)?;
+            let first = parked_attempt(&backend, &run_id).await?;
+            assert_eq!(payload(&first)["taskVerdict"]["status"], "missing");
+            assert!(first.output.is_none());
+            let replacement = backend
+                .workflow_runs()
+                .retry_blocked_node(RetryBlockedWorkflowNodeRequest {
+                    run_id: run_id.clone(),
+                    node_run_id: first.id.clone(),
+                    additional_prompt: None,
+                })
+                .await?;
+            let retry = parked_attempt(&backend, &run_id).await?;
+            assert_eq!(retry.id, replacement.node_run_id);
+            assert_ne!(retry.id, first.id);
+            assert_eq!(retry.scope_id, first.scope_id);
+            assert_eq!(retry.iteration, first.iteration);
+            assert_eq!(payload(&retry)["taskVerdict"]["status"], "missing");
+            assert!(retry.output.is_none());
+            let calls = std::fs::read_to_string(package.join("acp_calls.txt"))?;
+            assert_eq!(calls.matches("session/prompt").count(), 2);
+            let detail = backend.workflow_runs().get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })?;
+            assert_eq!(detail.run.status, WorkflowRunStatus::AwaitingInput);
+            assert!(!detail.nodes.iter().any(|node| node.node_id == "output"));
+            assert_eq!(
+                detail
+                    .failed_attempts
+                    .as_deref()
+                    .and_then(|attempts| attempts.first())
+                    .ok_or("missing historical failure")?
+                    .node_run_id,
+                first.id,
+            );
+        }
+        Ok(())
+    })
 }
