@@ -3337,6 +3337,100 @@ fn while_task_block_retry_and_loop_exit_preserve_candidate() {
     );
 }
 
+/// A persisted exit intent rejects task-block admission independently of the attempt's status.
+#[test]
+fn committed_loop_exit_rejects_a_stale_pending_task_block_position() {
+    use ora_application::{AdvanceWorkflowRunResult, LoopExitState, LoopRoundExecutionState};
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let (temp, pool) = bootstrapped_pool();
+    let (run, round) = seed_while_task_block_fixture(&temp, &pool);
+    let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    repository
+        .start_scope_ready_nodes(
+            &round,
+            &[
+                while_test_node("writer", "agent", &round),
+                while_test_node("leave", "loopExit", &round),
+            ],
+            23,
+        )
+        .unwrap();
+    let writer = WorkflowNodeRunId::new("writer");
+    let candidate = json!({"taskVerdict":{"status":"missing"},"blockedOutcome":{"output":"candidate","structuredOutput":null,"stopReason":"completed","outputContractSatisfied":true,"fileChanges":[]}});
+    repository.park_node_run(&writer, &candidate, 24).unwrap();
+    assert!(repository.active_task_block_position(&writer).unwrap());
+    let parked = repository.find_node_run_by_id(&writer).unwrap().unwrap();
+
+    // Seed a deliberately inconsistent legacy snapshot: the exit intent committed but its
+    // targeted attempt still says Pending. Using normal loopExit would cancel the row and
+    // test only the node-status guard, which cannot prove the round-level exclusion.
+    let owner = WorkflowNodeRunId::new("loop");
+    let scope = repository.find_active_loop_round(&owner).unwrap().unwrap();
+    let mut state: LoopRoundExecutionState = serde_json::from_str(&scope.state).unwrap();
+    state.exit = Some(LoopExitState {
+        node_run_id: "leave".into(),
+        requested_at: 25,
+        cancelled_attempts: Some(BTreeSet::from(["writer".into()])),
+        cleanup_result: None,
+        result: Ok(BTreeMap::new()),
+    });
+    pool.with_connection(|db| {
+        db.execute(
+            "UPDATE workflow_execution_scopes SET state=?2 WHERE id=?1",
+            rusqlite::params![round.as_ref(), serde_json::to_string(&state)?],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(
+        repository.find_node_run_by_id(&writer).unwrap(),
+        Some(parked.clone())
+    );
+    assert!(!repository.active_task_block_position(&writer).unwrap());
+    assert!(
+        repository
+            .retry_blocked_agent(
+                &run,
+                &writer,
+                &WorkflowNodeRunId::new("invalid-retry"),
+                None,
+                26
+            )
+            .unwrap()
+            .is_none()
+    );
+    let force = json!({"completion_forced":{"by":"human","output_source":"blocked_outcome"}});
+    assert_eq!(
+        repository
+            .complete_node(
+                &writer,
+                Some("candidate".into()),
+                None,
+                Some("completed".into()),
+                Vec::new(),
+                Some(&force),
+                27
+            )
+            .unwrap(),
+        AdvanceWorkflowRunResult::NotRunning
+    );
+    assert_eq!(
+        repository.find_node_run_by_id(&writer).unwrap(),
+        Some(parked)
+    );
+    assert_eq!(
+        repository
+            .find_active_loop_round(&owner)
+            .unwrap()
+            .unwrap()
+            .state,
+        serde_json::to_string(&state).unwrap()
+    );
+}
+
 /// A root failure settles a parked Loop immediately, but an already executing sibling may drain.
 #[test]
 fn outer_failure_settles_task_blocked_loop_on_last_executor() {
