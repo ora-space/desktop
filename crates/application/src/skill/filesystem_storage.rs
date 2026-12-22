@@ -1,7 +1,7 @@
 use super::storage::{
     BACKUP_DIR_NAME, CreateHandle, DeleteHandle, JOURNAL_DIR_NAME, JournalOp, JournalPhase,
     STAGING_DIR_NAME, SkillStorage, SkillStorageError, SwapHandle, TransactionJournal,
-    manifest_present,
+    load_manifest,
 };
 use ora_domain::SkillId;
 use ora_utils::path::StrictRelativePath;
@@ -26,6 +26,8 @@ pub struct FilesystemSkillStorage {
     mutation_lock: std::sync::Arc<std::sync::Mutex<()>>,
     #[cfg(test)]
     fail_next_journal_phase_update: Arc<AtomicBool>,
+    #[cfg(test)]
+    unreadable_packages: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl FilesystemSkillStorage {
@@ -36,6 +38,8 @@ impl FilesystemSkillStorage {
             mutation_lock: Default::default(),
             #[cfg(test)]
             fail_next_journal_phase_update: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            unreadable_packages: Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
 
@@ -44,6 +48,15 @@ impl FilesystemSkillStorage {
     fn fail_next_journal_phase_update(&self) {
         self.fail_next_journal_phase_update
             .store(true, Ordering::SeqCst);
+    }
+
+    /// Makes manifest reads for one package name fail as an unreadable package.
+    #[cfg(test)]
+    pub(crate) fn make_unreadable(&self, name: &str) {
+        self.unreadable_packages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(name.to_string());
     }
 
     /// Returns the formal directory for one skill name.
@@ -395,11 +408,20 @@ impl SkillStorage for FilesystemSkillStorage {
     }
 
     fn read_manifest(&self, name: &str) -> Result<Option<Vec<u8>>, SkillStorageError> {
-        let manifest = self.formal_path(name).join("SKILL.md");
-        if !manifest_present(fs::metadata(&manifest)).map_err(map_storage_error)? {
-            return Ok(None);
+        #[cfg(test)]
+        if self
+            .unreadable_packages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|entry| entry == name)
+        {
+            return Err(SkillStorageError::OperationFailed {
+                message: format!("injected unreadable package: {name}"),
+            });
         }
-        fs::read(&manifest).map(Some).map_err(map_storage_error)
+        let manifest = self.formal_path(name).join("SKILL.md");
+        load_manifest(&manifest, |path| fs::read(path), map_storage_error)
     }
 
     fn list_formal_names(&self) -> Result<Vec<String>, SkillStorageError> {
