@@ -146,6 +146,29 @@ fn setup_failure_is_reported_even_while_provider_cleanup_remains_unconfirmed()
             published.detail(&run)?.run.status,
             WorkflowRunStatus::Failed
         );
+        let delete_run = published
+            .runs
+            .delete(DeleteWorkflowRunRequest {
+                run_id: run.clone(),
+            })
+            .err()
+            .ok_or("failed run was deleted before provider isolation")?;
+        assert_eq!(
+            delete_run.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+        let delete_workflow = published
+            .backend
+            .workflows()
+            .delete(DeleteWorkflowRequest {
+                workflow_id: detail.run.workflow_id.clone(),
+            })
+            .err()
+            .ok_or("workflow was deleted before provider isolation")?;
+        assert_eq!(
+            delete_workflow.public_error().code(),
+            "workflow_active_runs"
+        );
         assert!(
             !acp_calls(&published.package_root)
                 .iter()
@@ -195,6 +218,22 @@ fn setup_failure_is_reported_even_while_provider_cleanup_remains_unconfirmed()
             run_id: run.clone(),
         })?;
         published.settle(&run, WorkflowRunStatus::Failed).await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while published.detail(&run)?.cancel_teardown.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, TestError>(())
+        })
+        .await??;
+        published
+            .backend
+            .workflows()
+            .delete(DeleteWorkflowRequest {
+                workflow_id: detail.run.workflow_id,
+            })?;
+        published
+            .runs
+            .delete(DeleteWorkflowRunRequest { run_id: run })?;
         Ok(())
     })
 }
