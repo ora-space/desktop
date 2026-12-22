@@ -3,14 +3,30 @@ use std::collections::BTreeMap;
 /// Variable Git reads to learn how many command-scoped config entries the environment carries.
 const GIT_CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
 
-/// Host environment variables that redirect Git to another repository, index, object store, or
-/// injected configuration instead of the working directory chosen by the caller.
-const REPOSITORY_OVERRIDE_VARIABLES: [&str; 8] = [
+/// Host environment variables that redirect Git to another repository, index, object store,
+/// discovery boundary, ref namespace, history view, or injected configuration instead of the
+/// working directory chosen by the caller.
+///
+/// This list is the complete isolation guarantee: only these inherited variables are cleared.
+/// User configuration sources (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`) and identity, transport,
+/// or display variables (`GIT_AUTHOR_*`, `GIT_SSL_*`, `GIT_EXTERNAL_DIFF`, ...) stay inherited so
+/// commits and network operations keep the user's own setup. A command that needs a value for
+/// any cleared variable sets it through [`GitEnv`] after this cleanup runs.
+const REPOSITORY_OVERRIDE_VARIABLES: [&str; 15] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CEILING_DIRECTORIES",
+    // Git applies the namespace mainly to server-side ref advertisement; local commands clear it
+    // as defense in depth so no inherited namespace can leak into a future server-side call.
+    "GIT_NAMESPACE",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_NO_REPLACE_OBJECTS",
     "GIT_CONFIG",
     "GIT_CONFIG_PARAMETERS",
     "GIT_CONFIG_COUNT",
@@ -18,9 +34,12 @@ const REPOSITORY_OVERRIDE_VARIABLES: [&str; 8] = [
 
 /// Removes every inherited repository override before a command applies its own environment.
 ///
+/// Only the variables in [`REPOSITORY_OVERRIDE_VARIABLES`] are cleared; `PATH`, `HOME`, user
+/// configuration sources, and all other inherited Git variables keep their host values. The list
+/// is applied before a command's own environment so intentional command-scoped values still win.
+///
 /// `Command::env_remove` matches variable names case-insensitively on Windows, so a host that
-/// exports `git_dir` is isolated the same way as one exporting `GIT_DIR`. Normal variables such as
-/// `PATH` and `HOME` stay inherited.
+/// exports `git_dir` is isolated the same way as one exporting `GIT_DIR`.
 pub fn clear_repository_overrides(command: &mut std::process::Command) {
     for variable in REPOSITORY_OVERRIDE_VARIABLES {
         command.env_remove(variable);
@@ -92,8 +111,9 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    /// Verifies the isolation list covers every repository, index, object store, and config
-    /// override that can redirect a host process's Git command.
+    /// Verifies the isolation list covers every repository, index, object store, discovery,
+    /// ref-namespace, history-view, and config override that can redirect a host process's Git
+    /// command.
     #[test]
     fn repository_override_list_covers_host_git_redirects() {
         assert_eq!(
@@ -104,6 +124,13 @@ mod tests {
                 "GIT_COMMON_DIR",
                 "GIT_INDEX_FILE",
                 "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_CEILING_DIRECTORIES",
+                "GIT_NAMESPACE",
+                "GIT_SHALLOW_FILE",
+                "GIT_GRAFT_FILE",
+                "GIT_REPLACE_REF_BASE",
+                "GIT_NO_REPLACE_OBJECTS",
                 "GIT_CONFIG",
                 "GIT_CONFIG_PARAMETERS",
                 "GIT_CONFIG_COUNT",

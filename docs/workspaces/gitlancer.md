@@ -100,11 +100,15 @@ work tree probe, the untracked-file diff) add `GitEnv::with_english_messages`, w
 `LC_ALL=C` for that command only. It is not a default because `LC_ALL` would also override
 `LC_CTYPE` for hooks that commit and push run.
 
-`CliGitRunner` drops each inherited repository, index, object store, and configuration override
-(`GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
-`GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) before applying `GitEnv`, so host shell
-or CI settings cannot redirect a command; `clear_repository_overrides` exposes the same list to
-external fixture Git commands while `PATH` and `HOME` stay inherited. `CliGitRunner` runs the system `git`, measures duration, reports optional telemetry and returns
+`CliGitRunner` drops each inherited repository, index, object store, discovery boundary, ref
+namespace, history view, and configuration override (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`,
+`GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
+`GIT_CEILING_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_SHALLOW_FILE`, `GIT_GRAFT_FILE`,
+`GIT_REPLACE_REF_BASE`, `GIT_NO_REPLACE_OBJECTS`, `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`,
+`GIT_CONFIG_COUNT`) before applying `GitEnv`, so host shell or CI settings cannot redirect a
+command; `clear_repository_overrides` exposes the same list to external fixture Git commands while
+`PATH`, `HOME`, and user configuration sources such as `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM`
+stay inherited. Only the variables on that list are guaranteed to be cleared. `CliGitRunner` runs the system `git`, measures duration, reports optional telemetry and returns
 `GitOutput { code, stdout, stderr, duration_ms }`. `run_bounded` drains stdout and stderr
 concurrently and kills Git when a stream exceeds its budget (`GitExecError::OutputTooLarge`, mapped
 to `GitlancerError::DiffTooLarge` for diffs). `run_within(command, limit)` is an opt-in deadline
