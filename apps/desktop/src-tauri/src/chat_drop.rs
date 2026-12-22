@@ -39,27 +39,9 @@ pub(crate) fn capture<R: tauri::Runtime>(view: &tauri::Webview<R>, event: &tauri
         return;
     };
     let state = view.state::<Drops>();
-    let Ok(mut pending) = state.0.lock() else {
+    let Some((id, names)) = state.grant(paths) else {
         return;
     };
-    let id = pending.as_ref().map_or(1, |old| old.id.wrapping_add(1));
-    let files = paths.iter().take(10);
-    let names = files
-        .clone()
-        .map(|p| {
-            p.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    *pending = Some(Batch {
-        id,
-        created: Instant::now(),
-        paths: files.cloned().map(Some).collect(),
-        remaining: 20 * MIB,
-    });
-    drop(pending);
     let _ = view.emit_to(
         "main",
         "chat-file-drop",
@@ -73,15 +55,31 @@ pub(crate) fn capture<R: tauri::Runtime>(view: &tauri::Webview<R>, event: &tauri
     );
 }
 
-/// Consume the grant before leaving the lock, including when the file cannot be opened.
-#[tauri::command]
-pub(crate) async fn read_chat_drop(
-    state: tauri::State<'_, Drops>,
-    id: u64,
-    index: usize,
-) -> Result<tauri::ipc::Response, String> {
-    let (path, size) = {
-        let mut pending = state.0.lock().map_err(|_| "unreadable")?;
+impl Drops {
+    fn grant(&self, paths: &[PathBuf]) -> Option<(u64, Vec<String>)> {
+        let mut pending = self.0.lock().ok()?;
+        let id = pending.as_ref().map_or(1, |old| old.id.wrapping_add(1));
+        let files = paths.iter().take(10);
+        let names = files
+            .clone()
+            .map(|p| {
+                p.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        *pending = Some(Batch {
+            id,
+            created: Instant::now(),
+            paths: files.cloned().map(Some).collect(),
+            remaining: 20 * MIB,
+        });
+        drop(pending);
+        Some((id, names))
+    }
+    fn take(&self, id: u64, index: usize) -> Result<(PathBuf, u64), String> {
+        let mut pending = self.0.lock().map_err(|_| "unreadable")?;
         let batch = pending
             .as_mut()
             .filter(|b| b.id == id && b.created.elapsed().as_secs() < 60)
@@ -100,8 +98,18 @@ pub(crate) async fn read_chat_drop(
             return Err("limit".into());
         }
         batch.remaining -= size;
-        (path, size)
-    };
+        Ok((path, size))
+    }
+}
+
+/// Consume the grant before leaving the lock, including when the file cannot be opened.
+#[tauri::command]
+pub(crate) async fn read_chat_drop(
+    state: tauri::State<'_, Drops>,
+    id: u64,
+    index: usize,
+) -> Result<tauri::ipc::Response, String> {
+    let (path, size) = state.take(id, index)?;
     tauri::async_runtime::spawn_blocking(move || read_snapshot(&path, size))
         .await
         .map_err(|_| "unreadable")?
@@ -123,6 +131,11 @@ fn read_snapshot(path: &Path, size: u64) -> std::io::Result<Vec<u8>> {
     }
     let mut options = fs::OpenOptions::new();
     options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -150,6 +163,37 @@ fn read_snapshot(path: &Path, size: u64) -> std::io::Result<Vec<u8>> {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn grants_expire_and_are_replaced_and_consumed_once() {
+        let drops = Drops::default();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [dir.path().join("sample"); 1];
+        fs::write(&paths[0], b"abc").unwrap();
+        let (old, _) = drops.grant(&paths).unwrap();
+        let (id, _) = drops.grant(&paths).unwrap();
+        assert!(drops.take(old, 0).is_err());
+        assert!(drops.take(id, 1).is_err());
+        assert_eq!(drops.take(id, 0).unwrap(), (paths[0].clone(), 3));
+        assert!(drops.take(id, 0).is_err());
+        let (id, _) = drops.grant(&paths).unwrap();
+        drops.0.lock().unwrap().as_mut().unwrap().created -= std::time::Duration::from_secs(60);
+        assert!(drops.take(id, 0).is_err());
+    }
+
+    #[test]
+    fn grants_charge_only_accepted_files_and_consume_rejections() {
+        let drops = Drops::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample");
+        fs::write(&path, b"abc").unwrap();
+        let (id, _) = drops.grant(&[path.clone(), path]).unwrap();
+        drops.0.lock().unwrap().as_mut().unwrap().remaining = 5;
+        assert_eq!(drops.take(id, 0).unwrap().1, 3);
+        assert_eq!(drops.take(id, 1).unwrap_err(), "limit");
+        assert_eq!(drops.take(id, 1).unwrap_err(), "unreadable");
+        assert_eq!(drops.0.lock().unwrap().as_ref().unwrap().remaining, 2);
+    }
 
     /// Exercise the same bounded read used by the webview command.
     #[test]

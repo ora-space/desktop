@@ -3919,6 +3919,7 @@ dependencies = [
  "getrandom 0.3.4",
  "iana-time-zone",
  "keyring",
+ "libc",
  "minisign-verify",
  "ora-application",
  "ora-backend",
