@@ -4,7 +4,9 @@
 //! namespace, proxy policy, and object-store scoping can never diverge between the two operations.
 //! Both expose an observed variant that forwards byte-level transfer progress to the host shell.
 
+use super::operations::SuspendedAgents;
 use super::{InstalledPackage, PluginApi, UpdatedPackage};
+use crate::agent_runtime::AgentRuntimeManager;
 use crate::error::{BackendError, ErrorClassification};
 use ora_contracts::{
     EmptyErrorParams, InstallOutcome, InstallPluginRequest, PluginPackageInvalidParams,
@@ -194,8 +196,10 @@ impl PluginApi {
     pub(crate) async fn update(
         &self,
         request: UpdatePluginRequest,
+        agent_runtime: &AgentRuntimeManager,
     ) -> Result<UpdatedPackage, BackendError> {
-        self.update_package(request, /*progress*/ None).await
+        self.update_package(request, /*progress*/ None, agent_runtime)
+            .await
     }
 
     /// Updates a marketplace plugin and forwards network transfer progress to the host shell.
@@ -203,8 +207,10 @@ impl PluginApi {
         &self,
         request: UpdatePluginRequest,
         progress: ProgressCallback,
+        agent_runtime: &AgentRuntimeManager,
     ) -> Result<UpdatedPackage, BackendError> {
-        self.update_package(request, Some(progress)).await
+        self.update_package(request, Some(progress), agent_runtime)
+            .await
     }
 
     /// Keeps release resolution, process stopping, and finalization identical for observed and
@@ -213,6 +219,7 @@ impl PluginApi {
         &self,
         request: UpdatePluginRequest,
         progress: Option<ProgressCallback>,
+        agent_runtime: &AgentRuntimeManager,
     ) -> Result<UpdatedPackage, BackendError> {
         let (manifest, namespace, use_proxy, s3_config) =
             self.resolve_marketplace_release(&request.plugin_id).await?;
@@ -231,6 +238,8 @@ impl PluginApi {
             self.local_marketplace_release_for_manifest(&manifest, &namespace)?
         {
             let release_source = local_release_source(release_source, artifact);
+            let _suspended =
+                SuspendedAgents::retire(agent_runtime, vec![request.plugin_id.clone()]).await?;
             return self
                 .update_resolved_package(
                     request,
@@ -243,6 +252,8 @@ impl PluginApi {
                 .await;
         }
         let installer = self.marketplace_installer(use_proxy, s3_config).await?;
+        let _suspended =
+            SuspendedAgents::retire(agent_runtime, vec![request.plugin_id.clone()]).await?;
         self.update_resolved_package(
             request,
             manifest,

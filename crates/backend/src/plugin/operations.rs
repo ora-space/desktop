@@ -33,22 +33,24 @@ mod tests;
 use workflow_import_log::{WorkflowImportOperation, log_local_import, log_marketplace_import};
 
 /// Keeps supervision suspended through package mutation and reconciles on every exit path.
-struct SuspendedAgents<'a> {
+pub(super) struct SuspendedAgents<'a> {
     runtime: &'a AgentRuntimeManager,
     members: Vec<String>,
 }
 
 impl<'a> SuspendedAgents<'a> {
-    async fn retire(
+    pub(super) async fn retire(
         runtime: &'a AgentRuntimeManager,
         members: Vec<String>,
     ) -> Result<Self, BackendError> {
-        let guard = Self { runtime, members };
-        for member in &guard.members {
-            runtime.suspend_plugin_agent(member);
-        }
-        for member in &guard.members {
-            runtime.retire_plugin_agent(member).await?;
+        let mut guard = Self {
+            runtime,
+            members: Vec::with_capacity(members.len()),
+        };
+        for member in members {
+            runtime.suspend_plugin_agent(&member);
+            guard.members.push(member.clone());
+            runtime.retire_plugin_agent(&member).await?;
         }
         Ok(guard)
     }
@@ -462,11 +464,7 @@ impl Plugins {
         let _mutation = self.begin_mutation(vec![request.plugin_id.clone()])?;
         let plugin_id = request.plugin_id.clone();
         let acknowledged = request.hook_execution_acknowledged;
-        let suspended =
-            SuspendedAgents::retire(&self.agent_runtime, vec![plugin_id.clone()]).await?;
-        let result = self.host.update(request).await;
-        drop(suspended);
-        let response = result?;
+        let response = self.host.update(request, &self.agent_runtime).await?;
         // The exact package version is part of the health identity, so the replaced version's
         // result is dropped before the new version is probed once.
         if let Ok(plugin_id) = PluginId::parse(&plugin_id) {
@@ -491,11 +489,10 @@ impl Plugins {
         let _mutation = self.begin_mutation(vec![request.plugin_id.clone()])?;
         let plugin_id = request.plugin_id.clone();
         let acknowledged = request.hook_execution_acknowledged;
-        let suspended =
-            SuspendedAgents::retire(&self.agent_runtime, vec![plugin_id.clone()]).await?;
-        let result = self.host.update_with_progress(request, progress).await;
-        drop(suspended);
-        let response = result?;
+        let response = self
+            .host
+            .update_with_progress(request, progress, &self.agent_runtime)
+            .await?;
         if let Ok(plugin_id) = PluginId::parse(&plugin_id) {
             self.refresh_mcp_health(plugin_id);
         }
@@ -519,7 +516,58 @@ impl Plugins {
     ) -> Result<ImportPluginResponse, BackendError> {
         let prepared = self.host.prepare_import(&request).await?;
         let mutation = Arc::new(self.begin_mutation(vec![prepared.id().canonical()])?);
-        // Keep admission across the blocking commit even if the request is cancelled.
+        let replaces_agent = self
+            .host
+            .lifecycle
+            .installed_plugin(prepared.id())
+            .is_some_and(|installed| {
+                installed.contributes.kind() == "agent" && prepared.version() > &installed.version
+            });
+        if !replaces_agent {
+            return self
+                .commit_local_import(
+                    prepared,
+                    request.hook_execution_acknowledged,
+                    mutation,
+                    false,
+                )
+                .await;
+        }
+        let plugins = self.clone();
+        // The submitted import owns admission through both commit and finalization. Dropping
+        // the request must not resume a retired owner while its package mutation is unfinished.
+        tokio::spawn(async move {
+            plugins
+                .commit_local_import(
+                    prepared,
+                    request.hook_execution_acknowledged,
+                    mutation,
+                    true,
+                )
+                .await
+        })
+        .await
+        .map_err(|error| BackendError::internal("failed to join plugin import task", error))?
+    }
+
+    async fn commit_local_import(
+        &self,
+        prepared: ora_plugin_manager::PreparedLocalInstall,
+        acknowledged: bool,
+        mutation: Arc<MutationGuard>,
+        replaces_agent: bool,
+    ) -> Result<ImportPluginResponse, BackendError> {
+        let id = prepared.id().canonical();
+        let suspended = if replaces_agent {
+            let guard = SuspendedAgents::retire(&self.agent_runtime, vec![id.clone()]).await?;
+            self.host
+                .lifecycle
+                .stop_plugin(StopPluginRequest { plugin_id: id })
+                .await?;
+            Some(guard)
+        } else {
+            None
+        };
         let commit_guard = Arc::clone(&mutation);
         let committed = tokio::task::spawn_blocking(move || {
             let _guard = commit_guard;
@@ -530,12 +578,12 @@ impl Plugins {
         .map_err(|error| {
             super::marketplace::map_install_error("failed to import plugin archive", error)
         })?;
-        let acknowledged = request.hook_execution_acknowledged;
         let ImportedPlugin {
             plugin_id,
             outcome,
             workflow_documents,
         } = self.host.finalize_import(committed).await?;
+        drop(suspended);
         self.probe_installed_mcp(PluginId::parse(&plugin_id).ok());
         self.agent_runtime.sync_plugin_agents();
         self.initialize_hook_landed(&plugin_id, &outcome, acknowledged)

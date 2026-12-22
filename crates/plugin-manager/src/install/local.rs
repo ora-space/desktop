@@ -30,6 +30,11 @@ impl PreparedLocalInstall {
         &self.id
     }
 
+    /// The validated version that the committed archive would contribute.
+    pub fn version(&self) -> &semver::Version {
+        self.manifest.version()
+    }
+
     /// Commits the already validated tree after the caller has admitted its identity.
     pub fn commit(
         self,
