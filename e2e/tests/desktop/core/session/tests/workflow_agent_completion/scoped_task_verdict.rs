@@ -4,6 +4,8 @@ use super::*;
 use pretty_assertions::assert_eq;
 use std::time::{Duration, Instant};
 
+mod failure_paths;
+
 /// Two sequential items or rounds with the same Agent node identity and a distinct execution
 /// position for each invocation. The fake agent initially fails every verdict.
 fn scoped_graph(is_while: bool, prompt: &str) -> Result<Value, Box<dyn std::error::Error>> {

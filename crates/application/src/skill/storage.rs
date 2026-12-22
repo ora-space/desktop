@@ -122,6 +122,22 @@ pub(crate) fn manifest_present(metadata: io::Result<fs::Metadata>) -> Result<boo
     }
 }
 
+/// Loads manifest bytes after metadata classified the manifest path, surfacing byte-read errors.
+///
+/// Once metadata reports a regular file, every read error — including `NotFound` from a package
+/// removed between the two syscalls — is a read failure rather than absence. `read_bytes` is a
+/// parameter so tests can inject that byte-stage failure without racing the filesystem.
+pub(crate) fn load_manifest(
+    manifest: &Path,
+    read_bytes: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+    map_error: impl Fn(io::Error) -> SkillStorageError,
+) -> Result<Option<Vec<u8>>, SkillStorageError> {
+    if !manifest_present(fs::metadata(manifest)).map_err(&map_error)? {
+        return Ok(None);
+    }
+    read_bytes(manifest).map(Some).map_err(map_error)
+}
+
 /// Supplies the on-disk formal skill tree operations required by atomic CRUD and import.
 ///
 /// Implementations must keep formal directories at `<skills_root>/<name>/` with a root
@@ -236,10 +252,7 @@ pub trait SkillStorage {
         let read_error = |error: io::Error| SkillStorageError::OperationFailed {
             message: format!("failed to read {}: {error}", manifest.display()),
         };
-        if !manifest_present(fs::metadata(&manifest)).map_err(read_error)? {
-            return Ok(None);
-        }
-        fs::read(&manifest).map(Some).map_err(read_error)
+        load_manifest(&manifest, |path| fs::read(path), read_error)
     }
 
     /// Reads the formal `SKILL.md` bytes, if the manifest exists.
@@ -282,7 +295,7 @@ pub trait SkillStorage {
 
 #[cfg(test)]
 mod tests {
-    use super::manifest_present;
+    use super::{SkillStorageError, load_manifest, manifest_present};
     use pretty_assertions::assert_eq;
     use std::{fs, io};
     use tempfile::TempDir;
@@ -334,5 +347,52 @@ mod tests {
         fs::create_dir(&manifest).unwrap();
 
         assert_eq!(manifest_present(fs::metadata(&manifest)).unwrap(), false);
+    }
+
+    #[test]
+    fn byte_read_errors_after_regular_metadata_are_read_failures() {
+        let temp = TempDir::new().unwrap();
+        let manifest = temp.path().join("SKILL.md");
+        fs::write(&manifest, b"# body").unwrap();
+
+        for kind in [
+            io::ErrorKind::NotFound,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::Other,
+        ] {
+            let error = load_manifest(
+                &manifest,
+                |_| Err(io::Error::new(kind, "byte read failed")),
+                |error| SkillStorageError::OperationFailed {
+                    message: error.to_string(),
+                },
+            )
+            .unwrap_err();
+
+            assert_eq!(
+                error,
+                SkillStorageError::OperationFailed {
+                    message: "byte read failed".to_string(),
+                },
+                "{kind:?} must surface instead of reading as absent"
+            );
+        }
+    }
+
+    #[test]
+    fn absent_metadata_skips_the_byte_read() {
+        let temp = TempDir::new().unwrap();
+        let manifest = temp.path().join("missing").join("SKILL.md");
+
+        let loaded = load_manifest(
+            &manifest,
+            |_| panic!("absent manifests must not be read"),
+            |error| SkillStorageError::OperationFailed {
+                message: error.to_string(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(loaded, None);
     }
 }

@@ -154,7 +154,7 @@ impl Node {
 /// session then only reads from the store, so every recorded call comes from the coordination loop.
 fn scenario<F, Fut>(claim_interval_ms: u64, test: F)
 where
-    F: FnOnce(FakeCloud, Box<dyn FnOnce(&str) -> Controller>, Node) -> Fut,
+    F: FnOnce(FakeCloud, Box<dyn Fn(&str) -> Controller>, Node) -> Fut,
     Fut: Future<Output = ()>,
 {
     ora_logging::with_trace_logging(|| {
@@ -181,9 +181,9 @@ where
                 let start = Box::new(move |controller_id: &str| {
                     let config = RuntimeConfig {
                         management_tls: None,
-                        home_directory: home,
+                        home_directory: home.clone(),
                         persistence: Persistence::Cloud {
-                            endpoint,
+                            endpoint: endpoint.clone(),
                             claim_interval_ms,
                             substrate: None,
                         },
@@ -191,7 +191,9 @@ where
                         controller_id: ControllerId::new(controller_id),
                         nodes: vec![NodeTarget {
                             node_id: NodeId::new("node"),
-                            endpoint: NodeEndpoint::Ipc { path: socket },
+                            endpoint: NodeEndpoint::Ipc {
+                                path: socket.clone(),
+                            },
                         }],
                         session: SessionConfig {
                             io_timeout_ms: 100,
@@ -393,6 +395,27 @@ fn shutdown_cancels_the_stream_and_releases_the_lease() {
             cloud.calls().last(),
             Some(&Call::ReleaseLease { epoch: EPOCH })
         );
+    });
+}
+
+/// Each Controller process names a fresh non-empty instance beside its persistent ControllerId, so
+/// two processes sharing one configured id cannot adopt each other's Cloud lease.
+#[test]
+fn cloud_calls_name_a_fresh_process_instance() {
+    scenario(NEVER, |cloud, start, node| async move {
+        let first = start("owner");
+        cloud.until(State::watching).await;
+        first.stop().await;
+        let second = start("owner");
+        cloud
+            .until(|state| state.lease_instances.len() == 2 && state.watching())
+            .await;
+        node.listen();
+        second.stop().await;
+        let instances = cloud.lease_instances();
+        assert_eq!(instances.len(), 2);
+        assert!(instances.iter().all(|value| !value.is_empty()));
+        assert_ne!(instances[0], instances[1]);
     });
 }
 
