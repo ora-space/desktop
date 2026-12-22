@@ -428,3 +428,147 @@ fn while_public_task_retry_closes_a_committed_attempt_when_dispatch_fails() -> T
         Ok(())
     })
 }
+
+/// Runs a version-pinned older Backend executable against the current version's real parked data.
+/// The historical executable is built separately and receives only the isolated test root.
+#[test]
+#[ignore = "requires an independently built historical Backend executable"]
+fn scoped_task_verdict_v32_historical_backend_roundtrip() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let old =
+            std::env::var_os("ORA_V32_OLD_BACKEND").ok_or("missing historical test executable")?;
+        for is_while in [false, true] {
+            let setup = DesktopTestSetup::new()?;
+            let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+            let (run_id, parked) = {
+                let backend = open_ready_backend(&setup)?;
+                let workspace = seeded_workspace(&setup, &backend)?;
+                let run_id = start_run_graph(
+                    &backend,
+                    &workspace,
+                    scoped_graph(is_while, "[fake-fail-verdict] [fail-delay-ms:3000]")?,
+                )?;
+                let journal = package.join("acp_prompts.jsonl");
+                let start = Instant::now();
+                while std::fs::read_to_string(&journal)
+                    .unwrap_or_default()
+                    .is_empty()
+                {
+                    assert!(start.elapsed() < Duration::from_secs(30));
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                std::fs::write(
+                    setup.root().join("workspace").join("candidate.txt"),
+                    "candidate change\n",
+                )?;
+                let parked = parked_attempt(&backend, &run_id).await?;
+                assert_eq!(payload(&parked)["taskVerdict"]["status"], "failed");
+                assert!(
+                    payload(&parked)["blockedOutcome"]["fileChanges"]
+                        .as_array()
+                        .ok_or("missing file changes")?
+                        .iter()
+                        .any(|change| change["path"] == "candidate.txt")
+                );
+                assert!(payload(&parked)["checkpoint"].is_string());
+                (run_id, parked)
+            };
+            let candidate = payload(&parked)["blockedOutcome"].clone();
+            for _ in 0..2 {
+                let output = std::process::Command::new(&old)
+                    .env("ORA_V32_TEST_ROOT", setup.root())
+                    .args(["v32_open_historical_backend", "--ignored", "--nocapture"])
+                    .output()?;
+                assert!(
+                    output.status.success(),
+                    "old backend: {} {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+                let db = rusqlite::Connection::open(
+                    setup.backend_paths().app_data_directory.join("ora.sqlite3"),
+                )?;
+                let (status, stored): (i64, String) = db.query_row(
+                    "SELECT status,payload FROM workflow_node_runs WHERE id=?1",
+                    [&parked.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let stored: Value = serde_json::from_str(&stored)?;
+                assert_eq!(status, ora_domain::WorkflowNodeStatus::Failed.database_value());
+                let run_status: i64 = db.query_row(
+                    "SELECT run_status FROM workflow_runs WHERE id=?1", [&run_id], |row| row.get(0),
+                )?;
+                assert_eq!(run_status, ora_domain::WorkflowRunStatus::Failed.database_value());
+                let active_rows: i64 = db.query_row(
+                    "SELECT COUNT(*) FROM workflow_node_runs WHERE run_id=?1 AND is_deleted=0 AND status IN (0,1)",
+                    [&run_id], |row| row.get(0),
+                )?;
+                assert_eq!(active_rows, 0);
+                if is_while {
+                    let scope_status: i64 = db.query_row(
+                        "SELECT status FROM workflow_execution_scopes WHERE id=?1", [&parked.scope_id],
+                        |row| row.get(0),
+                    )?;
+                    assert_eq!(scope_status, ora_domain::WorkflowScopeStatus::Failed.database_value());
+                }
+                assert_eq!(stored["error_detail"]["kind"], "interrupted_by_restart");
+                assert_eq!(stored["blockedOutcome"]["output"], candidate["output"]);
+                assert_eq!(stored["file_changes"], candidate["fileChanges"]);
+                assert_eq!(stored["checkpoint"], payload(&parked)["checkpoint"]);
+                assert_eq!(
+                    std::fs::read_to_string(setup.root().join("workspace").join("candidate.txt"))?,
+                    "candidate change\n"
+                );
+            }
+            let backend = open_ready_backend(&setup)?;
+            let detail = backend.workflow_runs().get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })?;
+            assert_eq!(detail.run.status, WorkflowRunStatus::Failed);
+            assert!(
+                detail
+                    .nodes
+                    .iter()
+                    .all(|row| row.status != WorkflowNodeStatus::Running)
+            );
+            assert!(!detail.nodes.iter().any(|row| row.node_id == "output"));
+            let preview = backend.workflow_runs().preview_resume(
+                ora_contracts::PreviewWorkflowRunResumeRequest {
+                    run_id: run_id.clone(),
+                },
+            )?;
+            assert!(preview.resumable);
+            backend.workflow_runs().resume_from_failure(
+                ora_contracts::ResumeWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                    rollback: Some(ora_contracts::ResumeRollbackMode::Keep),
+                    rollback_confirmation: None,
+                    snapshot_id: None,
+                    script_confirmation_fingerprint: None,
+                },
+            )?;
+            let resumed = parked_attempt(&backend, &run_id).await?;
+            assert_ne!(resumed.id, parked.id);
+            assert_eq!(resumed.iteration, parked.iteration);
+            if is_while {
+                assert_ne!(resumed.scope_id, parked.scope_id);
+            }
+            assert!(resumed.output.is_none());
+            // Force each currently parked attempt after the ordinary resume. A recovered graph
+            // must reach its real outer successor, without reusing the old candidate as output.
+            for _ in 0..2 {
+                let current = parked_attempt(&backend, &run_id).await?;
+                assert_ne!(current.id, parked.id);
+                backend.workflow_runs().complete_node(CompleteWorkflowNodeRequest {
+                    run_id:run_id.clone(), node_id:"agent".into(), node_run_id:Some(current.id),
+                    force:true, confirm_initial_turn:None, confirm_agent_completion:None, requester:None,
+                }).await?;
+            }
+            let finished = wait_for_run_end(&backend, &run_id).await?;
+            assert_eq!(finished.run.status, WorkflowRunStatus::Succeeded);
+            assert!(finished.nodes.iter().any(|row| row.node_id == "output" && row.status == WorkflowNodeStatus::Succeeded));
+        }
+        Ok(())
+    })
+}
