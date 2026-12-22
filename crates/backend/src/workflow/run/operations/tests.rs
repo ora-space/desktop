@@ -450,16 +450,34 @@ fn cancelling_a_deferred_node_prevents_dispatch_after_installation() {
             .try_install_update(&fixture.backend.update_impact())
             .unwrap();
         fixture.complete(true).await.unwrap();
-        let response = fixture
-            .runs
-            .cancel(CancelWorkflowRunRequest {
-                run_id: "run-1".to_string(),
-            })
-            .await
-            .unwrap();
-        assert_eq!(response.run.status, WorkflowRunStatus::Cancelled);
+        // Model cancellation acquiring its real scheduling gate just before the installer
+        // releases admission. The deferred dispatcher must queue behind that same writer.
+        let locks = fixture.runs.run_locks_for_test();
+        let cancel_gate = locks.acquire_exclusive("run-1");
         drop(installation);
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while locks.waiting_writers_for_test("run-1") == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("deferred dispatcher must wait on the cancellation gate");
+        assert!(!fixture.workspace.join("update-dispatch-marker").exists());
+        fixture
+            .runs
+            .engine
+            .cancel_transition(&WorkflowRunId::new("run-1"))
+            .unwrap();
+        drop(cancel_gate);
+        // A best-effort shared acquisition succeeds only once the queued dispatcher has
+        // acquired and released the exclusive gate, proving the stale attempt was examined.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while locks.try_acquire_shared("run-1").is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("deferred dispatcher must release the gate after observing cancellation");
         assert!(!fixture.workspace.join("update-dispatch-marker").exists());
         assert_eq!(fixture.detail().run.status, WorkflowRunStatus::Cancelled);
     });

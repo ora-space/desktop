@@ -49,6 +49,13 @@ impl KeyedResourceLocks {
         self.states.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
+    pub(crate) fn waiting_writers_for_test(&self, key: &str) -> usize {
+        self.lock_states()
+            .get(key)
+            .map_or(0, |state| state.waiting_writers)
+    }
+
     /// Acquires the key for shared use, waiting out any active or waiting writer.
     pub fn acquire_shared(self: &Arc<Self>, key: impl Into<String>) -> SharedLeaseGuard {
         let key = key.into();
