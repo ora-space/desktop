@@ -573,6 +573,19 @@ fn decoy_git_environment_does_not_redirect_worktree_identity() {
             decoy
         );
 
+        // A ceiling inside the real checkout must not stop nested discovery from finding it.
+        let nested_region = WorktreeRegion::resolve(&repo.join("nested").join("deep"))
+            .expect("resolve nested directory under GIT_CEILING_DIRECTORIES decoy");
+        assert_eq!(
+            nested_region.root,
+            PhysicalDirectory::open(&canonicalize(&repo).unwrap()).unwrap()
+        );
+        assert_eq!(
+            nested_region.repository,
+            Some(PhysicalDirectory::open(&canonicalize(&repo).unwrap()).unwrap()),
+            "nested directory must resolve to the real repository under a GIT_CEILING_DIRECTORIES decoy"
+        );
+
         let plain_region = WorktreeRegion::resolve(&plain).expect("resolve plain folder");
         assert_eq!(
             plain_region.root,
@@ -595,7 +608,7 @@ fn decoy_git_environment_does_not_redirect_worktree_identity() {
     let repo = root.join("repo");
     let plain = root.join("plain");
     let decoy = root.join("decoy");
-    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(repo.join("nested").join("deep")).unwrap();
     std::fs::create_dir_all(&plain).unwrap();
     std::fs::create_dir_all(&decoy).unwrap();
     git(&repo, &["init", "--quiet"]);
@@ -641,6 +654,10 @@ fn decoy_git_environment_does_not_redirect_worktree_identity() {
         .env(decoy_env_name("GIT_COMMON_DIR"), &decoy_common)
         .env(decoy_env_name("GIT_INDEX_FILE"), &decoy_index)
         .env(decoy_env_name("GIT_OBJECT_DIRECTORY"), &decoy_objects)
+        .env(
+            decoy_env_name("GIT_CEILING_DIRECTORIES"),
+            canonicalize(&repo).unwrap(),
+        )
         .env(decoy_env_name("GIT_CONFIG"), &decoy_config)
         .env(
             decoy_env_name("GIT_CONFIG_PARAMETERS"),

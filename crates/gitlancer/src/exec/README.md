@@ -9,9 +9,11 @@ This module is the process boundary for prepared Git CLI operations.
 - `GitRunner` lets the typed use-case layer execute commands through static dispatch.
 - `CliGitRunner` invokes the system `git` binary without exposing a Windows console window,
   records duration, emits optional command telemetry, and returns normalized `GitOutput`. Before a
-  command's own `GitEnv` is applied, it removes inherited repository, index, object store, and
-  configuration overrides so ambient `GIT_*` variables cannot redirect it; `clear_repository_overrides`
-  shares the same list with external Git fixtures.
+  command's own `GitEnv` is applied, it removes the inherited repository, index, object store,
+  discovery, ref namespace, history view, and configuration overrides listed by
+  `clear_repository_overrides`, so ambient `GIT_*` variables cannot redirect it; only the listed
+  variables are guaranteed to be cleared, while user configuration sources such as
+  `GIT_CONFIG_GLOBAL` stay inherited. External Git fixtures share the same list.
 - `GitRunner::run_bounded` captures stdout and stderr concurrently and terminates the child when either stream exceeds its budget, so a large diff cannot grow process memory without limit.
 - `RecordingGitRunner` provides a non-executing boundary for command-construction tests.
 

@@ -14,12 +14,13 @@ pub(crate) fn fixture_git(worktree: &Path, args: &[&str]) -> io::Result<String> 
         fs::write(&config, "")?;
     }
     let mut command = Command::new("git");
-    command
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", &config)
-        .env("GIT_CONFIG_SYSTEM", &config)
-        .current_dir(worktree);
+    command.args(args).current_dir(worktree);
+    // Clear inherited overrides before applying the fixture's own configuration variables, so
+    // those variables stay authoritative even if their names join the shared override list later.
     gitlancer::clear_repository_overrides(&mut command);
+    command
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_SYSTEM", &config);
     let output = command.output()?;
     if !output.status.success() {
         return Err(io::Error::other(format!(
@@ -93,7 +94,13 @@ mod tests {
                 ],
             )?;
             let configured = fixture_git(&real, &["config", "--list"])?;
-            for marker in ["decoyfile", "decoyparameters", "decoycount"] {
+            for marker in [
+                "decoyfile",
+                "decoyparameters",
+                "decoycount",
+                "decoyglobal",
+                "decoyhome",
+            ] {
                 assert!(
                     !configured.contains(marker),
                     "decoy configuration leaked ({marker}): {configured}"
@@ -105,6 +112,12 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         let (real, decoy, objects, common, index, config) = prepare_decoy_root(root)?;
+        let ambient_config = root.join("decoy-global.gitconfig");
+        fs::write(&ambient_config, "[ora]\n\tdecoyglobal = 1\n")?;
+        let decoy_home = root.join("home");
+        fs::create_dir_all(&decoy_home)?;
+        let home_config = decoy_home.join(".gitconfig");
+        fs::write(&home_config, "[ora]\n\tdecoyhome = 1\n")?;
         let decoy_refs_before = fixture_git(
             &decoy,
             &["for-each-ref", "--format=%(refname) %(objectname)"],
@@ -113,12 +126,17 @@ mod tests {
         let output = Command::new(std::env::current_exe()?)
             .args([TEST_NAME, "--nocapture"])
             .env(CHILD_ROOT, root)
+            .env("HOME", &decoy_home)
+            .env("USERPROFILE", &decoy_home)
+            .env("XDG_CONFIG_HOME", &decoy_home)
             .env(decoy_name("GIT_DIR"), decoy.join(".git"))
             .env(decoy_name("GIT_WORK_TREE"), &decoy)
             .env(decoy_name("GIT_COMMON_DIR"), &common)
             .env(decoy_name("GIT_INDEX_FILE"), &index)
             .env(decoy_name("GIT_OBJECT_DIRECTORY"), &objects)
             .env(decoy_name("GIT_CONFIG"), &config)
+            .env(decoy_name("GIT_CONFIG_GLOBAL"), &ambient_config)
+            .env(decoy_name("GIT_CONFIG_SYSTEM"), &ambient_config)
             .env(
                 decoy_name("GIT_CONFIG_PARAMETERS"),
                 "'ora.decoyparameters'='1'",
@@ -166,6 +184,16 @@ mod tests {
             fs::read_to_string(&config)?,
             "[ora]\n\tdecoyfile = 1\n",
             "decoy GIT_CONFIG was modified"
+        );
+        assert_eq!(
+            fs::read_to_string(&ambient_config)?,
+            "[ora]\n\tdecoyglobal = 1\n",
+            "ambient GIT_CONFIG_GLOBAL/SYSTEM file was modified"
+        );
+        assert_eq!(
+            fs::read_to_string(&home_config)?,
+            "[ora]\n\tdecoyhome = 1\n",
+            "ambient HOME config file was modified"
         );
         Ok(())
     }
