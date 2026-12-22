@@ -1293,6 +1293,80 @@ fn private_javascript_package_shadows_conflicting_parent_mode() {
     assert_eq!(manifest, json!({"type":"commonjs"}));
 }
 
+/// The attempt deadline and cancellation remain effective while the package read is pending.
+/// Occupy the blocking worker explicitly so the test does not depend on filesystem latency.
+#[test]
+fn private_javascript_package_read_does_not_delay_timeout_or_cancel() {
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(
+        workspace.path().join("package.json"),
+        r#"{"type":"commonjs"}"#,
+    )
+    .unwrap();
+    let original = workspace.path().join("entry.js");
+    let content = "require('node:fs').writeFileSync('unexpected-launch', 'ran');";
+    std::fs::write(&original, content).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let (ready, occupied) = tokio::sync::oneshot::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            ready.send(()).unwrap();
+            let _ = blocked.recv();
+        });
+        occupied.await.unwrap();
+        for cancel_during_read in [false, true] {
+            let mut config = base_config(
+                ScriptRuntime::JavaScript,
+                ScriptSource::WorkspaceFile {
+                    path: "entry.js".into(),
+                    args: vec![],
+                },
+            );
+            config.timeout_ms = if cancel_during_read { 10_000 } else { 100 };
+            let token = CancellationToken::new();
+            if cancel_during_read {
+                let token = token.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    token.cancel();
+                });
+            }
+            let failure = tokio::time::timeout(
+                Duration::from_secs(2),
+                super::execute_prepared_script(
+                    &config,
+                    &Map::new(),
+                    workspace.path(),
+                    &LocalProcessBackend,
+                    token,
+                    Some(super::confirmation::WorkspaceScriptSnapshot {
+                        original_path: original.clone(),
+                        content: content.into(),
+                    }),
+                    true,
+                    None,
+                ),
+            )
+            .await
+            .expect("pending manifest must not delay attempt termination")
+            .unwrap_err();
+            assert_eq!(failure.cancelled, cancel_during_read);
+            if !cancel_during_read {
+                assert_eq!(failure.kind, NodeFailureKind::ScriptTimeout);
+            }
+            assert!(!workspace.path().join("unexpected-launch").exists());
+        }
+        release.send(()).unwrap();
+        worker.await.unwrap();
+    });
+    assert!(!workspace.path().join("unexpected-launch").exists());
+}
+
 /// A retired driver's unconfirmed fact remains pinnable, even across another registration.
 #[tokio::test]
 async fn ordinary_cancel_pins_retired_attempt_until_real_confirmation() {

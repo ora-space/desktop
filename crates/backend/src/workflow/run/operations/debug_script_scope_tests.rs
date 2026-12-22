@@ -644,91 +644,213 @@ fn late_workspace_file_change_is_rejected_without_failure_route_or_allowed_if_co
 #[test]
 fn run_wave_rejects_unconfirmed_inline_script_before_any_sibling_dispatch() {
     run_test(async {
-        let temp = TempDir::new().unwrap();
-        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
-        let runs = backend.workflow_runs();
-        let writer = "function main() { const fs = require('fs'); fs.writeFileSync('wave-ready', 'ready'); while (!fs.existsSync('wave-release')) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); } return {}; }";
-        let graph = json!({"nodes":[
+        for after_debug in [false, true] {
+            let temp = TempDir::new().unwrap();
+            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+            let runs = backend.workflow_runs();
+            let writer = "function main() { const fs = require('fs'); fs.writeFileSync('wave-ready', 'ready'); while (!fs.existsSync('wave-release')) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); } return {}; }";
+            let graph = json!({"nodes":[
             {"id":"start","data":{"kind":"start"}},
             {"id":"writer","data":{"kind":"script","scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":writer},"timeoutMs":30000}}},
             {"id":"target","data":{"kind":"script","scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":"function main() { require('fs').writeFileSync('target-marker', 'ran'); return {}; }"}}}},
             {"id":"sibling","data":{"kind":"script","scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":"function main() { require('fs').writeFileSync('sibling-marker', 'ran'); return {}; }"}}}}
         ], "edges":[{"source":"start","target":"writer"},{"source":"writer","target":"target"},{"source":"writer","target":"sibling"}]});
-        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph.to_string());
-        set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
-        let root = temp.path().join("fixture-project");
-        let run_id = runs
-            .create(CreateWorkflowRunRequest {
-                workspace_id: seeded.workspace_id,
-                workflow_id: seeded.workflow_id.clone(),
-                locale: WorkflowRunLocale::EnUs,
-                snapshot_id: None,
-                kickoff_input: None,
-                name: None,
-                inject_last_failure: None,
-            })
-            .unwrap()
-            .run
-            .id;
-        let preview = runs
-            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+            let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph.to_string());
+            set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
+            let root = temp.path().join("fixture-project");
+            let run_id = runs
+                .create(CreateWorkflowRunRequest {
+                    workspace_id: seeded.workspace_id,
+                    workflow_id: seeded.workflow_id.clone(),
+                    locale: WorkflowRunLocale::EnUs,
+                    snapshot_id: None,
+                    kickoff_input: None,
+                    name: None,
+                    inject_last_failure: None,
+                })
+                .unwrap()
+                .run
+                .id;
+            let preview = runs
+                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    rollback: None,
+                    run_id: run_id.clone(),
+                    intent: None,
+                    snapshot_id: None,
+                    preview_id: None,
+                })
+                .unwrap();
+            runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 rollback: None,
+                resume_plan_fingerprint: None,
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
                 preview_id: None,
+                confirmations: preview
+                    .scripts
+                    .into_iter()
+                    .map(|item| WorkflowScriptNodeConfirmation {
+                        node_id: item.node_id,
+                        fingerprint: item.fingerprint.unwrap(),
+                    })
+                    .collect(),
             })
             .unwrap();
-        runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
-            rollback: None,
-            resume_plan_fingerprint: None,
-            run_id: run_id.clone(),
-            intent: None,
-            snapshot_id: None,
-            preview_id: None,
-            confirmations: preview
-                .scripts
-                .into_iter()
-                .map(|item| WorkflowScriptNodeConfirmation {
-                    node_id: item.node_id,
-                    fingerprint: item.fingerprint.unwrap(),
-                })
-                .collect(),
-        })
-        .unwrap();
-        runs.start(StartWorkflowRunRequest {
-            run_id: run_id.clone(),
-        })
-        .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !root.join("wave-ready").exists() && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            runs.start(StartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !root.join("wave-ready").exists() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                root.join("wave-ready").exists(),
+                "initial script must reach its gate"
+            );
+            if after_debug {
+                std::fs::write(root.join("wave-release"), "release").unwrap();
+                let fixture = ScriptDebugFixture {
+                    _temp: temp,
+                    backend,
+                    runs,
+                    run_id,
+                    script_path: PathBuf::new(),
+                };
+                assert_eq!(
+                    fixture.wait_for_terminal().await,
+                    WorkflowRunStatus::Succeeded
+                );
+                for marker in ["wave-ready", "target-marker", "sibling-marker"] {
+                    std::fs::remove_file(root.join(marker)).unwrap();
+                }
+                let writer = fixture
+                    .runs
+                    .get(GetWorkflowRunRequest {
+                        run_id: fixture.run_id.clone(),
+                    })
+                    .unwrap()
+                    .nodes
+                    .into_iter()
+                    .find(|node| node.node_id == "writer")
+                    .unwrap()
+                    .id;
+                let preview = fixture
+                    .runs
+                    .debug_preview(PreviewWorkflowDebugRequest {
+                        run_id: fixture.run_id.clone(),
+                        selection: WorkflowDebugSelection::NodeRunId(writer),
+                        base_revision: 0,
+                        patch: vec![WorkflowDebugPatch::Replace {
+                            path: "/scriptConfig/timeoutMs".into(),
+                            value: json!(35_000),
+                        }],
+                    })
+                    .unwrap();
+                let candidate = fixture
+                    .runs
+                    .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                        run_id: fixture.run_id.clone(),
+                        preview_id: Some(preview.preview_id.clone()),
+                        rollback: None,
+                        intent: None,
+                        snapshot_id: None,
+                    })
+                    .unwrap();
+                fixture
+                    .runs
+                    .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                        run_id: fixture.run_id.clone(),
+                        preview_id: Some(preview.preview_id.clone()),
+                        rollback: None,
+                        intent: None,
+                        snapshot_id: None,
+                        resume_plan_fingerprint: None,
+                        confirmations: candidate
+                            .scripts
+                            .into_iter()
+                            .map(|item| WorkflowScriptNodeConfirmation {
+                                node_id: item.node_id,
+                                fingerprint: item.fingerprint.unwrap(),
+                            })
+                            .collect(),
+                    })
+                    .unwrap();
+                let store = ora_db::workflow_debug::WorkflowDebugStore::new(
+                    fixture.runs.pool_for_test().clone(),
+                );
+                store
+                    .claim(&fixture.commit_request(&preview, "wave-after-debug"))
+                    .unwrap();
+                store
+                    .apply_after_stop(&fixture.run_id, "wave-after-debug", 600, |tx, preview| {
+                        crate::workflow::run::debug::strategy::settle(
+                            tx,
+                            &fixture.run_id,
+                            600,
+                            preview,
+                        )
+                    })
+                    .unwrap();
+                let db =
+                    rusqlite::Connection::open(fixture._temp.path().join("ora.sqlite3")).unwrap();
+                assert_eq!(db.execute("DELETE FROM workflow_script_confirmations WHERE workflow_id=?1 AND node_id='target'", [&seeded.workflow_id]).unwrap(), 1);
+                drop(db);
+                drop(store);
+                let ScriptDebugFixture {
+                    _temp: temp,
+                    backend,
+                    runs,
+                    run_id,
+                    ..
+                } = fixture;
+                drop(runs);
+                drop(backend);
+                let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "workflow::run::operations::debug_script_confirmation_tests::debug_script_scope_tests::script_debug_boot_worker", "--nocapture"])
+                .env("ORA_SCRIPT_DEBUG_BOOT_ROOT", temp.path())
+                .env("ORA_SCRIPT_DEBUG_BOOT_RUN", &run_id)
+                .env("ORA_SCRIPT_DEBUG_BOOT_EXPECT_SUCCESS", "no")
+                .env("ORA_SCRIPT_DEBUG_BOOT_WAVE", "yes")
+                .output().unwrap();
+                assert!(
+                    result.status.success()
+                        && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                    "{} {}",
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                for marker in ["target-marker", "sibling-marker"] {
+                    assert!(
+                        !root.join(marker).exists(),
+                        "no script in the rejected wave may run"
+                    );
+                }
+                continue;
+            }
+            let db = rusqlite::Connection::open(temp.path().join("ora.sqlite3")).unwrap();
+            assert_eq!(db.execute("DELETE FROM workflow_script_confirmations WHERE workflow_id=?1 AND node_id='target'", [&seeded.workflow_id]).unwrap(), 1);
+            drop(db);
+            std::fs::write(root.join("wave-release"), "release").unwrap();
+            let fixture = ScriptDebugFixture {
+                _temp: temp,
+                backend,
+                runs: runs.clone(),
+                run_id: run_id.clone(),
+                script_path: PathBuf::new(),
+            };
+            assert_eq!(fixture.wait_for_terminal().await, WorkflowRunStatus::Failed);
+            assert!(!root.join("target-marker").exists());
+            assert!(!root.join("sibling-marker").exists());
+            let detail = runs.get(GetWorkflowRunRequest { run_id }).unwrap();
+            assert!(
+                !detail
+                    .nodes
+                    .iter()
+                    .any(|node| node.node_id == "sibling" && node.started_at.is_some())
+            );
         }
-        assert!(
-            root.join("wave-ready").exists(),
-            "initial script must reach its gate"
-        );
-        let db = rusqlite::Connection::open(temp.path().join("ora.sqlite3")).unwrap();
-        assert_eq!(db.execute("DELETE FROM workflow_script_confirmations WHERE workflow_id=?1 AND node_id='target'", [&seeded.workflow_id]).unwrap(), 1);
-        drop(db);
-        std::fs::write(root.join("wave-release"), "release").unwrap();
-        let fixture = ScriptDebugFixture {
-            _temp: temp,
-            backend,
-            runs: runs.clone(),
-            run_id: run_id.clone(),
-            script_path: PathBuf::new(),
-        };
-        assert_eq!(fixture.wait_for_terminal().await, WorkflowRunStatus::Failed);
-        assert!(!root.join("target-marker").exists());
-        assert!(!root.join("sibling-marker").exists());
-        let detail = runs.get(GetWorkflowRunRequest { run_id }).unwrap();
-        assert!(
-            !detail
-                .nodes
-                .iter()
-                .any(|node| node.node_id == "sibling" && node.started_at.is_some())
-        );
     });
 }
 /// Boot resumes an applied operation from durable state, rechecking the active revision even
@@ -869,6 +991,17 @@ fn script_debug_boot_worker() {
                 WorkflowRunStatus::Failed
             }
         );
+        if std::env::var_os("ORA_SCRIPT_DEBUG_BOOT_WAVE").is_some() {
+            assert_eq!(
+                runs.debug_history(GetWorkflowDebugHistoryRequest { run_id })
+                    .unwrap()
+                    .entries[0]
+                    .operation
+                    .phase,
+                WorkflowDebugPhase::Applied { revision: 1 }
+            );
+            return;
+        }
         let revised_output = detail.nodes.iter().any(|node| {
             node.node_id == "s1"
                 && node
@@ -885,6 +1018,205 @@ fn script_debug_boot_worker() {
                 .phase,
             WorkflowDebugPhase::Applied { revision: 1 }
         );
+    });
+}
+
+/// Persist an applied revision, let a different backend claim a real script attempt, and reopen
+/// the same database. Exercise both ordinary interruption and the durable stopping fence.
+#[test]
+fn claimed_debug_script_restart_never_redispatches_and_preserves_stopping_fence() {
+    run_test(async {
+        for stopping in [false, true] {
+            let fixture = start_confirmed_inline_script_run(WorkflowOrigin::Local).await;
+            let selected = fixture
+                .runs
+                .get(GetWorkflowRunRequest {
+                    run_id: fixture.run_id.clone(),
+                })
+                .unwrap()
+                .nodes
+                .into_iter()
+                .find(|node| node.node_id == "s1")
+                .unwrap()
+                .id;
+            let preview = fixture.runs.debug_preview(PreviewWorkflowDebugRequest {
+                run_id: fixture.run_id.clone(), selection: WorkflowDebugSelection::NodeRunId(selected), base_revision: 0,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/source".into(),
+                    value: json!({"kind":"inline","code":"async function main() { require('fs').appendFileSync('claimed-script-marker', 'run\\n'); await new Promise(r => setTimeout(r, 30000)); return {val:'unexpected'}; }"}),
+                }],
+            }).unwrap();
+            let store = ora_db::workflow_debug::WorkflowDebugStore::new(
+                fixture.runs.pool_for_test().clone(),
+            );
+            store
+                .claim(&fixture.commit_request(&preview, "claim-revision"))
+                .unwrap();
+            store
+                .apply_after_stop(&fixture.run_id, "claim-revision", 600, |tx, preview| {
+                    crate::workflow::run::debug::strategy::settle(tx, &fixture.run_id, 600, preview)
+                })
+                .unwrap();
+            let ScriptDebugFixture {
+                _temp: temp,
+                backend,
+                runs,
+                run_id,
+                ..
+            } = fixture;
+            drop(store);
+            drop(runs);
+            drop(backend);
+            for verify in [false, true] {
+                let result = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "workflow::run::operations::debug_script_confirmation_tests::debug_script_scope_tests::script_claimed_restart_worker", "--nocapture"])
+                    .env("ORA_SCRIPT_RESTART_ROOT", temp.path())
+                    .env("ORA_SCRIPT_RESTART_RUN", &run_id)
+                    .env("ORA_SCRIPT_RESTART_STOPPING", if stopping { "yes" } else { "no" })
+                    .env("ORA_SCRIPT_RESTART_VERIFY", if verify { "yes" } else { "no" })
+                    .output().unwrap();
+                assert!(
+                    result.status.success()
+                        && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                    "{} {}",
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+            assert_eq!(
+                std::fs::read(temp.path().join("fixture-project/claimed-script-marker")).unwrap(),
+                b"run\n"
+            );
+        }
+    });
+}
+
+#[test]
+fn script_claimed_restart_worker() {
+    let Some(root) = std::env::var_os("ORA_SCRIPT_RESTART_ROOT") else {
+        return;
+    };
+    run_test(async {
+        let root = PathBuf::from(root);
+        let run_id = std::env::var("ORA_SCRIPT_RESTART_RUN").unwrap();
+        let stopping = std::env::var("ORA_SCRIPT_RESTART_STOPPING").unwrap() == "yes";
+        let verify = std::env::var("ORA_SCRIPT_RESTART_VERIFY").unwrap() == "yes";
+        let backend = Backend::open(backend_paths(&root, &root)).unwrap();
+        let runs = backend.workflow_runs();
+        let marker = root.join("fixture-project/claimed-script-marker");
+        let started = Instant::now();
+        if !verify {
+            while !marker.exists() {
+                assert!(started.elapsed() < Duration::from_secs(10));
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let detail = runs
+                .get(GetWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                })
+                .unwrap();
+            let claimed = detail
+                .nodes
+                .iter()
+                .find(|node| {
+                    node.node_id == "s1"
+                        && node.status == ora_contracts::WorkflowNodeStatus::Running
+                })
+                .unwrap();
+            if stopping {
+                let preview = runs
+                    .debug_preview(PreviewWorkflowDebugRequest {
+                        run_id: run_id.clone(),
+                        selection: WorkflowDebugSelection::NodeRunId(claimed.id.clone()),
+                        base_revision: 1,
+                        patch: vec![WorkflowDebugPatch::Replace {
+                            path: "/scriptConfig/timeoutMs".into(),
+                            value: json!(20_000),
+                        }],
+                    })
+                    .unwrap();
+                let store =
+                    ora_db::workflow_debug::WorkflowDebugStore::new(runs.pool_for_test().clone());
+                store
+                    .claim(&CommitWorkflowDebugRequest {
+                        run_id: run_id.clone(),
+                        preview_id: preview.preview_id,
+                        request_id: "stopping-revision".into(),
+                    })
+                    .unwrap();
+            }
+            // Physically stop the process before exiting the fixture; leave its durable attempt
+            // uncompleted as it would be after an interrupted Desktop process.
+            runs.script_attempts_for_test()
+                .stop_and_wait(&ora_domain::WorkflowNodeRunId::new(&claimed.id))
+                .await
+                .unwrap();
+            let detail = runs.get(GetWorkflowRunRequest { run_id }).unwrap();
+            assert!(detail.nodes.iter().any(|node| node.id == claimed.id
+                && node.status == ora_contracts::WorkflowNodeStatus::Running));
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let detail = runs
+                .get(GetWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                })
+                .unwrap();
+            let history = runs
+                .debug_history(GetWorkflowDebugHistoryRequest {
+                    run_id: run_id.clone(),
+                })
+                .unwrap();
+            if stopping {
+                if let Some(operation) = history
+                    .entries
+                    .iter()
+                    .find(|entry| entry.operation.request_id == "stopping-revision")
+                {
+                    if let WorkflowDebugPhase::StopFailed {
+                        unsettled_node_run_ids,
+                        ..
+                    } = &operation.operation.phase
+                    {
+                        assert_eq!(unsettled_node_run_ids.len(), 1);
+                        assert!(
+                            detail
+                                .nodes
+                                .iter()
+                                .any(|node| node.id == unsettled_node_run_ids[0]
+                                    && node.status == ora_contracts::WorkflowNodeStatus::Running)
+                        );
+                        assert!(
+                            runs.restart(ora_contracts::RestartWorkflowRunRequest {
+                                run_id: run_id.clone()
+                            })
+                            .is_err()
+                        );
+                        break;
+                    }
+                }
+            } else if detail.run.status == WorkflowRunStatus::Failed {
+                assert!(detail.nodes.iter().any(|node| {
+                    node.node_id == "s1"
+                        && node
+                            .error
+                            .as_deref()
+                            .is_some_and(|error| error.contains("interrupted_by_restart"))
+                }));
+                assert_eq!(
+                    history.entries[0].operation.phase,
+                    WorkflowDebugPhase::Applied { revision: 1 }
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "restart did not settle the durable script boundary"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(std::fs::read(marker).unwrap(), b"run\n");
     });
 }
 
