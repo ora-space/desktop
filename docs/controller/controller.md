@@ -129,8 +129,10 @@ without failing or re-creating any execution. The session protocol is in
 The executable refuses a cloud configuration without `management_tls` or with a non-`https://`
 endpoint, and a `substrate` whose effects URL is not `https://` or whose router is not `wss://`.
 Cloud authenticates the Controller by its client certificate; every call also carries the
-`controller_id` as `x-ora-controller-id` metadata, which Cloud records as the lease and submission
-holder. The channel connects lazily, so an unreachable Cloud is an unavailable authority at call time,
+`controller_id` as `x-ora-controller-id` metadata and a random process instance generated at start
+as `x-ora-controller-instance` metadata. Cloud records the pair as the lease holder (submissions
+still name `controller_id`), so another process declaring the same `controller_id` cannot confirm or
+renew the live lease. The channel connects lazily, so an unreachable Cloud is an unavailable authority at call time,
 not a startup failure. HTTP/2 keepalive PINGs every 30 seconds (closing a connection whose PING goes
 unanswered for 10 seconds) make a silently dropped connection visible.
 

@@ -40,6 +40,9 @@ use tonic::{
 
 /// The metadata key carrying `controller_id`; the contract names no other identity for Controllers.
 const HOLDER_METADATA: &str = "x-ora-controller-id";
+/// The metadata key carrying this process's random instance, so two processes sharing one
+/// `controller_id` do not share its Cloud lease.
+const INSTANCE_METADATA: &str = "x-ora-controller-instance";
 
 /// HTTP/2 PING cadence on the Cloud connection. `Watch` can stay silent for long stretches, and a
 /// connection dropped silently by NAT or a middlebox would otherwise leave the stream looking live
@@ -83,6 +86,9 @@ struct Inner {
     work_hint: Arc<tokio::sync::Notify>,
     /// `controller_id` as request metadata: Cloud records it as the lease and submission holder.
     holder: AsciiMetadataValue,
+    /// This process instance as request metadata: Cloud binds its lease to the pair, so a
+    /// replacement process declaring the same `controller_id` cannot adopt a live holder's epoch.
+    instance: AsciiMetadataValue,
     /// The epoch of the lease currently held, or `None` while ineligible to write.
     lease: Mutex<Option<i64>>,
     /// How often to claim while no `Watch` stream is live.
@@ -141,6 +147,13 @@ impl CloudStore {
             .ok_or_else(|| {
                 Error::Configuration("controller_id must be printable ASCII to reach Cloud".into())
             })?;
+        let instance = uuid::Uuid::new_v4().to_string();
+        let instance = Some(instance.as_str())
+            .filter(|value| printable(value))
+            .and_then(|value| MetadataValue::try_from(value).ok())
+            .ok_or_else(|| {
+                Error::Configuration("controller instance must be printable ASCII".into())
+            })?;
         let mut connection = tonic::transport::Endpoint::from_shared(endpoint.clone())
             .map_err(|error| Error::Configuration(format!("invalid cloud endpoint: {error}")))?
             .connect_timeout(fault::RPC_TIMEOUT)
@@ -176,6 +189,7 @@ impl CloudStore {
                 command_hint: tokio::sync::Notify::new(),
                 work_hint: Arc::default(),
                 holder,
+                instance,
                 lease: Mutex::new(None),
                 claim_interval: Duration::from_millis(*claim_interval_ms),
                 upload_checksums: Mutex::default(),
@@ -183,13 +197,16 @@ impl CloudStore {
         })
     }
 
-    /// Names this Controller on every call. Cloud does not authenticate Controllers at this stage;
-    /// the identity only tells it who holds the lease and who presented a submission.
+    /// Names this Controller and process on every call. Cloud does not authenticate Controllers
+    /// at this stage; the pair tells it who holds the lease and who presented a submission.
     fn request<T>(&self, message: T) -> tonic::Request<T> {
         let mut request = tonic::Request::new(message);
         request
             .metadata_mut()
             .insert(HOLDER_METADATA, self.inner.holder.clone());
+        request
+            .metadata_mut()
+            .insert(INSTANCE_METADATA, self.inner.instance.clone());
         request
     }
 
