@@ -10,6 +10,7 @@ const TAIL: &str = "zz.pack-tail";
 #[cfg(windows)]
 #[tokio::test]
 async fn pack_hook_partial_uninstall_reopens_and_retries_only_retained_member() {
+    use ora_application::SkillRepository;
     use std::os::windows::fs::OpenOptionsExt;
     let _trace = trace_guard();
     let Some(target) = hook_host_target() else {
@@ -51,6 +52,9 @@ async fn pack_hook_partial_uninstall_reopens_and_retries_only_retained_member() 
         })
         .await
         .unwrap();
+    let skills = ora_db::SqliteSkillRepository::new(pool.clone());
+    let projected = skills.list_skills().unwrap();
+    assert_eq!(projected.len(), 1);
     let log_dir = ora_plugin_lifecycle::PluginLogDirectories::new(dir.path())
         .path_for(&ora_domain::PluginId::parse(&blocked_id).unwrap());
     fs::create_dir_all(&log_dir).unwrap();
@@ -80,6 +84,7 @@ async fn pack_hook_partial_uninstall_reopens_and_retries_only_retained_member() 
         }
     ));
     assert_eq!(runner.calls().len(), 1);
+    assert_eq!(skills.list_skills().unwrap(), projected);
     let survivor = host.pack_installation(PACK_ID).unwrap().unwrap();
     assert_eq!(
         survivor
@@ -89,13 +94,15 @@ async fn pack_hook_partial_uninstall_reopens_and_retries_only_retained_member() 
             .collect::<Vec<_>>(),
         vec![blocked_id.as_str()]
     );
-    drop((guard, plugins, host, pool));
+    drop((guard, plugins, host, skills, pool));
 
     let pool = test_pool(dir.path());
     let (plugins, host) = pack_test_plugins(dir.path(), &pool);
     let no_calls = Arc::new(ScriptedHookRunner::new([]));
     host.install_hook_command_runner(Arc::clone(&no_calls));
     assert_eq!(host.pack_installation(PACK_ID).unwrap(), Some(survivor));
+    let skills = ora_db::SqliteSkillRepository::new(pool);
+    assert_eq!(skills.list_skills().unwrap(), projected);
     let request = current_pack_request(&plugins).unwrap();
     assert_eq!(request.expected_remove_member_ids, vec![blocked_id.clone()]);
     assert!(request.acknowledged_hooks.is_empty());
@@ -105,6 +112,7 @@ async fn pack_hook_partial_uninstall_reopens_and_retries_only_retained_member() 
     assert!(retry.hook_deinit_reports.is_empty());
     assert!(no_calls.calls().is_empty());
     assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+    assert!(skills.list_skills().unwrap().is_empty());
     assert!(!member_installed(dir.path(), HOOK_MEMBER, "0.1.0"));
     assert!(!member_installed(dir.path(), BLOCKED, "1.0.0"));
 }
@@ -174,7 +182,11 @@ async fn real_pack_hook_timeout_kills_child_and_releases_ownership() {
         tokio::time::resume();
         pid
     };
-    let (outcome, pid) = tokio::join!(plugins.uninstall_pack(request), timeout_child);
+    let (outcome, pid) = tokio::time::timeout(std::time::Duration::from_secs(150), async {
+        tokio::join!(plugins.uninstall_pack(request), timeout_child)
+    })
+    .await
+    .expect("real process timeout and Pack removal must complete");
     let outcome = outcome.unwrap();
     assert_eq!(outcome.failed, None);
     assert_eq!(outcome.removed_member_ids, vec![HOOK_ID.to_owned()]);
