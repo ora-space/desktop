@@ -1,5 +1,6 @@
 //! Public Desktop API regression for archived workflow history and frozen-snapshot ownership.
 
+mod atomicity;
 mod task_cascade;
 
 use crate::git_fixture::fixture_git;
