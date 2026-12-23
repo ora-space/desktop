@@ -237,25 +237,56 @@ fn a_logout_is_recorded_as_the_reason() -> TestResult {
     Ok(())
 }
 
-/// Voluntary context switches count how often a process went to sleep, so an unchanged number
-/// means that it never woke up.
+/// Checks that a process sleeps for a whole second. Context switches count how often it woke up,
+/// and the time it ran shows one that never goes to sleep.
+fn assert_asleep(process: ProcessRef) -> TestResult {
+    let activity = || -> TestResult<(Vec<String>, String)> {
+        let directory = format!("/proc/{}", process.pid);
+        let switches = fs::read_to_string(format!("{directory}/status"))?
+            .lines()
+            .filter(|line| line.contains("ctxt_switches"))
+            .map(str::to_owned)
+            .collect();
+        let ran = fs::read_to_string(format!("{directory}/schedstat"))?;
+        Ok((switches, ran))
+    };
+    let before = activity()?;
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(activity()?, before);
+    Ok(())
+}
+
 #[test]
 fn an_idle_supervisor_does_nothing() -> TestResult {
     let account = Account::new()?;
     let helper = account.connect()?;
     start(&helper, &background(&account, "idle", "exec sleep 300")?, 0)?;
-    let status = format!("/proc/{}/status", supervisor(&account, "idle")?.pid);
-    let switches = || -> TestResult<Vec<String>> {
-        Ok(fs::read_to_string(&status)?
-            .lines()
-            .filter(|line| line.contains("ctxt_switches"))
-            .map(str::to_owned)
-            .collect())
-    };
-    let before = switches()?;
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(switches()?, before);
+    assert_asleep(supervisor(&account, "idle")?)?;
     helper.call(&stop("idle")?)?;
+    Ok(())
+}
+
+/// The time limit of a command that ended by itself passes while something it started goes on.
+#[test]
+fn a_supervisor_sleeps_beyond_the_timeout_of_an_ended_command() -> TestResult {
+    let account = Account::new()?;
+    let helper = account.connect()?;
+    helper.call(&StartCommand {
+        mode: CommandMode::Foreground {
+            timeout_secs: Some(1),
+        },
+        ..background(&account, "service", "sleep 300 & exit 4")?
+    })?;
+    finish(&helper, "service")?;
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_asleep(supervisor(&account, "service")?)?;
+    let found = report(&helper, "service")?;
+    assert_eq!(running(&found).len(), 1);
+    assert_eq!(
+        outcome(found)?,
+        OperationOutcome::Exited(EndStatus::Code(4))
+    );
+    helper.call(&stop("service")?)?;
     Ok(())
 }
 

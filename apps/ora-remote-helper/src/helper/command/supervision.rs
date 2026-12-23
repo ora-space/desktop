@@ -114,7 +114,7 @@ impl Supervision {
                 self.end(StopReason::Requested);
             }
             let now = Instant::now();
-            if self.timeout.is_some_and(|timeout| now >= timeout) && self.ended.is_none() {
+            if self.timeout.is_some_and(|timeout| now >= timeout) {
                 self.timeout = None;
                 self.end(StopReason::TimedOut);
             }
@@ -212,6 +212,9 @@ impl Supervision {
                     } else {
                         Duration::ZERO
                     };
+                    // The limit does not apply to what the command left behind, and a time that
+                    // has passed would keep this process from sleeping.
+                    self.timeout = None;
                     self.ended = Some(Ended {
                         status,
                         reason: self.ending.as_ref().map(|ending| ending.reason),
