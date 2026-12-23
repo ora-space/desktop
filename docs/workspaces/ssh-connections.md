@@ -74,6 +74,8 @@ the stored connection changes. The interface then reads the list again.
   deleting a connection.
 - A connection that a project or session uses cannot be deleted. The transaction that deletes it
   checks this again and names the dependents.
+- A deletion can also remove what Ora keeps on the server. The rules are in "Deleting sessions,
+  projects and connections" of [the tools of server projects](../agents/remote-tools.md).
 
 ## The embedded programs
 
