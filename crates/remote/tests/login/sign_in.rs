@@ -1,80 +1,17 @@
 //! Logins whose results are kept: the confirmed server, its address and the remembered password.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ora_remote::{
-    Answer, CredentialNotice, HostKey, HostTrust, LoginFailure, LoginMethod, Profile, RecordError,
-    Records, RejectedAnswer, Secret, SignIn, SshClient, SshTarget, sign_in,
+    Answer, CredentialNotice, HostKey, HostTrust, Keeper, LoginFailure, LoginMethod, Profile,
+    RecordError, RejectedAnswer, SignIn, SshAddress, SshClient, SshTarget, sign_in,
 };
 use pretty_assertions::assert_eq;
 
-use crate::person::{Person, typed};
+use crate::memory::{Memory, State};
+use crate::person::{Person, remembering, typed};
 use crate::test_server::{Check, PASSWORD, TestServer, USER};
 use crate::{client, private_base};
-
-/// What would be in the database and the secure store.
-#[derive(Default)]
-struct Memory {
-    state: Mutex<State>,
-    refuses_deletion: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-struct State {
-    host: Option<String>,
-    key: Option<String>,
-    secret: Option<String>,
-    disabled: bool,
-}
-
-impl Memory {
-    fn state(&self) -> State {
-        self.state.lock().expect("state").clone()
-    }
-}
-
-impl Records for Memory {
-    fn saved_credential(&self, _profile: &Profile) -> Option<Secret> {
-        let state = self.state();
-        state.secret.filter(|_| !state.disabled).map(Secret::new)
-    }
-
-    fn identified(&self, profile: &Profile, new_key: Option<&HostKey>) -> Result<(), RecordError> {
-        let mut state = self.state.lock().expect("state");
-        state.host = Some(profile.target.host().to_owned());
-        if let Some(key) = new_key {
-            state.key = Some(key.to_text());
-        }
-        Ok(())
-    }
-
-    fn remember_credential(
-        &self,
-        _profile: &Profile,
-        _key: &HostKey,
-        secret: &Secret,
-    ) -> Result<(), RecordError> {
-        self.state.lock().expect("state").secret = Some(secret.expose().to_owned());
-        Ok(())
-    }
-
-    fn discard_credential(&self) -> Result<(), RecordError> {
-        let mut state = self.state.lock().expect("state");
-        if self.refuses_deletion {
-            state.disabled = true;
-            return Err(RecordError("locked".to_owned()));
-        }
-        state.secret = None;
-        Ok(())
-    }
-}
-
-fn remembering(text: &str) -> Answer {
-    Answer::Text {
-        secret: Secret::new(text.to_owned()),
-        remember: true,
-    }
-}
 
 /// Signs in at `host` with whatever `memory` knows about the server.
 async fn attempt(
@@ -88,11 +25,24 @@ async fn attempt(
         HostTrust::Confirmed(HostKey::parse(&key).expect("stored key"))
     });
     let profile = Profile {
-        target: SshTarget::new("c1", host, port, USER, LoginMethod::Password).expect("target"),
+        target: SshTarget::new(
+            "c1",
+            SshAddress::new(host, port).expect("address"),
+            USER,
+            LoginMethod::Password,
+        )
+        .expect("target"),
         program: None,
         trust,
     };
-    sign_in(client, memory, &profile, "true", person).await
+    sign_in(
+        client,
+        &Keeper::new(Arc::clone(memory)),
+        &profile,
+        "true",
+        person,
+    )
+    .await
 }
 
 fn alias(name: &str, server: &TestServer) -> String {

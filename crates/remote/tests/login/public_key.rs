@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use ora_remote::{
     Answer, HostTrust, KeySource, LoginFailure, LoginMethod, LoginReport, LoginRequest,
-    RejectedAnswer, SavedCredential, Secret, SshClient, SshTarget, UnusableKey,
+    RejectedAnswer, SavedCredential, Secret, SshAddress, SshClient, SshTarget, UnusableKey,
 };
 use pretty_assertions::assert_eq;
 use tokio::io::AsyncReadExt as _;
@@ -19,8 +19,7 @@ fn target(server: &Sshd, key: &Path) -> SshTarget {
     let method = LoginMethod::Key(KeySource::File(key.to_owned()));
     SshTarget::new(
         "c1",
-        "127.0.0.1",
-        Some(server.port),
+        SshAddress::new("127.0.0.1", Some(server.port)).expect("address"),
         server.user.as_str(),
         method,
     )

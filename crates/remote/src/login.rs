@@ -82,26 +82,43 @@ pub struct LoginReport {
     pub outcome: Result<SshSession, LoginFailure>,
 }
 
-/// An authenticated `ssh` process. Dropping it ends the process.
+/// An authenticated `ssh` and the two ends of its data stream.
 pub struct SshSession {
-    process: TokioManagedProcess,
-    transcript: Arc<Mutex<Transcript>>,
+    pub process: SshProcess,
     pub stdin: ChildStdin,
-    pub stdout: Box<dyn AsyncRead + Unpin + Send>,
+    pub stdout: SshOutput,
 }
 
 impl std::fmt::Debug for SshSession {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("SshSession")
-            .field("process", &self.process.id())
+            .field("process", &self.process)
             .finish_non_exhaustive()
     }
 }
 
-impl SshSession {
-    /// The operating system's id of the `ssh` process.
-    pub fn process_id(&self) -> Option<u32> {
+/// What the remote side writes.
+pub type SshOutput = Box<dyn AsyncRead + Unpin + Send>;
+
+/// A logged-in `ssh` process. Dropping it ends the process and with it the connection.
+pub struct SshProcess {
+    process: TokioManagedProcess,
+    transcript: Arc<Mutex<Transcript>>,
+}
+
+impl std::fmt::Debug for SshProcess {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("SshProcess")
+            .field(&self.process.id())
+            .finish()
+    }
+}
+
+impl SshProcess {
+    /// The operating system's id of the process.
+    pub fn id(&self) -> Option<u32> {
         self.process.id()
     }
 
@@ -122,7 +139,7 @@ impl SshSession {
 }
 
 /// Reads shared facts even if a holder panicked: every update leaves them consistent.
-fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -376,8 +393,10 @@ impl Attempt {
         let facts = lock(&transcript).clone();
         let outcome = if logged_in {
             Ok(SshSession {
-                process: self.process,
-                transcript,
+                process: SshProcess {
+                    process: self.process,
+                    transcript,
+                },
                 stdin,
                 stdout: Box::new(stdout),
             })

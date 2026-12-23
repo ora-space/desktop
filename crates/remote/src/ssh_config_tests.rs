@@ -4,7 +4,7 @@ use pretty_assertions::assert_eq;
 
 use super::{AttemptTrust, ProxySetting, ResolvedConfig};
 use crate::host_key::HostKey;
-use crate::target::{KeySource, LoginMethod, SshTarget};
+use crate::target::{KeySource, LoginMethod, SshAddress, SshTarget};
 
 const RESOLVED: &str = "host build\nuser mallory\nhostname 10.0.0.1\nport 2222\n\
 stricthostkeychecking false\nuserknownhostsfile /home/me/.ssh/known_hosts\n\
@@ -15,7 +15,8 @@ identityagent /run/user/1/agent sock\nciphers aes256-ctr\nconnecttimeout none\n\
 localforward 80 [127.0.0.1]:80\nforwardagent yes\nsetenv A=b c\n";
 
 fn target(method: LoginMethod) -> SshTarget {
-    SshTarget::new("c1", "build", None, "alice", method).expect("valid target")
+    let address = SshAddress::new("build", None).expect("valid address");
+    SshTarget::new("c1", address, "alice", method).expect("valid target")
 }
 
 /// Renders for an unconfirmed server and splits the part taken from the person's configuration.

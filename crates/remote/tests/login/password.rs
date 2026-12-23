@@ -4,8 +4,8 @@ use std::path::Path;
 
 use ora_remote::{
     Answer, AskpassProgram, HostTrust, LoginFailure, LoginMethod, LoginReport, LoginRequest,
-    ProxySetting, QuestionKind, RejectedAnswer, SavedCredential, Secret, SshClient, SshTarget,
-    UnreachableReason,
+    LoginStep, ProxySetting, QuestionKind, RejectedAnswer, SavedCredential, Secret, SshAddress,
+    SshClient, SshTarget, UnreachableReason,
 };
 use pretty_assertions::assert_eq;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -19,7 +19,8 @@ fn target(server: &TestServer) -> SshTarget {
 }
 
 fn at(host: &str, port: Option<u16>) -> SshTarget {
-    SshTarget::new("c1", host, port, USER, LoginMethod::Password).expect("valid target")
+    let address = SshAddress::new(host, port).expect("valid address");
+    SshTarget::new("c1", address, USER, LoginMethod::Password).expect("valid target")
 }
 
 async fn login(
@@ -80,7 +81,7 @@ async fn first_login_confirms_the_server_and_asks_for_the_password() {
     session.stdin.write_all(b"hello").await.expect("write");
     session.stdout.read_exact(&mut reply).await.expect("read");
     assert_eq!(&reply, b"echo me\nhello");
-    session.kill().await.expect("disconnect");
+    session.process.kill().await.expect("disconnect");
 }
 
 /// A confirmed server and a saved password need nobody; the password is sent exactly once.
@@ -278,7 +279,9 @@ async fn cancelling_sends_nothing() {
     .await;
     assert_eq!(
         report.outcome.expect_err("cancelled"),
-        LoginFailure::Cancelled
+        LoginFailure::Cancelled {
+            at: LoginStep::Login
+        }
     );
     assert!(report.confirmed.is_some());
     assert_eq!(server.attempts(), Vec::<String>::new());

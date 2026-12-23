@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ora_remote_protocol::{ComputerId, ConnectionId, Epoch, Ready};
 use thiserror::Error;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::failure::LoginFailure;
 use crate::host_key::{HostKey, HostTrust};
@@ -46,6 +48,74 @@ pub trait Records: Send + Sync + 'static {
     fn discard_credential(&self) -> Result<(), RecordError>;
 }
 
+/// What the connection introduces itself with to the helper on the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Introduction {
+    /// This installation of Ora. Two computers keep separate records on the server.
+    pub computer: ComputerId,
+    pub connection: ConnectionId,
+    /// The highest epoch this connection has had so far.
+    pub known_epoch: Epoch,
+}
+
+/// The part of the records that a connection needs beyond a single login.
+pub trait ConnectionRecords: Records {
+    /// The connection as it is stored now.
+    fn profile(&self) -> Result<Profile, RecordError>;
+    fn introduction(&self) -> Result<Introduction, RecordError>;
+    /// A helper took over. Its epoch has to be on record before anything is sent to it.
+    fn opened(&self, ready: &Ready) -> Result<(), RecordError>;
+}
+
+/// Shares the records of one connection and lets others wait until nothing is being written.
+///
+/// An attempt can be given up at any moment, but what it has started to store is still finished.
+/// Deleting the connection in between would otherwise leave a password behind.
+#[derive(Debug)]
+pub struct Keeper<R> {
+    records: Arc<R>,
+    busy: Arc<AsyncMutex<()>>,
+}
+
+impl<R> Clone for Keeper<R> {
+    fn clone(&self) -> Self {
+        Self {
+            records: Arc::clone(&self.records),
+            busy: Arc::clone(&self.busy),
+        }
+    }
+}
+
+impl<R: Send + Sync + 'static> Keeper<R> {
+    pub fn new(records: Arc<R>) -> Self {
+        Self {
+            records,
+            busy: Arc::default(),
+        }
+    }
+
+    /// Runs one group of record operations where it may block. Once started it is finished, even
+    /// if the caller stops waiting.
+    pub(crate) async fn run<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&R) -> T + Send + 'static,
+    ) -> Result<T, RecordError> {
+        let busy = Arc::clone(&self.busy).lock_owned().await;
+        let records = Arc::clone(&self.records);
+        tokio::task::spawn_blocking(move || {
+            let _busy = busy;
+            operation(&records)
+        })
+        .await
+        .map_err(|error| RecordError(error.to_string()))
+    }
+
+    /// Waits until everything that was started is stored.
+    pub(crate) async fn settled(&self) {
+        drop(self.busy.lock().await);
+    }
+}
+
 /// Something about the remembered secret the person should know although it stopped nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredentialNotice {
@@ -68,14 +138,15 @@ pub struct SignIn {
 /// and what the attempt established is stored before the session is handed out.
 pub async fn sign_in<R: Records, A: Answers>(
     client: &SshClient,
-    records: &Arc<R>,
+    keeper: &Keeper<R>,
     profile: &Profile,
     remote_command: &str,
     answers: &A,
 ) -> SignIn {
     let saved = if matches!(profile.trust, HostTrust::Confirmed(_)) {
         let profile = profile.clone();
-        blocking(records, move |records| records.saved_credential(&profile))
+        keeper
+            .run(move |records| records.saved_credential(&profile))
             .await
             .unwrap_or_default()
     } else {
@@ -93,60 +164,65 @@ pub async fn sign_in<R: Records, A: Answers>(
             answers,
         )
         .await;
-
-    let mut outcome = report.outcome;
-    let mut identified = report.identified;
-    let key = match (&report.confirmed, &profile.trust) {
-        (Some(key), _) | (None, HostTrust::Confirmed(key)) => Some(key.clone()),
-        (None, HostTrust::Unconfirmed | HostTrust::Lost) => None,
+    let findings = Findings {
+        profile: profile.clone(),
+        identified: report.identified,
+        confirmed: report.confirmed,
+        rejected: report.saved == SavedCredential::Rejected,
+        to_remember: report.to_remember,
     };
-    if identified {
-        let profile = profile.clone();
-        let new_key = report.confirmed;
-        let stored = blocking(records, move |records| {
-            records.identified(&profile, new_key.as_ref())
-        })
-        .await;
-        if let Err(error) = stored.and_then(|stored| stored) {
-            // Going on would leave a session whose server nobody can recognize next time.
-            identified = false;
-            outcome = Err(LoginFailure::Internal {
-                detail: error.to_string(),
-            });
-        }
-    }
-    let notice = if report.saved == SavedCredential::Rejected {
-        blocking(records, R::discard_credential)
-            .await
-            .and_then(|removed| removed)
-            .err()
-            .map(CredentialNotice::NotRemoved)
-    } else if let (Ok(_), Some(secret), Some(key)) = (&outcome, report.to_remember, key) {
-        let profile = profile.clone();
-        blocking(records, move |records| {
-            records.remember_credential(&profile, &key, &secret)
-        })
+    let stored = keeper
+        .run(move |records| findings.store(records))
         .await
-        .and_then(|kept| kept)
-        .err()
-        .map(CredentialNotice::NotRemembered)
-    } else {
-        None
-    };
-    SignIn {
-        identified,
-        notice,
-        outcome,
+        .and_then(|stored| stored);
+    match stored {
+        Ok(notice) => SignIn {
+            identified: report.identified,
+            notice,
+            outcome: report.outcome,
+        },
+        // Going on would leave a session whose server nobody can recognize next time.
+        Err(error) => SignIn {
+            identified: false,
+            notice: None,
+            outcome: Err(LoginFailure::Internal {
+                detail: error.to_string(),
+            }),
+        },
     }
 }
 
-/// Runs one record operation where it may block.
-pub(crate) async fn blocking<R: Records, T: Send + 'static>(
-    records: &Arc<R>,
-    operation: impl FnOnce(&R) -> T + Send + 'static,
-) -> Result<T, RecordError> {
-    let records = Arc::clone(records);
-    tokio::task::spawn_blocking(move || operation(&records))
-        .await
-        .map_err(|error| RecordError(error.to_string()))
+/// What an attempt established and still has to be written down.
+struct Findings {
+    profile: Profile,
+    identified: bool,
+    confirmed: Option<HostKey>,
+    rejected: bool,
+    to_remember: Option<Secret>,
+}
+
+impl Findings {
+    /// Fails only when the server's identity or address could not be stored.
+    fn store(self, records: &impl Records) -> Result<Option<CredentialNotice>, RecordError> {
+        // The refused secret goes first: nothing that fails later may keep it in use.
+        let refused = self
+            .rejected
+            .then(|| records.discard_credential().err())
+            .flatten()
+            .map(CredentialNotice::NotRemoved);
+        if self.identified {
+            records.identified(&self.profile, self.confirmed.as_ref())?;
+        }
+        let key = match (&self.confirmed, &self.profile.trust) {
+            (Some(key), _) | (None, HostTrust::Confirmed(key)) => key,
+            (None, HostTrust::Unconfirmed | HostTrust::Lost) => return Ok(refused),
+        };
+        let forgotten = self.to_remember.and_then(|secret| {
+            records
+                .remember_credential(&self.profile, key, &secret)
+                .err()
+                .map(CredentialNotice::NotRemembered)
+        });
+        Ok(refused.or(forgotten))
+    }
 }

@@ -1,6 +1,7 @@
 //! An SSH server inside the test process for logins an unprivileged `sshd` cannot check.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,6 +10,8 @@ use russh::server::{Auth, Config, Handler, Msg, Response, Session};
 use russh::{Channel, ChannelId, MethodSet};
 use russh_keys::key::KeyPair;
 use tokio::net::TcpListener;
+
+use crate::helper_server::HelperPlan;
 
 pub const USER: &str = "alice";
 pub const PASSWORD: &str = "correct horse";
@@ -30,6 +33,7 @@ pub struct TestServer {
     pub address: SocketAddr,
     pub key: KeyPair,
     attempts: Arc<Mutex<Vec<String>>>,
+    refuses: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -42,6 +46,16 @@ impl Drop for TestServer {
 impl TestServer {
     pub async fn start(check: Check) -> Self {
         let key = KeyPair::generate_ed25519().expect("host key");
+        Self::start_with(check, key, None).await
+    }
+
+    /// A server that lets Ora prepare it and answers as `helper` says.
+    pub async fn with_helper(helper: &HelperPlan) -> Self {
+        let key = KeyPair::generate_ed25519().expect("host key");
+        Self::start_with(Check::Password, key, Some(helper.clone())).await
+    }
+
+    pub async fn start_with(check: Check, key: KeyPair, helper: Option<HelperPlan>) -> Self {
         let methods = match check {
             Check::Password | Check::HangUp => MethodSet::PASSWORD,
             Check::PasswordAndCode => MethodSet::KEYBOARD_INTERACTIVE,
@@ -58,12 +72,17 @@ impl TestServer {
         let address = listener.local_addr().expect("address");
         let attempts = Arc::<Mutex<Vec<String>>>::default();
         let seen = Arc::clone(&attempts);
+        let refuses = Arc::<AtomicBool>::default();
+        let refusing = Arc::clone(&refuses);
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let login = Login {
                     check,
                     attempts: Arc::clone(&seen),
                     password: None,
+                    helper: helper.clone(),
+                    refuses: Arc::clone(&refusing),
+                    channel: None,
                 };
                 let config = Arc::clone(&config);
                 tokio::spawn(async move {
@@ -77,6 +96,7 @@ impl TestServer {
             address,
             key,
             attempts,
+            refuses,
             task,
         }
     }
@@ -84,6 +104,11 @@ impl TestServer {
     /// Every secret that reached the server, as `user:secret`.
     pub fn attempts(&self) -> Vec<String> {
         self.attempts.lock().expect("attempts").clone()
+    }
+
+    /// From now on the account's password is another one.
+    pub fn change_password(&self) {
+        self.refuses.store(true, Ordering::Relaxed);
     }
 
     /// The fingerprint in the form `ssh` shows it.
@@ -97,6 +122,9 @@ struct Login {
     check: Check,
     attempts: Arc<Mutex<Vec<String>>>,
     password: Option<String>,
+    helper: Option<HelperPlan>,
+    refuses: Arc<AtomicBool>,
+    channel: Option<Channel<Msg>>,
 }
 
 const REJECTED: Auth = Auth::Reject {
@@ -122,11 +150,13 @@ impl Handler for Login {
         if self.check == Check::HangUp {
             return Err(russh::Error::Disconnect);
         }
-        Ok(if (user, password) == (USER, PASSWORD) {
-            Auth::Accept
-        } else {
-            REJECTED
-        })
+        Ok(
+            if (user, password) == (USER, PASSWORD) && !self.refuses.load(Ordering::Relaxed) {
+                Auth::Accept
+            } else {
+                REJECTED
+            },
+        )
     }
 
     async fn auth_keyboard_interactive(
@@ -157,9 +187,10 @@ impl Handler for Login {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         _session: &mut Session,
     ) -> Result<bool, Self::Error> {
+        self.channel = Some(channel);
         Ok(true)
     }
 
@@ -171,6 +202,10 @@ impl Handler for Login {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         session.channel_success(channel);
+        if let (Some(helper), Some(stream)) = (&self.helper, self.channel.take()) {
+            helper.serve(&String::from_utf8_lossy(data), stream);
+            return Ok(());
+        }
         session.data(channel, [data, b"\n"].concat().into());
         Ok(())
     }
@@ -181,7 +216,9 @@ impl Handler for Login {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        session.data(channel, data.to_vec().into());
+        if self.helper.is_none() {
+            session.data(channel, data.to_vec().into());
+        }
         Ok(())
     }
 }

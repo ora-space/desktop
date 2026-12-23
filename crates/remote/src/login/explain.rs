@@ -2,7 +2,7 @@
 
 use super::SavedCredential;
 use super::desk::{AnswerLog, Stop};
-use crate::failure::{LoginFailure, RejectedAnswer, UnreachableReason, UnusableKey};
+use crate::failure::{LoginFailure, LoginStep, RejectedAnswer, UnreachableReason, UnusableKey};
 use crate::target::{KeySource, LoginMethod, SshTarget};
 use crate::transcript::Transcript;
 
@@ -15,14 +15,22 @@ pub(super) fn explain(
     log: &AnswerLog,
 ) -> LoginFailure {
     let detail = transcript.last_message();
+    let at = if !transcript.reached {
+        LoginStep::Reach
+    } else if !transcript.host_matched && log.confirmed_fingerprint.is_none() {
+        LoginStep::HostKey
+    } else {
+        LoginStep::Login
+    };
     match stop {
-        Some(Stop::Cancelled) => return LoginFailure::Cancelled,
+        Some(Stop::Cancelled) => return LoginFailure::Cancelled { at },
         Some(Stop::InputRequired) => return LoginFailure::InputRequired,
         Some(Stop::AskedAgain(answer)) => return LoginFailure::Rejected(answer),
         Some(Stop::HostKeyChanged) => return LoginFailure::HostKeyChanged,
         Some(Stop::Broken(detail)) => return LoginFailure::AskpassUnavailable { detail },
         Some(Stop::TimedOut) if transcript.reached => {
             return LoginFailure::Interrupted {
+                at,
                 detail: format!("{address} stopped responding"),
             };
         }
@@ -51,7 +59,7 @@ pub(super) fn explain(
         return unreachable(address, &detail);
     }
     if !transcript.permission_denied {
-        return LoginFailure::Interrupted { detail };
+        return LoginFailure::Interrupted { at, detail };
     }
     match target.method() {
         LoginMethod::Password => explain_password(transcript, log),

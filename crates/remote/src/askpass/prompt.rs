@@ -103,10 +103,11 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::{PromptClass, classify, readable_text};
-    use crate::target::{KeySource, LoginMethod, SshTarget};
+    use crate::target::{KeySource, LoginMethod, SshAddress, SshTarget};
 
     fn target(method: LoginMethod) -> SshTarget {
-        SshTarget::new("c1", "build", None, "alice", method).expect("valid target")
+        let address = SshAddress::new("build", None).expect("valid address");
+        SshTarget::new("c1", address, "alice", method).expect("valid target")
     }
 
     /// Only this account on this connection's server gets the saved password.

@@ -20,13 +20,42 @@ pub enum KeySource {
     File(PathBuf),
 }
 
+/// Where a server is reached. `port` is absent when the SSH configuration decides it, which is how
+/// host aliases work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshAddress {
+    host: String,
+    port: Option<u16>,
+}
+
+impl SshAddress {
+    /// Refuses anything `ssh` could read as something else than a host name.
+    pub fn new(host: impl Into<String>, port: Option<u16>) -> Result<Self, InvalidTarget> {
+        let host = host.into();
+        if !is_plain_word(&host) || host.contains(['@', '/']) {
+            return Err(InvalidTarget::Host);
+        }
+        if port == Some(0) {
+            return Err(InvalidTarget::Port);
+        }
+        Ok(Self { host, port })
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn port(&self) -> Option<u16> {
+        self.port
+    }
+}
+
 /// The login half of one saved connection. Constructed only through [`SshTarget::new`], so the
 /// host and account can never be read by `ssh` as an option.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget {
     connection_id: String,
-    host: String,
-    port: Option<u16>,
+    address: SshAddress,
     user: String,
     method: LoginMethod,
 }
@@ -48,19 +77,15 @@ pub enum InvalidTarget {
 
 impl SshTarget {
     /// Validates every part that reaches the `ssh` command line or its configuration.
-    ///
-    /// `port` is absent when the SSH configuration decides it, which is how host aliases work.
     pub fn new(
         connection_id: impl Into<String>,
-        host: impl Into<String>,
-        port: Option<u16>,
+        address: SshAddress,
         user: impl Into<String>,
         method: LoginMethod,
     ) -> Result<Self, InvalidTarget> {
         let target = Self {
             connection_id: connection_id.into(),
-            host: host.into(),
-            port,
+            address,
             user: user.into(),
             method,
         };
@@ -72,12 +97,6 @@ impl SshTarget {
         };
         if !plain_id(&target.connection_id) {
             return Err(InvalidTarget::ConnectionId);
-        }
-        if !is_plain_word(&target.host) || target.host.contains(['@', '/']) {
-            return Err(InvalidTarget::Host);
-        }
-        if target.port == Some(0) {
-            return Err(InvalidTarget::Port);
         }
         if !is_plain_word(&target.user) {
             return Err(InvalidTarget::User);
@@ -100,12 +119,21 @@ impl SshTarget {
         &self.connection_id
     }
 
+    /// The same account of the same connection at another address.
+    pub(crate) fn at(self, address: SshAddress) -> Self {
+        Self { address, ..self }
+    }
+
+    pub fn address(&self) -> &SshAddress {
+        &self.address
+    }
+
     pub fn host(&self) -> &str {
-        &self.host
+        self.address.host()
     }
 
     pub fn port(&self) -> Option<u16> {
-        self.port
+        self.address.port()
     }
 
     pub fn user(&self) -> &str {
@@ -144,10 +172,11 @@ fn is_plain_word(text: &str) -> bool {
 mod tests {
     use pretty_assertions::assert_eq;
 
-    use super::{InvalidTarget, KeySource, LoginMethod, SshTarget};
+    use super::{InvalidTarget, KeySource, LoginMethod, SshAddress, SshTarget};
 
     fn target(host: &str, port: Option<u16>, user: &str) -> Result<(), InvalidTarget> {
-        SshTarget::new("c1", host, port, user, LoginMethod::Password).map(|_| ())
+        let address = SshAddress::new(host, port)?;
+        SshTarget::new("c1", address, user, LoginMethod::Password).map(|_| ())
     }
 
     /// Nothing the person types can become an `ssh` option or a second configuration line.
@@ -183,8 +212,7 @@ mod tests {
         let with_key = |path: std::path::PathBuf| {
             SshTarget::new(
                 "c1",
-                "a",
-                None,
+                SshAddress::new("a", None).expect("address"),
                 "u",
                 LoginMethod::Key(KeySource::File(path)),
             )

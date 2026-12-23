@@ -1,7 +1,7 @@
 //! Stands in for the person who answers the questions of a login.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ora_remote::{Answer, Answers, Question, QuestionKind, Secret};
 
@@ -40,6 +40,16 @@ impl Person {
     }
 }
 
+/// The same person for every login of a connection.
+#[derive(Clone, Default)]
+pub struct Shared(pub Arc<Person>);
+
+impl Answers for Shared {
+    async fn ask(&self, question: Question) -> Answer {
+        self.0.ask(question).await
+    }
+}
+
 impl Answers for Person {
     async fn ask(&self, question: Question) -> Answer {
         self.asked.lock().expect("questions").push(question);
@@ -52,5 +62,13 @@ pub fn typed(text: &str) -> Answer {
     Answer::Text {
         secret: Secret::new(text.to_owned()),
         remember: false,
+    }
+}
+
+/// Typed with "remember" ticked.
+pub fn remembering(text: &str) -> Answer {
+    Answer::Text {
+        secret: Secret::new(text.to_owned()),
+        remember: true,
     }
 }

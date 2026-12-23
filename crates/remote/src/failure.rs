@@ -61,7 +61,7 @@ pub enum LoginFailure {
         detail: String,
     },
     #[error("the connection ended during the login: {detail}")]
-    Interrupted { detail: String },
+    Interrupted { at: LoginStep, detail: String },
     #[error("the server presented a different host key")]
     HostKeyChanged,
     #[error("the confirmed host key of this connection is no longer on record")]
@@ -80,7 +80,7 @@ pub enum LoginFailure {
     #[error("the login needs an answer from the person")]
     InputRequired,
     #[error("the person cancelled the login")]
-    Cancelled,
+    Cancelled { at: LoginStep },
 }
 
 impl LoginFailure {
@@ -91,17 +91,17 @@ impl LoginFailure {
             | Self::ConfigUnreadable { .. }
             | Self::ProxyConfigured(_)
             | Self::AskpassUnavailable { .. }
-            | Self::Internal { .. } => LoginStep::CheckConfig,
+            | Self::Internal { .. }
+            | Self::KeyUnusable(UnusableKey::NotFound) => LoginStep::CheckConfig,
             Self::Unreachable { .. } => LoginStep::Reach,
             Self::HostKeyChanged | Self::HostKeyLost => LoginStep::HostKey,
-            Self::Interrupted { .. }
-            | Self::Rejected(_)
+            Self::Interrupted { at, .. } | Self::Cancelled { at } => *at,
+            Self::Rejected(_)
             | Self::MethodNotOffered { .. }
             | Self::KeyNotAccepted
             | Self::KeyUnusable(_)
             | Self::FurtherVerification
-            | Self::InputRequired
-            | Self::Cancelled => LoginStep::Login,
+            | Self::InputRequired => LoginStep::Login,
         }
     }
 

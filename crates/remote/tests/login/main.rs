@@ -1,5 +1,8 @@
 //! Logins through the real `ssh` of this machine against servers started by the tests.
 
+mod connection;
+mod helper_server;
+mod memory;
 mod password;
 mod person;
 #[cfg(unix)]
