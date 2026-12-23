@@ -142,10 +142,12 @@ fn restoring_an_admitted_turn_returns_the_node_to_pending_and_revokes_attempts()
         let token = signals.issue(node_run_id.as_ref(), "attempt-1");
         assert!(signals.accept(&token, 1).is_ok());
         super::turns::restore_admitted_turn(
+            &pool,
             &transitions,
             &admission,
             Some("attempt-1"),
             &signals,
+            None,
             None,
         )
         .await

@@ -128,7 +128,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 function agentConfigImportIssue(
   config: unknown,
-  inContainer: boolean,
+  scope: "root" | "iteration" | "loop",
 ): string | null {
   if (!isRecord(config)) {
     return null;
@@ -144,12 +144,13 @@ function agentConfigImportIssue(
     version !== 5 &&
     version !== 6 &&
     version !== 7 &&
-    version !== 8
+    version !== 8 &&
+    version !== 9
   ) {
-    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 8`;
+    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 9`;
   }
   if (workflowAgentConfigHasHandoffKey(config)) {
-    if (version !== 6 && version !== 7 && version !== 8) {
+    if (version !== 6 && version !== 7 && version !== 8 && version !== 9) {
       return "agentConfig.handoff requires agentConfig.schemaVersion 6";
     }
     if (typeof config.handoff !== "boolean") {
@@ -166,11 +167,30 @@ function agentConfigImportIssue(
     version !== 5 &&
     version !== 6 &&
     version !== 7 &&
-    version !== 8
+    version !== 8 &&
+    version !== 9
   ) {
     return "agentConfig.completion requires agentConfig.schemaVersion 4";
   }
-  return workflowAgentFailureBlockIssue(config, inContainer);
+  if (
+    config.autoAcceptAgentCompletion !== undefined &&
+    typeof config.autoAcceptAgentCompletion !== "boolean"
+  ) {
+    return "agentConfig.autoAcceptAgentCompletion must be a boolean";
+  }
+  if (
+    (config.completionSignal != null ||
+      config.autoAcceptAgentCompletion != null) &&
+    version !== 4 &&
+    version !== 5 &&
+    version !== 6 &&
+    version !== 7 &&
+    version !== 8 &&
+    version !== 9
+  ) {
+    return "agentConfig completion fields require agentConfig.schemaVersion 4";
+  }
+  return workflowAgentFailureBlockIssue(config, scope);
 }
 
 /**
@@ -244,10 +264,13 @@ export function parseWorkflowImportFile(
       };
     }
     if (kind === "agent") {
-      const detail = agentConfigImportIssue(
-        data?.agentConfig,
-        (isRecord(node) && node.parentId != null) || data?.containerId != null,
-      );
+      const scope =
+        data?.containerId != null
+          ? "loop"
+          : isRecord(node) && node.parentId != null
+            ? "iteration"
+            : "root";
+      const detail = agentConfigImportIssue(data?.agentConfig, scope);
       if (detail !== null) {
         return {
           ok: false,
@@ -301,7 +324,9 @@ export function serializeWorkflowExport(
           description: workflow.description,
           updatedAt: workflow.updatedAt,
         }
-      : workflow;
+      : isRecord(graphDocument) && Array.isArray(graphDocument.nodes)
+        ? { ...workflow, nodes: graphDocument.nodes }
+        : workflow;
   const write = (value: object) => `${JSON.stringify(value, null, 2)}\n`;
   const complete = write(withSkillDigests(document, skillDigests));
   return new TextEncoder().encode(complete).length > MAX_WORKFLOW_IMPORT_BYTES

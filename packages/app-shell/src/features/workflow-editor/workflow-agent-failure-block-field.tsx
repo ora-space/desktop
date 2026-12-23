@@ -19,7 +19,6 @@ export function WorkflowAgentFailureBlockField({
   const { t } = useTranslation();
   const id = useId();
   const block = config.failureBlock;
-  const unavailable = inContainer && config.interactive === true;
   const [strategyChanged, setStrategyChanged] = useState(false);
   const invalid =
     block != null &&
@@ -51,7 +50,6 @@ export function WorkflowAgentFailureBlockField({
         <Switch
           id={id}
           checked={block != null}
-          disabled={unavailable && block == null}
           onCheckedChange={(enabled) =>
             update(enabled ? { criteria: "" } : undefined)
           }
@@ -62,11 +60,7 @@ export function WorkflowAgentFailureBlockField({
           {t("settings.workflow.failureBlock.strategyChanged")}
         </p>
       )}
-      {unavailable ? (
-        <p className="text-xs text-muted-foreground">
-          {t("settings.workflow.failureBlock.unavailable")}
-        </p>
-      ) : block != null ? (
+      {block != null ? (
         <div className="space-y-2">
           <Label htmlFor={id + "-criteria"} className="text-[11px]">
             {t("settings.workflow.failureBlock.criteria")}

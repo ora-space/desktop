@@ -62,6 +62,22 @@ impl SqliteWorkflowRunEngineRepository {
                             super::blocked_retry::preserve_candidate(&transaction, row.id.as_ref(), row.payload.as_deref())?;
                             transaction.execute("UPDATE workflow_node_runs SET status=?2,finished_at=?3,updated_at=?3 WHERE id=?1",params![row.id.as_ref(),WorkflowNodeStatus::Cancelled.database_value(),now])?;
                         }
+                    } else if !is_task_block
+                        && let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)?
+                        && row.status == WorkflowNodeStatus::Pending
+                        && !super::task_block_position::active_execution_position(&transaction, &row)?
+                    {
+                        // Stale interactive park compensation (ADR D3.1): never leave an orphan
+                        // Pending row when the run failed, the foreach item failed, the while
+                        // round exited/closed, or the attempt was debug-retracted.
+                        if let Some(position) = super::task_block_position::iteration_position(&transaction, &row)?
+                            && super::task_block_position::iteration_has_failed(&transaction, &row, &position)?
+                        {
+                            super::blocked_retry::cancel_failed_iteration_candidates(&transaction, &row, now)?;
+                        } else {
+                            super::blocked_retry::preserve_candidate(&transaction, row.id.as_ref(), row.payload.as_deref())?;
+                            transaction.execute("UPDATE workflow_node_runs SET status=?2,finished_at=?3,updated_at=?3 WHERE id=?1", params![row.id.as_ref(), WorkflowNodeStatus::Cancelled.database_value(), now])?;
+                        }
                     }
                     transaction.commit()?;
                     return Ok(AdvanceWorkflowRunResult::Advanced);

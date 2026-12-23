@@ -132,7 +132,7 @@ describe("iteration graph transforms", () => {
     ).toMatchObject({
       parentId: "iter",
       position: { x: 120, y: 100 },
-      data: { agentConfig: { interactive: false } },
+      data: { agentConfig: { interactive: true, schemaVersion: 9 } },
     });
   });
 

@@ -172,7 +172,9 @@ export function RunTheaterPathRail({
               const selected =
                 !showResultAct &&
                 (stage.nodeId === primaryId || containsPrimary);
-              const waiting = state.status === "awaiting_input";
+              const waiting =
+                state.status === "awaiting_input" ||
+                state.status === "task_blocked";
               const retryWait =
                 state.status === "retry_waiting" ? state.retryWait : undefined;
               const active = activeIdSet.has(stage.nodeId);

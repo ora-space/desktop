@@ -405,6 +405,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.iteration.interactiveRepairHint":
       "此旧节点仍开启交互模式，发布会被拒绝。请关闭后再发布。",
     "settings.workflow.iteration.disableInteractive": "关闭交互模式",
+    "settings.workflow.field.scopedInteractiveNotice":
+      "循环内交互式 Agent 会按当前项或当前轮串行暂停等待人工介入；使用完成信号或任务判定需 Agent 支持宿主 HTTP MCP。",
     "settings.workflow.junction.waitAll": "全部分支完成",
     "settings.workflow.junction.waitAny": "任一分支完成",
     "settings.workflow.junction.waitCount": "至少 N 个完成",
@@ -1172,6 +1174,8 @@ export const workflowEditorTranslations = {
       "This legacy node still has interactive mode enabled, so publishing will fail. Disable it before publishing.",
     "settings.workflow.iteration.disableInteractive":
       "Disable interactive mode",
+    "settings.workflow.field.scopedInteractiveNotice":
+      "Interactive Agents inside containers pause serially per item or round for human input; completion signals and task verdicts require host HTTP MCP support.",
     "settings.workflow.junction.waitAll": "All branches complete",
     "settings.workflow.junction.waitAny": "Any branch completes",
     "settings.workflow.junction.waitCount": "At least N complete",

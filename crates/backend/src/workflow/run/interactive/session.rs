@@ -147,10 +147,23 @@ pub(crate) async fn begin_human_turn(
         {
             return Err(node_not_awaiting(&node_run.node_id));
         }
-        // Resolve policy before the state transition, so a malformed frozen graph cannot strand
-        // an awaiting node at Running or let a newer draft change an admitted turn's behavior.
-        let graph = WorkflowGraph::parse(&context.graph_json)
-            .map_err(ApplicationError::WorkflowRunGraphParse)?;
+        // Resolve policy before the state transition, so a malformed frozen graph reports the
+        // graph parse error rather than a generic position rejection and cannot strand an awaiting
+        // node at Running.
+        let graph = match repository
+            .revised_graph(&node_run.run_id, &node_run.id)
+            .map_err(repository_error)?
+        {
+            Some(revised) => revised,
+            None => WorkflowGraph::parse(&context.graph_json)
+                .map_err(ApplicationError::WorkflowRunGraphParse)?,
+        };
+        if !repository
+            .active_interactive_position(&node_run.id)
+            .map_err(repository_error)?
+        {
+            return Err(node_not_awaiting(&node_run.node_id));
+        }
         let node = graph
             .execution_node(&node_run.node_id)
             .ok_or_else(|| node_not_awaiting(&node_run.node_id))?;
@@ -238,6 +251,46 @@ pub(crate) async fn begin_human_turn(
     })
     .await
     .map_err(|source| BackendError::internal("repository operation did not complete", source))?
+}
+
+/// Validates whether a user stop request is allowed for a session bound to a workflow node.
+///
+/// Ordinary (non-workflow) sessions are always admitted. Workflow sessions are checked under the
+/// per-run gate: the run must still be `Running`, the attempt must be `Running` and not debug-
+/// fenced, and its execution position must still be valid (allowing stops inside a failed
+/// `foreach` item so doomed in-flight turns do not keep writing to the shared worktree).
+pub(crate) fn admit_human_stop(
+    pool: &RepositoryPool,
+    run_locks: &Arc<KeyedResourceLocks>,
+    session_id: &str,
+) -> Result<(), BackendError> {
+    let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    let session_id = SessionId::new(session_id);
+    let Some(observed) = repository
+        .find_node_run_by_session_id(&session_id)
+        .map_err(repository_error)?
+    else {
+        return Ok(());
+    };
+    let _gate = run_locks.acquire_exclusive(observed.run_id.as_ref());
+    let Some(node_run) = repository
+        .find_node_run_by_session_id(&session_id)
+        .map_err(repository_error)?
+        .filter(|row| row.id == observed.id && !row.audit_fields.is_deleted)
+    else {
+        return Err(node_not_awaiting(&observed.node_id));
+    };
+    if repository
+        .debug_dispatch_fence(&node_run.run_id)
+        .map_err(repository_error)?
+        .is_some_and(|fence| fence.affected_attempts.contains(&node_run.id))
+        || !repository
+            .active_stop_position(&node_run.id)
+            .map_err(repository_error)?
+    {
+        return Err(node_not_awaiting(&node_run.node_id));
+    }
+    Ok(())
 }
 
 /// Parks an interactive node once its human turn ends or its stream is dropped.
@@ -378,23 +431,41 @@ pub(crate) async fn end_human_turn_with_signal(
 /// Restores an awaiting node after a turn that never started and settled no turn.
 ///
 /// The prompt failed before the runtime accepted it, so there is no new user message and no
-/// `TurnEnded` to snapshot. The plain guarded transition puts the node back at `Pending` without
-/// overwriting the snapshot of the turn that previously settled.
+/// `TurnEnded` to snapshot. Routing through `park_node_run` with an empty JSON patch preserves
+/// the previously settled snapshot untouched while still enforcing `active_interactive_position`
+/// and compensating a doomed attempt to `Cancelled` (never leaving an orphan `Pending`, ADR D3.1).
+/// Returns `Ok(Some(run_id))` when the row was compensated to non-`Pending` so callers can
+/// advance ordinary scheduling after releasing the per-run gate.
 pub(crate) async fn restore_human_turn(
+    pool: &RepositoryPool,
     transitions: &Arc<WorkflowRunTransitions>,
     node_run_id: &WorkflowNodeRunId,
-) -> Result<(), BackendError> {
+) -> Result<Option<WorkflowRunId>, BackendError> {
+    let pool = pool.clone();
     let transitions = transitions.clone();
     let node_run_id = node_run_id.clone();
     tokio::task::spawn_blocking(move || {
-        transitions
-            .transition_node_run_status(
+        let repository = SqliteWorkflowRunEngineRepository::new(pool);
+        let Some(row) = repository
+            .find_node_run_by_id(&node_run_id)
+            .map_err(repository_error)?
+        else {
+            return Ok(None);
+        };
+        let run_id = row.run_id;
+        let _ = transitions
+            .park_node_run(
+                &run_id,
                 &node_run_id,
-                WorkflowNodeStatus::Running,
-                WorkflowNodeStatus::Pending,
+                &serde_json::json!({}),
+                ParkAttention::Defer,
             )
             .map_err(repository_error)?;
-        Ok(())
+        let compensated = repository
+            .find_node_run_by_id(&node_run_id)
+            .map_err(repository_error)?
+            .is_some_and(|after| after.status != WorkflowNodeStatus::Pending);
+        Ok(compensated.then_some(run_id))
     })
     .await
     .map_err(|source| BackendError::internal("repository operation did not complete", source))?
@@ -948,7 +1019,7 @@ mod tests {
     fn second_completion_claim_is_rejected() {
         run_test(async {
             let (temp, pool) = bootstrap();
-            let (run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+            let (run_id, node_runs) = started_run(&temp, &pool, INTERACTIVE_AGENT_GRAPH);
             let agent = node_runs.iter().find(|n| n.node_id == "agent").unwrap();
             let (_session_id, _node_run_id) = bind_and_park(&pool, agent);
 

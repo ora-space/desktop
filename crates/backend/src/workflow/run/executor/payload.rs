@@ -39,9 +39,13 @@ pub(super) fn report_outcome(
         handoff,
     } = outcome
     else {
-        // A committed automatic park may instead be the last cancelled member of a failed item.
-        // In either case the ordinary scheduling wave preserves every still-pending dependency.
-        if matches!(outcome, AgentNodeOutcome::TaskVerdictSettled) {
+        // A committed automatic or interactive park may instead be compensated to Cancelled when
+        // it was the last in-flight member of a failed foreach item. Advancing ordinary scheduling
+        // preserves still-pending dependencies while draining the failed item once (ADR D3.3).
+        if matches!(
+            outcome,
+            AgentNodeOutcome::TaskVerdictSettled | AgentNodeOutcome::AwaitingInput
+        ) {
             callback.advance_after_task_verdict(run_id);
         }
         return;

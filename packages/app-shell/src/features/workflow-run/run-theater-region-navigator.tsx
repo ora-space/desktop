@@ -76,12 +76,33 @@ export function RunTheaterRegionNavigator({
           round: effectiveRound + 1,
           total: rounds.length,
         });
-  const blockedMember =
-    effectiveRound !== null &&
-    memberIds.some(
-      (nodeId) =>
-        stateForRound(run, nodeId, effectiveRound)?.status === "task_blocked",
-    );
+  const waitingMembers = memberIds
+    .map((nodeId) => {
+      const state = isLoop
+        ? loopRound?.nodeStates[nodeId]
+        : effectiveRound !== null
+          ? stateForRound(run, nodeId, effectiveRound)
+          : undefined;
+      if (
+        state?.status !== "awaiting_input" &&
+        state?.status !== "task_blocked"
+      ) {
+        return null;
+      }
+      return {
+        nodeId,
+        title: nodeById.get(nodeId)?.data.title ?? nodeId,
+        status: state.status,
+        nodeRunId: state.nodeRunId,
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  const blockedMember = waitingMembers.some(
+    (entry) => entry.status === "task_blocked",
+  );
+  const awaitingMember = waitingMembers.some(
+    (entry) => entry.status === "awaiting_input",
+  );
   const completedMembers =
     effectiveRound === null
       ? 0
@@ -127,6 +148,9 @@ export function RunTheaterRegionNavigator({
             {!isLoop && blockedMember && (
               <span>{t("workflowRun.status.task_blocked")}</span>
             )}
+            {!isLoop && !blockedMember && awaitingMember && (
+              <span>{t("workflowRun.status.awaiting_input")}</span>
+            )}
             {!isLoop && effectiveRound !== null && (
               <span>
                 {t("workflowRun.theater.iterationRoundProgress", {
@@ -136,6 +160,36 @@ export function RunTheaterRegionNavigator({
               </span>
             )}
           </div>
+          {waitingMembers.length > 0 && (
+            <div
+              className="mt-1.5 flex flex-wrap items-center gap-1.5"
+              data-scoped-waiting-entries=""
+            >
+              {waitingMembers.map((entry) => (
+                <button
+                  key={entry.nodeRunId ?? entry.nodeId}
+                  type="button"
+                  data-waiting-member={entry.nodeId}
+                  data-waiting-node-run-id={entry.nodeRunId}
+                  onClick={() => onFocusNode(entry.nodeId)}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    primaryId === entry.nodeId
+                      ? "border-amber-500/60 bg-amber-500/20 text-amber-950 dark:text-amber-50"
+                      : "border-amber-500/35 bg-amber-500/10 text-amber-900 hover:bg-amber-500/15 dark:text-amber-100",
+                  )}
+                >
+                  <RunStatusMark status={entry.status} quiet />
+                  <span>{entry.title}</span>
+                  {entry.nodeRunId !== undefined && (
+                    <span className="font-mono text-[10px] opacity-75">
+                      {entry.nodeRunId}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         {isLoop && (
           <button

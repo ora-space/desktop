@@ -250,6 +250,13 @@ where
         Ok(CompleteWorkflowNodeResponse { run: map_run(run) })
     }
 
+    /// Advances ordinary scheduling for an active run (e.g., after a compensated interactive park).
+    pub fn resume(&self, run_id: &WorkflowRunId) -> Result<(), ApplicationError> {
+        self.engine
+            .resume(run_id)
+            .map_err(ApplicationError::from_workflow_engine_error)
+    }
+
     /// Loads one visible run or reports it missing.
     fn find_run(&self, run_id: &WorkflowRunId) -> Result<WorkflowRun, ApplicationError> {
         self.run_repository

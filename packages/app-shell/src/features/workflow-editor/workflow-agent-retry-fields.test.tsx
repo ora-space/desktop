@@ -589,13 +589,13 @@ describe("Agent retry settings", () => {
     expect(initialDelayInput()).toHaveValue(30);
   });
 
-  it("stays available to Agents inside an iteration region, which cannot be interactive", async () => {
+  it("stays available to non-interactive Agents inside an iteration region while allowing interactive mode", async () => {
     await appI18n.changeLanguage("en-US");
     render(<Harness node={agentNode({}, "iteration-1")} />);
 
     expect(
       screen.getByRole("switch", { name: "Interactive mode" }),
-    ).toHaveAttribute("aria-disabled", "true");
+    ).not.toHaveAttribute("aria-disabled", "true");
     expect(retrySwitch()).toBeChecked();
     expect(maxRetriesInput()).toBeEnabled();
   });

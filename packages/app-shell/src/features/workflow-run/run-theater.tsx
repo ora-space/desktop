@@ -406,7 +406,8 @@ export function RunTheater({
         })
       : primaryState;
   const stagedBlockedNodeRunId =
-    primaryDisplayState?.status === "task_blocked"
+    primaryDisplayState?.status === "task_blocked" ||
+    primaryDisplayState?.status === "awaiting_input"
       ? primaryDisplayState.nodeRunId
       : undefined;
   useEffect(() => {

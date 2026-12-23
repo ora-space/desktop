@@ -352,6 +352,24 @@ impl WorkflowRuns {
     /// policy, signal or auto-accept flag is absent; a failed auto-completion is logged and left to
     /// the user rather than failing the turn's cleanup. The outcome tells the caller whether the
     /// node still waits for the user.
+    /// Advances ordinary scheduling after a parked or restored interactive turn was compensated
+    /// to terminal (e.g., the last in-flight interactive turn of a failed `foreach` item drained).
+    pub(crate) async fn advance_after_compensated_park(&self, run_id: ora_domain::WorkflowRunId) {
+        let engine = self.engine.clone();
+        let run_locks = self.run_locks.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _gate = run_locks.acquire_exclusive(run_id.as_ref());
+            if let Err(error) = engine.resume(&run_id) {
+                ora_logging::ora_warn!(
+                    run_id = %run_id,
+                    error = %error,
+                    "failed to advance run after compensated interactive park"
+                );
+            }
+        })
+        .await;
+    }
+
     pub(crate) async fn auto_complete_node(
         &self,
         node_run_id: &ora_domain::WorkflowNodeRunId,

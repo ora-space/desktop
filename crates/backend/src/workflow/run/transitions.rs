@@ -105,7 +105,8 @@ impl WorkflowRunTransitions {
                     .unwrap_or(serde_json::Value::Null);
                 node_run.status == WorkflowNodeStatus::Pending
                     && parked_node_attention(&node_run, &payload).key == deferred.fact.key
-            });
+            })
+            && repository.active_execution_position(&deferred.node_run_id)?;
         if still_parked {
             self.attention.publish_attention(deferred.fact.clone());
         }

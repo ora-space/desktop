@@ -1,8 +1,9 @@
-//! Admission for a task-blocked attempt at its persisted execution position.
+//! Admission for task-blocked and interactive attempts at their persisted execution position.
 
 use super::*;
 use crate::{DatabaseError, repository::workflow_run::find_node_run_by_id};
 use ora_application::{BlockedTaskOutcome, BlockedTaskVerdict, WorkflowGraph};
+use ora_domain::SessionHostCapabilities;
 use rusqlite::Connection;
 
 /// Identifies the owning foreach item when a failed or parked node is in a region.
@@ -131,21 +132,16 @@ pub(super) fn current_iteration_owner(
         .optional()?)
 }
 
-/// Proves live task-blocking ownership without publishing any output or changing the position.
-pub(super) fn active_position(
+/// Proves that `row` sits at a live execution position in `graph` without changing any state.
+///
+/// When `require_no_failed_iteration` is false (used for stopping an in-flight interactive turn
+/// inside a doomed `foreach` item), a sibling failure does not block admission.
+fn active_execution_position_in_graph(
     db: &Connection,
     row: &WorkflowNodeRun,
+    graph: &WorkflowGraph,
+    require_no_failed_iteration: bool,
 ) -> Result<bool, DatabaseError> {
-    let Some(graph) = effective_graph(db, row)? else {
-        return Ok(false);
-    };
-    if !graph
-        .execution_node(&row.node_id)
-        .and_then(|node| node.agent_config.as_ref())
-        .is_some_and(|config| !config.interactive && config.failure_block_criteria.is_some())
-    {
-        return Ok(false);
-    }
     let Some((root, payload, parent, state, scope_status)) = db
         .query_row(
             "SELECT root.scope_id, r.payload, s.parent_loop_node_run_id, s.state,s.status
@@ -178,10 +174,12 @@ pub(super) fn active_position(
                 && graph.region_owner(&row.node_id).is_none()
                 && graph.loop_owner(&row.node_id).is_none());
         }
-        let Some(position) = iteration_position_in_graph(&graph, row) else {
+        let Some(position) = iteration_position_in_graph(graph, row) else {
             return Ok(false);
         };
-        if parent.is_some() || iteration_has_failed(db, row, &position)? {
+        if parent.is_some()
+            || (require_no_failed_iteration && iteration_has_failed(db, row, &position)?)
+        {
             return Ok(false);
         }
         return Ok(current_iteration_owner(db, row, &position, payload.as_deref())?.is_some());
@@ -202,8 +200,162 @@ pub(super) fn active_position(
     }
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM workflow_node_runs n WHERE n.id=?1 AND n.scope_id=?2 AND n.node_id=?3
-           AND n.status=?4 AND n.is_deleted=0)", params![parent,root,owner,WorkflowNodeStatus::Running.database_value()], |r| r.get(0),
+           AND n.status=?4 AND n.is_deleted=0)",
+        params![
+            parent,
+            root,
+            owner,
+            WorkflowNodeStatus::Running.database_value()
+        ],
+        |r| r.get(0),
     )?)
+}
+
+/// Proves live execution position without restricting node semantics (used by park compensation
+/// and deferred attention re-verification).
+pub(super) fn active_execution_position(
+    db: &Connection,
+    row: &WorkflowNodeRun,
+) -> Result<bool, DatabaseError> {
+    let Some(graph) = effective_graph(db, row)? else {
+        return Ok(false);
+    };
+    active_execution_position_in_graph(db, row, &graph, /*require_no_failed_iteration*/ true)
+}
+
+/// Proves live automatic task-blocking ownership without publishing any output or changing state.
+pub(super) fn active_position(
+    db: &Connection,
+    row: &WorkflowNodeRun,
+) -> Result<bool, DatabaseError> {
+    let Some(graph) = effective_graph(db, row)? else {
+        return Ok(false);
+    };
+    if !graph
+        .execution_node(&row.node_id)
+        .and_then(|node| node.agent_config.as_ref())
+        .is_some_and(|config| !config.interactive && config.failure_block_criteria.is_some())
+    {
+        return Ok(false);
+    }
+    active_execution_position_in_graph(db, row, &graph, /*require_no_failed_iteration*/ true)
+}
+
+/// Proves live interactive ownership at the row's current execution position.
+pub(super) fn active_interactive_position(
+    db: &Connection,
+    row: &WorkflowNodeRun,
+) -> Result<bool, DatabaseError> {
+    let Some(graph) = effective_graph(db, row)? else {
+        return Ok(false);
+    };
+    if !graph
+        .execution_node(&row.node_id)
+        .and_then(|node| node.agent_config.as_ref())
+        .is_some_and(|config| config.interactive)
+    {
+        return Ok(false);
+    }
+    active_execution_position_in_graph(db, row, &graph, /*require_no_failed_iteration*/ true)
+}
+
+/// Proves that an in-flight interactive turn may be stopped by the user.
+///
+/// Stopping does not require a `foreach` item to be failure-free: a doomed item's running
+/// interactive turn must still be stoppable so it does not keep writing to the shared worktree.
+pub(super) fn active_stop_position(
+    db: &Connection,
+    row: &WorkflowNodeRun,
+) -> Result<bool, DatabaseError> {
+    if row.status != WorkflowNodeStatus::Running || row.node_type != "agent" {
+        return Ok(false);
+    }
+    let Some(graph) = effective_graph(db, row)? else {
+        return Ok(false);
+    };
+    if !graph
+        .execution_node(&row.node_id)
+        .and_then(|node| node.agent_config.as_ref())
+        .is_some_and(|config| config.interactive)
+    {
+        return Ok(false);
+    }
+    active_execution_position_in_graph(db, row, &graph, /*require_no_failed_iteration*/ false)
+}
+
+/// Validates a persisted interactive `Pending` wait for boot sweep and reconcile.
+///
+/// Scoped (`foreach` / `while`) waits must prove all four D4.1 conditions: parseable effective
+/// graph declaring `interactive: true`, live `active_execution_position`, existing non-deleted
+/// `sessions` row with required host capabilities, and a parseable `payload.completion` object.
+/// Root-level waits preserve pre-upgrade compatibility for rows parked before snapshots existed.
+pub(super) fn active_interactive_waiting(
+    db: &Connection,
+    row: &WorkflowNodeRun,
+) -> Result<bool, DatabaseError> {
+    if row.status != WorkflowNodeStatus::Pending || row.node_type != "agent" {
+        return Ok(false);
+    }
+    let Some(session_id) = row.session_id.as_ref() else {
+        return Ok(false);
+    };
+    let Some(graph) = effective_graph(db, row)? else {
+        return Ok(false);
+    };
+    let Some(config) = graph
+        .execution_node(&row.node_id)
+        .and_then(|node| node.agent_config.as_ref())
+        .filter(|config| config.interactive)
+    else {
+        return Ok(false);
+    };
+    let root_scope_id: Option<String> = db
+        .query_row(
+            "SELECT scope_id FROM workflow_run_root_scopes WHERE run_id = ?1",
+            [row.run_id.as_ref()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let is_scoped =
+        row.iteration.is_some() || root_scope_id.as_deref() != Some(row.scope_id.as_ref());
+    // Root-level waits keep pre-upgrade compatibility (including surviving boot sweep on a
+    // Failed run so resume can reconnect the user's session); ADR D4.1's four conditions apply
+    // to scoped (`foreach` / `while`) waits.
+    if !is_scoped {
+        return Ok(true);
+    }
+    if !active_execution_position_in_graph(
+        db, row, &graph, /*require_no_failed_iteration*/ true,
+    )? {
+        return Ok(false);
+    }
+    // Scoped interactive waits require a valid CompletionSnapshot and a live session with
+    // matching host capabilities (no silent session recreation after restart).
+    if ora_application::parse_completion_snapshot(row.payload.as_deref()).is_none() {
+        return Ok(false);
+    }
+    let Some(raw_caps): Option<String> = db
+        .query_row(
+            "SELECT host_capabilities FROM sessions WHERE id = ?1 AND is_deleted = 0",
+            [session_id.as_ref()],
+            |r| r.get(0),
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let Ok(caps) = SessionHostCapabilities::from_database_value(&raw_caps) else {
+        return Ok(false);
+    };
+    if config.failure_block_criteria.is_some()
+        && !caps.contains(SessionHostCapabilities::WorkflowTaskVerdict)
+    {
+        return Ok(false);
+    }
+    if config.handoff && !caps.contains(SessionHostCapabilities::WorkflowHandoff) {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// Checks the complete parked candidate for admission by retry, force, and boot recovery.
@@ -230,6 +382,66 @@ impl SqliteWorkflowRunEngineRepository {
                     return Ok(false);
                 };
                 active_task_block(db, &row)
+            })
+            .map_err(engine_repository_error_from_database)
+    }
+
+    /// Validates one observed attempt against its current execution position (shared layer).
+    pub fn active_execution_position(
+        &self,
+        node_run_id: &WorkflowNodeRunId,
+    ) -> Result<bool, RepositoryError> {
+        self.pool
+            .with_connection(|db| {
+                let Some(row) = find_node_run_by_id(db, node_run_id)? else {
+                    return Ok(false);
+                };
+                active_execution_position(db, &row)
+            })
+            .map_err(engine_repository_error_from_database)
+    }
+
+    /// Validates one observed interactive attempt against its current execution position.
+    pub fn active_interactive_position(
+        &self,
+        node_run_id: &WorkflowNodeRunId,
+    ) -> Result<bool, RepositoryError> {
+        self.pool
+            .with_connection(|db| {
+                let Some(row) = find_node_run_by_id(db, node_run_id)? else {
+                    return Ok(false);
+                };
+                active_interactive_position(db, &row)
+            })
+            .map_err(engine_repository_error_from_database)
+    }
+
+    /// Validates one persisted interactive `Pending` row for boot sweep and reconcile.
+    pub fn active_interactive_waiting(
+        &self,
+        node_run_id: &WorkflowNodeRunId,
+    ) -> Result<bool, RepositoryError> {
+        self.pool
+            .with_connection(|db| {
+                let Some(row) = find_node_run_by_id(db, node_run_id)? else {
+                    return Ok(false);
+                };
+                active_interactive_waiting(db, &row)
+            })
+            .map_err(engine_repository_error_from_database)
+    }
+
+    /// Validates whether a running interactive turn may be stopped by the user.
+    pub fn active_stop_position(
+        &self,
+        node_run_id: &WorkflowNodeRunId,
+    ) -> Result<bool, RepositoryError> {
+        self.pool
+            .with_connection(|db| {
+                let Some(row) = find_node_run_by_id(db, node_run_id)? else {
+                    return Ok(false);
+                };
+                active_stop_position(db, &row)
             })
             .map_err(engine_repository_error_from_database)
     }
