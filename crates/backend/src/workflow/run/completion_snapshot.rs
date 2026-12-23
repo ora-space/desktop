@@ -12,144 +12,26 @@ pub(crate) use derived::{
 };
 
 use ora_agent_runtime::PromptEndCause;
-use ora_application::{AgentCompletion, AgentOutputContract};
+pub(crate) use ora_application::{
+    AgentCompletion, AgentOutputContract, CompletionBlocker, CompletionBlockerKind,
+    CompletionSnapshot, ParkKind, StopCause, TurnKey, TurnOrigin, parse_completion_snapshot,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Identifies one settled turn by the positions of its user message and its `TurnEnded`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct TurnKey {
-    pub user_seq: u32,
-    pub ended_seq: u32,
-}
-
-/// Which prompt opened the parked turn, so the workflow's own opening turn can stay unconfirmed.
+/// Maps the owning prompt's end cause to the park's stop cause.
 ///
-/// The workflow must not treat the agent's first reply as the user accepting the step: the agent
-/// may have ended that reply with a question, and an `EndTurn` only says the reply finished. Later
-/// turns are opened by the user, who has already participated, so their `EndTurn` remains the
-/// completion signal the completion ADR specifies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum TurnOrigin {
-    /// The workflow-owned opening prompt; the user has not answered anything yet.
-    Workflow,
-    /// A turn opened by a human reply, or a snapshot materialized from history alone.
-    Human,
-}
-
-/// Why the owning prompt stopped without a usable end turn.
-///
-/// The blocker kind says what the turn looked like; the stop cause says which side ended it. The
-/// distinction matters because `Cancelled` and `turn_unknown` can come from the user stopping the
-/// prompt, the inactivity policy giving up on it, the client dropping the stream, or the session
-/// crashing — and the UI must not show a system failure as the user's own stop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum StopCause {
-    /// The user cancelled the prompt from the session UI.
-    UserStopped,
-    /// The frozen prompt-inactivity policy exhausted its windows.
-    PromptTimedOut,
-    /// The prompt stream was dropped before the turn settled.
-    StreamDropped,
-    /// The owning agent session crashed or ended without a stop reason.
-    SessionCrashed,
-    /// The end reason could not be determined at the park site.
-    Unknown,
-}
-
-impl StopCause {
-    /// Maps the owning prompt's end cause to the park's stop cause.
-    ///
-    /// A settled turn has no stop cause: its stop reason and blockers describe the end on their
-    /// own (ADR D4). Every interruption keeps its own cause, including one that cannot be
-    /// attributed, so a `turn_stopped` park is never silently read as the user's own stop.
-    pub(crate) fn of_prompt_end(end: Option<PromptEndCause>) -> Option<Self> {
-        match end {
-            Some(PromptEndCause::UserStopped) => Some(Self::UserStopped),
-            Some(PromptEndCause::InactivityTimeout) => Some(Self::PromptTimedOut),
-            Some(PromptEndCause::StreamDropped) => Some(Self::StreamDropped),
-            Some(PromptEndCause::SessionCrashed) => Some(Self::SessionCrashed),
-            Some(PromptEndCause::Unknown) => Some(Self::Unknown),
-            Some(PromptEndCause::Settled) | None => None,
-        }
-    }
-}
-
-/// How a parked node is shown: waiting for the user, or stopped by an abnormal end.
-///
-/// The classification is computed where the snapshot is written, because only the park site knows
-/// the turn origin and the stop cause; the projection must not re-infer it from blockers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ParkKind {
-    /// Waiting for the user to confirm the opening turn, answer, continue, or choose how to go on.
-    AwaitingUser,
-    /// The turn stopped for a reason that is not the user's participation.
-    Abnormal,
-}
-
-/// A stable reason that an awaiting interactive node may not complete without an explicit force.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum CompletionBlockerKind {
-    TurnStopped,
-    TurnTruncated,
-    TurnRefused,
-    TurnUnknown,
-    /// The workflow's opening turn ended normally, but the user has not confirmed the step.
-    TurnUnconfirmed,
-    /// The current turn has no accepted agent completion signal.
-    AgentSignalPending,
-    /// The current turn has an accepted signal, but no human has confirmed it yet.
-    AgentConfirmationPending,
-    TaskVerdictFailed,
-    TaskVerdictMissing,
-    TaskVerdictExpired,
-    StructuredInvalid,
-    OutputMissing,
-    /// No existing workspace file matched a declared `completion.files` entry.
-    FileMissing,
-    /// A `mustChange` declaration has existing matches but none differ from the node baseline.
-    FileUnchanged,
-}
-
-impl CompletionBlockerKind {
-    /// Whether a blocker comes from the optional interactive task-verdict gate.
-    pub(crate) fn is_task_verdict(self) -> bool {
-        matches!(
-            self,
-            Self::TaskVerdictFailed | Self::TaskVerdictMissing | Self::TaskVerdictExpired
-        )
-    }
-}
-
-/// One blocker, with params carrying implementation detail the UI can localize.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CompletionBlocker {
-    pub kind: CompletionBlockerKind,
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    pub params: Value,
-}
-
-impl CompletionBlocker {
-    /// Builds a blocker without extra params.
-    pub(crate) fn new(kind: CompletionBlockerKind) -> Self {
-        Self {
-            kind,
-            params: Value::Null,
-        }
-    }
-
-    /// Builds a blocker with a human-readable detail for the matching UI reason.
-    fn with_message(kind: CompletionBlockerKind, message: impl Into<String>) -> Self {
-        Self {
-            kind,
-            params: json!({ "message": message.into() }),
-        }
+/// A settled turn has no stop cause: its stop reason and blockers describe the end on their own
+/// (ADR D4). Every interruption keeps its own cause, including one that cannot be attributed, so
+/// a `turn_stopped` park is never silently read as the user's own stop.
+pub(crate) fn stop_cause_of_prompt_end(end: Option<PromptEndCause>) -> Option<StopCause> {
+    match end {
+        Some(PromptEndCause::UserStopped) => Some(StopCause::UserStopped),
+        Some(PromptEndCause::InactivityTimeout) => Some(StopCause::PromptTimedOut),
+        Some(PromptEndCause::StreamDropped) => Some(StopCause::StreamDropped),
+        Some(PromptEndCause::SessionCrashed) => Some(StopCause::SessionCrashed),
+        Some(PromptEndCause::Unknown) => Some(StopCause::Unknown),
+        Some(PromptEndCause::Settled) | None => None,
     }
 }
 
@@ -207,33 +89,6 @@ pub(crate) fn with_file_check_warning(
         snapshot.warnings.push(FILE_CHECK_UNAVAILABLE.to_string());
     }
     snapshot
-}
-
-/// The persisted readiness record for one parked interactive turn.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CompletionSnapshot {
-    /// The last user message that opened this turn; always present when the history has one.
-    pub user_seq: Option<u32>,
-    /// The settled turn identity, or `None` when this turn has no `TurnEnded`.
-    pub turn_key: Option<TurnKey>,
-    /// Snake-case stop reason of the settled turn, or `None` when the turn did not settle.
-    pub stop_reason: Option<String>,
-    /// Which prompt opened the turn; absent on snapshots written before this field existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_origin: Option<TurnOrigin>,
-    /// Why the owning prompt stopped, when the park site knew it; null when not applicable.
-    #[serde(default)]
-    pub stop_cause: Option<StopCause>,
-    /// The display classification for this park; absent when the turn is ready.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub park_kind: Option<ParkKind>,
-    pub blockers: Vec<CompletionBlocker>,
-    pub warnings: Vec<String>,
-    /// SHA-256 of the final assistant text; `None` when there is no settled turn.
-    pub output_digest: Option<String>,
-    /// True when cleanup timed out waiting for the actor and a later `prepare` may repair it.
-    pub provisional: bool,
 }
 
 /// Whether the node requires an explicit agent completion signal.
@@ -374,13 +229,24 @@ pub(crate) fn has_precise_stop_blocker(blockers: &[CompletionBlocker]) -> bool {
     })
 }
 
-impl CompletionSnapshot {
+pub(crate) trait CompletionSnapshotExt {
+    fn with_agent_signal_gate(self, meta: &CompletionMeta) -> Self;
+    fn empty_retry_blocker(&self) -> Option<CompletionBlocker>;
+    fn live_output_blockers(
+        &self,
+        retry_blocker: Option<CompletionBlocker>,
+        output_contract: Option<&AgentOutputContract>,
+        raw_output: Option<&str>,
+    ) -> Vec<CompletionBlocker>;
+}
+
+impl CompletionSnapshotExt for CompletionSnapshot {
     /// Materializes the agent policy's signal gate into the persisted blockers and park kind.
     ///
     /// A precise stop (timeout, refusal, invalid output) already decides the turn, so the signal
     /// gate is not stacked on top of it. Normal waiting for a signal or a confirmation is the
     /// user's participation and must park as `awaiting_user`, not as an abnormal stop.
-    pub(crate) fn with_agent_signal_gate(mut self, meta: &CompletionMeta) -> Self {
+    fn with_agent_signal_gate(mut self, meta: &CompletionMeta) -> Self {
         if meta.policy == CompletionPolicy::Agent
             && meta
                 .agent_signal
@@ -428,6 +294,38 @@ impl CompletionSnapshot {
         }
         self.park_kind = park_kind(&self.blockers, self.provisional, self.stop_cause);
         self
+    }
+
+    /// Carries the retry guard from live history through settlement of a previously stored snapshot.
+    fn empty_retry_blocker(&self) -> Option<CompletionBlocker> {
+        self.blockers
+            .iter()
+            .find(|blocker| blocker.params["reason"] == RETRY_NO_RESULT)
+            .cloned()
+    }
+
+    /// Rechecks current output requirements alongside the persisted park decision.
+    fn live_output_blockers(
+        &self,
+        retry_blocker: Option<CompletionBlocker>,
+        output_contract: Option<&AgentOutputContract>,
+        raw_output: Option<&str>,
+    ) -> Vec<CompletionBlocker> {
+        let mut effective_blockers = self.blockers.clone();
+        if let Some(blocker) = retry_blocker
+            && !effective_blockers.contains(&blocker)
+        {
+            effective_blockers.push(blocker);
+        }
+        if self.turn_key.is_some()
+            && let Some(blocker) = output_contract_blocker(output_contract, raw_output)
+            && !effective_blockers
+                .iter()
+                .any(|existing| existing.kind == blocker.kind)
+        {
+            effective_blockers.push(blocker);
+        }
+        effective_blockers
     }
 }
 
@@ -566,20 +464,14 @@ pub(crate) fn output_contract_blocker(
     }
 }
 
-/// Parses the completion snapshot stored on a node-run payload, if it is present and valid.
-pub(crate) fn parse_completion_snapshot(payload: Option<&str>) -> Option<CompletionSnapshot> {
-    let payload: Value = serde_json::from_str(payload?).ok()?;
-    serde_json::from_value(payload.get("completion")?.clone()).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         AgentSignal, CompletionBlocker, CompletionBlockerKind, CompletionConfirmation,
-        CompletionMeta, CompletionPolicy, CompletionSnapshot, ConfirmationBy, ParkKind, StopCause,
-        TurnKey, TurnOrigin, completion_payload, completion_payload_with_meta,
-        derive_completion_snapshot, forced_completion_audit, trailing_assistant_text,
-        unknown_completion_snapshot,
+        CompletionMeta, CompletionPolicy, CompletionSnapshot, CompletionSnapshotExt,
+        ConfirmationBy, ParkKind, StopCause, TurnKey, TurnOrigin, completion_payload,
+        completion_payload_with_meta, derive_completion_snapshot, forced_completion_audit,
+        trailing_assistant_text, unknown_completion_snapshot,
     };
     use agent_client_protocol_schema::v1::{
         ContentBlock, ContentChunk, SessionUpdate, StopReason, TextContent,
@@ -967,7 +859,7 @@ mod tests {
             ),
             (Some(PromptEndCause::Unknown), Some(StopCause::Unknown)),
         ] {
-            assert_eq!(StopCause::of_prompt_end(end), expected);
+            assert_eq!(super::stop_cause_of_prompt_end(end), expected);
         }
     }
 

@@ -7,6 +7,11 @@
 // The design places the run engine in `engine/engine.rs`, so the nested module name matches the
 // containing directory on purpose.
 mod agent_config;
+mod completion_snapshot;
+pub use completion_snapshot::{
+    CompletionBlocker, CompletionBlockerKind, CompletionSnapshot, ParkKind, StopCause, TurnKey,
+    TurnOrigin, parse_completion_snapshot,
+};
 mod task_verdict;
 pub use task_verdict::{BlockedTaskOutcome, BlockedTaskVerdict};
 mod aggregator;

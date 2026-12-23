@@ -309,7 +309,9 @@ pub(super) fn active_interactive_waiting(
     else {
         return Ok(false);
     };
-    if !active_execution_position_in_graph(db, row, &graph, /*require_no_failed_iteration*/ true)? {
+    if !active_execution_position_in_graph(
+        db, row, &graph, /*require_no_failed_iteration*/ true,
+    )? {
         return Ok(false);
     }
     let root_scope_id: Option<String> = db
@@ -324,14 +326,9 @@ pub(super) fn active_interactive_waiting(
     if !is_scoped {
         return Ok(true);
     }
-    // Scoped interactive waits require a parseable completion snapshot and a live session with
+    // Scoped interactive waits require a valid CompletionSnapshot and a live session with
     // matching host capabilities (no silent session recreation after restart).
-    let has_valid_completion = row
-        .payload
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .is_some_and(|value| value.get("completion").is_some_and(serde_json::Value::is_object));
-    if !has_valid_completion {
+    if ora_application::parse_completion_snapshot(row.payload.as_deref()).is_none() {
         return Ok(false);
     }
     let Some(raw_caps): Option<String> = db

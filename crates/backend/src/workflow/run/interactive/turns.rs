@@ -1,7 +1,7 @@
 //! Workflow-owned admission and cleanup around a session's human prompt stream.
 
 use super::super::attention::{DeferredAttention, ParkAttention};
-use super::super::completion_snapshot::{CompletionPolicy, StopCause};
+use super::super::completion_snapshot::CompletionPolicy;
 use super::super::handoff::HandoffAttempt;
 use super::super::operations::WorkflowRuns;
 use super::CompletingNodeRuns;
@@ -476,7 +476,9 @@ pub(super) async fn park_ended_turn_with_handoff(
     verdict: Option<InteractiveVerdictPark>,
     attention: ParkAttention,
 ) -> Result<Option<DeferredAttention>, BackendError> {
-    let stop_cause = StopCause::of_prompt_end(end_report.and_then(|report| report.recorded()));
+    let stop_cause = crate::workflow::run::completion_snapshot::stop_cause_of_prompt_end(
+        end_report.and_then(|report| report.recorded()),
+    );
     crate::workflow::run::interactive::end_human_turn_with_signal(
         pool,
         sessions_root,

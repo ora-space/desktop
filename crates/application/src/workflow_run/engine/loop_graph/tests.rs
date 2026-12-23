@@ -123,17 +123,18 @@ fn scoped_interactive_version_gates_and_legacy_compat() {
     };
 
     // foreach + interactive rejects missing and 3..=8, accepts 9 with end_turn or agent + handoff + files.
-    let error = WorkflowGraph::parse(
-        &foreach_with(json!({"interactive": true})).to_string(),
-    )
-    .unwrap_err();
+    let error =
+        WorkflowGraph::parse(&foreach_with(json!({"interactive": true})).to_string()).unwrap_err();
     assert!(error.to_string().contains("schemaVersion 9"), "{error}");
     for v in 3..=8 {
         let error = WorkflowGraph::parse(
             &foreach_with(json!({"schemaVersion": v, "interactive": true})).to_string(),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("schemaVersion 9"), "v{v}: {error}");
+        assert!(
+            error.to_string().contains("schemaVersion 9"),
+            "v{v}: {error}"
+        );
     }
     assert!(
         WorkflowGraph::parse(
@@ -165,9 +166,7 @@ fn scoped_interactive_version_gates_and_legacy_compat() {
     );
 
     // Legacy while + interactive (without failureBlock) stays compatible for missing and 3..=9.
-    assert!(
-        WorkflowGraph::parse(&loop_with(json!({"interactive": true})).to_string()).is_ok()
-    );
+    assert!(WorkflowGraph::parse(&loop_with(json!({"interactive": true})).to_string()).is_ok());
     for v in 3..=9 {
         assert!(
             WorkflowGraph::parse(

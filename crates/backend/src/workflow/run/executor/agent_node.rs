@@ -560,7 +560,9 @@ pub(super) async fn drive_agent_node(
                     verdict: config.failure_block_criteria.as_ref().map(|criteria| InteractiveVerdictPark { criteria: criteria.clone(), verdict, workspace_root: Some(workspace_root.clone()), evaluated_at: clock.now_timestamp_millis() }),
                     // A first turn the user stopped must still park as awaiting them, so the cause
                     // travels with the park instead of being read back from the stop reason.
-                    stop_cause: StopCause::of_prompt_end(stream.end_cause()),
+                    stop_cause: super::super::completion_snapshot::stop_cause_of_prompt_end(
+                        stream.end_cause(),
+                    ),
                 },
             )
             .await?;
