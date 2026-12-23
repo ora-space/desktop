@@ -24,6 +24,11 @@ export type ListRemoteOperationsResponse = {
    */
   checkProblem: string | null;
   /**
+   * Why the project's instructions for agents could not be read. Ora tries again with the next
+   * file the agent reads or changes.
+   */
+  instructionsProblem: string | null;
+  /**
    * Everything the session's agent has started, the oldest first.
    */
   operations: Array<RemoteOperation>;

@@ -27,7 +27,7 @@ import { withLatestOperations } from "../chat/latest-operations";
 import { useDiscoveredCommands } from "../chat/use-discovered-commands";
 import { UnknownOutcomes } from "../chat/unknown-outcomes";
 import {
-  RemoteCheckNotice,
+  RemoteProblemNotice,
   RemoteResultsNotice,
 } from "./remote-results-notice";
 
@@ -181,7 +181,18 @@ export function WorkspaceChatPane({
   const remoteWork = operations.data;
   const remoteOperations = remoteWork?.operations ?? NO_OPERATIONS;
   const serverName = remoteWork?.server ?? remote?.connection?.name ?? "";
-  const checkProblem = remoteWork?.checkProblem ?? null;
+  const problems = [
+    remoteWork?.checkProblem &&
+      t("chat.remoteCheck.failing", {
+        server: serverName,
+        problem: remoteWork.checkProblem,
+      }),
+    remoteWork?.instructionsProblem &&
+      t("chat.remoteInstructions.failing", {
+        server: serverName,
+        problem: remoteWork.instructionsProblem,
+      }),
+  ].filter((text) => typeof text === "string");
   const waitsForUser = remoteWork?.waitsForUser === true && !isResponding;
   const unknownOutcomes = remoteOperations.filter((operation) =>
     remoteWork?.untoldUnknown.includes(operation.id),
@@ -253,11 +264,11 @@ export function WorkspaceChatPane({
       }
       sendDisabledHint={sendDisabledHint}
       trailing={
-        sessionId !== null && (checkProblem !== null || waitsForUser) ? (
+        sessionId !== null && (problems.length > 0 || waitsForUser) ? (
           <div className="flex flex-col gap-1">
-            {checkProblem !== null && (
-              <RemoteCheckNotice server={serverName} problem={checkProblem} />
-            )}
+            {problems.map((text) => (
+              <RemoteProblemNotice key={text} text={text} />
+            ))}
             {waitsForUser && <RemoteResultsNotice sessionId={sessionId} />}
           </div>
         ) : undefined

@@ -214,6 +214,24 @@ impl RemoteAgents {
         }
     }
 
+    /// Tells the frontend when a call has found out more about the project's instructions.
+    fn note_instructions(
+        &self,
+        session: &SessionId,
+        known: &Mutex<Option<String>>,
+        report: &CallReport,
+    ) {
+        let (Some(server), Some(_)) = (self.0.server.get(), &report.end) else {
+            return;
+        };
+        let problem = server.instructions_problem(session);
+        let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+        if *known != problem {
+            *known = problem;
+            self.tell_changed(session);
+        }
+    }
+
     async fn server(&self) -> Result<&ToolServer<SavedServers>, BackendError> {
         let connections = self.0.connections.get();
         let connections = connections
@@ -268,7 +286,13 @@ impl HostTools for RemoteAgents {
     }
 
     async fn introduction(&self, session: &SessionId) -> Option<String> {
-        self.0.server.get()?.begin_context(session).await
+        let server = self.0.server.get()?;
+        let introduction = server.begin_context(session).await?;
+        // The project's instructions may not have been readable.
+        if server.instructions_problem(session).is_some() {
+            self.tell_changed(session);
+        }
+        Some(introduction)
     }
 
     fn turn_began(
@@ -282,9 +306,12 @@ impl HostTools for RemoteAgents {
         let server = self.0.server.get()?;
         let connection = server.connection(session)?;
         let (this, of) = (self.clone(), session.clone());
+        // Later calls may find what could not be read of the project's instructions.
+        let problem = Mutex::new(server.instructions_problem(session));
         let reports = Arc::new(move |report| {
             cards.show(&report);
             this.note(&of, &connection, &report);
+            this.note_instructions(&of, &problem, &report);
         });
         if !server.begin_turn(session, turn.to_owned(), reports) {
             return None;

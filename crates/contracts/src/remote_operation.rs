@@ -261,6 +261,9 @@ pub struct ListRemoteOperationsResponse {
     /// Why Ora cannot find out what became of earlier operations. It keeps trying, and until then
     /// nothing is changed on the server.
     pub check_problem: Option<String>,
+    /// Why the project's instructions for agents could not be read. Ora tries again with the next
+    /// file the agent reads or changes.
+    pub instructions_problem: Option<String>,
     /// Everything the session's agent has started, the oldest first.
     pub operations: Vec<RemoteOperation>,
     /// The agent has results to get but does not go on until the user writes or says so.

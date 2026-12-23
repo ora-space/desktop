@@ -237,16 +237,20 @@ it("warns about unknown outcomes until the agent knows, and leads to their cards
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
-it("says why nothing can be changed on a server that is connected", async () => {
+it("says what does not work on a server that is connected", async () => {
   const session = await openSession();
   session.memory.answer = {
     ...session.memory.answer,
     checkProblem: "disk error",
+    instructionsProblem: "permission denied",
   };
   await session.announce();
   expect(await screen.findByText(/已经连上“server-b”/)).toHaveTextContent(
     "disk error",
   );
+  expect(
+    screen.getByText(/读不到“server-b”上项目的 AGENTS.md/),
+  ).toHaveTextContent("permission denied");
 });
 
 it("asks the backend to stop a turn, so that its commands are stopped too", async () => {

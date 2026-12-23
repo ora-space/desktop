@@ -119,6 +119,8 @@ export const chatTranslations = {
     "chat.remoteResults.continue": "让 Agent 继续",
     "chat.remoteCheck.failing":
       "已经连上“{{server}}”，但查不出之前的操作结果如何：{{problem}}。Ora 会一直重试，查清之前 Agent 不能修改服务器。",
+    "chat.remoteInstructions.failing":
+      "读不到“{{server}}”上项目的 AGENTS.md：{{problem}}。Agent 暂时不知道其中的规则，下次读取或修改文件时 Ora 会再试。",
     "chat.unknownOutcomes.title_one":
       "“{{server}}”上有 {{count}} 个操作结果未知",
     "chat.unknownOutcomes.title_other":
@@ -691,6 +693,8 @@ export const chatTranslations = {
     "chat.remoteResults.continue": "Let the agent go on",
     "chat.remoteCheck.failing":
       'Connected to "{{server}}", but Ora cannot find out what became of earlier operations: {{problem}}. It keeps trying, and the agent cannot change the server until then.',
+    "chat.remoteInstructions.failing":
+      'The project\'s AGENTS.md on "{{server}}" could not be read: {{problem}}. The agent does not know its rules for now. Ora tries again when the agent next reads or changes a file.',
     "chat.unknownOutcomes.title_one":
       'The outcome of {{count}} operation on "{{server}}" is unknown',
     "chat.unknownOutcomes.title_other":

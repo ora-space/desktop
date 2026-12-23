@@ -122,6 +122,11 @@ impl RemoteAgents {
                 .map(|operation| operation.id.to_string())
                 .collect(),
             check_problem,
+            instructions_problem: self
+                .0
+                .server
+                .get()
+                .and_then(|server| server.instructions_problem(&session)),
             waits_for_user: follow_ups.waits_for_user(&session, &operations).await,
             operations: operations.iter().map(operation_view).collect(),
         })

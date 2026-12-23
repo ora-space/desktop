@@ -3,22 +3,15 @@ import { Button } from "@ora/ui";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useContinueRemoteSession } from "../../state/hooks/use-remote-operations";
 
-/** Says why nothing can be changed on a server that is connected. */
-export function RemoteCheckNotice({
-  server,
-  problem,
-}: {
-  server: string;
-  problem: string;
-}) {
-  const { t } = useTranslation();
+/** Says what does not work on a server and that Ora keeps trying. */
+export function RemoteProblemNotice({ text }: { text: string }) {
   return (
     <p
       role="status"
-      data-remote-check
+      data-remote-problem
       className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
     >
-      {t("chat.remoteCheck.failing", { server, problem })}
+      {text}
     </p>
   );
 }

@@ -57,6 +57,16 @@ new after a start, a restart, a switch of Agents and a compaction. The introduct
 the recorded conversation, like the [Skill catalog](agents-and-skills.md). At the same moment Ora
 forgets which files the Agent had read, so they have to be read again before they are changed.
 
+## Instructions of the project
+
+Agents look for instruction files on this computer only, so Ora reads `AGENTS.md` on the server and sends it as text. No other file is supported, and none is written to this computer: some agents follow the paths in such a file, which would then lead to files of the user.
+
+- The instructions of the project directory come with the introduction, in the first message of every new context.
+- Those of a directory below it come at the end of a tool's answer when the Agent first reads or changes a file in there. Ora looks in every directory from the project down to the file; the closest one counts most.
+- Each is sent once per context, and again when it has changed, which is judged by size and time of modification.
+- Only files that really lie within the project are used. A long one is cut, and the text says so. Commands bring none; the introduction asks the Agent to look for `AGENTS.md` first.
+- A file that cannot be read is not taken for one that is missing: the Agent and the user are told why, and Ora tries again with the next file.
+
 ## Cards in the chat
 
 A call that reaches Ora is shown from what Ora did, not from what the Agent says about it. The tool
