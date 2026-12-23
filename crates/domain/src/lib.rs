@@ -12,6 +12,7 @@ mod project;
 mod prompt_inactivity_policy;
 mod remote_connection;
 mod remote_operation;
+mod remote_path;
 mod scheduled_artifact;
 mod scheduled_run;
 mod scheduled_task;
@@ -55,6 +56,7 @@ pub use remote_connection::{
 pub use remote_operation::{
     RemoteOperation, RemoteOperationKind, RemoteOperationPhase, RemoteStop, RemoteStopRequester,
 };
+pub use remote_path::{RemotePath, RemotePathError};
 pub use scheduled_artifact::{
     MAX_SCHEDULED_ARTIFACT_BYTES, MAX_SCHEDULED_ARTIFACT_RUNS_PER_TASK,
     MAX_SCHEDULED_ARTIFACT_TOTAL_BYTES, MAX_SCHEDULED_ARTIFACTS_PER_RUN,

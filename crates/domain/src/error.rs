@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::SessionTitleError;
+use crate::{RemotePathError, SessionTitleError};
 
 /// Enumerates domain-model conversion failures that adapters must handle explicitly.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub enum DomainModelError {
     InvalidRemoteOperationPhase(String),
     #[error("invalid remote stop requester value: {0}")]
     InvalidRemoteStopRequester(String),
+    #[error("invalid remote path: {0}")]
+    InvalidRemotePath(#[from] RemotePathError),
     #[error("invalid workspace provisioner kind value: {0}")]
     InvalidWorkspaceProvisionerKind(String),
     #[error("invalid workspace provisioning state value: {0}")]

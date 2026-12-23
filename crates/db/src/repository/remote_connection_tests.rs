@@ -112,8 +112,8 @@ fn refuses_to_delete_a_connection_in_use() {
         .create_project(
             project.clone(),
             WorkspaceLocation::Ssh {
-                connection_ref: "c1".to_owned(),
-                path: "/srv/app".to_owned(),
+                connection_id: RemoteConnectionId::new("c1"),
+                path: ora_domain::RemotePath::parse("/srv/app").expect("server path"),
             },
         )
         .expect("project");
