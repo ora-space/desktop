@@ -1962,7 +1962,12 @@ mod tests {
         std::fs::write(&spill_file, "FULL OUTPUT THAT MUST NEVER BE PARSED").unwrap();
 
         let pointer = "[Output too large (1.5 MB). Full output saved to: C:\\Users\\dev\\.cac\\projects\\C--Users-dev\\s1\\tool-results\\toolu_01.txt]";
-        let preview = "preview line one\n```not markdown\n".to_owned() + &"p".repeat(2 * 1024 - 31);
+        let preview_header = "preview line one\n```not markdown\n";
+        let preview = format!(
+            "{preview_header}{}",
+            "p".repeat(2 * 1024 - preview_header.len())
+        );
+        assert_eq!(preview.len(), 2 * 1024);
         let record_text = format!("{pointer}\n\n{preview}");
         let tool_record = serde_json::json!({
             "type": "user",

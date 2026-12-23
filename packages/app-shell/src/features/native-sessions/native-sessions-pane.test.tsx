@@ -536,7 +536,8 @@ describe("native sessions formatting and layout", () => {
     const user = userEvent.setup();
     const pointer =
       "[Output too large (1.5 MB). Full output saved to: C:\\Users\\dev\\.cac\\projects\\C--Users-dev\\s1\\tool-results\\toolu_01.txt]";
-    const preview = `${pointer}\n\npreview line one\n**not markdown**\n${"p".repeat(2048)}`;
+    const previewHeader = "preview line one\n**not markdown**\n";
+    const preview = `${pointer}\n\n${previewHeader}${"p".repeat(2048 - previewHeader.length)}`;
     renderWithClient({
       list: {
         sessions: [
