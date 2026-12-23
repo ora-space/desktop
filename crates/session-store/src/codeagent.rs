@@ -1961,7 +1961,10 @@ mod tests {
         let spill_file = spill_dir.join("toolu_01.txt");
         std::fs::write(&spill_file, "FULL OUTPUT THAT MUST NEVER BE PARSED").unwrap();
 
-        let pointer = "[Output too large (1.5 MB). Full output saved to: C:\\Users\\dev\\.cac\\projects\\C--Users-dev\\s1\\tool-results\\toolu_01.txt]";
+        let pointer = format!(
+            "[Output too large (1.5 MB). Full output saved to: {}]",
+            spill_file.display()
+        );
         let preview_header = "preview line one\n```not markdown\n";
         let preview = format!(
             "{preview_header}{}",
