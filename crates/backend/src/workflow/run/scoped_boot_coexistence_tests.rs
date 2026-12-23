@@ -614,6 +614,14 @@ fn scoped_parked_verdict_with_debug_fence_and_replay_survives_restart() {
             ));
             run_workflow_run_boot_sweep(&pool_b, &reboot_engine, &locks_b, SystemClock);
             assert!(reboot_exec.dispatches.lock().unwrap().is_empty());
+            // The parked verdict keeps its position under the fence instead of being settled.
+            let worker_after = repo_b.find_node_run_by_id(&worker_b.id).unwrap().unwrap();
+            assert_eq!(worker_after.status, WorkflowNodeStatus::Pending);
+            let run_after = SqliteWorkflowRunRepository::new(pool_b.clone())
+                .find_run(&run_b)
+                .unwrap()
+                .unwrap();
+            assert_eq!(run_after.status, WorkflowRunStatus::Running);
 
             let reboot_coord = WorkflowDebugCoordinator::new(
                 pool_b.clone(),
