@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use ora_remote_operations::Operation;
 use ora_remote_protocol::RemotePath;
-use serde_json::Value;
+use ora_utils::hash::sha256_hex;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::call::Answer;
@@ -55,6 +56,9 @@ pub struct CallEnd {
     pub is_error: bool,
     /// Why nothing was executed, if the call itself could not be carried out.
     pub refusal: Option<CallRefusal>,
+    /// The agent was told that it goes on by itself once the server can be used, provided that the
+    /// count of the person's turns is still this one. `None` if the user has to let it.
+    pub resumes: Option<u64>,
     /// An excerpt of what was read, found or printed, or why it failed.
     pub text: String,
 }
@@ -123,6 +127,7 @@ impl Reporter {
         lock(&self.report).end = Some(CallEnd {
             is_error: answer.is_error,
             refusal: answer.refusal,
+            resumes: answer.resumes,
             text: answer.shown.clone().unwrap_or_else(|| answer.text.clone()),
         });
         self.send();
@@ -132,6 +137,20 @@ impl Reporter {
         if let Some(reports) = &self.reports {
             reports(lock(&self.report).clone());
         }
+    }
+}
+
+impl CallReport {
+    /// The same for every call of this tool about the same thing. Whoever repeats a call may well
+    /// word it differently.
+    pub fn key(&self) -> String {
+        let parts = match &self.subject {
+            CallSubject::File { path } => [path, ""],
+            CallSubject::Search { pattern, path } => [pattern, path.as_str()],
+            CallSubject::Command { command, directory } => [command, directory.as_str()],
+            CallSubject::Operation { id } => [id, ""],
+        };
+        sha256_hex(json!([self.tool.name(), parts]).to_string().as_bytes())
     }
 }
 
@@ -149,6 +168,16 @@ impl CallId {
 }
 
 impl CallSubject {
+    /// What the call was about, on one line.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::File { path } => path.clone(),
+            Self::Search { pattern, path } => format!("{} in {path}", first_line(pattern)),
+            Self::Command { command, .. } => first_line(command),
+            Self::Operation { id } => id.clone(),
+        }
+    }
+
     /// Arguments that turn out to be unusable are shown as far as they can be read.
     fn of(tool: Tool, project: &RemotePath, arguments: &Value) -> Self {
         let text = |name: &str| arguments[name].as_str().unwrap_or_default().to_owned();
@@ -173,4 +202,16 @@ impl CallSubject {
             },
         }
     }
+}
+
+/// The beginning of a text that may be long.
+pub(crate) fn first_line(text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default();
+    let short: String = first.chars().take(200).collect();
+    let more = if short.len() < text.trim_end().len() {
+        " […]"
+    } else {
+        ""
+    };
+    format!("{short}{more}")
 }

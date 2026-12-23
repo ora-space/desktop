@@ -18,6 +18,7 @@ mod report;
 mod running;
 mod server;
 mod sessions;
+mod standing;
 mod wording;
 
 use std::future::Future;
@@ -26,10 +27,11 @@ use ora_domain::RemoteConnectionId;
 use ora_remote::HelperLink;
 
 pub use catalog::{SERVER_NAME, Tool};
-pub use news::{News, NewsItem, Occasion};
+pub use news::{MissedCall, News, NewsItem, NewsTopic, Occasion, Owed};
 pub use report::{CallEnd, CallId, CallRefusal, CallReport, CallSubject, Reports};
 pub use server::ToolServer;
 pub use sessions::{Endpoint, SessionSpec};
+pub use standing::{ServerState, Standing};
 
 /// What the tools have to know about the saved connections.
 pub trait Servers: Send + Sync + 'static {
@@ -39,4 +41,7 @@ pub trait Servers: Send + Sync + 'static {
     /// The stream, if the connection is up. A connection that is being restored tries again at
     /// once. A new login is never started from here, and nobody is asked anything.
     fn link(&self, id: &RemoteConnectionId) -> Option<HelperLink>;
+
+    /// How the connection stands now, for the agent to know what to expect.
+    fn standing(&self, id: &RemoteConnectionId) -> impl Future<Output = Standing> + Send;
 }

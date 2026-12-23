@@ -4741,6 +4741,7 @@ dependencies = [
 name = "ora-remote-helper"
 version = "0.0.0"
 dependencies = [
+ "futures",
  "globset",
  "ignore",
  "libc",

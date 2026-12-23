@@ -8,11 +8,13 @@ use std::time::Duration;
 
 use ora_domain::SessionId;
 use ora_logging::ora_warn;
-use ora_remote_operations::{Operation, Output, OutputWanted, RemoteOperations};
+use ora_remote_operations::{Availability, Operation, Output, OutputWanted, RemoteOperations};
 use ora_remote_protocol::OperationId;
 use tokio::time::Instant;
 
+use crate::catalog::Tool;
 use crate::output::{Keep, printed, stream};
+use crate::sessions::SessionSpec;
 use crate::wording::{self, Place};
 
 /// Most bytes of one output stream. The agent gets more from the tool for waiting.
@@ -42,21 +44,50 @@ pub struct News {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewsItem {
-    pub operation: Operation,
+    pub topic: NewsTopic,
     /// Its part of the text for the agent.
     pub text: String,
-    /// The end of the output, for the user.
-    pub output: String,
 }
 
-/// `again` names operations the agent may not have heard of although it is on record that it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewsTopic {
+    Operation {
+        operation: Box<Operation>,
+        /// The end of the output, for the user.
+        output: String,
+    },
+    /// Calls that were not carried out for want of a connection.
+    Missed {
+        calls: Vec<MissedCall>,
+        /// The server can be used again, so the agent can make them now.
+        usable: bool,
+    },
+}
+
+/// A call that was not carried out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissedCall {
+    pub tool: Tool,
+    /// See [`CallSubject::summary`](crate::CallSubject::summary).
+    pub subject: String,
+}
+
+/// What the agent has to be told besides what the record of operations says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Owed {
+    /// Operations it may not have heard of although it is on record that it has.
+    pub again: Vec<OperationId>,
+    pub missed: Vec<MissedCall>,
+}
+
 pub(crate) async fn collect(
     operations: &RemoteOperations,
-    session: &SessionId,
-    again: &[OperationId],
+    spec: &SessionSpec,
+    owed: Owed,
     occasion: Occasion,
     place: &Place,
 ) -> Option<News> {
+    let session = &spec.session;
     let all = match operations.list(session).await {
         Ok(all) => all,
         Err(error) => {
@@ -65,11 +96,23 @@ pub(crate) async fn collect(
         }
     };
     let open = all.into_iter().filter(|operation| {
-        operation.outcome().is_none() || !operation.told || again.contains(&operation.id)
+        operation.outcome().is_none() || !operation.told || owed.again.contains(&operation.id)
     });
     let deadline = Instant::now() + OUTPUT_TIME;
     let mut left = NEWS_BYTES;
     let mut items = Vec::new();
+    if !owed.missed.is_empty() {
+        let usable = operations.availability(&spec.connection) == Availability::Ready;
+        let text = wording::missed(&owed.missed, usable, place);
+        left = left.saturating_sub(text.len());
+        items.push(NewsItem {
+            topic: NewsTopic::Missed {
+                calls: owed.missed,
+                usable,
+            },
+            text,
+        });
+    }
     for operation in open {
         let (for_agent, for_user) = if left == 0 || operation.outcome().is_none() {
             (String::new(), String::new())
@@ -85,11 +128,11 @@ pub(crate) async fn collect(
             (wording::listed(&operation), String::new())
         };
         left = left.saturating_sub(text.len());
-        items.push(NewsItem {
-            operation,
-            text,
+        let topic = NewsTopic::Operation {
+            operation: Box::new(operation),
             output,
-        });
+        };
+        items.push(NewsItem { topic, text });
     }
     if items.is_empty() {
         return None;

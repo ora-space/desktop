@@ -13,7 +13,6 @@ use axum::{Json, Router};
 use ora_domain::{RemoteConnectionId, SessionId};
 use ora_logging::ora_warn;
 use ora_remote_operations::RemoteOperations;
-use ora_remote_protocol::OperationId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -22,7 +21,7 @@ use tokio::task::JoinHandle;
 use crate::briefing::briefing;
 use crate::call::{Answer, Call};
 use crate::catalog::{SERVER_NAME, Tool};
-use crate::news::{News, Occasion};
+use crate::news::{News, Occasion, Owed};
 use crate::report::{Reporter, Reports};
 use crate::sessions::{Desk, Endpoint, SessionSpec, Sessions};
 use crate::wording::Place;
@@ -82,6 +81,12 @@ impl<S: Servers> ToolServer<S> {
         }
     }
 
+    /// The connection a session works over, if it is served.
+    pub fn connection(&self, session: &SessionId) -> Option<RemoteConnectionId> {
+        let desk = self.host.sessions.of(session)?;
+        Some(desk.spec.connection.clone())
+    }
+
     /// Ends the session's access.
     pub fn close(&self, session: &SessionId) {
         self.host.sessions.close(session);
@@ -107,17 +112,11 @@ impl<S: Servers> ToolServer<S> {
     }
 
     /// What the next message has to tell the session's agent. `None` if there is nothing. See
-    /// [`News`] for what counts; `again` adds operations the agent may not have heard of although
-    /// it is on record that it has. The caller notes what the agent knows once it does.
-    pub async fn news(
-        &self,
-        session: &SessionId,
-        again: &[OperationId],
-        occasion: Occasion,
-    ) -> Option<News> {
+    /// [`News`] for what counts. The caller notes what the agent knows once it does.
+    pub async fn news(&self, session: &SessionId, owed: Owed, occasion: Occasion) -> Option<News> {
         let desk = self.host.sessions.of(session)?;
         let place = self.host.place(&desk.spec.connection).await;
-        crate::news::collect(&self.host.operations, session, again, occasion, &place).await
+        crate::news::collect(&self.host.operations, &desk.spec, owed, occasion, &place).await
     }
 
     /// Calls from now on belong to this turn and are reported to `reports`. When the user stops
@@ -199,7 +198,7 @@ async fn receive<S: Servers>(
 
 impl<S: Servers> Host<S> {
     async fn place(&self, connection: &RemoteConnectionId) -> Place {
-        Place::of(self.servers.as_ref(), connection).await
+        Place::of(self.servers.as_ref(), &self.operations, connection).await
     }
 
     async fn introduce(&self, desk: &Desk, params: &Value) -> Value {

@@ -22,6 +22,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+futures = { workspace = true }
 ora-db = { workspace = true }
 ora-domain = { workspace = true }
 ora-logging = { workspace = true }

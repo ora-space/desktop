@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ora_domain::{RemoteConnectionId, SessionId};
 use ora_remote::{ConnectionState, ConnectionStatus, HelperLink};
-use ora_remote_tools::{CallReport, Endpoint, Servers, SessionSpec, ToolServer};
+use ora_remote_tools::{CallReport, Endpoint, Servers, SessionSpec, Standing, ToolServer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -25,6 +25,11 @@ impl Servers for OneServer {
             ConnectionState::Connected(link) => Some(link.clone()),
             _ => None,
         }
+    }
+
+    /// As if the server could not be used since Ora was started.
+    async fn standing(&self, _id: &RemoteConnectionId) -> Standing {
+        Standing::of(&self.0.borrow(), 0)
     }
 }
 

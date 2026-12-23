@@ -9,5 +9,6 @@ mod files;
 #[allow(dead_code, reason = "shared with the tests of the operations")]
 mod harness;
 mod news;
+mod offline;
 mod protocol;
 mod reports;

@@ -266,10 +266,15 @@ impl World {
     }
 
     fn show(&self, state: ConnectionState) {
-        self.status.send_replace(ConnectionStatus {
+        self.show_status(ConnectionStatus {
             state,
             ..ConnectionStatus::default()
         });
+    }
+
+    /// Makes everybody see the connection like this, whatever there really is.
+    pub fn show_status(&self, status: ConnectionStatus) {
+        self.status.send_replace(status);
     }
 
     pub fn home(&self) -> TestResult<PathBuf> {

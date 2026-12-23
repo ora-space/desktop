@@ -12,7 +12,7 @@ use ora_remote_protocol::{
 
 use crate::Servers;
 use crate::arguments::{Continuation, Read, Search, SearchMode};
-use crate::call::{Answer, Call, Step};
+use crate::call::{Answer, Call, Patience, Step};
 use crate::output::{READ_LINES, SEARCH_RESULTS, TEXT_BYTES, beginning};
 
 /// Leaves time for the answer within the call's own limit.
@@ -34,19 +34,20 @@ impl<S: Servers> Call<S> {
             max_bytes: TEXT_BYTES,
         };
         let spec = &self.desk.spec;
-        let read = self
-            .operations
-            .read_file(&spec.connection, &spec.session, &request);
-        match tokio::time::timeout_at(self.deadline, read).await {
-            Ok(Ok(slice)) => Ok(Answer::done(describe(&slice)).showing(beginning(&slice.text))),
-            Ok(Err(ReadError::Unavailable)) => {
-                // Asking for the stream lets a lost connection come back sooner.
-                let _ = self.link().await;
-                Err(self.unreachable().await)
+        let mut patience = Patience::of(self);
+        let slice = loop {
+            patience.link().await?;
+            let read = self
+                .operations
+                .read_file(&spec.connection, &spec.session, &request);
+            match tokio::time::timeout_at(self.deadline, read).await {
+                Ok(Ok(slice)) => break slice,
+                Ok(Err(ReadError::Unavailable)) => {}
+                Ok(Err(ReadError::Refused(error))) => return Err(Answer::failed(error.message)),
+                Err(_) => return Err(too_slow()),
             }
-            Ok(Err(ReadError::Refused(error))) => Err(Answer::failed(error.message)),
-            Err(_) => Err(Answer::failed("The server took too long to answer.")),
-        }
+        };
+        Ok(Answer::done(describe(&slice)).showing(beginning(&slice.text)))
     }
 
     pub(crate) async fn search(&self, arguments: Search) -> Step<Answer> {
@@ -99,15 +100,22 @@ impl<S: Servers> Call<S> {
 
     /// Sends a question that can be repeated without harm.
     pub(crate) async fn ask<M: Method>(&self, question: &M) -> Step<M::Reply> {
-        let link = self.link().await?;
-        match tokio::time::timeout_at(self.deadline, link.call(question)).await {
-            Ok(Ok(reply)) => Ok(reply),
-            Ok(Err(CallError::Remote(error))) => Err(Answer::failed(error.message)),
-            Ok(Err(CallError::NotSent(_) | CallError::Lost)) => Err(self.unreachable().await),
-            Ok(Err(CallError::UnreadableReply(detail))) => Err(Answer::failed(detail)),
-            Err(_) => Err(Answer::failed("The server took too long to answer.")),
+        let mut patience = Patience::of(self);
+        loop {
+            let link = patience.link().await?;
+            return match tokio::time::timeout_at(self.deadline, link.call(question)).await {
+                Ok(Ok(reply)) => Ok(reply),
+                Ok(Err(CallError::NotSent(_) | CallError::Lost)) => continue,
+                Ok(Err(CallError::Remote(error))) => Err(Answer::failed(error.message)),
+                Ok(Err(CallError::UnreadableReply(detail))) => Err(Answer::failed(detail)),
+                Err(_) => Err(too_slow()),
+            };
         }
     }
+}
+
+fn too_slow() -> Answer {
+    Answer::failed("The server took too long to answer.")
 }
 
 /// The heading says which part it is; the text follows unchanged.

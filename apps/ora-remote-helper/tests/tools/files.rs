@@ -124,30 +124,3 @@ async fn searches_name_what_they_found_and_what_they_left_out() -> TestResult {
     );
     Ok(())
 }
-
-#[tokio::test]
-async fn without_a_connection_nothing_happens_and_the_local_file_is_warned_about() -> TestResult {
-    let world = World::new()?;
-    let agent = Agent::of(&world).await?;
-    for (tool, arguments) in [
-        ("remote_read", json!({ "path": "a.txt" })),
-        ("remote_search", json!({ "mode": "files", "pattern": "*" })),
-        ("remote_write", json!({ "path": "a.txt", "content": "" })),
-        (
-            "remote_edit",
-            json!({ "path": "a.txt", "old_text": "a", "new_text": "b" }),
-        ),
-        ("remote_exec", json!({ "command": "true" })),
-    ] {
-        let (text, is_error) = agent.call(tool, arguments).await?;
-        assert!(
-            is_error
-                && text.contains("\"build box\" cannot be reached now. Nothing was executed")
-                && text.contains("Do not retry again and again")
-                && text.contains("Never change it as a substitute"),
-            "{tool}: {text}"
-        );
-    }
-    assert_eq!(std::fs::read_dir(world.project()?)?.count(), 0);
-    Ok(())
-}

@@ -6,8 +6,8 @@
 use ora_domain::RemoteConnectionId;
 use ora_logging::ora_warn;
 use ora_remote_operations::{
-    Availability, NotExecuted, Operation, OperationState, Outcome, Refusal, StorageError,
-    UnknownOutcome,
+    Availability, NotExecuted, Operation, OperationState, Outcome, Refusal, RemoteOperations,
+    StorageError, UnknownOutcome,
 };
 use ora_remote_protocol::{
     EndStatus, LogoutCleanup, OperationId, OperationSubject, RemoteProcess, RemoteProcesses,
@@ -18,14 +18,18 @@ use crate::Servers;
 use crate::arguments::Continuation;
 use crate::call::Answer;
 use crate::catalog::Tool;
-use crate::news::Occasion;
-use crate::report::CallRefusal;
+use crate::news::{MissedCall, Occasion};
+use crate::report::{CallRefusal, first_line};
+use crate::standing::{ServerState, Standing};
 
 /// Also part of the session's briefing. Without it some agents changed the file of the same name
 /// on this computer when the server was away and the user insisted.
 pub(crate) const SAME_PATH: &str = "A file with the same path on this computer is another file. \
      Never change it as a substitute: tell the user that the server cannot be reached, and wait \
      until the connection is back.";
+/// The same while the connection is up.
+const ANOTHER_FILE: &str = "A file with the same path on this computer is another file; never \
+     change it as a substitute.";
 
 /// For a call that has to be made again later, but not over and over now.
 const DO_NOT_RETRY: &str =
@@ -38,11 +42,18 @@ pub(crate) const OUTPUT_REMOVED: &str = "Its output has been removed from the se
 pub(crate) struct Place {
     pub(crate) server: String,
     pub(crate) cleanup: LogoutCleanup,
+    pub(crate) standing: Standing,
+    /// Whether writes and commands are accepted.
+    pub(crate) availability: Availability,
 }
 
 impl Place {
     /// The server as it is now. Without a connection nobody can say what a lost one does.
-    pub(crate) async fn of(servers: &impl Servers, connection: &RemoteConnectionId) -> Self {
+    pub(crate) async fn of(
+        servers: &impl Servers,
+        operations: &RemoteOperations,
+        connection: &RemoteConnectionId,
+    ) -> Self {
         Self {
             server: servers.name(connection).await,
             cleanup: servers
@@ -50,6 +61,8 @@ impl Place {
                 .map_or(LogoutCleanup::Unknown, |link| {
                     link.ready().server.logout_cleanup
                 }),
+            standing: servers.standing(connection).await,
+            availability: operations.availability(connection),
         }
     }
 }
@@ -68,11 +81,72 @@ pub(crate) fn cleanup(cleanup: LogoutCleanup) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn unreachable(server: &str) -> String {
-    format!(
-        "The server \"{server}\" cannot be reached now. Nothing was executed, neither there nor \
-         on this computer. {DO_NOT_RETRY} {SAME_PATH}"
-    )
+/// For a call that needs a connection when there is none.
+pub(crate) fn unreachable(place: &Place) -> Answer {
+    Answer::failed(format!(
+        "{} This call was not executed, neither there nor on this computer. {} {DO_NOT_RETRY} \
+         {SAME_PATH}",
+        obstacle(place),
+        what_next(&place.standing),
+    ))
+    .refused(CallRefusal::Disconnected)
+    .resuming(place.standing.resumes)
+}
+
+/// Why the server cannot be used, and who can change that.
+fn obstacle(place: &Place) -> String {
+    let server = &place.server;
+    match &place.standing.state {
+        ServerState::Connected => checking(&place.availability, server),
+        ServerState::Reconnecting { reason } => {
+            let reason = reason.as_ref().map(|reason| format!(" ({reason})"));
+            format!(
+                "The connection to the server \"{server}\" was lost{}, and Ora is connecting \
+                 again by itself.",
+                reason.unwrap_or_default()
+            )
+        }
+        ServerState::Connecting => format!("Ora is still connecting to the server \"{server}\"."),
+        ServerState::LoginRequired => format!(
+            "The server \"{server}\" cannot be used until the user logs in or answers a question \
+             in Ora. Tell them so, and never ask for a password in this conversation."
+        ),
+        ServerState::Failed { reason } => format!(
+            "Ora could not connect to the server \"{server}\": {reason}. The user has to look \
+             into it and connect again in Ora."
+        ),
+        ServerState::Disconnected => format!(
+            "Ora is not connected to the server \"{server}\". The user has to connect again in \
+             Ora."
+        ),
+    }
+}
+
+/// What a server that is connected still has to wait for.
+fn checking(availability: &Availability, server: &str) -> String {
+    match availability {
+        Availability::CheckFailing(problem) => format!(
+            "Ora is connected to the server \"{server}\" again, but cannot find out what became of \
+             earlier operations: {problem}. It keeps trying. Tell the user so."
+        ),
+        Availability::Checking => format!(
+            "Ora is connected to the server \"{server}\" again and is still finding out what became \
+             of earlier operations."
+        ),
+        Availability::Disconnected | Availability::Ready => {
+            format!("The connection to the server \"{server}\" has only just come back.")
+        }
+    }
+}
+
+/// How the agent gets to know that it can go on.
+fn what_next(standing: &Standing) -> &'static str {
+    if standing.resumes.is_some() {
+        "Ora tells you by itself as soon as the server can be used again."
+    } else {
+        "You are not told by yourself when the server can be used again: the user decides when you \
+         go on."
+    }
 }
 
 pub(crate) fn storage(error: &StorageError) -> Answer {
@@ -87,7 +161,9 @@ pub(crate) fn no_operation(id: &OperationId) -> Answer {
 /// Why a write or command was not even begun.
 pub(crate) fn refused(refusal: &Refusal, place: &Place) -> Answer {
     let reason = match refusal {
-        Refusal::Unavailable(Availability::Checking) => CallRefusal::Checking,
+        Refusal::Unavailable(Availability::Checking | Availability::CheckFailing(_)) => {
+            CallRefusal::Checking
+        }
         Refusal::Unavailable(_) => CallRefusal::Disconnected,
         Refusal::UnknownOutcomes(_) => CallRefusal::UnknownOutcomes,
         Refusal::TurnStopped | Refusal::SessionDeleted => CallRefusal::Stopped,
@@ -103,12 +179,16 @@ pub(crate) fn refused(refusal: &Refusal, place: &Place) -> Answer {
 fn explain(refusal: &Refusal, place: &Place) -> Answer {
     let read = Tool::Read.name();
     match refusal {
-        Refusal::Unavailable(Availability::Checking) => Answer::failed(format!(
-            "Ora is connected to the server \"{}\" again and is still finding out what became of \
-             earlier operations. This call was not executed. {DO_NOT_RETRY}",
-            place.server
-        )),
-        Refusal::Unavailable(_) => Answer::failed(unreachable(&place.server)),
+        // It may be over by now, but was the reason.
+        Refusal::Unavailable(
+            availability @ (Availability::Checking | Availability::CheckFailing(_)),
+        ) => Answer::failed(format!(
+            "{} This call was not executed. {} {DO_NOT_RETRY} {ANOTHER_FILE}",
+            checking(availability, &place.server),
+            what_next(&place.standing)
+        ))
+        .resuming(place.standing.resumes),
+        Refusal::Unavailable(_) => unreachable(place),
         Refusal::UnknownOutcomes(operations) => {
             let list: Vec<_> = operations
                 .iter()
@@ -163,6 +243,9 @@ pub(crate) fn operation(operation: &Operation, output: &str, place: &Place) -> A
     };
     let processes = processes(operation);
     let answer = match outcome {
+        Outcome::NotExecuted(reason @ NotExecuted::NotSent { .. }) => {
+            unreachable(place).showing(not_executed(reason))
+        }
         Outcome::NotExecuted(reason) => Answer::failed(format!(
             "Operation {id} was not executed: {}",
             not_executed(reason)
@@ -241,6 +324,27 @@ pub(crate) fn news(operation: &Operation, output: &str, place: &Place) -> String
         ),
     };
     format!("[Ora] {}", text.trim_end())
+}
+
+/// Calls that were not carried out, once the agent can make them again or as long as it cannot.
+pub(crate) fn missed(calls: &[MissedCall], usable: bool, place: &Place) -> String {
+    let list: Vec<_> = calls
+        .iter()
+        .map(|call| format!("- {}: {}", call.tool.name(), call.subject))
+        .collect();
+    let (state, next) = if usable {
+        (
+            format!("The server \"{}\" can be used again.", place.server),
+            "Ora does not repeat them. Decide whether they are still needed, and make those calls \
+             again yourself.",
+        )
+    } else {
+        (obstacle(place), "They cannot be made now either.")
+    };
+    format!(
+        "[Ora] {state} These calls were not executed while it could not be used:\n{}\n{next}",
+        list.join("\n")
+    )
 }
 
 /// The least that has to be said about an operation when there is no room for more.
@@ -340,14 +444,7 @@ pub(crate) fn subject(subject: &OperationSubject) -> String {
         OperationSubject::Edit { path } => format!("edit {path}"),
         OperationSubject::Write { path } => format!("write {path}"),
         OperationSubject::Command { command, .. } => {
-            let first = command.lines().next().unwrap_or_default();
-            let short: String = first.chars().take(200).collect();
-            let more = if short.len() < command.trim_end().len() {
-                " […]"
-            } else {
-                ""
-            };
-            format!("command `{short}{more}`")
+            format!("command `{}`", first_line(command))
         }
     }
 }

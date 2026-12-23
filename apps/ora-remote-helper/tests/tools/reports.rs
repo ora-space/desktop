@@ -13,6 +13,7 @@ fn end(text: &str) -> Option<CallEnd> {
     Some(CallEnd {
         is_error: false,
         refusal: None,
+        resumes: None,
         text: text.to_owned(),
     })
 }

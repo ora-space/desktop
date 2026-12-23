@@ -21,6 +21,11 @@ use crate::wording::{self, Place};
 /// two calls.
 const CALL_LIMIT: Duration = Duration::from_secs(45);
 
+/// How long a call that changes nothing waits for a connection that comes back by itself.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How often it looks.
+const PAUSE: Duration = Duration::from_millis(200);
+
 /// What the agent gets.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Answer {
@@ -31,6 +36,8 @@ pub(crate) struct Answer {
     pub(crate) tells: Vec<OperationId>,
     /// Why nothing was executed, for the user.
     pub(crate) refusal: Option<CallRefusal>,
+    /// See [`CallEnd::resumes`](crate::CallEnd::resumes).
+    pub(crate) resumes: Option<u64>,
     /// What the user sees of the result, if not the text for the agent.
     pub(crate) shown: Option<String>,
 }
@@ -42,6 +49,7 @@ impl Answer {
             is_error: false,
             tells: Vec::new(),
             refusal: None,
+            resumes: None,
             shown: None,
         }
     }
@@ -52,6 +60,7 @@ impl Answer {
             is_error: true,
             tells: Vec::new(),
             refusal: None,
+            resumes: None,
             shown: None,
         }
     }
@@ -63,6 +72,12 @@ impl Answer {
 
     pub(crate) fn refused(mut self, refusal: CallRefusal) -> Self {
         self.refusal = Some(refusal);
+        self
+    }
+
+    /// The agent was told that it goes on by itself, see [`Standing::resumes`](crate::Standing).
+    pub(crate) fn resuming(mut self, resumes: Option<u64>) -> Self {
+        self.resumes = resumes;
         self
     }
 
@@ -145,21 +160,13 @@ impl<S: Servers> Call<S> {
         work(self, arguments).await
     }
 
-    /// The stream for something that changes nothing.
-    pub(crate) async fn link(&self) -> Step<HelperLink> {
-        match self.servers.link(&self.desk.spec.connection) {
-            Some(link) => Ok(link),
-            None => Err(self.unreachable().await),
-        }
-    }
-
-    pub(crate) async fn unreachable(&self) -> Answer {
-        let server = self.servers.name(&self.desk.spec.connection).await;
-        Answer::failed(wording::unreachable(&server)).refused(CallRefusal::Disconnected)
-    }
-
     pub(crate) async fn place(&self) -> Place {
-        Place::of(self.servers.as_ref(), &self.desk.spec.connection).await
+        Place::of(
+            self.servers.as_ref(),
+            &self.operations,
+            &self.desk.spec.connection,
+        )
+        .await
     }
 
     /// What the agent named, seen from the project directory.
@@ -191,5 +198,46 @@ impl<S: Servers> Call<S> {
             .and_then(|rest| rest.strip_prefix('/'))
             .filter(|rest| !rest.is_empty())
             .unwrap_or(path.as_str())
+    }
+}
+
+/// Connections for a question that changes nothing and can be asked again if one breaks.
+///
+/// Never waits for the user, and never starts a login.
+pub(crate) struct Patience<'a, S> {
+    call: &'a Call<S>,
+    /// Set once there was no connection to use.
+    until: Option<Instant>,
+    is_first: bool,
+}
+
+impl<'a, S: Servers> Patience<'a, S> {
+    pub(crate) fn of(call: &'a Call<S>) -> Self {
+        Self {
+            call,
+            until: None,
+            is_first: true,
+        }
+    }
+
+    /// The stream to ask over. To be called again if it broke before the answer came; ends the
+    /// call if the connection does not come back in a moment.
+    pub(crate) async fn link(&mut self) -> Step<HelperLink> {
+        let Call { servers, desk, .. } = self.call;
+        let connection = &desk.spec.connection;
+        // Asking for the stream makes a lost connection try again at once.
+        let link = servers.link(connection);
+        if let (true, Some(link)) = (std::mem::take(&mut self.is_first), link) {
+            return Ok(link);
+        }
+        let limit = self.call.deadline.min(Instant::now() + PATIENCE);
+        let until = *self.until.get_or_insert(limit);
+        while Instant::now() < until && servers.standing(connection).await.is_coming() {
+            tokio::time::sleep(PAUSE).await;
+            if let Some(link) = servers.link(connection) {
+                return Ok(link);
+            }
+        }
+        Err(wording::unreachable(&self.call.place().await))
     }
 }

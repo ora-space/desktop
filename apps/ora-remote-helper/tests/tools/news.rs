@@ -1,6 +1,8 @@
 //! What an agent is told with its next message about the commands it has started.
 
-use ora_remote_tools::{News, Occasion};
+use ora_remote_operations::Operation;
+use ora_remote_protocol::CommandMode;
+use ora_remote_tools::{MissedCall, News, NewsItem, NewsTopic, Occasion, Owed, Tool};
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
@@ -8,7 +10,18 @@ use crate::agent::Agent;
 use crate::harness::{TestResult, World, session};
 
 async fn news(agent: &Agent, occasion: Occasion) -> Option<News> {
-    agent.server.news(&session(), &[], occasion).await
+    agent
+        .server
+        .news(&session(), Owed::default(), occasion)
+        .await
+}
+
+/// The operation an item is about, and what the user sees of its output.
+fn operation(item: &NewsItem) -> TestResult<(&Operation, &str)> {
+    match &item.topic {
+        NewsTopic::Operation { operation, output } => Ok((operation, output)),
+        NewsTopic::Missed { .. } => Err("not about an operation".into()),
+    }
 }
 
 /// A running command is mentioned every time, its result until the agent knows it.
@@ -26,7 +39,7 @@ async fn a_result_is_told_until_it_is_known() -> TestResult {
     let [item] = running.items.as_slice() else {
         return Err(format!("one item expected: {running:?}").into());
     };
-    let id = item.operation.id.clone();
+    let id = operation(item)?.0.id.clone();
     assert_eq!(
         item.text,
         format!(
@@ -38,7 +51,7 @@ async fn a_result_is_told_until_it_is_known() -> TestResult {
     std::fs::write(world.project()?.join("go"), "")?;
     world.until(&id, |found| found.outcome().is_some()).await?;
     let ended = news(&agent, Occasion::NewsOnly).await.ok_or("no news")?;
-    assert_eq!(ended.items[0].output, "late\n");
+    assert_eq!(operation(&ended.items[0])?.1, "late\n");
     assert!(ended.items[0].text.contains("Exit code 4"), "{ended:?}");
     assert!(ended.text.contains("late"), "{ended:?}");
     assert!(ended.text.contains("The user has not written anything."));
@@ -49,10 +62,11 @@ async fn a_result_is_told_until_it_is_known() -> TestResult {
         .mark_told(&session(), std::slice::from_ref(&id))
         .await?;
     assert_eq!(news(&agent, Occasion::Message).await, None);
-    let again = agent
-        .server
-        .news(&session(), &[id], Occasion::Message)
-        .await;
+    let owed = Owed {
+        again: vec![id],
+        ..Owed::default()
+    };
+    let again = agent.server.news(&session(), owed, Occasion::Message).await;
     assert_eq!(again.map(|news| news.items.len()), Some(1));
     Ok(())
 }
@@ -74,9 +88,65 @@ async fn what_does_not_fit_is_listed() -> TestResult {
     let news = news(&agent, Occasion::Message).await.ok_or("no news")?;
     assert!(news.text.len() < 30 * 1024, "{}", news.text.len());
     for item in &news.items {
-        assert!(news.text.contains(item.operation.id.as_str()));
+        assert!(news.text.contains(operation(item)?.0.id.as_str()));
     }
-    let listed = news.items.iter().filter(|item| item.output.is_empty());
+    let listed = news
+        .items
+        .iter()
+        .filter(|item| operation(item).is_ok_and(|(_, output)| output.is_empty()));
     assert!(listed.count() > 0);
+    Ok(())
+}
+
+/// The calls that were missed come first, and whether they can be made now is said.
+#[tokio::test]
+async fn missed_calls_are_told_with_the_results() -> TestResult {
+    let mut world = World::connected().await?;
+    let agent = Agent::of(&world).await?;
+    let done = world.run("true", CommandMode::Background).await?;
+    world.finish(&done.id).await?;
+    let missed = MissedCall {
+        tool: Tool::Read,
+        subject: "/srv/app/main.rs".to_owned(),
+    };
+    let owed = || Owed {
+        missed: vec![missed.clone()],
+        ..Owed::default()
+    };
+    let told = agent
+        .server
+        .news(&session(), owed(), Occasion::NewsOnly)
+        .await
+        .ok_or("no news")?;
+    assert_eq!(told.items.len(), 2);
+    assert_eq!(
+        told.items[0],
+        NewsItem {
+            topic: NewsTopic::Missed {
+                calls: vec![missed.clone()],
+                usable: true,
+            },
+            text:
+                "[Ora] The server \"build box\" can be used again. These calls were not executed \
+                   while it could not be used:\n- remote_read: /srv/app/main.rs\nOra does not \
+                   repeat them. Decide whether they are still needed, and make those calls again \
+                   yourself."
+                    .to_owned(),
+        }
+    );
+    assert_eq!(operation(&told.items[1])?.0.id, done.id);
+
+    world.go_offline().await?;
+    let away = agent
+        .server
+        .news(&session(), owed(), Occasion::Message)
+        .await
+        .ok_or("no news")?;
+    assert!(
+        away.items[0]
+            .text
+            .ends_with("- remote_read: /srv/app/main.rs\nThey cannot be made now either."),
+        "{away:?}"
+    );
     Ok(())
 }
