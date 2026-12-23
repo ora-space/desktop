@@ -63,6 +63,9 @@ struct Behavior {
     /// Status answered to every request while set.
     always: Option<u16>,
     served: Vec<ServedRequest>,
+    /// Number of next requests accepted and held without an answer.
+    hold: usize,
+    held: Vec<ServedRequest>,
 }
 
 /// A running server; dropping it stops the listener.
@@ -105,8 +108,9 @@ impl GitServer {
                         Ok((socket, _)) => {
                             let (config, behavior, root) =
                                 (config.clone(), behavior.clone(), root.clone());
+                            let stop = Arc::clone(&stop);
                             thread::spawn(move || {
-                                let _ = serve(socket, &config, &root, &behavior);
+                                let _ = serve(socket, &config, &root, &behavior, &stop);
                             });
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -167,6 +171,17 @@ impl GitServer {
     /// Stops accepting connections while `paused` is set; clients wait until it is cleared.
     pub fn pause(&self, paused: bool) {
         self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    /// Accepts the next `count` requests and holds them without answering, as a stalled Git Server
+    /// looks to the client, until the server is dropped.
+    pub fn hold_next(&self, count: usize) {
+        self.lock().hold += count;
+    }
+
+    /// Every request accepted so far that is being held without an answer.
+    pub fn held(&self) -> Vec<ServedRequest> {
+        self.lock().held.clone()
     }
 
     /// The flag behind [`GitServer::pause`], for a test thread that releases it later.
@@ -290,6 +305,7 @@ fn serve(
     config: &Arc<rustls::ServerConfig>,
     root: &Path,
     behavior: &Mutex<Behavior>,
+    stop: &AtomicBool,
 ) -> std::io::Result<()> {
     socket.set_nonblocking(false)?;
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -298,6 +314,27 @@ fn serve(
         rustls::ServerConnection::new(config.clone()).map_err(std::io::Error::other)?;
     let mut stream = rustls::StreamOwned::new(connection, socket);
     let request = read_request(&mut stream)?;
+    let held = {
+        let mut behavior = behavior.lock().unwrap_or_else(PoisonError::into_inner);
+        if behavior.hold > 0 {
+            behavior.hold -= 1;
+            behavior.held.push(ServedRequest {
+                method: request.method.clone(),
+                path: request.path.clone(),
+                execution_id: request.header("Ora-Execution-Id").map(str::to_owned),
+                status: 0,
+            });
+            true
+        } else {
+            false
+        }
+    };
+    if held {
+        while !stop.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        return Ok(());
+    }
     let injected = {
         let mut behavior = behavior.lock().unwrap_or_else(PoisonError::into_inner);
         behavior.queued.pop_front().or(behavior.always)

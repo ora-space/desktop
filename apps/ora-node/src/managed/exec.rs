@@ -18,7 +18,7 @@ use std::{
     ffi::OsString,
     io,
     os::unix::process::ExitStatusExt,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::{io::AsyncReadExt, sync::Notify, task::JoinHandle};
@@ -100,12 +100,28 @@ pub(super) async fn run(
         Capture::Discard => (0, 0),
         Capture::Bounded { stdout, stderr } => (stdout, stderr),
     };
-    let stdout = process
-        .take_stdout()
-        .map(|pipe| tokio::spawn(read_bounded(pipe, stdout_limit, overflow.clone())));
-    let stderr = process
-        .take_stderr()
-        .map(|pipe| tokio::spawn(read_bounded(pipe, stderr_limit, overflow.clone())));
+    // A discarded stream carries no progress, so the stall watchdog applies to captured streams only.
+    let stall_limit = match invocation.capture {
+        Capture::Discard => None,
+        Capture::Bounded { .. } => invocation.command.stall_limit,
+    };
+    let last_progress = Arc::new(Mutex::new(Instant::now()));
+    let stdout = process.take_stdout().map(|pipe| {
+        tokio::spawn(read_bounded(
+            pipe,
+            stdout_limit,
+            overflow.clone(),
+            Arc::clone(&last_progress),
+        ))
+    });
+    let stderr = process.take_stderr().map(|pipe| {
+        tokio::spawn(read_bounded(
+            pipe,
+            stderr_limit,
+            overflow.clone(),
+            Arc::clone(&last_progress),
+        ))
+    });
 
     let grace = Duration::from_millis(config.shutdown_grace_ms);
     let mut tick = tokio::time::interval(Duration::from_millis(/*millis*/ 25));
@@ -116,9 +132,17 @@ pub(super) async fn run(
             () = tokio::time::sleep_until(invocation.deadline.into()), if cut.is_none() => {
                 cut = Some(io::Error::new(io::ErrorKind::TimedOut, "Git completion deadline expired"));
             }
-            _ = tick.tick(), if cut.is_none() && invocation.stop_grace == StopGrace::Honored => {
-                if shutdown.expired(grace) {
+            _ = tick.tick(), if cut.is_none() && (invocation.stop_grace == StopGrace::Honored || stall_limit.is_some()) => {
+                if invocation.stop_grace == StopGrace::Honored && shutdown.expired(grace) {
                     cut = Some(io::Error::new(io::ErrorKind::TimedOut, "Git completion deadline expired"));
+                } else if stall_limit.is_some_and(|limit| {
+                    last_progress
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .elapsed()
+                        >= limit
+                }) {
+                    cut = Some(io::Error::new(io::ErrorKind::TimedOut, "Git produced no output within its stall limit"));
                 }
             }
             () = overflow.notified(), if cut.is_none() => {
@@ -230,20 +254,32 @@ fn launch(
     Ok(process)
 }
 
-/// Reads one stream to its end, refusing more than `limit` bytes.
+/// Reads one stream to its end, refusing more than `limit` bytes and recording every chunk as
+/// progress so the stall watchdog sees continued output.
 ///
 /// Truncated output must never reach a Git fact parser, so the overflow is reported to the
 /// waiter, which ends the command instead of letting it block on a full pipe.
 async fn read_bounded(
-    pipe: impl tokio::io::AsyncRead + Unpin,
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
     limit: usize,
     overflow: Arc<Notify>,
+    last_progress: Arc<Mutex<Instant>>,
 ) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    pipe.take(limit as u64 + 1).read_to_end(&mut bytes).await?;
-    if bytes.len() > limit {
-        overflow.notify_one();
-        return Err(io::Error::other("Git output is truncated or unavailable"));
+    let mut chunk = [0_u8; 8192];
+    loop {
+        let read = pipe.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        *last_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+        if bytes.len() + read > limit {
+            overflow.notify_one();
+            return Err(io::Error::other("Git output is truncated or unavailable"));
+        }
+        bytes.extend_from_slice(&chunk[..read]);
     }
     Ok(bytes)
 }

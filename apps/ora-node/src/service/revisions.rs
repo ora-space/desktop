@@ -10,7 +10,7 @@ use super::agents::SessionHost;
 use crate::git_server::GitServerAccess;
 use crate::revision::{
     DELIVERY_ROOT, DeliveryGit, GrantStore, HttpUploader, ObjectUploader, Preparation, PushJob,
-    Pushed, RetryPolicy, SnapshotMode, UploadEnd, UploadJob, prepare, push, upload,
+    PushTiming, Pushed, RetryPolicy, SnapshotMode, UploadEnd, UploadJob, prepare, push, upload,
 };
 use crate::{ManagedNode, SessionHost as _, Shutdown};
 use gitlancer::GitRunner;
@@ -152,9 +152,13 @@ impl Revisions {
                             let (push_job, job) = *jobs;
                             // Pushing runs the Node's Git runner, which blocks on a runtime of its own,
                             // so it stays outside the upload runtime too.
-                            let pushed = push(&node_git, &access, &push_job, &|| {
-                                shutdown.requested() || *stopping.borrow()
-                            });
+                            let pushed = push(
+                                &node_git,
+                                &access,
+                                &push_job,
+                                &|| shutdown.requested() || *stopping.borrow(),
+                                PushTiming::DEFAULT,
+                            );
                             match pushed {
                                 Pushed::Interrupted => Finished::Interrupted(job.execution),
                                 Pushed::Failed(failure) => {

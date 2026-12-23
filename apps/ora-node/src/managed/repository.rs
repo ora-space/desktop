@@ -45,7 +45,7 @@ pub(crate) struct DirectGit {
 
 impl DirectGit {
     /// Each instance owns its runtime, so one can move to another thread while the runner keeps its own.
-    pub(super) fn new(
+    pub(crate) fn new(
         config: ProcessConfig,
         shutdown: Shutdown,
         locks: AttemptLocks,

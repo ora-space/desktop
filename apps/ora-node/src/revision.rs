@@ -20,7 +20,7 @@ mod upload;
 
 pub(crate) use grants::{GrantRequest, GrantStore, Registration};
 pub(crate) use prepare::{Preparation, SnapshotMode, prepare};
-pub(crate) use push::{PushJob, Pushed, push};
+pub(crate) use push::{PushJob, PushTiming, Pushed, push};
 pub use restore::RestoreConfig;
 pub(crate) use restore::{
     RestoreGitRunner, RestorePolicy, RevisionRestorer, TRANSPORT_KIND as RESTORE_TRANSPORT_KIND,
