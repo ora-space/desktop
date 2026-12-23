@@ -26,11 +26,19 @@ use ora_domain::{Workspace, WorkspaceId, WorkspaceLocation};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+mod execution;
+#[cfg(test)]
+pub(crate) mod execution_tests;
 mod git_capability;
 #[cfg(test)]
 mod git_capability_tests;
 mod local_directory;
 
+pub use execution::{
+    RemoteDirectory, RemoteEntry, RemoteEntryKind, RemoteExecutionError, RemoteExecutor,
+    RemoteFuture, RemoteSearchMatch, RemoteSearchQuery, RemoteSearchResults, RemoteSearchTarget,
+    RemoteTextFile, RemoteWorkspace, WorkspaceExecution,
+};
 use git_capability::{probe_workspace_git, require_workspace_git};
 pub(crate) use local_directory::{LocalDirectory, probe_local_directory};
 
@@ -210,6 +218,11 @@ impl WorkspaceApi {
             &ora_domain::TaskId::new(task_id),
             &self.relative_path_base,
         )
+    }
+
+    /// Returns where one Workspace's files live and its commands run.
+    pub fn execution(&self, workspace_id: &str) -> Result<WorkspaceExecution, BackendError> {
+        crate::task::workspace_execution(&self.pool, &WorkspaceId::new(workspace_id))
     }
 
     /// Resolves the local directory backing one Workspace for host integrations.
@@ -512,14 +525,7 @@ impl WorkspaceApi {
                     "project not found",
                 )
             })?;
-        let WorkspaceLocation::LocalFilesystem { path } = main_workspace.location else {
-            return Err(BackendError::new(
-                ErrorClassification::Conflict,
-                PublicError::WorkspaceUnavailable(EmptyErrorParams {}),
-                "workspace is unavailable",
-            ));
-        };
-        crate::task::absolute_project_root(PathBuf::from(path), &self.relative_path_base)
+        crate::task::local_project_root(main_workspace.location, &self.relative_path_base)
     }
 
     /// Resolves the repository and checkout directory every Git review operation needs, refusing

@@ -59,7 +59,12 @@ pub use skill_reconciliation::SkillStorageReconciliationError;
 pub use task::TaskApi;
 pub use workflow::WorkflowApi;
 pub use workflow::run::WorkflowRuns;
-pub use workspace::{WorkspaceApi, WorkspaceFileMutation, WorkspaceFileMutationGuard};
+pub use workspace::{
+    RemoteDirectory, RemoteEntry, RemoteEntryKind, RemoteExecutionError, RemoteExecutor,
+    RemoteFuture, RemoteSearchMatch, RemoteSearchQuery, RemoteSearchResults, RemoteSearchTarget,
+    RemoteTextFile, RemoteWorkspace, WorkspaceApi, WorkspaceExecution, WorkspaceFileMutation,
+    WorkspaceFileMutationGuard,
+};
 pub use worktree_admission::{UpdateImpact, UpdateInstallAdmission, UpdateWorkItem};
 
 #[cfg(test)]

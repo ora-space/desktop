@@ -422,6 +422,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workspace_not_git_repository"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("workspace_location_unsupported"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("workspace_busy"),
         "params": workspaceBusyParamsSchema
     }), z.object({
@@ -937,6 +940,9 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("workspace_not_git_repository"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("workspace_location_unsupported"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("workspace_busy"),

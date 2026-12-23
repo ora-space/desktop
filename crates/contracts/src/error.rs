@@ -478,6 +478,7 @@ pub enum PublicError {
     WorkspaceDiffCommitMessageBlank(EmptyErrorParams),
     WorkspaceDiffTooLarge(EmptyErrorParams),
     WorkspaceNotGitRepository(EmptyErrorParams),
+    WorkspaceLocationUnsupported(EmptyErrorParams),
     WorkspaceBusy(WorkspaceBusyParams),
     SessionNotFound(EmptyErrorParams),
     AgentNotInstalled(EmptyErrorParams),
@@ -666,6 +667,7 @@ impl PublicError {
             Self::WorkspaceDiffCommitMessageBlank(_) => "workspace_diff_commit_message_blank",
             Self::WorkspaceDiffTooLarge(_) => "workspace_diff_too_large",
             Self::WorkspaceNotGitRepository(_) => "workspace_not_git_repository",
+            Self::WorkspaceLocationUnsupported(_) => "workspace_location_unsupported",
             Self::WorkspaceBusy(_) => "workspace_busy",
             Self::SessionNotFound(_) => "session_not_found",
             Self::AgentNotInstalled(_) => "agent_not_installed",
@@ -964,6 +966,7 @@ mod tests {
             PublicError::WorkspaceDiffCommitMessageBlank(empty),
             PublicError::WorkspaceDiffTooLarge(empty),
             PublicError::WorkspaceNotGitRepository(empty),
+            PublicError::WorkspaceLocationUnsupported(empty),
             PublicError::WorkspaceBusy(WorkspaceBusyParams {
                 holders: vec![WorktreeHolder {
                     kind: "run".into(),
@@ -1218,6 +1221,7 @@ mod tests {
                 | PublicError::WorkspaceDiffCommitMessageBlank(_)
                 | PublicError::WorkspaceDiffTooLarge(_)
                 | PublicError::WorkspaceNotGitRepository(_)
+                | PublicError::WorkspaceLocationUnsupported(_)
                 | PublicError::WorkspaceBusy(_)
                 | PublicError::SessionNotFound(_)
                 | PublicError::AgentNotInstalled(_)
@@ -1342,7 +1346,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 164);
+        assert_eq!(samples.len(), 165);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

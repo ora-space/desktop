@@ -1,7 +1,7 @@
 use crate::clock::SystemClock;
 use crate::git_cleanup::{GatedWorktreeProvisioner, GitCleanupHandle, KeyedResourceLocks};
 use crate::repository_work::spawn_repository_work;
-use crate::workspace::{LocalDirectory, probe_local_directory};
+use crate::workspace::{LocalDirectory, WorkspaceExecution, probe_local_directory};
 use crate::{BackendError, ErrorClassification};
 use gitlancer::git::worktree::ResolveWorktreeByBranchRequest;
 use gitlancer::{CliGitRunner, Git, GitlancerError, RepoRoot, Repository};
@@ -388,10 +388,7 @@ pub(crate) fn resolve_task_cwd(
         .find_main_workspace(&task.project_id)
         .map_err(task_repository_error)?
         .ok_or_else(task_worktree_unavailable)?;
-    let WorkspaceLocation::LocalFilesystem { path } = workspace.location else {
-        return Err(task_worktree_unavailable());
-    };
-    let repository_root = absolute_project_root(PathBuf::from(path), relative_path_base)?;
+    let repository_root = local_project_root(workspace.location, relative_path_base)?;
     let repository = Repository::new(RepoRoot::new(repository_root));
     let resolved = Git::new(CliGitRunner)
         .resolve_worktree_by_branch(ResolveWorktreeByBranchRequest {
@@ -406,12 +403,26 @@ pub(crate) fn resolve_task_cwd(
     Ok(cwd)
 }
 
-/// Resolves an active workspace location to the directory used by its provider session.
+/// Resolves an active workspace to the local directory holding its project files.
+///
+/// A workspace on a server is refused rather than mapped to its Agent's local directory, so no
+/// caller can read an empty directory as if it were the project.
 pub(crate) fn resolve_workspace_cwd(
     pool: &RepositoryPool,
     workspace_id: &WorkspaceId,
     relative_path_base: &Path,
 ) -> Result<PathBuf, BackendError> {
+    absolute_project_root(
+        workspace_execution(pool, workspace_id)?.require_local()?,
+        relative_path_base,
+    )
+}
+
+/// Loads where an active workspace's files live and its commands run.
+pub(crate) fn workspace_execution(
+    pool: &RepositoryPool,
+    workspace_id: &WorkspaceId,
+) -> Result<WorkspaceExecution, BackendError> {
     let workspace = SqliteWorkspaceRepository::new(pool.clone())
         .find_workspace(workspace_id)
         .map_err(workspace_unavailable_with)?
@@ -419,10 +430,7 @@ pub(crate) fn resolve_workspace_cwd(
     if !workspace.is_admissible() {
         return Err(workspace_unavailable());
     }
-    let WorkspaceLocation::LocalFilesystem { path } = workspace.location else {
-        return Err(workspace_unavailable());
-    };
-    absolute_project_root(PathBuf::from(path), relative_path_base)
+    WorkspaceExecution::from_location(workspace.location)
 }
 
 /// Resolves the task-owned worktree root and its branch for the task workspace endpoint.
@@ -467,10 +475,18 @@ pub(crate) fn resolve_project_cwd(
         .find_main_workspace(project_id)
         .map_err(|_| workspace_unavailable())?
         .ok_or_else(workspace_unavailable)?;
-    let WorkspaceLocation::LocalFilesystem { path } = workspace.location else {
-        return Err(workspace_unavailable());
-    };
-    absolute_project_root(PathBuf::from(path), relative_path_base)
+    local_project_root(workspace.location, relative_path_base)
+}
+
+/// Resolves a Workspace location to an existing local directory.
+pub(crate) fn local_project_root(
+    location: WorkspaceLocation,
+    relative_path_base: &Path,
+) -> Result<PathBuf, BackendError> {
+    absolute_project_root(
+        WorkspaceExecution::from_location(location)?.require_local()?,
+        relative_path_base,
+    )
 }
 
 /// Resolves a persisted main Workspace location and requires it to be a directory now.

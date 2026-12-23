@@ -19,6 +19,7 @@ export const workspaceTranslations = {
     "errors.worktree_not_found": "未找到该工作树。",
     "errors.workspace_unavailable":
       "无法访问项目目录，它可能已被删除或移动。请恢复该目录后重试。",
+    "errors.workspace_location_unsupported": "服务器上的项目暂不支持这个操作。",
     "errors.workspace_busy":
       "工作区正在使用（{{holders}}）。请等待相关操作结束或自行停止后重试。若停止始终未确认，请重启 Ora。",
     "workspace.busy.holder": "{{kind}} {{name}}（{{id}}，{{status}}）",
@@ -190,6 +191,8 @@ export const workspaceTranslations = {
     "errors.worktree_not_found": "The worktree was not found.",
     "errors.workspace_unavailable":
       "The project folder can't be accessed. It may have been deleted or moved; restore it and try again.",
+    "errors.workspace_location_unsupported":
+      "This isn't available for projects on a server yet.",
     "errors.workspace_busy":
       "The worktree is in use ({{holders}}). Wait for the operations to finish or stop them, then retry. If a stop remains unconfirmed, restart Ora.",
     "workspace.busy.holder": "{{kind}} {{name}} ({{id}}, {{status}})",

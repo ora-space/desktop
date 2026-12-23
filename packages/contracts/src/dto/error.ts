@@ -105,6 +105,7 @@ export type ContractError =
     }
     | { "code": "workspace_diff_too_large"; "params": EmptyErrorParams }
     | { "code": "workspace_not_git_repository"; "params": EmptyErrorParams }
+    | { "code": "workspace_location_unsupported"; "params": EmptyErrorParams }
     | { "code": "workspace_busy"; "params": WorkspaceBusyParams }
     | { "code": "session_not_found"; "params": EmptyErrorParams }
     | { "code": "agent_not_installed"; "params": EmptyErrorParams }
@@ -465,6 +466,7 @@ export type PublicError =
   }
   | { "code": "workspace_diff_too_large"; "params": EmptyErrorParams }
   | { "code": "workspace_not_git_repository"; "params": EmptyErrorParams }
+  | { "code": "workspace_location_unsupported"; "params": EmptyErrorParams }
   | { "code": "workspace_busy"; "params": WorkspaceBusyParams }
   | { "code": "session_not_found"; "params": EmptyErrorParams }
   | { "code": "agent_not_installed"; "params": EmptyErrorParams }
