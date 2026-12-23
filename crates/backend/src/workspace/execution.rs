@@ -91,12 +91,30 @@ pub type RemoteFuture<'a, T> =
 /// The object is shared behind `Arc<dyn _>` so the composition root can choose the implementation
 /// without making the whole backend generic.
 pub trait RemoteExecutor: Send + Sync + 'static {
-    /// Confirms that an absolute path is a directory and returns its resolved spelling.
+    /// Confirms that a directory exists and can be listed. `path` is what a person entered: absolute,
+    /// or below the home directory when it starts with `~`.
+    ///
+    /// Returns the path as entered where possible, so a link such as `current` keeps following its
+    /// target instead of being pinned to where it led on the day the project was added.
     fn resolve_directory<'a>(
         &'a self,
         connection_id: &'a RemoteConnectionId,
-        path: &'a RemotePath,
+        path: &'a str,
     ) -> RemoteFuture<'a, RemotePath>;
+
+    /// Lists the directories below any directory of the server whose names start with a prefix.
+    fn browse_directories<'a>(
+        &'a self,
+        connection_id: &'a RemoteConnectionId,
+        path: &'a str,
+        name_prefix: &'a str,
+    ) -> RemoteFuture<'a, BrowsedDirectory>;
+
+    /// Looks for project directories in the usual places of the server, within a few seconds.
+    fn find_projects<'a>(
+        &'a self,
+        connection_id: &'a RemoteConnectionId,
+    ) -> RemoteFuture<'a, FoundProjects>;
 
     /// Lists the immediate entries of one project directory.
     fn list_directory<'a>(
@@ -119,6 +137,25 @@ pub trait RemoteExecutor: Send + Sync + 'static {
         workspace: &'a RemoteWorkspace,
         query: &'a RemoteSearchQuery,
     ) -> RemoteFuture<'a, RemoteSearchResults>;
+}
+
+/// Directories to choose a project from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowsedDirectory {
+    /// The directory that was listed.
+    pub path: RemotePath,
+    /// Names, each with whether the login user may list it.
+    pub directories: Vec<(String, bool)>,
+    /// Matching directories the server left out.
+    pub omitted: u64,
+}
+
+/// Directories that look like projects, nearest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundProjects {
+    pub paths: Vec<RemotePath>,
+    /// The search ended early, so there may be more.
+    pub incomplete: bool,
 }
 
 /// The immediate entries of one directory on a server.
@@ -168,10 +205,10 @@ pub struct RemoteSearchQuery {
     pub max_matches: usize,
 }
 
-/// Selects file and directory names or file contents.
+/// Selects file paths or file contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteSearchTarget {
-    Names,
+    Files,
     Contents,
 }
 
@@ -190,9 +227,6 @@ pub enum RemoteSearchMatch {
     File {
         path: String,
     },
-    Directory {
-        path: String,
-    },
     /// A matching line; `line` counts from one.
     Line {
         path: String,
@@ -206,6 +240,8 @@ pub enum RemoteSearchMatch {
 pub enum RemoteExecutionError {
     #[error("remote connection is not available")]
     Disconnected,
+    #[error("remote path is not usable: {0}")]
+    InvalidPath(String),
     #[error("remote path was not found")]
     NotFound,
     #[error("remote path is not a directory")]

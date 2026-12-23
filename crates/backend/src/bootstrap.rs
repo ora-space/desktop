@@ -7,6 +7,7 @@ use crate::native_session::NativeSessions;
 use crate::plugin::{PluginApi, Plugins};
 use crate::project::ProjectApi;
 use crate::remote_connection::{RemoteConnectionSetup, RemoteConnections};
+use crate::remote_project::RemoteProjects;
 use crate::scheduled_task::{ScheduledTaskApi, ScheduledTaskSetup};
 use crate::session::Sessions;
 use crate::settings::Settings;
@@ -140,6 +141,11 @@ impl Backend {
         )
     }
 
+    /// Provides creating, browsing and reading projects on servers over the given connections.
+    pub fn remote_projects(&self, connections: RemoteConnections) -> RemoteProjects {
+        RemoteProjects::new(self.projects(), self.workspaces(), connections)
+    }
+
     /// Runs the production composition with an optional instance-local inactivity schedule.
     fn open_with_prompt_inactivity_windows(
         paths: BackendPaths,
@@ -248,7 +254,7 @@ impl Backend {
                 skills_root: skills_root.clone(),
                 skill_revision: skill_revision.clone(),
                 relative_path_base: relative_path_base.clone(),
-                agent_directories,
+                agent_directories: agent_directories.clone(),
                 sessions_root: sessions_root.clone(),
                 scheduler: scheduler.clone(),
                 app_events: app_events.publisher(),
@@ -392,6 +398,7 @@ impl Backend {
                 pool.clone(),
                 sessions_root,
                 relative_path_base.clone(),
+                agent_directories,
                 clock,
                 git_cleanup.clone(),
             )),

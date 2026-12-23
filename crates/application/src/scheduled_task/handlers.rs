@@ -584,7 +584,7 @@ where
         .filter(ora_domain::Workspace::is_admissible)
         .ok_or(ApplicationError::ScheduledTaskRequiresGitProject)?;
     let WorkspaceLocation::LocalFilesystem { path } = workspace.location else {
-        return Err(ApplicationError::ScheduledTaskRequiresGitProject);
+        return Err(ApplicationError::WorkspaceLocationUnsupported);
     };
     target_validator
         .resolve_default_branch(std::path::Path::new(&path))
@@ -622,7 +622,7 @@ where
         .filter(ora_domain::Workspace::is_admissible)
         .ok_or(ApplicationError::ScheduledTaskRequiresGitProject)?;
     let WorkspaceLocation::LocalFilesystem { path } = workspace.location else {
-        return Err(ApplicationError::ScheduledTaskRequiresGitProject);
+        return Err(ApplicationError::WorkspaceLocationUnsupported);
     };
     target_validator
         .validate_git_worktree_target(std::path::Path::new(&path))

@@ -36,10 +36,11 @@ mod git_capability_tests;
 mod local_directory;
 
 pub(crate) use agent_directory::AgentDirectories;
+pub(crate) use execution::location_unsupported;
 pub use execution::{
-    RemoteDirectory, RemoteEntry, RemoteEntryKind, RemoteExecutionError, RemoteExecutor,
-    RemoteFuture, RemoteSearchMatch, RemoteSearchQuery, RemoteSearchResults, RemoteSearchTarget,
-    RemoteTextFile, RemoteWorkspace, WorkspaceExecution,
+    BrowsedDirectory, FoundProjects, RemoteDirectory, RemoteEntry, RemoteEntryKind,
+    RemoteExecutionError, RemoteExecutor, RemoteFuture, RemoteSearchMatch, RemoteSearchQuery,
+    RemoteSearchResults, RemoteSearchTarget, RemoteTextFile, RemoteWorkspace, WorkspaceExecution,
 };
 use git_capability::{probe_workspace_git, require_workspace_git};
 pub(crate) use local_directory::{LocalDirectory, probe_local_directory};
@@ -225,6 +226,14 @@ impl WorkspaceApi {
     /// Returns where one Workspace's files live and its commands run.
     pub fn execution(&self, workspace_id: &str) -> Result<WorkspaceExecution, BackendError> {
         crate::task::workspace_execution(&self.pool, &WorkspaceId::new(workspace_id))
+    }
+
+    /// Returns where the files of a project's main Workspace live.
+    pub(crate) fn project_execution(
+        &self,
+        project_id: &str,
+    ) -> Result<WorkspaceExecution, BackendError> {
+        crate::task::project_execution(&self.pool, &ora_domain::ProjectId::new(project_id))
     }
 
     /// Resolves the local directory backing one Workspace for host integrations.
@@ -627,9 +636,14 @@ fn probe_directory(
                 },
             }
         }
-        WorkspaceLocation::Ssh { .. } | WorkspaceLocation::RemoteTarget { .. } => {
-            WorkspaceDirectory::Remote
-        }
+        WorkspaceLocation::Ssh {
+            connection_id,
+            path,
+        } => WorkspaceDirectory::Ssh {
+            connection_id: connection_id.to_string(),
+            path: path.to_string(),
+        },
+        WorkspaceLocation::RemoteTarget { .. } => WorkspaceDirectory::Remote,
     }
 }
 

@@ -19,6 +19,23 @@ pub struct WorkspaceEntry {
     pub path: String,
     pub kind: WorkspaceEntryKind,
     pub is_symbolic_link: bool,
+    /// Why the entry is shown but cannot be opened; absent when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<WorkspaceEntryProblem>,
+}
+
+/// Explains an entry that must not look like an empty directory or an empty file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "file-system.ts")]
+pub enum WorkspaceEntryProblem {
+    /// The account that reads the project may not look inside.
+    NoPermission,
+    /// A symbolic link that leads outside the project.
+    OutsideProject,
+    /// A broken link, or something that is neither a file nor a directory.
+    NotOpenable,
 }
 
 /// Requests one immediate directory inside a task's managed worktree.
@@ -39,6 +56,10 @@ pub struct ListWorkspaceDirectoryRequest {
 pub struct ListWorkspaceDirectoryResponse {
     pub path: String,
     pub entries: Vec<WorkspaceEntry>,
+    /// How many entries were left out; absent when the listing is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub omitted: Option<u32>,
 }
 
 /// Identifies one text file inside a task's managed worktree.
@@ -263,6 +284,7 @@ pub struct WorkspaceFileEventBatch {
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     WorkspaceEntryKind::export(config)?;
     WorkspaceEntry::export(config)?;
+    WorkspaceEntryProblem::export(config)?;
     ListWorkspaceDirectoryRequest::export(config)?;
     ListWorkspaceDirectoryResponse::export(config)?;
     ReadWorkspaceFileRequest::export(config)?;

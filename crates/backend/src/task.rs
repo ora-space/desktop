@@ -346,7 +346,7 @@ impl TaskApi {
                 project_id: project_id.to_string(),
             })?;
         let WorkspaceLocation::LocalFilesystem { path } = workspace.location else {
-            return Err(ApplicationError::TaskWorktreeRootUnavailable);
+            return Err(ApplicationError::WorkspaceLocationUnsupported);
         };
         absolute_project_root(PathBuf::from(path), &self.relative_path_base)
             .map_err(|_| ApplicationError::TaskWorktreeRootUnavailable)
@@ -476,6 +476,18 @@ pub(crate) fn resolve_project_cwd(
         .map_err(|_| workspace_unavailable())?
         .ok_or_else(workspace_unavailable)?;
     local_project_root(workspace.location, relative_path_base)
+}
+
+/// Loads where the files of a project's main Workspace live and its commands run.
+pub(crate) fn project_execution(
+    pool: &RepositoryPool,
+    project_id: &ProjectId,
+) -> Result<WorkspaceExecution, BackendError> {
+    let workspace = SqliteWorkspaceRepository::new(pool.clone())
+        .find_main_workspace(project_id)
+        .map_err(workspace_unavailable_with)?
+        .ok_or_else(workspace_unavailable)?;
+    WorkspaceExecution::from_location(workspace.location)
 }
 
 /// Resolves a Workspace location to an existing local directory.

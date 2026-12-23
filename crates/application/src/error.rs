@@ -92,6 +92,9 @@ pub enum ApplicationError {
         #[source]
         source: RepositoryError,
     },
+    /// The project is on a server and the operation only exists for projects on this computer.
+    #[error("operation is not supported for this workspace location")]
+    WorkspaceLocationUnsupported,
     #[error("worktree mode requires a Git repository")]
     TaskWorktreeRequiresGitRepository,
     #[error("worktree mode requires a base branch")]
@@ -560,6 +563,7 @@ impl PartialEq for ApplicationError {
             | (AgentDefinitionNameBlank, AgentDefinitionNameBlank)
             | (AgentImportInvalid, AgentImportInvalid)
             | (AgentImportDecisionMissing, AgentImportDecisionMissing)
+            | (WorkspaceLocationUnsupported, WorkspaceLocationUnsupported)
             | (TaskWorktreeRequiresGitRepository, TaskWorktreeRequiresGitRepository)
             | (TaskWorktreeRootUnavailable, TaskWorktreeRootUnavailable)
             | (WorkflowNameBlank, WorkflowNameBlank)

@@ -124,6 +124,12 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       setLogin: (request, options) => executeOperation("setRemoteLogin", request, transport, options),
       test: (request, options) => executeOperation("testRemoteConnection", request, transport, options),
     },
+    remoteProject: {
+      create: (request, options) => executeOperation("createRemoteProject", request, transport, options),
+      find: (request, options) => executeOperation("findRemoteProjects", request, transport, options),
+      listDirectories: (request, options) => executeOperation("listRemoteDirectories", request, transport, options),
+      openWorkspace: (request, options) => executeOperation("openRemoteWorkspace", request, transport, options),
+    },
     runtimeLogLevel: {
       get: (request, options) => executeOperation("getRuntimeLogLevel", request, transport, options),
       set: (request, options) => executeOperation("setRuntimeLogLevel", request, transport, options),

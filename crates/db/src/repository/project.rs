@@ -28,6 +28,18 @@ impl ProjectRepository for SqliteProjectRepository {
         self.pool
             .with_connection_mut(|connection| {
                 let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
+                // Checked under the write lock: a connection is only deleted while nothing uses it,
+                // so a project must not appear for one that was deleted a moment ago.
+                if let WorkspaceLocation::Ssh { connection_id, .. } = &main_workspace_location {
+                    let exists: bool = transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM remote_connections WHERE id = ?1 AND is_deleted = 0)",
+                        params![connection_id.as_ref()],
+                        |row| row.get(0),
+                    )?;
+                    if !exists {
+                        return Err(crate::DatabaseError::RemoteConnectionMissing);
+                    }
+                }
                 transaction.execute(
                     "INSERT INTO projects (id, name, repository_kind, repository_url, default_branch, created_at, updated_at, is_deleted)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

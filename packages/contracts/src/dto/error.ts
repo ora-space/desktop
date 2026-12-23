@@ -136,6 +136,13 @@ export type ContractError =
       "params": EmptyErrorParams;
     }
     | { "code": "file_system_path_already_exists"; "params": EmptyErrorParams }
+    | {
+      "code": "file_system_path_outside_workspace";
+      "params": EmptyErrorParams;
+    }
+    | { "code": "file_system_file_too_large"; "params": EmptyErrorParams }
+    | { "code": "file_system_file_not_text"; "params": EmptyErrorParams }
+    | { "code": "remote_connection_unavailable"; "params": EmptyErrorParams }
     | { "code": "worktree_root_not_absolute"; "params": EmptyErrorParams }
     | { "code": "worktree_root_not_directory"; "params": EmptyErrorParams }
     | { "code": "open_location_failed"; "params": OpenLocationFailedParams }
@@ -494,6 +501,10 @@ export type PublicError =
   | { "code": "file_system_path_not_found"; "params": EmptyErrorParams }
   | { "code": "file_system_path_permission_denied"; "params": EmptyErrorParams }
   | { "code": "file_system_path_already_exists"; "params": EmptyErrorParams }
+  | { "code": "file_system_path_outside_workspace"; "params": EmptyErrorParams }
+  | { "code": "file_system_file_too_large"; "params": EmptyErrorParams }
+  | { "code": "file_system_file_not_text"; "params": EmptyErrorParams }
+  | { "code": "remote_connection_unavailable"; "params": EmptyErrorParams }
   | { "code": "worktree_root_not_absolute"; "params": EmptyErrorParams }
   | { "code": "worktree_root_not_directory"; "params": EmptyErrorParams }
   | { "code": "open_location_failed"; "params": OpenLocationFailedParams }

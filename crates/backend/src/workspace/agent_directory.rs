@@ -2,6 +2,8 @@
 
 use crate::BackendError;
 use ora_domain::WorkspaceId;
+use ora_logging::ora_info;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 /// Owns one local directory per remote Workspace.
@@ -30,6 +32,23 @@ impl AgentDirectories {
             BackendError::internal("failed to create the agent working directory", source)
         })?;
         Ok(directory)
+    }
+
+    /// Removes a deleted Workspace's directory if it is empty, and otherwise returns where it is.
+    ///
+    /// Files in it were written there by an Agent by mistake, or belong to it; Ora cannot tell
+    /// whether the user still wants them. `remove_dir` refuses a directory with content by itself,
+    /// so nothing written at the last moment can be lost.
+    pub(crate) fn remove_if_empty(&self, workspace_id: &WorkspaceId) -> Option<PathBuf> {
+        let directory = self.root.join(workspace_id.as_ref());
+        match std::fs::remove_dir(&directory) {
+            Ok(()) => None,
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => {
+                ora_info!(path = %directory.display(), reason = %error, "agent directory was kept");
+                Some(directory)
+            }
+        }
     }
 }
 
@@ -69,6 +88,27 @@ mod tests {
                 .ensure(&WorkspaceId::new("workspace-2"))
                 .expect("create second agent directory"),
             directory,
+        );
+    }
+
+    /// Deleting a Workspace takes its empty directory along and leaves files where they are.
+    #[test]
+    fn only_an_empty_agent_directory_is_removed() {
+        let temporary = TempDir::new().expect("create application directory");
+        let directories = AgentDirectories::new(temporary.path().join("agents"));
+        let [empty, used, never_started] = ["empty", "used", "never-started"].map(WorkspaceId::new);
+        let empty_directory = directories.ensure(&empty).expect("create empty");
+        let used_directory = directories.ensure(&used).expect("create used");
+        std::fs::write(used_directory.join("note"), "kept").expect("write note");
+
+        assert_eq!(
+            [&empty, &used, &never_started].map(|id| directories.remove_if_empty(id)),
+            [None, Some(used_directory.clone()), None],
+        );
+        assert!(!empty_directory.exists());
+        assert_eq!(
+            std::fs::read_to_string(used_directory.join("note")).expect("read note"),
+            "kept",
         );
     }
 }

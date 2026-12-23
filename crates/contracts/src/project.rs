@@ -114,6 +114,11 @@ pub struct DeleteProjectRequest {
 #[ts(export_to = "project.ts")]
 pub struct DeleteProjectResponse {
     pub project_id: String,
+    /// Where files an Agent left on this computer remain, for a project on a server. Ora does not
+    /// know whether they matter, so it keeps them and says where they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kept_agent_directory: Option<String>,
 }
 
 /// Exports every TypeScript binding declared in this module into the target directory.
@@ -261,8 +266,16 @@ mod tests {
         assert_serialized_json(
             &DeleteProjectResponse {
                 project_id: "project-1".to_string(),
+                kept_agent_directory: None,
             },
             json!({ "projectId": "project-1" }),
+        );
+        assert_serialized_json(
+            &DeleteProjectResponse {
+                project_id: "project-1".to_string(),
+                kept_agent_directory: Some("/data/agent".to_string()),
+            },
+            json!({ "projectId": "project-1", "keptAgentDirectory": "/data/agent" }),
         );
     }
 
