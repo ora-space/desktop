@@ -1,7 +1,11 @@
 import { act, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatToolCall } from "@ora/chat";
-import type { RemoteCall, RemoteOperation } from "@ora/contracts";
+import type {
+  RemoteCall,
+  RemoteOperation,
+  RemoteSkillState,
+} from "@ora/contracts";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { appI18n } from "../../i18n/i18n-instance";
 import { presentRemoteCalls } from "./remote-call";
@@ -133,6 +137,34 @@ describe("cards of calls on a server", () => {
     expect(screen.getByText(/执行中/)).toBeVisible();
   });
 
+  it.each<[RemoteSkillState, string | null]>([
+    [{ kind: "ready", directory: "/home/a/.ora-remote/skills/1" }, null],
+    [{ kind: "loading" }, "正在上传到服务器"],
+    [{ kind: "removed" }, "没有加载：这个 Skill 已卸载"],
+    [
+      { kind: "notOffered", reason: "outside_link" },
+      "没有加载：目录里有指向目录外的链接",
+    ],
+    [{ kind: "unreadable", detail: "denied" }, "没有加载：读不了本机上的文件"],
+    [{ kind: "uploadFailed", detail: "disk full" }, "上传失败"],
+  ])("says what became of a skill: %o", (state, outcome) => {
+    const skill = { id: "id-1", name: "notes", state };
+    expect(show(card({ tool: "loadSkill", skill })).outcome).toBe(outcome);
+  });
+
+  it("does not call a skill failed that waits for the connection", () => {
+    const skill = {
+      id: "id-1",
+      name: "notes",
+      state: { kind: "notLoaded" },
+    } as const;
+    const call = { tool: "loadSkill", skill, refusal: "disconnected" } as const;
+    expect(show(card(call, { status: "failed" })).outcome).toBe(
+      "没有加载：连不上服务器",
+    );
+    expect(screen.queryByText(/失败/)).toBeNull();
+  });
+
   it("marks only the agent's own tools as local", () => {
     const local = card({}, { metadata: { "ora/local-call": true } });
     expect(show(local).machine).toBe("本机");
@@ -150,5 +182,37 @@ describe("cards of calls on a server", () => {
     );
     expect(JSON.stringify(items)).not.toContain("call-2");
     expect(items).toHaveLength(1);
+  });
+
+  it("gives every load of a skill its own card between files that were read", () => {
+    const read = (id: string, call: Partial<RemoteCall>) =>
+      card(call, { id, toolKind: "read" });
+    const skill = {
+      id: "id-1",
+      name: "notes",
+      state: { kind: "ready", directory: "/home/a/skills/1" },
+    } as const;
+    const items = buildTurnDisplayItems(
+      [
+        read("load-1", { tool: "loadSkill", skill }),
+        read("load-2", { tool: "loadSkill", skill }),
+        read("file-1", { tool: "read" }),
+        read("file-2", { tool: "read" }),
+      ],
+      "streaming",
+    );
+    expect(items).toMatchObject([
+      {
+        kind: "activityPhase",
+        items: [
+          { kind: "toolCall", id: "load-1" },
+          { kind: "toolCall", id: "load-2" },
+          {
+            kind: "activityGroup",
+            items: [{ id: "file-1" }, { id: "file-2" }],
+          },
+        ],
+      },
+    ]);
   });
 });
