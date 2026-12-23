@@ -46,5 +46,6 @@ Ora 直接从存储位置把已安装的 Available Skill 交付给会话，不�
 - 本地 Skill 位于 `<数据根目录>/atoms/skills/<name>/SKILL.md`，插件 Skill 位于 `<Ora 主目录>/plugins/installed/<namespace>/<name>/<version>/assets/<skill>/SKILL.md`。同名 Available Skill 按各自的 `SKILL.md` 路径区分并并列呈现。
 - `ora-agent-runtime` 会在活跃会话的第一条用户 prompt 中注入全量 `<available_skills>`（名称、描述和平台原生 `SKILL.md` 绝对路径，若有前导 `/命令` 文本块则放在其后），并在冷启动 `session/load`、重新打开已停止会话或 Agent 报告压缩后重发全量；会话中途安装、升级、改名或卸载 Skill 时，下一条 prompt 只附按路径比较的 `<available_skills_update>` 增量，不打断进行中的回合，也不重启 Agent。
 - 从输入框 `/` 菜单选中的 Skill 会在正文的 `$name` 之外保留目录 ID。发送请求用 `selectedSkills` 按提及顺序携带这些选择，后端在发给 Agent 的内容末尾追加 `<selected_skills>`，写明每个 Skill 当前的 `SKILL.md` 路径，因此同名 Skill 不会混淆。这份内容里选中的提及写成 `[skill 1: name]` 而不是 `$name`，路径用同样的标记对应，因为 Codex 会先用自己的 Skill 目录展开 `$name`，从而执行那里的同名 Skill。出于同样的原因，切换 Agent 或重建会话时附上的历史转录会把目录中的 Skill 写成 `[skill: name]`，代码里的也会改写，因为 Codex 同样会展开代码中的 `$name`。历史记录和聊天界面仍只有用户自己的原文。选中的 Skill 已卸载或包已损坏时，整条消息以 `selected_skill_unavailable` 拒绝并退回输入框，不会改用同名 Skill。手打的 `$name` 不带选择，按普通文本发送。
+- 项目在服务器上时，清单只有编号、名称和描述，没有本机路径，增量按编号比较；Agent 用工具按编号加载，也不传入下面的可读目录。见[服务器项目的工具](remote-tools.zh.md#skill)。
 - 当 Agent 声明 `sessionCapabilities.additionalDirectories` 时，`session/new` 与 `session/load` 还会传入这两个稳定的可读存储根目录以及 `_meta["ora/skillDirectories"]`。
 - 工作流 Agent 节点的 Skill 绑定只冻结 `{ node_id, skill_id, invocation_name }`，并在节点派发时实时解析正式存储中的 `SKILL.md` 路径作为"必须调用"，不是节点级允许列表。
