@@ -2,13 +2,15 @@
 
 mod card;
 mod follow_up;
+mod missed;
 mod operation_view;
 mod starter;
 #[cfg(test)]
 mod tests;
 mod view;
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use agent_client_protocol_schema::v1::{
     ContentBlock, HttpHeader, McpServer, McpServerHttp, Meta, TextContent,
@@ -16,26 +18,33 @@ use agent_client_protocol_schema::v1::{
 use ora_agent_runtime::{
     HostCallSink, HostNews, HostToolNames, HostTools, PromptEndCause, RuntimeError, TurnOrigin,
 };
+use ora_application::Clock as _;
 use ora_contracts::{
-    AppEvent, EmptyErrorParams, LOCAL_CALL_META_KEY, PublicError, REMOTE_NEWS_META_KEY, RemoteNews,
+    AppEvent, EmptyErrorParams, LOCAL_CALL_META_KEY, PublicError, REMOTE_NEWS_META_KEY,
+    RemoteMissedCall as MissedCallView, RemoteNews, RemoteNewsTopic,
 };
 use ora_db::RepositoryPool;
-use ora_domain::{RemoteConnectionId, SessionId, WorkspaceId};
+use ora_domain::{RemoteConnectionId, RemoteMissedCall, SessionId, WorkspaceId};
 use ora_logging::ora_warn;
-use ora_remote::HelperLink;
+use ora_remote::{ConnectionStatus, HelperLink};
 use ora_remote_protocol::RemotePath;
-use ora_remote_tools::{NewsItem, Occasion, SERVER_NAME, Servers, SessionSpec, Tool, ToolServer};
+use ora_remote_tools::{
+    CallRefusal, CallReport, CallSubject, NewsItem, NewsTopic, Occasion, Owed, SERVER_NAME,
+    Servers, SessionSpec, Standing, Tool, ToolServer,
+};
 use tokio::sync::OnceCell;
 
 use crate::agent_runtime::LateRuntimeHandle;
 use crate::app_event::AppEventPublisher;
+use crate::clock::SystemClock;
 use crate::remote_connection::RemoteConnections;
 use crate::repository_work::spawn_repository_work;
 use crate::task::workspace_execution;
 use crate::workspace::WorkspaceExecution;
 use crate::{BackendError, ErrorClassification};
-use card::TurnCards;
+use card::{TurnCards, remote_tool};
 use follow_up::FollowUps;
+use missed::{MissedCalls, missed_call};
 use operation_view::operation_view;
 use starter::RuntimeTurns;
 
@@ -66,16 +75,49 @@ struct Inner {
     follow_ups: OnceLock<FollowUps>,
     events: AppEventPublisher,
     runtime: LateRuntimeHandle,
+    last_usable: LastUsable,
     /// Started by the first session that needs it.
     server: OnceCell<ToolServer<SavedServers>>,
 }
 
+/// The count of the person's turns when each server could last be used. If it is still the same
+/// when a connection is up again, nobody had to help.
+#[derive(Clone, Default)]
+struct LastUsable(Arc<Mutex<HashMap<RemoteConnectionId, u64>>>);
+
+impl LastUsable {
+    /// Zero, like the count itself, for a server that could not be used since Ora was started.
+    fn get(&self, id: &RemoteConnectionId) -> u64 {
+        self.counts().get(id).copied().unwrap_or_default()
+    }
+
+    /// Stores the present count and returns the one before.
+    fn replace(&self, id: &RemoteConnectionId, turns: u64) -> u64 {
+        self.counts().insert(id.clone(), turns).unwrap_or_default()
+    }
+
+    fn counts(&self) -> MutexGuard<'_, HashMap<RemoteConnectionId, u64>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// How often it was the person's turn so far. A connection that is gone has none.
+async fn person_turns(connections: &RemoteConnections, id: &RemoteConnectionId) -> u64 {
+    match connections.status(id).await {
+        Ok(status) => status.borrow().person_turns,
+        Err(_) => 0,
+    }
+}
+
 /// The saved connections as the tools see them.
-struct SavedServers(RemoteConnections);
+struct SavedServers {
+    connections: RemoteConnections,
+    last_usable: LastUsable,
+}
 
 impl Servers for SavedServers {
     async fn name(&self, id: &RemoteConnectionId) -> String {
-        match self.0.get(id.as_ref()).await {
+        match self.connections.get(id.as_ref()).await {
             Ok(connection) => connection.name,
             // The session may outlive its connection for a moment while both are deleted.
             Err(_) => "deleted server".to_owned(),
@@ -83,7 +125,14 @@ impl Servers for SavedServers {
     }
 
     fn link(&self, id: &RemoteConnectionId) -> Option<HelperLink> {
-        self.0.link(id)
+        self.connections.link(id)
+    }
+
+    async fn standing(&self, id: &RemoteConnectionId) -> Standing {
+        match self.connections.status(id).await {
+            Ok(status) => Standing::of(&status.borrow(), self.last_usable.get(id)),
+            Err(_) => Standing::of(&ConnectionStatus::default(), 0),
+        }
     }
 }
 
@@ -115,16 +164,54 @@ impl RemoteAgents {
             follow_ups: OnceLock::new(),
             events,
             runtime,
+            last_usable: LastUsable::default(),
             server: OnceCell::new(),
         }))
     }
 
     /// Hands over the application's connections once they are open.
     pub(crate) fn attach(&self, connections: RemoteConnections) {
-        let turns = RuntimeTurns(self.0.runtime.clone());
-        let follow_ups = FollowUps::new(connections.operations().clone(), turns);
+        let operations = connections.operations().clone();
+        let turns = RuntimeTurns {
+            runtime: self.0.runtime.clone(),
+            operations: operations.clone(),
+        };
+        let missed = MissedCalls::new(self.0.pool.clone());
+        let follow_ups = FollowUps::new(operations, missed, turns);
         let _ = self.0.follow_ups.set(follow_ups);
         let _ = self.0.connections.set(connections);
+    }
+
+    /// Remembers a call that was not carried out for want of a connection, until the agent has
+    /// made it or knows that it can.
+    fn note(&self, session: &SessionId, connection: &RemoteConnectionId, report: &CallReport) {
+        let (Some(follow_ups), Some(end)) = (self.0.follow_ups.get(), &report.end) else {
+            return;
+        };
+        // What became of an operation is told anyway.
+        if matches!(report.subject, CallSubject::Operation { .. }) {
+            return;
+        }
+        let key = report.key();
+        let is_changed = match end.refusal {
+            Some(CallRefusal::Disconnected | CallRefusal::Checking) => {
+                let call = RemoteMissedCall {
+                    key,
+                    connection_id: connection.clone(),
+                    tool: report.tool.name().to_owned(),
+                    subject: report.subject.summary(),
+                    missed_at: SystemClock.now_timestamp_millis(),
+                };
+                follow_ups.missed(session, call, end.resumes);
+                true
+            }
+            Some(CallRefusal::UnknownOutcomes | CallRefusal::Stopped | CallRefusal::Rejected)
+            | None => follow_ups.made(session, &key),
+        };
+        if is_changed {
+            let (follow_ups, session) = (follow_ups.clone(), session.clone());
+            tokio::spawn(async move { follow_ups.settle_missed(&session).await });
+        }
     }
 
     async fn server(&self) -> Result<&ToolServer<SavedServers>, BackendError> {
@@ -135,7 +222,10 @@ impl RemoteAgents {
             .server
             .get_or_try_init(|| {
                 ToolServer::start(
-                    SavedServers(connections.clone()),
+                    SavedServers {
+                        connections: connections.clone(),
+                        last_usable: self.0.last_usable.clone(),
+                    },
                     connections.operations().clone(),
                 )
             })
@@ -189,8 +279,13 @@ impl HostTools for RemoteAgents {
         calls: HostCallSink,
     ) -> Option<HostToolNames> {
         let cards = TurnCards::new(calls);
-        let reports = Arc::new(move |report| cards.show(&report));
         let server = self.0.server.get()?;
+        let connection = server.connection(session)?;
+        let (this, of) = (self.clone(), session.clone());
+        let reports = Arc::new(move |report| {
+            cards.show(&report);
+            this.note(&of, &connection, &report);
+        });
         if !server.begin_turn(session, turn.to_owned(), reports) {
             return None;
         }
@@ -207,16 +302,35 @@ impl HostTools for RemoteAgents {
 
     async fn news(&self, session: &SessionId, turn: &str) -> Option<HostNews> {
         let (server, follow_ups) = (self.0.server.get()?, self.0.follow_ups.get()?);
-        let (origin, again) = follow_ups.message(session);
-        let occasion = match origin {
+        let unsaid = follow_ups.unsaid(session).await;
+        let occasion = match unsaid.origin {
             TurnOrigin::Message => Occasion::Message,
             TurnOrigin::Host => Occasion::NewsOnly,
         };
-        let news = server.news(session, &again, occasion).await?;
-        let finished = news.items.iter().map(|item| &item.operation);
-        let finished = finished.filter(|operation| operation.outcome().is_some());
+        let owed = Owed {
+            again: unsaid.again,
+            missed: unsaid.missed.iter().filter_map(missed_call).collect(),
+        };
+        let news = server.news(session, owed, occasion).await?;
+        let finished = news.items.iter().filter_map(|item| match &item.topic {
+            NewsTopic::Operation { operation, .. } if operation.outcome().is_some() => {
+                Some(operation)
+            }
+            _ => None,
+        });
         let told = finished.clone().map(|operation| operation.id.clone());
-        follow_ups.carries(session, turn, told.collect());
+        // As long as the server cannot be used, the agent still has to hear when it can.
+        let can_make_up = news
+            .items
+            .iter()
+            .any(|item| matches!(item.topic, NewsTopic::Missed { usable: true, .. }));
+        let missed = unsaid.missed.into_iter().filter(|_| can_make_up);
+        follow_ups.carries(
+            session,
+            turn,
+            told.collect(),
+            missed.map(|call| call.key).collect(),
+        );
         // The agent may write and run commands as soon as it can read about unknown outcomes. All
         // others count as told when the turn has ended well.
         let unknown = finished.filter(|operation| operation.is_unknown());
@@ -270,10 +384,25 @@ impl HostTools for RemoteAgents {
 
 /// One piece of news as the conversation keeps it.
 fn news_block(server: &str, item: NewsItem) -> ContentBlock {
+    let topic = match item.topic {
+        NewsTopic::Operation { operation, output } => RemoteNewsTopic::Operation {
+            operation: operation_view(&operation),
+            output,
+        },
+        NewsTopic::Missed { calls, usable } => RemoteNewsTopic::MissedCalls {
+            calls: calls
+                .into_iter()
+                .map(|call| MissedCallView {
+                    tool: remote_tool(call.tool),
+                    subject: call.subject,
+                })
+                .collect(),
+            usable,
+        },
+    };
     let news = RemoteNews {
         server: server.to_owned(),
-        operation: operation_view(&item.operation),
-        output: item.output,
+        topic,
     };
     let mut meta = Meta::new();
     if let Ok(news) = serde_json::to_value(news) {

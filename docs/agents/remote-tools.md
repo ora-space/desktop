@@ -91,7 +91,8 @@ In these cases nothing begins until the user sends a message or chooses "Let the
 - after Ora was restarted or the Agent crashed;
 - the user stopped the latest turn;
 - the last turn Ora began has failed;
-- the Agent has not been told yet that the outcome of an operation is unknown.
+- the Agent has not been told yet that the outcome of an operation is unknown;
+- the connection was lost and did not come back without the user (see the next section).
 
 A command that the user asked to stop never leads to a turn; it only comes along with the next message. One that the Agent asked to stop is delivered as usual.
 
@@ -103,12 +104,32 @@ Ora announces a turn it begins with the `session_turn_started` event, which has 
 
 A turn of a server project has to be stopped with `cancelSessionPrompt`. Only closing the event stream counts as a lost window, and commands go on.
 
+## While the server cannot be used
+
+The tools stay. An answer says that nothing was executed, why, and who has to act. It also reminds the Agent not to retry over and over, and that a file with the same path on this computer is another file that must not be changed instead. A call never starts a login and never asks the user anything; if Ora is connecting again, it makes Ora try at once.
+
+| Connection                                             | Reading and searching | Writes and commands | Once it is back             |
+| ------------------------------------------------------ | --------------------- | ------------------- | --------------------------- |
+| Connected, earlier operations are being looked up      | as usual              | not executed        | depends on how it came back |
+| Connecting again                                       | wait about 10 seconds | not executed        | the Agent goes on by itself |
+| Connecting or preparing, because a project was opened  | wait about 10 seconds | not executed        | the Agent goes on by itself |
+| Connecting or preparing, because the user asked for it | wait about 10 seconds | not executed        | waits for the user          |
+| Waiting for input or a login, failed, or not connected | answered at once      | not executed        | waits for the user          |
+
+If looking up earlier operations keeps failing, both the answers and the chat give the reason.
+
+**Missed calls.** Ora remembers every call that was not carried out because the server could not be used, including reads and searches, which have no record of their own. Once the server can be used, one entry lists them for the Agent, which decides whether to make them again. Ora never repeats them.
+
+- A call is recognized by its tool and what it is about, not by its other arguments. One the Agent has made since is not brought up.
+- If nobody had to help between the failure and the recovery, Ora begins a turn; otherwise the user decides. This is read from the connection's `person_turns`, which changes whenever it becomes or stops being the user's turn.
+- Calls that were refused during the lookup count from the moment the connection was lost.
+- They are brought up until a turn that says they can be made again has ended well or was stopped by the user. They are kept in the table `remote_missed_calls`. After a restart they are still there, but wait for the user.
+
+**Unknown outcomes.** If nobody can prove what became of an operation, a warning at the end of the chat names it, the server and the reason, and leads to its card. The warning goes away once the Agent knows. It follows the record of operations and not an event, so it is still there after a restart. A command with an unknown outcome whose processes may be left is shown as possibly still running.
+
 ## When the tools cannot be offered
 
 The session does not start, because an Agent without the tools would work on this computer:
 
 - `remote_tools_unsupported`: the Agent does not support HTTP MCP.
 - `remote_tools_unavailable`: Ora could not serve the tools.
-
-A lost connection is different. The tools stay, and each answer says that the server cannot be
-reached.

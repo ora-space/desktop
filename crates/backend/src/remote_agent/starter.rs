@@ -1,14 +1,18 @@
-//! Turns of the agent runtime that begin without a message.
+//! The runtime and the connections, as following up uses them.
 
 use futures::future::BoxFuture;
 use ora_contracts::{EmptyErrorParams, PublicError};
-use ora_domain::SessionId;
+use ora_domain::{RemoteConnectionId, SessionId};
+use ora_remote_operations::{Availability, RemoteOperations};
 
-use super::follow_up::{StartError, StartTurn};
+use super::follow_up::{StartError, Surroundings};
 use crate::agent_runtime::LateRuntimeHandle;
 use crate::{BackendError, ErrorClassification};
 
-pub(super) struct RuntimeTurns(pub(super) LateRuntimeHandle);
+pub(super) struct RuntimeTurns {
+    pub(super) runtime: LateRuntimeHandle,
+    pub(super) operations: RemoteOperations,
+}
 
 fn busy() -> BackendError {
     BackendError::new(
@@ -36,13 +40,17 @@ impl From<StartError> for BackendError {
     }
 }
 
-impl StartTurn for RuntimeTurns {
+impl Surroundings for RuntimeTurns {
+    fn is_usable(&self, connection: &RemoteConnectionId) -> bool {
+        self.operations.availability(connection) == Availability::Ready
+    }
+
     fn start(
         &self,
         session: SessionId,
         admit: Box<dyn FnOnce() -> bool + Send + Sync>,
     ) -> BoxFuture<'static, Result<(), StartError>> {
-        let runtime = self.0.manager();
+        let runtime = self.runtime.manager();
         Box::pin(async move {
             // Ora is ending. The result stays on record.
             let Some(runtime) = runtime else {

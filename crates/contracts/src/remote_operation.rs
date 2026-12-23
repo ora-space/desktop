@@ -73,6 +73,9 @@ pub struct RemoteOperation {
     pub state: RemoteOperationState,
     /// Processes of the command that may still run after it has ended.
     pub processes: Vec<RemoteProcess>,
+    /// Something of the command may still run, whatever the state, and can be stopped.
+    #[serde(default)]
+    pub may_run: bool,
     /// Somebody asked for its end.
     pub stop: Option<RemoteStopRequest>,
     #[ts(type = "number")]
@@ -199,16 +202,45 @@ pub struct RemoteProcess {
     pub certain: bool,
 }
 
-/// What Ora told an agent about an operation it had started earlier.
+/// What Ora told an agent about its work on a server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "remote-operation.ts")]
 pub struct RemoteNews {
     pub server: String,
-    /// As it was when the message was sent.
-    pub operation: RemoteOperation,
-    /// The end of what the command has printed.
-    pub output: String,
+    pub topic: RemoteNewsTopic,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteNewsTopic {
+    Operation {
+        /// As it was when the message was sent.
+        operation: RemoteOperation,
+        /// The end of what the command has printed.
+        output: String,
+    },
+    /// Calls that were not carried out for want of a connection.
+    MissedCalls {
+        calls: Vec<RemoteMissedCall>,
+        /// The server could be used again when the message was sent.
+        usable: bool,
+    },
+}
+
+/// A call that was not carried out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteMissedCall {
+    pub tool: RemoteTool,
+    /// The path, pattern or command.
+    pub subject: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -222,6 +254,13 @@ pub struct ListRemoteOperationsRequest {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "remote-operation.ts")]
 pub struct ListRemoteOperationsResponse {
+    /// The name of the session's server. `None` if the session has not used it yet.
+    pub server: Option<String>,
+    /// Operations whose unknown outcome the agent has not been told.
+    pub untold_unknown: Vec<String>,
+    /// Why Ora cannot find out what became of earlier operations. It keeps trying, and until then
+    /// nothing is changed on the server.
+    pub check_problem: Option<String>,
     /// Everything the session's agent has started, the oldest first.
     pub operations: Vec<RemoteOperation>,
     /// The agent has results to get but does not go on until the user writes or says so.
@@ -256,6 +295,8 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RemoteStopRequester::export(config)?;
     RemoteProcess::export(config)?;
     RemoteNews::export(config)?;
+    RemoteNewsTopic::export(config)?;
+    RemoteMissedCall::export(config)?;
     ListRemoteOperationsRequest::export(config)?;
     ListRemoteOperationsResponse::export(config)?;
     ContinueRemoteSessionRequest::export(config)?;

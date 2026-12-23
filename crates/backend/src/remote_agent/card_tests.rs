@@ -67,6 +67,7 @@ fn end(text: &str) -> Option<CallEnd> {
     Some(CallEnd {
         is_error: false,
         refusal: None,
+        resumes: None,
         text: text.to_owned(),
     })
 }
@@ -177,6 +178,7 @@ fn waiting_updates_the_card_of_the_command() {
             },
             state: RemoteOperationState::Running,
             processes: Vec::new(),
+            may_run: true,
             stop: None,
             created_at: 1000,
             finished_at: Some(2000),
@@ -189,6 +191,7 @@ fn waiting_updates_the_card_of_the_command() {
         operation.state = RemoteOperationState::Exited {
             end: RemoteCommandEnd::Code(2),
         };
+        operation.may_run = false;
     }
     let waiting = RemoteCall {
         tool: RemoteTool::Wait,
@@ -225,6 +228,7 @@ fn a_refused_call_without_a_number_keeps_its_reason() {
         end: Some(CallEnd {
             is_error: true,
             refusal: Some(CallRefusal::Disconnected),
+            resumes: None,
             text: "for the agent".to_owned(),
         }),
         ..report("", Tool::Exec, run)

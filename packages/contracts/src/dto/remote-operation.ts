@@ -11,6 +11,19 @@ export type ListRemoteOperationsRequest = { sessionId: string };
 
 export type ListRemoteOperationsResponse = {
   /**
+   * The name of the session's server. `None` if the session has not used it yet.
+   */
+  server: string | null;
+  /**
+   * Operations whose unknown outcome the agent has not been told.
+   */
+  untoldUnknown: Array<string>;
+  /**
+   * Why Ora cannot find out what became of earlier operations. It keeps trying, and until then
+   * nothing is changed on the server.
+   */
+  checkProblem: string | null;
+  /**
    * Everything the session's agent has started, the oldest first.
    */
   operations: Array<RemoteOperation>;
@@ -49,10 +62,23 @@ export type RemoteCommandEnd = { "kind": "code"; "value": number } | {
 };
 
 /**
- * What Ora told an agent about an operation it had started earlier.
+ * A call that was not carried out.
  */
-export type RemoteNews = {
-  server: string;
+export type RemoteMissedCall = {
+  tool: RemoteTool;
+  /**
+   * The path, pattern or command.
+   */
+  subject: string;
+};
+
+/**
+ * What Ora told an agent about its work on a server.
+ */
+export type RemoteNews = { server: string; topic: RemoteNewsTopic };
+
+export type RemoteNewsTopic = {
+  "kind": "operation";
   /**
    * As it was when the message was sent.
    */
@@ -61,6 +87,13 @@ export type RemoteNews = {
    * The end of what the command has printed.
    */
   output: string;
+} | {
+  "kind": "missedCalls";
+  calls: Array<RemoteMissedCall>;
+  /**
+   * The server could be used again when the message was sent.
+   */
+  usable: boolean;
 };
 
 /**
@@ -78,6 +111,10 @@ export type RemoteOperation = {
    * Processes of the command that may still run after it has ended.
    */
   processes: Array<RemoteProcess>;
+  /**
+   * Something of the command may still run, whatever the state, and can be stopped.
+   */
+  mayRun: boolean;
   /**
    * Somebody asked for its end.
    */

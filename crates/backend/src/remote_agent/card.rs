@@ -129,7 +129,7 @@ impl Card {
     }
 }
 
-fn remote_tool(tool: Tool) -> RemoteTool {
+pub(super) fn remote_tool(tool: Tool) -> RemoteTool {
     match tool {
         Tool::Read => RemoteTool::Read,
         Tool::Search => RemoteTool::Search,

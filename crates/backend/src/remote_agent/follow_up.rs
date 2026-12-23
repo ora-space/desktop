@@ -10,15 +10,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::future::BoxFuture;
 use ora_agent_runtime::{PromptEndCause, TurnOrigin};
-use ora_domain::{RemoteStopRequester, SessionId};
+use ora_domain::{RemoteConnectionId, RemoteMissedCall, RemoteStopRequester, SessionId};
 use ora_logging::ora_warn;
 use ora_remote_operations::{Operation, RemoteOperations};
 use ora_remote_protocol::OperationId;
 
+use super::missed::{Missed, MissedCalls};
 use crate::BackendError;
 
-/// Begins turns without a message.
-pub(super) trait StartTurn: Send + Sync + 'static {
+/// What following up needs from the rest of Ora.
+pub(super) trait Surroundings: Send + Sync + 'static {
+    /// Whether writes and commands are accepted now.
+    fn is_usable(&self, connection: &RemoteConnectionId) -> bool;
+
     /// Resolves once the turn has been accepted; it then goes on whether or not anybody watches.
     /// `admit` is asked right before that and may still refuse.
     fn start(
@@ -41,7 +45,8 @@ pub(super) struct FollowUps(Arc<Inner>);
 
 struct Inner {
     operations: RemoteOperations,
-    turns: Box<dyn StartTurn>,
+    surroundings: Box<dyn Surroundings>,
+    missed: MissedCalls,
     sessions: Mutex<HashMap<SessionId, Follow>>,
 }
 
@@ -54,6 +59,7 @@ struct Follow {
     is_held: bool,
     /// Outcomes that went with a message which may not have arrived.
     unheard: Vec<OperationId>,
+    missed: Missed,
 }
 
 struct Turn {
@@ -61,6 +67,17 @@ struct Turn {
     origin: TurnOrigin,
     /// Finished operations its message told about.
     carried: Vec<OperationId>,
+    /// Keys of the calls it said can be made again.
+    carried_missed: Vec<String>,
+}
+
+/// What a turn's message must tell although nothing on record says so.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Unsaid {
+    pub(super) origin: TurnOrigin,
+    /// Operations that are on record as told.
+    pub(super) again: Vec<OperationId>,
+    pub(super) missed: Vec<RemoteMissedCall>,
 }
 
 impl Default for Follow {
@@ -72,6 +89,7 @@ impl Default for Follow {
             attempts: 0,
             is_held: true,
             unheard: Vec::new(),
+            missed: Missed::default(),
         }
     }
 }
@@ -102,6 +120,9 @@ impl Follow {
         ) || (turn.origin == TurnOrigin::Host && !has_arrived);
         if has_arrived {
             self.unheard.clear();
+            for key in &turn.carried_missed {
+                self.missed.remove(key);
+            }
             return turn.carried;
         }
         for id in turn.carried {
@@ -134,10 +155,15 @@ impl Follow {
 }
 
 impl FollowUps {
-    pub(super) fn new(operations: RemoteOperations, turns: impl StartTurn) -> Self {
+    pub(super) fn new(
+        operations: RemoteOperations,
+        missed: MissedCalls,
+        surroundings: impl Surroundings,
+    ) -> Self {
         Self(Arc::new(Inner {
             operations,
-            turns: Box::new(turns),
+            surroundings: Box::new(surroundings),
+            missed,
             sessions: Mutex::default(),
         }))
     }
@@ -161,26 +187,39 @@ impl FollowUps {
                 name: name.to_owned(),
                 origin,
                 carried: Vec::new(),
+                carried_missed: Vec::new(),
             });
         });
     }
 
-    /// Who began the present turn, and what its message must tell although it is on record as told.
-    pub(super) fn message(&self, session: &SessionId) -> (TurnOrigin, Vec<OperationId>) {
+    /// What the message of the present turn must tell besides what is on record.
+    pub(super) async fn unsaid(&self, session: &SessionId) -> Unsaid {
+        self.recall(session).await;
         self.with(session, |follow| {
             let mut again = follow.unheard.clone();
             let turn = follow.turn.as_ref();
             again.extend(turn.iter().flat_map(|turn| turn.carried.clone()));
-            let origin = turn.map_or(TurnOrigin::Message, |turn| turn.origin);
-            (origin, again)
+            Unsaid {
+                origin: turn.map_or(TurnOrigin::Message, |turn| turn.origin),
+                again,
+                missed: follow.missed.calls(),
+            }
         })
     }
 
-    /// The message of this turn tells about these finished operations.
-    pub(super) fn carries(&self, session: &SessionId, name: &str, told: Vec<OperationId>) {
+    /// The message of this turn tells about these finished operations, and that these calls can be
+    /// made again.
+    pub(super) fn carries(
+        &self,
+        session: &SessionId,
+        name: &str,
+        told: Vec<OperationId>,
+        missed: Vec<String>,
+    ) {
         self.with(session, |follow| {
             if let Some(turn) = follow.turn.as_mut().filter(|turn| turn.name == name) {
                 turn.carried = told;
+                turn.carried_missed = missed;
             }
         });
     }
@@ -200,11 +239,81 @@ impl FollowUps {
             };
             follow.end_turn(name, cause)
         };
+        self.store_missed(session).await;
         if !told.is_empty()
             && let Err(error) = self.0.operations.mark_told(session, &told).await
         {
             ora_warn!(session_id = %session, error = %error, "an agent will hear the same results again");
         }
+        self.go_on_if_due(session).await;
+    }
+
+    /// The agent made a call that was not carried out, see [`Missed::add`]. To be followed by
+    /// [`Self::settle_missed`].
+    pub(super) fn missed(&self, session: &SessionId, call: RemoteMissedCall, turns: Option<u64>) {
+        self.with(session, |follow| {
+            // The news of this turn were about an earlier attempt.
+            if let Some(turn) = &mut follow.turn {
+                turn.carried_missed.retain(|key| *key != call.key);
+            }
+            follow.missed.add(call, turns);
+        });
+    }
+
+    /// The agent has made such a call since, so it needs no reminder. Returns whether it would
+    /// have got one.
+    pub(super) fn made(&self, session: &SessionId, key: &str) -> bool {
+        self.with(session, |follow| follow.missed.remove(key))
+    }
+
+    /// Records what was missed. The server may be back by now, with nothing else to notice it.
+    pub(super) async fn settle_missed(&self, session: &SessionId) {
+        self.store_missed(session).await;
+        self.go_on_if_due(session).await;
+    }
+
+    /// Reads what was missed before Ora was started.
+    async fn recall(&self, session: &SessionId) {
+        if self.with(session, |follow| follow.missed.is_recalled()) {
+            return;
+        }
+        if let Some(earlier) = self.0.missed.load(session).await {
+            self.with(session, |follow| follow.missed.recall(earlier));
+        }
+    }
+
+    /// Brings the stored calls in line with the present ones, whatever they are by then.
+    async fn store_missed(&self, session: &SessionId) {
+        self.0
+            .missed
+            .store(session, || {
+                self.with(session, |follow| follow.missed.unstored())
+            })
+            .await;
+    }
+
+    /// The server of a connection can be used again, and what became of earlier operations is on
+    /// record. `turns` is the present count of the person's turns, and `needed_person` whether it
+    /// has changed since the server could last be used.
+    pub(super) async fn came_back(
+        &self,
+        session: &SessionId,
+        connection: &RemoteConnectionId,
+        turns: u64,
+        needed_person: bool,
+    ) {
+        let Ok(operations) = self.0.operations.list(session).await else {
+            return;
+        };
+        self.with(session, |follow| {
+            let is_affected = operations.iter().any(|operation| {
+                operation.connection == *connection
+                    && (operation.outcome().is_none() || follow.is_untold(operation))
+            });
+            // The person may have come back for something else than this work.
+            follow.is_held |=
+                (needed_person && is_affected) || follow.missed.waits(connection, turns);
+        });
         self.go_on_if_due(session).await;
     }
 
@@ -240,7 +349,7 @@ impl FollowUps {
         let attempt = self.with(session, |follow| {
             let is_due = follow.is_idle()
                 && !follow.is_held
-                && follow.has_news(&operations)
+                && (follow.has_news(&operations) || self.can_make_up(follow))
                 && !follow.has_unknown(&operations);
             is_due.then(|| follow.begin())
         });
@@ -266,10 +375,18 @@ impl FollowUps {
         }
     }
 
+    /// Whether calls were missed that can be made now.
+    fn can_make_up(&self, follow: &Follow) -> bool {
+        follow
+            .missed
+            .connection()
+            .is_some_and(|connection| self.0.surroundings.is_usable(connection))
+    }
+
     async fn start(&self, session: &SessionId, attempt: u64) -> Result<(), StartError> {
         let (this, of) = (self.clone(), session.clone());
         let admit = Box::new(move || this.with(&of, |follow| follow.attempt == Some(attempt)));
-        let started = self.0.turns.start(session.clone(), admit).await;
+        let started = self.0.surroundings.start(session.clone(), admit).await;
         if let Err(error) = &started {
             self.with(session, |follow| {
                 let is_current = follow.attempt.take_if(|current| *current == attempt);
@@ -283,13 +400,17 @@ impl FollowUps {
     }
 
     /// Whether the agent would have something to do, but only the user can let it.
-    pub(super) fn waits_for_user(&self, session: &SessionId, operations: &[Operation]) -> bool {
-        let sessions = self.sessions();
-        let unused = Follow::default();
-        let follow = sessions.get(session).unwrap_or(&unused);
-        follow.is_idle()
-            && follow.has_news(operations)
-            && (follow.is_held || follow.has_unknown(operations))
+    pub(super) async fn waits_for_user(
+        &self,
+        session: &SessionId,
+        operations: &[Operation],
+    ) -> bool {
+        self.recall(session).await;
+        self.with(session, |follow| {
+            follow.is_idle()
+                && (follow.has_news(operations) || self.can_make_up(follow))
+                && (follow.is_held || follow.has_unknown(operations))
+        })
     }
 }
 

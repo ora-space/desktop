@@ -16,6 +16,7 @@ pub(crate) fn operation_view(operation: &Operation) -> RemoteOperation {
         subject: subject(&operation.subject),
         state: state(&operation.state),
         processes: processes(&operation.processes),
+        may_run: operation.may_run(),
         stop: operation.stop.map(|stop| RemoteStopRequest {
             by: match stop.by {
                 ora_domain::RemoteStopRequester::User => RemoteStopRequester::User,

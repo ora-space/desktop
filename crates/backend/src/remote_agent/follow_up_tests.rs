@@ -1,10 +1,11 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use ora_agent_runtime::{PromptEndCause, TurnOrigin};
 use ora_db::{RepositoryPool, SqliteRemoteOperationRepository};
 use ora_domain::{
-    RemoteConnectionId, RemoteOperation, RemoteOperationId, RemoteOperationKind,
+    RemoteConnectionId, RemoteMissedCall, RemoteOperation, RemoteOperationId, RemoteOperationKind,
     RemoteOperationPhase, RemoteStop, RemoteStopRequester, SessionId,
 };
 use ora_remote_operations::{Outcome, RemoteOperations, UnknownOutcome};
@@ -13,7 +14,7 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::{FollowUps, StartError, StartTurn};
+use super::{FollowUps, MissedCalls, StartError, Surroundings, Unsaid};
 use crate::workspace::execution_tests::seeding_pool;
 
 type Admit = Box<dyn FnOnce() -> bool + Send + Sync>;
@@ -24,9 +25,15 @@ struct Turns {
     begun: Arc<Mutex<usize>>,
     is_broken: bool,
     is_occupied: bool,
+    /// The server can be used.
+    is_usable: Arc<AtomicBool>,
 }
 
-impl StartTurn for Turns {
+impl Surroundings for Turns {
+    fn is_usable(&self, _: &RemoteConnectionId) -> bool {
+        self.is_usable.load(Ordering::Relaxed)
+    }
+
     fn start(&self, _: SessionId, admit: Admit) -> BoxFuture<'static, Result<(), StartError>> {
         let this = self.clone();
         Box::pin(async move {
@@ -61,7 +68,11 @@ impl Case {
         let pool = seeding_pool(directory.path());
         let operations = RemoteOperations::new(pool.clone());
         Self {
-            follow_ups: FollowUps::new(operations.clone(), turns.clone()),
+            follow_ups: FollowUps::new(
+                operations.clone(),
+                MissedCalls::new(pool.clone()),
+                turns.clone(),
+            ),
             operations,
             turns,
             pool,
@@ -124,13 +135,49 @@ impl Case {
         self.follow_ups.go_on_if_due(&self.session).await;
     }
 
+    /// The agent asks for a file while the server is away.
+    async fn missed(&self, path: &str, turns: Option<u64>) {
+        self.turns.is_usable.store(false, Ordering::Relaxed);
+        self.follow_ups.missed(&self.session, call(path), turns);
+        self.follow_ups.settle_missed(&self.session).await;
+    }
+
+    /// The server can be used again after so many turns of the person.
+    async fn came_back(&self, turns: u64, needed_person: bool) {
+        self.turns.is_usable.store(true, Ordering::Relaxed);
+        self.follow_ups
+            .came_back(
+                &self.session,
+                &RemoteConnectionId::new("c1"),
+                turns,
+                needed_person,
+            )
+            .await;
+    }
+
+    async fn unsaid(&self) -> Vec<RemoteMissedCall> {
+        self.follow_ups.unsaid(&self.session).await.missed
+    }
+
     fn begun(&self) -> usize {
         *self.turns.begun.lock().expect("lock")
     }
 
     async fn waits_for_user(&self) -> bool {
         let operations = self.operations.list(&self.session).await.expect("list");
-        self.follow_ups.waits_for_user(&self.session, &operations)
+        self.follow_ups
+            .waits_for_user(&self.session, &operations)
+            .await
+    }
+}
+
+fn call(path: &str) -> RemoteMissedCall {
+    RemoteMissedCall {
+        key: path.to_owned(),
+        connection_id: RemoteConnectionId::new("c1"),
+        tool: "remote_read".to_owned(),
+        subject: path.to_owned(),
+        missed_at: 1,
     }
 }
 
@@ -156,7 +203,8 @@ async fn several_results_begin_one_turn_when_the_agent_is_free() {
 
     case.begin("ora", TurnOrigin::Host);
     let told = vec![id("a"), id("b"), id("c")];
-    case.follow_ups.carries(&case.session, "ora", told);
+    case.follow_ups
+        .carries(&case.session, "ora", told, Vec::new());
     case.end("ora", PromptEndCause::Settled).await;
     assert_eq!(case.begun(), 1, "everything has been told");
 }
@@ -211,12 +259,17 @@ async fn a_failed_turn_keeps_its_results_and_is_not_repeated() {
     case.exited("a");
     case.result_came_in().await;
     case.begin("ora", TurnOrigin::Host);
-    case.follow_ups.carries(&case.session, "ora", vec![id("a")]);
+    case.follow_ups
+        .carries(&case.session, "ora", vec![id("a")], Vec::new());
     case.end("ora", PromptEndCause::InactivityTimeout).await;
     assert_eq!((case.begun(), case.waits_for_user().await), (1, true));
     assert_eq!(
-        case.follow_ups.message(&case.session),
-        (TurnOrigin::Message, vec![id("a")])
+        case.follow_ups.unsaid(&case.session).await,
+        Unsaid {
+            origin: TurnOrigin::Message,
+            again: vec![id("a")],
+            missed: Vec::new(),
+        }
     );
 
     let broken = Turns {
@@ -277,4 +330,98 @@ async fn the_user_is_faster() {
     assert_eq!(case.begun(), 0);
     case.end("user", PromptEndCause::Settled).await;
     assert_eq!(case.begun(), 1, "the message did not carry the result");
+}
+
+/// The agent goes on once per recovery, and only if nobody had to help in between.
+#[tokio::test]
+async fn a_connection_that_came_back_by_itself_lets_the_agent_go_on() {
+    for (turns, begun, waits) in [(4, 1, false), (6, 0, true)] {
+        let case = Case::new(Turns::default());
+        case.begin("user", TurnOrigin::Message);
+        case.missed("a", Some(4)).await;
+        case.missed("b", Some(4)).await;
+        case.end("user", PromptEndCause::Settled).await;
+        assert_eq!(case.begun(), 0, "the server is still away");
+        assert!(!case.waits_for_user().await, "nobody can go on yet");
+        case.came_back(turns, turns != 4).await;
+        assert_eq!((case.begun(), case.waits_for_user().await), (begun, waits));
+    }
+    // The agent was told to wait for the user, whatever happens to the connection.
+    let case = Case::new(Turns::default());
+    case.begin("user", TurnOrigin::Message);
+    case.missed("a", None).await;
+    case.end("user", PromptEndCause::Settled).await;
+    case.came_back(0, false).await;
+    assert_eq!((case.begun(), case.waits_for_user().await), (0, true));
+}
+
+/// A result whose connection the user had to bring back waits, too. One that comes in later on a
+/// connection that stays up does not.
+#[tokio::test]
+async fn results_wait_after_the_person_had_to_connect() {
+    let case = Case::new(Turns::default());
+    case.talk().await;
+    case.exited("a");
+    case.came_back(2, true).await;
+    assert_eq!((case.begun(), case.waits_for_user().await), (0, true));
+
+    let case = Case::new(Turns::default());
+    case.talk().await;
+    case.came_back(2, true).await;
+    case.exited("a");
+    case.result_came_in().await;
+    assert_eq!(case.begun(), 1);
+}
+
+/// What the agent did by itself in the meantime is not brought up any more.
+#[tokio::test]
+async fn a_call_that_succeeded_since_is_forgotten() {
+    let case = Case::new(Turns::default());
+    case.begin("user", TurnOrigin::Message);
+    assert_eq!(case.unsaid().await, []);
+    case.missed("a", Some(0)).await;
+    case.came_back(0, false).await;
+    assert!(case.follow_ups.made(&case.session, "a"));
+    case.follow_ups.settle_missed(&case.session).await;
+    case.end("user", PromptEndCause::Settled).await;
+    assert_eq!(case.begun(), 0);
+}
+
+/// The agent is reminded until a turn that said it can go on has ended well, across restarts.
+#[tokio::test]
+async fn missed_calls_are_kept_until_the_agent_knows() {
+    let case = Case::new(Turns::default());
+    case.begin("user", TurnOrigin::Message);
+    assert_eq!(case.unsaid().await, []);
+    case.missed("a", Some(0)).await;
+    case.end("user", PromptEndCause::Settled).await;
+
+    // Another Ora on the same record. Nobody has used the session since, so it waits.
+    let later = Case {
+        follow_ups: FollowUps::new(
+            case.operations.clone(),
+            MissedCalls::new(case.pool.clone()),
+            case.turns.clone(),
+        ),
+        ..case
+    };
+    assert_eq!(later.unsaid().await, [call("a")]);
+    later.came_back(0, false).await;
+    assert_eq!((later.begun(), later.waits_for_user().await), (0, true));
+
+    let carried = || vec!["a".to_owned()];
+    for (cause, left) in [
+        (PromptEndCause::InactivityTimeout, vec![call("a")]),
+        (PromptEndCause::Settled, Vec::new()),
+    ] {
+        later.begin("user", TurnOrigin::Message);
+        later
+            .follow_ups
+            .carries(&later.session, "user", Vec::new(), carried());
+        later.turns.is_usable.store(false, Ordering::Relaxed);
+        later.end("user", cause).await;
+        assert_eq!(later.unsaid().await, left, "{cause:?}");
+    }
+    let stored = MissedCalls::new(later.pool.clone());
+    assert_eq!(stored.load(&later.session).await, Some(Vec::new()));
 }

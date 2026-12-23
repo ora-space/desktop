@@ -4,12 +4,12 @@ use ora_contracts::{
     AppEvent, ContinueRemoteSessionRequest, ContinueRemoteSessionResponse,
     ListRemoteOperationsRequest, ListRemoteOperationsResponse,
 };
-use ora_domain::SessionId;
-use ora_remote_operations::OperationEvent;
+use ora_domain::{RemoteConnectionId, SessionId};
+use ora_remote_operations::{Availability, OperationEvent};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::operation_view::operation_view;
-use super::{RemoteAgents, tools_unavailable};
+use super::{RemoteAgents, person_turns, tools_unavailable};
 use crate::BackendError;
 
 impl RemoteAgents {
@@ -25,7 +25,17 @@ impl RemoteAgents {
         loop {
             let sessions = match changes.recv().await {
                 Ok(OperationEvent::Changed { session, .. }) => session.into_iter().collect(),
-                Ok(OperationEvent::Checked { .. }) => continue,
+                Ok(OperationEvent::Checked { connection, .. }) => {
+                    self.came_back(&connection).await;
+                    continue;
+                }
+                // Whoever waits should see why.
+                Ok(OperationEvent::CheckFailed { .. }) => {
+                    for session in follow_ups.known() {
+                        self.tell_changed(&session);
+                    }
+                    continue;
+                }
                 Err(RecvError::Lagged(_)) => follow_ups.known(),
                 Err(RecvError::Closed) => return,
             };
@@ -39,6 +49,27 @@ impl RemoteAgents {
                     });
                 }
             }
+        }
+    }
+
+    /// Lets agents go on that were waiting for this connection, if nobody had to help it.
+    async fn came_back(&self, connection: &RemoteConnectionId) {
+        let (Some(connections), Some(follow_ups)) =
+            (self.0.connections.get(), self.0.follow_ups.get())
+        else {
+            return;
+        };
+        let turns = person_turns(connections, connection).await;
+        let needed_person = self.0.last_usable.replace(connection, turns) != turns;
+        for session in follow_ups.known() {
+            let (this, follow_ups) = (self.clone(), follow_ups.clone());
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                follow_ups
+                    .came_back(&session, &connection, turns, needed_person)
+                    .await;
+                this.tell_changed(&session);
+            });
         }
     }
 
@@ -66,8 +97,32 @@ impl RemoteAgents {
             .list(&session)
             .await
             .map_err(|error| BackendError::internal("remote operations are unreadable", error))?;
+        let served = || self.0.server.get()?.connection(&session);
+        let connection = operations
+            .first()
+            .map(|operation| operation.connection.clone());
+        let (server, check_problem) = match connection.or_else(served) {
+            Some(id) => {
+                let problem = match connections.operations().availability(&id) {
+                    Availability::CheckFailing(problem) => Some(problem),
+                    Availability::Checking | Availability::Ready | Availability::Disconnected => {
+                        None
+                    }
+                };
+                (connections.get(id.as_ref()).await.ok(), problem)
+            }
+            None => (None, None),
+        };
+        let server = server.map(|connection| connection.name);
         Ok(ListRemoteOperationsResponse {
-            waits_for_user: follow_ups.waits_for_user(&session, &operations),
+            server,
+            untold_unknown: operations
+                .iter()
+                .filter(|operation| operation.is_unknown() && !operation.told)
+                .map(|operation| operation.id.to_string())
+                .collect(),
+            check_problem,
+            waits_for_user: follow_ups.waits_for_user(&session, &operations).await,
             operations: operations.iter().map(operation_view).collect(),
         })
     }
