@@ -283,7 +283,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             AcpLoadSessionRequest::new(AcpSessionId::new(agent_session_id.clone()), &self.cwd)
                 .mcp_servers(servers),
             channel.connection.additional_directories_supported,
-            self.skill_catalog.extra_read_roots(),
+            self.skill_catalog
+                .extra_read_roots(&self.session.workspace_id),
             &skill_entries,
         );
         record_session_mcp_boundary(

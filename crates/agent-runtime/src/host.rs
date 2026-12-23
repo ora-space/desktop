@@ -407,16 +407,41 @@ pub struct SkillCatalogEntry {
     pub name: String,
     /// Human-readable description telling the Agent when to read the Skill.
     pub description: String,
-    /// Native absolute path to the Skill's `SKILL.md` file.
-    pub skill_md_path: PathBuf,
-    /// Native absolute path to the Skill package directory containing `SKILL.md`.
-    pub package_dir: PathBuf,
+    /// How the Agent gets the Skill, which is also what identifies it.
+    pub locator: SkillLocator,
+}
+
+/// What an Agent needs to know to get at one Skill.
+///
+/// The order decides between Skills of the same name in the catalog.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum SkillLocator {
+    /// Native absolute path of the Skill's `SKILL.md`, in the Skill's package directory. The Agent
+    /// reads it itself.
+    File(PathBuf),
+    /// The Skill's id for the tool named by [`SkillAccess::Tool`]. The Agent gets no path: the
+    /// files are not yet where it needs them.
+    Id(String),
+}
+
+/// How the Agent of a session gets the Skills of its catalog.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SkillAccess {
+    /// It reads their `SKILL.md`.
+    #[default]
+    File,
+    /// It calls one of the host's tools. Both names are exact, since an Agent that has not seen the
+    /// tool yet would otherwise guess them.
+    Tool {
+        name: &'static str,
+        argument: &'static str,
+    },
 }
 
 /// One point-in-time reading of a host's available Skill catalog.
 ///
 /// `entries` contains every Skill whose package was read and verified usable.
-/// `unreadable_paths` records `SKILL.md` paths whose package could not be read due to a per-entry
+/// `unreadable` records the Skills whose package could not be read due to a per-entry
 /// I/O or permission error ("unknown" availability): the runtime neither announces them as newly
 /// added nor announces already-announced ones as removed, while continuing to deliver every
 /// readable entry normally.
@@ -424,8 +449,10 @@ pub struct SkillCatalogEntry {
 pub struct SkillCatalogSnapshot {
     /// Readable, verified Skill entries available for delivery.
     pub entries: Vec<SkillCatalogEntry>,
-    /// `SKILL.md` paths of catalog rows whose usability could not be verified due to I/O errors.
-    pub unreadable_paths: BTreeSet<PathBuf>,
+    /// Catalog rows whose usability could not be verified due to I/O errors.
+    pub unreadable: BTreeSet<SkillLocator>,
+    /// How the Agent gets the Skills.
+    pub access: SkillAccess,
 }
 
 /// Supplies available Skills and readable Skill storage roots for Agent sessions.
@@ -439,7 +466,7 @@ pub trait SkillCatalogSource: Clone + Send + Sync + 'static {
     /// Returns an error only when the catalog itself cannot be read (for example a database
     /// failure); the runtime treats a catalog-level failure as a skipped turn without committing
     /// `announced_skills`. Per-package read failures are reported in
-    /// [`SkillCatalogSnapshot::unreadable_paths`] so one unreadable package does not hide other
+    /// [`SkillCatalogSnapshot::unreadable`] so one unreadable package does not hide other
     /// skills or trigger false removal deltas.
     fn skill_catalog(
         &self,
@@ -452,6 +479,7 @@ pub trait SkillCatalogSource: Clone + Send + Sync + 'static {
     /// may be what notices one.
     fn revision(&self) -> u64;
 
-    /// Lists stable parent directories under which Skill packages reside.
-    fn extra_read_roots(&self) -> Vec<PathBuf>;
+    /// Lists stable parent directories under which the Skill packages for sessions in
+    /// `workspace_id` reside. Empty if those sessions do not read the packages.
+    fn extra_read_roots(&self, workspace_id: &WorkspaceId) -> Vec<PathBuf>;
 }

@@ -9,7 +9,9 @@ use super::{
     skill_directories_meta,
 };
 use crate::RuntimeError;
-use crate::host::{SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource};
+use crate::host::{
+    SkillAccess, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource, SkillLocator,
+};
 use agent_client_protocol_schema::v1::{
     ContentBlock, ImageContent, LoadSessionRequest, NewSessionRequest, TextContent,
 };
@@ -24,16 +26,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 fn snapshot(entries: Vec<SkillCatalogEntry>) -> SkillCatalogSnapshot {
     SkillCatalogSnapshot {
         entries,
-        unreadable_paths: BTreeSet::new(),
+        ..SkillCatalogSnapshot::default()
     }
 }
 
-fn entry(name: &str, description: &str, skill_md: &str, package_dir: &str) -> SkillCatalogEntry {
+fn entry(name: &str, description: &str, skill_md: &str) -> SkillCatalogEntry {
     SkillCatalogEntry {
         name: name.to_string(),
         description: description.to_string(),
-        skill_md_path: PathBuf::from(skill_md),
-        package_dir: PathBuf::from(package_dir),
+        locator: SkillLocator::File(PathBuf::from(skill_md)),
     }
 }
 
@@ -47,19 +48,16 @@ fn full_catalog_sorts_deterministically_keeps_duplicate_names_and_preserves_nati
             "zeta",
             "Last alphabetically.",
             "/home/user name/技能目录/zeta/SKILL.md",
-            "/home/user name/技能目录/zeta",
         ),
         entry(
             "Review",
             "Security review.",
             "/opt/ora/plugins/installed/acme/sec/1.0.0/assets/review/SKILL.md",
-            "/opt/ora/plugins/installed/acme/sec/1.0.0/assets/review",
         ),
         entry(
             "review",
             "Checklist\n  review.",
             "/home/user name/atoms/skills/review/SKILL.md",
-            "/home/user name/atoms/skills/review",
         ),
     ];
 
@@ -96,13 +94,11 @@ fn delta_tracks_path_identity_across_unchanged_add_remove_and_upgrade() {
         "local-lint",
         "Original description.",
         "/data/atoms/skills/local-lint/SKILL.md",
-        "/data/atoms/skills/local-lint",
     );
     let plugin_v1 = entry(
         "sec-audit",
         "Audit v1.",
         "/home/plugins/installed/acme.1/sec/1.0.0/assets/sec-audit/SKILL.md",
-        "/home/plugins/installed/acme.1/sec/1.0.0/assets/sec-audit",
     );
     let initial = prepare_skill_catalog_injection(
         /*announced*/ None,
@@ -115,13 +111,11 @@ fn delta_tracks_path_identity_across_unchanged_add_remove_and_upgrade() {
         "local-lint-renamed-meta",
         "Updated description.",
         "/data/atoms/skills/local-lint/SKILL.md",
-        "/data/atoms/skills/local-lint",
     );
     let plugin_v1_same = entry(
         "sec-audit",
         "Audit v1.",
         "/home/plugins/installed/acme.1/sec/1.0.0/assets/sec-audit/SKILL.md",
-        "/home/plugins/installed/acme.1/sec/1.0.0/assets/sec-audit",
     );
     assert_eq!(
         prepare_skill_catalog_injection(
@@ -136,13 +130,11 @@ fn delta_tracks_path_identity_across_unchanged_add_remove_and_upgrade() {
         "sec-audit",
         "Audit v2.",
         "/home/plugins/installed/acme.1/sec/1.1.0/assets/sec-audit/SKILL.md",
-        "/home/plugins/installed/acme.1/sec/1.1.0/assets/sec-audit",
     );
     let added = entry(
         "deploy",
         "Deploy helper.",
         "/data/atoms/skills/deploy/SKILL.md",
-        "/data/atoms/skills/deploy",
     );
     let delta = prepare_skill_catalog_injection(
         Some(&announced),
@@ -189,31 +181,17 @@ Removed skills (no longer available; do not use):\n\
 /// and all other readable entries proceed normally.
 #[test]
 fn unreadable_entries_are_neither_added_nor_removed_while_other_entries_proceed() {
-    let alpha = entry(
-        "alpha",
-        "Alpha skill.",
-        "/data/atoms/skills/alpha/SKILL.md",
-        "/data/atoms/skills/alpha",
-    );
-    let beta = entry(
-        "beta",
-        "Beta skill.",
-        "/data/atoms/skills/beta/SKILL.md",
-        "/data/atoms/skills/beta",
-    );
-    let gamma = entry(
-        "gamma",
-        "Gamma skill.",
-        "/data/atoms/skills/gamma/SKILL.md",
-        "/data/atoms/skills/gamma",
-    );
+    let alpha = entry("alpha", "Alpha skill.", "/data/atoms/skills/alpha/SKILL.md");
+    let beta = entry("beta", "Beta skill.", "/data/atoms/skills/beta/SKILL.md");
+    let gamma = entry("gamma", "Gamma skill.", "/data/atoms/skills/gamma/SKILL.md");
 
     // Turn 1: `alpha` is readable, `beta` is unreadable -> full catalog includes only `alpha`.
     let initial = prepare_skill_catalog_injection(
         /*announced*/ None,
         &SkillCatalogSnapshot {
             entries: vec![alpha.clone()],
-            unreadable_paths: BTreeSet::from([beta.skill_md_path.clone()]),
+            unreadable: BTreeSet::from([beta.locator.clone()]),
+            ..SkillCatalogSnapshot::default()
         },
     )
     .expect("readable entry must still produce initial full catalog");
@@ -227,10 +205,8 @@ fn unreadable_entries_are_neither_added_nor_removed_while_other_entries_proceed(
         Some(&initial.next_announced),
         &SkillCatalogSnapshot {
             entries: vec![gamma.clone()],
-            unreadable_paths: BTreeSet::from([
-                alpha.skill_md_path.clone(),
-                beta.skill_md_path.clone(),
-            ]),
+            unreadable: BTreeSet::from([alpha.locator.clone(), beta.locator.clone()]),
+            ..SkillCatalogSnapshot::default()
         },
     )
     .expect("adding gamma while alpha/beta are unreadable must emit addition delta");
@@ -246,10 +222,8 @@ fn unreadable_entries_are_neither_added_nor_removed_while_other_entries_proceed(
             Some(&turn2.next_announced),
             &SkillCatalogSnapshot {
                 entries: vec![gamma.clone()],
-                unreadable_paths: BTreeSet::from([
-                    alpha.skill_md_path.clone(),
-                    beta.skill_md_path.clone(),
-                ]),
+                unreadable: BTreeSet::from([alpha.locator.clone(), beta.locator.clone()]),
+                ..SkillCatalogSnapshot::default()
             },
         ),
         None
@@ -273,6 +247,83 @@ fn unreadable_entries_are_neither_added_nor_removed_while_other_entries_proceed(
     assert!(turn5.block_text.contains("Removed skills"));
     assert!(turn5.block_text.contains("alpha"));
     assert!(!turn5.block_text.contains("Added skills"));
+}
+
+/// The Skills of a session whose files are elsewhere: `(name, description, id)`.
+fn by_id(skills: &[(&str, &str, &str)], unreadable: &[&str]) -> SkillCatalogSnapshot {
+    SkillCatalogSnapshot {
+        entries: skills
+            .iter()
+            .map(|(name, description, id)| SkillCatalogEntry {
+                name: name.to_string(),
+                description: description.to_string(),
+                locator: SkillLocator::Id(id.to_string()),
+            })
+            .collect(),
+        unreadable: unreadable
+            .iter()
+            .map(|id| SkillLocator::Id(id.to_string()))
+            .collect(),
+        access: SkillAccess::Tool {
+            name: "load_it",
+            argument: "the_id",
+        },
+    }
+}
+
+/// An Agent that loads Skills with a tool gets ids and the tool's exact names, never a path, and
+/// neither roots nor directories with its setup.
+#[test]
+fn a_catalog_by_id_names_the_tool_and_holds_no_path() {
+    let current = by_id(
+        &[("notes", "Release\n notes", "id-2"), ("notes", "", "id-1")],
+        &[],
+    );
+    let injection =
+        prepare_skill_catalog_injection(/*announced*/ None, &current).expect("full catalog");
+    assert_eq!(
+        injection.block_text,
+        "<available_skills>\n\
+Skills for this project, which is on a server, are listed below. When a task matches a skill's description, call the tool `load_it` with the skill's the_id first and follow the instructions it returns. Do not look for these skills with your local tools: a skill of the same name on this computer is another one.\n\
+- notes\n  the_id: id-1\n\
+- notes: Release notes\n  the_id: id-2\n\
+</available_skills>"
+    );
+    assert_eq!(skill_directories_meta(&current.entries), None);
+}
+
+/// An id outlives renames and updates, so neither is worth a message.
+#[test]
+fn a_catalog_by_id_changes_only_with_its_ids() {
+    let full = |snapshot| {
+        prepare_skill_catalog_injection(/*announced*/ None, snapshot)
+            .expect("full catalog")
+            .next_announced
+    };
+    let announced = full(&by_id(&[("a", "", "id-1"), ("b", "", "id-2")], &[]));
+    let quiet = [
+        by_id(&[("renamed", "New text", "id-1"), ("b", "", "id-2")], &[]),
+        // Nobody knows whether these are still installed.
+        by_id(&[("a", "", "id-1")], &["id-2", "id-3"]),
+    ];
+    for snapshot in quiet {
+        assert_eq!(
+            prepare_skill_catalog_injection(Some(&announced), &snapshot),
+            None
+        );
+    }
+    let changed = by_id(&[("a", "", "id-1"), ("c", "", "id-3")], &[]);
+    let delta = prepare_skill_catalog_injection(Some(&announced), &changed).expect("changes");
+    assert_eq!(
+        delta.block_text,
+        "<available_skills_update>\n\
+Available skills changed during this session.\n\
+Added skills (call the tool `load_it` with a skill's the_id before using it):\n\
+- c\n  the_id: id-3\n\
+Removed skills (no longer available; do not use):\n\
+- b\n  the_id: id-2\n\
+</available_skills_update>"
+    );
 }
 
 /// Leading slash commands stay first while ordinary prompts receive the block before user content
@@ -348,7 +399,6 @@ fn setup_requests_follow_capability_negotiation_and_preserve_empty_wire_shape() 
         "review",
         "Review changes.",
         "/app-data/atoms/skills/review/SKILL.md",
-        "/app-data/atoms/skills/review",
     )];
 
     let with_cap_new = apply_skill_setup(
@@ -422,8 +472,8 @@ impl SkillCatalogSource for ChangingCatalog {
         }
         let name = format!("/skills/{read}");
         Ok(snapshot(vec![
-            entry("b", "", "/skills/b/SKILL.md", "/skills/b"),
-            entry("a", "", &format!("{name}/SKILL.md"), &name),
+            entry("b", "", "/skills/b/SKILL.md"),
+            entry("a", "", &format!("{name}/SKILL.md")),
         ]))
     }
 
@@ -431,7 +481,7 @@ impl SkillCatalogSource for ChangingCatalog {
         self.reads.load(Ordering::Relaxed).min(self.changes)
     }
 
-    fn extra_read_roots(&self) -> Vec<PathBuf> {
+    fn extra_read_roots(&self, _workspace_id: &WorkspaceId) -> Vec<PathBuf> {
         vec![PathBuf::from("/skills")]
     }
 }
@@ -458,8 +508,8 @@ fn discovery_is_given_what_session_setup_carries() {
             "{changes}"
         );
         let meta = skill_directories_meta(&[
-            entry("b", "", "/skills/b/SKILL.md", "/skills/b"),
-            entry("a", "", &format!("{newest}/SKILL.md"), &newest),
+            entry("b", "", "/skills/b/SKILL.md"),
+            entry("a", "", &format!("{newest}/SKILL.md")),
         ]);
         assert_eq!(
             meta.unwrap()[SKILL_DIRECTORIES_META_KEY],
@@ -488,9 +538,9 @@ fn an_unreadable_catalog_leaves_discovery_without_directories() {
 fn handoff_mentions_of_catalog_skills_are_quoted_and_everything_else_is_untouched() {
     let text = |text: &str| ContentBlock::Text(TextContent::new(text));
     let entries = [
-        entry("review", "", "/a/review/SKILL.md", "/a/review"),
-        entry("review-all", "", "/a/review-all/SKILL.md", "/a/review-all"),
-        entry("review.v2", "", "/a/review.v2/SKILL.md", "/a/review.v2"),
+        entry("review", "", "/a/review/SKILL.md"),
+        entry("review-all", "", "/a/review-all/SKILL.md"),
+        entry("review.v2", "", "/a/review.v2/SKILL.md"),
     ];
 
     let blocks = quote_handoff_skill_mentions(
