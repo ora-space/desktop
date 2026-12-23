@@ -683,118 +683,260 @@ fn prepare_completion_enforces_active_position_and_uses_revised_graph() {
 }
 
 /// Blocking #1 & #2: when the last in-flight interactive turn in a failed `foreach` (`continue`)
-/// item ends — either via `park_node_run` + `AwaitingInput` outcome or via `restore_human_turn`
-/// after a failed turn start — it compensates to `Cancelled` (never leaving an orphan `Pending`)
-/// and advancing scheduling settles item 0 once and starts item 1.
-#[test]
-fn foreach_failed_item_last_interactive_turn_and_restore_advance_next_item() {
+/// item ends on a default interactive node (`autoAcceptAgentCompletion: false`) — either via the
+/// real human-turn cleanup (`settle_ended_workflow_turn` -> `end_human_turn_with_signal`) or via
+/// `restore_admitted_turn` after a failed turn start — it compensates to `Cancelled` (never leaving
+/// an orphan `Pending`), settles item 0 once in the ledger, and automatically dispatches item 1
+/// without any manual `engine.resume`.
+#[tokio::test]
+async fn foreach_failed_item_last_interactive_turn_and_restore_advance_next_item() {
+    use super::interactive::{
+        AgentSignalStore, CompletingNodeRuns, begin_human_turn, restore_admitted_turn,
+        settle_ended_workflow_turn,
+    };
+    use super::test_fixture::{NoopExecutor, seeded_workflow};
     use super::transitions::WorkflowRunTransitions;
+    use crate::Backend;
+    use crate::test_backend::backend_paths;
+    use ora_application::{UuidWorkflowNodeRunIdGenerator, WorkflowRunEngine, WorkflowRunPayload};
+    use ora_contracts::{CreateWorkflowRunRequest, WorkflowRunLocale};
+    use ora_db::{
+        DatabaseBootstrapper, DatabaseLocation, SqliteWorkflowRunEngineRepository,
+        default_migration_catalog,
+    };
+    use ora_domain::{SessionId, WorkflowRunId};
+    use std::collections::BTreeMap;
+    use tempfile::TempDir;
 
-    // Part A: in-flight interactive worker in failed item 0 parks -> compensated to Cancelled ->
-    // advancing settles item 0 once and dispatches item 1.
-    let h = start_scoped_interactive(false, false, true);
-    let repo = h.repository();
-    let worker = h.running("worker");
-    let sibling = h.running("sibling");
-    bind_session(
-        &h,
-        &worker.id,
-        "sess-foreach-drain-a",
-        SessionHostCapabilities::WorkflowCompletion,
-    );
-    h.engine
+    let setup_backend_foreach = |session_tag: &str| {
+        let temp = TempDir::new().unwrap();
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let pool = DatabaseBootstrapper::new(crate::test_clock::TestClock)
+            .bootstrap_repository_pool(
+                &DatabaseLocation::path(&temp.path().join("ora.sqlite3")),
+                &default_migration_catalog().unwrap(),
+            )
+            .unwrap();
+        // Default interactive node: `autoAcceptAgentCompletion` is omitted (`false`).
+        let raw = scoped_interactive_graph(false, false, true);
+        assert!(!raw.contains("autoAcceptAgentCompletion"));
+        let seeded = seeded_workflow(&temp, &pool, &raw);
+        let run_id_str = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id.clone(),
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id;
+        let run_id = WorkflowRunId::new(&run_id_str);
+        let repo = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        repo.update_run_input(
+            &run_id,
+            Some("kickoff".to_string()),
+            BTreeMap::from([("items".to_string(), json!(["i0", "i1"]))]),
+            35,
+        )
+        .unwrap();
+        // Start item 0 with `NoopExecutor` so no real ACP process races the test before cleanup;
+        // the compensated-park advance still runs through the real `Backend`'s `WorkflowRuns`.
+        WorkflowRunEngine::new(
+            repo.clone(),
+            NoopExecutor,
+            UuidWorkflowNodeRunIdGenerator::new(),
+            crate::clock::SystemClock,
+        )
+        .start(&run_id)
+        .unwrap();
+        let rows = repo.list_node_runs(&run_id).unwrap();
+        let worker = rows
+            .iter()
+            .find(|r| r.node_id == "worker" && r.iteration == Some(0))
+            .unwrap()
+            .clone();
+        let sibling = rows
+            .iter()
+            .find(|r| r.node_id == "sibling" && r.iteration == Some(0))
+            .unwrap()
+            .clone();
+        let session_id = SessionId::new(session_tag);
+        let workspace_id = repo
+            .find_execution_context(&run_id)
+            .unwrap()
+            .unwrap()
+            .workspace
+            .id;
+        SqliteSessionRepository::new(pool.clone())
+            .create_session(Session {
+                id: session_id.clone(),
+                workspace_id,
+                agent_ref: AgentRef::parse("claude").unwrap(),
+                agent_session_id: session_tag.to_string(),
+                title: None,
+                status: SessionStatus::Running,
+                history_state: HistoryState::Writable,
+                mcp_selection: SessionMcpSelection::Automatic,
+                host_capabilities: SessionHostCapabilities::WorkflowCompletion,
+                audit_fields: AuditFields::new(100, 100, false),
+            })
+            .unwrap();
+        repo.bind_node_run_session(&worker.id, &session_id, 100)
+            .unwrap();
+        (temp, backend, runs, pool, repo, run_id, worker, sibling)
+    };
+
+    // Part A: in-flight interactive worker (auto_accept = false) in failed item 0 ends via
+    // `settle_ended_workflow_turn` (production cleanup path -> `end_human_turn_with_signal`).
+    let (temp_a, _backend_a, runs_a, pool_a, repo_a, run_id_a, worker_a, sibling_a) =
+        setup_backend_foreach("sess-foreach-drain-a");
+    repo_a
         .fail_node(
-            &h.run_id,
-            &sibling.id,
+            &sibling_a.id,
             NodeFailure::new(NodeFailureKind::Session, "sibling boom"),
+            ora_application::FailurePropagation::Composite,
+            150,
         )
         .unwrap();
-    repo.park_node_run(&worker.id, &interactive_park_snapshot(), 200)
-        .unwrap();
-    assert_eq!(
-        repo.find_node_run_by_id(&worker.id)
-            .unwrap()
-            .unwrap()
-            .status,
-        WorkflowNodeStatus::Cancelled
-    );
-    // Same scheduling step triggered by `report_outcome(AwaitingInput)` / human-turn cleanup.
-    h.engine.resume(&h.run_id).unwrap();
-    let item1_worker = repo
-        .list_node_runs(&h.run_id)
-        .unwrap()
-        .into_iter()
-        .find(|row| row.node_id == "worker" && row.iteration == Some(1))
-        .expect("item 1 worker must start after failed item 0 drained");
-    assert_eq!(item1_worker.status, WorkflowNodeStatus::Running);
-
-    // Part B: `restore_human_turn` after a failed turn start in a failed item compensates to
-    // Cancelled (never leaving an orphan Pending) and signals the run id for scheduling advance.
-    let h_restore = start_scoped_interactive(false, false, true);
-    let r_repo = h_restore.repository();
-    let r_worker = h_restore.running("worker");
-    let r_sibling = h_restore.running("sibling");
-    bind_session(
-        &h_restore,
-        &r_worker.id,
-        "sess-foreach-drain-b",
-        SessionHostCapabilities::WorkflowCompletion,
-    );
-    r_repo
-        .park_node_run(&r_worker.id, &interactive_park_snapshot(), 200)
-        .unwrap();
-    // Simulate `begin_human_turn` flipping `r_worker` back to Running, then sibling failing before
-    // the runtime accepts the prompt.
-    r_repo
-        .transition_node_run_status(
-            &r_worker.id,
-            WorkflowNodeStatus::Pending,
-            WorkflowNodeStatus::Running,
-            210,
-        )
-        .unwrap();
-    h_restore
-        .engine
-        .fail_node(
-            &h_restore.run_id,
-            &r_sibling.id,
-            NodeFailure::new(NodeFailureKind::Session, "sibling boom during start"),
-        )
-        .unwrap();
-    let transitions = Arc::new(WorkflowRunTransitions::new(
-        h_restore.pool.clone(),
+    let transitions_a = Arc::new(WorkflowRunTransitions::new(
+        pool_a.clone(),
         Arc::new(ora_application::NoRunInvalidations),
         KeyedResourceLocks::new(),
     ));
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let compensated = rt
-        .block_on(super::interactive::restore_human_turn(
-            &h_restore.pool,
-            &transitions,
-            &r_worker.id,
-        ))
-        .unwrap();
-    assert_eq!(compensated, Some(h_restore.run_id.clone()));
+    let signals_a = Arc::new(AgentSignalStore::default());
+    settle_ended_workflow_turn(
+        &pool_a,
+        &temp_a.path().join("sessions"),
+        &temp_a.path().join("baselines"),
+        &transitions_a,
+        &worker_a.id,
+        None,
+        CompletionPolicy::EndTurn,
+        /*auto_accept*/ false,
+        Some(signals_a),
+        None,
+        None,
+        None,
+        Some(Arc::downgrade(&runs_a)),
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        r_repo
-            .find_node_run_by_id(&r_worker.id)
+        repo_a
+            .find_node_run_by_id(&worker_a.id)
             .unwrap()
             .unwrap()
             .status,
         WorkflowNodeStatus::Cancelled
     );
-    h_restore.engine.resume(&h_restore.run_id).unwrap();
-    assert!(
-        r_repo
-            .list_node_runs(&h_restore.run_id)
+    let payload_a: WorkflowRunPayload = serde_json::from_str(
+        repo_a
+            .find_execution_context(&run_id_a)
             .unwrap()
-            .iter()
-            .any(|row| row.node_id == "worker" && row.iteration == Some(1)),
-        "item 1 must start after restore_human_turn compensated item 0"
+            .unwrap()
+            .run
+            .payload
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    let ledger_a = payload_a
+        .iteration_ledger("container")
+        .expect("iteration ledger recorded after item 0 drained");
+    assert_eq!(ledger_a.len(), 1);
+    assert!(matches!(
+        ledger_a.get(&0),
+        Some(ora_application::RoundOutcome::Failed { .. })
+    ));
+    let item1_worker_a = repo_a
+        .list_node_runs(&run_id_a)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.node_id == "worker" && row.iteration == Some(1))
+        .expect("item 1 worker must start automatically after compensated park");
+    assert_eq!(item1_worker_a.status, WorkflowNodeStatus::Running);
+
+    // Part B: failed turn start in failed item 0 rolls back via `restore_admitted_turn`
+    // (production restore path) and automatically settles item 0 once and dispatches item 1.
+    let (_temp_b, _backend_b, runs_b, pool_b, repo_b, run_id_b, worker_b, sibling_b) =
+        setup_backend_foreach("sess-foreach-drain-b");
+    repo_b
+        .park_node_run(&worker_b.id, &interactive_park_snapshot(), 200)
+        .unwrap();
+    let transitions_b = Arc::new(WorkflowRunTransitions::new(
+        pool_b.clone(),
+        Arc::new(ora_application::NoRunInvalidations),
+        KeyedResourceLocks::new(),
+    ));
+    let admission_b = begin_human_turn(
+        &pool_b,
+        &KeyedResourceLocks::new(),
+        &Arc::new(CompletingNodeRuns::default()),
+        &transitions_b,
+        "sess-foreach-drain-b",
+    )
+    .await
+    .unwrap();
+    repo_b
+        .fail_node(
+            &sibling_b.id,
+            NodeFailure::new(NodeFailureKind::Session, "sibling boom during start"),
+            ora_application::FailurePropagation::Composite,
+            215,
+        )
+        .unwrap();
+    let signals_b = AgentSignalStore::default();
+    let weak_b = Arc::downgrade(&runs_b);
+    restore_admitted_turn(
+        &pool_b,
+        &transitions_b,
+        &admission_b,
+        None,
+        &signals_b,
+        None,
+        Some(&weak_b),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        repo_b
+            .find_node_run_by_id(&worker_b.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        WorkflowNodeStatus::Cancelled
     );
+    let payload_b: WorkflowRunPayload = serde_json::from_str(
+        repo_b
+            .find_execution_context(&run_id_b)
+            .unwrap()
+            .unwrap()
+            .run
+            .payload
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    let ledger_b = payload_b
+        .iteration_ledger("container")
+        .expect("iteration ledger recorded after restore_admitted_turn");
+    assert_eq!(ledger_b.len(), 1);
+    assert!(matches!(
+        ledger_b.get(&0),
+        Some(ora_application::RoundOutcome::Failed { .. })
+    ));
+    let item1_worker_b = repo_b
+        .list_node_runs(&run_id_b)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.node_id == "worker" && row.iteration == Some(1))
+        .expect("item 1 worker must start automatically after restore_admitted_turn");
+    assert_eq!(item1_worker_b.status, WorkflowNodeStatus::Running);
 }
 
 /// Blocking #3: root-level interactive Pending wait survives boot sweep even when another root

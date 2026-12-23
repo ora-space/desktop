@@ -357,14 +357,7 @@ impl WorkflowSessionTurns {
                             HandoffRecord::unsupported(agent_cli, *attempt, attempt_id)
                         }
                     });
-            // Auto-accept may complete the node as soon as it parks; its fact then waits for the
-            // attempt's outcome, so a node that completes on its own is never announced.
-            let (auto_completer, attention) =
-                auto_accept_park(auto_accept, auto_completer.as_ref());
-            // The runtime attributes this turn's end while it settles: an explicit stop, the
-            // inactivity policy, a dropped stream and a crashed session all end it as `Cancelled`
-            // in history, so the park must be told which one it was (ADR D4).
-            let deferred = park_ended_turn_with_handoff(
+            settle_ended_workflow_turn(
                 &pool,
                 &sessions_root,
                 &baselines_root,
@@ -377,62 +370,106 @@ impl WorkflowSessionTurns {
                 attempt_id,
                 handoff_record,
                 verdict,
-                attention,
+                auto_completer,
             )
-            .await?;
-            // If `park_node_run` compensated a doomed scoped interactive turn to Cancelled
-            // (e.g., last in-flight member of a failed foreach item), trigger ordinary scheduling
-            // outside the per-run gate so `continue` can settle the item once and start the next.
-            if let Some(runs) = auto_completer.as_ref().cloned() {
-                let check_pool = pool.clone();
-                let check_node_run_id = node_run_id.clone();
-                let compensated_run = tokio::task::spawn_blocking(move || {
-                    SqliteWorkflowRunEngineRepository::new(check_pool)
-                        .find_node_run_by_id(&check_node_run_id)
-                        .ok()
-                        .flatten()
-                        .filter(|row| row.status != WorkflowNodeStatus::Pending)
-                        .map(|row| row.run_id)
-                })
-                .await
-                .ok()
-                .flatten();
-                if let Some(run_id) = compensated_run {
-                    tokio::spawn(async move {
-                        runs.advance_after_compensated_park(run_id).await;
-                    });
-                }
-            }
-            if let Some(runs) = auto_completer {
-                // Run outside the cleanup future: completing the node stops its session, and
-                // waiting for that stop from inside the stream's own cleanup could deadlock.
-                let node_run_id = node_run_id.clone();
-                tokio::spawn(async move {
-                    let outcome = runs.auto_complete_node(&node_run_id).await;
-                    if deferred.is_none() {
-                        return;
-                    }
-                    // The re-check takes the per-run gate, which blocks.
-                    let checked = tokio::task::spawn_blocking(move || {
-                        announce_after_auto_accept(&transitions, deferred.as_ref(), &outcome)
-                    })
-                    .await;
-                    match checked {
-                        Ok(Ok(_announced)) => {}
-                        Ok(Err(error)) => ora_logging::ora_warn!(
-                            message = "deferred node attention was not re-checked",
-                            error = %error
-                        ),
-                        Err(error) => ora_logging::ora_warn!(
-                            message = "deferred node attention re-check did not complete",
-                            error = %error
-                        ),
-                    }
-                });
-            }
-            Ok(())
+            .await
         }))
     }
+}
+
+/// Parks an ended workflow human turn, triggers compensated scheduling advancement independently of
+/// `autoAcceptAgentCompletion`, and runs auto-accept completion only when `auto_accept` is enabled.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn settle_ended_workflow_turn(
+    pool: &RepositoryPool,
+    sessions_root: &std::path::Path,
+    baselines_root: &std::path::Path,
+    transitions: &Arc<WorkflowRunTransitions>,
+    node_run_id: &WorkflowNodeRunId,
+    end_report: Option<PromptEndReport>,
+    completion_policy: CompletionPolicy,
+    auto_accept: bool,
+    agent_signals: Option<Arc<AgentSignalStore>>,
+    attempt_id: Option<String>,
+    handoff_record: Option<HandoffRecord>,
+    verdict: Option<InteractiveVerdictPark>,
+    auto_completer: Option<std::sync::Weak<WorkflowRuns>>,
+) -> Result<(), BackendError> {
+    // Keep the unfiltered `WorkflowRuns` handle so compensated-park advancement runs even when
+    // `auto_accept` is false (the default for interactive Agent nodes).
+    let compensated_runs = auto_completer.as_ref().and_then(std::sync::Weak::upgrade);
+    // Auto-accept may complete the node as soon as it parks; its fact then waits for the
+    // attempt's outcome, so a node that completes on its own is never announced.
+    let (auto_completer, attention) = auto_accept_park(auto_accept, auto_completer.as_ref());
+    // The runtime attributes this turn's end while it settles: an explicit stop, the
+    // inactivity policy, a dropped stream and a crashed session all end it as `Cancelled`
+    // in history, so the park must be told which one it was (ADR D4).
+    let deferred = park_ended_turn_with_handoff(
+        pool,
+        sessions_root,
+        baselines_root,
+        transitions,
+        node_run_id,
+        end_report,
+        completion_policy,
+        auto_accept,
+        agent_signals,
+        attempt_id,
+        handoff_record,
+        verdict,
+        attention,
+    )
+    .await?;
+    // If `park_node_run` compensated a doomed scoped interactive turn to Cancelled
+    // (e.g., last in-flight member of a failed foreach item), trigger ordinary scheduling
+    // outside the per-run gate so `continue` can settle the item once and start the next.
+    if let Some(runs) = compensated_runs {
+        let check_pool = pool.clone();
+        let check_node_run_id = node_run_id.clone();
+        let compensated_run = tokio::task::spawn_blocking(move || {
+            SqliteWorkflowRunEngineRepository::new(check_pool)
+                .find_node_run_by_id(&check_node_run_id)
+                .ok()
+                .flatten()
+                .filter(|row| row.status != WorkflowNodeStatus::Pending)
+                .map(|row| row.run_id)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(run_id) = compensated_run {
+            runs.advance_after_compensated_park(run_id).await;
+        }
+    }
+    if let Some(runs) = auto_completer {
+        // Run outside the cleanup future: completing the node stops its session, and
+        // waiting for that stop from inside the stream's own cleanup could deadlock.
+        let node_run_id = node_run_id.clone();
+        let transitions = Arc::clone(transitions);
+        tokio::spawn(async move {
+            let outcome = runs.auto_complete_node(&node_run_id).await;
+            if deferred.is_none() {
+                return;
+            }
+            // The re-check takes the per-run gate, which blocks.
+            let checked = tokio::task::spawn_blocking(move || {
+                announce_after_auto_accept(&transitions, deferred.as_ref(), &outcome)
+            })
+            .await;
+            match checked {
+                Ok(Ok(_announced)) => {}
+                Ok(Err(error)) => ora_logging::ora_warn!(
+                    message = "deferred node attention was not re-checked",
+                    error = %error
+                ),
+                Err(error) => ora_logging::ora_warn!(
+                    message = "deferred node attention re-check did not complete",
+                    error = %error
+                ),
+            }
+        });
+    }
+    Ok(())
 }
 
 /// Rolls an admitted human turn back to Pending (or compensates to Cancelled if its execution
