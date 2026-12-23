@@ -97,6 +97,10 @@ impl Transcript {
             self.key_unprotected = true;
         } else if line.starts_with("Load key \"") {
             self.key_error = Some(line.to_owned());
+        } else if line.starts_with("banner exchange: Connection to UNKNOWN port") {
+            // The `ssh` of Windows announces a connection it has only begun to open. An address
+            // that is unknown afterwards means that there never was one.
+            self.reached = false;
         }
     }
 
@@ -141,6 +145,16 @@ u@h: Permission denied (publickey,password).",
                 ..Transcript::default()
             }
         );
+    }
+
+    /// Lines recorded from the OpenSSH of Windows for a port nobody listens on.
+    #[test]
+    fn does_not_believe_a_connection_that_never_was() {
+        let transcript = read(
+            "debug1: Connection established.\n\
+banner exchange: Connection to UNKNOWN port -1: Connection refused",
+        );
+        assert!(!transcript.reached);
     }
 
     /// After the login the remote side cannot change what is known about it.
