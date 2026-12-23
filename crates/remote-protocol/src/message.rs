@@ -1,7 +1,8 @@
 //! Requests, their single reply, and the notifications the helper sends on its own.
 
 use crate::{EndedCommand, Method};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -59,7 +60,7 @@ pub enum HelperMessage {
 
 /// Sent without a request. A notification may be lost with the stream, so it only announces what
 /// a query would also answer.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "event", content = "data")]
 pub enum Notification {
     /// The helper is up and waits for the previous helper to let go of the connection. The reply
@@ -68,9 +69,28 @@ pub enum Notification {
     WaitingForTakeover,
     /// A command ended, or the last process it left behind did.
     CommandEnded(Box<EndedCommand>),
-    /// Added by a later protocol version; receivers skip it.
-    #[serde(other)]
+    /// Added by a later protocol version; receivers skip it, whatever data it carries.
     Unrecognized,
+}
+
+impl<'de> Deserialize<'de> for Notification {
+    /// Written by hand because `#[serde(other)]` refuses an unknown event that carries data.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Event {
+            event: String,
+            #[serde(default)]
+            data: Value,
+        }
+        let Event { event, data } = Event::deserialize(deserializer)?;
+        match event.as_str() {
+            "waiting_for_takeover" => Ok(Self::WaitingForTakeover),
+            "command_ended" => serde_json::from_value(data)
+                .map(Self::CommandEnded)
+                .map_err(D::Error::custom),
+            _ => Ok(Self::Unrecognized),
+        }
+    }
 }
 
 /// A refused or failed request.

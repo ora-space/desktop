@@ -276,14 +276,24 @@ fn the_wire_shape_is_stable() -> TestResult {
 fn additions_of_a_later_version_are_tolerated() -> TestResult {
     let error: RemoteError =
         serde_json::from_value(json!({"code": "quota_of_tomorrow", "message": "m"}))?;
-    let event: HelperMessage =
-        serde_json::from_value(json!({"notification": {"event": "disk_warning"}}))?;
-    assert_eq!(
-        (error.code, event),
-        (
-            ErrorCode::Unrecognized,
+    assert_eq!(error.code, ErrorCode::Unrecognized);
+    for event in [
+        json!({"event": "disk_warning"}),
+        json!({"event": "disk_warning", "data": {"free_bytes": 7, "paths": ["/"]}}),
+        json!({"data": [1, "two"], "event": "disk_warning"}),
+    ] {
+        let message: HelperMessage = serde_json::from_value(json!({"notification": event}))?;
+        assert_eq!(
+            message,
             HelperMessage::Notification(Notification::Unrecognized)
-        )
+        );
+    }
+    // Frames are decoded from text, where the order of the fields is up to the sender.
+    let text = r#"{"notification": {"data": {"free_bytes": 7}, "event": "disk_warning"}}"#;
+    let message: HelperMessage = serde_json::from_str(text)?;
+    assert_eq!(
+        message,
+        HelperMessage::Notification(Notification::Unrecognized)
     );
     Ok(())
 }
