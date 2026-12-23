@@ -1,12 +1,15 @@
 use super::{Sessions, SkillsFrom};
 use crate::workspace::execution_tests::{seed_project, ssh_location};
 use crate::{AppEventHub, Backend, test_backend::backend_paths};
+use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
 use ora_application::SessionRepository;
 use ora_contracts::*;
 use ora_db::{
     DatabaseBootstrapper, DatabaseLocation, SqliteSessionRepository, default_migration_catalog,
 };
-use ora_domain::{AgentRef, AuditFields, Session, SessionId, WorkspaceId};
+use ora_domain::{
+    AgentRef, AuditFields, Session, SessionId, WorkspaceId, WorkspaceLifecycle, WorkspaceLocation,
+};
 use pretty_assertions::assert_eq;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -70,6 +73,28 @@ impl Fixture {
             database,
             _temporary: temporary,
         }
+    }
+
+    /// Seeds another stopped session, in a project of its own.
+    fn add_session(&self, id: &str, location: WorkspaceLocation) {
+        let pool = DatabaseBootstrapper::system()
+            .bootstrap_repository_pool(
+                &DatabaseLocation::path(&self.database),
+                &default_migration_catalog().expect("catalog"),
+            )
+            .expect("connection to the composed database");
+        let workspace = seed_project(&pool, id, location);
+        SqliteSessionRepository::new(pool)
+            .create_session(Session::new(
+                SessionId::new(id),
+                workspace,
+                AgentRef::parse("ora-space.fixture").expect("agent identity"),
+                "provider-session",
+                ora_domain::SessionStatus::Stopped,
+                ora_domain::SessionMcpSelection::Automatic,
+                AuditFields::new(1, 1, /*is_deleted*/ false),
+            ))
+            .expect("session row");
     }
 }
 
@@ -222,24 +247,7 @@ fn export_context_resolves_a_chat_and_refuses_bad_or_unknown_ids() {
 #[test]
 fn picked_skills_come_from_the_tool_only_in_a_project_on_a_server() {
     let fixture = Fixture::stopped();
-    let pool = DatabaseBootstrapper::system()
-        .bootstrap_repository_pool(
-            &DatabaseLocation::path(&fixture.database),
-            &default_migration_catalog().expect("catalog"),
-        )
-        .expect("connection to the composed database");
-    let workspace = seed_project(&pool, "remote", ssh_location("/srv/app"));
-    SqliteSessionRepository::new(pool)
-        .create_session(Session::new(
-            SessionId::new("session-on-server"),
-            workspace,
-            AgentRef::parse("ora-space.fixture").expect("agent identity"),
-            "provider-session",
-            ora_domain::SessionStatus::Stopped,
-            ora_domain::SessionMcpSelection::Automatic,
-            AuditFields::new(1, 1, /*is_deleted*/ false),
-        ))
-        .expect("session row");
+    fixture.add_session("session-on-server", ssh_location("/srv/app"));
     let found: Vec<_> = ["session-1", "session-on-server", "gone"]
         .map(|id| {
             fixture
@@ -256,4 +264,39 @@ fn picked_skills_come_from_the_tool_only_in_a_project_on_a_server() {
             SkillsFrom::ThisComputer
         ]
     );
+}
+
+/// A workspace that is no longer in use refuses every message. Picking a Skill asks for the workspace
+/// earlier than sending does, and must not be what makes the difference.
+#[test]
+fn a_picked_skill_does_not_change_which_sessions_take_messages() {
+    run_test(async {
+        let fixture = Fixture::stopped();
+        rusqlite::Connection::open(&fixture.database)
+            .expect("open the database")
+            .execute(
+                "UPDATE workspaces SET lifecycle = ?1",
+                [WorkspaceLifecycle::Retiring.database_value()],
+            )
+            .expect("retire the workspace");
+        let picked = SelectedSkill {
+            skill_id: "review".to_string(),
+            name: "review".to_string(),
+        };
+        let mut refusals = Vec::new();
+        for selected_skills in [Vec::new(), vec![picked]] {
+            let request = PromptSessionRequest {
+                message_id: None,
+                session_id: "session-1".to_string(),
+                prompt: vec![ContentBlock::Text(TextContent::new("[skill 1: review]"))],
+                model: None,
+                record_prompt: None,
+                selected_skills,
+            };
+            let refusal = fixture.sessions.prompt(request).await.err();
+            refusals.push(refusal.map(|error| error.public_error().clone()));
+        }
+        let unavailable = PublicError::WorkspaceUnavailable(EmptyErrorParams {});
+        assert_eq!(refusals, [Some(unavailable.clone()), Some(unavailable)]);
+    });
 }

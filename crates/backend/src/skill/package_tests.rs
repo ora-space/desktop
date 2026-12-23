@@ -141,7 +141,7 @@ fn digests_only_usable_local_packages() {
     });
 }
 
-/// Only Skills with a reason are named. One that is broken anyway is no matter of servers.
+/// Only Skills with a reason are named, among them those a message could not be sent with.
 #[cfg(unix)]
 #[test]
 fn skills_that_cannot_be_used_on_a_server_are_named_with_the_reason() {
@@ -164,7 +164,7 @@ fn skills_that_cannot_be_used_on_a_server_are_named_with_the_reason() {
         };
         create("review");
         let linked = create("linked");
-        create("gone");
+        let gone = create("gone");
         std::os::unix::fs::symlink(temp.path(), skills_root.join("linked/outside")).unwrap();
         fs::remove_dir_all(skills_root.join("gone")).unwrap();
         assert_eq!(
@@ -173,7 +173,10 @@ fn skills_that_cannot_be_used_on_a_server_are_named_with_the_reason() {
                 .server_exclusions(ListServerSkillExclusionsRequest {})
                 .unwrap()
                 .exclusions,
-            std::collections::BTreeMap::from([(linked, ServerSkillExclusion::OutsideLink)])
+            std::collections::BTreeMap::from([
+                (linked, ServerSkillExclusion::OutsideLink),
+                (gone, ServerSkillExclusion::Unreadable),
+            ])
         );
     });
 }

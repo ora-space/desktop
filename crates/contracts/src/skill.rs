@@ -25,10 +25,13 @@ pub enum ServerSkillExclusion {
     OutsideLink,
     /// Its directory holds a broken link, or something else that cannot be copied.
     UnusableFile,
+    /// Or too many directories.
     TooManyFiles,
     TooLarge,
     /// Its plugin has settings, which stay on this computer.
     NeedsConfiguration,
+    /// Its directory, or the plugin it belongs to, cannot be looked through now.
+    Unreadable,
 }
 
 /// Identifies whether a Skill is user-owned or supplied by an immutable plugin package.

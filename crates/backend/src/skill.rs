@@ -17,8 +17,8 @@ use ora_contracts::{
     DeleteSkillResponse, DigestLocalSkillsRequest, DigestLocalSkillsResponse,
     GetSkillImportSessionRequest, GetSkillImportSessionResponse, GetSkillRequest, GetSkillResponse,
     ListServerSkillExclusionsRequest, ListServerSkillExclusionsResponse, ListSkillsRequest,
-    ListSkillsResponse, PrepareSkillImportRequest, PrepareSkillImportResponse, UpdateSkillRequest,
-    UpdateSkillResponse,
+    ListSkillsResponse, PrepareSkillImportRequest, PrepareSkillImportResponse,
+    ServerSkillExclusion, UpdateSkillRequest, UpdateSkillResponse,
 };
 use ora_db::{RepositoryPool, SqlitePluginSourceNamespaceRepository, SqliteSkillRepository};
 use ora_domain::SkillOrigin;
@@ -155,7 +155,9 @@ impl SkillApi {
         Ok(response)
     }
 
-    /// Looks through every usable Skill for what keeps it from being used on a server.
+    /// Looks through every Skill for what keeps it from being used on a server.
+    ///
+    /// One that cannot be read is named too: sending a message that picked it would be refused.
     pub fn server_exclusions(
         &self,
         _request: ListServerSkillExclusionsRequest,
@@ -164,15 +166,14 @@ impl SkillApi {
             .repository
             .list_skills()
             .map_err(|error| BackendError::internal("read Skills for servers", error))?;
-        let exclusions =
-            skills
-                .iter()
-                .filter_map(|skill| match examine_for_server(&self.skills_root, skill) {
-                    Err(DirectoryError::Unsuited(reason)) => {
-                        Some((skill.id.to_string(), exclusion(&reason)))
-                    }
-                    Ok(_) | Err(DirectoryError::Unreadable { .. }) => None,
-                });
+        let exclusions = skills.iter().filter_map(|skill| {
+            let reason = match examine_for_server(&self.skills_root, skill) {
+                Ok(_) => return None,
+                Err(DirectoryError::Unsuited(reason)) => exclusion(&reason),
+                Err(DirectoryError::Unreadable { .. }) => ServerSkillExclusion::Unreadable,
+            };
+            Some((skill.id.to_string(), reason))
+        });
         Ok(ListServerSkillExclusionsResponse {
             exclusions: exclusions.collect(),
         })
