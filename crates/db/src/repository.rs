@@ -6,6 +6,7 @@ mod marketplace_source;
 mod pack_installation;
 mod project;
 mod remote_connection;
+mod remote_missed_call;
 mod remote_operation;
 mod scheduled_approval;
 mod scheduled_artifact;
@@ -47,6 +48,7 @@ pub use pack_installation::{
 };
 pub use project::SqliteProjectRepository;
 pub use remote_connection::{DeleteRemoteConnection, SqliteRemoteConnectionRepository};
+pub use remote_missed_call::SqliteRemoteMissedCallRepository;
 pub use remote_operation::SqliteRemoteOperationRepository;
 pub use scheduled_run::SqliteScheduledRunRepository;
 pub use scheduled_task::SqliteScheduledTaskRepository;

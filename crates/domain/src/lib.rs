@@ -11,6 +11,7 @@ mod plugin_origin;
 mod project;
 mod prompt_inactivity_policy;
 mod remote_connection;
+mod remote_missed_call;
 mod remote_operation;
 mod remote_path;
 mod scheduled_artifact;
@@ -53,6 +54,7 @@ pub use remote_connection::{
     RemoteAddress, RemoteConnection, RemoteConnectionDependent, RemoteCredential, RemoteHostKey,
     RemoteLogin,
 };
+pub use remote_missed_call::RemoteMissedCall;
 pub use remote_operation::{
     RemoteOperation, RemoteOperationKind, RemoteOperationPhase, RemoteStop, RemoteStopRequester,
 };
