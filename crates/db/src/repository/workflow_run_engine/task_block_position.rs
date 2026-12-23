@@ -309,11 +309,6 @@ pub(super) fn active_interactive_waiting(
     else {
         return Ok(false);
     };
-    if !active_execution_position_in_graph(
-        db, row, &graph, /*require_no_failed_iteration*/ true,
-    )? {
-        return Ok(false);
-    }
     let root_scope_id: Option<String> = db
         .query_row(
             "SELECT scope_id FROM workflow_run_root_scopes WHERE run_id = ?1",
@@ -323,8 +318,16 @@ pub(super) fn active_interactive_waiting(
         .optional()?;
     let is_scoped =
         row.iteration.is_some() || root_scope_id.as_deref() != Some(row.scope_id.as_ref());
+    // Root-level waits keep pre-upgrade compatibility (including surviving boot sweep on a
+    // Failed run so resume can reconnect the user's session); ADR D4.1's four conditions apply
+    // to scoped (`foreach` / `while`) waits.
     if !is_scoped {
         return Ok(true);
+    }
+    if !active_execution_position_in_graph(
+        db, row, &graph, /*require_no_failed_iteration*/ true,
+    )? {
+        return Ok(false);
     }
     // Scoped interactive waits require a valid CompletionSnapshot and a live session with
     // matching host capabilities (no silent session recreation after restart).
