@@ -1860,6 +1860,144 @@ mod tests {
         );
     }
 
+    /// All four descriptor statuses appear in one list query: Claude Code is `available`,
+    /// OpenCode's foreign database layout is `unsupported_layout`, a Pi session that cannot be
+    /// opened is `read_failed`, and a missing CodeAgentCLI store is `not_installed`. The healthy
+    /// harness stays listed, readable, and resumable while the others report their own state.
+    #[test]
+    fn list_reports_all_four_descriptor_states_together() {
+        let fixture = Fixture::new();
+        fixture.write_claude_session("claude-healthy", "/tmp/claude");
+
+        // OpenCode: a present database with a foreign schema is unsupported, never empty.
+        let opencode_dir = fixture.temporary.path().join("data").join("opencode");
+        std::fs::create_dir_all(&opencode_dir).unwrap();
+        rusqlite::Connection::open(opencode_dir.join("opencode.db"))
+            .unwrap()
+            .execute_batch("CREATE TABLE foreign_table (x)")
+            .unwrap();
+
+        // Pi: a real session file that cannot be opened makes the whole harness read_failed.
+        fixture.write_pi_session("pi-fail", "/tmp/pi");
+        let pi_file = fixture
+            .temporary
+            .path()
+            .join("pi-sessions")
+            .join("--p")
+            .join("2026-11-20T08-00-00-000Z_pi-fail.jsonl");
+        #[cfg(unix)]
+        let pi_permissions = {
+            use std::os::unix::fs::PermissionsExt;
+            let original = std::fs::metadata(&pi_file).unwrap().permissions();
+            std::fs::set_permissions(&pi_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&pi_file).is_ok() {
+                // A privileged host (root) bypasses mode 000; skip the read_failed state.
+                std::fs::set_permissions(&pi_file, original).unwrap();
+                eprintln!(
+                    "privileged host bypasses mode 000; skipping the read_failed Pi descriptor probe"
+                );
+                return;
+            }
+            original
+        };
+        #[cfg(windows)]
+        let _pi_lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&pi_file)
+                .unwrap()
+        };
+        // CodeAgentCLI: no `cac/projects` directory at all -> not_installed.
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list succeeds with all four descriptor states");
+        assert_eq!(
+            response
+                .sessions
+                .iter()
+                .map(|session| session.native_session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["claude-healthy"]
+        );
+        let harness = |id: &str| {
+            response
+                .harnesses
+                .iter()
+                .find(|descriptor| descriptor.id == id)
+                .unwrap_or_else(|| panic!("descriptor for {id}"))
+        };
+
+        let claude = harness("claude_code");
+        assert_eq!(claude.status, "available");
+        assert_eq!(claude.session_count, 1);
+        assert_eq!(
+            claude.truncation_reason,
+            ora_contracts::NativeListTruncationReason::None
+        );
+
+        let opencode = harness("opencode");
+        assert_eq!(opencode.status, "unsupported_layout");
+        assert_eq!(opencode.session_count, 0);
+        assert_eq!(
+            opencode.truncation_reason,
+            ora_contracts::NativeListTruncationReason::None
+        );
+
+        let pi = harness("pi");
+        assert_eq!(pi.status, "read_failed");
+        assert_eq!(pi.session_count, 0);
+        assert_eq!(
+            pi.truncation_reason,
+            ora_contracts::NativeListTruncationReason::None
+        );
+
+        let codeagent = harness("codeagentcli");
+        assert_eq!(codeagent.status, "not_installed");
+        assert_eq!(codeagent.session_count, 0);
+        assert_eq!(
+            codeagent.truncation_reason,
+            ora_contracts::NativeListTruncationReason::None
+        );
+
+        // The available harness stays readable and resumable beside the failed stores.
+        let transcript =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "claude_code".to_owned(),
+                        native_session_id: "claude-healthy".to_owned(),
+                        offset_entries: 0,
+                        max_entries: 50,
+                    },
+                ))
+                .expect("healthy harness transcript remains readable");
+        assert_eq!(transcript.entries.len(), 1);
+        let resumed = fixture
+            .resume(resume_request(
+                "claude_code",
+                "claude-healthy",
+                NativeResumeShell::Posix,
+            ))
+            .expect("healthy harness remains resumable");
+        assert_eq!(
+            resumed.command,
+            "cd -- '/tmp/claude' && claude --resume claude-healthy"
+        );
+
+        #[cfg(unix)]
+        std::fs::set_permissions(&pi_file, pi_permissions).unwrap();
+    }
+
     /// Cross-harness ordering stays a total order when parsable and unparsable timestamps mix:
     /// the list must never panic (a cyclic comparator fails every harness at once) and
     /// unknown-time rows land on one fixed side instead of interleaving with real instants.
@@ -2178,6 +2316,134 @@ mod tests {
             })
             .expect("unmatched sessions stay resumable");
         assert!(allowed.command.contains(free_id));
+    }
+
+    /// Ownership comes from binding facts, never directory shape: a terminal session Z running
+    /// inside an Ora worktree directory is `external` (and resumable) even while a bound Ora
+    /// session X in that same directory is `ora`; a rotated history id Y and a normal-directory
+    /// Ora session W stay `ora`; and a same-identifier binding from another source is not
+    /// attributed to the registered harness (V is `unknown`, never `ora`).
+    #[test]
+    fn worktree_terminal_session_is_external_beside_current_rotated_normal_and_other_source_bindings()
+     {
+        use ora_history::{AgentSwitch, HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
+
+        let fixture = Fixture::new();
+        let x_id = "11111111-2222-3333-4444-555555555555";
+        let y_old = "22222222-3333-4444-5555-666666666666";
+        let y_current = "33333333-4444-5555-6666-777777777777";
+        let w_id = "44444444-5555-6666-7777-888888888888";
+        let z_id = "55555555-6666-7777-8888-999999999999";
+        let v_id = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+        let worktree_cwd = "C:/Users/u/.ora/worktrees/dadb0e76";
+        fixture.write_claude_session(x_id, worktree_cwd);
+        fixture.write_claude_session(y_old, "D:/plain/rotated");
+        fixture.write_claude_session(w_id, "D:/plain/project");
+        fixture.write_claude_session(z_id, worktree_cwd);
+        fixture.write_claude_session(v_id, "D:/plain/project");
+
+        // X creates the project/workspace; the remaining rows bind into that same workspace.
+        fixture.seed_session("session-x", "official/ora-space.claude", x_id);
+        let workspace_id = fixture
+            .backend
+            .workspaces()
+            .list(ora_contracts::ListWorkspacesRequest {})
+            .unwrap()
+            .workspaces
+            .remove(0)
+            .id;
+        let seed_binding = |session_id: &str, agent_ref: &str, agent_session_id: &str| {
+            fixture
+                .repository()
+                .create_session(Session::new(
+                    SessionId::new(session_id),
+                    WorkspaceId::new(workspace_id.clone()),
+                    AgentRef::parse(agent_ref).expect("agent identity"),
+                    agent_session_id,
+                    ora_domain::SessionStatus::Stopped,
+                    ora_domain::SessionMcpSelection::Automatic,
+                    AuditFields::new(1, 1, /*is_deleted*/ false),
+                ))
+                .expect("session row");
+            fixture.write_meta_history(session_id, agent_ref, agent_session_id);
+        };
+        seed_binding("session-w", "official/ora-space.claude", w_id);
+        seed_binding("session-y", "official/ora-space.claude", y_current);
+        seed_binding("session-v", "other/ora-space.claude", v_id);
+
+        // session-y rotated from y_old to y_current: y_old survives only in its history segment.
+        let root = fixture.temporary.path().join("sessions");
+        let path = ora_history::history_path(&root, "session-y").unwrap();
+        let agent = AgentRef::parse("official/ora-space.claude").unwrap();
+        let records = [
+            HistoryRecord::Meta(SessionMeta {
+                schema_version: SCHEMA_VERSION,
+                session_id: "session-y".into(),
+                workspace_id: workspace_id.clone(),
+                agent_ref: agent.clone(),
+                agent_session_id: y_old.into(),
+                cwd: fixture.temporary.path().into(),
+            }),
+            HistoryRecord::AgentSwitched(AgentSwitch {
+                from: agent.clone(),
+                to: agent,
+                agent_session_id: y_current.into(),
+            }),
+        ];
+        let mut bytes = String::new();
+        for (seq, record) in records.into_iter().enumerate() {
+            let line = HistoryLine::new("2026-11-20T10:00:00+08:00", seq as u32, record);
+            bytes.push_str(&serde_json::to_string(&line).unwrap());
+            bytes.push('\n');
+        }
+        std::fs::write(&path, bytes).unwrap();
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list");
+        assert_eq!(response.sessions.len(), 5);
+        let origin = |id: &str| {
+            response
+                .sessions
+                .iter()
+                .find(|session| session.native_session_id == id)
+                .unwrap_or_else(|| panic!("row for {id}"))
+                .origin
+                .as_str()
+        };
+        assert_eq!(origin(x_id), "ora");
+        assert_eq!(origin(y_old), "ora");
+        assert_eq!(origin(w_id), "ora");
+        assert_eq!(origin(z_id), "external");
+        assert_eq!(origin(v_id), "unknown");
+
+        for (id, expected) in [
+            (x_id, ErrorClassification::InvalidRequest),
+            (y_old, ErrorClassification::InvalidRequest),
+            (w_id, ErrorClassification::InvalidRequest),
+            (v_id, ErrorClassification::HostUnavailable),
+        ] {
+            let refused = fixture
+                .resume(resume_request("claude_code", id, NativeResumeShell::Posix))
+                .expect_err("non-external rows must not be resumable");
+            assert_eq!(refused.classification(), expected, "refusal for {id}");
+        }
+        let resumable = fixture
+            .resume(resume_request(
+                "claude_code",
+                z_id,
+                NativeResumeShell::Posix,
+            ))
+            .expect("worktree terminal session stays resumable");
+        assert_eq!(
+            resumable.command,
+            format!("cd -- '{worktree_cwd}' && claude --resume {z_id}")
+        );
     }
 
     /// An old binding that only exists past the 8 MiB matched binding record budget is unknown,
@@ -2512,6 +2778,14 @@ mod tests {
     /// Listing, reading transcripts, and rendering resume commands leave Ora's session
     /// repository rows and binding history files unchanged: no Ora Session is created,
     /// modified, or bound by a native session read.
+    ///
+    /// The same queries run twice. The first pass installs no traps: an attempted write whose
+    /// error is swallowed (for example `list()` logs an ownership projection failure and keeps
+    /// rendering) still lands, so the before/after row and byte snapshots catch it. The second
+    /// pass installs direct write traps (SQLite triggers that abort every session-row DML and a
+    /// read-only binding history file that rejects appends): an attempted write that propagates
+    /// its error now fails the query path, while the snapshots still catch writes the traps do
+    /// not intercept.
     #[test]
     fn read_only_queries_do_not_write_ora_sessions_or_binding_history() {
         let fixture = Fixture::new();
@@ -2521,40 +2795,45 @@ mod tests {
         fixture.write_claude_session(external_id, "D:/plain/other");
         fixture.seed_session("session-1", "official/ora-space.claude", owned_id);
 
-        let sessions_before = fixture.repository().list_sessions().unwrap();
         let history_root = fixture.temporary.path().join("sessions");
-        let history_before = snapshot_tree(&history_root);
+        let history_path = ora_history::history_path(&history_root, "session-1").unwrap();
 
-        let listed = fixture
-            .runtime
-            .block_on(
-                fixture
-                    .native()
-                    .list(ora_contracts::ListNativeSessionsRequest {}),
-            )
-            .expect("list");
-        assert_eq!(listed.sessions.len(), 2);
-        for id in [owned_id, external_id] {
-            fixture
+        let run_queries = || {
+            let listed = fixture
                 .runtime
-                .block_on(fixture.native().get_transcript(
-                    ora_contracts::GetNativeTranscriptRequest {
-                        harness: "claude_code".to_owned(),
-                        native_session_id: id.to_owned(),
-                        offset_entries: 0,
-                        max_entries: 50,
-                    },
+                .block_on(
+                    fixture
+                        .native()
+                        .list(ora_contracts::ListNativeSessionsRequest {}),
+                )
+                .expect("list");
+            assert_eq!(listed.sessions.len(), 2);
+            for id in [owned_id, external_id] {
+                fixture
+                    .runtime
+                    .block_on(fixture.native().get_transcript(
+                        ora_contracts::GetNativeTranscriptRequest {
+                            harness: "claude_code".to_owned(),
+                            native_session_id: id.to_owned(),
+                            offset_entries: 0,
+                            max_entries: 50,
+                        },
+                    ))
+                    .expect("transcript");
+            }
+            fixture
+                .resume(resume_request(
+                    "claude_code",
+                    external_id,
+                    NativeResumeShell::Posix,
                 ))
-                .expect("transcript");
-        }
-        fixture
-            .resume(resume_request(
-                "claude_code",
-                external_id,
-                NativeResumeShell::Posix,
-            ))
-            .expect("external session stays resumable");
+                .expect("external session stays resumable");
+        };
 
+        // First pass: no traps. Swallowed writes persist and show up in the snapshots.
+        let sessions_before = fixture.repository().list_sessions().unwrap();
+        let history_before = snapshot_tree(&history_root);
+        run_queries();
         assert_eq!(
             fixture.repository().list_sessions().unwrap(),
             sessions_before,
@@ -2563,6 +2842,86 @@ mod tests {
         assert_eq!(
             snapshot_tree(&history_root),
             history_before,
+            "native session reads must not create, modify, or bind binding history"
+        );
+
+        // Second pass: trap session-row DML and binding history appends, then rerun the same
+        // queries; writes that surface their errors now fail instead of passing quietly.
+        let database = fixture.temporary.path().join("ora.sqlite3");
+        {
+            let connection = rusqlite::Connection::open(&database).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TRIGGER sessions_no_insert BEFORE INSERT ON sessions
+                     BEGIN SELECT RAISE(ABORT, 'write trap: sessions insert'); END;
+                     CREATE TRIGGER sessions_no_update BEFORE UPDATE ON sessions
+                     BEGIN SELECT RAISE(ABORT, 'write trap: sessions update'); END;
+                     CREATE TRIGGER sessions_no_delete BEFORE DELETE ON sessions
+                     BEGIN SELECT RAISE(ABORT, 'write trap: sessions delete'); END;",
+                )
+                .unwrap();
+            let workspace_id: String = connection
+                .query_row(
+                    "SELECT workspace_id FROM sessions WHERE id = 'session-1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let insert_error = connection
+                .execute(
+                    "INSERT INTO sessions (id, workspace_id, agent_cli, agent_session_id, created_at, updated_at)
+                     VALUES ('write-trap', ?1, 'official/ora-space.claude', 'id', 1, 1)",
+                    rusqlite::params![workspace_id],
+                )
+                .unwrap_err()
+                .to_string();
+            assert!(insert_error.contains("write trap"), "{insert_error}");
+            let update_error = connection
+                .execute(
+                    "UPDATE sessions SET title = 'trap' WHERE id = 'session-1'",
+                    [],
+                )
+                .unwrap_err()
+                .to_string();
+            assert!(update_error.contains("write trap"), "{update_error}");
+            let delete_error = connection
+                .execute("DELETE FROM sessions WHERE id = 'session-1'", [])
+                .unwrap_err()
+                .to_string();
+            assert!(delete_error.contains("write trap"), "{delete_error}");
+        }
+
+        let history_permissions = std::fs::metadata(&history_path).unwrap().permissions();
+        let mut readonly = history_permissions.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&history_path, readonly).unwrap();
+        let append_trap_enforced = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&history_path)
+            .is_err();
+        assert!(
+            append_trap_enforced || cfg!(unix),
+            "the read-only binding history file must reject appends before the query"
+        );
+        if !append_trap_enforced {
+            // A privileged host (root) can bypass file modes; keep the byte-snapshot check.
+            eprintln!(
+                "privileged host bypasses the read-only binding history trap; skipping the append positive control"
+            );
+        }
+
+        let trapped_sessions_before = fixture.repository().list_sessions().unwrap();
+        let trapped_history_before = snapshot_tree(&history_root);
+        run_queries();
+        std::fs::set_permissions(&history_path, history_permissions).unwrap();
+        assert_eq!(
+            fixture.repository().list_sessions().unwrap(),
+            trapped_sessions_before,
+            "native session reads must not create or mutate Ora Session rows"
+        );
+        assert_eq!(
+            snapshot_tree(&history_root),
+            trapped_history_before,
             "native session reads must not create, modify, or bind binding history"
         );
     }

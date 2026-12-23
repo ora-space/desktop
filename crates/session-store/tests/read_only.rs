@@ -263,10 +263,13 @@ fn codeagent_never_writes_or_touches_credential_sentinels() {
     assert_eq!(snapshot_tree(root.path()), before);
 }
 
-/// The credential sentinel cannot be read during store discovery, listing, lookup, or
-/// transcript reads: making it unreadable (deny-share handle on Windows, mode 000 on Unix)
-/// still leaves every query successful and the store bytes unchanged, so a reader that opened
-/// a credential file would be observed immediately.
+/// Credential sentinels cannot be read during store discovery, listing, lookup, or transcript
+/// reads: making every store's sentinel unreadable (deny-share handle on Windows, mode 000 on
+/// Unix) still leaves all four queries successful and the store bytes unchanged, so a reader
+/// that opened a credential file and propagated the failure would be observed immediately.
+///
+/// Observation boundary: a reader that opened the sentinel and silently ignored the read error
+/// would not be caught by this probe; the before/after byte snapshot still catches any mutation.
 #[test]
 fn credential_sentinels_are_not_read_during_queries() {
     let root = tempfile::tempdir().unwrap();
@@ -284,6 +287,12 @@ fn credential_sentinels_are_not_read_during_queries() {
     )
     .unwrap();
 
+    let opencode_dir = root.path().join("data").join("opencode");
+    fs::create_dir_all(&opencode_dir).unwrap();
+    let opencode_sentinel = opencode_dir.join(".credentials.json");
+    fs::write(&opencode_sentinel, b"{\"token\":\"secret\"}").unwrap();
+    seed_opencode_v2(&opencode_dir.join("opencode.db"));
+
     let pi_agent = root.path().join("pi-agent");
     let pi_proj = pi_agent.join("sessions").join("--repo--");
     fs::create_dir_all(&pi_proj).unwrap();
@@ -300,38 +309,60 @@ fn credential_sentinels_are_not_read_during_queries() {
     )
     .unwrap();
 
+    let cac = root.path().join("cac");
+    let cac_project = cac.join("projects").join("C--repo");
+    fs::create_dir_all(&cac_project).unwrap();
+    let codeagent_sentinel = cac.join(".credentials.json");
+    fs::write(&codeagent_sentinel, b"{\"xAuthToken\":\"secret\"}").unwrap();
+    fs::write(cac.join("history.jsonl"), b"{\"prompt\":\"secret\"}\n").unwrap();
+    fs::write(
+        cac_project.join("ca1.jsonl"),
+        concat!(
+            r#"{"type":"user","uuid":"u1","cwd":"C:\\repo","timestamp":"2026-12-14T15:00:00+08:00","isUserPrompt":true,"message":{"role":"user","content":"hi"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
     let before = snapshot_tree(root.path());
+    let sentinels = [
+        claude_sentinel.clone(),
+        opencode_sentinel.clone(),
+        pi_sentinel.clone(),
+        codeagent_sentinel.clone(),
+    ];
 
     #[cfg(windows)]
     let _locks = {
         use std::os::windows::fs::OpenOptionsExt;
-        let claude_lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .share_mode(0)
-            .open(&claude_sentinel)
-            .unwrap();
-        let pi_lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .share_mode(0)
-            .open(&pi_sentinel)
-            .unwrap();
-        assert!(
-            fs::read(&claude_sentinel).is_err(),
-            "the sentinel must deny reads while locked"
-        );
-        (claude_lock, pi_lock)
+        let locks = sentinels
+            .iter()
+            .map(|sentinel| {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .share_mode(0)
+                    .open(sentinel)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        for sentinel in &sentinels {
+            assert!(
+                fs::read(sentinel).is_err(),
+                "the sentinel must deny reads while locked"
+            );
+        }
+        locks
     };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for sentinel in [&claude_sentinel, &pi_sentinel] {
+        for sentinel in &sentinels {
             fs::set_permissions(sentinel, fs::Permissions::from_mode(0o000)).unwrap();
         }
         if fs::read(&claude_sentinel).is_ok() {
             // A privileged host (root) bypasses file permissions; skip the unreadable probe.
-            for sentinel in [&claude_sentinel, &pi_sentinel] {
+            for sentinel in &sentinels {
                 fs::set_permissions(sentinel, fs::Permissions::from_mode(0o644)).unwrap();
             }
             return;
@@ -340,10 +371,12 @@ fn credential_sentinels_are_not_read_during_queries() {
 
     let stores = resolve_stores(&|name| match name {
         "CLAUDE_CONFIG_DIR" => Some(claude_cfg.as_os_str().to_os_string()),
+        "XDG_DATA_HOME" => Some(root.path().join("data").as_os_str().to_os_string()),
         "PI_CODING_AGENT_DIR" => Some(pi_agent.as_os_str().to_os_string()),
+        "CODEAGENT3_CONFIG_DIR" => Some(cac.as_os_str().to_os_string()),
         _ => None,
     });
-    assert_eq!(stores.len(), 2);
+    assert_eq!(stores.len(), 4);
     for store in &stores {
         let listed = store.list_sessions().unwrap();
         assert_eq!(listed.sessions.len(), 1);
@@ -362,7 +395,7 @@ fn credential_sentinels_are_not_read_during_queries() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for sentinel in [&claude_sentinel, &pi_sentinel] {
+        for sentinel in &sentinels {
             fs::set_permissions(sentinel, fs::Permissions::from_mode(0o644)).unwrap();
         }
     }
