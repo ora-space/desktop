@@ -1363,6 +1363,39 @@ describe("atom settings content", () => {
     expect(screen.getByRole("button", { name: "确认导入" })).toBeEnabled();
   });
 
+  it("lists same-name plugin names without a skip recommendation for an unreadable candidate", () => {
+    renderSkillImportDialog({
+      sessionId: "import-1",
+      status: "prepared",
+      createdAt: 1n,
+      candidates: [
+        {
+          candidateId: "candidate-1",
+          name: "review",
+          description: "New review",
+          sourcePath: "review/SKILL.md",
+          fileCount: 1,
+          totalSize: 12n,
+          status: "unreadable",
+          errorCode: "existing_package_unreadable",
+          pluginMatches: [
+            { pluginId: "official/matching", contentMatches: true },
+          ],
+          existingSkill: null,
+        },
+      ],
+      progress: { total: 0, processed: 0, results: [] },
+    });
+
+    expect(screen.getByText("读取失败")).toBeInTheDocument();
+    expect(
+      screen.getByText("同名技能包无法读取，恢复可读后再试。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("同时与插件 matching 同名。")).toBeInTheDocument();
+    expect(screen.queryByText(/推荐跳过/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/推荐继续使用插件版/)).not.toBeInTheDocument();
+  });
+
   it("shows a localized reason when a skill import result fails", () => {
     renderSkillImportDialog({
       sessionId: "import-1",

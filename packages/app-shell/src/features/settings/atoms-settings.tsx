@@ -1709,7 +1709,7 @@ export function SkillImportDialog({
                     </div>
                     {isPrepared && candidate.pluginMatches.length > 0 && (
                       <p className="text-xs text-muted-foreground">
-                        {offersDecision
+                        {offersDecision || candidate.status === "unreadable"
                           ? t("settings.skills.importAlsoPlugin", {
                               plugins: candidate.pluginMatches
                                 .map((plugin) =>
