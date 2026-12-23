@@ -197,10 +197,33 @@ fn test_service_with_progress<Repository: SkillImportRepository + Clone + Send +
     TestClock,
     RecordingProgressPublisher,
 > {
+    test_service_with_progress_and_storage(
+        repository,
+        temp_dir,
+        FilesystemSkillStorage::new(temp_dir.path().join("atoms").join("skills")),
+        publisher,
+    )
+}
+
+/// Builds a progress-recording import service over caller-supplied filesystem storage.
+fn test_service_with_progress_and_storage<
+    Repository: SkillImportRepository + Clone + Send + Sync + 'static,
+>(
+    repository: Repository,
+    temp_dir: &TempDir,
+    storage: FilesystemSkillStorage,
+    publisher: RecordingProgressPublisher,
+) -> SkillImportService<
+    Repository,
+    FilesystemSkillStorage,
+    SequentialIdGenerator,
+    TestClock,
+    RecordingProgressPublisher,
+> {
     let clock = Arc::new(TestClock::new(1_000_000));
     SkillImportService::new(
         repository,
-        FilesystemSkillStorage::new(temp_dir.path().join("atoms").join("skills")),
+        storage,
         SequentialIdGenerator::default(),
         (*clock).clone(),
         publisher,
@@ -447,6 +470,111 @@ fn invalid_only_session_reports_no_progress_steps() {
 }
 
 #[test]
+fn commit_progress_skips_invalid_and_unreadable_candidates_in_mixed_batch() {
+    use ora_contracts::{SkillImportCandidateStatus, SkillImportResultStatus};
+
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    repository.push_skill("skill-1", "conflict", "Existing conflict", 100, 100);
+    repository.push_skill("skill-2", "unreadable", "Existing unreadable", 100, 100);
+    seed_formal_skill(&temp, "conflict", "Existing conflict");
+    seed_formal_skill(&temp, "unreadable", "Existing unreadable");
+    let source = temp.path().join("source");
+    write_manifest(&source, "alpha/SKILL.md", "alpha", "Alpha");
+    fs::create_dir_all(source.join("broken")).unwrap();
+    fs::write(
+        source.join("broken").join("SKILL.md"),
+        "not valid front matter",
+    )
+    .unwrap();
+    write_manifest(&source, "conflict/SKILL.md", "conflict", "Imported conflict");
+    write_manifest(&source, "unreadable/SKILL.md", "unreadable", "Imported unreadable");
+    let storage = FilesystemSkillStorage::new(temp.path().join("atoms").join("skills"));
+    storage.make_unreadable("unreadable");
+    let publisher = RecordingProgressPublisher::default();
+    let service =
+        test_service_with_progress_and_storage(repository, &temp, storage, publisher.clone());
+
+    let prepared = prepare_folder(&service, &source);
+    assert_eq!(prepared.candidates.len(), 4);
+    assert_eq!(
+        prepared
+            .candidates
+            .iter()
+            .find(|candidate| candidate.name == "unreadable")
+            .unwrap()
+            .status,
+        SkillImportCandidateStatus::Unreadable
+    );
+    assert_eq!(prepared.progress.total, 2);
+    assert_eq!(prepared.progress.processed, 0);
+
+    let conflict = prepared
+        .candidates
+        .iter()
+        .find(|candidate| candidate.name == "conflict")
+        .unwrap();
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: prepared.session_id.clone(),
+            decisions: vec![SkillImportConflictDecision {
+                candidate_id: conflict.candidate_id.clone(),
+                decision: SkillImportDecision::Skip,
+            }],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &prepared.session_id);
+
+    assert_eq!(completed.progress.total, 2);
+    assert_eq!(completed.progress.processed, 2);
+    let events = publisher.events();
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| (event.processed, event.total))
+            .collect::<Vec<_>>(),
+        vec![(1, 2), (2, 2)]
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event.processed <= event.total && event.total == 2)
+    );
+
+    assert_eq!(completed.progress.results.len(), 4);
+    let result_by_name = |name: &str| {
+        completed
+            .progress
+            .results
+            .iter()
+            .find(|result| result.name == name)
+            .unwrap()
+    };
+    assert_eq!(
+        result_by_name("alpha").status,
+        SkillImportResultStatus::Imported
+    );
+    assert_eq!(
+        result_by_name("conflict").status,
+        SkillImportResultStatus::Skipped
+    );
+    let unreadable = result_by_name("unreadable");
+    assert_eq!(unreadable.status, SkillImportResultStatus::Failed);
+    assert_eq!(
+        unreadable.error_code.as_deref(),
+        Some("existing_package_unreadable")
+    );
+    let invalid = completed
+        .progress
+        .results
+        .iter()
+        .find(|result| result.name.is_empty())
+        .unwrap();
+    assert_eq!(invalid.status, SkillImportResultStatus::Failed);
+    assert_eq!(invalid.error_code.as_deref(), Some("invalid_candidate"));
+}
+
+#[test]
 fn prepares_zip_and_tar_gz_archives() {
     let temp = TempDir::new().unwrap();
     let source = temp.path().join("source");
@@ -636,8 +764,9 @@ fn commits_an_unreadable_same_name_candidate_as_failed_without_overwriting_the_p
         .unwrap();
     let completed = wait_for_completion(&service, &session_id);
 
-    assert_eq!(completed.progress.total, 2);
-    assert_eq!(completed.progress.processed, 2);
+    assert_eq!(completed.progress.total, 1);
+    assert_eq!(completed.progress.processed, 1);
+    assert_eq!(completed.progress.results.len(), 2);
     let result_by_name = |name: &str| {
         completed
             .progress

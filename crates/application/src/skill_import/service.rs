@@ -120,7 +120,12 @@ where
         let now = self.clock.now_timestamp_millis();
         let total = candidates
             .iter()
-            .filter(|candidate| candidate.status != CandidateStatus::Invalid)
+            .filter(|candidate| {
+                !matches!(
+                    candidate.status,
+                    CandidateStatus::Invalid | CandidateStatus::Unreadable
+                )
+            })
             .count();
         let state = ImportSessionState {
             id: session_id.clone(),

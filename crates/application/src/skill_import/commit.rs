@@ -129,9 +129,13 @@ pub(crate) fn run_commit<Repository, Storage, IdGenerator, ClockSource, Progress
             result.name = new_name.clone();
         }
         if let Ok(mut state) = session.lock() {
-            // Preparation only counts importable candidates in `total`; invalid candidates still
-            // report their failure result but must not advance `processed` or progress events.
-            let counts_progress = candidate.status != super::ports::CandidateStatus::Invalid;
+            // Preparation only counts importable candidates in `total`; invalid and unreadable
+            // candidates still report their failure result but must not advance `processed` or
+            // progress events.
+            let counts_progress = !matches!(
+                candidate.status,
+                super::ports::CandidateStatus::Invalid | super::ports::CandidateStatus::Unreadable
+            );
             if counts_progress {
                 state.processed += 1;
             }
