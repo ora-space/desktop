@@ -70,6 +70,8 @@ mod run_end_tests;
 #[cfg(test)]
 mod scoped_boot_coexistence_tests;
 #[cfg(test)]
+mod scoped_history_rollback_tests;
+#[cfg(test)]
 mod scoped_interactive_tests;
 #[cfg(test)]
 mod scoped_ledger_round_tests;
