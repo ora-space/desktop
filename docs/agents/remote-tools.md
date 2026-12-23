@@ -61,8 +61,12 @@ reads it.
 
 - Only the Skill's own directory leaves this computer. A link inside it becomes an ordinary file.
 - The whole Skill is refused, with the reason, if its directory holds a link that leads out of it or
-  something that cannot be copied, if it has more than 1000 files or 20 MiB, or if its plugin
-  declares settings.
+  something that cannot be copied, if it has more than 1000 files, 1000 directories or 20 MiB, or if
+  its plugin declares settings. A directory counts as often as links lead to it. A Skill whose
+  directory cannot be read, or whose plugin cannot be found, is refused as well.
+- A file may be replaced after the directory was looked through. Reading follows no link, opens no
+  device or pipe, stops at the size limit, and then confirms that the file is still inside the Skill.
+  Hard links are ordinary files.
 - An upload that takes longer than one call goes on, and the call says so. That is not a failure: the
   Agent asks again. Calls for the same content on the same connection share one upload.
 - Copies on the server are stored by content in `~/.ora-remote/skills`. Unchanged content is used
