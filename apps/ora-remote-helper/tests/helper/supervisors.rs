@@ -9,20 +9,13 @@ use ora_remote_protocol::{
 use pretty_assertions::assert_eq;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use std::fs;
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// The supervisor's process as recorded in the operation's directory.
 fn supervisor(account: &Account, id: &str) -> TestResult<ProcessRef> {
-    let directory = connection(account)?.join("ops").join(id);
+    let directory = account.record("connection")?.join("ops").join(id);
     let content = fs::read(directory.join("supervisor.json"))?;
     Ok(serde_json::from_slice(&content)?)
-}
-
-fn connection(account: &Account) -> TestResult<PathBuf> {
-    Ok(account
-        .home()?
-        .join(".ora-remote/clients/computer/connection"))
 }
 
 fn send(process: u32, signal: Signal) -> TestResult {
@@ -85,6 +78,14 @@ fn a_killed_supervisor_leaves_an_unknown_outcome_and_findable_processes() -> Tes
     // The second process lost its mark and its parent but stayed in the session.
     let command = "(env -i sleep 301 &); exec sleep 300";
     start(&helper, &background(&account, "orphaned", command)?, 1)?;
+    // Until then the processes are shells that still carry the mark.
+    let are_sleeping = || {
+        report(&helper, "orphaned").is_ok_and(|report| {
+            let mut processes = running(&report).iter();
+            processes.all(|process| process.command_line.starts_with("sleep"))
+        })
+    };
+    eventually("both programs to be started", are_sleeping)?;
     send(supervisor(&account, "orphaned")?.pid, Signal::KILL)?;
 
     let ended = helper.next_ended()?;
@@ -128,6 +129,30 @@ fn a_killed_supervisor_leaves_an_unknown_outcome_and_findable_processes() -> Tes
     Ok(())
 }
 
+/// Ids are only unique within one record. The same id in another one is another command.
+#[test]
+fn processes_of_an_equal_id_elsewhere_are_not_touched() -> TestResult {
+    let account = Account::new()?;
+    let other = account.connect_to("other", &[])?;
+    let helper = account.connect()?;
+    let request = background(&account, "equal", "exec sleep 300")?;
+    start(&other, &request, 0)?;
+    start(&helper, &request, 0)?;
+    for connection in ["other", "connection"] {
+        let path = account
+            .record(connection)?
+            .join("ops/equal/supervisor.json");
+        let supervisor: ProcessRef = serde_json::from_slice(&fs::read(path)?)?;
+        send(supervisor.pid, Signal::KILL)?;
+    }
+    let left = || report(&helper, "equal").is_ok_and(|report| running(&report).len() == 1);
+    eventually("only the own process to be found", left)?;
+    helper.call(&stop("equal")?)?;
+    assert_eq!(running(&report(&other, "equal")?).len(), 1);
+    other.call(&stop("equal")?)?;
+    Ok(())
+}
+
 /// After a restart of the server every number may belong to something else.
 #[test]
 fn processes_are_not_connected_with_a_command_from_before_a_restart() -> TestResult {
@@ -137,7 +162,7 @@ fn processes_are_not_connected_with_a_command_from_before_a_restart() -> TestRes
     let survivor = running(&before)[0].process;
     send(supervisor(&account, "old")?.pid, Signal::KILL)?;
     drop(helper);
-    let started = connection(&account)?.join("ops/old/started.json");
+    let started = account.record("connection")?.join("ops/old/started.json");
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     let content = fs::read_to_string(&started)?.replace(boot.trim(), "an-earlier-boot");
     fs::write(&started, content)?;
@@ -214,23 +239,25 @@ fn an_idle_supervisor_does_nothing() -> TestResult {
 #[test]
 fn commands_of_an_unused_connection_are_ended() -> TestResult {
     let account = Account::new()?;
-    let limits = [("ORA_REMOTE_HELPER_LIMITS", r#"{"unused_command_ms": 1500}"#)];
+    let limits = [("ORA_REMOTE_HELPER_LIMITS", r#"{"unused_command_ms": 3000}"#)];
     let helper = account.connect_with(&limits)?;
     helper.call(&background(&account, "forgotten", "exec sleep 300")?)?;
     helper.call(&background(&account, "leftover", "sleep 300 & exit 4")?)?;
     finish(&helper, "leftover")?;
     drop(helper);
     // Logging in again starts the time anew.
-    std::thread::sleep(Duration::from_millis(900));
+    std::thread::sleep(Duration::from_millis(1700));
     let helper = account.connect_with(&limits)?;
-    std::thread::sleep(Duration::from_millis(900));
+    std::thread::sleep(Duration::from_millis(1700));
     assert!(matches!(
         report(&helper, "forgotten")?.state,
         OperationState::Started { .. }
     ));
     drop(helper);
 
-    let result = connection(&account)?.join("ops/forgotten/result.json");
+    let result = account
+        .record("connection")?
+        .join("ops/forgotten/result.json");
     eventually("the command to be ended", || result.exists())?;
     let helper = account.connect()?;
     assert_eq!(

@@ -1,29 +1,35 @@
-//! Telling the state of an operation from its files, and settling what an interruption left open.
+//! Telling the state of an operation from its files, for as far as it came.
 
 use crate::helper::clock::boot_id;
 use crate::helper::command::MARK;
 use crate::helper::error::io_failure;
-use crate::helper::operations::{Operations, Record, Started};
+use crate::helper::operations::record::{Effect, Started};
+use crate::helper::operations::{Operations, Record};
 use crate::helper::processes::{descendants, describe, in_session};
 use ora_remote_protocol::{
-    OperationOutcome, OperationReport, OperationState, OperationSubject, ProcessEvidence,
-    ProcessRef, RemoteError, RemoteProcess, RemoteProcesses,
+    OperationReport, OperationState, ProcessEvidence, ProcessRef, RemoteError, RemoteProcess,
+    RemoteProcesses,
 };
 use ora_utils::process::{EnvironmentMark, MarkScope};
 use std::io;
+use std::path::Path;
 
 impl Operations {
     /// Describes an operation. If it was interrupted, its outcome is decided first, for good.
     pub fn report(&self, record: &Record) -> Result<OperationReport, RemoteError> {
         self.settle(record)?;
+        self.describe(record)
+    }
+
+    /// Describes an operation as it is recorded.
+    pub fn describe(&self, record: &Record) -> Result<OperationReport, RemoteError> {
         let specification = record.specification()?;
         let started = record.started()?;
-        let is_command = matches!(specification.subject, OperationSubject::Command { .. });
         let mut finished = record.finished()?;
         let processes = loop {
             let processes = match &started {
-                Some(started) if is_command => processes(record, started)?,
-                _ => RemoteProcesses::None,
+                Some(started) => processes(record, started)?,
+                None => RemoteProcesses::None,
             };
             // Processes seen before the end say nothing about what the command left behind.
             let was_running = finished.is_none();
@@ -42,6 +48,9 @@ impl Operations {
             },
             (None, None) => OperationState::Registered,
         };
+        let acknowledged = record.acknowledged()?.is_some();
+        // A record that is closed meanwhile looks like one that lacks its later stages.
+        record.specification()?;
         Ok(OperationReport {
             operation: specification.operation,
             subject: specification.subject,
@@ -49,40 +58,28 @@ impl Operations {
             registered_at_ms: specification.registered_at_ms,
             state,
             processes,
-            acknowledged: record.acknowledged()?.is_some(),
+            acknowledged,
         })
-    }
-
-    /// Decides the outcome of a command whose supervisor is gone without having recorded one.
-    pub fn settle(&self, record: &Record) -> Result<(), RemoteError> {
-        let is_lost = || -> Result<bool, RemoteError> {
-            // In this order: a supervisor records the outcome before it lets go of its guard.
-            Ok(record.started()?.is_some()
-                && !record.is_supervised()?
-                && record.finished()?.is_none())
-        };
-        if !is_lost()? {
-            return Ok(());
-        }
-        // A command that is just being started looks the same, but only while its starter has the
-        // turn.
-        let _turn = self.connection.turn()?;
-        if !is_lost()? {
-            return Ok(());
-        }
-        let detail = "the supervisor ended without recording an outcome; the command may have run \
-                      in part";
-        record
-            .finish(OperationOutcome::Unknown {
-                detail: detail.to_owned(),
-            })
-            .map_err(|error| io_failure(record.directory.display(), &error))
     }
 }
 
-/// The processes of a command that still run.
+/// Whether anything of a command of some connection may still run. What cannot be read counts.
+pub fn has_running(operations: &Path) -> bool {
+    let Ok(records) = Record::all(operations) else {
+        return true;
+    };
+    records.iter().any(|(_, record)| match record.started() {
+        Ok(Some(started)) => {
+            processes(record, &started).map_or(true, |found| found != RemoteProcesses::None)
+        }
+        Ok(None) => false,
+        Err(_) => true,
+    })
+}
+
+/// The processes of a started operation that still run. Only commands have any.
 fn processes(record: &Record, started: &Started) -> Result<RemoteProcesses, RemoteError> {
-    if record.is_over() {
+    if matches!(started.effect, Effect::Change(_)) || record.is_over() {
         return Ok(RemoteProcesses::None);
     }
     let failed = |error: io::Error| io_failure("/proc", &error);
@@ -111,7 +108,7 @@ fn processes(record: &Record, started: &Started) -> Result<RemoteProcesses, Remo
 
 /// Looks for what a command left behind when its supervisor was killed.
 fn unsupervised(record: &Record, started: &Started) -> io::Result<Vec<RemoteProcess>> {
-    let Some(scope) = mark_scope(record, started)? else {
+    let Some(scope) = mark_scope(started)? else {
         return Ok(Vec::new());
     };
     let marked: Vec<_> = scope
@@ -139,14 +136,15 @@ fn unsupervised(record: &Record, started: &Started) -> io::Result<Vec<RemoteProc
         .collect())
 }
 
-/// What certainly belongs to a command; `None` when the server was restarted since, which no
-/// process survives.
-pub fn mark_scope(record: &Record, started: &Started) -> io::Result<Option<MarkScope>> {
-    if started.boot != boot_id()? {
-        return Ok(None);
+/// What certainly belongs to a started command. There is nothing to look for when the server was
+/// restarted since, which no process survives.
+pub fn mark_scope(started: &Started) -> io::Result<Option<MarkScope>> {
+    match &started.effect {
+        Effect::Command { mark } if started.boot == boot_id()? => {
+            let mark = EnvironmentMark::new(MARK, mark)?;
+            let user = rustix::process::getuid().as_raw();
+            Ok(Some(MarkScope::new(mark, started.ticks, user)))
+        }
+        _ => Ok(None),
     }
-    let id = record.directory.file_name().unwrap_or_default();
-    let mark = EnvironmentMark::new(MARK, id.to_string_lossy())?;
-    let user = rustix::process::getuid().as_raw();
-    Ok(Some(MarkScope::new(mark, started.ticks, user)))
 }

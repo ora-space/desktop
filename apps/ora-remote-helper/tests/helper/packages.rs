@@ -17,7 +17,7 @@ const FILES: [(&str, &str, bool); 3] = [
     ("scripts/run.sh", "#!/bin/sh\necho ran\n", true),
 ];
 
-fn package() -> TestResult<OpenPackage> {
+pub fn package() -> TestResult<OpenPackage> {
     let files = FILES
         .into_iter()
         .map(|(path, content, executable)| {
@@ -52,7 +52,7 @@ fn chunk(upload: &UploadId, file: usize, offset: usize, data: &str) -> UploadChu
 }
 
 /// Sends every file in two pieces without waiting in between, then makes the package usable.
-fn upload(helper: &Helper) -> TestResult<PathBuf> {
+pub fn upload(helper: &Helper) -> TestResult<PathBuf> {
     let upload = start(helper)?;
     let mut sent = Vec::new();
     for (index, (_, content, _)) in FILES.iter().enumerate() {

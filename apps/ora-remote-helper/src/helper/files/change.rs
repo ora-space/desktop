@@ -9,13 +9,14 @@ use crate::helper::fault;
 use crate::helper::files::target::{Target, resolve};
 use crate::helper::files::text::{as_text, load_whole};
 use crate::helper::files::{Opened, open};
+use crate::helper::operations::{Record, StartedChange};
 use ora_remote_protocol::limits::EDIT_MAX_BYTES;
 use ora_remote_protocol::{
-    EditFile, ErrorCode, ExpectedContent, OperationId, RemoteError, RemotePath, Sha256Digest,
-    WriteFile, WriteReceipt,
+    EditFile, ErrorCode, ExpectedContent, RemoteError, RemotePath, Sha256Digest, WriteFile,
+    WriteReceipt,
 };
 use rustix::fs::{Access, access};
-use staging::StagedFile;
+use staging::{StagedFile, staged_path};
 use std::fs;
 use std::path::Path;
 
@@ -143,7 +144,7 @@ pub struct Staged {
 
 impl Staged {
     /// Checks the change against the file and writes the new content next to it.
-    pub fn prepare(operation: &OperationId, change: &Change<'_>) -> Result<Self, RemoteError> {
+    pub fn prepare(record: &Record, change: &Change<'_>) -> Result<Self, RemoteError> {
         let target = resolve(change.path)?;
         let current = match (&change.expected, target.exists) {
             (Expected::Absent, true) => return Err(exists(&target.real_path)),
@@ -156,9 +157,12 @@ impl Staged {
             Some((opened, content)) => (Some(Sha256Digest::of(content)), as_text(opened, content)?),
         };
         let new_text = change.apply(current.as_ref().map(|(opened, _)| (opened, old_text)))?;
+        let staged = staged_path(&target.directory, record);
+        record
+            .set_staged(&staged)
+            .map_err(|error| io_failure(record.directory.display(), &error))?;
         let file = StagedFile::create(
-            &target.directory,
-            operation,
+            staged,
             new_text.as_bytes(),
             current.as_ref().map(|(opened, _)| opened),
         )?;
@@ -178,6 +182,16 @@ impl Staged {
             before,
             receipt,
         })
+    }
+
+    /// What tells afterwards whether the change was made.
+    pub fn plan(&self) -> StartedChange {
+        StartedChange {
+            real_path: self.receipt.real_path.clone(),
+            outside_project: self.receipt.outside_project,
+            before: self.before.clone(),
+            after: self.receipt.sha256.clone(),
+        }
     }
 
     /// Checks the file once more and puts the new content in place. The caller holds the lock
@@ -203,8 +217,21 @@ impl Staged {
                 }
             }
         }
+        fault::point("change-replaced");
         Ok(self.receipt)
     }
+}
+
+/// Digest of what is at the path now, to judge an interrupted change; `None` when nothing is.
+/// A file that no change could have written is an error.
+pub fn digest_of(path: &RemotePath) -> Result<Option<Sha256Digest>, RemoteError> {
+    let opened = match open(path, None) {
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+        opened => opened?,
+    };
+    let content = load_whole(&opened)?
+        .ok_or_else(|| opened.refuse(ErrorCode::TooLarge, "is too large for this change"))?;
+    Ok(Some(Sha256Digest::of(&content)))
 }
 
 /// Loads an existing file if it still is the one the change is based on and may be written.

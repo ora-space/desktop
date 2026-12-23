@@ -8,6 +8,7 @@ use ora_remote_protocol::{
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::error::Error;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -68,14 +69,30 @@ impl Account {
 
     /// [`Self::connect`] with additional environment variables, such as a fault to inject.
     pub fn connect_with(&self, environment: &[(&str, &str)]) -> TestResult<Helper> {
-        let mut command = self.command()?;
-        command.envs(environment.iter().copied());
-        let mut helper = Helper::spawn(&mut command)?;
-        match helper.call(&hello("connection", 0)?)? {
+        self.connect_to("connection", environment)
+    }
+
+    /// Opens the stream of another saved connection.
+    pub fn connect_to(&self, connection: &str, environment: &[(&str, &str)]) -> TestResult<Helper> {
+        let mut helper = self.spawn(environment)?;
+        match helper.call(&hello(connection, 0)?)? {
             HelloReply::Ready(ready) => helper.ready = Some(*ready),
             other => return Err(format!("not ready: {other:?}").into()),
         }
         Ok(helper)
+    }
+
+    /// Starts a helper without opening its stream.
+    pub fn spawn(&self, environment: &[(&str, &str)]) -> TestResult<Helper> {
+        let mut command = self.command()?;
+        command.envs(environment.iter().copied());
+        Helper::spawn(&mut command)
+    }
+
+    /// Where the helper keeps what belongs to one saved connection.
+    pub fn record(&self, connection: &str) -> TestResult<PathBuf> {
+        let clients = self.home()?.join(".ora-remote/clients/computer");
+        Ok(clients.join(connection))
     }
 }
 
@@ -120,6 +137,8 @@ pub struct Helper {
     /// Replies and notifications that arrived while the test waited for something else.
     replies: RefCell<HashMap<RequestId, Response>>,
     ended: RefCell<VecDeque<OperationReport>>,
+    /// The helper said that it waits for the previous one.
+    pub has_waited: Cell<bool>,
     last_id: Cell<u64>,
 }
 
@@ -142,6 +161,7 @@ impl Helper {
             messages,
             replies: RefCell::default(),
             ended: RefCell::default(),
+            has_waited: Cell::default(),
             last_id: Cell::new(0),
         })
     }
@@ -190,7 +210,12 @@ impl Helper {
             Ok(HelperMessage::Notification(Notification::CommandEnded(ended))) => {
                 self.ended.borrow_mut().push_back(ended.report);
             }
-            Ok(HelperMessage::Notification(_)) => {}
+            Ok(HelperMessage::Notification(Notification::WaitingForTakeover)) => {
+                self.has_waited.set(true);
+            }
+            Ok(HelperMessage::Notification(Notification::Unrecognized)) => {
+                return Err("unknown notification".into());
+            }
             Err(RecvTimeoutError::Timeout) => return Err("no message in time".into()),
             Err(RecvTimeoutError::Disconnected) => return Err("the helper ended".into()),
         }
@@ -207,6 +232,20 @@ impl Helper {
         match self.reply::<M>(self.send(parameters)?)? {
             Ok(_) => Err(format!("{} was not refused", M::NAME).into()),
             Err(error) => Ok(error.code),
+        }
+    }
+
+    /// Sends a request that a fault makes the helper's last one.
+    pub fn dies_on<M: Method>(&mut self, parameters: &M) -> TestResult {
+        self.send(parameters)?;
+        self.dies()
+    }
+
+    /// Waits until a fault has killed the helper.
+    pub fn dies(&mut self) -> TestResult {
+        match self.process.wait()?.signal() {
+            Some(9) => Ok(()),
+            other => Err(format!("not killed, but ended with signal {other:?}").into()),
         }
     }
 

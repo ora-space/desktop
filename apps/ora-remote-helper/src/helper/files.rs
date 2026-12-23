@@ -7,7 +7,7 @@ mod read;
 mod target;
 mod text;
 
-pub use change::{Change, Staged};
+pub use change::{Change, Staged, digest_of};
 pub use list::{list, stat};
 pub use open::{Opened, open};
 pub use read::read;

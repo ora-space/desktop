@@ -3,7 +3,8 @@
 use crate::helper::durable::rename_new;
 use crate::helper::error::io_failure;
 use crate::helper::files::Opened;
-use ora_remote_protocol::{OperationId, RemoteError};
+use crate::helper::operations::Record;
+use ora_remote_protocol::RemoteError;
 use rustix::fs::XattrFlags;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
@@ -15,19 +16,18 @@ pub struct StagedFile(PathBuf);
 
 /// Name of the temporary file of one operation, so that what an interruption left behind can be
 /// found again.
-pub fn staged_path(directory: &Path, operation: &OperationId) -> PathBuf {
-    directory.join(format!(".ora-remote-{operation}.tmp"))
+pub fn staged_path(directory: &Path, record: &Record) -> PathBuf {
+    let operation = record.directory.file_name().unwrap_or_default();
+    directory.join(format!(".ora-remote-{}.tmp", operation.to_string_lossy()))
 }
 
 impl StagedFile {
     /// Writes the content down to the disk. `original` is the file it will replace.
     pub fn create(
-        directory: &Path,
-        operation: &OperationId,
+        path: PathBuf,
         content: &[u8],
         original: Option<&Opened>,
     ) -> Result<Self, RemoteError> {
-        let path = staged_path(directory, operation);
         // Until the original's permissions are set, nobody else may read its content here.
         let mode = if original.is_some() { 0o600 } else { 0o666 };
         let mut file = OpenOptions::new()

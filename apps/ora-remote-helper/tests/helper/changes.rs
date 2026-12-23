@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-fn edit(id: &str, path: &Path, project: &Path, texts: (&str, &str)) -> TestResult<EditFile> {
+pub fn edit(id: &str, path: &Path, project: &Path, texts: (&str, &str)) -> TestResult<EditFile> {
     Ok(EditFile {
         operation: operation(id)?,
         path: remote(path)?,
@@ -24,7 +24,7 @@ fn edit(id: &str, path: &Path, project: &Path, texts: (&str, &str)) -> TestResul
     })
 }
 
-fn create(id: &str, path: &Path, project: &Path, content: &str) -> TestResult<WriteFile> {
+pub fn create(id: &str, path: &Path, project: &Path, content: &str) -> TestResult<WriteFile> {
     Ok(WriteFile {
         operation: operation(id)?,
         path: remote(path)?,
@@ -50,7 +50,7 @@ fn outcome(report: OperationReport) -> TestResult<Result<WriteReceipt, ErrorCode
 }
 
 /// Names in a directory, to prove that no temporary file stays.
-fn names(directory: &Path) -> TestResult<Vec<String>> {
+pub fn names(directory: &Path) -> TestResult<Vec<String>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(directory)? {
         names.push(entry?.file_name().to_string_lossy().into_owned());

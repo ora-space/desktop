@@ -1,15 +1,17 @@
 //! The directory of one operation. Every stage it reaches adds a file, and no file is ever
 //! changed, so whatever interrupts it leaves a stage that can be told.
 
-use crate::helper::clock::now_ms;
+use crate::helper::clock::{boot_id, now_ms};
 use crate::helper::durable::{Persist, create_json, read_json, replace_json, sync_directory};
 use crate::helper::error::io_failure;
 use crate::helper::locks::is_held;
 use crate::helper::operations::output;
 use crate::helper::private_directory::create;
 use ora_remote_protocol::{
-    Epoch, OperationId, OperationOutcome, OperationSubject, ProcessRef, RemoteError, Sha256Digest,
+    Epoch, OperationId, OperationOutcome, OperationSubject, ProcessRef, RemoteError, RemotePath,
+    Sha256Digest,
 };
+use ora_utils::process::linux_boot_ticks;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
@@ -17,6 +19,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const SPECIFICATION: &str = "spec.json";
+const STAGED: &str = "staged.json";
 const STARTED: &str = "started.json";
 const SUPERVISOR: &str = "supervisor.json";
 const STOP: &str = "stop";
@@ -45,6 +48,40 @@ pub struct Started {
     pub boot: String,
     /// Clock ticks since boot; every process of the operation starts at or after it.
     pub ticks: u64,
+    pub effect: Effect,
+}
+
+/// What an operation does once it is started.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    Change(StartedChange),
+    Command {
+        /// Carried by the processes of the command in their environment. It names the record as
+        /// well, so that equal ids of different connections are never mixed up.
+        mark: String,
+    },
+}
+
+impl Started {
+    pub fn now(effect: Effect) -> io::Result<Self> {
+        Ok(Self {
+            at_ms: now_ms(),
+            boot: boot_id()?,
+            ticks: linux_boot_ticks()?,
+            effect,
+        })
+    }
+}
+
+/// What a started write is about to do, to tell from the file whether it did.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct StartedChange {
+    pub real_path: RemotePath,
+    pub outside_project: bool,
+    /// Content the file has before; `None` when it does not exist.
+    pub before: Option<Sha256Digest>,
+    pub after: Sha256Digest,
 }
 
 /// Stage 3: the final outcome.
@@ -77,6 +114,22 @@ impl Record {
         }
     }
 
+    /// Every registered operation that was not closed, sorted by id.
+    pub fn all(operations: &Path) -> io::Result<Vec<(OperationId, Self)>> {
+        let mut records = Vec::new();
+        for entry in fs::read_dir(operations)? {
+            let entry = entry?;
+            // Unfinished and removed records start with a dot, which an id cannot.
+            let name = entry.file_name().into_string().ok();
+            if let Some(id) = name.and_then(|name| OperationId::new(name).ok()) {
+                let directory = entry.path();
+                records.push((id, Self { directory }));
+            }
+        }
+        records.sort_by(|(left, _), (right, _)| left.cmp(right));
+        Ok(records)
+    }
+
     /// Registers an operation in one step. The caller holds the connection's lock and has made
     /// sure that the id is free.
     pub fn register(operations: &Path, specification: &Specification) -> io::Result<Self> {
@@ -104,6 +157,15 @@ impl Record {
                 &ErrorKind::NotFound.into(),
             )
         })
+    }
+
+    /// Notes where the new content of a write is collected, before that file is created.
+    pub fn set_staged(&self, path: &Path) -> io::Result<()> {
+        replace_json(&self.path(STAGED), &path, Persist::Eventually)
+    }
+
+    pub fn staged(&self) -> Result<Option<PathBuf>, RemoteError> {
+        self.read(STAGED)
     }
 
     /// Marks the operation as begun. It is only begun once this survives a power failure;
@@ -137,6 +199,15 @@ impl Record {
     /// Path of the outcome, for the supervisor, which reserves the space for it beforehand.
     pub fn result_path(&self) -> PathBuf {
         self.path(RESULT)
+    }
+
+    /// Notes that Ora saved the outcome. The first time counts.
+    pub fn acknowledge(&self) -> io::Result<()> {
+        let acknowledged = Acknowledged { at_ms: now_ms() };
+        match create_json(&self.path(ACKNOWLEDGED), &acknowledged, Persist::Now) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+            result => result,
+        }
     }
 
     pub fn acknowledged(&self) -> Result<Option<Acknowledged>, RemoteError> {

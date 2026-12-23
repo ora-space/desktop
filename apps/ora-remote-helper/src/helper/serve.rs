@@ -2,15 +2,15 @@
 //! own thread, and every request gets one reply.
 
 use crate::helper::calls::Calls;
-use crate::helper::connection::Connection;
+use crate::helper::connection::{Takeover, take_over};
 use crate::helper::error::invalid;
 use crate::helper::operations::Operations;
 use crate::helper::outbox::Outbox;
 use crate::helper::{account, private_directory};
 use ora_remote_protocol::limits::HEARTBEAT_TIMEOUT;
 use ora_remote_protocol::{
-    Empty, Epoch, ErrorCode, Hello, HelloReply, Method, Ping, ProtocolRange, Ready, RecordId,
-    RecordIdentity, RemoteError, Request, SUPPORTED_PROTOCOLS, Shutdown, negotiate, read_frame,
+    Empty, ErrorCode, Hello, HelloReply, Method, Ping, ProtocolRange, Ready, RemoteError, Request,
+    SUPPORTED_PROTOCOLS, Shutdown, negotiate, read_frame,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::Deserialize;
@@ -99,22 +99,20 @@ fn hello(
     let home = account::home()?;
     let private = private_directory::prepare(&home)?;
     let server = account::describe(&home, &private)?;
-    let connection = Connection::open(
-        &private,
-        &hello.computer,
-        &hello.connection,
-        hello.known_epoch,
-    )?;
-    let epoch = connection.epoch();
+    let connection = match take_over(&private, &hello, outbox)? {
+        Takeover::Done(connection) => connection,
+        Takeover::Busy => return Ok(HelloReply::TakeoverBusy),
+    };
+    let (epoch, record) = (connection.epoch(), connection.identity());
     let operations = Operations::new(connection, outbox.clone())?;
-    *calls = Some(Arc::new(Calls::new(outbox.clone(), operations, &private)));
+    let opened = Arc::new(Calls::new(outbox.clone(), operations, &private));
+    let cleaning = opened.clone();
+    std::thread::spawn(move || cleaning.clean_up());
+    *calls = Some(opened);
     Ok(HelloReply::Ready(Box::new(Ready {
         protocol,
         epoch,
-        record: RecordIdentity {
-            id: RecordId::new("unrecorded").map_err(|error| invalid(error.to_string()))?,
-            previous_epoch: Epoch::default(),
-        },
+        record,
         server,
     })))
 }

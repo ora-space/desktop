@@ -3,12 +3,16 @@
 #![cfg(target_os = "linux")]
 
 mod changes;
+mod cleaning;
 mod commands;
 mod environment;
 mod harness;
+mod interruptions;
 mod packages;
 mod reading;
+mod retention;
 mod searching;
 mod stopping;
 mod stream;
 mod supervisors;
+mod takeover;

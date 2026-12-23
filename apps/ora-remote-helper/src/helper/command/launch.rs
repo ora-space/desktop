@@ -25,6 +25,7 @@ pub enum Launch {
 /// exists. The caller holds the connection's turn meanwhile.
 pub fn launch(
     directory: &Path,
+    mark: &str,
     environment: &Environment,
     request: &StartCommand,
 ) -> io::Result<Launch> {
@@ -35,7 +36,7 @@ pub fn launch(
         .env_clear()
         .envs(environment.iter().map(|(name, value)| (name, value)))
         .envs(&request.environment)
-        .env(MARK, request.operation.as_str())
+        .env(MARK, mark)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

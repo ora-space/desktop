@@ -156,7 +156,7 @@ impl Operations {
     /// Waits for the moment between the end of a supervisor and the release of its lock to pass.
     fn wait_for_release(&self, id: &OperationId) {
         let deadline = Instant::now() + RELEASE_PATIENCE;
-        while let Ok(record) = self.expect(id)
+        while let Ok(Some(record)) = Record::find(&self.connection.operations(), id)
             && record.is_supervised().unwrap_or(false)
             && Instant::now() < deadline
         {
@@ -167,7 +167,7 @@ impl Operations {
     /// Tells Ora once that a command ended, and once that nothing of it is left. Failures are
     /// left to queries, which also report them.
     fn tell(&self, id: &OperationId) {
-        let Ok(report) = self.expect(id).and_then(|record| self.report(&record)) else {
+        let Ok(report) = self.look_up(id) else {
             return;
         };
         let reached = match (&report.state, &report.processes) {

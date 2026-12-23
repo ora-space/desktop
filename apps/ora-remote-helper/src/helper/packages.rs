@@ -5,8 +5,10 @@
 
 mod copy;
 
+use crate::helper::cleaning::has_running_commands;
 use crate::helper::error::{invalid, io_failure, remote_path};
 use crate::helper::fault;
+use crate::helper::limits::Limits;
 use crate::helper::locks::wait_for;
 use crate::helper::private_directory::create;
 use ora_remote_protocol::limits::UPLOAD_CHUNK_MAX_BYTES;
@@ -178,6 +180,44 @@ impl Packages {
         })
     }
 
+    /// Removes copies nobody loaded for a long time, and uploads that were given up. While any
+    /// command of the account runs, all copies stay: it may use the files of one.
+    pub fn remove_unused(&self, private_directory: &Path) {
+        let limits = Limits::get();
+        let names = |directory: &Path| {
+            let entries = fs::read_dir(directory).into_iter().flatten().flatten();
+            entries.map(|entry| entry.path()).collect::<Vec<_>>()
+        };
+        for upload in names(&self.directory.join(STAGING)) {
+            if is_older(&upload, limits.unused_upload_ms) {
+                let _ = fs::remove_dir_all(&upload);
+            }
+        }
+        for directory in names(&self.directory) {
+            let marker = directory.with_extension("loaded");
+            let name = directory.file_name().unwrap_or_default().to_string_lossy();
+            if Sha256Digest::parse(name).is_err()
+                || !is_older(&marker, limits.unused_package_ms)
+                || has_running_commands(private_directory)
+            {
+                continue;
+            }
+            fault::point("package-unused");
+            // Loading takes the same lock, so whoever is first decides.
+            let Ok(_lock) = self.lock() else { return };
+            if is_older(&marker, limits.unused_package_ms) {
+                let removed = self
+                    .directory
+                    .join(STAGING)
+                    .join(format!("unused-{}", std::process::id()));
+                if fs::rename(&directory, &removed).is_ok() {
+                    let _ = fs::remove_file(&marker);
+                    let _ = fs::remove_dir_all(&removed);
+                }
+            }
+        }
+    }
+
     /// Records the use, so that the copy is not cleaned up.
     fn mark_loaded(&self, digest: &Sha256Digest) -> Result<(), RemoteError> {
         let path = self.directory.join(format!("{}.loaded", digest.as_str()));
@@ -195,6 +235,16 @@ impl Packages {
     fn lock(&self) -> Result<ora_utils::fs::ExclusiveFileLock, RemoteError> {
         wait_for(&self.directory.join("lock"), LOCK_PATIENCE)
     }
+}
+
+/// Whether something exists and was not modified for the given time.
+fn is_older(path: &Path, limit_ms: u64) -> bool {
+    fs::symlink_metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|modified| {
+            let age = SystemTime::now().duration_since(modified);
+            age.is_ok_and(|age| age.as_millis() >= u128::from(limit_ms))
+        })
 }
 
 fn unknown(id: &UploadId) -> RemoteError {
