@@ -258,7 +258,7 @@ function TaskOutput({
       </div>
       {/* Reversed, so that it stays at the end while more is printed. */}
       <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto px-3 pb-3">
-        <div>
+        <div className="mb-auto">
           {message !== null && (
             <p className="text-xs text-muted-foreground">{message}</p>
           )}
