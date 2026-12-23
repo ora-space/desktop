@@ -63,6 +63,17 @@ pub struct RemoteSkill {
     pub state: RemoteSkillState,
 }
 
+/// The latest about one call that loads a skill. Its upload may outlast the turn it began in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteSkillLoad {
+    /// The tool call whose card shows it.
+    pub call_id: String,
+    pub skill: RemoteSkill,
+    pub refusal: Option<RemoteRefusal>,
+}
+
 /// How far the loading of a skill got.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(
@@ -343,6 +354,8 @@ pub struct ListRemoteOperationsResponse {
     /// Commands whose call was answered before they had ended, so that the agent went on without
     /// them. This is not kept when Ora ends.
     pub handed_over: Vec<String>,
+    /// Every skill the agent has loaded since Ora started, in no particular order.
+    pub skill_loads: Vec<RemoteSkillLoad>,
     /// The agent has results to get but does not go on until the user writes or says so.
     pub waits_for_user: bool,
 }
@@ -470,6 +483,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RemoteRefusal::export(config)?;
     RemoteCall::export(config)?;
     RemoteSkill::export(config)?;
+    RemoteSkillLoad::export(config)?;
     RemoteSkillState::export(config)?;
     RemoteOperation::export(config)?;
     RemoteOperationSubject::export(config)?;

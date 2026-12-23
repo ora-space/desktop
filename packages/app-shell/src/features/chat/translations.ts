@@ -105,6 +105,7 @@ export const chatTranslations = {
     "chat.remoteCall.skill.unreadable": "没有加载：读不了本机上的文件",
     "chat.remoteCall.skill.uploadFailed": "上传失败",
     "chat.remoteCall.skill.notLoaded": "没有加载：连不上服务器",
+    "chat.remoteCall.skill.interrupted": "没有加载完：Ora 中途退出了",
     "chat.serverSkillExclusion.outside_link": "目录里有指向目录外的链接",
     "chat.serverSkillExclusion.unusable_file": "目录里有无法复制的文件",
     "chat.serverSkillExclusion.too_many_files": "文件超过 1000 个",
@@ -705,6 +706,7 @@ export const chatTranslations = {
       "Not loaded: its files on this computer cannot be read",
     "chat.remoteCall.skill.uploadFailed": "Upload failed",
     "chat.remoteCall.skill.notLoaded": "Not loaded: server unreachable",
+    "chat.remoteCall.skill.interrupted": "Not loaded: Ora was closed meanwhile",
     "chat.serverSkillExclusion.outside_link":
       "its directory has a link that leads out of it",
     "chat.serverSkillExclusion.unusable_file":

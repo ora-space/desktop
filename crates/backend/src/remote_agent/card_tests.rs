@@ -4,8 +4,8 @@ use agent_client_protocol_schema::v1::{
 use ora_agent_runtime::{HostCall, HostCallSink};
 use ora_contracts::{
     REMOTE_CALL_META_KEY, RemoteCall, RemoteCommandEnd, RemoteOperation, RemoteOperationState,
-    RemoteOperationSubject, RemoteRefusal, RemoteSkill, RemoteSkillState, RemoteTool,
-    ServerSkillExclusion,
+    RemoteOperationSubject, RemoteRefusal, RemoteSkill, RemoteSkillLoad, RemoteSkillState,
+    RemoteTool, ServerSkillExclusion,
 };
 use ora_domain::{RemoteConnectionId, RemoteOperationKind, SessionId};
 use ora_remote_operations::{Operation, OperationState, Outcome};
@@ -21,6 +21,7 @@ use pretty_assertions::assert_eq;
 use uuid::Uuid;
 
 use super::TurnCards;
+use crate::remote_agent::skill_loads::SkillLoads;
 
 fn path(path: &str) -> RemotePath {
     RemotePath::new(path).expect("path")
@@ -90,7 +91,9 @@ fn cards(reports: &[CallReport]) -> Vec<HostCall> {
     for report in reports {
         cards.show(report);
     }
-    std::iter::from_fn(|| incoming.try_recv().ok()).collect()
+    std::iter::from_fn(|| incoming.try_recv().ok())
+        .map(|(_turn, card)| card)
+        .collect()
 }
 
 fn facts(call: &HostCall) -> RemoteCall {
@@ -286,7 +289,12 @@ fn a_skill_shows_its_place_and_not_its_text() {
         .into_iter()
         .map(|card| {
             let skill = facts(&card).skill.expect("skill");
-            (card.fields.title, card.fields.content, skill)
+            (
+                card.fields.title,
+                card.fields.content,
+                skill,
+                card.outlives_turn,
+            )
         })
         .collect();
     let expected = |content, state| {
@@ -295,7 +303,8 @@ fn a_skill_shows_its_place_and_not_its_text() {
             name: Some("notes".to_owned()),
             state,
         };
-        (Some("notes".to_owned()), Some(content), skill)
+        let is_loading = skill.state == RemoteSkillState::Loading;
+        (Some("notes".to_owned()), Some(content), skill, is_loading)
     };
     assert_eq!(
         shown,
@@ -315,4 +324,63 @@ fn a_skill_shows_its_place_and_not_its_text() {
             ),
         ]
     );
+}
+
+/// Clients that have the conversation open ask for the latest about each load.
+#[test]
+fn the_latest_about_a_load_can_be_asked_for() {
+    let load = |id: &str, state, end| CallReport {
+        skill: Some(SkillLoad { name: None, state }),
+        end,
+        ..report(
+            id,
+            Tool::LoadSkill,
+            CallSubject::Skill {
+                id: "id-1".to_owned(),
+            },
+        )
+    };
+    let refused = Some(CallEnd {
+        is_error: true,
+        refusal: Some(CallRefusal::Disconnected),
+        resumes: None,
+        text: String::new(),
+    });
+    let (sink, _incoming) = HostCallSink::open();
+    let cards = TurnCards::new(sink);
+    let session = SessionId::new("session");
+    let loads = SkillLoads::default();
+    for report in [
+        load("call-1", SkillLoadState::Loading, None),
+        load("call-2", SkillLoadState::Loading, None),
+        load("call-1", SkillLoadState::NotLoaded, refused),
+    ] {
+        loads.record(&session, cards.show(&report).expect("a load"));
+    }
+    let read = CallSubject::File {
+        path: "/srv/app/a.txt".to_owned(),
+    };
+    assert_eq!(cards.show(&report("call-3", Tool::Read, read)), None);
+
+    let expected = |id: &str, state, refusal| RemoteSkillLoad {
+        call_id: id.to_owned(),
+        skill: RemoteSkill {
+            id: "id-1".to_owned(),
+            name: None,
+            state,
+        },
+        refusal,
+    };
+    assert_eq!(
+        loads.of(&session),
+        vec![
+            expected(
+                "call-1",
+                RemoteSkillState::NotLoaded,
+                Some(RemoteRefusal::Disconnected)
+            ),
+            expected("call-2", RemoteSkillState::Loading, None),
+        ]
+    );
+    assert_eq!(loads.of(&SessionId::new("another")), Vec::new());
 }

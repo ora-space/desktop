@@ -25,6 +25,10 @@
       "exports": ["isWrittenByUser", "withLatestOperations"],
       "purpose": "Workspace knows the session's operations on a server and passes conversations whose cards are up to date."
     },
+    "./latest-skills": {
+      "exports": ["withLatestSkills"],
+      "purpose": "Workspace knows how the uploads of skills to a server stand and passes conversations whose cards are up to date."
+    },
     "./markdown-message": {
       "exports": ["MarkdownDocument"],
       "purpose": "Plugin README uses the same safe document renderer as conversation content."
