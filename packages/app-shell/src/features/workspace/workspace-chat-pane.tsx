@@ -42,6 +42,7 @@ const NO_HISTORY_NOTICES: SessionHistoryNotice[] = [];
 const NO_SETUPS: SessionSetupPresentation[] = [];
 const NO_TURNS: ChatTurn[] = [];
 const NO_OPERATIONS: RemoteOperation[] = [];
+const NO_SKILLS: Skill[] = [];
 
 /**
  * Usage arrives on the same conversation object as each streamed token.
@@ -258,7 +259,7 @@ export function WorkspaceChatPane({
       isLoading={isLoadingHistory}
       error={chatError}
       pendingPermissions={conversation?.pendingPermissions ?? []}
-      skills={skills}
+      skills={remote === null ? skills : NO_SKILLS}
       roles={roles}
       availableCommands={availableCommands}
       discoveredCommands={discoveredCommands}

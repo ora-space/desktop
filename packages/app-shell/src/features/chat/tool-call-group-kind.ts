@@ -1,4 +1,5 @@
 import type { ChatToolCall } from "@ora/chat";
+import { remoteCall } from "./remote-call";
 
 export type ToolCallGroupKind = "exploration" | "changes" | "commands";
 
@@ -6,6 +7,8 @@ export type ToolCallGroupKind = "exploration" | "changes" | "commands";
 export function toolCallGroupKind(
   tool: ChatToolCall,
 ): ToolCallGroupKind | null {
+  // A skill is no file, and each load has a result of its own to show.
+  if (remoteCall(tool)?.tool === "loadSkill") return null;
   switch (tool.toolKind) {
     case "read":
     case "search":

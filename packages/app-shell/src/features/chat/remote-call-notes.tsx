@@ -1,8 +1,9 @@
 import { useContext, type ReactNode } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { IconDeviceLaptop, IconServer } from "@tabler/icons-react";
 import type { ChatToolCall } from "@ora/chat";
-import type { RemoteCall } from "@ora/contracts";
+import type { RemoteCall, RemoteSkill } from "@ora/contracts";
 import { OperationsUnconfirmed, useOperationNotes } from "./operation-notes";
 import { isLocalCall, remoteCall } from "./remote-call";
 
@@ -69,9 +70,27 @@ function useOutcomeNotes(call: RemoteCall | undefined): string[] {
   const { t } = useTranslation();
   const notes = useOperationNotes(call?.operation ?? null);
   const isUnconfirmed = useContext(OperationsUnconfirmed);
-  if (call != null && call.refusal !== null)
+  if (call?.skill !== undefined && call.refusal !== "rejected")
+    return skillNotes(call.skill, t);
+  if (call !== undefined && call.refusal !== null)
     return [t(`chat.remoteCall.refusal.${call.refusal}`)];
   return isUnconfirmed && call?.operation?.mayRun
     ? [...notes, t("chat.remoteCall.unconfirmed")]
     : notes;
+}
+
+/** What became of a skill that was to be used on the server. */
+function skillNotes({ state }: RemoteSkill, t: TFunction): string[] {
+  switch (state.kind) {
+    case "ready":
+      return [];
+    case "notOffered":
+      return [
+        t("chat.remoteCall.skill.notOffered", {
+          reason: t(`chat.serverSkillExclusion.${state.reason}`),
+        }),
+      ];
+    default:
+      return [t(`chat.remoteCall.skill.${state.kind}`)];
+  }
 }
