@@ -21,6 +21,9 @@ pub struct GitCommand {
     /// How long this command may run, when its caller has a tighter or looser limit than the
     /// runner's budget for its intent; runners without time budgets ignore it.
     pub time_limit: Option<Duration>,
+    /// How long this command may go without producing output on either captured stream before it
+    /// is killed; runners without a stall watchdog ignore it.
+    pub stall_limit: Option<Duration>,
 }
 
 impl GitCommand {
@@ -32,12 +35,19 @@ impl GitCommand {
             env,
             intent,
             time_limit: None,
+            stall_limit: None,
         }
     }
 
     /// Bounds this command by `limit` instead of the runner's budget for its intent.
     pub fn with_time_limit(mut self, limit: Duration) -> Self {
         self.time_limit = Some(limit);
+        self
+    }
+
+    /// Kills this command when neither captured stream produces output for `limit`.
+    pub fn with_stall_limit(mut self, limit: Duration) -> Self {
+        self.stall_limit = Some(limit);
         self
     }
 }

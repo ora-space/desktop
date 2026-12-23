@@ -206,20 +206,29 @@ fn run_cli(
     let stdout = child.stdout.take().expect("piped stdout must be available");
     let stderr = child.stderr.take().expect("piped stderr must be available");
     let (stdout_limit, stderr_limit) = limits.unwrap_or((usize::MAX, usize::MAX));
+    let stall_limit = command.stall_limit;
+    let last_progress = Arc::new(Mutex::new(Instant::now()));
     let output_exceeded = Arc::new(AtomicBool::new(false));
     let reader_state = Arc::new((Mutex::new(ReaderState::default()), Condvar::new()));
     let stdout_exceeded = Arc::clone(&output_exceeded);
     let stderr_exceeded = Arc::clone(&output_exceeded);
     let stdout_reader = std::thread::spawn({
         let reader_state = Arc::clone(&reader_state);
+        let last_progress = Arc::clone(&last_progress);
         move || {
             let result = match stdout_format {
                 StdoutFormat::Sha256 => ora_utils::hash::sha256_reader(stdout)
                     .map(|digest| (digest.into_bytes(), false)),
-                _ => read_bounded(stdout, stdout_limit, stdout_exceeded, {
-                    let reader_state = Arc::clone(&reader_state);
-                    move || signal_output_exceeded(&reader_state)
-                }),
+                _ => read_bounded(
+                    stdout,
+                    stdout_limit,
+                    stdout_exceeded,
+                    {
+                        let reader_state = Arc::clone(&reader_state);
+                        move || signal_output_exceeded(&reader_state)
+                    },
+                    last_progress,
+                ),
             };
             signal_reader_finished(&reader_state);
             result
@@ -227,15 +236,23 @@ fn run_cli(
     });
     let stderr_reader = std::thread::spawn({
         let reader_state = Arc::clone(&reader_state);
+        let last_progress = Arc::clone(&last_progress);
         move || {
-            let result = read_bounded(stderr, stderr_limit, stderr_exceeded, {
-                let reader_state = Arc::clone(&reader_state);
-                move || signal_output_exceeded(&reader_state)
-            });
+            let result = read_bounded(
+                stderr,
+                stderr_limit,
+                stderr_exceeded,
+                {
+                    let reader_state = Arc::clone(&reader_state);
+                    move || signal_output_exceeded(&reader_state)
+                },
+                last_progress,
+            );
             signal_reader_finished(&reader_state);
             result
         }
     });
+    let bounded = deadline.is_some() || stall_limit.is_some();
     let mut exit_poll_interval = Duration::from_millis(1);
     let status = loop {
         match child.try_wait() {
@@ -254,7 +271,7 @@ fn run_cli(
         let state = state_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.output_exceeded || (deadline.is_none() && state.completed_readers == 2) {
+        if state.output_exceeded || (!bounded && state.completed_readers == 2) {
             drop(state);
             // Once either stream exceeds its budget, killing Git bounds CPU and I/O as well as memory.
             // Git can exit between `try_wait` and `kill`; waiting still reaps it and lets the
@@ -269,14 +286,16 @@ fn run_cli(
                     source,
                 });
         }
-        let Some(limit) = deadline else {
-            let _state = state_changed
-                .wait(state)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            continue;
-        };
-        let remaining = limit.saturating_sub(started_at.elapsed());
-        if remaining.is_zero() {
+        let deadline_left = deadline.map(|limit| limit.saturating_sub(started_at.elapsed()));
+        let stall_left = stall_limit.map(|limit| {
+            limit.saturating_sub(
+                last_progress
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .elapsed(),
+            )
+        });
+        if deadline_left == Some(Duration::ZERO) {
             drop(state);
             let _termination_result = child.kill();
             let _reap_result = child.wait();
@@ -285,11 +304,34 @@ fn run_cli(
             }
             // The readers are left to finish on their own: a grandchild Git started can still
             // hold the pipes open, and waiting for it would defeat the deadline.
-            return Err(time_limit_exceeded(limit));
+            return Err(time_limit_exceeded(deadline.unwrap_or_default()));
         }
+        if stall_left == Some(Duration::ZERO) {
+            drop(state);
+            let _termination_result = child.kill();
+            let _reap_result = child.wait();
+            if let Some(ref l) = logger {
+                l.log_result(started_at.elapsed().as_millis() as u64, false, None);
+            }
+            // Like a deadline, a stalled command leaves readers detached until whatever it
+            // started closes its pipes.
+            return Err(stall_limit_exceeded(stall_limit.unwrap_or_default()));
+        }
+        let remaining = match (deadline_left, stall_left) {
+            (Some(left), Some(stall)) => Some(left.min(stall)),
+            (Some(left), None) => Some(left),
+            (None, Some(stall)) => Some(stall),
+            (None, None) => None,
+        };
+        let Some(remaining) = remaining else {
+            let _state = state_changed
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            continue;
+        };
         // EOF does not prove Git exited: a process can close both streams and continue running.
         // Start with a short wait because a healthy Git is often just finishing; back off for a
-        // longer-lived process while retaining the remaining deadline as the upper wait bound.
+        // longer-lived process while retaining the remaining bound as the upper wait limit.
         if state.completed_readers == 2 {
             drop(state);
             std::thread::sleep(remaining.min(exit_poll_interval));
@@ -301,22 +343,44 @@ fn run_cli(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
     };
     // Git can exit while a grandchild it started still holds the pipes; joining the readers would
-    // then wait for that grandchild, so under a deadline the wait for their completion is bounded
-    // too. On expiry the readers are detached and finish when the grandchild closes the pipes.
-    if let Some(limit) = deadline {
+    // then wait for that grandchild, so under a deadline or stall limit the wait for their
+    // completion is bounded too. On expiry the readers are detached and finish when the grandchild
+    // closes the pipes.
+    if bounded {
         let (state_lock, state_changed) = &*reader_state;
         let mut state = state_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         while state.completed_readers < 2 {
-            let remaining = limit.saturating_sub(started_at.elapsed());
-            if remaining.is_zero() {
+            let deadline_left = deadline.map(|limit| limit.saturating_sub(started_at.elapsed()));
+            let stall_left = stall_limit.map(|limit| {
+                limit.saturating_sub(
+                    last_progress
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .elapsed(),
+                )
+            });
+            if deadline_left == Some(Duration::ZERO) {
                 drop(state);
                 if let Some(ref l) = logger {
                     l.log_result(started_at.elapsed().as_millis() as u64, false, None);
                 }
-                return Err(time_limit_exceeded(limit));
+                return Err(time_limit_exceeded(deadline.unwrap_or_default()));
             }
+            if stall_left == Some(Duration::ZERO) {
+                drop(state);
+                if let Some(ref l) = logger {
+                    l.log_result(started_at.elapsed().as_millis() as u64, false, None);
+                }
+                return Err(stall_limit_exceeded(stall_limit.unwrap_or_default()));
+            }
+            let remaining = match (deadline_left, stall_left) {
+                (Some(left), Some(stall)) => left.min(stall),
+                (Some(left), None) => left,
+                (None, Some(stall)) => stall,
+                (None, None) => break,
+            };
             state = state_changed
                 .wait_timeout(state, remaining)
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -385,6 +449,17 @@ fn time_limit_exceeded(limit: Duration) -> GitExecError {
     }
 }
 
+/// Reports a command killed for emitting no output within its stall limit.
+fn stall_limit_exceeded(limit: Duration) -> GitExecError {
+    GitExecError::OutputReadFailed {
+        stream: "process status",
+        source: std::io::Error::new(
+            ErrorKind::TimedOut,
+            format!("git produced no output for {}ms", limit.as_millis()),
+        ),
+    }
+}
+
 /// Tracks output-reader completion so process waiting can sleep without polling.
 #[derive(Default)]
 struct ReaderState {
@@ -412,12 +487,14 @@ fn signal_reader_finished(reader_state: &Arc<(Mutex<ReaderState>, Condvar)>) {
     state_changed.notify_one();
 }
 
-/// Reads one pipe without retaining bytes beyond its limit while continuing to drain the child.
+/// Reads one pipe without retaining bytes beyond its limit while continuing to drain the child,
+/// recording every chunk as progress so a stall watchdog sees continued output.
 fn read_bounded(
     mut reader: impl Read,
     limit: usize,
     output_exceeded: Arc<AtomicBool>,
     on_output_exceeded: impl Fn(),
+    last_progress: Arc<Mutex<Instant>>,
 ) -> Result<(Vec<u8>, bool), std::io::Error> {
     let mut captured = Vec::new();
     let mut buffer = [0_u8; 8192];
@@ -427,6 +504,9 @@ fn read_bounded(
         if read == 0 {
             break;
         }
+        *last_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
         let remaining = limit.saturating_sub(captured.len());
         let retained = remaining.min(read);
         captured.extend_from_slice(&buffer[..retained]);
@@ -483,7 +563,8 @@ mod tests {
     use crate::exec::command::{GitCommand, GitIntent};
     use crate::exec::env::GitEnv;
     use pretty_assertions::assert_eq;
-    use std::sync::{Arc, atomic::AtomicBool};
+    use std::sync::{Arc, Mutex, atomic::AtomicBool};
+    use std::time::Instant;
 
     /// Verifies a command that outlives its deadline is killed and reported as timed out promptly,
     /// even when a child it started keeps the output pipes open.
@@ -652,9 +733,66 @@ mod tests {
                 3,
                 Arc::new(AtomicBool::new(false)),
                 || {},
+                Arc::new(Mutex::new(Instant::now())),
             )
             .unwrap(),
             (b"abc".to_vec(), true)
         );
+    }
+
+    /// A command that stops producing output is killed at its stall limit even without a deadline.
+    #[test]
+    fn kills_a_command_that_stops_producing_output() {
+        let started = Instant::now();
+        let result = CliGitRunner.run_bounded(
+            &GitCommand::new(
+                std::env::temp_dir(),
+                vec![
+                    "-c".to_string(),
+                    "alias.stall=!printf started; sleep 0.5".to_string(),
+                    "stall".to_string(),
+                ],
+                GitEnv::default(),
+                GitIntent::ReadOnly,
+            )
+            .with_stall_limit(std::time::Duration::from_millis(/*millis*/ 200)),
+            /*max_stdout_bytes*/ 1024,
+            /*max_stderr_bytes*/ 1024,
+        );
+
+        assert!(
+            matches!(
+                &result,
+                Err(crate::error::GitExecError::OutputReadFailed { source, .. })
+                    if source.kind() == std::io::ErrorKind::TimedOut
+            ),
+            "{result:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(/*secs*/ 5));
+    }
+
+    /// Output arriving within every stall window keeps a command alive until it finishes.
+    #[test]
+    fn output_progress_keeps_a_command_past_its_stall_limit() {
+        let output = CliGitRunner
+            .run_bounded(
+                &GitCommand::new(
+                    std::env::temp_dir(),
+                    vec![
+                        "-c".to_string(),
+                        "alias.tick=!for i in 1 2 3 4; do printf tick; sleep 0.15; done"
+                            .to_string(),
+                        "tick".to_string(),
+                    ],
+                    GitEnv::default(),
+                    GitIntent::ReadOnly,
+                )
+                .with_stall_limit(std::time::Duration::from_millis(/*millis*/ 400)),
+                /*max_stdout_bytes*/ 1024,
+                /*max_stderr_bytes*/ 1024,
+            )
+            .unwrap();
+
+        assert_eq!(output.stdout, "ticktickticktick");
     }
 }
