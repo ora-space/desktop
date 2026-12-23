@@ -8,11 +8,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ora_remote_protocol::{PackageFile, PackageManifest, Sha256Digest};
+use ora_utils::fs::read_regular_file_bounded_no_follow;
 use ora_utils::path::{StrictRelativePath, canonicalize};
 use thiserror::Error;
 
 /// Most files of one skill, the same as for importing one.
 const MAX_FILES: usize = 1000;
+/// Most directories of one skill, each counted as often as links lead to it. A few links that lead
+/// to the same places multiply, so without files to count the search would hardly end.
+const MAX_DIRECTORIES: usize = MAX_FILES;
 /// Most bytes of one skill. At about 0.5 MiB per second it still arrives within one call.
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
 
@@ -29,7 +33,7 @@ pub enum Unsuited {
     /// A broken or circular link, a device, or a name that other systems cannot hold.
     #[error("{0} cannot be copied to a server")]
     UnusableFile(String),
-    #[error("it has more than {MAX_FILES} files")]
+    #[error("it has more than {MAX_FILES} files or directories")]
     TooManyFiles,
     #[error("it is larger than {} MiB", MAX_BYTES / 1024 / 1024)]
     TooLarge,
@@ -53,7 +57,11 @@ pub enum DirectoryError {
 
 /// The files of a skill that can be offered.
 #[derive(Debug)]
-pub struct SkillDirectory(Vec<Entry>);
+pub struct SkillDirectory {
+    /// Without links.
+    root: PathBuf,
+    entries: Vec<Entry>,
+}
 
 #[derive(Debug)]
 struct Entry {
@@ -103,13 +111,17 @@ impl SkillDirectory {
     pub fn examine(directory: &Path) -> Result<Self, DirectoryError> {
         let root = canonicalize(directory).map_err(unreadable(directory))?;
         let mut survey = Survey {
-            root: root.clone(),
+            root,
+            directories: 0,
             entered: Vec::new(),
             entries: Vec::new(),
             bytes: 0,
         };
-        survey.directory(&root, "")?;
-        Ok(Self(survey.entries))
+        survey.directory(&survey.root.clone(), "")?;
+        Ok(Self {
+            root: survey.root,
+            entries: survey.entries,
+        })
     }
 
     /// Reads the content of all files.
@@ -118,15 +130,11 @@ impl SkillDirectory {
     }
 
     fn read_with(self, name: String, marks: ProgramMarks) -> Result<SkillPackage, DirectoryError> {
-        let mut files = Vec::with_capacity(self.0.len());
-        let mut bytes = 0_u64;
-        for entry in self.0 {
-            let content = fs::read(&entry.source).map_err(unreadable(&entry.source))?;
-            // It may have grown since the directory was examined.
-            bytes += content.len() as u64;
-            if bytes > MAX_BYTES {
-                return Err(Unsuited::TooLarge.into());
-            }
+        let mut files = Vec::with_capacity(self.entries.len());
+        let mut remaining = MAX_BYTES;
+        for entry in self.entries {
+            let content = read_file(&self.root, &entry.source, remaining)?;
+            remaining -= content.len() as u64;
             let executable = match marks {
                 ProgramMarks::Recorded => entry.is_marked_executable,
                 ProgramMarks::Missing => content.starts_with(b"#!"),
@@ -177,6 +185,32 @@ impl SkillPackage {
     }
 }
 
+/// Reads a file that was examined before, and may have been replaced since.
+///
+/// A link or a device in its place is not opened, and a file that has grown is not read further than
+/// the limit. A directory above it may have become a link as well, so the place is looked up again.
+/// A program that changes it back at the right moment is not noticed. It could read the same files.
+///
+/// Files with several hard links are read like any other: no name of such a file is the original, and
+/// package managers use them for ordinary content.
+fn read_file(root: &Path, source: &Path, limit: u64) -> Result<Vec<u8>, DirectoryError> {
+    let content = usize::try_from(limit)
+        .map_err(io::Error::other)
+        .and_then(|limit| read_regular_file_bounded_no_follow(source, limit))
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidData => Unsuited::TooLarge.into(),
+            _ => unreadable(source)(error),
+        })?;
+    if !canonicalize(source)
+        .map_err(unreadable(source))?
+        .starts_with(root)
+    {
+        let moved = io::Error::other("it was replaced while the skill was read");
+        return Err(unreadable(source)(moved));
+    }
+    Ok(content)
+}
+
 fn unreadable(path: &Path) -> impl FnOnce(io::Error) -> DirectoryError {
     let path = path.display().to_string();
     move |source| DirectoryError::Unreadable { path, source }
@@ -184,6 +218,7 @@ fn unreadable(path: &Path) -> impl FnOnce(io::Error) -> DirectoryError {
 
 struct Survey {
     root: PathBuf,
+    directories: usize,
     /// The directories above the present one, after following links. Meeting one of them again
     /// means that a link leads in a circle.
     entered: Vec<PathBuf>,
@@ -194,6 +229,10 @@ struct Survey {
 impl Survey {
     /// `real` is the directory without links, `prefix` its place in the skill.
     fn directory(&mut self, real: &Path, prefix: &str) -> Result<(), DirectoryError> {
+        self.directories += 1;
+        if self.directories > MAX_DIRECTORIES {
+            return Err(Unsuited::TooManyFiles.into());
+        }
         self.entered.push(real.to_owned());
         for child in fs::read_dir(real).map_err(unreadable(real))? {
             let child = child.map_err(unreadable(real))?;
