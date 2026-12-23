@@ -147,14 +147,9 @@ pub(crate) async fn begin_human_turn(
         {
             return Err(node_not_awaiting(&node_run.node_id));
         }
-        if !repository
-            .active_interactive_position(&node_run.id)
-            .map_err(repository_error)?
-        {
-            return Err(node_not_awaiting(&node_run.node_id));
-        }
-        // Resolve policy before the state transition, so a malformed frozen graph cannot strand
-        // an awaiting node at Running or let a newer draft change an admitted turn's behavior.
+        // Resolve policy before the state transition, so a malformed frozen graph reports the
+        // graph parse error rather than a generic position rejection and cannot strand an awaiting
+        // node at Running.
         let graph = match repository
             .revised_graph(&node_run.run_id, &node_run.id)
             .map_err(repository_error)?
@@ -163,6 +158,12 @@ pub(crate) async fn begin_human_turn(
             None => WorkflowGraph::parse(&context.graph_json)
                 .map_err(ApplicationError::WorkflowRunGraphParse)?,
         };
+        if !repository
+            .active_interactive_position(&node_run.id)
+            .map_err(repository_error)?
+        {
+            return Err(node_not_awaiting(&node_run.node_id));
+        }
         let node = graph
             .execution_node(&node_run.node_id)
             .ok_or_else(|| node_not_awaiting(&node_run.node_id))?;
@@ -1000,7 +1001,7 @@ mod tests {
     fn second_completion_claim_is_rejected() {
         run_test(async {
             let (temp, pool) = bootstrap();
-            let (run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+            let (run_id, node_runs) = started_run(&temp, &pool, INTERACTIVE_AGENT_GRAPH);
             let agent = node_runs.iter().find(|n| n.node_id == "agent").unwrap();
             let (_session_id, _node_run_id) = bind_and_park(&pool, agent);
 
