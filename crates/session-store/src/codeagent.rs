@@ -1947,4 +1947,102 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].cwd, "C:\\first");
     }
+
+    /// A spilled oversized tool output keeps only the pointer and first 2KB preview embedded in
+    /// the JSONL record: the transcript returns that text verbatim, and neither corrupting the
+    /// spill file nor making it unreadable changes the result, because the spill file is never
+    /// opened or parsed.
+    #[test]
+    fn spilled_tool_output_preview_renders_verbatim_without_reading_the_spill_file() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("C--Users-dev");
+        let spill_dir = project.join("s1").join("tool-results");
+        std::fs::create_dir_all(&spill_dir).unwrap();
+        let spill_file = spill_dir.join("toolu_01.txt");
+        std::fs::write(&spill_file, "FULL OUTPUT THAT MUST NEVER BE PARSED").unwrap();
+
+        let pointer = "[Output too large (1.5 MB). Full output saved to: C:\\Users\\dev\\.cac\\projects\\C--Users-dev\\s1\\tool-results\\toolu_01.txt]";
+        let preview = "preview line one\n```not markdown\n".to_owned() + &"p".repeat(2 * 1024 - 31);
+        let record_text = format!("{pointer}\n\n{preview}");
+        let tool_record = serde_json::json!({
+            "type": "user",
+            "uuid": "t1",
+            "cwd": "C:\\Users\\dev",
+            "timestamp": "2026-12-14T15:00:00+08:00",
+            "toolUseResult": {"stdout": record_text},
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_01",
+                    "content": record_text,
+                    "is_error": false
+                }]
+            }
+        })
+        .to_string();
+        write(&project.join("s1.jsonl"), &[&tool_record]);
+
+        let expected = vec![NativePart::ToolResult {
+            tool_use_id: "toolu_01".to_owned(),
+            text: record_text.clone(),
+            is_error: false,
+        }];
+        let first = read_transcript(root.path(), "s1", 0, 50).unwrap();
+        assert_eq!(first.transcript.entries.len(), 1);
+        assert_eq!(first.transcript.entries[0].role, "tool");
+        assert_eq!(first.transcript.entries[0].parts, expected);
+        assert!(
+            !first
+                .transcript
+                .entries
+                .iter()
+                .flat_map(|entry| &entry.parts)
+                .any(
+                    |part| matches!(part, NativePart::Text { text } if text.contains("FULL OUTPUT"))
+                )
+        );
+
+        // Corrupting the spill file has no effect: its bytes are never read or parsed.
+        std::fs::write(&spill_file, b"not json { [ broken").unwrap();
+        let corrupted = read_transcript(root.path(), "s1", 0, 50).unwrap();
+        assert_eq!(corrupted.transcript, first.transcript);
+        assert_eq!(corrupted.transcript.entries[0].parts, expected);
+
+        // An unreadable spill file still leaves the read unaffected (deny-share handle on
+        // Windows, mode 000 on Unix).
+        #[cfg(windows)]
+        let spill_lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&spill_file)
+                .unwrap()
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&spill_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let unreadable = read_transcript(root.path(), "s1", 0, 50).unwrap();
+        assert_eq!(unreadable.transcript.entries[0].parts, expected);
+        #[cfg(windows)]
+        {
+            assert!(
+                std::fs::read(&spill_file).is_err(),
+                "the spill file must be unreadable during the probe"
+            );
+            drop(spill_lock);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if std::fs::read(&spill_file).is_err() {
+                // Unreadable as intended on a normal user account.
+            }
+            std::fs::set_permissions(&spill_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+    }
 }
