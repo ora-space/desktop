@@ -257,6 +257,15 @@ pub struct SetRemoteLoginRequest {
     pub ssh_program: Option<String>,
 }
 
+/// The change is stored. `credential_removed` is `false` when the secure store did not remove the
+/// credential of the previous login; Ora no longer uses it and tries again at its next start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-connection.ts")]
+pub struct SetRemoteLoginResponse {
+    pub credential_removed: bool,
+}
+
 /// Moves the connection to another address of the same machine. Answered after the attempt.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -432,6 +441,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     CreateRemoteConnectionRequest::export(config)?;
     RenameRemoteConnectionRequest::export(config)?;
     SetRemoteLoginRequest::export(config)?;
+    SetRemoteLoginResponse::export(config)?;
     ChangeRemoteAddressRequest::export(config)?;
     ChangeRemoteAddressResponse::export(config)?;
     RemoteConnectionRequest::export(config)?;

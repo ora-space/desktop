@@ -8,6 +8,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  toast,
 } from "@ora/ui";
 import type {
   ChangeRemoteAddressResponse,
@@ -126,7 +127,15 @@ export function LoginDialog({ connection, onClose }: EditDialogProps) {
       submitLabel={t("remote.loginMethod.submit")}
       canSubmit={isLoginComplete(draft) && !save.isPending}
       error={save.error}
-      onSubmit={() => save.mutate(undefined, { onSuccess: onClose })}
+      onSubmit={() =>
+        save.mutate(undefined, {
+          onSuccess: ({ credentialRemoved }) => {
+            if (!credentialRemoved)
+              toast.warning(t("remote.loginMethod.credentialKept"));
+            onClose();
+          },
+        })
+      }
       onClose={onClose}
     >
       <LoginFields

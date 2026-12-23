@@ -232,18 +232,34 @@ async fn changing_the_login_drops_what_no_longer_applies() {
         login,
         ssh_program: Some(program.to_owned()),
     };
-    fixture
+    let removed = fixture
         .connections
         .set_login(change(RemoteLoginMethod::Password, "/opt/ssh"))
         .await
         .expect("change the program");
+    assert!(removed);
     assert!(fixture.is_saved(&id).await, "still the same password");
-    fixture
+    let removed = fixture
         .connections
         .set_login(change(RemoteLoginMethod::AutomaticKey, "/opt/ssh"))
         .await
         .expect("change the login");
-    assert!(!fixture.is_saved(&id).await && !fixture.is_stored(&id));
+    assert!(removed && !fixture.is_saved(&id).await && !fixture.is_stored(&id));
+
+    // One the store keeps is reported, and the new login applies all the same.
+    fixture.remember(&id);
+    fixture
+        .store
+        .refuses_deletion
+        .store(true, Ordering::Relaxed);
+    let removed = fixture
+        .connections
+        .set_login(change(RemoteLoginMethod::Password, "/opt/ssh"))
+        .await
+        .expect("change the login");
+    assert!(!removed && !fixture.is_saved(&id).await && fixture.is_stored(&id));
+    let connection = fixture.connections.get(&id).await.expect("connection");
+    assert_eq!(connection.login, RemoteLoginMethod::Password);
 }
 
 #[tokio::test]
@@ -276,6 +292,7 @@ async fn connection_in_use_is_not_deleted() {
 async fn deleting_leaves_no_secret_behind() {
     let fixture = Fixture::new();
     let (first, second) = (fixture.create().await, fixture.create().await);
+    let without = fixture.create().await;
     fixture.remember(&first);
     fixture.remember(&second);
     assert_eq!(
@@ -294,6 +311,13 @@ async fn deleting_leaves_no_secret_behind() {
         fixture.connections.delete(&second).await.expect("delete"),
         DeleteRemoteConnectionResponse::Deleted {
             credential_removed: false
+        }
+    );
+    // Where nothing was remembered, the store is not asked and nothing is reported.
+    assert_eq!(
+        fixture.connections.delete(&without).await.expect("delete"),
+        DeleteRemoteConnectionResponse::Deleted {
+            credential_removed: true
         }
     );
     assert_eq!(fixture.connections.list().await.expect("list"), vec![]);

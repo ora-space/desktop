@@ -2,7 +2,7 @@ use ora_domain::{
     AuditFields, ProjectId, RemoteAddress, RemoteConnection, RemoteConnectionDependent,
     RemoteConnectionId, RemoteCredential, RemoteHostKey, RemoteLogin, SessionId,
 };
-use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, Row, Transaction, TransactionBehavior, params};
 
 use crate::DatabaseError;
 use crate::repository::RepositoryPool;
@@ -19,7 +19,10 @@ pub struct SqliteRemoteConnectionRepository {
 /// The result of asking for a connection to be deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeleteRemoteConnection {
-    Deleted,
+    Deleted {
+        /// An entry in the secure store may still exist and has to be removed.
+        had_credential: bool,
+    },
     NotFound,
     /// Nothing was changed because these still use the connection.
     InUse(Vec<RemoteConnectionDependent>),
@@ -243,7 +246,18 @@ impl SqliteRemoteConnectionRepository {
             if !dependents.is_empty() {
                 return Ok(DeleteRemoteConnection::InUse(dependents));
             }
-            let deleted = transaction.execute(
+            let had_credential = transaction
+                .query_row(
+                    "SELECT credential_state <> 'none' FROM remote_connections
+                     WHERE id = ?1 AND is_deleted = 0",
+                    params![id.as_ref()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(had_credential) = had_credential else {
+                return Ok(DeleteRemoteConnection::NotFound);
+            };
+            transaction.execute(
                 "UPDATE remote_connections SET is_deleted = 1, updated_at = ?2,
                     credential_state = CASE credential_state
                         WHEN 'none' THEN 'none' ELSE 'disabled' END
@@ -251,11 +265,7 @@ impl SqliteRemoteConnectionRepository {
                 params![id.as_ref(), now],
             )?;
             transaction.commit()?;
-            Ok(if deleted == 0 {
-                DeleteRemoteConnection::NotFound
-            } else {
-                DeleteRemoteConnection::Deleted
-            })
+            Ok(DeleteRemoteConnection::Deleted { had_credential })
         })
     }
 

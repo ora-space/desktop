@@ -194,8 +194,9 @@ impl RemoteConnections {
     }
 
     /// Changes how the connection logs in and connects anew. Answers once the change is stored;
-    /// the state tells how the login goes.
-    pub async fn set_login(&self, request: SetRemoteLoginRequest) -> Result<(), BackendError> {
+    /// the state tells how the login goes. `false` means that the secure store did not remove the
+    /// credential of the previous login; it is not used any more either way.
+    pub async fn set_login(&self, request: SetRemoteLoginRequest) -> Result<bool, BackendError> {
         let id = RemoteConnectionId::new(request.id);
         let mut connection = self.find(&id).await?;
         let old_login = std::mem::replace(&mut connection.login, stored_login(request.login));
@@ -208,14 +209,10 @@ impl RemoteConnections {
         let _editing = active.editing.lock().await;
         active.connection.disconnect().await;
         let inner = Arc::clone(&self.0);
-        spawn_repository_work(move || {
-            if connection.login != old_login
-                && connection.credential != RemoteCredential::None
-                && let Err(error) = inner.records(&connection.id).discard_credential()
-            {
-                // It is out of use already and removed at the next start.
-                ora_warn!(connection_id = %connection.id, error = %error, "SSH credential of the previous login was not removed");
-            }
+        let credential_removed = spawn_repository_work(move || {
+            let credential_removed = connection.login == old_login
+                || connection.credential == RemoteCredential::None
+                || inner.discard_credential(&connection.id);
             inner
                 .repository
                 .set_login(
@@ -224,11 +221,12 @@ impl RemoteConnections {
                     connection.ssh_program.as_deref(),
                     inner.clock.now_timestamp_millis(),
                 )
-                .map_err(storage_failed)
+                .map_err(storage_failed)?;
+            Ok(credential_removed)
         })
         .await?;
         self.start(&active);
-        Ok(())
+        Ok(credential_removed)
     }
 
     /// Moves the connection to another address, which is stored only if the same machine answers
@@ -333,16 +331,7 @@ impl RemoteConnections {
         let id = RemoteConnectionId::new(id);
         self.find(&id).await?;
         let (inner, target) = (Arc::clone(&self.0), id.clone());
-        let removed = spawn_repository_work(move || {
-            Ok(inner
-                .records(&target)
-                .discard_credential()
-                .inspect_err(|error| {
-                    ora_warn!(connection_id = %target, error = %error, "SSH credential was not removed");
-                })
-                .is_ok())
-        })
-        .await?;
+        let removed = spawn_repository_work(move || Ok(inner.discard_credential(&target))).await?;
         self.0.events.try_publish(changed(&id));
         Ok(removed)
     }
@@ -381,9 +370,14 @@ impl RemoteConnections {
                 .delete(&target, inner.clock.now_timestamp_millis())
                 .map_err(storage_failed)?
             {
-                DeleteRemoteConnection::Deleted => Ok(DeleteRemoteConnectionResponse::Deleted {
-                    credential_removed: inner.remove_unused_credential(&target),
-                }),
+                // Without a credential the secure store is left alone. A system that has none would
+                // otherwise report a password that was never there.
+                DeleteRemoteConnection::Deleted { had_credential } => {
+                    Ok(DeleteRemoteConnectionResponse::Deleted {
+                        credential_removed: !had_credential
+                            || inner.remove_unused_credential(&target),
+                    })
+                }
                 DeleteRemoteConnection::NotFound => Err(not_found()),
                 DeleteRemoteConnection::InUse(dependents) => {
                     Ok(DeleteRemoteConnectionResponse::InUse {
@@ -488,6 +482,17 @@ impl Inner {
             Arc::clone(&self.store),
             self.clock,
         )
+    }
+
+    /// Takes a credential out of use and tells whether the secure store removed it. If not, the
+    /// next start tries again.
+    fn discard_credential(&self, id: &RemoteConnectionId) -> bool {
+        self.records(id)
+            .discard_credential()
+            .inspect_err(|error| {
+                ora_warn!(connection_id = %id, error = %error, "SSH credential was not removed");
+            })
+            .is_ok()
     }
 
     /// Removes an entry that is out of use. It stays listed when the store refuses, and the next

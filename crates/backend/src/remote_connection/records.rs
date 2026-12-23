@@ -148,7 +148,9 @@ impl Records for StoredConnection {
             .map_err(failed)
     }
 
-    /// The state changes last, so an entry that was only half written is never used.
+    /// The state allows the entry only after it was written, and lists it as left over before
+    /// that. So whatever fails or crashes in between, an entry nobody may use is removed now or at
+    /// the next start.
     fn remember_credential(
         &self,
         profile: &Profile,
@@ -158,8 +160,18 @@ impl Records for StoredConnection {
         let Some(entry) = credential::seal(profile, key, secret) else {
             return Ok(());
         };
-        self.store.save(self.id.as_ref(), &entry).map_err(failed)?;
-        self.set_credential(RemoteCredential::Saved)
+        self.set_credential(RemoteCredential::Disabled)?;
+        let remembered = self
+            .store
+            .save(self.id.as_ref(), &entry)
+            .map_err(failed)
+            .and_then(|()| self.set_credential(RemoteCredential::Saved));
+        if remembered.is_err()
+            && let Err(error) = self.discard_credential()
+        {
+            ora_warn!(connection_id = %self.id, error = %error, "SSH credential that could not be remembered was not removed");
+        }
+        remembered
     }
 
     /// The state changes first: whatever happens to the entry afterwards, including a crash, it is

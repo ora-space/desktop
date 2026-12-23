@@ -34,7 +34,7 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         namespace: NAMESPACE,
         member_name: "setLogin",
         request_type: "SetRemoteLoginRequest",
-        response_type: "RemoteConnectionAccepted",
+        response_type: "SetRemoteLoginResponse",
         response_mode: FrontendResponseMode::Unary,
     },
     FrontendEndpoint {

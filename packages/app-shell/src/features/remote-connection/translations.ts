@@ -168,6 +168,8 @@ export const remoteConnectionTranslations = {
     "remote.loginMethod.description":
       "保存后会重新连接。换了登录方式或私钥时，已记住的密码或口令会删除。",
     "remote.loginMethod.submit": "保存并重新连接",
+    "remote.loginMethod.credentialKept":
+      "登录方式已修改，但系统的安全存储没有删掉原来的密码或口令。Ora 不会再使用它，下次启动时会再删一次。",
 
     "remote.delete.title": "删除 {{name}}",
     "remote.delete.description":
@@ -315,10 +317,10 @@ export const remoteConnectionTranslations = {
     "remote.reason.hostKeyLost":
       "The fingerprint you confirmed earlier is lost, so Ora cannot tell whether this is the same server. Add it as a new connection.",
     "remote.reason.passwordRejected": "Wrong password. Enter it again.",
-    "remote.reason.passphraseRejected":
-      "Wrong private key passphrase. Enter it again.",
     "remote.reason.passwordUnjudged":
       "The server hung up several times after getting the saved password, without saying whether it is right. Ora stopped reconnecting so that the account is not locked. The password is still saved, and you can connect again yourself.",
+    "remote.reason.passphraseRejected":
+      "Wrong private key passphrase. Enter it again.",
     "remote.reason.answerRejected":
       "The server did not accept the last answer. Log in again.",
     "remote.reason.methodNotOffered":
@@ -381,6 +383,8 @@ export const remoteConnectionTranslations = {
     "remote.loginMethod.description":
       "Ora reconnects after saving. A remembered password or passphrase is removed when the login method or key changes.",
     "remote.loginMethod.submit": "Save and reconnect",
+    "remote.loginMethod.credentialKept":
+      "The login was changed, but the system's secure store did not remove the previous password or passphrase. Ora no longer uses it and tries to remove it again at the next start.",
 
     "remote.delete.title": "Delete {{name}}",
     "remote.delete.description":

@@ -43,6 +43,8 @@ export function useRemoteConnectionAction<Input, Output>(
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: Input) => run(client.remoteConnection, input),
+    // The input can be a password, which must not stay in the cache once its dialog is gone.
+    gcTime: 0,
     onSettled: () => void invalidateRemoteConnections(queryClient),
   });
 }

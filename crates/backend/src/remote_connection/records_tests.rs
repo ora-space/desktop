@@ -29,12 +29,13 @@ struct Fixture {
 
 impl Fixture {
     fn new(login: RemoteLogin) -> Self {
+        Self::at(&DatabaseLocation::InMemory, login)
+    }
+
+    fn at(location: &DatabaseLocation, login: RemoteLogin) -> Self {
         let pool = ora_logging::with_trace_logging(|| {
             DatabaseBootstrapper::new(crate::test_clock::TestClock)
-                .bootstrap_repository_pool(
-                    &DatabaseLocation::InMemory,
-                    &default_migration_catalog().expect("catalog"),
-                )
+                .bootstrap_repository_pool(location, &default_migration_catalog().expect("catalog"))
                 .expect("database")
         });
         let fixture = Self {
@@ -136,6 +137,46 @@ fn undeletable_credential_is_never_used_again() {
     assert_eq!(fixture.saved().as_deref(), Some("new"));
 }
 
+/// When the database fails after the secure store took the password, the password does not stay
+/// there unnoticed: it goes at once, or stays listed for the next start.
+#[test]
+fn password_that_cannot_be_recorded_is_taken_back() {
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("ora.db");
+    let fixture = Fixture::at(&DatabaseLocation::Path(path.clone()), RemoteLogin::Password);
+    rusqlite::Connection::open(&path)
+        .and_then(|database| {
+            database.execute_batch(
+                "CREATE TRIGGER full BEFORE UPDATE OF credential_state ON remote_connections
+                 WHEN NEW.credential_state = 'saved'
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+        })
+        .expect("trigger");
+    let remember = || {
+        fixture.records().remember_credential(
+            &fixture.profile(),
+            &HostKey::parse(KEY).expect("key"),
+            &Secret::new("hunter2".to_owned()),
+        )
+    };
+    assert!(remember().is_err());
+    assert!(!fixture.is_stored());
+    assert_eq!(fixture.connection().credential, RemoteCredential::None);
+
+    fixture
+        .store
+        .refuses_deletion
+        .store(true, Ordering::Relaxed);
+    assert!(remember().is_err());
+    assert!(fixture.is_stored());
+    assert_eq!(fixture.saved(), None);
+    assert_eq!(
+        fixture.repository().leftover_credentials().expect("list"),
+        vec![RemoteConnectionId::new("c1")]
+    );
+}
+
 /// A password belongs to one server key and a passphrase to one key file; for anything else the
 /// entry is not returned and is removed.
 #[test]
@@ -178,6 +219,14 @@ fn automatic_key_login_keeps_nothing() {
     assert_eq!(fixture.connection().credential, RemoteCredential::None);
 }
 
+/// Servers recognize this computer by the same name after a restart.
+#[test]
+fn introduces_itself_with_the_same_name() {
+    let fixture = Fixture::new(RemoteLogin::Password);
+    let first = fixture.records().introduction().expect("introduction");
+    assert_eq!(fixture.records().introduction(), Ok(first));
+}
+
 /// A key that is missing or unreadable stops the connection instead of starting over.
 #[test]
 fn damaged_host_key_counts_as_lost() {
@@ -188,11 +237,3 @@ fn damaged_host_key_counts_as_lost() {
         .expect("damage");
     assert_eq!(fixture.profile().trust, HostTrust::Lost);
 }
-/// Servers recognize this computer by the same name after a restart.
-#[test]
-fn introduces_itself_with_the_same_name() {
-    let fixture = Fixture::new(RemoteLogin::Password);
-    let first = fixture.records().introduction().expect("introduction");
-    assert_eq!(fixture.records().introduction(), Ok(first));
-}
-

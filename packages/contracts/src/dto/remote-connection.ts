@@ -295,6 +295,12 @@ export type SetRemoteLoginRequest = {
 };
 
 /**
+ * The change is stored. `credential_removed` is `false` when the secure store did not remove the
+ * credential of the previous login; Ora no longer uses it and tries again at its next start.
+ */
+export type SetRemoteLoginResponse = { credentialRemoved: boolean };
+
+/**
  * Result of going through a real connection step by step. The connection stays up afterwards.
  */
 export type TestRemoteConnectionResponse = {

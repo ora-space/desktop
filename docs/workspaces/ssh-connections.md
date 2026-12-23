@@ -39,12 +39,12 @@ interface (`SSH_CONNECTIONS_AVAILABLE`) until projects on a server can be opened
 `Connection` publishes one state that every view shares. Only `Connected` allows work on the server.
 An automatic login never asks anything and ends in `LoginRequired` instead. A connection that was
 up is restored without a limit; one that was never up fails, and the person decides when to retry.
-`LoginFailure` and `PreparationFailure` name the step and the cause, so that a problem on the
-server is never reported as a wrong password.
 Opening a project (`Connection::open`) therefore starts a login only from `Disconnected`, never
 from `Failed` or `LoginRequired`. Restoring also stops in `Failed` (`PasswordUnjudged`) after three
 logins that sent the saved password and were cut off without a verdict, because the server may lock
 the account. The password stays saved, and a successful login starts the count again.
+`LoginFailure` and `PreparationFailure` name the step and the cause, so that a problem on the
+server is never reported as a wrong password.
 
 The backend publishes `AppEvent::RemoteConnectionChanged` whenever the state, the open question or
 the stored connection changes. The interface then reads the list again.
@@ -53,7 +53,9 @@ the stored connection changes. The interface then reads the list again.
 
 - A new address is stored only after the server there showed the confirmed host key. Otherwise the
   old address stays, and a connection that was up goes back to it.
-- Changing the login method or the key removes the credential that no longer applies.
+- Changing the login method or the key removes the credential that no longer applies. The interface
+  says so when the secure store does not remove it, as it does for forgetting a credential and for
+  deleting a connection.
 - A connection that a project or session uses cannot be deleted. The transaction that deletes it
   checks this again and names the dependents.
 

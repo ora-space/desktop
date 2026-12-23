@@ -7,7 +7,7 @@ use ora_contracts::{
     ListRemoteConnectionDependentsResponse, ListRemoteConnectionsRequest,
     ListRemoteConnectionsResponse, RemoteConnection, RemoteConnectionAccepted,
     RemoteConnectionRequest, RenameRemoteConnectionRequest, SetRemoteLoginRequest,
-    TestRemoteConnectionResponse,
+    SetRemoteLoginResponse, TestRemoteConnectionResponse,
 };
 use tauri::State;
 
@@ -65,9 +65,11 @@ remote_command!(
 remote_command!(
     set_remote_login,
     SetRemoteLoginRequest,
-    RemoteConnectionAccepted,
+    SetRemoteLoginResponse,
     "Changes how a connection logs in and starts a new login.",
-    |connections, request| accepted(connections.set_login(request).await)
+    |connections, request| Ok(SetRemoteLoginResponse {
+        credential_removed: connections.set_login(request).await?,
+    })
 );
 
 remote_command!(

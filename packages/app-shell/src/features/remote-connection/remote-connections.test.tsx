@@ -1,7 +1,8 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { toast } from "@ora/ui";
 import type {
   AnswerRemotePromptRequest,
   RemoteConnection,
@@ -94,6 +95,7 @@ function createHost(initial: RemoteConnection[]) {
     dependents: [] as RemoteConnectionDependent[],
     reports: [] as TestRemoteConnectionResponse[],
     calls: [] as string[],
+    removesCredentials: true,
     answers: [] as AnswerRemotePromptRequest[],
   };
   let created = 0;
@@ -121,6 +123,10 @@ function createHost(initial: RemoteConnection[]) {
     listRemoteConnectionDependents: async () => ({
       dependents: host.dependents,
     }),
+    setRemoteLogin: async ({ id, login }) => {
+      host.calls.push(`login ${id} ${login.kind}`);
+      return { credentialRemoved: host.removesCredentials };
+    },
     changeRemoteAddress: async ({ id, host: address }) => {
       host.calls.push(`address ${id} ${address}`);
       return {
@@ -166,7 +172,7 @@ async function renderPage(initial: RemoteConnection[]) {
   await waitFor(() =>
     expect(queryClient.getQueryData(remoteConnectionKeys.list)).toBeDefined(),
   );
-  return { host, user: userEvent.setup() };
+  return { host, queryClient, user: userEvent.setup() };
 }
 
 /** Opens the form and fills in a server that is not saved yet. */
@@ -230,7 +236,7 @@ it("asks for a password without offering to keep it by default", async () => {
     text: "alice@build.example's password: ",
     canRemember: true,
   };
-  const { host, user } = await renderPage([
+  const { host, queryClient, user } = await renderPage([
     connectionOf({ state: { kind: "awaitingInput" }, prompt }),
   ]);
   const dialog = await screen.findByRole("dialog");
@@ -248,6 +254,10 @@ it("asks for a password without offering to keep it by default", async () => {
       answer: { kind: "text", value: "secret", remember: false },
     },
   ]);
+  // The answer is gone from memory with its dialog.
+  await waitFor(() =>
+    expect(queryClient.getMutationCache().getAll()).toEqual([]),
+  );
 });
 
 it("shows the fingerprint and ends the login when it is not confirmed", async () => {
@@ -376,6 +386,37 @@ it("keeps the address dialog open when another machine answered", async () => {
   await within(dialog).findByText("没有修改，仍使用原来的地址。");
   expect(within(dialog).getByText(/服务器的指纹变了/)).toBeVisible();
   expect(host.calls).toEqual(["address c1 other.example"]);
+});
+
+it("tells when the credential of the previous login was not removed", async () => {
+  const warning = vi.spyOn(toast, "warning").mockImplementation(() => "id");
+  const { host, user } = await renderPage([
+    connectionOf({ credentialSaved: true }),
+  ]);
+  const changeLogin = async () => {
+    await user.click(screen.getByRole("button", { name: /更多操作/ }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "修改登录方式" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("radio", { name: /自动选择/ }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "保存并重新连接" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  };
+  await changeLogin();
+  expect(warning).not.toHaveBeenCalled();
+  host.removesCredentials = false;
+  await changeLogin();
+  expect(warning).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("没有删掉原来的密码"),
+  );
+  expect(host.calls).toEqual([
+    "login c1 automaticKey",
+    "login c1 automaticKey",
+  ]);
+  warning.mockRestore();
 });
 
 it("tells in the details that commands may end with the connection", async () => {

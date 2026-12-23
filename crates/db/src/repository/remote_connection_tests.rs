@@ -146,14 +146,18 @@ fn refuses_to_delete_a_connection_in_use() {
     );
     assert_eq!(
         repository.delete(&unused, 2).expect("delete"),
-        DeleteRemoteConnection::Deleted
+        DeleteRemoteConnection::Deleted {
+            had_credential: false
+        }
     );
     SqliteCascadeRepository::new(pool)
         .delete_project(&project.id, 3)
         .expect("delete the project");
     assert_eq!(
         repository.delete(&used, 4).expect("delete"),
-        DeleteRemoteConnection::Deleted
+        DeleteRemoteConnection::Deleted {
+            had_credential: false
+        }
     );
     assert_eq!(
         repository.delete(&used, 5).expect("delete"),
