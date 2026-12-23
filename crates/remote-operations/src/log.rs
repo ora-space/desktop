@@ -3,7 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ora_db::{DatabaseError, SqliteRemoteOperationRepository};
-use ora_domain::{RemoteOperation, RemoteOperationId, SessionId};
+use ora_domain::{RemoteConnectionId, RemoteOperation, RemoteOperationId, SessionId};
 use ora_remote_protocol::OperationId;
 use thiserror::Error;
 use tokio::sync::broadcast;
@@ -63,15 +63,17 @@ impl Log {
     }
 
     pub(crate) async fn find(&self, id: &OperationId) -> Result<Option<Operation>, StorageError> {
-        self.row(id).await?.map(Operation::try_from).transpose()
+        self.stored(stored_id(id))
+            .await?
+            .map(Operation::try_from)
+            .transpose()
     }
 
     /// The stored form, with what callers do not need to know.
-    pub(crate) async fn row(
+    pub(crate) async fn stored(
         &self,
-        id: &OperationId,
+        id: RemoteOperationId,
     ) -> Result<Option<RemoteOperation>, StorageError> {
-        let id = stored_id(id);
         self.run(move |repository| repository.find(&id)).await
     }
 
@@ -83,6 +85,36 @@ impl Log {
             .run(move |repository| repository.of_session(&session))
             .await?;
         rows.into_iter().map(Operation::try_from).collect()
+    }
+
+    /// See [`SqliteRemoteOperationRepository::open`].
+    pub(crate) async fn open(
+        &self,
+        connection: RemoteConnectionId,
+    ) -> Result<Vec<RemoteOperation>, StorageError> {
+        self.run(move |repository| repository.open(&connection))
+            .await
+    }
+
+    /// See [`SqliteRemoteOperationRepository::last_registered`].
+    pub(crate) async fn last_registered(
+        &self,
+        connection: RemoteConnectionId,
+        record: String,
+    ) -> Result<Option<RemoteOperation>, StorageError> {
+        self.run(move |repository| repository.last_registered(&connection, &record))
+            .await
+    }
+
+    /// See [`SqliteRemoteOperationRepository::forget_registrations`].
+    pub(crate) async fn forget_registrations(
+        &self,
+        connection: RemoteConnectionId,
+        record: String,
+        except: Vec<RemoteOperationId>,
+    ) -> Result<(), StorageError> {
+        self.run(move |repository| repository.forget_registrations(&connection, &record, &except))
+            .await
     }
 
     /// Unknown outcomes of a session that its agent has not been told about.

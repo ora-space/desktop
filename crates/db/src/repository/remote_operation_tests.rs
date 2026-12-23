@@ -211,4 +211,11 @@ fn finds_the_operation_the_server_registered_last() {
     };
     assert_eq!(last("r1").as_deref(), Some("latest"));
     assert_eq!(last("r3"), None);
+
+    let connection = RemoteConnectionId::new("c1");
+    repository
+        .forget_registrations(&connection, "r1", &[RemoteOperationId::new("old")])
+        .expect("forget");
+    assert_eq!(last("r1").as_deref(), Some("old"));
+    assert_eq!(last("r2").as_deref(), Some("other"));
 }

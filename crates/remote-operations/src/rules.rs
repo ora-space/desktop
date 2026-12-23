@@ -3,10 +3,20 @@
 
 use ora_domain::{RemoteOperation, RemoteOperationPhase};
 use ora_remote_protocol::{
-    OperationReport, OperationState, ProcessEvidence, RemoteProcess, RemoteProcesses,
+    OperationOutcome, OperationReport, OperationState, ProcessEvidence, RemoteProcess,
+    RemoteProcesses, WriteReceipt,
 };
 
-use crate::operation::{Outcome, encode};
+use crate::operation::{NotExecuted, Outcome, UnknownOutcome, decode, encode};
+
+/// What the server knows about one operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Found(Box<OperationReport>),
+    Missing,
+    /// There is a record, but it cannot be read.
+    Damaged(String),
+}
 
 /// Takes over what the server says about an operation.
 pub(crate) fn observe(operation: &mut RemoteOperation, report: &OperationReport) {
@@ -35,20 +45,80 @@ pub(crate) fn observe(operation: &mut RemoteOperation, report: &OperationReport)
     settle_stop(operation, &report.processes);
 }
 
-/// Decides the outcome of an operation about which the server has nothing to say, so it is not
-/// told about the decision either.
-pub(crate) fn conclude(operation: &mut RemoteOperation, outcome: &Outcome, now: i64) {
-    if operation.phase == RemoteOperationPhase::Finished {
-        return;
+/// Applies the server's answer after a login. `is_proof` says that the record is the one the
+/// operation was sent to and has lost nothing since.
+pub(crate) fn settle(operation: &mut RemoteOperation, answer: &Answer, is_proof: bool, now: i64) {
+    match answer {
+        Answer::Found(report) => {
+            // An older state of the record cannot know that the operation began after all.
+            if !is_proof
+                && let OperationState::Finished { outcome, .. } = &report.state
+                && matches!(outcome, OperationOutcome::NotExecuted(_))
+            {
+                finish(
+                    operation,
+                    &Outcome::Unknown(UnknownOutcome::RecordsLost),
+                    now,
+                );
+            }
+            observe(operation, report);
+        }
+        Answer::Damaged(detail) => {
+            let detail = detail.clone();
+            let outcome = Outcome::Unknown(UnknownOutcome::RecordDamaged { detail });
+            conclude(operation, &outcome, now);
+        }
+        Answer::Missing if is_proof && operation.registered_at.is_none() => {
+            conclude(
+                operation,
+                &Outcome::NotExecuted(NotExecuted::NeverArrived),
+                now,
+            );
+        }
+        Answer::Missing => {
+            conclude(
+                operation,
+                &Outcome::Unknown(UnknownOutcome::RecordsLost),
+                now,
+            );
+        }
     }
-    finish(operation, outcome, now);
-    operation.registered_at = None;
-    abandon(operation);
 }
 
-/// Gives up everything that was still to be arranged with the server, because its record of the
-/// operation is gone. The outcome stays.
-pub(crate) fn abandon(operation: &mut RemoteOperation) {
+/// Whether an answer fits what the server said about the operation before. If it does not, the
+/// server's record went back to an older state.
+pub(crate) fn agrees(operation: &RemoteOperation, answer: &Answer) -> bool {
+    if operation.registered_at.is_none() {
+        return true;
+    }
+    let report = match answer {
+        Answer::Found(report) => report,
+        Answer::Missing => return false,
+        // Damage says nothing about the rest of the record.
+        Answer::Damaged(_) => return true,
+    };
+    let known = operation
+        .outcome
+        .as_deref()
+        .and_then(|outcome| decode::<Outcome>(outcome).ok());
+    match (known, &report.state) {
+        // This was decided here, so the server need not say the same.
+        (Some(Outcome::Unknown(UnknownOutcome::RecordsLost)), _) => true,
+        (Some(known), OperationState::Finished { outcome, .. }) => {
+            is_same(&known, &outcome.clone().into())
+        }
+        (Some(_), OperationState::Registered | OperationState::Started { .. }) => false,
+        (None, OperationState::Registered) => operation.phase == RemoteOperationPhase::Dispatched,
+        (None, OperationState::Started { .. } | OperationState::Finished { .. }) => true,
+    }
+}
+
+/// Decides the outcome of an operation about which the server has nothing to say, so it is not
+/// told about the decision either. An outcome that is known already stays.
+pub(crate) fn conclude(operation: &mut RemoteOperation, outcome: &Outcome, now: i64) {
+    finish(operation, outcome, now);
+    // Nothing can be arranged with the server any more either.
+    operation.registered_at = None;
     operation.processes = None;
     operation.acknowledged = true;
     if let Some(stop) = &mut operation.stop {
@@ -85,6 +155,19 @@ fn has_confirmed(processes: &RemoteProcesses) -> bool {
         RemoteProcesses::Supervised(_) => true,
         RemoteProcesses::Unsupervised(found) => found.iter().any(confirmed),
     }
+}
+
+/// Whether two outcomes say the same, apart from the changed lines, which the server drops once
+/// the outcome is saved here.
+fn is_same(left: &Outcome, right: &Outcome) -> bool {
+    let without_change = |outcome: &Outcome| match outcome {
+        Outcome::Written(receipt) => Outcome::Written(WriteReceipt {
+            change: None,
+            ..receipt.clone()
+        }),
+        outcome => outcome.clone(),
+    };
+    without_change(left) == without_change(right)
 }
 
 fn millis(at: u64) -> i64 {

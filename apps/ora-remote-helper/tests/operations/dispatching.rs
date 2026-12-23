@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use ora_domain::SessionId;
 use ora_remote_operations::{
-    Availability, EditRequest, NotExecuted, OperationState, Outcome, Output, OutputWanted, Owner,
-    Refusal, WriteRequest,
+    Availability, EditRequest, NotExecuted, OperationEvent, OperationState, Outcome, Output,
+    OutputWanted, Owner, Refusal, WriteRequest,
 };
 use ora_remote_protocol::{
     CommandMode, EndStatus, ErrorCode, ExpectedContent, OutputChunk, RemotePath, Sha256Digest,
@@ -182,7 +182,11 @@ async fn carries_on_without_the_caller() -> TestResult {
     );
     let caller = tokio::spawn(async move { operations.write(&owner, request).await });
     let mut events = world.operations.subscribe();
-    let ora_remote_operations::OperationEvent::Changed { operation, .. } = events.recv().await?;
+    let operation = loop {
+        if let OperationEvent::Changed { operation, .. } = events.recv().await? {
+            break operation;
+        }
+    };
     caller.abort();
     let done = world.finish(&operation).await?.operation;
     assert!(matches!(done.outcome(), Some(Outcome::Written(_))));

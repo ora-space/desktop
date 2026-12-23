@@ -85,6 +85,26 @@ impl SqliteRemoteOperationRepository {
         })
     }
 
+    /// Stops using the operations of a server record as evidence, except the given ones.
+    pub fn forget_registrations(
+        &self,
+        connection: &RemoteConnectionId,
+        record_id: &str,
+        except: &[RemoteOperationId],
+    ) -> Result<(), DatabaseError> {
+        let except: Vec<_> = except.iter().map(AsRef::as_ref).collect();
+        let except = serde_json::Value::from(except).to_string();
+        self.pool.with_connection(|database| {
+            database.execute(
+                "UPDATE remote_operations SET registered_at = NULL
+                 WHERE connection_id = ?1 AND record_id = ?2 AND registered_at IS NOT NULL
+                   AND id NOT IN (SELECT value FROM json_each(?3))",
+                params![connection.as_ref(), record_id, except],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Changes several operations in one transaction, so either all of them change or none does.
     /// Returns them as they are afterwards; ids without a row are left out.
     pub fn update(

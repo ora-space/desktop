@@ -8,6 +8,7 @@
 //! what they are told, and when they continue, is up to the caller.
 
 mod access;
+mod check;
 mod dispatch;
 mod log;
 mod operation;
@@ -41,6 +42,11 @@ pub enum OperationEvent {
     Changed {
         session: Option<SessionId>,
         operation: ora_remote_protocol::OperationId,
+    },
+    /// The earlier operations are looked up after a login. These turned out to be unknown.
+    Checked {
+        connection: RemoteConnectionId,
+        unknown: Vec<ora_remote_protocol::OperationId>,
     },
 }
 
@@ -77,6 +83,42 @@ impl RemoteOperations {
     /// Everything a session started, the oldest first.
     pub async fn list(&self, session: &SessionId) -> Result<Vec<Operation>, StorageError> {
         self.0.log.of_session(session.clone()).await
+    }
+
+    /// Commands and writes on a server that may still be going on, whoever started them.
+    pub async fn unfinished(
+        &self,
+        connection: &RemoteConnectionId,
+    ) -> Result<Vec<Operation>, StorageError> {
+        let rows = self.0.log.open(connection.clone()).await?;
+        let mut operations = Vec::new();
+        for row in rows {
+            let operation = Operation::try_from(row)?;
+            if operation.may_run() {
+                operations.push(operation);
+            }
+        }
+        Ok(operations)
+    }
+
+    /// Notes that the session's agent now knows these outcomes. Call it only once the text that
+    /// says so has reached the agent: a session may write and run commands again as soon as none
+    /// of its unknown outcomes is left untold.
+    pub async fn mark_told(
+        &self,
+        session: &SessionId,
+        ids: &[ora_remote_protocol::OperationId],
+    ) -> Result<(), StorageError> {
+        let session = session.clone();
+        self.0
+            .log
+            .update(ids.iter().map(log::stored_id).collect(), move |row| {
+                if row.session_id.as_ref() == Some(&session) && row.finished_at.is_some() {
+                    row.told = true;
+                }
+            })
+            .await
+            .map(drop)
     }
 
     /// One operation, only if it belongs to the session.

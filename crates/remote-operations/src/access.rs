@@ -1,13 +1,19 @@
 //! What can be done on each server right now.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use ora_domain::RemoteConnectionId;
+use ora_logging::ora_warn;
 use ora_remote::{ConnectionState, ConnectionStatus, HelperLink};
 use ora_remote_protocol::Notification;
 use tokio::sync::{broadcast, watch};
+use tokio::task::JoinSet;
 
 use crate::{RemoteOperations, lock};
+
+/// Pause before the check is repeated on a connection that still works.
+const CHECK_PAUSE: Duration = Duration::from_secs(2);
 
 /// Whether writes and commands are accepted for a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,20 +133,35 @@ impl RemoteOperations {
     }
 
     /// Everything that happens during one login. Ends only by being dropped.
-    async fn serve(&self, _id: &RemoteConnectionId, desk: &Desk, link: &HelperLink) {
+    async fn serve(&self, id: &RemoteConnectionId, desk: &Desk, link: &HelperLink) {
         // Listening starts first, so nothing that ends meanwhile is missed.
         let mut notifications = link.notifications();
         desk.access.send_replace(Access::Checking(link.clone()));
+        // What was admitted on the previous stream is on record once this is granted. Whatever
+        // of it has not arrived by now never will, since the new helper has taken over.
+        drop(self.0.admission.write().await);
+        while let Err(error) = self.check(id, link).await {
+            ora_warn!(connection_id = %id, error = %error, "earlier remote operations were not looked up");
+            tokio::time::sleep(CHECK_PAUSE).await;
+        }
         desk.access.send_replace(Access::Ready(link.clone()));
+        let mut work = JoinSet::new();
+        let (operations, connection, stream) = (self.clone(), id.clone(), link.clone());
+        work.spawn(async move { operations.attend_all(&connection, &stream).await });
         loop {
+            // Finished work is only collected, so that the set does not grow.
+            while work.try_join_next().is_some() {}
+            let (operations, stream) = (self.clone(), link.clone());
             match notifications.recv().await {
                 Ok(Notification::CommandEnded(ended)) => {
                     // The next announcement must not wait for what follows from this one.
-                    let (operations, link) = (self.clone(), link.clone());
-                    tokio::spawn(async move { operations.observe(&link, &ended.report).await });
+                    work.spawn(async move { operations.observe(&stream, &ended.report).await });
                 }
                 Ok(Notification::WaitingForTakeover | Notification::Unrecognized) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let connection = id.clone();
+                    work.spawn(async move { operations.catch_up(&connection, &stream).await });
+                }
                 Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
             }
         }

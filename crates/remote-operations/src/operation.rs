@@ -156,6 +156,6 @@ pub(crate) fn encode(value: &impl Serialize) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-fn decode<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, StorageError> {
+pub(crate) fn decode<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, StorageError> {
     serde_json::from_str(text).map_err(StorageError::unreadable)
 }

@@ -10,10 +10,17 @@ connection never leads to doing something twice, or to claiming a result nobody 
   moves an operation forward.
 - **Saved, then acknowledged**: the server may drop output and changed lines once it is told that
   the outcome is saved here.
+- **Check, then accept**: after every login `check` collects what the server knows about everything
+  still open, stores all conclusions in one transaction, and only then lets new writes and commands
+  through. Reads do not wait for it.
+- **Missing is not always proof**: an operation the server does not know was not executed only if
+  the server's record is the one it was sent to and has lost nothing. The record's identity, and
+  the operation it is known to have registered last, tell. Otherwise the outcome is unknown.
+- **Unknown holds the session**: until `mark_told` says that the agent knows, nothing new begins.
 - **Callers give up freely**: an operation belongs to a background task. A dropped future changes
   nothing about it.
 
-`dispatch` admits, records and sends. `access` follows one connection. `waiting` waits for outcomes
+`dispatch` admits, records and sends. `access` follows one connection through its logins. `waiting` waits for outcomes
 and reads output. The crate knows sessions and turns only as ids and decides nothing about agents.
 
 The tests that matter run against the real helper, in `apps/ora-remote-helper/tests/operations`.

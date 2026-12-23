@@ -9,7 +9,8 @@ use ora_db::{DatabaseBootstrapper, DatabaseLocation, default_migration_catalog};
 use ora_domain::{RemoteConnectionId, SessionId};
 use ora_remote::{ConnectionState, ConnectionStatus, HelperLink, Introduction};
 use ora_remote_operations::{
-    CommandRequest, Operation, OutputWanted, Owner, Progress, RemoteOperations, WriteRequest,
+    CommandRequest, Operation, OperationEvent, OutputWanted, Owner, Progress, RemoteOperations,
+    WriteRequest,
 };
 use ora_remote_protocol::{
     CommandMode, ComputerId, ConnectionId, Epoch, ExpectedContent, OperationId, RemotePath,
@@ -31,6 +32,8 @@ pub struct World {
     helper: Option<Child>,
     /// What Ora's connection record would hold.
     epoch: Epoch,
+    /// Name of Ora's database file.
+    database: String,
 }
 
 impl World {
@@ -38,13 +41,15 @@ impl World {
     pub fn new() -> TestResult<Self> {
         let root = TempDir::new()?;
         std::fs::create_dir_all(root.path().join("home/project"))?;
-        let (operations, status) = open(&root)?;
+        let database = "ora.sqlite".to_owned();
+        let (operations, status) = open(&root, &database)?;
         Ok(Self {
             root,
             operations,
             status,
             helper: None,
             epoch: Epoch::default(),
+            database,
         })
     }
 
@@ -57,12 +62,25 @@ impl World {
 
     /// Logs in and waits until writes and commands are accepted.
     pub async fn connect(&mut self) -> TestResult {
+        let mut events = self.operations.subscribe();
         self.log_in(&[]).await?;
+        // The state of the previous login may still be shown for a moment.
+        let checked = async {
+            while !matches!(events.recv().await?, OperationEvent::Checked { .. }) {}
+            TestResult::Ok(())
+        };
+        tokio::time::timeout(PATIENCE, checked).await??;
         self.ready().await
     }
 
     /// Logs in with additional environment variables, such as a fault to inject in the helper.
-    pub async fn log_in(&mut self, environment: &[(&str, &str)]) -> TestResult<HelperLink> {
+    pub async fn log_in(&mut self, environment: &[(&str, &str)]) -> TestResult {
+        let link = self.open_stream(environment).await?;
+        self.show(ConnectionState::Connected(link));
+        Ok(())
+    }
+
+    async fn open_stream(&mut self, environment: &[(&str, &str)]) -> TestResult<HelperLink> {
         let mut process = Command::new(env!("CARGO_BIN_EXE_ora-remote-helper"))
             .arg("serve")
             .env_clear()
@@ -87,8 +105,30 @@ impl World {
             .ok_or("the helper did not become ready")?;
         self.epoch = link.ready().epoch;
         self.helper = Some(process);
-        self.show(ConnectionState::Connected(link.clone()));
         Ok(link)
+    }
+
+    /// Logs in to a helper that stops listening as soon as it is ready.
+    pub async fn log_in_deaf(&mut self) -> TestResult {
+        let link = self.open_stream(&[]).await?;
+        self.deafen()?;
+        self.show(ConnectionState::Connected(link));
+        Ok(())
+    }
+
+    /// Lets the current helper live on when another one is started.
+    pub fn keep_helper(&mut self) -> Option<Child> {
+        self.helper.take()
+    }
+
+    /// The latest epoch on Ora's record.
+    pub fn epoch(&self) -> Epoch {
+        self.epoch
+    }
+
+    /// Makes Ora forget that a later login happened.
+    pub fn set_epoch(&mut self, epoch: Epoch) {
+        self.epoch = epoch;
     }
 
     pub async fn ready(&self) -> TestResult {
@@ -104,6 +144,52 @@ impl World {
             helper.wait().await?;
         }
         self.show(ConnectionState::Reconnecting { last: None });
+        Ok(())
+    }
+
+    /// Keeps the helper from reading anything more. What is sent now arrives once it may listen
+    /// again, and never if it ends before.
+    pub fn deafen(&self) -> TestResult {
+        self.signal(rustix::process::Signal::STOP)
+    }
+
+    pub fn listen_again(&self) -> TestResult {
+        self.signal(rustix::process::Signal::CONT)
+    }
+
+    fn signal(&self, signal: rustix::process::Signal) -> TestResult {
+        let id = self
+            .helper
+            .as_ref()
+            .and_then(Child::id)
+            .ok_or("no helper")?;
+        let process = rustix::process::Pid::from_raw(i32::try_from(id)?).ok_or("no process id")?;
+        rustix::process::kill_process(process, signal)?;
+        Ok(())
+    }
+
+    /// Waits until an injected fault has ended the helper, and then loses the connection.
+    pub async fn die(&mut self) -> TestResult {
+        let helper = self.helper.as_mut().ok_or("no helper")?;
+        tokio::time::timeout(PATIENCE, helper.wait()).await??;
+        self.lose_connection().await
+    }
+
+    /// Ends this Ora without a word and starts another one on the same database.
+    pub async fn restart(&mut self) -> TestResult {
+        self.lose_connection().await?;
+        (self.operations, self.status) = open(&self.root, &self.database)?;
+        Ok(())
+    }
+
+    /// Removes everything Ora has recorded.
+    pub async fn forget_everything(&mut self) -> TestResult {
+        self.lose_connection().await?;
+        (self.operations, self.status) = {
+            let name = format!("ora-{}.sqlite", self.epoch.value());
+            self.database = name;
+            open(&self.root, &self.database)?
+        };
         Ok(())
     }
 
@@ -195,8 +281,11 @@ impl World {
 }
 
 /// Opens the database the way a starting Ora does.
-fn open(root: &TempDir) -> TestResult<(RemoteOperations, watch::Sender<ConnectionStatus>)> {
-    let location = DatabaseLocation::path(root.path().join("ora.sqlite"));
+fn open(
+    root: &TempDir,
+    database: &str,
+) -> TestResult<(RemoteOperations, watch::Sender<ConnectionStatus>)> {
+    let location = DatabaseLocation::path(root.path().join(database));
     let catalog = default_migration_catalog()?;
     let pool = ora_logging::with_trace_logging(|| {
         DatabaseBootstrapper::system().bootstrap_repository_pool(&location, &catalog)
