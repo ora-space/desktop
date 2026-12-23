@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 use crate::briefing::briefing;
 use crate::call::{Answer, Call};
 use crate::catalog::{SERVER_NAME, Tool};
+use crate::report::{Reporter, Reports};
 use crate::sessions::{Desk, Endpoint, SessionSpec, Sessions};
 use crate::{Servers, wording};
 
@@ -102,12 +103,15 @@ impl<S: Servers> ToolServer<S> {
         Some(briefing(&server, project, cleanup))
     }
 
-    /// Calls from now on belong to this turn. When the user stops it, its foreground commands
-    /// end, and calls that arrive after that are refused.
-    pub fn begin_turn(&self, session: &SessionId, turn: String) {
-        if let Some(desk) = self.host.sessions.of(session) {
-            desk.begin_turn(turn);
+    /// Calls from now on belong to this turn and are reported to `reports`. When the user stops
+    /// it, its foreground commands end, and calls that arrive after that are refused. False if
+    /// the session is not served.
+    pub fn begin_turn(&self, session: &SessionId, turn: String, reports: Reports) -> bool {
+        let desk = self.host.sessions.of(session);
+        if let Some(desk) = &desk {
+            desk.begin_turn(turn, reports);
         }
+        desk.is_some()
     }
 }
 
@@ -205,11 +209,15 @@ impl<S: Servers> Host<S> {
     ) -> Result<Value, (i64, &'static str)> {
         let tool = params["name"].as_str().and_then(Tool::named);
         let tool = tool.ok_or((INVALID_PARAMS, "there is no such tool"))?;
+        let server = self.servers.name(&desk.spec.connection).await;
+        let project = &desk.spec.project;
+        let reporter = Reporter::begin(desk.reports(), tool, server, project, &params);
         let arguments = params["arguments"].take();
         let call = Call::new(
             Arc::clone(&self.servers),
             self.operations.clone(),
             Arc::clone(&desk),
+            reporter,
         );
         // An agent that hangs up ends this function, but not what it asked for.
         let running = tokio::spawn(call.run(tool, arguments));

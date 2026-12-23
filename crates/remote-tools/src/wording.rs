@@ -16,6 +16,7 @@ use ora_remote_protocol::{
 use crate::arguments::Continuation;
 use crate::call::Answer;
 use crate::catalog::Tool;
+use crate::report::CallRefusal;
 
 /// Also part of the session's briefing. Without it some agents changed the file of the same name
 /// on this computer when the server was away and the user insisted.
@@ -60,11 +61,26 @@ pub(crate) fn storage(error: &StorageError) -> Answer {
 }
 
 pub(crate) fn no_operation(id: &OperationId) -> Answer {
-    Answer::failed(format!("This session has no operation {id}."))
+    Answer::failed(format!("This session has no operation {id}.")).refused(CallRefusal::Rejected)
 }
 
 /// Why a write or command was not even begun.
 pub(crate) fn refused(refusal: &Refusal, place: &Place) -> Answer {
+    let reason = match refusal {
+        Refusal::Unavailable(Availability::Checking) => CallRefusal::Checking,
+        Refusal::Unavailable(_) => CallRefusal::Disconnected,
+        Refusal::UnknownOutcomes(_) => CallRefusal::UnknownOutcomes,
+        Refusal::TurnStopped | Refusal::SessionDeleted => CallRefusal::Stopped,
+        Refusal::NotRead { .. }
+        | Refusal::NotReadCompletely { .. }
+        | Refusal::Refused(_)
+        | Refusal::Invalid(_)
+        | Refusal::Storage(_) => CallRefusal::Rejected,
+    };
+    explain(refusal, place).refused(reason)
+}
+
+fn explain(refusal: &Refusal, place: &Place) -> Answer {
     let read = Tool::Read.name();
     match refusal {
         Refusal::Unavailable(Availability::Checking) => Answer::failed(format!(
@@ -130,7 +146,8 @@ pub(crate) fn operation(operation: &Operation, output: &str, place: &Place) -> A
         Outcome::NotExecuted(reason) => Answer::failed(format!(
             "Operation {id} was not executed: {}",
             not_executed(reason)
-        )),
+        ))
+        .showing(not_executed(reason)),
         Outcome::Written(receipt) => Answer::done(written(receipt)),
         Outcome::Exited(status) => Answer::done(format!(
             "{} (operation {id})\n{output}{processes}",

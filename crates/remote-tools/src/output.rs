@@ -15,6 +15,8 @@ pub(crate) const SEARCH_RESULTS: u32 = 200;
 pub(crate) const STREAM_BYTES: u32 = 23 * 1024;
 /// Most lines of one of the two output streams.
 const STREAM_LINES: usize = 900;
+/// Most bytes of a result that are kept for the user.
+const SHOWN_BYTES: usize = 16 * 1024;
 
 /// Which side of a too long piece is given up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +95,34 @@ pub(crate) fn stream(name: &str, chunk: &OutputChunk, keep: Keep) -> String {
         "\n"
     };
     format!("--- {name}{notes} ---\n{text}{end}")
+}
+
+/// What a command has printed, as the user sees it: only the end of a long output.
+pub(crate) fn printed(stdout: &OutputChunk, stderr: &OutputChunk) -> String {
+    let text = |chunk: &OutputChunk, limit: usize| match chunk {
+        OutputChunk::Kept {
+            data: Bytes(data), ..
+        } => {
+            let start = data.len().saturating_sub(limit);
+            String::from_utf8_lossy(&data[start..])
+                .trim_start_matches('\u{FFFD}')
+                .to_owned()
+        }
+        _ => String::new(),
+    };
+    let (out, err) = (text(stdout, SHOWN_BYTES / 2), text(stderr, SHOWN_BYTES / 2));
+    match (out.is_empty(), err.is_empty()) {
+        (_, true) => out,
+        (true, false) => err,
+        (false, false) => format!("{}\n--- stderr ---\n{err}", out.trim_end()),
+    }
+}
+
+/// The part of a file or a list of results that is kept for the user.
+pub(crate) fn beginning(text: &str) -> String {
+    let end = text.floor_char_boundary(SHOWN_BYTES);
+    let more = if end < text.len() { "\n[…]" } else { "" };
+    format!("{}{more}", &text[..end])
 }
 
 fn length(data: &[u8]) -> u64 {

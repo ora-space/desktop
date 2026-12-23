@@ -31,7 +31,7 @@ impl Tool {
     ];
 
     /// The exact name in requests.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Read => "remote_read",
             Self::Search => "remote_search",

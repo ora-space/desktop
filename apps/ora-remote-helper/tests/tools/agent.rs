@@ -1,8 +1,10 @@
 //! An agent that calls the tools, and the Ora that serves them.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use ora_domain::{RemoteConnectionId, SessionId};
 use ora_remote::{ConnectionState, ConnectionStatus, HelperLink};
-use ora_remote_tools::{Endpoint, Servers, SessionSpec, ToolServer};
+use ora_remote_tools::{CallReport, Endpoint, Servers, SessionSpec, ToolServer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -30,6 +32,7 @@ impl Servers for OneServer {
 pub struct Agent {
     pub server: ToolServer<OneServer>,
     pub endpoint: Endpoint,
+    reports: Arc<Mutex<Vec<CallReport>>>,
 }
 
 /// The text of an answer and whether it is an error.
@@ -41,8 +44,20 @@ impl Agent {
         let servers = OneServer(world.status());
         let server = ToolServer::start(servers, world.operations.clone()).await?;
         let endpoint = server.open(spec(world, session())?);
-        server.begin_turn(&session(), "turn-1".to_owned());
-        Ok(Self { server, endpoint })
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&reports);
+        let report = Arc::new(move |report| lock(&sink).push(report));
+        server.begin_turn(&session(), "turn-1".to_owned(), report);
+        Ok(Self {
+            server,
+            endpoint,
+            reports,
+        })
+    }
+
+    /// Everything reported about calls since this was last asked.
+    pub fn reports(&self) -> Vec<CallReport> {
+        std::mem::take(&mut lock(&self.reports))
     }
 
     /// Calls a tool and expects an answer to it, good or bad.
@@ -60,6 +75,10 @@ impl Agent {
         self.call("remote_exec", json!({ "command": command }))
             .await
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub fn spec(world: &World, session: SessionId) -> TestResult<SessionSpec> {

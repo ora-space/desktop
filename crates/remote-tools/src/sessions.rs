@@ -10,6 +10,7 @@ use ora_remote_protocol::RemotePath;
 use ora_utils::hash::sha256_hex;
 use uuid::Uuid;
 
+use crate::report::Reports;
 use crate::server::lock;
 
 /// The session's place of work. It comes from the workspace, never from the agent.
@@ -39,34 +40,50 @@ impl fmt::Debug for Endpoint {
 }
 
 /// A session while its agent may call.
-#[derive(Debug)]
 pub(crate) struct Desk {
     pub(crate) spec: SessionSpec,
-    turn: Mutex<String>,
+    turn: Mutex<Turn>,
     /// Calls that were given up by the agent while they were being answered.
     given_up: Mutex<HashSet<String>>,
+}
+
+/// The latest turn. A call between two turns counts to the earlier one.
+struct Turn {
+    name: String,
+    reports: Option<Reports>,
 }
 
 impl Desk {
     fn new(spec: SessionSpec) -> Self {
         Self {
             spec,
-            turn: Mutex::new(Uuid::new_v4().to_string()),
+            turn: Mutex::new(Turn {
+                name: Uuid::new_v4().to_string(),
+                reports: None,
+            }),
             given_up: Mutex::default(),
         }
     }
 
-    /// On whose behalf a call acts. A call between two turns counts to the earlier one.
+    /// On whose behalf a call acts.
     pub(crate) fn owner(&self) -> Owner {
         Owner {
             connection: self.spec.connection.clone(),
             session: self.spec.session.clone(),
-            turn: lock(&self.turn).clone(),
+            turn: lock(&self.turn).name.clone(),
         }
     }
 
-    pub(crate) fn begin_turn(&self, turn: String) {
-        *lock(&self.turn) = turn;
+    /// Who wants to know what the calls of the present turn do.
+    pub(crate) fn reports(&self) -> Option<Reports> {
+        lock(&self.turn).reports.clone()
+    }
+
+    pub(crate) fn begin_turn(&self, name: String, reports: Reports) {
+        *lock(&self.turn) = Turn {
+            name,
+            reports: Some(reports),
+        };
         // Request ids start over with the next agent process, so old ones must not linger.
         lock(&self.given_up).clear();
     }
@@ -82,10 +99,10 @@ impl Desk {
 }
 
 /// Everybody who may call.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Sessions(Mutex<Open>);
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Open {
     desks: HashMap<SessionId, (String, Arc<Desk>)>,
     /// By the digest of the token, so that looking one up takes the same time for every guess.

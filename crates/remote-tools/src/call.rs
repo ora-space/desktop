@@ -12,6 +12,7 @@ use tokio::time::Instant;
 use crate::Servers;
 use crate::arguments::parse;
 use crate::catalog::Tool;
+use crate::report::{CallRefusal, Reporter};
 use crate::sessions::Desk;
 use crate::wording::{self, Place};
 
@@ -28,6 +29,10 @@ pub(crate) struct Answer {
     pub(crate) is_error: bool,
     /// Operations whose outcome this text states.
     pub(crate) tells: Vec<OperationId>,
+    /// Why nothing was executed, for the user.
+    pub(crate) refusal: Option<CallRefusal>,
+    /// What the user sees of the result, if not the text for the agent.
+    pub(crate) shown: Option<String>,
 }
 
 impl Answer {
@@ -36,6 +41,8 @@ impl Answer {
             text: text.into(),
             is_error: false,
             tells: Vec::new(),
+            refusal: None,
+            shown: None,
         }
     }
 
@@ -44,11 +51,23 @@ impl Answer {
             text: text.into(),
             is_error: true,
             tells: Vec::new(),
+            refusal: None,
+            shown: None,
         }
     }
 
     pub(crate) fn telling(mut self, operations: impl IntoIterator<Item = OperationId>) -> Self {
         self.tells.extend(operations);
+        self
+    }
+
+    pub(crate) fn refused(mut self, refusal: CallRefusal) -> Self {
+        self.refusal = Some(refusal);
+        self
+    }
+
+    pub(crate) fn showing(mut self, shown: impl Into<String>) -> Self {
+        self.shown = Some(shown.into());
         self
     }
 }
@@ -61,15 +80,22 @@ pub(crate) struct Call<S> {
     pub(crate) operations: RemoteOperations,
     pub(crate) desk: Arc<Desk>,
     pub(crate) deadline: Instant,
+    pub(crate) reporter: Reporter,
 }
 
 impl<S: Servers> Call<S> {
-    pub(crate) fn new(servers: Arc<S>, operations: RemoteOperations, desk: Arc<Desk>) -> Self {
+    pub(crate) fn new(
+        servers: Arc<S>,
+        operations: RemoteOperations,
+        desk: Arc<Desk>,
+        reporter: Reporter,
+    ) -> Self {
         Self {
             servers,
             operations,
             desk,
             deadline: Instant::now() + CALL_LIMIT,
+            reporter,
         }
     }
 
@@ -104,7 +130,9 @@ impl<S: Servers> Call<S> {
                     .await
             }
         };
-        step.unwrap_or_else(|answer| answer)
+        let answer = step.unwrap_or_else(|answer| answer);
+        self.reporter.end(&answer);
+        answer
     }
 
     async fn with<T: serde::de::DeserializeOwned>(
@@ -112,7 +140,9 @@ impl<S: Servers> Call<S> {
         arguments: Value,
         work: impl AsyncFnOnce(&Self, T) -> Step<Answer>,
     ) -> Step<Answer> {
-        work(self, parse(arguments).map_err(Answer::failed)?).await
+        let arguments = parse(arguments)
+            .map_err(|problem| Answer::failed(problem).refused(CallRefusal::Rejected))?;
+        work(self, arguments).await
     }
 
     /// The stream for something that changes nothing.
@@ -125,7 +155,7 @@ impl<S: Servers> Call<S> {
 
     pub(crate) async fn unreachable(&self) -> Answer {
         let server = self.servers.name(&self.desk.spec.connection).await;
-        Answer::failed(wording::unreachable(&server))
+        Answer::failed(wording::unreachable(&server)).refused(CallRefusal::Disconnected)
     }
 
     /// The server as it is now. Without a connection nobody can say what a lost one does.
@@ -148,7 +178,15 @@ impl<S: Servers> Call<S> {
             .spec
             .project
             .join(path)
-            .map_err(|error| Answer::failed(error.to_string()))
+            .map_err(|error| Answer::failed(error.to_string()).refused(CallRefusal::Rejected))
+    }
+
+    /// A directory the agent may leave out, which means the project.
+    pub(crate) fn directory(&self, path: Option<&str>) -> Step<RemotePath> {
+        match path {
+            None | Some(".") => Ok(self.desk.spec.project.clone()),
+            Some(path) => self.path(path),
+        }
     }
 
     pub(crate) fn left(&self) -> Duration {

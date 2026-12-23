@@ -9,3 +9,4 @@ mod files;
 #[allow(dead_code, reason = "shared with the tests of the operations")]
 mod harness;
 mod protocol;
+mod reports;

@@ -13,7 +13,7 @@ use ora_remote_protocol::{
 use crate::Servers;
 use crate::arguments::{Continuation, Read, Search, SearchMode};
 use crate::call::{Answer, Call, Step};
-use crate::output::{READ_LINES, SEARCH_RESULTS, TEXT_BYTES};
+use crate::output::{READ_LINES, SEARCH_RESULTS, TEXT_BYTES, beginning};
 
 /// Leaves time for the answer within the call's own limit.
 const SEARCH_TIME: Duration = Duration::from_secs(30);
@@ -38,7 +38,7 @@ impl<S: Servers> Call<S> {
             .operations
             .read_file(&spec.connection, &spec.session, &request);
         match tokio::time::timeout_at(self.deadline, read).await {
-            Ok(Ok(slice)) => Ok(Answer::done(describe(&slice))),
+            Ok(Ok(slice)) => Ok(Answer::done(describe(&slice)).showing(beginning(&slice.text))),
             Ok(Err(ReadError::Unavailable)) => {
                 // Asking for the stream lets a lost connection come back sooner.
                 let _ = self.link().await;
@@ -51,7 +51,7 @@ impl<S: Servers> Call<S> {
 
     pub(crate) async fn search(&self, arguments: Search) -> Step<Answer> {
         let scope = SearchScope {
-            path: self.path(arguments.path.as_deref().unwrap_or("."))?,
+            path: self.directory(arguments.path.as_deref())?,
             within: None,
             globs: arguments.globs,
             include_ignored: arguments.include_ignored,
@@ -92,7 +92,9 @@ impl<S: Servers> Call<S> {
                 (paths.collect(), reply.coverage)
             }
         };
-        Ok(Answer::done(listing(&lines, skip, &coverage)))
+        let listing = listing(&lines, skip, &coverage);
+        let shown = beginning(&listing);
+        Ok(Answer::done(listing).showing(shown))
     }
 
     /// Sends a question that can be repeated without harm.

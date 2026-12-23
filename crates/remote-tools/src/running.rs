@@ -8,7 +8,8 @@ use ora_remote_protocol::{CommandMode, OperationId, OutputFrom};
 
 use crate::arguments::{Exec, Stop, Wait};
 use crate::call::{Answer, Call, Step};
-use crate::output::{Keep, STREAM_BYTES, stream};
+use crate::output::{Keep, STREAM_BYTES, printed, stream};
+use crate::report::CallRefusal;
 use crate::{Servers, wording};
 
 /// A background command that cannot run at all usually ends within this time.
@@ -19,15 +20,14 @@ impl<S: Servers> Call<S> {
         let mode = match (arguments.background, arguments.timeout_seconds) {
             (true, None) => CommandMode::Background,
             (true, Some(_)) => {
-                return Err(Answer::failed(
-                    "A background command has no timeout. Nothing was executed.",
-                ));
+                let problem = "A background command has no timeout. Nothing was executed.";
+                return Err(Answer::failed(problem).refused(CallRefusal::Rejected));
             }
             (false, timeout_secs) => CommandMode::Foreground { timeout_secs },
         };
         let request = CommandRequest {
             command: arguments.command,
-            directory: self.path(arguments.directory.as_deref().unwrap_or("."))?,
+            directory: self.directory(arguments.directory.as_deref())?,
             environment: BTreeMap::new(),
             mode,
         };
@@ -76,6 +76,13 @@ impl<S: Servers> Call<S> {
             .await
             .map_err(|error| wording::storage(&error))?
             .ok_or_else(|| wording::no_operation(id))?;
+        self.reporter.know(&operation);
+        let shown = match &output {
+            Output::Kept { stdout, stderr } => printed(stdout, stderr),
+            Output::None | Output::Removed | Output::Unreachable(_) | Output::Failed(_) => {
+                String::new()
+            }
+        };
         let output = match output {
             Output::None => String::new(),
             Output::Kept { stdout, stderr } => {
@@ -100,7 +107,12 @@ impl<S: Servers> Call<S> {
             }
             Output::Failed(error) => format!("Its output cannot be read: {}\n", error.message),
         };
-        Ok(wording::operation(&operation, &output, &self.place().await))
+        let answer = wording::operation(&operation, &output, &self.place().await);
+        Ok(match answer.shown {
+            // The reason why it did not run says more than an output that cannot exist.
+            Some(_) => answer,
+            None => answer.showing(shown),
+        })
     }
 }
 

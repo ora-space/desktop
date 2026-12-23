@@ -31,7 +31,10 @@ impl<S: Servers> Call<S> {
     /// The recorded operation, or the reason why there is none.
     pub(crate) async fn begun(&self, begun: Result<Operation, Refusal>) -> Step<Operation> {
         match begun {
-            Ok(operation) => Ok(operation),
+            Ok(operation) => {
+                self.reporter.began(&operation);
+                Ok(operation)
+            }
             Err(refusal) => Err(wording::refused(&refusal, &self.place().await)),
         }
     }
@@ -48,6 +51,7 @@ impl<S: Servers> Call<S> {
             .await
             .map_err(|error| wording::storage(&error))?;
         let operation = progress.map_or(operation, |progress| progress.operation);
+        self.reporter.know(&operation);
         Ok(wording::operation(&operation, "", &self.place().await))
     }
 }
