@@ -30,6 +30,7 @@ members = [
     "crates/plugin-registry",
     "crates/process",
     "crates/pty",
+    "crates/remote-protocol",
     "crates/runtime-settings",
     "crates/scheduler",
     "crates/session-store",
@@ -70,6 +71,7 @@ default-members = [
     "crates/plugin-registry",
     "crates/process",
     "crates/pty",
+    "crates/remote-protocol",
     "crates/scheduler",
     "crates/session-store",
     "crates/skill-package",
@@ -123,6 +125,7 @@ ora-plugin-registry = { path = "crates/plugin-registry" }
 ora-plugin-runtime = { path = "crates/plugin-runtime" }
 ora-process = { path = "crates/process" }
 ora-pty = { path = "crates/pty" }
+ora-remote-protocol = { path = "crates/remote-protocol" }
 ora-runtime-settings = { path = "crates/runtime-settings" }
 ora-scheduler = { path = "crates/scheduler" }
 ora-session-store = { path = "crates/session-store" }

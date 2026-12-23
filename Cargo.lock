@@ -4357,6 +4357,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ora-remote-protocol"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "ora-remote-protocol",
+ "ora-utils",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+]
+
+[[package]]
 name = "ora-runtime-settings"
 version = "0.0.0"
 dependencies = [
