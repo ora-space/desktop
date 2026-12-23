@@ -262,6 +262,7 @@ describe("atom settings content", () => {
               availability: "available",
             },
           ],
+          storageRootReachable: true,
         });
         handlers.listInstalledPlugins = async () => ({
           plugins: [
@@ -344,6 +345,7 @@ describe("atom settings content", () => {
             availability: "available",
           },
         ],
+        storageRootReachable: true,
       });
       handlers.listInstalledPlugins = async () => ({ plugins: [] });
       handlers.listAvailablePlugins = async () => ({
@@ -454,6 +456,7 @@ describe("atom settings content", () => {
             availability: "available",
           },
         ],
+        storageRootReachable: true,
       });
       handlers.listInstalledPlugins = async () => ({
         plugins: [
@@ -765,6 +768,7 @@ describe("atom settings content", () => {
               availability: "available",
             },
           ],
+          storageRootReachable: true,
         });
         handlers.listInstalledPlugins = async () => ({
           plugins: [
@@ -865,6 +869,7 @@ describe("atom settings content", () => {
             availability: "unavailable",
           },
         ],
+        storageRootReachable: true,
       });
       handlers.listInstalledPlugins = async () => ({ plugins: [] });
     });
@@ -907,7 +912,10 @@ describe("atom settings content", () => {
       },
     ];
     const clientHandlers: TestHandlers = createFixtureHandlers(state);
-    const listSkills = vi.fn(async () => ({ skills: [...state.skills] }));
+    const listSkills = vi.fn(async () => ({
+      skills: [...state.skills],
+      storageRootReachable: true,
+    }));
     clientHandlers.listSkills = listSkills;
     const client = createTestClient(clientHandlers);
     const Wrapper = createHookWrapper(
@@ -979,7 +987,7 @@ describe("atom settings content", () => {
     let failList = false;
     const listSkills = vi.fn(async () => {
       if (failList) throw new Error("list failed");
-      return { skills: [...state.skills] };
+      return { skills: [...state.skills], storageRootReachable: true };
     });
     clientHandlers.listSkills = listSkills;
     const client = createTestClient(clientHandlers);
@@ -1034,6 +1042,122 @@ describe("atom settings content", () => {
     await user.click(bannerRetry);
     expect(await screen.findByText("locked-skill")).toBeInTheDocument();
     expect(screen.getByText("kept-skill")).toBeInTheDocument();
+  });
+
+  it("shows a storage root hint instead of per-package read failures when the root is unreachable", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.skills = [
+      {
+        id: "skill-1",
+        name: "locked-skill",
+        namespace: "local",
+        description: "Locked package",
+        source: { kind: "local" } as const,
+        availability: "unknown",
+      },
+    ];
+    const clientHandlers: TestHandlers = createFixtureHandlers(state);
+    const listSkills = vi.fn(async () => ({
+      skills: [...state.skills],
+      storageRootReachable: false,
+    }));
+    clientHandlers.listSkills = listSkills;
+    const client = createTestClient(clientHandlers);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+    );
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <SkillsSettings />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    const lockedRow = (
+      await screen.findByText("locked-skill")
+    ).closest<HTMLElement>('[role="listitem"]')!;
+    expect(within(lockedRow).getByText("读取失败")).toBeInTheDocument();
+    expect(
+      screen.getByText("无法访问技能存储目录，请检查磁盘连接或权限后重试。"),
+    ).toBeInTheDocument();
+    // The local row's read failure is attributed to the root, not an individual package.
+    expect(
+      screen.queryByText("1 个技能的技能包读取失败，请检查磁盘或权限后重试。"),
+    ).not.toBeInTheDocument();
+
+    const callsBeforeRetry = listSkills.mock.calls.length;
+    await user.click(within(lockedRow).getByRole("button", { name: "重试" }));
+    await waitFor(() =>
+      expect(listSkills.mock.calls.length).toBeGreaterThan(callsBeforeRetry),
+    );
+  });
+
+  it("keeps the storage root banner retry when the skill list refetch fails", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.skills = [
+      {
+        id: "skill-1",
+        name: "locked-skill",
+        namespace: "local",
+        description: "Locked package",
+        source: { kind: "local" } as const,
+        availability: "unknown",
+      },
+    ];
+    const clientHandlers: TestHandlers = createFixtureHandlers(state);
+    let failList = false;
+    const listSkills = vi.fn(async () => {
+      if (failList) throw new Error("list failed");
+      return { skills: [...state.skills], storageRootReachable: false };
+    });
+    clientHandlers.listSkills = listSkills;
+    const client = createTestClient(clientHandlers);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+    );
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <SkillsSettings />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    const lockedRow = (
+      await screen.findByText("locked-skill")
+    ).closest<HTMLElement>('[role="listitem"]')!;
+    failList = true;
+    const callsBeforeRetry = listSkills.mock.calls.length;
+    await user.click(within(lockedRow).getByRole("button", { name: "重试" }));
+    await waitFor(() =>
+      expect(screen.queryByText("locked-skill")).not.toBeInTheDocument(),
+    );
+    expect(listSkills.mock.calls.length).toBeGreaterThan(callsBeforeRetry);
+    expect(
+      screen.getByText("无法访问技能存储目录，请检查磁盘连接或权限后重试。"),
+    ).toBeInTheDocument();
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+    const bannerRetry = screen.getByRole("button", { name: "重试" });
+    expect(bannerRetry).toBeEnabled();
+
+    failList = false;
+    await user.click(bannerRetry);
+    expect(await screen.findByText("locked-skill")).toBeInTheDocument();
   });
 
   it("imports one Agent Markdown file with an overwrite decision", async () => {
@@ -1195,6 +1319,81 @@ describe("atom settings content", () => {
 
     expect(screen.getByText("无效")).toBeInTheDocument();
     expect(screen.getByText("SKILL.md 缺少名称。")).toBeInTheDocument();
+  });
+
+  it("shows a read failure when an existing same-name package is unreadable", () => {
+    renderSkillImportDialog({
+      sessionId: "import-1",
+      status: "prepared",
+      createdAt: 1n,
+      candidates: [
+        {
+          candidateId: "candidate-1",
+          name: "review",
+          description: "New review",
+          sourcePath: "review/SKILL.md",
+          fileCount: 1,
+          totalSize: 12n,
+          status: "unreadable",
+          errorCode: "existing_package_unreadable",
+          pluginMatches: [],
+          existingSkill: null,
+        },
+        {
+          candidateId: "candidate-2",
+          name: "alpha",
+          description: "Alpha skill",
+          sourcePath: "alpha/SKILL.md",
+          fileCount: 1,
+          totalSize: 12n,
+          status: "ready",
+          errorCode: null,
+          pluginMatches: [],
+          existingSkill: null,
+        },
+      ],
+      progress: { total: 0, processed: 0, results: [] },
+    });
+
+    expect(screen.getByText("读取失败")).toBeInTheDocument();
+    expect(
+      screen.getByText("同名技能包无法读取，恢复可读后再试。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("待导入")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeEnabled();
+  });
+
+  it("lists same-name plugin names without a skip recommendation for an unreadable candidate", () => {
+    renderSkillImportDialog({
+      sessionId: "import-1",
+      status: "prepared",
+      createdAt: 1n,
+      candidates: [
+        {
+          candidateId: "candidate-1",
+          name: "review",
+          description: "New review",
+          sourcePath: "review/SKILL.md",
+          fileCount: 1,
+          totalSize: 12n,
+          status: "unreadable",
+          errorCode: "existing_package_unreadable",
+          pluginMatches: [
+            { pluginId: "official/matching", contentMatches: true },
+          ],
+          existingSkill: null,
+        },
+      ],
+      progress: { total: 0, processed: 0, results: [] },
+    });
+
+    expect(screen.getByText("读取失败")).toBeInTheDocument();
+    expect(
+      screen.getByText("同名技能包无法读取，恢复可读后再试。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("同时与插件 matching 同名。")).toBeInTheDocument();
+    expect(screen.queryByText(/推荐跳过/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/推荐继续使用插件版/)).not.toBeInTheDocument();
   });
 
   it("shows a localized reason when a skill import result fails", () => {
@@ -1607,6 +1806,37 @@ describe("atom settings content", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText("导入内容里没有名为“web-tools-guide”的技能。"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
+  });
+
+  it("blocks confirm when a restore target package is unreadable", () => {
+    renderSkillImportDialog(
+      {
+        sessionId: "import-1",
+        status: "prepared",
+        createdAt: 1n,
+        candidates: [
+          {
+            candidateId: "candidate-1",
+            name: "web-tools-guide",
+            description: "Web tools",
+            sourcePath: "web-tools-guide/SKILL.md",
+            fileCount: 1,
+            totalSize: 12n,
+            status: "unreadable",
+            errorCode: "existing_package_unreadable",
+            pluginMatches: [],
+            existingSkill: null,
+          },
+        ],
+        progress: { total: 0, processed: 0, results: [] },
+      },
+      { restoreName: "web-tools-guide" },
+    );
+
+    expect(
+      screen.getByText("同名技能包无法读取，恢复可读后再试。"),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
   });

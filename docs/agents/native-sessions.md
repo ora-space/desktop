@@ -52,7 +52,8 @@ menu stays dynamic and never crowds the header as more agents are added.
   order (path ascending on ties, unreadable mtime treated as Unix epoch), so only older
   subagents are dropped whole once the budget is exhausted; the newest oversized subagent is
   windowed rather than dropped. `truncated: true` is reported when an admitted file is
-  windowed or any subagent is dropped, while an exact limit is not truncated. Dropped older
+  windowed, a concurrent append exhausts the remaining read budget before EOF, or any subagent is
+  dropped; an exact limit reached at EOF is not truncated. Dropped older
   subagents still contribute to the `generation` fingerprint. CodeAgentCLI's `.meta.json`
   subagent labels are re-read from the current sidecar on every response (falling back to the
   file stem) and are not stored in cached parse results.
@@ -125,7 +126,7 @@ without bound:
 | List rows per harness             | 2000, newest activity first     | Older rows dropped; descriptor `truncationReason: "session_cap"`; sidebar notice                                                                             |
 | List metadata scan per JSONL file | 8 MiB (4 MiB head + 4 MiB tail) | Identity from the head (`cwd` may fall back to the tail), last activity from the tail; counts/usage are lower bounds (`statsTruncated`, shown as "at least") |
 | Total list scan per harness query | 256 MiB, newest files first     | Remaining files dropped; descriptor `truncationReason: "scan_budget"`; sidebar notice                                                                        |
-| Bytes read per JSONL transcript   | 64 MiB per file; 128 MiB per multi-file session | Per-file tail window plus 128 MiB session budget (main first, subagents newest-mtime first); `truncated: true` when windowed, dropped, or budget-exceeded (exact limit is not truncated); reader notice |
+| Bytes read per JSONL transcript   | 64 MiB per file; 128 MiB per multi-file session | Per-file tail window plus 128 MiB session budget (main first, subagents newest-mtime first); `truncated: true` when windowed, dropped, or budget-exceeded, including concurrent appends that exhaust the remaining budget mid-read (an exact limit reached at EOF is not truncated); reader notice |
 | JSONL transcript cache            | 128 MiB source bytes, 30 s idle / 120 s absolute | LRU eviction; active 5 s sweep; candidate/readability validation on hit; cleared on exit; entries reused only for the identical pre-read candidate list |
 | SQLite snapshot copy (main + WAL) | 256 MiB combined                | Nothing copied or opened; harness status `read_failed`                                                                                                       |
 | SQLite snapshot cache             | 256 MiB copied bytes / 4 entries, 15 s idle / 60 s absolute | LRU eviction; active 5 s sweep; deleted on invalidation, eviction, expiry, exit and next-startup sweep of terminated instances; in-flight connections defer deletion |

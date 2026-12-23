@@ -1,7 +1,7 @@
 use super::storage::{
     BACKUP_DIR_NAME, CreateHandle, DeleteHandle, JOURNAL_DIR_NAME, JournalOp, JournalPhase,
     STAGING_DIR_NAME, SkillStorage, SkillStorageError, SwapHandle, TransactionJournal,
-    load_manifest,
+    formal_root_present, load_manifest,
 };
 use ora_domain::SkillId;
 use ora_utils::path::StrictRelativePath;
@@ -30,6 +30,9 @@ pub struct FilesystemSkillStorage {
     unreadable_packages: Arc<std::sync::Mutex<Vec<String>>>,
     #[cfg(test)]
     manifest_reads: Arc<AtomicUsize>,
+    /// Raw OS error the formal root's metadata reports instead of touching the filesystem.
+    #[cfg(any(test, feature = "test-support"))]
+    injected_root_metadata_error: Option<i32>,
 }
 
 impl FilesystemSkillStorage {
@@ -44,7 +47,30 @@ impl FilesystemSkillStorage {
             unreadable_packages: Arc::new(std::sync::Mutex::new(Vec::new())),
             #[cfg(test)]
             manifest_reads: Arc::new(AtomicUsize::new(0)),
+            #[cfg(any(test, feature = "test-support"))]
+            injected_root_metadata_error: None,
         }
+    }
+
+    /// Builds storage whose formal root metadata fails with one raw OS error code.
+    ///
+    /// Lets tests exercise root classification for platform error codes such as the Windows
+    /// drive and network failures without disconnecting a real drive.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_root_metadata_error(skills_root: PathBuf, raw_os_error: i32) -> Self {
+        Self {
+            injected_root_metadata_error: Some(raw_os_error),
+            ..Self::new(skills_root)
+        }
+    }
+
+    /// Reads the formal root's metadata, including a test-injected platform failure.
+    fn root_metadata(&self) -> io::Result<fs::Metadata> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(raw_os_error) = self.injected_root_metadata_error {
+            return Err(io::Error::from_raw_os_error(raw_os_error));
+        }
+        fs::metadata(&self.skills_root)
     }
 
     /// Injects one journal phase-write failure for rollback tests.
@@ -417,6 +443,17 @@ impl SkillStorage for FilesystemSkillStorage {
         self.formal_path(name).is_dir()
     }
 
+    fn check_formal_root(&self) -> Result<(), SkillStorageError> {
+        formal_root_present(self.root_metadata())
+            .map(|_| ())
+            .map_err(|error| SkillStorageError::OperationFailed {
+                message: format!(
+                    "failed to inspect skill storage root {}: {error}",
+                    self.skills_root.display()
+                ),
+            })
+    }
+
     fn read_manifest(&self, name: &str) -> Result<Option<Vec<u8>>, SkillStorageError> {
         #[cfg(test)]
         self.manifest_reads.fetch_add(1, Ordering::SeqCst);
@@ -438,7 +475,7 @@ impl SkillStorage for FilesystemSkillStorage {
 
     fn list_formal_names(&self) -> Result<Vec<String>, SkillStorageError> {
         let mut names = Vec::new();
-        if !self.skills_root.is_dir() {
+        if !formal_root_present(self.root_metadata()).map_err(map_storage_error)? {
             return Ok(names);
         }
         for entry in fs::read_dir(&self.skills_root).map_err(map_storage_error)? {
@@ -1274,5 +1311,97 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
+    }
+
+    #[test]
+    fn list_formal_names_treats_a_missing_root_as_empty() {
+        let temp = TempDir::new().unwrap();
+        let storage = FilesystemSkillStorage::new(temp.path().join("missing-skills"));
+
+        assert_eq!(storage.list_formal_names().unwrap(), Vec::<String>::new());
+        storage.check_formal_root().unwrap();
+    }
+
+    #[test]
+    fn check_formal_root_accepts_an_existing_skills_root() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+
+        storage.check_formal_root().unwrap();
+    }
+
+    #[test]
+    fn root_check_and_listing_fail_for_windows_drive_and_network_error_codes() {
+        // Codes 15, 53 and 67 read as NotFound through io::ErrorKind on Windows; the real root
+        // classification must still report the drive or share as unreachable.
+        for code in [15, 53, 67] {
+            let temp = TempDir::new().unwrap();
+            let storage =
+                FilesystemSkillStorage::with_root_metadata_error(temp.path().join("skills"), code);
+
+            assert!(matches!(
+                storage.check_formal_root().unwrap_err(),
+                SkillStorageError::OperationFailed { .. }
+            ));
+            assert!(matches!(
+                storage.list_formal_names().unwrap_err(),
+                SkillStorageError::OperationFailed { .. }
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_formal_names_and_root_check_fail_when_the_root_cannot_be_inspected() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new().unwrap();
+        let parent = temp.path().join("atoms");
+        let skills_root = parent.join("skills");
+        fs::create_dir_all(&skills_root).unwrap();
+        let storage = FilesystemSkillStorage::new(skills_root.clone());
+        struct RestorePerms(std::path::PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+        let restore_perms = RestorePerms(parent);
+        // Root ignores 0o000 permissions on Unix; only assert when metadata actually fails.
+        if fs::metadata(&skills_root).is_ok() {
+            return;
+        }
+
+        let list_error = storage.list_formal_names().unwrap_err();
+        assert!(matches!(
+            list_error,
+            SkillStorageError::OperationFailed { .. }
+        ));
+        let root_error = storage.check_formal_root().unwrap_err();
+        assert!(matches!(
+            root_error,
+            SkillStorageError::OperationFailed { .. }
+        ));
+        drop(restore_perms);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn list_formal_names_and_root_check_fail_when_the_root_path_cannot_be_inspected() {
+        let temp = TempDir::new().unwrap();
+        let storage = FilesystemSkillStorage::new(temp.path().join("in:valid").join("skills"));
+
+        // A colon inside a path component is invalid on Windows, so metadata below it fails
+        // with an error other than NotFound; is_dir() used to fold that into an empty directory.
+        let list_error = storage.list_formal_names().unwrap_err();
+        assert!(matches!(
+            list_error,
+            SkillStorageError::OperationFailed { .. }
+        ));
+        let root_error = storage.check_formal_root().unwrap_err();
+        assert!(matches!(
+            root_error,
+            SkillStorageError::OperationFailed { .. }
+        ));
     }
 }

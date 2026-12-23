@@ -3,8 +3,9 @@ use super::errors::{DuplicateSkillName, SkillImportError};
 use super::mapper::{project_progress, project_session, to_internal_decision};
 use super::plugin_matches::{boundary_digest, plugin_matches};
 use super::ports::{
-    CandidateDecision, CandidateStatus, ConflictSkillInfo, ImportCandidate, ImportSessionState,
-    SkillImportConfig, SkillImportIdGenerator, SkillImportProgressPublisher, SkillImportRepository,
+    CandidateDecision, CandidateStatus, ConflictSkillInfo, EXISTING_PACKAGE_UNREADABLE_CODE,
+    ImportCandidate, ImportSessionState, SkillImportConfig, SkillImportIdGenerator,
+    SkillImportProgressPublisher, SkillImportRepository,
 };
 use crate::skill::{SkillStorage, has_usable_package};
 use crate::{ApplicationError, Clock, SkillRepository};
@@ -119,7 +120,12 @@ where
         let now = self.clock.now_timestamp_millis();
         let total = candidates
             .iter()
-            .filter(|candidate| candidate.status != CandidateStatus::Invalid)
+            .filter(|candidate| {
+                !matches!(
+                    candidate.status,
+                    CandidateStatus::Invalid | CandidateStatus::Unreadable
+                )
+            })
             .count();
         let state = ImportSessionState {
             id: session_id.clone(),
@@ -537,33 +543,43 @@ where
                 .map_err(|error| SkillImportError::Repository {
                     message: error.to_string(),
                 })?;
-            let usable = existing
-                .as_ref()
-                .map(|skill| has_usable_package(storage, &skill.name))
-                .transpose()
-                .map_err(|error| SkillImportError::Storage {
-                    message: error.to_string(),
-                })?
-                .unwrap_or(false);
-            let existing_skill = existing.filter(|_| usable).map(|skill| ConflictSkillInfo {
-                skill_id: skill.id,
-                name: skill.name,
-                updated_at: skill.audit_fields.updated_at,
-                description: skill.description,
-            });
             let plugin_matches = plugin_matches(repository, storage, &manifest.name)?;
             let source_digest = if plugin_matches.is_empty() {
                 None
             } else {
                 boundary_digest(snapshot.root(), boundary)
             };
-            let status = if existing_skill.is_some() {
-                CandidateStatus::Conflict
-            } else if !plugin_matches.is_empty() {
-                CandidateStatus::PluginConflict
-            } else {
+            let new_or_plugin_status = if plugin_matches.is_empty() {
                 CandidateStatus::Ready
+            } else {
+                CandidateStatus::PluginConflict
             };
+            let (status, error_code) = match existing.as_ref() {
+                None => (new_or_plugin_status, None),
+                Some(existing_skill) => match has_usable_package(storage, &existing_skill.name) {
+                    Ok(true) => (CandidateStatus::Conflict, None),
+                    Ok(false) => (new_or_plugin_status, None),
+                    Err(error) => {
+                        ora_logging::ora_warn!(
+                            skill_name = %existing_skill.name,
+                            error = %error,
+                            "failed to read existing skill package during import preview; marking candidate unreadable"
+                        );
+                        (
+                            CandidateStatus::Unreadable,
+                            Some(EXISTING_PACKAGE_UNREADABLE_CODE.to_string()),
+                        )
+                    }
+                },
+            };
+            let existing_skill = existing
+                .filter(|_| status == CandidateStatus::Conflict)
+                .map(|skill| ConflictSkillInfo {
+                    skill_id: skill.id,
+                    name: skill.name,
+                    updated_at: skill.audit_fields.updated_at,
+                    description: skill.description,
+                });
             Ok(ImportCandidate {
                 candidate_id,
                 name: manifest.name,
@@ -571,7 +587,7 @@ where
                 source_path,
                 boundary: boundary.clone(),
                 status,
-                error_code: None,
+                error_code,
                 existing_skill,
                 plugin_matches,
                 source_digest,

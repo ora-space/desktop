@@ -2098,9 +2098,12 @@ it("preserves import outcomes while the Skills catalog is pending", async () => 
   ];
   seedImportedWorkflow(state, "workflow-1", "发布流程", agentGraph());
   let completeCatalog!: () => void;
-  const catalog = new Promise<{ skills: [] }>((resolve) => {
-    completeCatalog = () => resolve({ skills: [] });
-  });
+  const catalog = new Promise<{ skills: []; storageRootReachable: boolean }>(
+    (resolve) => {
+      completeCatalog = () =>
+        resolve({ skills: [], storageRootReachable: true });
+    },
+  );
   const client = createTestClient({
     ...handlers,
     listSkills: () => catalog,

@@ -4,8 +4,8 @@ use super::loop_exit_tests::{PendingCleanup, graph as loop_exit_graph};
 use super::retry_tests::{Harness, agent, graph, retry};
 use super::test_fixture::{ClockAt, bootstrap, started_run_with};
 use ora_application::{
-    NodeFailure, NodeFailureKind, UuidWorkflowNodeRunIdGenerator, WorkflowRunEngine,
-    WorkflowRunEngineRepository, WorkflowRunPayload, WorkflowRunRepository,
+    LoopRoundExecutionState, NodeFailure, NodeFailureKind, UuidWorkflowNodeRunIdGenerator,
+    WorkflowRunEngine, WorkflowRunEngineRepository, WorkflowRunPayload, WorkflowRunRepository,
 };
 use ora_db::{SqliteWorkflowRunEngineRepository, SqliteWorkflowRunRepository};
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunStatus};
@@ -27,7 +27,7 @@ fn failed_park_payload(output: &str, file_changes: Value) -> Value {
     })
 }
 
-/// Builds a foreach graph with `prep -> worker` (verdict-blocked) and downstream `out`.
+/// Builds a foreach graph with `prep -> cond (go) -> worker` (verdict-blocked) and downstream `out`.
 fn foreach_prep_worker_graph(error_strategy: &str) -> String {
     let mut prep = agent("prep", retry(false, 0, 0));
     prep["parentId"] = json!("iter");
@@ -35,7 +35,7 @@ fn foreach_prep_worker_graph(error_strategy: &str) -> String {
     worker["parentId"] = json!("iter");
     worker["data"]["agentConfig"]["schemaVersion"] = json!(8);
     worker["data"]["agentConfig"]["failureBlock"] = json!({"criteria": "checks pass"});
-    graph(
+    let mut doc: Value = serde_json::from_str(&graph(
         vec![
             json!({"id": "start", "data": {"kind": "start", "inputVariables": [
                 {"name": "items", "valueType": "array[string]"}
@@ -47,6 +47,12 @@ fn foreach_prep_worker_graph(error_strategy: &str) -> String {
                 "maxIterations": 10
             }}}),
             prep,
+            json!({"id": "cond", "parentId": "iter", "data": {
+                "kind": "condition",
+                "cases": [{"id": "go", "logic": "and", "conditions": [
+                    {"variableSelector": ["prep", "output"], "operator": "equals", "value": "go"}
+                ]}]
+            }}),
             worker,
             json!({"id": "out", "data": {"kind": "output", "outputs": [
                 {"name": "collected", "variableSelector": ["iter", "output"]},
@@ -56,10 +62,16 @@ fn foreach_prep_worker_graph(error_strategy: &str) -> String {
         &[
             ("start", "iter"),
             ("iter", "prep"),
-            ("prep", "worker"),
+            ("prep", "cond"),
             ("iter", "out"),
         ],
-    )
+    ))
+    .unwrap();
+    doc["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"source": "cond", "sourceHandle": "go", "target": "worker"}));
+    doc.to_string()
 }
 
 /// Starts a foreach harness with the provided string items.
@@ -77,14 +89,20 @@ fn start_foreach(graph_json: &str, items: &[&str]) -> Harness {
     h
 }
 
-/// Reads the booked iteration indices for `iter` from the run payload.
-fn iter_ledger_keys(h: &Harness) -> Vec<u32> {
+/// Reads the parsed run payload for inspecting iteration ledgers and branch decisions.
+fn run_payload(h: &Harness) -> WorkflowRunPayload {
     h.run()
         .payload
         .as_deref()
         .and_then(|raw| serde_json::from_str::<WorkflowRunPayload>(raw).ok())
-        .and_then(|payload| payload.iteration_ledger("iter").cloned())
-        .map(|ledger| ledger.into_keys().collect())
+        .unwrap_or_default()
+}
+
+/// Reads the booked iteration indices for `iter` from the run payload.
+fn iter_ledger_keys(h: &Harness) -> Vec<u32> {
+    run_payload(h)
+        .iteration_ledger("iter")
+        .map(|ledger| ledger.keys().copied().collect())
         .unwrap_or_default()
 }
 
@@ -100,16 +118,16 @@ fn foreach_fail_and_continue_ledger_exact_collection_and_duplicate_isolation() {
         // Item 0 completes cleanly.
         let p0 = h.running("prep");
         assert_eq!(p0.iteration, Some(0));
-        h.complete(&p0.id, "p0", 100);
+        h.complete(&p0.id, "go", 100);
         let w0 = h.running("worker");
         assert_eq!(w0.iteration, Some(0));
         h.complete(&w0.id, "w0", 110);
         assert_eq!(iter_ledger_keys(&h), vec![0]);
 
-        // Item 1: predecessor `prep` succeeds, `worker` parks with candidate output.
+        // Item 1: predecessor `prep` selects branch `go`, `worker` parks with candidate output.
         let p1 = h.running("prep");
         assert_eq!(p1.iteration, Some(1));
-        h.complete(&p1.id, "p1", 120);
+        h.complete(&p1.id, "go", 120);
         let w1_parked = h.running("worker");
         assert_eq!(w1_parked.iteration, Some(1));
         repo.park_node_run(
@@ -118,16 +136,22 @@ fn foreach_fail_and_continue_ledger_exact_collection_and_duplicate_isolation() {
             130,
         )
         .unwrap();
+        // Run the same scheduling pass production triggers after parking a task verdict.
+        h.engine.resume(&h.run_id).unwrap();
 
-        // V11: item 1 is not booked in the ledger, item 2 has not started, item 0 & p1 preserved.
+        // V11: item 1 is not booked in the ledger, item 2 has not started, item 0, p1 & branch kept.
         assert_eq!(h.run().status, WorkflowRunStatus::Running);
         assert_eq!(iter_ledger_keys(&h), vec![0]);
+        assert_eq!(
+            run_payload(&h).iteration_round_decisions(1),
+            BTreeMap::from([("cond".to_string(), "go".to_string())])
+        );
         let nodes = repo.list_node_runs(&h.run_id).unwrap();
         assert!(!nodes.iter().any(|row| row.iteration == Some(2)));
         assert!(nodes.iter().any(|row| {
             row.id == p1.id
                 && row.status == WorkflowNodeStatus::Succeeded
-                && row.output.as_deref() == Some("p1")
+                && row.output.as_deref() == Some("go")
         }));
 
         // Release item 1 via manual retry, then send duplicate + stale completions.
@@ -148,7 +172,7 @@ fn foreach_fail_and_continue_ledger_exact_collection_and_duplicate_isolation() {
         // Item 2 completes cleanly.
         let p2 = h.running("prep");
         assert_eq!(p2.iteration, Some(2));
-        h.complete(&p2.id, "p2", 160);
+        h.complete(&p2.id, "go", 160);
         let w2 = h.running("worker");
         assert_eq!(w2.iteration, Some(2));
         h.complete(&w2.id, "w2", 170);
@@ -171,26 +195,32 @@ fn foreach_fail_and_continue_ledger_exact_collection_and_duplicate_isolation() {
 
 /// V13: unhandled sibling failure inside the same foreach item atomically cancels a parked
 /// verdict attempt while preserving its candidate evidence, waits for an ordinary Running
-/// sibling to drain, and then settles the item once under both `fail` and `continue`.
+/// sibling to drain, and then settles the item once under both `fail` and `continue`
+/// (including when the collect target is a downstream node that never ran).
 #[test]
 fn foreach_sibling_failure_cancels_parked_candidate_and_drains_running_sibling() {
-    for strategy in ["fail", "continue"] {
-        let mut worker = agent("worker", retry(false, 0, 0));
-        worker["parentId"] = json!("iter");
-        worker["data"]["agentConfig"]["schemaVersion"] = json!(8);
-        worker["data"]["agentConfig"]["failureBlock"] = json!({"criteria": "checks pass"});
-        let mut failing = agent("failing", retry(false, 0, 0));
-        failing["parentId"] = json!("iter");
-        let mut draining = agent("draining", retry(false, 0, 0));
-        draining["parentId"] = json!("iter");
-        let raw = graph(
-            vec![
+    for downstream_collector in [false, true] {
+        for strategy in ["fail", "continue"] {
+            let mut worker = agent("worker", retry(false, 0, 0));
+            worker["parentId"] = json!("iter");
+            worker["data"]["agentConfig"]["schemaVersion"] = json!(8);
+            worker["data"]["agentConfig"]["failureBlock"] = json!({"criteria": "checks pass"});
+            let mut failing = agent("failing", retry(false, 0, 0));
+            failing["parentId"] = json!("iter");
+            let mut draining = agent("draining", retry(false, 0, 0));
+            draining["parentId"] = json!("iter");
+            let collect_node = if downstream_collector {
+                "collector"
+            } else {
+                "worker"
+            };
+            let mut nodes = vec![
                 json!({"id": "start", "data": {"kind": "start", "inputVariables": [
                     {"name": "items", "valueType": "array[string]"}
                 ]}}),
                 json!({"id": "iter", "data": {"kind": "iteration", "iterationConfig": {
                     "iteratorSelector": ["start", "items"],
-                    "collectSelector": ["worker", "output"],
+                    "collectSelector": [collect_node, "output"],
                     "errorStrategy": strategy,
                     "maxIterations": 10
                 }}}),
@@ -201,81 +231,106 @@ fn foreach_sibling_failure_cancels_parked_candidate_and_drains_running_sibling()
                     {"name": "collected", "variableSelector": ["iter", "output"]},
                     {"name": "failedCount", "variableSelector": ["iter", "failed_count"]}
                 ]}}),
-            ],
-            &[
+            ];
+            let mut edges = vec![
                 ("start", "iter"),
                 ("iter", "worker"),
                 ("iter", "failing"),
                 ("iter", "draining"),
                 ("iter", "out"),
-            ],
-        );
-        let h = start_foreach(&raw, &["i0", "i1"]);
-        let repo = h.repository();
-        let w0 = h.running("worker");
-        let f0 = h.running("failing");
-        let d0 = h.running("draining");
-        let evidence = json!([{"path": "cand.rs", "additions": 3, "deletions": 1}]);
-        repo.park_node_run(
-            &w0.id,
-            &failed_park_payload("cand-0", evidence.clone()),
-            100,
-        )
-        .unwrap();
-
-        // Sibling `failing` fails unhandled; `worker` is cancelled while `draining` stays Running.
-        h.fail_with(
-            &f0.id,
-            NodeFailure::new(NodeFailureKind::Session, "boom"),
-            110,
-        );
-        let w0_after = repo.find_node_run_by_id(&w0.id).unwrap().unwrap();
-        assert_eq!(w0_after.status, WorkflowNodeStatus::Cancelled);
-        let w0_payload: Value = serde_json::from_str(w0_after.payload.as_deref().unwrap()).unwrap();
-        assert_eq!(w0_payload["blockedOutcome"]["output"], json!("cand-0"));
-        assert_eq!(w0_payload["blockedOutcome"]["fileChanges"], evidence);
-        assert_eq!(
-            repo.find_node_run_by_id(&d0.id).unwrap().unwrap().status,
-            WorkflowNodeStatus::Running
-        );
-        assert!(
-            repo.retry_blocked_agent(
-                &h.run_id,
+            ];
+            if downstream_collector {
+                let mut collector = agent("collector", retry(false, 0, 0));
+                collector["parentId"] = json!("iter");
+                nodes.push(collector);
+                edges.push(("worker", "collector"));
+            }
+            let raw = graph(nodes, &edges);
+            let h = start_foreach(&raw, &["i0", "i1"]);
+            let repo = h.repository();
+            let w0 = h.running("worker");
+            let f0 = h.running("failing");
+            let d0 = h.running("draining");
+            let evidence = json!([{"path": "cand.rs", "additions": 3, "deletions": 1}]);
+            repo.park_node_run(
                 &w0.id,
-                &WorkflowNodeRunId::new("stale"),
-                None,
-                115
+                &failed_park_payload("cand-0", evidence.clone()),
+                100,
             )
-            .unwrap()
-            .is_none()
-        );
-        assert!(iter_ledger_keys(&h).is_empty());
+            .unwrap();
 
-        // Draining sibling finishes -> item 0 settles once according to `strategy`.
-        h.complete(&d0.id, "drained", 120);
-        if strategy == "fail" {
-            assert_eq!(h.run().status, WorkflowRunStatus::Failed);
-            assert!(
-                !repo
-                    .list_node_runs(&h.run_id)
-                    .unwrap()
-                    .iter()
-                    .any(|row| row.iteration == Some(1))
+            // Sibling `failing` fails unhandled; `worker` is cancelled while `draining` stays Running.
+            h.fail_with(
+                &f0.id,
+                NodeFailure::new(NodeFailureKind::Session, "boom"),
+                110,
             );
-        } else {
+            // Under both `fail` and `continue`, the run stays Running until `draining` drains.
             assert_eq!(h.run().status, WorkflowRunStatus::Running);
-            assert_eq!(iter_ledger_keys(&h), vec![0]);
-            let w1 = h.running("worker");
-            let f1 = h.running("failing");
-            let d1 = h.running("draining");
-            assert_eq!(w1.iteration, Some(1));
-            h.complete(&w1.id, "ok-1", 130);
-            h.complete(&f1.id, "f1", 131);
-            h.complete(&d1.id, "d1", 132);
-            assert_eq!(h.run().status, WorkflowRunStatus::Succeeded);
-            let output: Value = serde_json::from_str(h.run().output.as_deref().unwrap()).unwrap();
-            assert_eq!(output["failedCount"], json!(1));
-            assert_eq!(output["collected"], json!(["ok-1"]));
+            let w0_after = repo.find_node_run_by_id(&w0.id).unwrap().unwrap();
+            assert_eq!(w0_after.status, WorkflowNodeStatus::Cancelled);
+            let w0_payload: Value =
+                serde_json::from_str(w0_after.payload.as_deref().unwrap()).unwrap();
+            assert_eq!(w0_payload["blockedOutcome"]["output"], json!("cand-0"));
+            assert_eq!(w0_payload["blockedOutcome"]["fileChanges"], evidence);
+            assert_eq!(w0_payload["file_changes"], evidence);
+            assert_eq!(
+                repo.find_node_run_by_id(&d0.id).unwrap().unwrap().status,
+                WorkflowNodeStatus::Running
+            );
+            if downstream_collector {
+                assert!(h.rows_of("collector").is_empty());
+            }
+            assert!(
+                repo.retry_blocked_agent(
+                    &h.run_id,
+                    &w0.id,
+                    &WorkflowNodeRunId::new("stale"),
+                    None,
+                    115
+                )
+                .unwrap()
+                .is_none()
+            );
+            assert!(iter_ledger_keys(&h).is_empty());
+
+            // Draining sibling finishes -> item 0 settles once according to `strategy`.
+            h.complete(&d0.id, "drained", 120);
+            if strategy == "fail" {
+                assert_eq!(h.run().status, WorkflowRunStatus::Failed);
+                assert!(
+                    !repo
+                        .list_node_runs(&h.run_id)
+                        .unwrap()
+                        .iter()
+                        .any(|row| row.iteration == Some(1))
+                );
+            } else {
+                assert_eq!(h.run().status, WorkflowRunStatus::Running);
+                assert_eq!(iter_ledger_keys(&h), vec![0]);
+                let w1 = h.running("worker");
+                let f1 = h.running("failing");
+                let d1 = h.running("draining");
+                assert_eq!(w1.iteration, Some(1));
+                h.complete(&w1.id, "ok-1", 130);
+                h.complete(&f1.id, "f1", 131);
+                h.complete(&d1.id, "d1", 132);
+                if downstream_collector {
+                    let c1 = h.running("collector");
+                    assert_eq!(c1.iteration, Some(1));
+                    h.complete(&c1.id, "collected-1", 133);
+                }
+                assert_eq!(h.run().status, WorkflowRunStatus::Succeeded);
+                let output: Value =
+                    serde_json::from_str(h.run().output.as_deref().unwrap()).unwrap();
+                assert_eq!(output["failedCount"], json!(1));
+                let expected_collected = if downstream_collector {
+                    json!(["collected-1"])
+                } else {
+                    json!(["ok-1"])
+                };
+                assert_eq!(output["collected"], expected_collected);
+            }
         }
     }
 }
@@ -344,6 +399,7 @@ fn while_second_round_retry_preserves_carried_feedback_branch_and_outputs() {
     assert_eq!(w2.scope_id, b2.scope_id);
     repo.park_node_run(&w2.id, &failed_park_payload("bad-round-2", json!([])), 130)
         .unwrap();
+    h.engine.resume(&h.run_id).unwrap();
 
     let loop_row = repo
         .list_node_runs(&h.run_id)
@@ -353,13 +409,18 @@ fn while_second_round_retry_preserves_carried_feedback_branch_and_outputs() {
         .unwrap();
     let scope = repo.find_active_loop_round(&loop_row.id).unwrap().unwrap();
     assert_eq!(scope.id, w2.scope_id);
-    assert!(
-        scope.state.contains("\"roundIndex\":2")
-            || scope.state.contains("\"round_index\":2")
-            || scope.state.contains("round-1")
+    assert_eq!(scope.round_index, 2);
+    let state_before: LoopRoundExecutionState = serde_json::from_str(&scope.state).unwrap();
+    assert_eq!(
+        state_before.variable_pool.values.get("loop.draft"),
+        Some(&json!("round-1"))
+    );
+    assert_eq!(
+        state_before.condition_decisions,
+        BTreeMap::from([("cond".to_string(), "go".to_string())])
     );
 
-    // Retry round 2 in-place -> finishes with "done" and exports exact named output.
+    // Retry round 2 in-place -> preserves structured round state and passes carried feedback.
     let retry_id = WorkflowNodeRunId::new("round2-retry");
     let w2_retry = repo
         .retry_blocked_agent(&h.run_id, &w2.id, &retry_id, None, 140)
@@ -369,6 +430,19 @@ fn while_second_round_retry_preserves_carried_feedback_branch_and_outputs() {
     h.engine
         .dispatch_blocked_retry(&h.run_id, &w2_retry)
         .unwrap();
+    let scope_after = repo.find_active_loop_round(&loop_row.id).unwrap().unwrap();
+    assert_eq!(scope_after.id, scope.id);
+    let state_after: LoopRoundExecutionState = serde_json::from_str(&scope_after.state).unwrap();
+    assert_eq!(state_after, state_before);
+    let retry_dispatch = h
+        .dispatches()
+        .into_iter()
+        .find(|dispatch| dispatch.node_run_id == w2_retry.id.to_string())
+        .expect("replacement attempt dispatched");
+    assert_eq!(
+        retry_dispatch.pool_values.get("loop.draft"),
+        Some(&json!("round-1"))
+    );
     h.complete(&w2_retry.id, "done", 150);
 
     assert_eq!(h.run().status, WorkflowRunStatus::Succeeded);
@@ -427,7 +501,13 @@ fn while_last_round_parked_respects_fail_and_succeed_policies_and_ignores_duplic
         let w2 = h.running("worker");
         repo.park_node_run(&w2.id, &failed_park_payload("not-done", json!([])), 110)
             .unwrap();
-        // Still waiting on the last round -> limit has NOT fired yet.
+        // Run the same scheduling pass production triggers after parking a task verdict.
+        h.engine.resume(&h.run_id).unwrap();
+        // Still waiting on the last round -> attempt stays Pending and limit has NOT fired yet.
+        assert_eq!(
+            repo.find_node_run_by_id(&w2.id).unwrap().unwrap().status,
+            WorkflowNodeStatus::Pending
+        );
         assert_eq!(h.run().status, WorkflowRunStatus::Running);
 
         // Force-complete round 2 with "not-done", then send a duplicate completion.
@@ -504,6 +584,7 @@ fn while_loop_exit_cancels_parked_verdict_freezes_output_and_completes_cleanup()
             serde_json::from_str(slow_after.payload.as_deref().unwrap()).unwrap();
         assert_eq!(slow_payload["blockedOutcome"]["output"], json!("cand-slow"));
         assert_eq!(slow_payload["blockedOutcome"]["fileChanges"], evidence);
+        assert_eq!(slow_payload["file_changes"], evidence);
         assert!(
             repo.retry_blocked_agent(
                 &id,
@@ -516,7 +597,13 @@ fn while_loop_exit_cancels_parked_verdict_freezes_output_and_completes_cleanup()
             .is_none()
         );
         let scope = repo.find_active_loop_round(&parent.id).unwrap().unwrap();
-        assert!(scope.state.contains("requestedAt"));
+        let round_state: LoopRoundExecutionState = serde_json::from_str(&scope.state).unwrap();
+        let exit_state = round_state.exit.expect("loop exit state frozen");
+        assert_eq!(
+            exit_state.result,
+            Ok(BTreeMap::from([("result".to_string(), json!("done"))]))
+        );
+        assert_eq!(exit_state.cleanup_result, None);
         assert!(
             !repo
                 .list_node_runs(&id)

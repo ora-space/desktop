@@ -88,8 +88,10 @@ HTTPS command, so checkout configuration cannot redirect it or install credentia
 
 Transient Git Server failures get three attempts with 5 and 30 second pauses; 401, 403 and other 4xx
 answers except 429, and refused ref updates are not retried and fail as `push_rejected`. Each push attempt may run 30 minutes, independent of `network_timeout_ms`, and
-aborts below 1 KiB/s for a minute. Cloud verifies the delivery ref and the history outside its
-transaction before registering the Revision.
+aborts below 1 KiB/s for a minute. Pushes ask Git for progress and are also ended when Git emits
+none for a minute, matching `http.lowSpeedTime`, so a stalled helper pipe fails within that window
+instead of waiting for the attempt limit. Cloud verifies the delivery ref and the history outside
+its transaction before registering the Revision.
 
 The terminal `revision_result` (sequence 1) is replayed until acknowledged; the frozen files are removed
 once it is durable and leftovers are swept at the next start. Shutdown, Controller disconnection and

@@ -9,18 +9,21 @@ from one folder tree or one supported archive (`.zip`, `.skill`, `.tar.gz`, `.tg
   archive and path-safety constraints, discovers non-overlapping `SKILL.md` boundaries, parses
   each manifest, and queries the repository for existing names. It never mutates formal storage.
 - Preview exposes every candidate with its safe source-relative path, file count, size, and
-  `ready`/`conflict`/`invalid` status. An existing catalog row with a usable package is a
-  `conflict` and carries that skill's identity for the user's `skip`/`overwrite` decision.
+  `ready`/`conflict`/`plugin_conflict`/`invalid`/`unreadable` status. An existing catalog row with a usable package is
+  a `conflict` and carries that skill's identity for the user's `skip`/`overwrite` decision.
   An existing row whose package is missing is `ready`: importing the same name restores that
-  row instead of asking for a conflict decision. A leftover package with no catalog row is
-  replaced through a journaled swap: the user is claiming that name, and a failed persist
-  restores the original leftover.
+  row instead of asking for a conflict decision. When an existing same-name package cannot be read,
+  that candidate is `unreadable` with the `existing_package_unreadable` reason while the other
+  candidates still preview; it stays `unreadable` even when the name also matches installed
+  plugins. A leftover package with no catalog row is replaced through a journaled swap: the user
+  is claiming that name, and a failed persist restores the original leftover.
 - Commit (`commit`) validates that every conflict candidate has a decision, freezes the decisions,
   and starts a detached background task that processes candidates in stable source-path order.
   Each skill is staged under the formal skills root and promoted atomically with its database
   write. The promote flushes package files and directory metadata before the row is committed
   on platforms that can fsync directories; Windows directory flush is best-effort. One failed
-  candidate never rolls back its siblings.
+  candidate never rolls back its siblings. An `unreadable` candidate fails closed without reading,
+  writing, or overwriting its formal package.
 - Sessions live only in memory and expire by idle time or absolute lifetime. Completed or
   cancelled sessions retain lightweight result metadata for the result-retention window so
   idempotent retries and progress recovery keep working.
@@ -41,6 +44,9 @@ filesystem port (see the `skill` module), and does not decide HTTP or IPC semant
   archives, is rejected.
 - Within one source, two valid candidates declaring the same case-insensitive name fail the whole
   preparation.
+- A candidate whose existing same-name package cannot be read degrades to `unreadable` with a
+  reason so the rest of the preview still returns; committing that candidate fails closed without
+  touching the package.
 - Once a commit is accepted it is uncancellable; retrying with the same decisions replays the
   stored results, and retrying with different decisions returns `already_committed`.
 - Each candidate promotes its package directory before writing its database row, so no SQLite

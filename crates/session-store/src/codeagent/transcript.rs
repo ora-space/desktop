@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::{find_session_file, is_tool_result_record, subagent_files};
-use crate::json::{JsonlFile, parse_line};
+use crate::json::{CompleteLine, JsonlFile, parse_line};
 use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
 use crate::transcript_budget::{
     SessionCandidates, SessionPlan, SourceCandidate, TranscriptLimits, plan_session, subagent_stem,
@@ -233,9 +233,10 @@ fn read_file_into(
 
 /// Reads one JSONL file into ordered transcript entries, merging streamed assistant chunks
 /// that share a `message.id` and pairing tool uses with their results. Returns whether the
-/// file exceeded its own transcript byte cap and only its tail was read. The cumulative byte
-/// budget enforces the cap's upper endpoint even when the agent appends records during the
-/// read: a concurrently growing file can never extend the read past the declared limit.
+/// file exceeded its own transcript byte cap or a concurrent append stopped the read on the
+/// remaining budget before EOF. The cumulative byte budget enforces the cap's upper endpoint
+/// even when the agent appends records during the read: a concurrently growing file can never
+/// extend the read past the declared limit.
 fn read_file(
     path: &Path,
     entries: &mut Vec<NativeTranscriptEntry>,
@@ -265,7 +266,7 @@ fn read_file_with_after_open(
     byte_budget: u64,
     after_open: impl FnOnce(),
 ) -> Result<bool, SessionStoreError> {
-    let (mut file, truncated, open_skipped) = JsonlFile::open_tail(path, byte_budget)?;
+    let (mut file, open_truncated, open_skipped) = JsonlFile::open_tail(path, byte_budget)?;
     after_open();
     let mut buffer = Vec::new();
     let mut assistant_slot: HashMap<String, usize> = HashMap::new();
@@ -273,12 +274,23 @@ fn read_file_with_after_open(
     // The open itself discarded an initial fragment inside the window; charge it so the
     // cumulative budget bounds total consumption, appends included.
     let mut remaining = byte_budget.saturating_sub(open_skipped);
+    // A read that stops on the budget cannot prove the file ended, so the transcript is a
+    // truncated tail even when the file was under the cap at open time (concurrent append).
+    let mut budget_stopped = false;
     loop {
         if remaining == 0 {
+            // Exact budget exhaustion at end of file is not truncation; unread bytes prove a
+            // concurrent append grew the file past the cap.
+            budget_stopped = file.has_unread_bytes(path)?;
             break;
         }
-        let Some((read, line)) = file.read_complete_line(path, &mut buffer, remaining)? else {
-            break;
+        let (read, line) = match file.read_complete_line_bounded(path, &mut buffer, remaining)? {
+            CompleteLine::Line { read, text } => (read, text),
+            CompleteLine::End => break,
+            CompleteLine::Budget => {
+                budget_stopped = true;
+                break;
+            }
         };
         remaining = remaining.saturating_sub(read as u64);
         let Some(Value::Object(record)) = parse_line(line) else {
@@ -402,7 +414,7 @@ fn read_file_with_after_open(
             _ => *skipped += 1,
         }
     }
-    Ok(truncated)
+    Ok(open_truncated || budget_stopped)
 }
 
 /// Converts a message's `content` into transcript parts; `None` means no displayable content.
@@ -566,23 +578,98 @@ mod tests {
     use super::{UsageByMessage, read_file};
     use pretty_assertions::assert_eq;
 
-    /// CodeAgentCLI's truncation flag is fixed by the file size at open time: a file that grows
-    /// past the remaining budget while being read omits records but still reports
-    /// `truncated: false` (root ADR D6 known boundary, preserved under D1).
+    /// A transcript opened under the byte cap whose file grows past the cap while being read
+    /// stops on the budget and reports truncation, without consuming the appended record or
+    /// reading past the declared byte cap (mirrors Claude Code's regression).
     #[test]
-    fn growth_after_open_omits_records_but_keeps_open_time_truncation_flag() {
+    fn transcript_growth_after_open_past_the_byte_budget_sets_truncated() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");
-        let line = r#"{"type":"user","uuid":"u","timestamp":"2026-12-14T15:00:00+08:00","message":{"role":"user","content":"hello"}}"#;
-        let initial = format!("{line}\n");
+        let first = r#"{"type":"user","uuid":"u","timestamp":"2026-12-14T15:00:00+08:00","message":{"role":"user","content":"first"}}"#;
+        let budget = 1024u64;
+        let initial = format!("{first}\n");
+        assert!((initial.len() as u64) < budget);
         std::fs::write(&path, &initial).unwrap();
-        let budget = (initial.len() + 5) as u64;
+        // The appended record is deliberately larger than the whole budget: a reader that
+        // exceeded the cap would consume and parse it, and the response would include it.
+        let late = serde_json::json!({
+            "type": "assistant",
+            "uuid": "late",
+            "timestamp": "2099-01-01T00:00:00Z",
+            "message": {
+                "id": "m_late",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "x".repeat(budget as usize)}],
+                "usage": {"input_tokens": 999, "output_tokens": 999}
+            }
+        });
         let grown = path.clone();
         let mut entries = Vec::new();
         let mut usage = UsageByMessage::default();
         let mut cost = None;
         let mut skipped = 0;
         let truncated = super::read_file_with_after_open(
+            &path,
+            &mut entries,
+            &mut usage,
+            &mut cost,
+            &mut skipped,
+            budget,
+            move || {
+                let mut body = std::fs::read_to_string(&grown).unwrap();
+                body.push_str(&late.to_string());
+                body.push('\n');
+                std::fs::write(&grown, body).unwrap();
+            },
+        )
+        .unwrap();
+        assert!(truncated, "a budget stop during the read is truncation");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].parts,
+            vec![crate::NativePart::Text {
+                text: "first".to_owned()
+            }]
+        );
+        assert_eq!(
+            usage.total(),
+            crate::NativeUsage::default(),
+            "the appended record's usage must never be consumed"
+        );
+    }
+
+    /// An exact-fit file opened under the cap stays untruncated, while a record appended after
+    /// open leaves unread bytes at the exhausted budget and flips the flag conservatively.
+    #[test]
+    fn transcript_at_exact_budget_is_not_truncated_until_an_append_leaves_unread_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("exact.jsonl");
+        let line = r#"{"type":"user","uuid":"u","timestamp":"2026-12-14T15:00:00+08:00","message":{"role":"user","content":"hello"}}"#;
+        let initial = format!("{line}\n");
+        std::fs::write(&path, &initial).unwrap();
+        let budget = initial.len() as u64;
+        let mut entries = Vec::new();
+        let mut usage = UsageByMessage::default();
+        let mut cost = None;
+        let mut skipped = 0;
+        let exact = read_file(
+            &path,
+            &mut entries,
+            &mut usage,
+            &mut cost,
+            &mut skipped,
+            budget,
+        )
+        .unwrap();
+        assert!(!exact, "exact EOF at the budget is not truncation");
+        assert_eq!(entries.len(), 1);
+
+        let grown = path.clone();
+        let mut entries = Vec::new();
+        let mut usage = UsageByMessage::default();
+        let mut cost = None;
+        let mut skipped = 0;
+        let appended = super::read_file_with_after_open(
             &path,
             &mut entries,
             &mut usage,
@@ -598,14 +685,10 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !truncated,
-            "CodeAgentCLI keeps the open-time truncation flag"
+            appended,
+            "unread bytes after exact budget exhaustion mark truncation"
         );
-        assert_eq!(
-            entries.len(),
-            1,
-            "the appended record is bounded out by the budget"
-        );
+        assert_eq!(entries.len(), 1);
     }
 
     /// The cumulative byte budget enforces the read's upper endpoint: lines past the budget

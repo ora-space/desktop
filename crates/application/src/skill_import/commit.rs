@@ -1,7 +1,8 @@
 use super::plugin_matches::{boundary_digest, plugin_matches};
 use super::ports::{
-    CandidateDecision, CandidateResultStatus, ConflictSkillInfo, ImportCandidate, ImportResult,
-    ImportSessionState, SkillImportProgressEvent, SkillImportRepository, SkillImportWrite,
+    CandidateDecision, CandidateResultStatus, ConflictSkillInfo, EXISTING_PACKAGE_UNREADABLE_CODE,
+    ImportCandidate, ImportResult, ImportSessionState, SkillImportProgressEvent,
+    SkillImportRepository, SkillImportWrite,
 };
 use crate::skill::{
     SkillNameClaimedError, SkillStorage, commit_existing_package, commit_restored_package,
@@ -128,9 +129,13 @@ pub(crate) fn run_commit<Repository, Storage, IdGenerator, ClockSource, Progress
             result.name = new_name.clone();
         }
         if let Ok(mut state) = session.lock() {
-            // Preparation only counts importable candidates in `total`; invalid candidates still
-            // report their failure result but must not advance `processed` or progress events.
-            let counts_progress = candidate.status != super::ports::CandidateStatus::Invalid;
+            // Preparation only counts importable candidates in `total`; invalid and unreadable
+            // candidates still report their failure result but must not advance `processed` or
+            // progress events.
+            let counts_progress = !matches!(
+                candidate.status,
+                super::ports::CandidateStatus::Invalid | super::ports::CandidateStatus::Unreadable
+            );
             if counts_progress {
                 state.processed += 1;
             }
@@ -197,6 +202,9 @@ where
     match candidate.status {
         super::ports::CandidateStatus::Invalid => CandidateOutcome::Failed {
             error_code: "invalid_candidate".to_string(),
+        },
+        super::ports::CandidateStatus::Unreadable => CandidateOutcome::Failed {
+            error_code: EXISTING_PACKAGE_UNREADABLE_CODE.to_string(),
         },
         super::ports::CandidateStatus::Ready => import_new(
             repository,

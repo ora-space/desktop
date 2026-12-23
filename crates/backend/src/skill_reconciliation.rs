@@ -7,17 +7,33 @@ use ora_domain::SkillId;
 use ora_logging::ora_warn;
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use thiserror::Error;
 
 /// Reports startup reconciliation failures that must block backend readiness.
 ///
 /// Missing or incomplete packages stay in the catalog as unavailable and never surface
-/// here. Only I/O or repository failures during recovery remain fatal.
+/// here. Unreadable packages and untracked leftovers that cannot be removed are reported
+/// with a per-item warning instead, and an unreachable storage root is diagnosed and left
+/// untouched rather than blocking startup. Only I/O or repository failures outside those
+/// per-item cases remain fatal.
 #[derive(Debug, Error)]
 pub enum SkillStorageReconciliationError {
     #[error("skill storage reconciliation failed: {message}")]
     OperationFailed { message: String },
+    /// A deferred reconciliation could not run because the root is still unreachable.
+    #[error("skill storage root is unreachable: {skills_root}")]
+    RootUnreachable { skills_root: String },
+}
+
+/// Reports whether a reconciliation pass inspected the formal root or left it untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SkillStorageReconciliationOutcome {
+    /// The root was inspectable and interrupted transactions were recovered.
+    Reconciled,
+    /// The root could not be inspected; rows, directories and journals stay as they are.
+    RootUnreachable,
 }
 
 /// Reconciles formal skill storage with the database before the backend serves requests.
@@ -28,20 +44,52 @@ pub enum SkillStorageReconciliationError {
 /// without a root `SKILL.md` are removed; untracked complete packages are left in place.
 /// Packages that cannot be read are kept in place with a per-item warning: a read failure
 /// must neither abort reconciliation nor delete a directory that may still hold a package.
+///
+/// A leftover directory that cannot be removed also warns and is left in place while the rest
+/// of the sweep continues, so a locked or partially deleted directory never blocks startup.
+/// Cleanup is retried on every startup instead of quarantining the directory: a directory is
+/// only removed after its root `SKILL.md` was found absent, and deletion cannot create one, so
+/// a partially deleted leftover is always classified as an incomplete leftover again and never
+/// mistaken for a package. A separate quarantine root would add filesystem layout without
+/// making a removal failure (a locked file, a read-only directory) succeed any sooner.
+///
+/// A storage root that cannot be inspected (for example a disconnected network drive) is
+/// diagnosed once and left untouched, so startup can continue and Settings can explain the
+/// root-level failure instead of per-row warnings; the caller then defers recovery through
+/// [`SkillStorageRecovery`] until the root can be inspected again.
 pub(crate) fn reconcile_skill_storage(
     pool: &RepositoryPool,
     skills_root: &Path,
-) -> Result<(), SkillStorageReconciliationError> {
-    let repository = SqliteSkillRepository::new(pool.clone());
+) -> Result<SkillStorageReconciliationOutcome, SkillStorageReconciliationError> {
     let storage = FilesystemSkillStorage::new(skills_root.to_path_buf());
+    reconcile_with_storage(pool, skills_root, &storage)
+}
+
+/// Reconciles the formal tree behind one storage implementation.
+fn reconcile_with_storage(
+    pool: &RepositoryPool,
+    skills_root: &Path,
+    storage: &FilesystemSkillStorage,
+) -> Result<SkillStorageReconciliationOutcome, SkillStorageReconciliationError> {
+    let repository = SqliteSkillRepository::new(pool.clone());
+
+    if let Err(error) = storage.check_formal_root() {
+        ora_warn!(
+            message =
+                "skill storage root is unreachable; keeping catalog rows and directories until it can be inspected",
+            skills_root = %skills_root.display(),
+            error = error.to_string(),
+        );
+        return Ok(SkillStorageReconciliationOutcome::RootUnreachable);
+    }
 
     let journals = storage.list_journals().map_err(operation_failed)?;
     for journal in journals {
-        recover_journal(&repository, &storage, &journal, skills_root)?;
+        recover_journal(&repository, storage, &journal, skills_root)?;
         storage.remove_journal(&journal).map_err(operation_failed)?;
     }
 
-    cleanup_reserved_transactions(&storage, skills_root)?;
+    cleanup_reserved_transactions(storage, skills_root)?;
 
     let visible = repository.list_skills().map_err(operation_failed)?;
     let mut claimed = BTreeSet::new();
@@ -111,11 +159,87 @@ pub(crate) fn reconcile_skill_storage(
             );
             continue;
         }
-        storage
-            .remove_dir(&skills_root.join(&name))
-            .map_err(operation_failed)?;
+        if let Err(error) = storage.remove_dir(&skills_root.join(&name)) {
+            ora_warn!(
+                message = "failed to remove untracked skill leftover; retrying on the next startup",
+                skill_name = name.clone(),
+                error = error.to_string(),
+            );
+        }
     }
-    Ok(())
+    Ok(SkillStorageReconciliationOutcome::Reconciled)
+}
+
+/// Keeps local Skill writes behind a startup reconciliation that an unreachable root deferred.
+///
+/// When startup cannot inspect the skills root, every transaction journal stays on disk. A
+/// package created after the root becomes reachable again would then look like the leftover of
+/// an old journal on the next start, and replaying that journal by name would delete it. Local
+/// writes therefore retry reconciliation first, serialized behind this gate, so an interrupted
+/// transaction is resolved before any new package can take a name it may still claim. Writes
+/// are refused while the root stays unreachable.
+#[derive(Debug)]
+pub(crate) struct SkillStorageRecovery {
+    state: Mutex<SkillStorageRecoveryState>,
+}
+
+#[derive(Debug)]
+enum SkillStorageRecoveryState {
+    /// Startup inspected the root, so no transaction was left behind by a skipped pass.
+    Reconciled,
+    /// Startup skipped reconciliation; the next write retries it before touching packages.
+    Pending {
+        pool: RepositoryPool,
+        skills_root: PathBuf,
+    },
+}
+
+impl SkillStorageRecovery {
+    /// A gate for a root that startup already reconciled.
+    pub(crate) fn reconciled() -> Self {
+        Self {
+            state: Mutex::new(SkillStorageRecoveryState::Reconciled),
+        }
+    }
+
+    /// A gate that retries reconciliation before the next write after startup skipped it.
+    pub(crate) fn deferred(pool: RepositoryPool, skills_root: PathBuf) -> Self {
+        Self {
+            state: Mutex::new(SkillStorageRecoveryState::Pending { pool, skills_root }),
+        }
+    }
+
+    /// Runs the deferred reconciliation once before allowing a local write.
+    ///
+    /// Returns [`SkillStorageReconciliationError::RootUnreachable`] while the root still cannot
+    /// be inspected so no package is written next to unresolved journals. Concurrent callers
+    /// wait for the one recovery pass and then proceed without repeating it.
+    pub(crate) fn ensure_recovered(&self) -> Result<(), SkillStorageReconciliationError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = match &*state {
+            SkillStorageRecoveryState::Reconciled => None,
+            SkillStorageRecoveryState::Pending { pool, skills_root } => {
+                Some((pool.clone(), skills_root.clone()))
+            }
+        };
+        let Some((pool, skills_root)) = pending else {
+            return Ok(());
+        };
+        match reconcile_skill_storage(&pool, &skills_root)? {
+            SkillStorageReconciliationOutcome::Reconciled => {
+                *state = SkillStorageRecoveryState::Reconciled;
+                Ok(())
+            }
+            SkillStorageReconciliationOutcome::RootUnreachable => {
+                Err(SkillStorageReconciliationError::RootUnreachable {
+                    skills_root: skills_root.display().to_string(),
+                })
+            }
+        }
+    }
 }
 
 /// Applies one journal marker deterministically based on its phase and the database state.
@@ -344,7 +468,12 @@ fn operation_failed(error: impl std::fmt::Display) -> SkillStorageReconciliation
 
 #[cfg(test)]
 mod tests {
-    use super::reconcile_skill_storage;
+    use super::{
+        SkillStorageReconciliationError, SkillStorageReconciliationOutcome, SkillStorageRecovery,
+        reconcile_skill_storage, reconcile_with_storage,
+    };
+    use crate::skill::{SKILL_STORAGE_RECOVERY_PENDING, SkillApi};
+    use crate::skill_revision::SkillRevision;
     use ora_application::{
         BACKUP_DIR_NAME, DeleteSkillHandler, FilesystemSkillStorage, JOURNAL_DIR_NAME,
         NoopSkillImportProgressPublisher, ProjectRepository, STAGING_DIR_NAME, SkillImportConfig,
@@ -352,8 +481,9 @@ mod tests {
         UuidSkillImportIdGenerator,
     };
     use ora_contracts::{
-        CommitSkillImportRequest, DeleteSkillRequest, GetSkillImportSessionRequest,
-        PrepareSkillImportRequest, SkillImportSource,
+        CommitSkillImportRequest, CreateSkillRequest, DeleteSkillRequest,
+        GetSkillImportSessionRequest, PrepareSkillImportRequest, SkillImportSource,
+        UpdateSkillRequest,
     };
     use ora_db::{
         DatabaseBootstrapper, DatabaseLocation, RepositoryPool, SqliteProjectRepository,
@@ -412,6 +542,149 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, serde_json::to_string(journal).unwrap()).unwrap();
         assert!(file.exists());
+    }
+
+    /// Holds a filesystem condition that makes deleting one journal marker fail.
+    struct JournalRemovalBlock {
+        #[cfg(unix)]
+        journal_dir: std::path::PathBuf,
+        #[cfg(windows)]
+        journal_handle: fs::File,
+    }
+
+    impl JournalRemovalBlock {
+        /// Removes the blocking condition so a retried recovery can delete the marker.
+        fn release(self) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&self.journal_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            #[cfg(windows)]
+            {
+                drop(self.journal_handle);
+            }
+        }
+    }
+
+    /// Blocks journal deletion by read-only parent permissions on Unix.
+    ///
+    /// Returns `None` when the process bypasses permissions, such as running as root, because the
+    /// deletion failure being tested cannot be produced there.
+    #[cfg(unix)]
+    fn block_journal_removal(journal_file: &Path) -> Option<JournalRemovalBlock> {
+        use std::os::unix::fs::PermissionsExt;
+        let journal_dir = journal_file.parent()?.to_path_buf();
+        fs::set_permissions(&journal_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = journal_dir.join("write-probe");
+        if fs::write(&probe, b"").is_ok() {
+            let _ = fs::remove_file(&probe);
+            fs::set_permissions(&journal_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            return None;
+        }
+        Some(JournalRemovalBlock { journal_dir })
+    }
+
+    /// Blocks journal deletion by holding the marker open without delete sharing on Windows.
+    #[cfg(windows)]
+    fn block_journal_removal(journal_file: &Path) -> Option<JournalRemovalBlock> {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ only: other readers can still inspect the marker, but deletion is refused.
+        let journal_handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x0000_0001)
+            .open(journal_file)
+            .ok()?;
+        Some(JournalRemovalBlock { journal_handle })
+    }
+
+    /// Skips journal removal failure injection on platforms without a supported block.
+    #[cfg(not(any(unix, windows)))]
+    fn block_journal_removal(_journal_file: &Path) -> Option<JournalRemovalBlock> {
+        None
+    }
+
+    /// Produces a real filesystem removal failure until [`Self::release`] clears it.
+    ///
+    /// The fault comes from the filesystem instead of a fake storage, so the test drives
+    /// production reconciliation end to end. [`Self::pin`] returns `None` when the process
+    /// runs with privileges that ignore the Unix mode bits, such as root.
+    #[cfg(unix)]
+    struct RemovalFailurePin {
+        directory: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl RemovalFailurePin {
+        /// Makes the leftover directory non-writable so unlinking entries inside it fails.
+        fn pin(leftover: &Path) -> Option<Self> {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(leftover, fs::Permissions::from_mode(0o555)).unwrap();
+            if fs::write(leftover.join("probe"), "probe").is_ok() {
+                let _ = fs::remove_file(leftover.join("probe"));
+                let _ = fs::set_permissions(leftover, fs::Permissions::from_mode(0o755));
+                return None;
+            }
+            Some(Self {
+                directory: leftover.to_path_buf(),
+            })
+        }
+
+        /// Makes the leftover writable again so the next startup can remove it.
+        fn release(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for RemovalFailurePin {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    /// Produces a real Windows removal failure until [`Self::release`] ends the holder process.
+    ///
+    /// POSIX can unlink a directory even while another process works inside it, so this fault
+    /// injection is Windows-only: a child process whose working directory sits in the leftover
+    /// makes deleting that directory fail deterministically.
+    #[cfg(windows)]
+    struct RemovalFailurePin {
+        child: Option<std::process::Child>,
+    }
+
+    #[cfg(windows)]
+    impl RemovalFailurePin {
+        /// Pins the leftover's nested directory through a background process's working directory.
+        fn pin(leftover: &Path) -> Option<Self> {
+            let child = std::process::Command::new("cmd")
+                .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+                .current_dir(leftover.join("nested"))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn the directory holder");
+            Some(Self { child: Some(child) })
+        }
+
+        /// Terminates the holder process tree so the next startup can remove the leftover.
+        fn release(&mut self) {
+            if let Some(mut child) = self.child.take() {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &child.id().to_string()])
+                    .output();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for RemovalFailurePin {
+        fn drop(&mut self) {
+            self.release();
+        }
     }
 
     #[test]
@@ -539,6 +812,77 @@ mod tests {
             "staged body"
         );
         assert!(fs::symlink_metadata(skills_root.join(STAGING_DIR_NAME)).is_ok());
+    }
+
+    #[test]
+    fn deferred_recovery_retry_after_journal_removal_failure_keeps_restored_swap_package() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository_pool = pool(&database_path);
+        let repository = SqliteSkillRepository::new(repository_pool.clone());
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "review",
+                    "Old description",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        create_formal(&skills_root, "review", "new body");
+        let backup = skills_root.join(BACKUP_DIR_NAME).join("txn");
+        create_formal(&skills_root.join(BACKUP_DIR_NAME), "txn", "old body");
+        let staging = skills_root.join(STAGING_DIR_NAME).join("txn");
+        let journal_file = skills_root.join(JOURNAL_DIR_NAME).join("txn.json");
+        let journal = TransactionJournal {
+            op: ora_application::JournalOp::Swap {
+                previous_updated_at: Some(100),
+            },
+            skill_id: "skill-1".to_string(),
+            name: "review".to_string(),
+            from_name: "review".to_string(),
+            staging: staging.to_string_lossy().into_owned(),
+            backup: backup.to_string_lossy().into_owned(),
+            phase: ora_application::JournalPhase::Prepared,
+            file: journal_file.to_string_lossy().into_owned(),
+        };
+        write_journal(&journal);
+
+        let recovery = SkillStorageRecovery::deferred(repository_pool.clone(), skills_root.clone());
+        let Some(block) = block_journal_removal(&journal_file) else {
+            return;
+        };
+
+        // First deferred recovery restores the backup, then fails to delete the journal marker.
+        let error = ora_logging::with_trace_logging(|| recovery.ensure_recovered().unwrap_err());
+        assert!(matches!(
+            error,
+            SkillStorageReconciliationError::OperationFailed { .. }
+        ));
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap(),
+            "old body"
+        );
+        assert!(!backup.exists());
+        assert!(journal_file.is_file());
+
+        // The marker deletion now succeeds, but the backup is gone; the retry must keep the
+        // restored original package instead of deleting the only copy.
+        block.release();
+        ora_logging::with_trace_logging(|| {
+            recovery.ensure_recovered().unwrap();
+        });
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap(),
+            "old body"
+        );
+        assert!(!backup.exists());
+        assert!(!journal_file.exists());
     }
 
     #[test]
@@ -916,6 +1260,57 @@ mod tests {
         assert!(!skills_root.join("orphan").exists());
     }
 
+    /// Verifies a failing leftover removal warns, leaves other leftovers removable, and is retried.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn keeps_unremovable_leftover_and_retries_on_the_next_startup() {
+        let (exercised, logged) = ora_logging::capture_trace_logging(|| {
+            let temp = TempDir::new().unwrap();
+            let skills_root = temp.path().join("atoms").join("skills");
+            let database_path = temp.path().join("ora.sqlite3");
+            let stuck = skills_root.join("a-stuck");
+            fs::create_dir_all(stuck.join("nested")).unwrap();
+            fs::write(stuck.join("nested").join("note.md"), "partial").unwrap();
+            fs::create_dir_all(skills_root.join("z-orphan")).unwrap();
+
+            let pinned = RemovalFailurePin::pin(&stuck);
+            let first = reconcile_skill_storage(&pool(&database_path), &skills_root);
+            assert!(
+                first.is_ok(),
+                "a leftover removal failure must not abort reconciliation"
+            );
+            assert!(
+                !skills_root.join("z-orphan").exists(),
+                "other leftovers must still be removed"
+            );
+            let Some(mut pinned) = pinned else {
+                // A privileged process ignored the mode bits, so no removal fault was produced.
+                return false;
+            };
+            assert!(
+                stuck.is_dir(),
+                "the leftover stays in place while removal fails"
+            );
+            pinned.release();
+
+            reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap();
+
+            assert!(
+                !stuck.exists(),
+                "the next startup must retry and remove the leftover"
+            );
+            true
+        });
+
+        if exercised {
+            assert!(
+                logged.contains("failed to remove untracked skill leftover"),
+                "{logged}"
+            );
+            assert!(logged.contains("a-stuck"), "{logged}");
+        }
+    }
+
     #[test]
     fn restores_untracked_package_after_interrupted_claim_swap() {
         let temp = TempDir::new().unwrap();
@@ -1070,6 +1465,325 @@ mod tests {
                 .is_some()
         );
         assert!(locked.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diagnoses_unreachable_storage_root_and_leaves_rows_and_directories_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new().unwrap();
+        let parent = temp.path().join("atoms");
+        let skills_root = parent.join("skills");
+        create_formal(&skills_root, "review", "---\nname: review\n---\n");
+        fs::create_dir_all(skills_root.join("orphan")).unwrap();
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "review",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        struct RestorePerms(std::path::PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+        let restore_perms = RestorePerms(parent);
+        // Root ignores 0o000 permissions on Unix; only assert when metadata actually fails.
+        if fs::metadata(&skills_root).is_ok() {
+            return;
+        }
+
+        let (result, logs) = ora_logging::capture_trace_logging(|| {
+            reconcile_skill_storage(&pool(&database_path), &skills_root)
+        });
+        result.unwrap();
+        drop(restore_perms);
+
+        assert_eq!(logs.matches("skill storage root is unreachable").count(), 1);
+        assert!(!logs.contains("skill package could not be read"));
+        assert!(skills_root.join("review").join("SKILL.md").is_file());
+        assert!(skills_root.join("orphan").is_dir());
+        assert!(
+            repository
+                .find_skill_by_name(&Namespace::local(), "review")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn diagnoses_unreachable_storage_root_when_metadata_cannot_inspect_the_root() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("in:valid").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "review",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        let (result, logs) = ora_logging::capture_trace_logging(|| {
+            reconcile_skill_storage(&pool(&database_path), &skills_root)
+        });
+        result.unwrap();
+
+        assert_eq!(logs.matches("skill storage root is unreachable").count(), 1);
+        assert!(!logs.contains("skill package could not be read"));
+        assert!(
+            repository
+                .find_skill_by_name(&Namespace::local(), "review")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn diagnoses_unreachable_root_for_windows_drive_and_network_error_codes() {
+        // Codes 15, 53 and 67 surface as NotFound through io::ErrorKind; startup must still
+        // diagnose the root as unreachable and leave rows and directories untouched.
+        for code in [15, 53, 67] {
+            let temp = TempDir::new().unwrap();
+            let skills_root = temp.path().join("atoms").join("skills");
+            create_formal(&skills_root, "review", "---\nname: review\n---\n");
+            fs::create_dir_all(skills_root.join("orphan")).unwrap();
+            let database_path = temp.path().join("ora.sqlite3");
+            let repository = SqliteSkillRepository::new(pool(&database_path));
+            repository
+                .create_skill(
+                    Skill::new(
+                        SkillId::new("skill-1"),
+                        Namespace::local(),
+                        "review",
+                        "Reviews",
+                        AuditFields::new(100, 100, false),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            let storage =
+                FilesystemSkillStorage::with_root_metadata_error(skills_root.clone(), code);
+
+            let (result, logs) = ora_logging::capture_trace_logging(|| {
+                reconcile_with_storage(&pool(&database_path), &skills_root, &storage)
+            });
+
+            assert_eq!(
+                result.unwrap(),
+                SkillStorageReconciliationOutcome::RootUnreachable
+            );
+            assert_eq!(logs.matches("skill storage root is unreachable").count(), 1);
+            assert!(!logs.contains("skill package could not be read"));
+            assert!(skills_root.join("review").join("SKILL.md").is_file());
+            assert!(skills_root.join("orphan").is_dir());
+            assert!(
+                repository
+                    .find_skill_by_name(&Namespace::local(), "review")
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn deferred_recovery_resolves_an_old_journal_before_a_same_name_package_is_created() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository_pool = pool(&database_path);
+        let repository = SqliteSkillRepository::new(repository_pool.clone());
+
+        // A create crashed after writing its Prepared journal and before promoting its
+        // directory. Startup then skipped recovery because the root was unreachable.
+        let staging = skills_root.join(".ora-staging").join("txn");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("SKILL.md"), "old staged body").unwrap();
+        let journal = TransactionJournal {
+            op: ora_application::JournalOp::Create,
+            skill_id: "old-skill".to_string(),
+            name: "review".to_string(),
+            from_name: "review".to_string(),
+            staging: staging.to_string_lossy().into_owned(),
+            backup: String::new(),
+            phase: ora_application::JournalPhase::Prepared,
+            file: skills_root
+                .join(".ora-journal")
+                .join("txn.json")
+                .to_string_lossy()
+                .into_owned(),
+        };
+        write_journal(&journal);
+        let recovery = SkillStorageRecovery::deferred(repository_pool.clone(), skills_root.clone());
+        let api = SkillApi::new(
+            repository_pool.clone(),
+            skills_root.clone(),
+            SkillRevision::default(),
+            crate::clock::SystemClock,
+            recovery,
+        );
+
+        let created = ora_logging::with_trace_logging(|| {
+            api.create(CreateSkillRequest {
+                name: "review".to_string(),
+                description: "Reviews changes".to_string(),
+                content: None,
+            })
+        })
+        .expect("the root is reachable again, so the write recovers first and succeeds")
+        .skill;
+
+        // The old transaction was resolved before the new package took the same name.
+        assert!(!Path::new(&journal.file).exists());
+        assert!(!staging.exists());
+        let manifest = fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap();
+        assert!(manifest.contains("name: review"));
+
+        // The next start has no old journal left to replay and keeps the new package.
+        ora_logging::with_trace_logging(|| {
+            assert_eq!(
+                reconcile_skill_storage(&repository_pool, &skills_root).unwrap(),
+                SkillStorageReconciliationOutcome::Reconciled
+            );
+        });
+        let saved = repository
+            .find_skill(&SkillId::new(created.id.clone()))
+            .unwrap()
+            .expect("the newly created row survives the next start");
+        assert_eq!(saved.name, "review");
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap(),
+            manifest
+        );
+    }
+
+    /// Attempts every local Skill write and checks the deferred root gate refuses each one.
+    fn assert_local_writes_refused_while_root_is_unreachable(temp: &TempDir, skills_root: &Path) {
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository_pool = pool(&database_path);
+        let repository = SqliteSkillRepository::new(repository_pool.clone());
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "review",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let recovery =
+            SkillStorageRecovery::deferred(repository_pool.clone(), skills_root.to_path_buf());
+        let api = SkillApi::new(
+            repository_pool.clone(),
+            skills_root.to_path_buf(),
+            SkillRevision::default(),
+            crate::clock::SystemClock,
+            recovery,
+        );
+
+        ora_logging::with_trace_logging(|| {
+            let create = api
+                .create(CreateSkillRequest {
+                    name: "new-skill".to_string(),
+                    description: "New".to_string(),
+                    content: None,
+                })
+                .unwrap_err();
+            assert_eq!(create.to_string(), SKILL_STORAGE_RECOVERY_PENDING);
+
+            let update = api
+                .update(UpdateSkillRequest {
+                    skill_id: "skill-1".to_string(),
+                    name: "renamed".to_string(),
+                    description: "Reviews".to_string(),
+                    content: None,
+                })
+                .unwrap_err();
+            assert_eq!(update.to_string(), SKILL_STORAGE_RECOVERY_PENDING);
+
+            let delete = api
+                .delete(DeleteSkillRequest {
+                    skill_id: "skill-1".to_string(),
+                })
+                .unwrap_err();
+            assert_eq!(delete.to_string(), SKILL_STORAGE_RECOVERY_PENDING);
+
+            let prepare = api
+                .prepare_import(PrepareSkillImportRequest {
+                    source: SkillImportSource::Folder {
+                        path: temp.path().to_string_lossy().into_owned(),
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(prepare.to_string(), SKILL_STORAGE_RECOVERY_PENDING);
+
+            let commit = api
+                .commit_import(CommitSkillImportRequest {
+                    session_id: "missing-session".to_string(),
+                    decisions: Vec::new(),
+                })
+                .unwrap_err();
+            assert_eq!(commit.to_string(), SKILL_STORAGE_RECOVERY_PENDING);
+        });
+
+        let skills = repository.list_skills().unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "review");
+        assert_eq!(skills[0].audit_fields.updated_at, 100);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_writes_are_refused_while_the_unreachable_root_is_unresolved() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("in:valid").join("skills");
+
+        assert_local_writes_refused_while_root_is_unreachable(&temp, &skills_root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_writes_are_refused_while_the_unreachable_root_is_unresolved() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new().unwrap();
+        let parent = temp.path().join("atoms");
+        let skills_root = parent.join("skills");
+        fs::create_dir_all(&skills_root).unwrap();
+        struct RestorePerms(std::path::PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+        let restore_perms = RestorePerms(parent);
+        // Root ignores 0o000 permissions on Unix; only assert when metadata actually fails.
+        if fs::metadata(&skills_root).is_ok() {
+            return;
+        }
+
+        assert_local_writes_refused_while_root_is_unreachable(&temp, &skills_root);
+        drop(restore_perms);
     }
 
     #[test]

@@ -61,6 +61,7 @@ url = { workspace = true }
 
 [dev-dependencies]
 ora-agent-runtime = { workspace = true, features = ["test-support"] }
+ora-application = { workspace = true, features = ["test-support"] }
 ora-db = { workspace = true, features = ["test-support"] }
 rusqlite = { workspace = true }
 pretty_assertions = { workspace = true }
@@ -70,3 +71,10 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
 zip = { workspace = true }
+
+# Harness-free test binary that also acts as the copied agent-CLI launch probe for the
+# backend resume-command entry point.
+[[test]]
+name = "resume_launch_probe"
+path = "tests/resume_launch_probe.rs"
+harness = false

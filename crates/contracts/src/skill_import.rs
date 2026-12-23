@@ -123,7 +123,7 @@ pub struct SkillImportCandidate {
     pub file_count: usize,
     pub total_size: u64,
     pub status: SkillImportCandidateStatus,
-    /// Stable machine-readable reason for `invalid` candidates.
+    /// Stable machine-readable reason for `invalid` and `unreadable` candidates.
     pub error_code: Option<String>,
     /// Present only for `conflict` candidates.
     pub existing_skill: Option<SkillConflictInfo>,
@@ -140,6 +140,8 @@ pub enum SkillImportCandidateStatus {
     Conflict,
     PluginConflict,
     Invalid,
+    /// The candidate is valid, but an existing same-name package could not be read.
+    Unreadable,
 }
 
 /// Reports the individual source comparison, allowing the UI to identify matching plugins.
@@ -263,6 +265,15 @@ mod tests {
             })
             .unwrap(),
             json!({ "kind": "archive", "path": "/tmp/source.zip", "fileName": "source.zip" })
+        );
+    }
+
+    /// Verifies the candidate status enum serializes the unreadable same-name state.
+    #[test]
+    fn serializes_unreadable_candidate_status() {
+        assert_eq!(
+            serde_json::to_value(SkillImportCandidateStatus::Unreadable).unwrap(),
+            json!("unreadable")
         );
     }
 

@@ -123,8 +123,9 @@ pub fn run(args: &[String]) -> ExitCode {
 /// Sends `request` on the session socket at `socket`, writes the Node's progress lines to
 /// `progress`, and returns the result.
 ///
-/// The Node closes a session's socket when the session ends, even under a request it has not
-/// answered yet; a connection that ends without an answer therefore means the session is gone.
+/// The Node closes a session's socket when the session ends or when its reply deadline cuts a
+/// reply short, even under a request it has not answered yet; a connection that ends before a
+/// complete answer line arrives therefore means the session is gone.
 #[cfg(unix)]
 pub fn send(
     socket: &Path,
@@ -157,9 +158,21 @@ pub fn send(
         return Err((ErrorCode::Usage, "request is too long".to_owned()));
     }
     stream.write_all(&line).map_err(|_| closed())?;
-    for line in BufReader::new(stream).lines() {
-        let line = line.map_err(|_| closed())?;
-        match serde_json::from_str::<Reply>(&line) {
+    let mut reader = BufReader::new(stream);
+    let mut answer = String::new();
+    loop {
+        answer.clear();
+        if reader.read_line(&mut answer).map_err(|_| closed())? == 0 {
+            return Err(closed());
+        }
+        // The Node may close the connection in the middle of a reply when the session's close
+        // deadline passes, so a final line without its newline is a cut-off answer rather than
+        // a malformed one.
+        let Some(answer) = answer.strip_suffix('\n') else {
+            return Err(closed());
+        };
+        let answer = answer.strip_suffix('\r').unwrap_or(answer);
+        match serde_json::from_str::<Reply>(answer) {
             Ok(Reply::Progress { message }) => {
                 let _ = writeln!(progress, "{message}");
             }
@@ -173,7 +186,6 @@ pub fn send(
             }
         }
     }
-    Err(closed())
 }
 
 /// The session socket is a Unix socket and the Node serves it only in Linux Agent sandboxes, so a
@@ -218,6 +230,7 @@ pub enum ErrorCode {
     Denied,
     Unavailable,
     Internal,
+    Overloaded,
 }
 
 impl ErrorCode {
@@ -234,6 +247,7 @@ impl ErrorCode {
             Self::Denied => 9,
             Self::Unavailable => 10,
             Self::Internal => 11,
+            Self::Overloaded => 12,
         }
     }
 
@@ -250,6 +264,7 @@ impl ErrorCode {
             Self::Denied => "denied",
             Self::Unavailable => "unavailable",
             Self::Internal => "internal",
+            Self::Overloaded => "overloaded",
         }
     }
 }
@@ -395,6 +410,52 @@ mod tests {
         );
     }
 
+    /// A reply cut off without its final newline is an ended session, not a malformed answer.
+    #[cfg(unix)]
+    #[test]
+    fn truncated_reply_lines_are_a_closed_session() {
+        let directory =
+            std::env::temp_dir().join(format!("ora-git-truncated-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap_or_else(|_| panic!("directory"));
+        let socket = directory.join("s.sock");
+        let request = Request::Info {};
+
+        let listener =
+            std::os::unix::net::UnixListener::bind(&socket).unwrap_or_else(|_| panic!("bind"));
+        let server = serve_once(listener, |mut stream| {
+            let _ = stream.write_all(
+                b"{\"kind\":\"progress\",\"message\":\"working\"}\n{\"kind\":\"done\",\"output\":\"trunc",
+            );
+        });
+        let mut progress = Vec::new();
+        let after_progress = send(&socket, &request, &mut progress).map_err(|(code, _)| code);
+        let _ = server.join();
+        let _ = std::fs::remove_file(&socket);
+
+        let listener =
+            std::os::unix::net::UnixListener::bind(&socket).unwrap_or_else(|_| panic!("bind"));
+        let server = serve_once(listener, |mut stream| {
+            let _ = stream.write_all(b"{\"kind\":\"done\",\"output\":\"trunc");
+        });
+        let first_line = send(&socket, &request, &mut Vec::new()).map_err(|(code, _)| code);
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&directory);
+
+        assert_eq!(
+            (
+                after_progress,
+                String::from_utf8_lossy(&progress).into_owned(),
+                first_line
+            ),
+            (
+                Err(ErrorCode::NoSession),
+                "working\n".to_owned(),
+                Err(ErrorCode::NoSession)
+            )
+        );
+    }
+
     /// The wire shapes and exit codes are stable.
     #[test]
     fn wire_and_exit_codes_are_stable() {
@@ -422,9 +483,10 @@ mod tests {
                 ErrorCode::Denied,
                 ErrorCode::Unavailable,
                 ErrorCode::Internal,
+                ErrorCode::Overloaded,
             ]
             .map(ErrorCode::exit_code),
-            [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
         );
         assert!(
             serde_json::from_str::<Request>(r#"{"verb":"push","refspec":"x"}"#).is_err(),

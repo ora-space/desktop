@@ -25,6 +25,12 @@ use std::time::{Duration, Instant};
 /// Captured output stays far below the Node's capture limit; Git prints refs and short lines.
 const OUTPUT_LIMIT: usize = 256 * 1024;
 
+/// Git aborts an HTTP transfer that stays below 1 KiB/s for a minute (Node delivery push ADR D4).
+const LOW_SPEED_LIMIT_BYTES: u32 = 1024;
+/// The low-speed window Git's HTTP transport and delivery push progress share (Node delivery push
+/// ADR D4).
+pub(crate) const LOW_SPEED_TIME: Duration = Duration::from_secs(60);
+
 /// How often and how patiently a retryable Git Server failure is retried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RetryPolicy {
@@ -90,6 +96,9 @@ pub(crate) struct GitServerAccess {
     retry: RetryPolicy,
     attempts: Attempts,
     limit: TimeLimit,
+    /// Pushes ask Git for progress and end when Git emits none for this long; `None` keeps the
+    /// ordinary push behavior for callers that do not opt in.
+    push_progress_timeout: Option<Duration>,
 }
 
 impl GitServerAccess {
@@ -101,6 +110,16 @@ impl GitServerAccess {
             retry,
             attempts: Attempts::Retried,
             limit: TimeLimit::Network,
+            push_progress_timeout: None,
+        }
+    }
+
+    /// The same access whose pushes report progress and end a process tree that prints none for
+    /// `timeout`, so a stalled helper pipe fails within that window instead of the attempt limit.
+    pub(crate) fn with_push_progress_timeout(&self, timeout: Duration) -> Self {
+        Self {
+            push_progress_timeout: Some(timeout),
+            ..self.clone()
         }
     }
 
@@ -149,9 +168,11 @@ impl GitServerAccess {
         ];
         args.extend(refspecs.iter().cloned());
         self.retrying(stopping, || {
-            self.run(runner, transport, execution, &args)
-                .map(drop)
-                .map_err(|error| classify(&error))
+            self.run(
+                runner, transport, execution, &args, /*stall_limit*/ None,
+            )
+            .map(drop)
+            .map_err(|error| classify(&error))
         })
     }
 
@@ -173,8 +194,10 @@ impl GitServerAccess {
         ];
         args.extend(patterns.iter().cloned());
         let output = self.retrying(stopping, || {
-            self.run(runner, transport, execution, &args)
-                .map_err(|error| classify(&error))
+            self.run(
+                runner, transport, execution, &args, /*stall_limit*/ None,
+            )
+            .map_err(|error| classify(&error))
         })?;
         Ok(output
             .stdout
@@ -203,6 +226,11 @@ impl GitServerAccess {
             "--no-verify".to_owned(),
             "--no-recurse-submodules".to_owned(),
         ];
+        // Progress on stderr is the observable sign of a push that keeps moving; without it Git
+        // stays silent until the push ends, so a watchdog could not tell progress from a stall.
+        if self.push_progress_timeout.is_some() {
+            args.push("--progress".to_owned());
+        }
         match &update.lease {
             Lease::Unchecked => {}
             Lease::Absent => args.push(format!("--force-with-lease={}:", update.destination)),
@@ -218,7 +246,13 @@ impl GitServerAccess {
             format!("{}:{}", update.commit.as_str(), update.destination),
         ]);
         self.retrying(stopping, || {
-            match self.run(runner, transport, execution, &args) {
+            match self.run(
+                runner,
+                transport,
+                execution,
+                &args,
+                self.push_progress_timeout,
+            ) {
                 Ok(output) => {
                     Ok(push_report(&output.stdout, update.destination)
                         .unwrap_or(PushReport::Updated))
@@ -278,6 +312,7 @@ impl GitServerAccess {
         transport: &TransportRepository,
         execution: &ExecutionId,
         args: &[String],
+        stall_limit: Option<Duration>,
     ) -> Result<GitOutput, GitExecError> {
         let (Some(cert), Some(key), Some(ca), Some(git_dir)) = (
             self.material.client_cert.to_str(),
@@ -301,8 +336,8 @@ impl GitServerAccess {
             "credential.helper=".to_owned(),
             "core.askPass=".to_owned(),
             "http.followRedirects=false".to_owned(),
-            "http.lowSpeedLimit=1024".to_owned(),
-            "http.lowSpeedTime=60".to_owned(),
+            format!("http.lowSpeedLimit={LOW_SPEED_LIMIT_BYTES}"),
+            format!("http.lowSpeedTime={}", LOW_SPEED_TIME.as_secs()),
             "protocol.allow=never".to_owned(),
             "protocol.https.allow=always".to_owned(),
             "core.hooksPath=/dev/null".to_owned(),
@@ -345,6 +380,10 @@ impl GitServerAccess {
                 }
                 command.with_time_limit(left)
             }
+        };
+        let command = match stall_limit {
+            Some(limit) => command.with_stall_limit(limit),
+            None => command,
         };
         // Runners echo the arguments in their errors; these carry the access material's paths
         // and the execution header, so a failure keeps only Git's own output.

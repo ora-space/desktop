@@ -69,7 +69,8 @@ Git 环境运行 Git，并以 git-access 身份推送；当且仅当它同时声
    以 `failed{upload_failed}` 结束交付。授权只存在于内存，从不写日志。
 
 Git Server 的暂时性失败最多尝试三次，间隔 5 秒和 30 秒；401、403 和 429 以外的其他 4xx，以及被拒绝的 ref 更新不重试，以 `push_rejected` 失败。每次推送尝试最长 30 分钟，
-与 `network_timeout_ms` 无关，并在一分钟内低于 1 KiB/s 时中止。Cloud 在登记 Revision 之前，于事务外核验交付 ref 和会话历史。
+与 `network_timeout_ms` 无关，并在一分钟内低于 1 KiB/s 时中止。推送会要求 Git 输出进度，一分钟没有进度时同样结束本次尝试（与 `http.lowSpeedTime` 一致），
+所以 helper 管道停住会在该窗口内失败，而不是等到单次时限。Cloud 在登记 Revision 之前，于事务外核验交付 ref 和会话历史。
 
 终态 `revision_result`（序号 1）会重放直到被确认；它持久化后冻结的文件即被删除，残留在下次启动时清扫。关闭、Controller
 断开和取消从不写入失败；重启后交付从冻结计划继续。

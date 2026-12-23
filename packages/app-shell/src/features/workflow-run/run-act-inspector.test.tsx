@@ -322,6 +322,7 @@ describe("RunActInspector agent config", () => {
               availability: "unknown",
             },
           ],
+          storageRootReachable: true,
         }),
       },
     });

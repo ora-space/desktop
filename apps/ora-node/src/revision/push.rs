@@ -15,10 +15,26 @@ use std::time::Duration;
 
 /// Kind of the transport repositories deliveries use.
 const TRANSPORT_KIND: &str = "delivery";
-/// How long one push attempt may take (Node delivery push ADR D4): three attempts and the pauses
-/// between them stay within Cloud's two-hour window for giving up on a delivery. It is
-/// independent of `network_timeout_ms`, which bounds clone and `ora-git` commands.
-const PUSH_ATTEMPT_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// How delivery pushes are bounded (Node delivery push ADR D4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PushTiming {
+    /// How long one push attempt may take: three attempts and the pauses between them stay within
+    /// Cloud's two-hour window for giving up on a delivery. It is independent of
+    /// `network_timeout_ms`, which bounds clone and `ora-git` commands.
+    pub(crate) attempt_limit: Duration,
+    /// How long a push may emit no output progress before its Git process tree is ended, so a
+    /// stalled helper pipe fails within this window instead of waiting for the attempt limit.
+    pub(crate) progress_timeout: Duration,
+}
+
+impl PushTiming {
+    /// Production timing; the progress window matches Git's `http.lowSpeedTime`.
+    pub(crate) const DEFAULT: Self = Self {
+        attempt_limit: Duration::from_secs(30 * 60),
+        progress_timeout: crate::git_server::LOW_SPEED_TIME,
+    };
+}
 
 /// Everything one delivery's push needs, resolved by the worker from the ledger.
 #[derive(Clone, Debug)]
@@ -52,8 +68,11 @@ pub(crate) fn push<N: GitRunner>(
     access: &GitServerAccess,
     job: &PushJob,
     stopping: &dyn Fn() -> bool,
+    timing: PushTiming,
 ) -> Pushed {
-    let access = &access.limited(TimeLimit::PerAttempt(PUSH_ATTEMPT_LIMIT));
+    let access = &access
+        .limited(TimeLimit::PerAttempt(timing.attempt_limit))
+        .with_push_progress_timeout(timing.progress_timeout);
     let execution = job.execution.as_str();
     let transport = match TransportRepository::create(
         node,

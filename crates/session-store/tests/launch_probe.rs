@@ -5,6 +5,10 @@
 //! when executed. A child copy of the binary runs every store query with PATH pointing at the
 //! probe directory, so any process launch by the reader would create the marker. No real agent
 //! CLI or credential is needed.
+//!
+//! Observation boundary: only launches resolved by executable name through `PATH` create the
+//! marker. A launch that bypasses `PATH` (for example by absolute path) would not be observed
+//! by this probe.
 
 use std::fs;
 use std::path::{Path, PathBuf};

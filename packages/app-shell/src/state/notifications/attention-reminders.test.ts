@@ -525,6 +525,92 @@ describe("attention reminders", () => {
     });
   });
 
+  it.each([
+    {
+      scope: "while",
+      nodeId: "fixer",
+      makeHandlers: loopHandlers,
+    },
+    {
+      scope: "foreach",
+      nodeId: "fix",
+      makeHandlers: iterationHandlers,
+    },
+  ] as const)(
+    "opens a legacy $scope task verdict notification without nodeRunId on the run overview without guessing round or item",
+    async ({ nodeId, makeHandlers }) => {
+      const fact = nodeFact("node_task_blocked", nodeId);
+      const reminder = await remind(
+        {
+          ...fact,
+          target: { kind: "workflow_node", runId: "run-1", nodeId },
+        },
+        makeHandlers(),
+      );
+      expect(reminder?.target).toBe(`node:run-1:${nodeId}`);
+      expect(await reminder!.open(onlyClick)).toBe(true);
+      expect(useRunNodeFocusStore.getState().request).toEqual({
+        runId: "run-1",
+        view: "overview",
+      });
+    },
+  );
+
+  it("deduplicates repeated task-blocked reminders per nodeRunId while notifying a newer retry attempt", async () => {
+    const system: Array<{ target?: string }> = [];
+    const presenter = new ReminderPresenter(
+      {
+        system: async (notification) => {
+          system.push(notification as { target?: string });
+        },
+        inApp: () => undefined,
+        dismiss: () => undefined,
+        onSystemActivated: () => () => undefined,
+      },
+      { isFocused: async () => false, onFocusChanged: () => () => undefined },
+      false,
+    );
+    try {
+      const attempt1 = (await remind(
+        {
+          ...nodeFact("node_task_blocked", "fix"),
+          key: "node_task_blocked:run-1:fix:attempt-1",
+          target: {
+            kind: "workflow_node",
+            runId: "run-1",
+            nodeId: "fix",
+            nodeRunId: "node-run-fix-0",
+          },
+        },
+        iterationHandlers(),
+      ))!;
+      const attempt2 = (await remind(
+        {
+          ...nodeFact("node_task_blocked", "fix"),
+          key: "node_task_blocked:run-1:fix:attempt-2",
+          target: {
+            kind: "workflow_node",
+            runId: "run-1",
+            nodeId: "fix",
+            nodeRunId: "node-run-fix-1",
+          },
+        },
+        iterationHandlers(),
+      ))!;
+
+      await presenter.present(attempt1);
+      await presenter.present(attempt1);
+      expect(system).toHaveLength(1);
+
+      await presenter.present(attempt2);
+      expect(system).toHaveLength(2);
+      expect(attempt1.target).toBe("node:run-1:fix:node-run-fix-0");
+      expect(attempt2.target).toBe("node:run-1:fix:node-run-fix-1");
+    } finally {
+      presenter.dispose();
+    }
+  });
+
   it("presents distinct blocked nodes without leaking verdict content and opens the correct node", async () => {
     const base = handlers();
     const graph = JSON.parse(GRAPH);
