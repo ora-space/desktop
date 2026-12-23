@@ -77,10 +77,12 @@ Package files, journal markers and directory promotes are flushed before the row
 SQLite runs with `synchronous=FULL`, so the only crash window left is "directory exists, row not
 committed", which startup reconciliation repairs by removing unowned packages. Packages that
 cannot be read are kept in place with a per-item warning: a read failure neither aborts
-reconciliation nor deletes a directory that may still hold a package. When the storage root
-itself cannot be inspected, startup diagnoses the root once and leaves catalog rows and
-directories untouched until it becomes reachable again; local writes retry that reconciliation
-behind a gate and are refused while the root stays unreachable. Mutation-time
+reconciliation nor deletes a directory that may still hold a package. A leftover directory that
+cannot be removed is likewise left in place with a per-item warning and retried on the next
+startup while the remaining leftovers are still reclaimed. When the storage root itself
+cannot be inspected, startup diagnoses the root once and leaves catalog rows and directories
+untouched until it becomes reachable again; local writes retry that reconciliation behind a
+gate and are refused while the root stays unreachable. Mutation-time
 directory fsync is a hard error on Unix and best effort on Windows. Startup blocks on this reconciliation before serving requests.
 
 Details are in [`crates/application/src/skill/README.md`](../../crates/application/src/skill/README.md).

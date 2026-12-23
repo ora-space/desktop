@@ -82,14 +82,17 @@ statement, so a slow or network-backed skills root cannot starve unrelated catal
 pool's busy timeout. The cost is that a crash between the promote and the row write leaves a
 recoverable inconsistency on disk rather than an impossible one, which is why every mutation must
 write its journal marker before touching the formal tree and why startup blocks on
-reconciliation before serving requests. Reconciliation tolerates per-item read failures: a
-package that cannot be read is kept in place with a warning, while unrelated leftovers are
-still reclaimed. An unreachable storage root is diagnosed once at startup and left untouched:
-no catalog rows or directories are removed until the root can be inspected again. While that
-reconciliation is deferred, local writes (create, update, delete and import) are refused; the
-first write after the root becomes reachable runs reconciliation under a gate before touching
-packages, so a journal from an interrupted transaction is resolved before a new package can
-take a name it still claims.
+reconciliation before serving requests. Reconciliation tolerates per-item failures: a package
+that cannot be read is kept in place with a warning, and a leftover directory that cannot be
+removed is left in place with a warning and retried on the next startup, while unrelated
+leftovers are still reclaimed. Only directories without a root `SKILL.md` are removed, so a
+partially deleted leftover is still classified as an incomplete leftover on the next startup
+rather than as a package. An unreachable storage root is diagnosed once at startup and left
+untouched: no catalog rows or directories are removed until the root can be inspected again.
+While that reconciliation is deferred, local writes (create, update, delete and import) are
+refused; the first write after the root becomes reachable runs reconciliation under a gate
+before touching packages, so a journal from an interrupted transaction is resolved before a
+new package can take a name it still claims.
 
 ## Invariants
 

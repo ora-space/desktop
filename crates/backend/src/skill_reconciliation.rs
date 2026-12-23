@@ -14,8 +14,10 @@ use thiserror::Error;
 /// Reports startup reconciliation failures that must block backend readiness.
 ///
 /// Missing or incomplete packages stay in the catalog as unavailable and never surface
-/// here. An unreachable storage root is diagnosed and left untouched rather than blocking
-/// startup. Only I/O or repository failures during recovery remain fatal.
+/// here. Unreadable packages and untracked leftovers that cannot be removed are reported
+/// with a per-item warning instead, and an unreachable storage root is diagnosed and left
+/// untouched rather than blocking startup. Only I/O or repository failures outside those
+/// per-item cases remain fatal.
 #[derive(Debug, Error)]
 pub enum SkillStorageReconciliationError {
     #[error("skill storage reconciliation failed: {message}")]
@@ -42,6 +44,15 @@ pub(crate) enum SkillStorageReconciliationOutcome {
 /// without a root `SKILL.md` are removed; untracked complete packages are left in place.
 /// Packages that cannot be read are kept in place with a per-item warning: a read failure
 /// must neither abort reconciliation nor delete a directory that may still hold a package.
+///
+/// A leftover directory that cannot be removed also warns and is left in place while the rest
+/// of the sweep continues, so a locked or partially deleted directory never blocks startup.
+/// Cleanup is retried on every startup instead of quarantining the directory: a directory is
+/// only removed after its root `SKILL.md` was found absent, and deletion cannot create one, so
+/// a partially deleted leftover is always classified as an incomplete leftover again and never
+/// mistaken for a package. A separate quarantine root would add filesystem layout without
+/// making a removal failure (a locked file, a read-only directory) succeed any sooner.
+///
 /// A storage root that cannot be inspected (for example a disconnected network drive) is
 /// diagnosed once and left untouched, so startup can continue and Settings can explain the
 /// root-level failure instead of per-row warnings; the caller then defers recovery through
@@ -148,9 +159,13 @@ fn reconcile_with_storage(
             );
             continue;
         }
-        storage
-            .remove_dir(&skills_root.join(&name))
-            .map_err(operation_failed)?;
+        if let Err(error) = storage.remove_dir(&skills_root.join(&name)) {
+            ora_warn!(
+                message = "failed to remove untracked skill leftover; retrying on the next startup",
+                skill_name = name.clone(),
+                error = error.to_string(),
+            );
+        }
     }
     Ok(SkillStorageReconciliationOutcome::Reconciled)
 }
@@ -587,6 +602,89 @@ mod tests {
     #[cfg(not(any(unix, windows)))]
     fn block_journal_removal(_journal_file: &Path) -> Option<JournalRemovalBlock> {
         None
+    }
+
+    /// Produces a real filesystem removal failure until [`Self::release`] clears it.
+    ///
+    /// The fault comes from the filesystem instead of a fake storage, so the test drives
+    /// production reconciliation end to end. [`Self::pin`] returns `None` when the process
+    /// runs with privileges that ignore the Unix mode bits, such as root.
+    #[cfg(unix)]
+    struct RemovalFailurePin {
+        directory: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl RemovalFailurePin {
+        /// Makes the leftover directory non-writable so unlinking entries inside it fails.
+        fn pin(leftover: &Path) -> Option<Self> {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(leftover, fs::Permissions::from_mode(0o555)).unwrap();
+            if fs::write(leftover.join("probe"), "probe").is_ok() {
+                let _ = fs::remove_file(leftover.join("probe"));
+                let _ = fs::set_permissions(leftover, fs::Permissions::from_mode(0o755));
+                return None;
+            }
+            Some(Self {
+                directory: leftover.to_path_buf(),
+            })
+        }
+
+        /// Makes the leftover writable again so the next startup can remove it.
+        fn release(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for RemovalFailurePin {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    /// Produces a real Windows removal failure until [`Self::release`] ends the holder process.
+    ///
+    /// POSIX can unlink a directory even while another process works inside it, so this fault
+    /// injection is Windows-only: a child process whose working directory sits in the leftover
+    /// makes deleting that directory fail deterministically.
+    #[cfg(windows)]
+    struct RemovalFailurePin {
+        child: Option<std::process::Child>,
+    }
+
+    #[cfg(windows)]
+    impl RemovalFailurePin {
+        /// Pins the leftover's nested directory through a background process's working directory.
+        fn pin(leftover: &Path) -> Option<Self> {
+            let child = std::process::Command::new("cmd")
+                .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+                .current_dir(leftover.join("nested"))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn the directory holder");
+            Some(Self { child: Some(child) })
+        }
+
+        /// Terminates the holder process tree so the next startup can remove the leftover.
+        fn release(&mut self) {
+            if let Some(mut child) = self.child.take() {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &child.id().to_string()])
+                    .output();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for RemovalFailurePin {
+        fn drop(&mut self) {
+            self.release();
+        }
     }
 
     #[test]
@@ -1160,6 +1258,57 @@ mod tests {
         reconcile_skill_storage(&pool(&temp.path().join("ora.sqlite3")), &skills_root).unwrap();
 
         assert!(!skills_root.join("orphan").exists());
+    }
+
+    /// Verifies a failing leftover removal warns, leaves other leftovers removable, and is retried.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn keeps_unremovable_leftover_and_retries_on_the_next_startup() {
+        let (exercised, logged) = ora_logging::capture_trace_logging(|| {
+            let temp = TempDir::new().unwrap();
+            let skills_root = temp.path().join("atoms").join("skills");
+            let database_path = temp.path().join("ora.sqlite3");
+            let stuck = skills_root.join("a-stuck");
+            fs::create_dir_all(stuck.join("nested")).unwrap();
+            fs::write(stuck.join("nested").join("note.md"), "partial").unwrap();
+            fs::create_dir_all(skills_root.join("z-orphan")).unwrap();
+
+            let pinned = RemovalFailurePin::pin(&stuck);
+            let first = reconcile_skill_storage(&pool(&database_path), &skills_root);
+            assert!(
+                first.is_ok(),
+                "a leftover removal failure must not abort reconciliation"
+            );
+            assert!(
+                !skills_root.join("z-orphan").exists(),
+                "other leftovers must still be removed"
+            );
+            let Some(mut pinned) = pinned else {
+                // A privileged process ignored the mode bits, so no removal fault was produced.
+                return false;
+            };
+            assert!(
+                stuck.is_dir(),
+                "the leftover stays in place while removal fails"
+            );
+            pinned.release();
+
+            reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap();
+
+            assert!(
+                !stuck.exists(),
+                "the next startup must retry and remove the leftover"
+            );
+            true
+        });
+
+        if exercised {
+            assert!(
+                logged.contains("failed to remove untracked skill leftover"),
+                "{logged}"
+            );
+            assert!(logged.contains("a-stuck"), "{logged}");
+        }
     }
 
     #[test]
