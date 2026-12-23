@@ -153,9 +153,11 @@ fn scoped_repeated_boot_sweep_preserves_position_and_allows_retry() {
 
         // Repeated boot sweeps + production startup reconcile must keep the parked row Pending
         // at the same position without advancing or duplicating attempts.
+        let worker_dispatches = h.dispatched("worker");
         for ts in [120, 130] {
             sweep_one_run(&repo, &h.run_id, ts).unwrap();
             h.engine.resume(&h.run_id).unwrap();
+            assert_eq!(h.dispatched("worker"), worker_dispatches);
             assert_eq!(h.run().status, WorkflowRunStatus::Running);
             let row = repo.find_node_run_by_id(&second.id).unwrap().unwrap();
             assert_eq!(row.status, WorkflowNodeStatus::Pending);
@@ -446,8 +448,11 @@ fn scoped_cancel_and_external_failure_in_both_orders_preserve_evidence() {
                 (WorkflowRunStatus::Failed, WorkflowNodeStatus::Failed)
             };
             assert_eq!(h.run().status, run_status);
-            repo.park_node_run(&w.id, &park_payload("late-cand", evidence.clone()), 110)
-                .unwrap();
+            assert_eq!(
+                repo.park_node_run(&w.id, &park_payload("late-cand", evidence.clone()), 110)
+                    .unwrap(),
+                ora_application::AdvanceWorkflowRunResult::Advanced
+            );
             let w_after = repo.find_node_run_by_id(&w.id).unwrap().unwrap();
             assert_eq!(w_after.status, node_status);
             assert_eq!(h.run().status, run_status);
