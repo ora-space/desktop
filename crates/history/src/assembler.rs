@@ -38,6 +38,8 @@ struct PendingTool {
     call: ToolCall,
     written: bool,
     timing: Option<ToolCallTiming>,
+    /// The call is not over, and its end will be known even if it comes after the turn.
+    outlives_turn: bool,
 }
 
 /// Turns one session's live ACP update stream into settled history records.
@@ -60,6 +62,8 @@ pub struct HistoryAssembler {
     last_retry_seq: Option<u32>,
     texts: Vec<PendingText>,
     tools: Vec<PendingTool>,
+    /// Calls of earlier turns whose end is still to come.
+    outliving: Vec<PendingTool>,
     plans: Vec<(u32, Plan)>,
 }
 
@@ -71,6 +75,7 @@ impl HistoryAssembler {
             last_retry_seq: None,
             texts: Vec::new(),
             tools: Vec::new(),
+            outliving: Vec::new(),
             plans: Vec::new(),
         }
     }
@@ -132,6 +137,36 @@ impl HistoryAssembler {
         }
     }
 
+    /// Keeps an unfinished call open beyond its turn, for [`Self::push_late_update`].
+    pub fn outlive_turn(&mut self, tool_call_id: &ToolCallId) {
+        if let Some(index) = self.tool_index(tool_call_id) {
+            self.tools[index].outlives_turn = true;
+        }
+    }
+
+    /// Applies what became known about a call after its turn, at the call's own place. Nothing is
+    /// recorded for a call that was not kept open.
+    pub fn push_late_update(&mut self, update: &ToolCallUpdate) -> Vec<AssembledRecord> {
+        let Some(index) = self
+            .outliving
+            .iter()
+            .position(|tool| tool.call.tool_call_id == update.tool_call_id)
+        else {
+            return Vec::new();
+        };
+        let tool = &mut self.outliving[index];
+        // The turn's end is not the call's, and nobody measured that one.
+        let timing = tool.timing.take().map(|timing| ToolCallTiming {
+            duration_ms: None,
+            ..timing
+        });
+        let records = tool.apply(update, timing);
+        if !tool.outlives_turn {
+            self.outliving.swap_remove(index);
+        }
+        records
+    }
+
     /// Shares update assembly while keeping timing an explicit tool-only API at call sites.
     fn push_update_inner(
         &mut self,
@@ -176,7 +211,8 @@ impl HistoryAssembler {
     ) -> Vec<AssembledRecord> {
         let retried = self.last_retry_seq.take().is_some();
         let mut records = self.flush_attempt(stop_reason, retried);
-        self.tools.clear();
+        self.outliving
+            .extend(self.tools.drain(..).filter(|tool| tool.outlives_turn));
         records.push(AssembledRecord {
             seq: self.take_seq(),
             record: HistoryRecord::TurnEnded {
@@ -342,20 +378,11 @@ impl HistoryAssembler {
         update: &ToolCallUpdate,
         timing: Option<ToolCallTiming>,
     ) -> Vec<AssembledRecord> {
+        if let Some(index) = self.tool_index(&update.tool_call_id) {
+            return self.tools[index].apply(update, timing);
+        }
         let mut incoming_meta = update.meta.clone();
         strip_turn_end_settled_marker(&mut incoming_meta);
-        if let Some(index) = self.tool_index(&update.tool_call_id) {
-            let pending = &mut self.tools[index];
-            pending.call.update(update.fields.clone());
-            retain_tool_metadata(&mut pending.call.meta, incoming_meta.as_ref());
-            if update.fields.status.is_some() {
-                strip_turn_end_settled_marker(&mut pending.call.meta);
-            }
-            if timing.is_some() {
-                pending.timing = timing;
-            }
-            return pending.settle();
-        }
         // An update for a call Ora never saw start still belongs to the timeline;
         // ACP only guarantees the title on the opening notification.
         let mut call = ToolCall::new(update.tool_call_id.clone(), "Tool call");
@@ -377,6 +404,7 @@ impl HistoryAssembler {
             call,
             written: false,
             timing,
+            outlives_turn: false,
         };
         records.extend(pending.settle());
         self.tools.push(pending);
@@ -447,17 +475,40 @@ impl HistoryAssembler {
 }
 
 impl PendingTool {
+    /// Merges one partial update into this call.
+    fn apply(
+        &mut self,
+        update: &ToolCallUpdate,
+        timing: Option<ToolCallTiming>,
+    ) -> Vec<AssembledRecord> {
+        let mut incoming_meta = update.meta.clone();
+        strip_turn_end_settled_marker(&mut incoming_meta);
+        self.call.update(update.fields.clone());
+        retain_tool_metadata(&mut self.call.meta, incoming_meta.as_ref());
+        if update.fields.status.is_some() {
+            strip_turn_end_settled_marker(&mut self.call.meta);
+        }
+        if timing.is_some() {
+            self.timing = timing;
+        }
+        self.outlives_turn &= !self.is_over();
+        self.settle()
+    }
+
+    fn is_over(&self) -> bool {
+        matches!(
+            self.call.status,
+            ToolCallStatus::Completed | ToolCallStatus::Failed
+        )
+    }
+
     /// Emits this call when it has reached, or already passed, a terminal status.
     ///
     /// Re-emitting an already written call is deliberate: the file would otherwise
     /// keep a snapshot the conversation has moved past, and readers resolve the
     /// duplicate by keeping the last record for the position.
     fn settle(&mut self) -> Vec<AssembledRecord> {
-        let terminal = matches!(
-            self.call.status,
-            ToolCallStatus::Completed | ToolCallStatus::Failed
-        );
-        if !terminal && !self.written {
+        if !self.is_over() && !self.written {
             return Vec::new();
         }
         self.written = true;
@@ -491,7 +542,8 @@ impl PendingTool {
         // A projected child may outlive the parent prompt. Only its own terminal update proves
         // completion. Cleared or invalid sources follow the ordinary parent-stream rules.
         let projected = child_source_id(self.call.meta.as_ref()).is_some();
-        if unfinished && !preserve_tool_status && !projected && stop_reason == StopReason::EndTurn {
+        let goes_on = projected || self.outlives_turn;
+        if unfinished && !preserve_tool_status && !goes_on && stop_reason == StopReason::EndTurn {
             self.call.status = ToolCallStatus::Completed;
             self.call
                 .meta

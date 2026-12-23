@@ -57,7 +57,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             events,
             PromptAttempt::initial(),
         )
-        .await
+        .await;
+        self.host_tools.calls.end_turn();
     }
 
     /// Runs one prompt attempt; a stale restored session can rebuild and call this again once.
