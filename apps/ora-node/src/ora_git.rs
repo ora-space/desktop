@@ -40,6 +40,11 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 /// running Git, so a peer that stops reading holds only a bounded number of replies.
 const MAX_PENDING_REPLIES: usize = 4;
 
+/// How long a request waits for a reply permit when all of them are held, so the task writing a
+/// reply the client has just read can return its permit before the next request is judged
+/// overloaded.
+const REPLY_PERMIT_HANDOFF_TIMEOUT: Duration = Duration::from_millis(100);
+
 /// How long [`OraGitSocket::close`] waits for accepted replies to finish being written.
 /// Connections still writing when it passes are closed when the socket is dropped, abandoning
 /// the rest of their replies.
@@ -90,8 +95,10 @@ impl OraGitSocket {
     /// checkout or the Git Server once the session is recorded as ended and delivery may start.
     /// Holding the slot only turns new requests away from Git; replies already accepted are
     /// waited for by taking back every reply permit, even though their Git has released the slot.
-    /// The wait for a request's Git is bounded by its Git Server time limit, and the wait for
-    /// accepted replies to be written by [`CLOSE_REPLY_WRITE_TIMEOUT`]. Connections still writing
+    /// The wait for a request's Git can be much longer than its Git Server time limit: it may
+    /// first wait for the `git` lock shared across sessions, whose holder retries up to three
+    /// times. Once the slot has been drained, accepted replies are waited for by taking back
+    /// every reply permit for at most [`CLOSE_REPLY_WRITE_TIMEOUT`]. Connections still writing
     /// when that deadline passes are aborted when the socket is dropped, abandoning the rest of
     /// their replies; the slot was drained first, so no blocking Git work remains.
     pub(crate) async fn close(self) {
@@ -352,22 +359,31 @@ where
             .validate()
             .map_err(|message| (ErrorCode::Usage, message))?;
         // The reply permit is taken before the slot so the unwritten-reply capacity is checked
-        // even when the slot is free; a closing socket's peers learn the session ended instead of
-        // either limit.
-        let Ok(reply) = Arc::clone(&self.replies).try_acquire_owned() else {
-            if !self.running.load(Ordering::SeqCst) {
-                return Err(no_session());
+        // even when the slot is free. Waiting briefly lets a sequential request wait out the
+        // handoff of the permit from a reply the client has just read, instead of failing as
+        // overloaded. A closing or ended session answers `no_session` even at full capacity.
+        let reply = match tokio::time::timeout(
+            REPLY_PERMIT_HANDOFF_TIMEOUT,
+            Arc::clone(&self.replies).acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(_)) | Err(_) => {
+                if !self.session_running() {
+                    return Err(no_session());
+                }
+                return Err((
+                    ErrorCode::Overloaded,
+                    "this session already has the most accepted replies that are not yet written"
+                        .to_owned(),
+                ));
             }
-            return Err((
-                ErrorCode::Overloaded,
-                "this session already has the most accepted replies that are not yet written"
-                    .to_owned(),
-            ));
         };
         // A closing socket holds the slot too; its waiting peers learn the session ended.
         let Ok(slot) = Arc::clone(&self.slot).try_acquire_owned() else {
             drop(reply);
-            if !self.running.load(Ordering::SeqCst) {
+            if !self.session_running() {
                 return Err(no_session());
             }
             return Err((
@@ -382,15 +398,7 @@ where
         let finished = tokio::task::spawn_blocking(move || {
             // Running means the socket is open, the Node is not stopping, and the ledger has
             // neither an end nor a requested end for the session.
-            let running = || {
-                serving.running.load(Ordering::SeqCst)
-                    && !serving.service.shutdown.requested()
-                    && serving
-                        .service
-                        .ledger
-                        .session_running(&serving.session.execution)
-                        .unwrap_or(false)
-            };
+            let running = || serving.session_running();
             // The lock only serializes Git; a poisoned one still holds usable runners.
             let git = serving
                 .service
@@ -413,6 +421,24 @@ where
             }
             Err(_) => Err((ErrorCode::Internal, "the request stopped".to_owned())),
         }
+    }
+}
+
+impl<R, N> Serving<R, N>
+where
+    R: GitRunner + Send + 'static,
+    N: GitRunner + Send + 'static,
+{
+    /// Whether the session still runs: the socket is open, the Node is not stopping, and the
+    /// ledger has neither an end nor a requested end for the session.
+    fn session_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+            && !self.service.shutdown.requested()
+            && self
+                .service
+                .ledger
+                .session_running(&self.session.execution)
+                .unwrap_or(false)
     }
 }
 
