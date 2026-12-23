@@ -144,6 +144,7 @@ export const skillTranslations = {
     "settings.skills.importPluginNameInvalid":
       "请输入合法且未被本批次或已安装技能使用的新名称。",
     "settings.skills.importStatus.invalid": "无效",
+    "settings.skills.importStatus.unreadable": "读取失败",
     "settings.skills.importStatus.imported": "已导入",
     "settings.skills.importStatus.overwritten": "已覆盖",
     "settings.skills.importStatus.skipped": "已跳过",
@@ -167,6 +168,8 @@ export const skillTranslations = {
     "settings.skills.importReason.decision_missing":
       "同名技能尚未选择跳过或覆盖。",
     "settings.skills.importReason.skill_storage_error": "无法写入技能文件。",
+    "settings.skills.importReason.existing_package_unreadable":
+      "同名技能包无法读取，恢复可读后再试。",
     "settings.skills.importReason.skill_repository_error": "无法保存技能记录。",
     "settings.skills.importReason.skill_name_invalid": "技能名称无效。",
     "settings.skills.importReason.stale_conflict":
@@ -335,6 +338,7 @@ export const skillTranslations = {
     "settings.skills.importPluginNameInvalid":
       "Enter a valid new name not used in this batch or by an installed Skill.",
     "settings.skills.importStatus.invalid": "Invalid",
+    "settings.skills.importStatus.unreadable": "Read failed",
     "settings.skills.importStatus.imported": "Imported",
     "settings.skills.importStatus.overwritten": "Overwritten",
     "settings.skills.importStatus.skipped": "Skipped",
@@ -361,6 +365,8 @@ export const skillTranslations = {
       "Choose skip or overwrite for the existing skill.",
     "settings.skills.importReason.skill_storage_error":
       "The skill files could not be written.",
+    "settings.skills.importReason.existing_package_unreadable":
+      "The existing skill package for this name could not be read. Make it readable and try again.",
     "settings.skills.importReason.skill_repository_error":
       "The skill record could not be saved.",
     "settings.skills.importReason.skill_name_invalid":

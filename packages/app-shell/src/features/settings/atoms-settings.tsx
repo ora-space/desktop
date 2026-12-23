@@ -1335,7 +1335,9 @@ export function SkillImportDialog({
         );
   const restoreMissing = restoreName !== null && restoreCandidate === undefined;
   const restoreBlocked =
-    restoreMissing || restoreCandidate?.status === "invalid";
+    restoreMissing ||
+    restoreCandidate?.status === "invalid" ||
+    restoreCandidate?.status === "unreadable";
 
   useEffect(() => {
     if (!open || session?.status !== "committing") return undefined;
@@ -1579,10 +1581,13 @@ export function SkillImportDialog({
                 const status =
                   result?.status ??
                   (isPrepared ? candidate.status : "committing");
+                const previewFailure =
+                  candidate.status === "invalid" ||
+                  candidate.status === "unreadable";
                 const reason =
                   result !== undefined
                     ? localizeSkillImportResultReason(result, t)
-                    : candidate.status === "invalid"
+                    : previewFailure
                       ? localizeSkillImportReason(candidate.errorCode, t)
                       : null;
                 const offersDecision =
@@ -1647,7 +1652,7 @@ export function SkillImportDialog({
                       <span
                         className={cn(
                           "shrink-0 text-xs",
-                          reason !== null || candidate.status === "invalid"
+                          reason !== null || previewFailure
                             ? "text-destructive"
                             : "text-muted-foreground",
                         )}
@@ -1704,7 +1709,7 @@ export function SkillImportDialog({
                     </div>
                     {isPrepared && candidate.pluginMatches.length > 0 && (
                       <p className="text-xs text-muted-foreground">
-                        {offersDecision
+                        {offersDecision || candidate.status === "unreadable"
                           ? t("settings.skills.importAlsoPlugin", {
                               plugins: candidate.pluginMatches
                                 .map((plugin) =>

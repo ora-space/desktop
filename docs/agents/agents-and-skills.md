@@ -44,7 +44,9 @@ restart behavior and security boundaries.
   keeps a retry action so the user does not have to reopen Settings. Creating, importing or
   updating a Skill with the same name as an `unknown` row is refused until that package can be
   read again, so a read failure is never repaired by overwriting a package that may still hold
-  content. The storage root has its own reachability check: a root that cannot be inspected
+  content. An import preview records a candidate with such a same-name package as `unreadable`
+  with a reason while previewing the other candidates; committing that candidate reports a
+  failure without touching the package. The storage root has its own reachability check: a root that cannot be inspected
   (for example a disconnected network drive) is diagnosed in the startup log, reported as
   `storageRootReachable: false` in the Skills list, and shown as a storage-folder warning in
   Settings instead of being treated as an empty directory or counted as individual package
@@ -94,9 +96,13 @@ Skill import is a two-phase session over one folder tree or one archive (`.zip`,
    storage.
 2. `getSkillImport` previews every candidate as `ready`, `conflict` (same name as a usable local
    Skill, offering `skip` or `overwrite`), `plugin_conflict` (same name only in installed plugins,
-   offering `skip`, `import_local`, or `rename`), or `invalid`. The preview reports the content
-   digest comparison for each same-name plugin and recommends skipping plugin-only conflicts.
-   Candidates matching both sources belong to the local conflict section.
+   offering `skip`, `import_local`, or `rename`), `invalid`, or `unreadable` (an existing same-name
+   package could not be read; the candidate carries a reason while the rest still preview). The
+   preview reports the content digest comparison for each same-name plugin and recommends skipping
+   plugin-only conflicts. Candidates matching both sources belong to the local conflict section.
+   A candidate whose same-name local package is unreadable stays `unreadable` even when the name
+   also matches installed plugins; the preview lists those plugin names without recommending a
+   skip.
 3. `commitSkillImport` requires a decision for every conflict in its own section, freezes the
    decisions and imports in the background in stable path order. Plugin-set or digest drift for
    plugin-only conflicts, newly installed same-name plugins for ready candidates, and occupied
@@ -104,7 +110,8 @@ Skill import is a two-phase session over one folder tree or one archive (`.zip`,
    plugin name ownership atomically with the local catalog write, rolling back promoted files if a
    plugin claimed the name after the earlier check. A renamed import updates the Skill name
    in its stored `SKILL.md`. Each Skill is promoted atomically with its row, and one
-   failure never rolls back its siblings. An accepted commit cannot be cancelled; retrying with the
+   failure never rolls back its siblings; an `unreadable` candidate fails without touching its
+   package. An accepted commit cannot be cancelled; retrying with the
    same decisions replays the stored results.
 4. `cancelSkillImport` ends a session that has not committed.
 
