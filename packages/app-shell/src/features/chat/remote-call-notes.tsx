@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { IconDeviceLaptop, IconServer } from "@tabler/icons-react";
 import type { ChatToolCall } from "@ora/chat";
-import type { RemoteCall, RemoteCommandEnd } from "@ora/contracts";
+import type { RemoteCall } from "@ora/contracts";
+import { useOperationNotes } from "./operation-notes";
 import { isLocalCall, remoteCall } from "./remote-call";
 
 const NOTE_CLASS =
@@ -66,48 +67,8 @@ export function CallStatus({
 
 function useOutcomeNotes(call: RemoteCall | undefined): string[] {
   const { t } = useTranslation();
-  if (call === undefined) return [];
-  if (call.refusal !== null)
-    return [t(`chat.remoteCall.refusal.${call.refusal}`)];
-  const { operation } = call;
-  if (operation === null) return [];
-  const notes: string[] = [];
-  const { state, subject } = operation;
-  const end = (value: RemoteCommandEnd) =>
-    value.kind === "code"
-      ? t("chat.remoteCall.exitCode", { code: value.value })
-      : t("chat.remoteCall.signal", { signal: value.value });
-  if (subject.kind === "command" && subject.background)
-    notes.push(t("chat.remoteCall.background"));
-  switch (state.kind) {
-    case "sent":
-    case "running":
-      if (operation.stop?.pending)
-        notes.push(t("chat.remoteCall.stopRequested"));
-      break;
-    case "exited":
-      if (state.end.kind !== "code" || state.end.value !== 0)
-        notes.push(end(state.end));
-      break;
-    case "stopped":
-      notes.push(t(`chat.remoteCall.stopped.${state.reason}`));
-      break;
-    case "written":
-      if (state.outsideProject) notes.push(t("chat.remoteCall.outsideProject"));
-      break;
-    case "notExecuted":
-      notes.push(
-        state.detail === null
-          ? t("chat.remoteCall.neverArrived")
-          : t("chat.remoteCall.refusal.rejected"),
-      );
-      break;
-    case "unknown":
-      break;
-  }
-  if (operation.processes.length > 0 && operation.finishedAt !== null)
-    notes.push(
-      t("chat.remoteCall.leftProcesses", { count: operation.processes.length }),
-    );
-  return notes;
+  const notes = useOperationNotes(call?.operation ?? null);
+  return call == null || call.refusal === null
+    ? notes
+    : [t(`chat.remoteCall.refusal.${call.refusal}`)];
 }

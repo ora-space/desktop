@@ -2,7 +2,7 @@ import type { ChatToolCall, ChatToolCallStatus, ChatTurnItem } from "@ora/chat";
 import type { RemoteCall, RemoteOperation } from "@ora/contracts";
 
 /** Written by the backend, see `REMOTE_CALL_META_KEY` and `LOCAL_CALL_META_KEY` there. */
-const REMOTE_CALL_KEY = "ora/remote-call";
+export const REMOTE_CALL_KEY = "ora/remote-call";
 const LOCAL_CALL_KEY = "ora/local-call";
 
 /** What Ora itself did on a server for this call, if it was one of Ora's tools. */

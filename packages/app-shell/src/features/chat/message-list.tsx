@@ -31,12 +31,15 @@ import {
   ChatLinkContext,
   type ChatLinkContextValue,
 } from "./chat-link/context";
+import { OperationNavigation } from "./operation-notes";
+import { isWrittenByUser } from "./latest-operations";
 import { MessageListRowView } from "./message-list-row";
 import {
   buildMessageListRows,
   estimateMessageListRowSize,
   MESSAGE_LIST_VIRTUALIZE_MIN_ROWS,
   rowIndexForAnchor,
+  rowIndexForOperation,
 } from "./message-list-rows";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { SessionSetupPresentation } from "./session-setup";
@@ -110,7 +113,9 @@ export function MessageList({
       ? null
       : `${lastTurn.id}:${lastTurn.items.length === 0 && lastTurn.status === "streaming" ? "user" : "response"}`;
   const lastItem = lastTurn?.items.at(-1);
-  const lastUserMessageId = lastTurn?.userMessage.id;
+  // A turn that Ora begins must not take a reader away from what they are reading.
+  const userTurns = turns.filter(isWrittenByUser);
+  const lastUserMessageId = userTurns.at(-1)?.userMessage.id;
   // Hide the running indicator while the answer itself is streaming: the growing
   // text already shows the agent is live, so a second "working" line under it
   // just reads as noise. It returns for thoughts, tool calls, and the waits between.
@@ -175,7 +180,7 @@ export function MessageList({
   const navigation = useConversationNavigation({
     scrollRef,
     contentRef,
-    followTailKey: `${turns.length}:${lastUserMessageId ?? ""}`,
+    followTailKey: `${userTurns.length}:${lastUserMessageId ?? ""}`,
     lastAnchorId,
     ensureAnchorMounted,
   });
@@ -200,6 +205,17 @@ export function MessageList({
     return () =>
       transcript.removeEventListener(SESSION_CHILD_NAVIGATION, locate);
   }, [rows, pauseFollowing]);
+
+  const [operationRow, setOperationRow] = useState<string>();
+  const navigateToOperation = useCallback(
+    (operationId: string) => {
+      const row = rows[rowIndexForOperation(rows, turns, operationId)];
+      if (row === undefined) return;
+      pauseFollowing();
+      setOperationRow(row.key);
+    },
+    [pauseFollowing, rows, turns],
+  );
 
   // Wait for a windowed row to mount before focusing its existing expandable tree.
   const virtualRows = virtualizer.getVirtualItems();
@@ -226,6 +242,26 @@ export function MessageList({
       if (index >= 0) virtualizer.scrollToIndex(index, { align: "center" });
     }
   }, [childTarget, windowed, rows, virtualizer, virtualRows]);
+
+  useLayoutEffect(() => {
+    if (operationRow === undefined) return;
+    const target = Array.from(
+      contentRef.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [],
+    ).find((node) => node.dataset.row === operationRow);
+    if (target) {
+      target.scrollIntoView?.({ block: "center" });
+      const frame = requestAnimationFrame(() => {
+        target
+          .querySelector<HTMLElement>("button")
+          ?.focus({ preventScroll: true });
+        setOperationRow(undefined);
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (!windowed) return;
+    const index = rows.findIndex((row) => row.key === operationRow);
+    if (index >= 0) virtualizer.scrollToIndex(index, { align: "center" });
+  }, [operationRow, windowed, rows, virtualizer, virtualRows]);
 
   const chatLinkForTurn = useCallback(
     (turnIndex: number): ChatLinkContextValue | null => {
@@ -356,7 +392,9 @@ export function MessageList({
                   : undefined
               }
             >
-              {renderedRows}
+              <OperationNavigation.Provider value={navigateToOperation}>
+                {renderedRows}
+              </OperationNavigation.Provider>
             </div>
           </TextEditContextMenu>
         </div>

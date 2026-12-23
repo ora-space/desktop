@@ -33,6 +33,7 @@ import { refreshWorkspaceReview } from "../../state/data/workspace-review";
 import { refreshWorkspaceDirectories } from "../../state/data/workspace";
 import { describeChatError } from "../../i18n/contract-error";
 import { useContractsClient } from "../../contracts-client-context";
+import { stopRemoteTurn } from "./stop-remote-turn";
 import { useUiStore } from "../../state/stores/ui-store";
 import {
   chatSurfaceTargetKey,
@@ -851,7 +852,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
                 setPendingSend(null);
                 return;
               }
-              chatStore.getState().stopGeneration(selection.sessionId ?? "");
+              const { sessionId } = selection;
+              if (remote !== null && sessionId !== null)
+                void stopRemoteTurn(client, chatStore, sessionId);
+              else chatStore.getState().stopGeneration(sessionId ?? "");
             }}
             onRespondToPermission={(permissionRequestId, optionId) => {
               if (session) {

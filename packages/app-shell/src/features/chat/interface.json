@@ -21,6 +21,10 @@
       "exports": ["expandPromptRoleTokens"],
       "purpose": "Both prompt submission surfaces must expand the same role references."
     },
+    "./latest-operations": {
+      "exports": ["isWrittenByUser", "withLatestOperations"],
+      "purpose": "Workspace knows the session's operations on a server and passes conversations whose cards are up to date."
+    },
     "./markdown-message": {
       "exports": ["MarkdownDocument"],
       "purpose": "Plugin README uses the same safe document renderer as conversation content."

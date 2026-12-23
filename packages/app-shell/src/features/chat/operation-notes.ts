@@ -1,0 +1,53 @@
+import { createContext } from "react";
+import { useTranslation } from "react-i18next";
+import type { RemoteCommandEnd, RemoteOperation } from "@ora/contracts";
+
+/** Shows the card of an operation. Null where the conversation cannot be moved. */
+export const OperationNavigation = createContext<
+  ((operationId: string) => void) | null
+>(null);
+
+/** What is worth saying about an operation next to how far it got. */
+export function useOperationNotes(operation: RemoteOperation | null): string[] {
+  const { t } = useTranslation();
+  if (operation === null) return [];
+  const notes: string[] = [];
+  const { state, subject } = operation;
+  const end = (value: RemoteCommandEnd) =>
+    value.kind === "code"
+      ? t("chat.remoteCall.exitCode", { code: value.value })
+      : t("chat.remoteCall.signal", { signal: value.value });
+  if (subject.kind === "command" && subject.background)
+    notes.push(t("chat.remoteCall.background"));
+  switch (state.kind) {
+    case "sent":
+    case "running":
+      if (operation.stop?.pending)
+        notes.push(t("chat.remoteCall.stopRequested"));
+      break;
+    case "exited":
+      if (state.end.kind !== "code" || state.end.value !== 0)
+        notes.push(end(state.end));
+      break;
+    case "stopped":
+      notes.push(t(`chat.remoteCall.stopped.${state.reason}`));
+      break;
+    case "written":
+      if (state.outsideProject) notes.push(t("chat.remoteCall.outsideProject"));
+      break;
+    case "notExecuted":
+      notes.push(
+        state.detail === null
+          ? t("chat.remoteCall.neverArrived")
+          : t("chat.remoteCall.refusal.rejected"),
+      );
+      break;
+    case "unknown":
+      break;
+  }
+  if (operation.processes.length > 0 && operation.finishedAt !== null)
+    notes.push(
+      t("chat.remoteCall.leftProcesses", { count: operation.processes.length }),
+    );
+  return notes;
+}

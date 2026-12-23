@@ -1,4 +1,10 @@
-import type { ChatModelChange, ChatTurn, ChatTurnRetry } from "@ora/chat";
+import type {
+  ChatModelChange,
+  ChatToolCall,
+  ChatTurn,
+  ChatTurnRetry,
+} from "@ora/chat";
+import { remoteCall } from "./remote-call";
 import { buildTurnDisplayItems } from "./turn-item-grouping";
 import type { SessionSetupPresentation } from "./session-setup";
 
@@ -166,6 +172,35 @@ export function rowIndexForAnchor(
         row.type === "turnMeta") &&
       row.turnIndex === turnIndex,
   );
+}
+
+/** Finds the row with the card of an operation on a server. */
+export function rowIndexForOperation(
+  rows: MessageListRow[],
+  turns: ChatTurn[],
+  operationId: string,
+): number {
+  const holdsCard = (item: object): boolean =>
+    "kind" in item && item.kind === "toolCall"
+      ? remoteCall(item as ChatToolCall)?.operation?.id === operationId
+      : [...nested(item, "items"), ...nested(item, "tools")].some(holdsCard);
+  return rows.findIndex((row) => {
+    if (row.type !== "display" && row.type !== "activityAtom") return false;
+    const turn = turns[row.turnIndex]!;
+    const item = buildTurnDisplayItems(turn.items, turn.status)[
+      row.displayIndex
+    ];
+    if (item === undefined) return false;
+    if (row.type === "display") return holdsCard(item);
+    return (
+      item.kind === "activityPhase" && holdsCard(item.items[row.atomIndex]!)
+    );
+  });
+}
+
+function nested(item: object, key: "items" | "tools"): object[] {
+  const value = (item as Record<string, unknown>)[key];
+  return Array.isArray(value) ? (value as object[]) : [];
 }
 
 /** Placeholder heights until `measureElement` replaces them with the real card size. */
