@@ -122,7 +122,7 @@ fn assert_unavailable_start_retries(criteria: Option<&str>) {
             agent_directories: crate::workspace::AgentDirectories::new(
                 temp.path().join("remote-agent-directories"),
             ),
-            remote_agents: crate::remote_agent::RemoteAgents::new(pool.clone()),
+            remote_agents: crate::remote_agent::RemoteAgents::unattached(pool.clone()),
             sessions_root: temp.path().join("sessions"),
             scheduler: scheduler.clone(),
             app_events: events.publisher(),

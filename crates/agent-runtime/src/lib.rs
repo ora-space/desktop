@@ -79,7 +79,7 @@ pub use host::{
     SkillCatalogSource, WorkspaceDirectory,
 };
 pub use host_calls::{HostCall, HostCallSink, HostToolNames};
-pub use host_tools::{HostTools, NoHostTools};
+pub use host_tools::{HostNews, HostTools, NoHostTools, TurnOrigin};
 pub use mcp_resolver::{
     EligibleMcpMember, InstalledMcpCandidate, McpConfigurationEligibility, SessionMcpCatalog,
     SessionMcpConfigurationSource, SessionMcpError, SessionMcpErrorCode, effective_members,

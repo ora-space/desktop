@@ -44,7 +44,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             end_report.record(PromptEndCause::StreamDropped);
             return;
         }
-        let _turn = self.host_tools.begin_turn(&self.session.id, &end_report);
+        let _turn = self
+            .host_tools
+            .begin_turn(&self.session.id, record_prompt.origin, &end_report);
         self.run_prompt_attempt(
             operation_id,
             turn_id,
@@ -164,13 +166,26 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             Some(prompt) => prompt,
             None => prompt_for_agent(self, &prompt),
         };
-        let recorded = record_prompt.blocks.as_deref().unwrap_or(&prompt);
+        // Asked before the news: a new context has to hear again what an earlier one knew.
+        let introduction = self.host_tools.introduction(&self.session.id).await;
+        let news = self.host_tools.news(&self.session.id).await;
+        if prompt.is_empty() && news.is_none() {
+            end_report.record(PromptEndCause::Unknown);
+            let _ = events.try_send(Err(crate::support::nothing_to_send()));
+            self.channel = Some(channel);
+            followers.finish(StopReason::Cancelled);
+            return;
+        }
+        let mut recorded = record_prompt.blocks.as_ref().unwrap_or(&prompt).clone();
+        recorded.extend(news.iter().flat_map(|news| news.recorded.clone()));
         let stopped_recording = if attempt.skip_record {
             false
         } else {
             let outcome = match record_prompt.message_id.clone() {
-                Some(message_id) => self.recorder.record_identified_prompt(recorded, message_id),
-                None => self.recorder.record_prompt(recorded),
+                Some(message_id) => self
+                    .recorder
+                    .record_identified_prompt(&recorded, message_id),
+                None => self.recorder.record_prompt(&recorded),
             };
             let stopped = matches!(outcome, RecordOutcome::JustFailed { .. });
             self.settle_record(outcome);
@@ -191,44 +206,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             self.finish_unsent_prompt(channel, &end_report, &events, &mut followers);
             return;
         }
-        let (blocks, catalog_commit) = match self
-            .skill_catalog
-            .skill_catalog(&self.session.workspace_id)
-        {
-            Ok(current_skills) => {
-                let skill_injection = crate::skill_catalog::prepare_skill_catalog_injection(
-                    self.announced_skills.as_ref(),
-                    &current_skills,
-                );
-                let blocks = crate::skill_catalog::quote_handoff_skill_mentions(
-                    blocks,
-                    &current_skills.entries,
-                    prefix_len,
-                );
-                let blocks = match &skill_injection {
-                    Some(injection) => crate::skill_catalog::insert_catalog_block(
-                        blocks,
-                        injection.block_text.clone(),
-                        prefix_len,
-                    ),
-                    None => blocks,
-                };
-                (blocks, Some(skill_injection))
-            }
-            Err(error) => {
-                ora_warn!(
-                    session_id = %self.session.id,
-                    workspace_id = %self.session.workspace_id,
-                    error = %error,
-                    "failed to read skill catalog for prompt; skipping catalog injection for this turn",
-                );
-                (blocks, None)
-            }
-        };
-        let blocks = match self.host_tools.introduction(&self.session.id).await {
-            Some(text) => crate::skill_catalog::insert_catalog_block(blocks, text, prefix_len),
-            None => blocks,
-        };
+        if !attempt.skip_record {
+            self.show_news(news.as_ref(), &channel, &mut followers, &events);
+        }
+        let (blocks, catalog_commit) =
+            self.complete_message(blocks, prefix_len, introduction, news.map(|news| news.text));
         let agent_session_id = self.provider_session_id().to_string();
         let mut request = PromptRequest::new(agent_session_id.clone(), blocks);
         if let Some(instruction) = &record_prompt.attempt_instruction {
@@ -780,6 +762,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
 
 #[path = "actor_prompt/completion.rs"]
 mod completion;
+#[path = "actor_prompt/compose.rs"]
+mod compose;
 #[path = "actor_prompt/delivery.rs"]
 mod delivery;
 #[path = "actor_prompt/failure.rs"]

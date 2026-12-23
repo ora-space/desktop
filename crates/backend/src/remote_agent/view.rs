@@ -1,0 +1,89 @@
+//! What the frontend gets to know about the work of agents on servers, and can do about it.
+
+use ora_contracts::{
+    AppEvent, ContinueRemoteSessionRequest, ContinueRemoteSessionResponse,
+    ListRemoteOperationsRequest, ListRemoteOperationsResponse,
+};
+use ora_domain::SessionId;
+use ora_remote_operations::OperationEvent;
+use tokio::sync::broadcast::error::RecvError;
+
+use super::operation_view::operation_view;
+use super::{RemoteAgents, tools_unavailable};
+use crate::BackendError;
+
+impl RemoteAgents {
+    /// Tells the frontend about changes and lets agents go on when a result comes in. Runs until
+    /// Ora ends.
+    pub async fn watch(self) {
+        let (Some(connections), Some(follow_ups)) =
+            (self.0.connections.get(), self.0.follow_ups.get())
+        else {
+            return;
+        };
+        let mut changes = connections.operations().subscribe();
+        loop {
+            let sessions = match changes.recv().await {
+                Ok(OperationEvent::Changed { session, .. }) => session.into_iter().collect(),
+                Ok(OperationEvent::Checked { .. }) => continue,
+                Err(RecvError::Lagged(_)) => follow_ups.known(),
+                Err(RecvError::Closed) => return,
+            };
+            for session in sessions {
+                self.tell_changed(&session);
+                if follow_ups.may_go_on(&session) {
+                    let (this, follow_ups) = (self.clone(), follow_ups.clone());
+                    tokio::spawn(async move {
+                        follow_ups.go_on_if_due(&session).await;
+                        this.tell_changed(&session);
+                    });
+                }
+            }
+        }
+    }
+
+    /// Makes clients ask again for the operations and for whether the agent waits for the user.
+    pub(super) fn tell_changed(&self, session: &SessionId) {
+        let session_id = session.to_string();
+        self.0
+            .events
+            .try_publish(AppEvent::RemoteOperationsChanged { session_id });
+    }
+
+    /// Everything a session has started on its server.
+    pub async fn operations(
+        &self,
+        request: ListRemoteOperationsRequest,
+    ) -> Result<ListRemoteOperationsResponse, BackendError> {
+        let (Some(connections), Some(follow_ups)) =
+            (self.0.connections.get(), self.0.follow_ups.get())
+        else {
+            return Err(not_open());
+        };
+        let session = SessionId::new(&request.session_id);
+        let operations = connections
+            .operations()
+            .list(&session)
+            .await
+            .map_err(|error| BackendError::internal("remote operations are unreadable", error))?;
+        Ok(ListRemoteOperationsResponse {
+            waits_for_user: follow_ups.waits_for_user(&session, &operations),
+            operations: operations.iter().map(operation_view).collect(),
+        })
+    }
+
+    /// Lets the agent go on with the results it has not got yet. Returns once the turn has begun.
+    pub async fn go_on(
+        &self,
+        request: ContinueRemoteSessionRequest,
+    ) -> Result<ContinueRemoteSessionResponse, BackendError> {
+        let follow_ups = self.0.follow_ups.get().ok_or_else(not_open)?;
+        let session = SessionId::new(&request.session_id);
+        follow_ups.go_on(&session).await?;
+        Ok(ContinueRemoteSessionResponse {})
+    }
+}
+
+fn not_open() -> BackendError {
+    tools_unavailable("the SSH connections have not been opened")
+}

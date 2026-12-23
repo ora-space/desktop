@@ -145,6 +145,12 @@ impl Backend {
         connections
     }
 
+    /// Provides what agents have done on servers, and lets them go on. Somebody has to run
+    /// [`RemoteAgents::watch`], or results that come after a turn are never passed on.
+    pub fn remote_agents(&self) -> RemoteAgents {
+        self.remote_agents.clone()
+    }
+
     /// Provides creating, browsing and reading projects on servers over the given connections.
     pub fn remote_projects(&self, connections: RemoteConnections) -> RemoteProjects {
         RemoteProjects::new(self.projects(), self.workspaces(), connections)
@@ -228,7 +234,6 @@ impl Backend {
                 .join(&paths.app_data_directory)
                 .join("remote-agent-directories"),
         );
-        let remote_agents = RemoteAgents::new(pool.clone());
         let agent_signals = Arc::new(
             crate::workflow::run::interactive::AgentSignalStore::with_handoff_root(
                 crate::workflow::run::handoffs_root(&sessions_root),
@@ -245,6 +250,8 @@ impl Backend {
             ),
         )];
         let runtime_handle = crate::agent_runtime::LateRuntimeHandle::default();
+        let remote_agents =
+            RemoteAgents::new(pool.clone(), app_events.publisher(), runtime_handle.clone());
         // Compose one physical coordinator for every execution and mutation entry point.
         let git_cleanup_worker =
             crate::git_cleanup::GitCleanupWorker::new(pool.clone(), worktree_root.clone(), clock)

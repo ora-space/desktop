@@ -7,14 +7,32 @@ use crate::end_cause::{PromptEndCause, PromptEndReport};
 use crate::error::RuntimeError;
 use crate::host::AgentRuntimeHost;
 use crate::host_calls::{HostCallSink, HostCalls, HostToolNames};
-use agent_client_protocol_schema::v1::McpServer;
+use agent_client_protocol_schema::v1::{ContentBlock, McpServer, TextContent};
 use ora_domain::{SessionId, WorkspaceId};
 use std::future::Future;
 use uuid::Uuid;
 
+/// Who began a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnOrigin {
+    /// Somebody sent a message.
+    Message,
+    /// The host, only to pass on its news.
+    Host,
+}
+
+/// What the host tells the agent along with a message, or without one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostNews {
+    /// Everything as one text for the agent.
+    pub text: String,
+    /// The same as the conversation keeps it, one block for each piece.
+    pub recorded: Vec<ContentBlock>,
+}
+
 /// The host's tools for its sessions. A session that gets none is not affected in any way.
 ///
-/// Except for the two that return futures, the methods are called from inside session actors and
+/// Except for those that return futures, the methods are called from inside session actors and
 /// must not block.
 pub trait HostTools: Clone + Send + Sync + 'static {
     /// The servers of one session, asked for before every ACP setup of its agent.
@@ -36,12 +54,24 @@ pub trait HostTools: Clone + Send + Sync + 'static {
         async { None }
     }
 
+    /// What became of the agent's earlier calls, or is still going on. Asked for before every
+    /// message, and again when the same message is sent another time, which then carries only the
+    /// latest answer. Unlike the introduction it becomes part of the conversation.
+    fn news(
+        &self,
+        _session: &SessionId,
+        _turn: &str,
+    ) -> impl Future<Output = Option<HostNews>> + Send {
+        async { None }
+    }
+
     /// A turn is about to be sent. Whatever the tools are asked from now on belongs to it and is
     /// shown through `calls`. `None` if the session has no tools of the host.
     fn turn_began(
         &self,
         _session: &SessionId,
         _turn: &str,
+        _origin: TurnOrigin,
         _calls: HostCallSink,
     ) -> Option<HostToolNames> {
         None
@@ -98,6 +128,10 @@ pub(crate) struct SessionTools<T> {
     /// Whether the agent's present context holds what the tools want it to know.
     pub(crate) introduced: bool,
     pub(crate) calls: HostCalls,
+    /// The name of the latest turn.
+    turn: String,
+    /// The news in the message that was sent last.
+    sent_news: Option<String>,
 }
 
 impl<T: HostTools> SessionTools<T> {
@@ -106,6 +140,8 @@ impl<T: HostTools> SessionTools<T> {
             tools,
             introduced: false,
             calls: HostCalls::default(),
+            turn: String::new(),
+            sent_news: None,
         }
     }
 
@@ -117,16 +153,51 @@ impl<T: HostTools> SessionTools<T> {
         self.tools.introduction(session).await
     }
 
+    /// What the next message carries besides the words of its author.
+    pub(crate) async fn news(&mut self, session: &SessionId) -> Option<HostNews> {
+        let news = self.tools.news(session, &self.turn).await;
+        self.sent_news = news.as_ref().map(|news| news.text.clone());
+        news
+    }
+
+    /// Replaces the news in a message that is sent once more. Meanwhile the agent may have started
+    /// something, and without hearing of it would start it again.
+    pub(crate) async fn renew_news(&mut self, session: &SessionId, prompt: &mut Vec<ContentBlock>) {
+        let old = self.sent_news.take().and_then(|old| {
+            let is_old =
+                |block: &ContentBlock| matches!(block, ContentBlock::Text(text) if text.text == old);
+            prompt.iter().position(is_old)
+        });
+        match (self.news(session).await, old) {
+            (Some(news), Some(old)) => {
+                prompt[old] = ContentBlock::Text(TextContent::new(news.text));
+            }
+            (Some(news), None) => {
+                let blocks = std::mem::take(prompt);
+                *prompt = crate::skill_catalog::insert_catalog_block(
+                    blocks, news.text, /*user_start_index*/ 0,
+                );
+            }
+            // A message of nothing else stays as it is.
+            (None, Some(old)) if prompt.len() > 1 => {
+                prompt.remove(old);
+            }
+            (None, _) => {}
+        }
+    }
+
     /// Names a turn that is about to be sent. It lasts as long as the returned value.
     pub(crate) fn begin_turn(
         &mut self,
         session: &SessionId,
+        origin: TurnOrigin,
         report: &PromptEndReport,
     ) -> HostTurn<T> {
         let turn = Uuid::new_v4().to_string();
         let calls = self.calls.begin_turn();
         self.calls
-            .serve(self.tools.turn_began(session, &turn, calls));
+            .serve(self.tools.turn_began(session, &turn, origin, calls));
+        self.turn.clone_from(&turn);
         HostTurn {
             tools: self.tools.clone(),
             session: session.clone(),

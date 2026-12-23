@@ -1,7 +1,9 @@
 //! What a session's agent gets from the host's own tools, and when the host hears about its turns.
 
 use super::*;
-use crate::{HostCall, HostCallSink, HostToolNames, HostTools, PromptEndCause};
+use crate::{
+    HostCall, HostCallSink, HostNews, HostToolNames, HostTools, PromptEndCause, TurnOrigin,
+};
 use agent_client_protocol_schema::v1::{
     McpServer, McpServerHttp, ToolCallStatus, ToolCallUpdateFields,
 };
@@ -15,6 +17,8 @@ struct RecordingTools {
     notes: Arc<Mutex<Vec<String>>>,
     /// Reported as soon as the next turn begins, before the agent says anything.
     calls: Arc<Mutex<Vec<HostCall>>>,
+    /// Told with every message as long as there are any.
+    news: Arc<Mutex<Vec<String>>>,
 }
 
 impl RecordingTools {
@@ -45,13 +49,27 @@ impl HostTools for RecordingTools {
         Some("The project is elsewhere.".to_owned())
     }
 
+    async fn news(&self, _session: &SessionId, turn: &str) -> Option<HostNews> {
+        self.note(format!("news for {turn}"));
+        let news = self.news.lock().unwrap().clone();
+        let block = |text: &String| {
+            let meta = serde_json::from_value(json!({ "host/news": true })).unwrap();
+            ContentBlock::Text(TextContent::new(text.clone()).meta(Some(meta)))
+        };
+        (!news.is_empty()).then(|| HostNews {
+            text: news.join(" "),
+            recorded: news.iter().map(block).collect(),
+        })
+    }
+
     fn turn_began(
         &self,
         _session: &SessionId,
         turn: &str,
+        origin: TurnOrigin,
         sink: HostCallSink,
     ) -> Option<HostToolNames> {
-        self.note("began".to_owned());
+        self.note(format!("began: {origin:?}"));
         self.note(turn.to_owned());
         for call in self.calls.lock().unwrap().drain(..) {
             sink.show(call);
@@ -219,9 +237,10 @@ async fn the_host_hears_when_a_turn_begins_and_ends() {
     assert_eq!(
         noted,
         [
-            "began",
+            "began: Message",
             &turn,
             "introduction",
+            &format!("news for {turn}"),
             &turn,
             "ended: Some(Settled)"
         ]
@@ -301,6 +320,83 @@ async fn the_facts_of_the_host_replace_the_words_of_the_agent() {
         [json!("glob"), json!({ "host/other": true })]
     );
     assert!(!history.contains("output of call-1"));
+    running.scheduler.shutdown().await;
+}
+
+/// News go with a message and into the conversation, apart from the words of the user.
+#[tokio::test]
+async fn news_are_sent_and_kept_apart_from_the_message() {
+    let running = Running::start(MockAgentAttach::default()).await;
+    let session = running.session().await.unwrap();
+    send_prompt(&running.manager, &session, "first").await;
+    let news = ["one ended".to_owned(), "two runs".to_owned()];
+    running.tools.news.lock().unwrap().extend(news.clone());
+    send_prompt(&running.manager, &session, "second").await;
+    send_prompt(&running.manager, &session, "/compact").await;
+
+    // The host begins a turn itself, which is refused once nobody wants it any more.
+    let id = SessionId::new(&session);
+    let refused = running
+        .manager
+        .continue_session(&id, || Err(crate::support::session_busy()))
+        .await;
+    assert!(refused.is_err());
+    let mut turn = running
+        .manager
+        .continue_session(&id, || Ok(()))
+        .await
+        .unwrap();
+    let mut shown = Vec::new();
+    while let Some(event) = turn.recv().await {
+        if let PromptSessionEvent::SessionUpdate {
+            update: SessionUpdate::UserMessageChunk(chunk),
+            ..
+        } = event.unwrap()
+        {
+            shown.push(serde_json::to_value(chunk.content).unwrap()["text"].clone());
+        }
+    }
+    assert_eq!(shown, news);
+
+    let prompts = running.sent("session/prompt");
+    let together = news.join(" ");
+    assert_eq!(
+        prompts[1..].iter().map(prompt_texts).collect::<Vec<_>>(),
+        [
+            vec![together.clone(), "second".to_owned()],
+            vec!["/compact".to_owned(), together.clone()],
+            vec![together.clone()],
+        ]
+    );
+    let sessions = running.directory.path().join("sessions");
+    let path = ora_history::history_path(&sessions, &session).unwrap();
+    let history = std::fs::read_to_string(path).unwrap();
+    assert_eq!(history.matches("host/news").count(), 6);
+    assert!(!history.contains(&together));
+    let began: Vec<_> = running.tools.take();
+    let by_host = began.iter().filter(|note| *note == "began: Host");
+    assert_eq!(by_host.count(), 1);
+    running.scheduler.shutdown().await;
+}
+
+/// A turn of the host without anything to tell would only confuse the agent.
+#[tokio::test]
+async fn a_turn_of_the_host_needs_news() {
+    let running = Running::start(MockAgentAttach::default()).await;
+    let session = running.session().await.unwrap();
+    let id = SessionId::new(&session);
+    let mut turn = running
+        .manager
+        .continue_session(&id, || Ok(()))
+        .await
+        .unwrap();
+    let mut failed = false;
+    while let Some(event) = turn.recv().await {
+        failed |= event.is_err();
+    }
+    assert!(failed);
+    assert_eq!(running.sent("session/prompt"), Vec::<Value>::new());
+    send_prompt(&running.manager, &session, "still works").await;
     running.scheduler.shutdown().await;
 }
 

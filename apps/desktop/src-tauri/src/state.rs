@@ -133,6 +133,8 @@ pub struct DesktopState {
     pub(crate) cloud_connection: crate::cloud_connection::DesktopCloudConnection,
     /// The saved SSH connections and the logins that are up.
     pub(crate) remote_connections: ora_backend::RemoteConnections,
+    /// What agents of server projects have started, and when they go on.
+    pub(crate) remote_agents: ora_backend::RemoteAgents,
     /// Projects whose files are on those servers.
     pub(crate) remote_projects: ora_backend::RemoteProjects,
     pub runtime_log_level: DesktopRuntimeLogLevelManager,

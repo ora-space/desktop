@@ -320,6 +320,8 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
     let cloud_connection = cloud_connection::start(app.clone(), backend.settings().clone());
     let remote_connections = remote_connection::open(&backend, &app_data_directory);
     let remote_projects = backend.remote_projects(remote_connections.clone());
+    let remote_agents = backend.remote_agents();
+    tauri::async_runtime::spawn(remote_agents.clone().watch());
     let runtime_log_level = RuntimeLogLevelManager::new(
         level_control,
         backend.settings().preferred_log_level_store(),
@@ -331,6 +333,7 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
             update,
             cloud_connection,
             remote_connections,
+            remote_agents,
             remote_projects,
             runtime_log_level,
             workspace_files,

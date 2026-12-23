@@ -22,7 +22,7 @@ async fn only_server_projects_get_the_tools() {
     let remote = seed_project(&pool, "remote", ssh_location("/srv/app"));
     let path = directory.path().to_string_lossy().into_owned();
     let local = seed_project(&pool, "local", WorkspaceLocation::LocalFilesystem { path });
-    let agents = RemoteAgents::new(pool.clone());
+    let agents = RemoteAgents::unattached(pool.clone());
     let (first, second) = (SessionId::new("first"), SessionId::new("second"));
 
     let too_early = agents.servers(&first, &remote).await.expect_err("refused");

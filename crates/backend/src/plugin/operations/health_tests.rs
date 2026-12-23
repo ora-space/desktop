@@ -78,7 +78,7 @@ fn test_plugins_with_host(
             agent_directories: crate::workspace::AgentDirectories::new(
                 root.join("remote-agent-directories"),
             ),
-            remote_agents: crate::remote_agent::RemoteAgents::new(pool.clone()),
+            remote_agents: crate::remote_agent::RemoteAgents::unattached(pool.clone()),
             sessions_root: root.join("sessions"),
             scheduler: Scheduler::new(chrono_tz::Asia::Shanghai),
             app_events: events.publisher(),

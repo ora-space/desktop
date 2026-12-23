@@ -49,6 +49,7 @@ pub use ora_db::DatabaseOrigin;
 pub use plugin::{AdmittedSync, Plugins};
 pub use plugin_gateway::{GatewayError, PluginGateway};
 pub use project::ProjectApi;
+pub use remote_agent::RemoteAgents;
 pub use remote_connection::{
     CredentialStore, CredentialStoreError, RemoteConnectionSetup, RemoteConnections,
 };

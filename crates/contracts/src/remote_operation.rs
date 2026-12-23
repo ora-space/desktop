@@ -11,6 +11,10 @@ pub const REMOTE_CALL_META_KEY: &str = "ora/remote-call";
 /// Metadata key set to `true` on a call of an agent's own tool, which acted on this computer.
 pub const LOCAL_CALL_META_KEY: &str = "ora/local-call";
 
+/// Metadata key of a content block in a user turn that Ora wrote, holding [`RemoteNews`]. The block's
+/// text is what the agent got.
+pub const REMOTE_NEWS_META_KEY: &str = "ora/remote-news";
+
 /// The tools Ora offers for projects on a server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -195,6 +199,48 @@ pub struct RemoteProcess {
     pub certain: bool,
 }
 
+/// What Ora told an agent about an operation it had started earlier.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteNews {
+    pub server: String,
+    /// As it was when the message was sent.
+    pub operation: RemoteOperation,
+    /// The end of what the command has printed.
+    pub output: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct ListRemoteOperationsRequest {
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct ListRemoteOperationsResponse {
+    /// Everything the session's agent has started, the oldest first.
+    pub operations: Vec<RemoteOperation>,
+    /// The agent has results to get but does not go on until the user writes or says so.
+    pub waits_for_user: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct ContinueRemoteSessionRequest {
+    pub session_id: String,
+}
+
+/// Reply without content: the turn is shown by whoever has the session open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct ContinueRemoteSessionResponse {}
+
 /// Writes the TypeScript declarations of this module.
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RemoteTool::export(config)?;
@@ -209,5 +255,10 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RemoteStopRequest::export(config)?;
     RemoteStopRequester::export(config)?;
     RemoteProcess::export(config)?;
+    RemoteNews::export(config)?;
+    ListRemoteOperationsRequest::export(config)?;
+    ListRemoteOperationsResponse::export(config)?;
+    ContinueRemoteSessionRequest::export(config)?;
+    ContinueRemoteSessionResponse::export(config)?;
     Ok(())
 }

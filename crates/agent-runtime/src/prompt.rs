@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::AgentRuntimeHost;
+use crate::host_tools::TurnOrigin;
 
 /// Supplies host-only instructions for a single provider send, including automatic resends.
 pub type AttemptInstruction = Box<dyn Fn() -> ContentBlock + Send + Sync>;
@@ -18,6 +19,31 @@ pub(crate) struct RecordedTurn {
     pub(crate) message_id: Option<MessageId>,
     pub(crate) attempt_instruction: Option<AttemptInstruction>,
     pub(crate) reservation: Option<Arc<dyn crate::PromptReservation>>,
+    pub(crate) origin: TurnOrigin,
+}
+
+impl RecordedTurn {
+    /// A turn whose message is recorded as it is sent, under the host's number if it has one.
+    fn of_message(
+        message_id: Option<MessageId>,
+        attempt_instruction: Option<AttemptInstruction>,
+    ) -> Self {
+        Self {
+            blocks: None,
+            message_id,
+            attempt_instruction,
+            reservation: None,
+            origin: TurnOrigin::Message,
+        }
+    }
+
+    /// A turn without a message, for the news of the host.
+    fn of_host() -> Self {
+        Self {
+            origin: TurnOrigin::Host,
+            ..Self::of_message(/*message_id*/ None, /*attempt_instruction*/ None)
+        }
+    }
 }
 
 impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
@@ -28,11 +54,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         self.send_prompt(
             request,
-            /*message_id*/ None,
+            RecordedTurn::of_message(/*message_id*/ None, /*attempt_instruction*/ None),
             PromptInactivityPolicy::Timeout,
-            None,
-            None,
-            None,
+            /*commit_admission*/ None,
+            /*workflow_owner*/ None,
         )
         .await
     }
@@ -59,11 +84,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         self.send_prompt(
             request,
-            /*message_id*/ None,
+            RecordedTurn::of_message(/*message_id*/ None, instruction),
             inactivity_policy,
-            None,
-            instruction,
-            None,
+            /*commit_admission*/ None,
+            /*workflow_owner*/ None,
         )
         .await
     }
@@ -79,10 +103,9 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         self.send_prompt(
             request,
-            /*message_id*/ None,
+            RecordedTurn::of_message(/*message_id*/ None, instruction),
             inactivity_policy,
             Some(Box::new(commit)),
-            instruction,
             Some(workflow_owner),
         )
         .await
@@ -99,11 +122,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         self.send_prompt(
             request,
-            Some(message_id),
+            RecordedTurn::of_message(Some(message_id), /*attempt_instruction*/ None),
             PromptInactivityPolicy::Timeout,
-            None,
-            None,
-            None,
+            /*commit_admission*/ None,
+            /*workflow_owner*/ None,
         )
         .await
     }
@@ -119,11 +141,36 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         self.send_prompt(
             request,
-            Some(message_id),
+            RecordedTurn::of_message(Some(message_id), /*attempt_instruction*/ None),
             PromptInactivityPolicy::Timeout,
             Some(Box::new(commit)),
-            None,
-            None,
+            /*workflow_owner*/ None,
+        )
+        .await
+    }
+
+    /// Starts a turn that nobody sent a message for, so that the agent gets the host's news.
+    ///
+    /// `commit` runs like that of [`Self::prompt_session_with_admission`] and is the last moment
+    /// to give up. The turn fails if [`HostTools::news`](crate::HostTools::news) has nothing.
+    pub async fn continue_session(
+        &self,
+        session_id: &SessionId,
+        commit: impl FnOnce() -> Result<(), RuntimeError> + Send + Sync + 'static,
+    ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
+        let request = PromptSessionRequest {
+            session_id: session_id.to_string(),
+            prompt: Vec::new(),
+            record_prompt: None,
+            selected_skills: Vec::new(),
+            model: None,
+        };
+        self.send_prompt(
+            request,
+            RecordedTurn::of_host(),
+            PromptInactivityPolicy::Timeout,
+            Some(Box::new(commit)),
+            /*workflow_owner*/ None,
         )
         .await
     }
@@ -132,10 +179,9 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     async fn send_prompt(
         &self,
         request: PromptSessionRequest,
-        message_id: Option<MessageId>,
+        mut record_prompt: RecordedTurn,
         inactivity_policy: PromptInactivityPolicy,
         commit_admission: Option<Box<dyn FnOnce() -> Result<(), RuntimeError> + Send + Sync>>,
-        attempt_instruction: Option<AttemptInstruction>,
         workflow_owner: Option<&ora_domain::WorkflowRunId>,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         // Resolving a pick takes the host's Skill catalog, so one that gets here would be lost.
@@ -147,18 +193,12 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             ));
         }
         let prompt = request.prompt;
-        let mut record_prompt = RecordedTurn {
-            blocks: request.record_prompt,
-            message_id,
-            attempt_instruction,
-            reservation: None,
-        };
+        record_prompt.blocks = request.record_prompt;
         let model = request.model;
-        if prompt.is_empty()
-            || prompt.iter().all(|content| {
-                matches!(content, ContentBlock::Text(text) if text.text.trim().is_empty())
-            })
-        {
+        let is_empty = prompt.iter().all(
+            |content| matches!(content, ContentBlock::Text(text) if text.text.trim().is_empty()),
+        );
+        if is_empty && record_prompt.origin == TurnOrigin::Message {
             return Err(RuntimeError::new(
                 ErrorClassification::InvalidRequest,
                 PublicError::PromptEmpty(EmptyErrorParams {}),
