@@ -12,6 +12,8 @@ mod marketplace_sync;
 mod network_proxy;
 mod open_external;
 mod open_location;
+mod remote_connection;
+mod secure_storage;
 mod startup_failure;
 mod state;
 mod stream_forwarding;
