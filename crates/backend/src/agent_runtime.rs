@@ -12,6 +12,8 @@ mod events_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod session_directory_tests;
+#[cfg(test)]
 mod unavailable_session_tests;
 
 use crate::BackendError;
@@ -24,11 +26,12 @@ use crate::session_setup::{
 use crate::skill_catalog::DesktopSkillCatalog;
 use crate::skill_revision::SkillRevision;
 use crate::task::resolve_workspace_cwd;
+use crate::workspace::{AgentDirectories, WorkspaceExecution};
 pub(crate) use events::{DesktopRuntimeEvents, LateRuntimeHandle};
 use ora_agent_runtime::{
     AgentAttach, AgentPluginAttachment, AgentRuntimeHost, AgentSessionMcpCapabilities,
-    RuntimeError, SessionMcpRevision, SessionMcpSnapshot, SessionSetup, SessionStore,
-    WorkspaceDirectory,
+    RuntimeError, SessionDirectory, SessionMcpRevision, SessionMcpSnapshot, SessionSetup,
+    SessionStore, WorkspaceDirectory,
 };
 use ora_application::{RepositoryError, SessionRepository, WorkflowRunEngineRepository};
 use ora_contracts::{
@@ -115,6 +118,8 @@ pub(crate) struct AgentRuntimeSetup {
     pub skills_root: PathBuf,
     pub skill_revision: SkillRevision,
     pub relative_path_base: PathBuf,
+    /// Supplies the working directory of Agents whose project is on a server.
+    pub agent_directories: AgentDirectories,
     pub sessions_root: PathBuf,
     pub scheduler: Scheduler,
     pub app_events: AppEventPublisher,
@@ -141,6 +146,7 @@ pub(crate) fn open_agent_runtime(
         skills_root,
         skill_revision,
         relative_path_base,
+        agent_directories,
         sessions_root,
         scheduler,
         app_events,
@@ -165,6 +171,7 @@ pub(crate) fn open_agent_runtime(
             directory: DesktopWorkspaceDirectory {
                 pool: pool.clone(),
                 relative_path_base,
+                agent_directories,
                 admission,
             },
             events: DesktopRuntimeEvents::new(app_events, pool, runtime_handle),
@@ -307,6 +314,10 @@ impl SessionSetup for SessionMcpHost {
         SessionMcpHost::with_selection(self, selection)
     }
 
+    fn for_directory(&self, directory: &SessionDirectory) -> Self {
+        SessionMcpHost::for_directory(self, directory)
+    }
+
     fn workflow_view(&self, selection: SessionMcpSelection) -> Self {
         SessionMcpHost::workflow_view(self, selection)
     }
@@ -370,6 +381,7 @@ fn mcp_runtime_error(error: SessionMcpError) -> RuntimeError {
 pub(crate) struct DesktopWorkspaceDirectory {
     pool: RepositoryPool,
     relative_path_base: PathBuf,
+    agent_directories: AgentDirectories,
     admission: crate::worktree_admission::WorktreeAdmission,
 }
 
@@ -379,6 +391,23 @@ impl WorkspaceDirectory for DesktopWorkspaceDirectory {
             .map_err(RuntimeError::from)
     }
 
+    fn session_directory(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<SessionDirectory, RuntimeError> {
+        match crate::task::workspace_execution(&self.pool, workspace_id)? {
+            WorkspaceExecution::Local(path) => {
+                crate::task::absolute_project_root(path, &self.relative_path_base)
+                    .map(SessionDirectory::Project)
+            }
+            WorkspaceExecution::Remote(_) => self
+                .agent_directories
+                .ensure(workspace_id)
+                .map(SessionDirectory::AgentOnly),
+        }
+        .map_err(RuntimeError::from)
+    }
+
     fn admit_prompt(
         &self,
         session: &Session,
@@ -386,8 +415,8 @@ impl WorkspaceDirectory for DesktopWorkspaceDirectory {
     ) -> Result<Option<Arc<dyn ora_agent_runtime::PromptReservation>>, RuntimeError> {
         use crate::worktree_admission::{Holder, WorktreeRegion};
 
-        let path = self.workspace_cwd(&session.workspace_id)?;
-        let region = WorktreeRegion::resolve_shared(&path).map_err(|error| {
+        let directory = self.session_directory(&session.workspace_id)?;
+        let region = WorktreeRegion::resolve_shared(directory.path()).map_err(|error| {
             BackendError::internal("cannot verify session worktree identity", error)
         })?;
         let workflow = if workflow_owner.is_some() {

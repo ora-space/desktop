@@ -21,7 +21,7 @@ use crate::workflow::run::{WorkflowRunSetup, WorkflowRuns};
 use crate::workflow::run::{
     build_workflow_run_engine, prune_orphaned_baselines, run_workflow_run_boot_sweep,
 };
-use crate::workspace::WorkspaceApi;
+use crate::workspace::{AgentDirectories, WorkspaceApi};
 use ora_application::ApplicationError;
 use ora_db::{
     BootstrappedDatabase, DatabaseBootstrapper, DatabaseLocation, DatabaseOrigin,
@@ -211,6 +211,13 @@ impl Backend {
         // Side files holding the worktree baseline an interactive node diffs at completion.
         let baselines_root = sessions_root.join("node-baselines");
         let relative_path_base = paths.relative_path_base;
+        // Agents need an absolute working directory even when the data directory is configured
+        // relatively, as development runs do.
+        let agent_directories = AgentDirectories::new(
+            relative_path_base
+                .join(&paths.app_data_directory)
+                .join("remote-agent-directories"),
+        );
         let agent_signals = Arc::new(
             crate::workflow::run::interactive::AgentSignalStore::with_handoff_root(
                 crate::workflow::run::handoffs_root(&sessions_root),
@@ -241,6 +248,7 @@ impl Backend {
                 skills_root: skills_root.clone(),
                 skill_revision: skill_revision.clone(),
                 relative_path_base: relative_path_base.clone(),
+                agent_directories,
                 sessions_root: sessions_root.clone(),
                 scheduler: scheduler.clone(),
                 app_events: app_events.publisher(),

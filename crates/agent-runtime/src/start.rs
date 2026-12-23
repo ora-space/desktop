@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::timeout;
 
+mod directories;
 mod readiness;
 
 const SESSION_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -206,11 +207,6 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .http_mcp_supported)
     }
 
-    /// Resolves a workspace's execution directory without consulting a Task projection.
-    pub fn workspace_cwd(&self, workspace_id: &WorkspaceId) -> Result<PathBuf, RuntimeError> {
-        self.inner.directory.workspace_cwd(workspace_id)
-    }
-
     /// Waits until an agent's connection can open sessions, or it never will.
     ///
     /// A host that opens a session as soon as it is asked to, with no person to retry, waits here
@@ -270,9 +266,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let workspace_id = WorkspaceId::new(request.workspace_id);
         let agent_ref =
             domain_agent_ref(request.agent_ref).map_err(RuntimeError::before_provider_session)?;
-        let cwd = self
-            .workspace_cwd(&workspace_id)
+        let directory = self
+            .session_directory(&workspace_id)
             .map_err(RuntimeError::before_provider_session)?;
+        let session_mcp = session_mcp.for_directory(&directory);
+        let cwd = directory.into_path();
         let unpublished = matches!(visibility, SessionVisibility::UnpublishedWorkflow);
         readiness::wait_before_provider_request(
             &self.inner.connections,

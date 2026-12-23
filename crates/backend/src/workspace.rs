@@ -26,6 +26,7 @@ use ora_domain::{Workspace, WorkspaceId, WorkspaceLocation};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+mod agent_directory;
 mod execution;
 #[cfg(test)]
 pub(crate) mod execution_tests;
@@ -34,6 +35,7 @@ mod git_capability;
 mod git_capability_tests;
 mod local_directory;
 
+pub(crate) use agent_directory::AgentDirectories;
 pub use execution::{
     RemoteDirectory, RemoteEntry, RemoteEntryKind, RemoteExecutionError, RemoteExecutor,
     RemoteFuture, RemoteSearchMatch, RemoteSearchQuery, RemoteSearchResults, RemoteSearchTarget,

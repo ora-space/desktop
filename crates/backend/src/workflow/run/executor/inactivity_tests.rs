@@ -119,6 +119,9 @@ fn assert_unavailable_start_retries(criteria: Option<&str>) {
             skills_root: temp.path().join("atoms").join("skills"),
             skill_revision: Default::default(),
             relative_path_base: temp.path().to_path_buf(),
+            agent_directories: crate::workspace::AgentDirectories::new(
+                temp.path().join("remote-agent-directories"),
+            ),
             sessions_root: temp.path().join("sessions"),
             scheduler: scheduler.clone(),
             app_events: events.publisher(),
