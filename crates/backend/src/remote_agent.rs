@@ -28,12 +28,13 @@ use ora_contracts::{
 use ora_db::RepositoryPool;
 use ora_domain::{RemoteConnectionId, RemoteMissedCall, SessionId, WorkspaceId};
 use ora_logging::ora_warn;
-use ora_remote::{ConnectionStatus, HelperLink};
+use ora_remote::{CallError, ConnectionStatus, HelperLink};
 use ora_remote_operations::Operation;
 use ora_remote_protocol::RemotePath;
 use ora_remote_tools::{
     CallRefusal, CallReport, CallSubject, InstructionsProblem, NewsItem, NewsTopic, Occasion, Owed,
-    SERVER_NAME, Servers, SessionSpec, Standing, Tool, ToolServer,
+    SERVER_NAME, Servers, SessionSpec, SkillPackage, SkillProblem, Skills, Standing, Tool,
+    ToolServer,
 };
 use tokio::sync::OnceCell;
 
@@ -42,6 +43,7 @@ use crate::app_event::AppEventPublisher;
 use crate::clock::SystemClock;
 use crate::remote_connection::RemoteConnections;
 use crate::repository_work::spawn_repository_work;
+use crate::server_skills::ServerSkills;
 use crate::task::remote_workspace;
 use crate::{BackendError, ErrorClassification};
 use card::{TurnCards, remote_tool};
@@ -72,6 +74,7 @@ pub struct RemoteAgents(Arc<Inner>);
 
 struct Inner {
     pool: RepositoryPool,
+    skills: ServerSkills,
     /// Opened by the host after the runtime that needs them here.
     connections: OnceLock<RemoteConnections>,
     follow_ups: OnceLock<FollowUps>,
@@ -110,10 +113,11 @@ async fn person_turns(connections: &RemoteConnections, id: &RemoteConnectionId) 
     }
 }
 
-/// The saved connections as the tools see them.
+/// The saved connections and the installed skills as the tools see them.
 struct SavedServers {
     connections: RemoteConnections,
     last_usable: LastUsable,
+    skills: ServerSkills,
 }
 
 impl Servers for SavedServers {
@@ -137,6 +141,29 @@ impl Servers for SavedServers {
     }
 }
 
+impl Skills for SavedServers {
+    async fn package(&self, id: &str) -> Result<SkillPackage, SkillProblem> {
+        let (skills, id) = (self.skills.clone(), id.to_owned());
+        let reading = tokio::task::spawn_blocking(move || skills.package(&id));
+        reading.await.unwrap_or_else(|error| {
+            Err(SkillProblem::Unreadable {
+                name: None,
+                detail: format!("reading it failed inside Ora: {error}"),
+            })
+        })
+    }
+
+    async fn deliver(
+        &self,
+        _link: &HelperLink,
+        _package: &SkillPackage,
+    ) -> Result<RemotePath, CallError> {
+        Err(CallError::UnreadableReply(
+            "this version of Ora cannot upload skills yet".to_owned(),
+        ))
+    }
+}
+
 /// The session is refused instead of started without tools: its agent would work on this computer.
 fn tools_unavailable(context: impl Into<String>) -> BackendError {
     BackendError::new(
@@ -150,17 +177,20 @@ impl RemoteAgents {
     /// For tests in which no agent ever goes on by itself.
     #[cfg(test)]
     pub(crate) fn unattached(pool: RepositoryPool) -> Self {
+        let skills = ServerSkills::new(pool.clone(), std::path::Path::new("no-skills"));
         let events = crate::AppEventHub::new().publisher();
-        Self::new(pool, events, LateRuntimeHandle::default())
+        Self::new(pool, skills, events, LateRuntimeHandle::default())
     }
 
     pub(crate) fn new(
         pool: RepositoryPool,
+        skills: ServerSkills,
         events: AppEventPublisher,
         runtime: LateRuntimeHandle,
     ) -> Self {
         Self(Arc::new(Inner {
             pool,
+            skills,
             connections: OnceLock::new(),
             follow_ups: OnceLock::new(),
             events,
@@ -256,6 +286,7 @@ impl RemoteAgents {
                     SavedServers {
                         connections: connections.clone(),
                         last_usable: self.0.last_usable.clone(),
+                        skills: self.0.skills.clone(),
                     },
                     connections.operations().clone(),
                 )

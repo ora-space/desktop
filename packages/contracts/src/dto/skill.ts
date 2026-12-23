@@ -79,6 +79,16 @@ export type ListSkillsResponse = {
 };
 
 /**
+ * Why a Skill cannot be used for projects on a server. The first reason found is reported.
+ */
+export type ServerSkillExclusion =
+  | "outside_link"
+  | "unusable_file"
+  | "too_many_files"
+  | "too_large"
+  | "needs_configuration";
+
+/**
  * Describes a public skill payload without persistence audit metadata.
  */
 export type Skill = {

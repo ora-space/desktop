@@ -20,6 +20,7 @@ mod remote_project;
 mod repository_work;
 mod request_lifecycle;
 mod scheduled_task;
+mod server_skills;
 mod session;
 mod session_history;
 mod session_setup;
