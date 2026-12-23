@@ -65,8 +65,29 @@ async fn calls_at_the_same_time_bring_it_once() -> TestResult {
     std::fs::write(project.join("AGENTS.md"), "Use tabs.\n")?;
     std::fs::write(project.join("main.rs"), "fn main() {}\n")?;
     let texts = futures::future::try_join_all((0..4).map(|_| agent.read("main.rs"))).await?;
-    let told = texts.iter().filter(|(text, _)| instructions(text) != "");
+    let told = texts
+        .iter()
+        .filter(|(text, _)| !instructions(text).is_empty());
     assert_eq!(told.count(), 1);
+    Ok(())
+}
+
+/// A server that does not answer costs the time for looking and no more. Nothing counts as sent.
+#[tokio::test]
+async fn a_server_that_does_not_answer_is_not_waited_for() -> TestResult {
+    let world = World::connected().await?;
+    let agent = Agent::of(&world).await?;
+    let project = world.project()?;
+    std::fs::write(project.join("AGENTS.md"), "Use tabs.\n")?;
+    std::fs::write(project.join("main.rs"), "fn main() {}\n")?;
+    world.deafen()?;
+    let id = session();
+    let first = agent.server.begin_context(&id);
+    let first = tokio::time::timeout(std::time::Duration::from_secs(15), first).await;
+    world.listen_again()?;
+    assert_eq!(instructions(&first?.unwrap_or_default()), "");
+    let (text, _) = agent.read("main.rs").await?;
+    assert!(instructions(&text).ends_with("Use tabs.\n"), "{text}");
     Ok(())
 }
 
