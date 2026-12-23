@@ -38,9 +38,10 @@ mod local_directory;
 pub(crate) use agent_directory::AgentDirectories;
 pub(crate) use execution::location_unsupported;
 pub use execution::{
-    BrowsedDirectory, FoundProjects, RemoteDirectory, RemoteEntry, RemoteEntryKind,
-    RemoteExecutionError, RemoteExecutor, RemoteFuture, RemoteSearchMatch, RemoteSearchQuery,
-    RemoteSearchResults, RemoteSearchTarget, RemoteTextFile, RemoteWorkspace, WorkspaceExecution,
+    BrowsedDirectory, ConfirmedDirectory, FoundProjects, RemoteDirectory, RemoteEntry,
+    RemoteEntryKind, RemoteExecutionError, RemoteExecutor, RemoteFuture, RemoteSearchMatch,
+    RemoteSearchQuery, RemoteSearchResults, RemoteSearchTarget, RemoteTextFile, RemoteWorkspace,
+    WorkspaceExecution,
 };
 use git_capability::{probe_workspace_git, require_workspace_git};
 pub(crate) use local_directory::{LocalDirectory, probe_local_directory};

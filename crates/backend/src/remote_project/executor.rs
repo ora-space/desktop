@@ -2,9 +2,9 @@
 
 use crate::remote_connection::RemoteConnections;
 use crate::workspace::{
-    BrowsedDirectory, FoundProjects, RemoteDirectory, RemoteEntry, RemoteEntryKind,
-    RemoteExecutionError, RemoteExecutor, RemoteFuture, RemoteSearchMatch, RemoteSearchQuery,
-    RemoteSearchResults, RemoteSearchTarget, RemoteTextFile, RemoteWorkspace,
+    BrowsedDirectory, ConfirmedDirectory, FoundProjects, RemoteDirectory, RemoteEntry,
+    RemoteEntryKind, RemoteExecutionError, RemoteExecutor, RemoteFuture, RemoteSearchMatch,
+    RemoteSearchQuery, RemoteSearchResults, RemoteSearchTarget, RemoteTextFile, RemoteWorkspace,
 };
 use ora_domain::{RemoteConnectionId, RemotePath};
 use ora_remote::{CallError, HelperLink};
@@ -323,7 +323,7 @@ impl<Links: ServerLinks> RemoteExecutor for ServerExecutor<Links> {
         &'a self,
         connection_id: &'a RemoteConnectionId,
         path: &'a str,
-    ) -> RemoteFuture<'a, RemotePath> {
+    ) -> RemoteFuture<'a, ConfirmedDirectory> {
         Box::pin(async move {
             let link = self.link(connection_id)?;
             let path = entered(link.home(), path)?;
@@ -337,7 +337,11 @@ impl<Links: ServerLinks> RemoteExecutor for ServerExecutor<Links> {
             };
             let listing = link.call(&request).await.map_err(failure)?;
             // Only the server can say where `..` leads, so such a path is replaced by its answer.
-            RemotePath::parse(path.as_str()).or_else(|_| reported(&listing.real_path))
+            let real_path = reported(&listing.real_path)?;
+            Ok(ConfirmedDirectory {
+                path: RemotePath::parse(path.as_str()).unwrap_or_else(|_| real_path.clone()),
+                real_path,
+            })
         })
     }
 

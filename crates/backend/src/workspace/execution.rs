@@ -94,13 +94,12 @@ pub trait RemoteExecutor: Send + Sync + 'static {
     /// Confirms that a directory exists and can be listed. `path` is what a person entered: absolute,
     /// or below the home directory when it starts with `~`.
     ///
-    /// Returns the path as entered where possible, so a link such as `current` keeps following its
-    /// target instead of being pinned to where it led on the day the project was added.
+    /// Whether the directory may become a project is for the caller to decide.
     fn resolve_directory<'a>(
         &'a self,
         connection_id: &'a RemoteConnectionId,
         path: &'a str,
-    ) -> RemoteFuture<'a, RemotePath>;
+    ) -> RemoteFuture<'a, ConfirmedDirectory>;
 
     /// Lists the directories below any directory of the server whose names start with a prefix.
     fn browse_directories<'a>(
@@ -137,6 +136,16 @@ pub trait RemoteExecutor: Send + Sync + 'static {
         workspace: &'a RemoteWorkspace,
         query: &'a RemoteSearchQuery,
     ) -> RemoteFuture<'a, RemoteSearchResults>;
+}
+
+/// A directory the server confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmedDirectory {
+    /// The path as entered where possible, so a link such as `current` keeps following its target
+    /// instead of being pinned to where it led on the day the project was added.
+    pub path: RemotePath,
+    /// Where the path leads now, with every link resolved by the server.
+    pub real_path: RemotePath,
 }
 
 /// Directories to choose a project from.

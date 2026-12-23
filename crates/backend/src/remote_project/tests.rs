@@ -5,9 +5,9 @@ use crate::remote_connection::{RemoteConnectionSetup, RemoteConnections};
 use crate::test_backend::backend_paths;
 use crate::workspace::execution_tests::{seed_project, seeding_pool, ssh_location};
 use crate::workspace::{
-    BrowsedDirectory, FoundProjects, RemoteDirectory, RemoteEntry, RemoteEntryKind,
-    RemoteExecutionError, RemoteExecutor, RemoteFuture, RemoteSearchMatch, RemoteSearchQuery,
-    RemoteSearchResults, RemoteTextFile, RemoteWorkspace,
+    BrowsedDirectory, ConfirmedDirectory, FoundProjects, RemoteDirectory, RemoteEntry,
+    RemoteEntryKind, RemoteExecutionError, RemoteExecutor, RemoteFuture, RemoteSearchMatch,
+    RemoteSearchQuery, RemoteSearchResults, RemoteTextFile, RemoteWorkspace,
 };
 use crate::{Backend, CredentialStore, CredentialStoreError};
 use ora_contracts::{
@@ -22,7 +22,7 @@ use pretty_assertions::assert_eq;
 use std::sync::Arc;
 use tempfile::TempDir;
 
-/// A server where only `/srv/app` and the root can be opened.
+/// A server where only `/srv/app`, the root and a link to the root can be opened.
 struct OneDirectory;
 
 /// Answers without waiting.
@@ -35,9 +35,16 @@ impl RemoteExecutor for OneDirectory {
         &'a self,
         _connection_id: &'a RemoteConnectionId,
         path: &'a str,
-    ) -> RemoteFuture<'a, RemotePath> {
+    ) -> RemoteFuture<'a, ConfirmedDirectory> {
+        let confirmed = |real_path: &str| {
+            Ok(ConfirmedDirectory {
+                path: RemotePath::parse(path).expect("server path"),
+                real_path: RemotePath::parse(real_path).expect("server path"),
+            })
+        };
         ready(match path {
-            "/srv/app" | "/" => Ok(RemotePath::parse(path).expect("server path")),
+            "/srv/app" => confirmed(path),
+            "/" | "/srv/everything" => confirmed("/"),
             "/srv/secret" => Err(RemoteExecutionError::PermissionDenied),
             "/srv/file" => Err(RemoteExecutionError::NotDirectory),
             _ => Err(RemoteExecutionError::NotFound),
@@ -216,7 +223,13 @@ impl Fixture {
 async fn a_project_is_stored_only_for_a_confirmed_directory() {
     let fixture = Fixture::new().await;
     let mut errors = Vec::new();
-    for path in ["/srv/missing", "/srv/secret", "/srv/file", "/"] {
+    for path in [
+        "/srv/missing",
+        "/srv/secret",
+        "/srv/file",
+        "/",
+        "/srv/everything",
+    ] {
         let error = fixture.projects.create(fixture.request(path)).await;
         errors.push(error.expect_err("refused").public_error().clone());
     }
@@ -234,6 +247,7 @@ async fn a_project_is_stored_only_for_a_confirmed_directory() {
         vec![
             PublicError::FileSystemPathNotFound(empty),
             PublicError::FileSystemPathPermissionDenied(empty),
+            PublicError::ProjectWorkspaceNotDirectory(empty),
             PublicError::ProjectWorkspaceNotDirectory(empty),
             PublicError::ProjectWorkspaceNotDirectory(empty),
             PublicError::RemoteConnectionUnavailable(empty),

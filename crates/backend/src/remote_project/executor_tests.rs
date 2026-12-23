@@ -2,8 +2,8 @@
 
 use super::{ServerCalls, ServerExecutor, ServerLinks};
 use crate::workspace::{
-    BrowsedDirectory, FoundProjects, RemoteDirectory, RemoteEntry, RemoteEntryKind,
-    RemoteExecutionError, RemoteExecutor, RemoteSearchMatch, RemoteSearchQuery,
+    BrowsedDirectory, ConfirmedDirectory, FoundProjects, RemoteDirectory, RemoteEntry,
+    RemoteEntryKind, RemoteExecutionError, RemoteExecutor, RemoteSearchMatch, RemoteSearchQuery,
     RemoteSearchResults, RemoteSearchTarget, RemoteTextFile, RemoteWorkspace,
 };
 use ora_domain::{RemoteConnectionId, RemotePath};
@@ -138,10 +138,11 @@ async fn a_project_keeps_the_path_the_person_entered() {
         listing("/home/alice/app", json!([])),
         listing("/data/releases/12", json!([])),
         listing("/data/app", json!([])),
+        listing("/", json!([])),
     ]);
     let executor = executor(&server);
     let mut resolved = Vec::new();
-    for entered in ["~/app/", "/data/current", "/data/old/../app"] {
+    for entered in ["~/app/", "/data/current", "/data/old/../app", "/data/all"] {
         resolved.push(
             executor
                 .resolve_directory(&connection(), entered)
@@ -151,7 +152,16 @@ async fn a_project_keeps_the_path_the_person_entered() {
     }
     assert_eq!(
         resolved,
-        ["/home/alice/app", "/data/current", "/data/app"].map(path)
+        [
+            ("/home/alice/app", "/home/alice/app"),
+            ("/data/current", "/data/releases/12"),
+            ("/data/app", "/data/app"),
+            ("/data/all", "/"),
+        ]
+        .map(|(entered, real)| ConfirmedDirectory {
+            path: path(entered),
+            real_path: path(real),
+        })
     );
     assert!(matches!(
         executor.resolve_directory(&connection(), "app").await,

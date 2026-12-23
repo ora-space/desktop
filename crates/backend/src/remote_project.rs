@@ -61,19 +61,19 @@ impl RemoteProjects {
         request: CreateRemoteProjectRequest,
     ) -> Result<CreateProjectResponse, BackendError> {
         let connection_id = RemoteConnectionId::new(request.connection_id);
-        let path = self
+        let directory = self
             .executor
             .resolve_directory(&connection_id, request.path.trim())
             .await
             .map_err(execution_failed)?;
         // The file system root is not a project, and an Agent told to work there would treat the
-        // whole server as its own.
-        if path.file_name().is_none() {
+        // whole server as its own. A link that leads there is the same directory.
+        if directory.real_path.file_name().is_none() {
             return Err(directory_refused());
         }
         let projects = self.projects.clone();
         spawn_repository_work(move || {
-            projects.create_confirmed_remote(request.name, connection_id, path)
+            projects.create_confirmed_remote(request.name, connection_id, directory.path)
         })
         .await
     }

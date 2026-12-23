@@ -49,7 +49,8 @@ resolving symbolic links, that a path stays inside the project.
 
 The `remoteProject` operations list directories on a server, look for projects and create one, all
 over a connection that is already open. `RemoteProjects::create` confirms the directory on the
-server before it stores the project, so a refused directory leaves nothing behind. Listings and
+server before it stores the project, so a refused directory leaves nothing behind. The root directory
+cannot be a project, judged by where the path leads after the server resolved its links. Listings and
 searches are bounded and say so when something was left out.
 
 Opening a project calls `openRemoteWorkspace`, which starts connecting only when the
