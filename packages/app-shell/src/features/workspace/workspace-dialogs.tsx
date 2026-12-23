@@ -34,7 +34,13 @@ import {
 import { useSettingsStore } from "../../state/stores/settings-store";
 import { localizeContractError } from "../../i18n/contract-error";
 import { useProjectBranches } from "../../state/hooks/use-project-branches";
-import { useRemoteProject } from "../../state/hooks/use-remote-workspace";
+import {
+  useRemoteProject,
+  useRemoteWorkspace,
+} from "../../state/hooks/use-remote-workspace";
+import { useRunningOnServer } from "../../state/hooks/use-remote-operations";
+import { useSessions } from "../../state/hooks/use-sessions";
+import { RunningOnServer } from "../remote-connection/running-on-server";
 import { useWorkspaceGitAvailability } from "../../state/hooks/use-workspace-git";
 import { projectNameFromPath } from "../../lib/project-name";
 
@@ -123,6 +129,21 @@ function DeleteEntityDialog({
     target?.kind === "project" ? target.id : null,
   );
 
+  const { data: sessions } = useSessions();
+  const sessionId = target?.kind === "session" ? target.id : null;
+  const sessionRemote = useRemoteWorkspace(
+    sessions?.find((session) => session.id === sessionId)?.workspaceId,
+  );
+  const affected =
+    target?.kind === "project" && remote !== null
+      ? target.sessionIds
+      : sessionId !== null && sessionRemote !== null
+        ? [sessionId]
+        : null;
+  const running = useRunningOnServer(
+    affected === null ? null : { kind: "sessions", sessionIds: affected },
+  );
+
   const confirmDelete = async () => {
     if (!target || deleting) return;
     setDeleting(true);
@@ -197,6 +218,7 @@ function DeleteEntityDialog({
                 ? t("delete.remoteProjectDescription", { path: remote.path })
                 : t(`delete.${target.kind}Description`)}
           </AlertDialogDescription>
+          <RunningOnServer running={running} />
           {deleteError && (
             <p
               role="alert"
@@ -213,7 +235,7 @@ function DeleteEntityDialog({
           </AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting}
+            disabled={deleting || running.isLoading}
             onClick={() => void confirmDelete()}
           >
             <IconTrash />

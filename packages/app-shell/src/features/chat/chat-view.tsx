@@ -74,6 +74,8 @@ interface ChatViewProps {
    * current-step surface own its contents, so ordinary chat stays unaware of workspace entities.
    */
   trailing?: ReactNode;
+  /** An operation whose card is to be shown; each request counts once. */
+  locatedOperation?: { operationId: string; request: number } | null;
   /** Optional content at the end of the transcript that scrolls with it. */
   transcriptFooter?: ReactNode;
   /** Optional placement and visibility threshold for the shared conversation navigator. */
@@ -141,6 +143,7 @@ export function ChatView({
   composerActions,
   trailing,
   transcriptFooter,
+  locatedOperation,
   conversationNavigation,
   disabledHint,
   sendDisabledHint,
@@ -241,6 +244,7 @@ export function ChatView({
           workspaceId={workspaceId}
           availableCommands={availableCommands ?? NO_COMMANDS}
           conversationNavigation={conversationNavigation}
+          located={locatedOperation}
           footer={transcriptFooter}
         />
       )}

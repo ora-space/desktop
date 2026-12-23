@@ -114,6 +114,27 @@ Ora announces a turn it begins with the `session_turn_started` event, which has 
 
 A turn of a server project has to be stopped with `cancelSessionPrompt`. Only closing the event stream counts as a lost window, and commands go on.
 
+## Background tasks
+
+A project on a server has a "Background tasks" button above the input box. It shows how many still run, and no number if none does. It opens a list in the side panel with the commands of the session:
+
+- Commands started in the background, foreground commands that ran for more than 45 seconds, and commands that left processes behind.
+- One that has ended or whose outcome is unknown still counts, and can be stopped, while processes of it may run. Ended ones come last and do not count.
+- Choosing a command shows the end of its output below, read again every 2 seconds while it runs. Ora does not store output for this; without a connection it says that there is none to show.
+- Until the server confirms the end, a stopped command shows "Waiting to stop" and still counts. It can be stopped without a connection too: the wish is stored and carried out once the server is back.
+- Processes that may not belong to the command do not end with it. The user picks them one by one.
+
+The list and the cards in the chat come from the same record of operations.
+
+Nothing watches the files on a server. When an operation of the session is over, Ora reads what the file panel shows again.
+
+## Deleting sessions, projects and connections
+
+If commands still run, they are listed before the deletion, and the user can cancel. Without a connection Ora says that it cannot tell, and the deletion is still possible.
+
+- **Sessions and projects**: the Agent is stopped first, then the commands. Without a connection the wish to stop them stays on record until the next one. If Ora ends unexpectedly right after the deletion, this is made up for at the next start.
+- **Connections**: the commands are ended first. While connected, the user can choose to remove what Ora keeps on the server as well. If that fails, the connection is not deleted, since nobody could clean up later. Without cleaning, commands that could not be confirmed to have stopped are listed; the supervisor on the server ends them after a long time without a login.
+
 ## While the server cannot be used
 
 The tools stay. An answer says that nothing was executed, why, and who has to act. It also reminds the Agent not to retry over and over, and that a file with the same path on this computer is another file that must not be changed instead. A call never starts a login and never asks the user anything; if Ora is connecting again, it makes Ora try at once.

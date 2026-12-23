@@ -174,6 +174,28 @@ export const workspaceTranslations = {
     "update.confirmDescription":
       "当前版本 {{currentVersion}}，将更新到 {{version}}。安装完成后 Ora 会自动重启。",
     "update.confirmAction": "立即更新",
+    "backgroundTasks.title": "后台任务",
+    "backgroundTasks.running_one": "{{count}} 个仍在运行",
+    "backgroundTasks.running_other": "{{count}} 个仍在运行",
+    "backgroundTasks.empty": "这个会话还没有在服务器上运行后台命令。",
+    "backgroundTasks.away":
+      "现在连不上服务器，下面是断开前的状态。命令可能仍在运行，也可能已经结束。",
+    "backgroundTasks.locate": "在聊天中定位",
+    "backgroundTasks.stop": "停止",
+    "backgroundTasks.stopping": "等待停止",
+    "backgroundTasks.stopLater": "连上服务器后会停止它。",
+    "backgroundTasks.uncertain":
+      "下面的进程可能是这条命令留下的，Ora 不能确定，所以停止命令时不会结束它们。",
+    "backgroundTasks.end": "也结束",
+    "backgroundTasks.output.title": "输出",
+    "backgroundTasks.output.close": "关闭输出",
+    "backgroundTasks.output.loading": "正在读取…",
+    "backgroundTasks.output.none": "还没有输出",
+    "backgroundTasks.output.removed":
+      "服务器为节省空间已删除这份输出，结果仍然有效。",
+    "backgroundTasks.output.unreachable": "现在连不上服务器，读不到输出。",
+    "backgroundTasks.output.failed": "读不到输出：{{detail}}",
+    "backgroundTasks.output.cut": "前面的内容已省略",
   },
   "en-US": {
     "workspace.workflowRenderError.title": "Unable to display this workflow",
@@ -368,5 +390,30 @@ export const workspaceTranslations = {
     "update.confirmDescription":
       "You are on {{currentVersion}} and will move to {{version}}. Ora restarts once the update is installed.",
     "update.confirmAction": "Update now",
+    "backgroundTasks.title": "Background tasks",
+    "backgroundTasks.running_one": "{{count}} still running",
+    "backgroundTasks.running_other": "{{count}} still running",
+    "backgroundTasks.empty":
+      "This session has not run anything in the background on its server.",
+    "backgroundTasks.away":
+      "The server cannot be reached now. This is how things were before; commands may still run or have ended since.",
+    "backgroundTasks.locate": "Show in the chat",
+    "backgroundTasks.stop": "Stop",
+    "backgroundTasks.stopping": "Waiting to stop",
+    "backgroundTasks.stopLater":
+      "It is stopped once the server is connected again.",
+    "backgroundTasks.uncertain":
+      "These processes may have been left by the command. Ora cannot tell, so stopping the command does not end them.",
+    "backgroundTasks.end": "End as well",
+    "backgroundTasks.output.title": "Output",
+    "backgroundTasks.output.close": "Close the output",
+    "backgroundTasks.output.loading": "Reading…",
+    "backgroundTasks.output.none": "No output yet",
+    "backgroundTasks.output.removed":
+      "The server removed this output to save space. The outcome is still valid.",
+    "backgroundTasks.output.unreachable":
+      "The server cannot be reached now, so there is no output to show.",
+    "backgroundTasks.output.failed": "The output could not be read: {{detail}}",
+    "backgroundTasks.output.cut": "Earlier output is left out",
   },
 } as const;

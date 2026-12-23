@@ -86,6 +86,7 @@ import {
   WorkspaceReviewLayout,
   type WorkspaceReviewContext,
 } from "./workspace-review-layout";
+import { BackgroundTasksPanel } from "./background-tasks-panel";
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
 
 interface WorkspaceViewProps {
@@ -817,6 +818,19 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         <WorkspaceReviewLayout
           context={reviewContext}
           onServer={remote !== null}
+          renderTasks={
+            remote === null
+              ? undefined
+              : ({ toolbar, onLocate }) => (
+                  <BackgroundTasksPanel
+                    key={selection.sessionId}
+                    sessionId={selection.sessionId}
+                    remote={remote}
+                    toolbar={toolbar}
+                    onLocate={onLocate}
+                  />
+                )
+          }
         >
           <WorkspaceChatPane
             sessionId={selection.sessionId}

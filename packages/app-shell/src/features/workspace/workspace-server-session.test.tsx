@@ -3,10 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { createChatStore } from "@ora/chat";
 import type { LoadSessionEvent, PromptSessionEvent } from "@ora/contracts";
 import { TooltipProvider } from "@ora/ui";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { appI18n } from "../../i18n/i18n-instance";
 import { PlatformProvider } from "../../platform";
+import { remoteConnectionKeys } from "../../state/data/remote-connections";
 import { remoteOperationKeys } from "../../state/data/remote-operations";
 import { usePendingAgentStore } from "../../state/stores/pending-agent-store";
 import {
@@ -41,6 +42,7 @@ import {
   addServerProject,
   createRemoteProjectMemory,
   remoteProjectHandlers,
+  serverConnection,
 } from "../../test/memory/remote-projects";
 import {
   createSessionMemory,
@@ -162,15 +164,21 @@ async function openSession(overrides: TestHandlers = {}) {
     </Wrapper>,
   );
   await screen.findByText("test it");
-  /** Reads the operations again, as after the host's announcement. */
+  /** Reads the operations and connections again, as after the host's announcement. */
   const announce = () =>
-    act(() =>
-      queryClient.invalidateQueries({ queryKey: remoteOperationKeys.all }),
-    );
+    act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: remoteOperationKeys.all,
+      });
+      await queryClient.invalidateQueries({
+        queryKey: remoteConnectionKeys.all,
+      });
+    });
   return {
     announce,
     chatStore,
     container,
+    remote: state.remote,
     memory: state.remoteOperations,
     recorded,
   };
@@ -289,4 +297,94 @@ it("asks the backend to stop a turn, so that its commands are stopped too", asyn
   expect(isStopped).toBe(true);
   const turns = session.chatStore.getState().conversations["session-1"]?.turns;
   expect(turns?.at(-1)?.status).toBe("cancelled");
+});
+
+it("lists what runs in the background, shows its output, its card, and stops it", async () => {
+  const user = userEvent.setup();
+  const session = await openSession();
+  session.memory.output = {
+    kind: "kept",
+    stdout: { text: "42 passed", isCut: true },
+    stderr: { text: "", isCut: false },
+  };
+  // Opening the side panel mounts the chat anew.
+  const button = () => screen.getByRole("button", { name: /后台任务/ });
+  expect(await screen.findByLabelText("1 个仍在运行")).toHaveTextContent("1");
+  await user.click(button());
+  const panel = await screen.findByRole("region", { name: "后台任务" });
+  expect(within(panel).queryByRole("region", { name: "输出" })).toBeNull();
+
+  const task = within(panel).getByRole("button", { name: /make test/ });
+  expect(task).toHaveTextContent(/仍在运行.*server-b/);
+  await user.click(task);
+  const output = within(panel).getByRole("region", { name: "输出" });
+  expect(await within(output).findByText("42 passed")).toBeVisible();
+  expect(within(output).getByText(/前面的内容已省略/)).toBeVisible();
+  await user.click(within(output).getByRole("button", { name: "关闭输出" }));
+  expect(within(panel).queryByRole("region", { name: "输出" })).toBeNull();
+
+  const scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView");
+  await user.click(within(panel).getByRole("button", { name: "在聊天中定位" }));
+  await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+  expect(scrollIntoView.mock.contexts.at(-1)).toHaveTextContent("make test");
+  scrollIntoView.mockRestore();
+
+  await user.click(within(panel).getByRole("button", { name: "停止" }));
+  await waitFor(() => expect(task).toHaveTextContent("等待停止"));
+  expect(session.memory.stops).toEqual([
+    { operationId: "operation-1", also: [] },
+  ]);
+  // It counts until its end is confirmed.
+  expect(within(button()).getByLabelText("1 个仍在运行")).toBeVisible();
+
+  session.memory.answer.operations = [endedCommand()];
+  await session.announce();
+  await waitFor(() =>
+    expect(within(button()).queryByLabelText(/仍在运行/)).toBeNull(),
+  );
+  expect(within(panel).queryByRole("button", { name: "停止" })).toBeNull();
+  await user.click(button());
+  expect(screen.queryByRole("region", { name: "后台任务" })).toBeNull();
+});
+
+it("lets the user end what a command left behind, one uncertain process at a time", async () => {
+  const user = userEvent.setup();
+  const session = await openSession();
+  const left = { pid: 7, startTicks: 70, commandLine: "server --port 1" };
+  session.memory.answer.operations = [
+    endedCommand({ mayRun: true, processes: [{ ...left, certain: false }] }),
+  ];
+  await session.announce();
+  await user.click(await screen.findByRole("button", { name: /后台任务/ }));
+  const panel = await screen.findByRole("region", { name: "后台任务" });
+  expect(within(panel).getByText(/留下 1 个仍在运行的进程/)).toBeVisible();
+  await user.click(within(panel).getByRole("button", { name: "也结束" }));
+  await waitFor(() =>
+    expect(session.memory.stops).toEqual([
+      { operationId: "operation-1", also: [{ pid: 7, startTicks: 70 }] },
+    ]),
+  );
+});
+
+it("keeps the list while the server is away, and stops a command later", async () => {
+  const user = userEvent.setup();
+  const session = await openSession();
+  session.remote.connections = [
+    serverConnection({ state: { kind: "disconnected" } }),
+  ];
+  session.memory.output = { kind: "unreachable" };
+  await session.announce();
+  await user.click(await screen.findByRole("button", { name: /后台任务/ }));
+  const panel = await screen.findByRole("region", { name: "后台任务" });
+  expect(within(panel).getByText(/下面是断开前的状态/)).toBeVisible();
+  expect(screen.getByLabelText("1 个仍在运行")).toBeVisible();
+
+  await user.click(within(panel).getByRole("button", { name: "停止" }));
+  expect(
+    await within(panel).findByText("连上服务器后会停止它。"),
+  ).toBeVisible();
+  expect(screen.getByLabelText("1 个仍在运行")).toBeVisible();
+
+  await user.click(within(panel).getByRole("button", { name: /make test/ }));
+  expect(await within(panel).findByText(/读不到输出/)).toBeVisible();
 });

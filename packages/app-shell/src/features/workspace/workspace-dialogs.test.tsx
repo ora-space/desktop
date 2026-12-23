@@ -35,6 +35,11 @@ import {
   createWorkflowMemory,
   workflowHandlers,
 } from "../../test/memory/workflows";
+import {
+  createRemoteOperationMemory,
+  remoteOperationHandlers,
+  serverCommand,
+} from "../../test/memory/remote-operations";
 import { addServerProject } from "../../test/memory/remote-projects";
 import "../../i18n/i18n-instance";
 import { useUiStore } from "../../state/stores/ui-store";
@@ -50,6 +55,7 @@ function createFixtureState() {
     ...createSessionMemory(),
     ...createWorkflowRunMemory(),
     ...createWorkflowMemory(),
+    remoteOperations: createRemoteOperationMemory(),
   };
 }
 
@@ -62,6 +68,7 @@ function createFixtureHandlers(state: FixtureState): TestHandlers {
     ...sessionHandlers(state),
     ...workflowRunHandlers(state),
     ...workflowHandlers(state),
+    ...remoteOperationHandlers(state),
   };
 }
 
@@ -110,8 +117,12 @@ describe("WorkspaceDialogs delete confirmation", () => {
 
 describe("WorkspaceDialogs for a project on a server", () => {
   /** Opens the dialogs with one server project; `keptAgentDirectory` is what deleting reports. */
-  function renderForServer(keptAgentDirectory?: string) {
+  function renderForServer(
+    keptAgentDirectory?: string,
+    prepare: (state: FixtureState) => void = () => {},
+  ) {
     const state = createFixtureState();
+    prepare(state);
     addServerProject(state, "p1", "/data/app");
     const client = createTestClient({
       ...createFixtureHandlers(state),
@@ -157,6 +168,26 @@ describe("WorkspaceDialogs for a project on a server", () => {
     expect(
       await screen.findByText("/home/me/.ora/agents/p1"),
     ).toBeInTheDocument();
+  });
+
+  it("names the commands that a deletion ends, and that this may be later", async () => {
+    useUiStore.getState().setDeleteTarget({
+      kind: "project",
+      id: "p1",
+      name: "app",
+      sessionIds: ["session-1"],
+    });
+    renderForServer(undefined, ({ remoteOperations }) => {
+      remoteOperations.answer.operations = [serverCommand()];
+      remoteOperations.isCertain = false;
+    });
+
+    expect(await screen.findByText("make test")).toBeInTheDocument();
+    expect(
+      screen.getByText(/无法确认这些命令是否仍在运行/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/下次连上服务器时会终止它们/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "删除" })).toBeEnabled();
   });
 
   it("offers no server while adding a project, because servers cannot be added yet", () => {

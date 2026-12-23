@@ -59,6 +59,8 @@ interface MessageListProps {
   availableCommands?: acp.AvailableCommand[];
   /** Optional presentation override for chats embedded inside another surface. */
   conversationNavigation?: ConversationNavigationPresentation;
+  /** An operation whose card is to be shown; each request counts once. */
+  located?: { operationId: string; request: number } | null;
   /** Shown after the last turn, and able to lead to cards of the conversation. */
   footer?: ReactNode;
 }
@@ -77,6 +79,7 @@ export function MessageList({
   workspaceId,
   availableCommands = [],
   conversationNavigation,
+  located = null,
   footer,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -220,6 +223,12 @@ export function MessageList({
     },
     [pauseFollowing, rows, turns],
   );
+
+  const [locatedRequest, setLocatedRequest] = useState(located?.request);
+  if (located !== null && located.request !== locatedRequest) {
+    setLocatedRequest(located.request);
+    navigateToOperation(located.operationId);
+  }
 
   // Wait for a windowed row to mount before focusing its existing expandable tree.
   const virtualRows = virtualizer.getVirtualItems();

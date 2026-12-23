@@ -8,13 +8,16 @@ import type {
   Skill,
 } from "@ora/contracts";
 import type { SkillPicks } from "@ora/editor/composer";
-import { useEffect, useMemo } from "react";
+import { useContext, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useChatStore } from "../../chat-store-context";
 import type { AgentReadiness } from "../../state/hooks/use-target-agent-readiness";
 import type { RemoteWorkspace } from "../../state/hooks/use-remote-workspace";
-import { useRemoteOperations } from "../../state/hooks/use-remote-operations";
+import {
+  useFilesAfterRemoteWork,
+  useRemoteOperations,
+} from "../../state/hooks/use-remote-operations";
 import { ChatView } from "../chat/chat-view";
 import { ComposerContextBar } from "../chat/composer-context-bar";
 import { SessionHistoryBanner } from "../chat/session-history-banner";
@@ -25,6 +28,8 @@ import {
 } from "../chat/session-usage-surface";
 import { withLatestOperations } from "../chat/latest-operations";
 import { useDiscoveredCommands } from "../chat/use-discovered-commands";
+import { BackgroundTasksContext } from "./background-tasks";
+import { BackgroundTasksButton } from "./background-tasks-button";
 import { UnknownOutcomes } from "../chat/unknown-outcomes";
 import {
   RemoteProblemNotice,
@@ -179,6 +184,8 @@ export function WorkspaceChatPane({
       : sessionSetups;
   const operations = useRemoteOperations(remote === null ? null : sessionId);
   const remoteWork = operations.data;
+  const tasksPanel = useContext(BackgroundTasksContext);
+  useFilesAfterRemoteWork(remoteWork?.operations, projectId);
   const remoteOperations = remoteWork?.operations ?? NO_OPERATIONS;
   const serverName = remoteWork?.server ?? remote?.connection?.name ?? "";
   const problems = [
@@ -264,15 +271,19 @@ export function WorkspaceChatPane({
       }
       sendDisabledHint={sendDisabledHint}
       trailing={
-        sessionId !== null && (problems.length > 0 || waitsForUser) ? (
+        sessionId !== null && remote !== null ? (
           <div className="flex flex-col gap-1">
             {problems.map((text) => (
               <RemoteProblemNotice key={text} text={text} />
             ))}
             {waitsForUser && <RemoteResultsNotice sessionId={sessionId} />}
+            <div className="flex justify-end">
+              <BackgroundTasksButton operations={remoteOperations} />
+            </div>
           </div>
         ) : undefined
       }
+      locatedOperation={tasksPanel?.located}
       transcriptFooter={
         unknownOutcomes.length > 0 ? (
           <UnknownOutcomes server={serverName} operations={unknownOutcomes} />

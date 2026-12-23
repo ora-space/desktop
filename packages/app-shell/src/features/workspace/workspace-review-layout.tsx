@@ -52,6 +52,10 @@ import {
   MIN_REVIEW_WIDTH,
   responsiveReviewWidth,
 } from "../../state/stores/review-layout";
+import {
+  BackgroundTasksContext,
+  type BackgroundTasksPanel,
+} from "./background-tasks";
 import "./workspace-review-layout.css";
 
 const EXPANDED_PANEL_EXIT_MS = 180;
@@ -72,19 +76,26 @@ interface WorkspaceReviewLayoutProps {
   children: ReactNode;
   /** The files are on a server, where changes cannot be shown. */
   onServer?: boolean;
+  /** Shows the background tasks of the session in the side panel; absent where there are none. */
+  renderTasks?: (panel: {
+    toolbar: ReactNode;
+    /** Shows an operation's card in the conversation. */
+    onLocate: (operationId: string) => void;
+  }) => ReactNode;
   /** Fires when the side/expanded review panel opens or closes (not on expand-only). */
   onOpenChange?: (open: boolean) => void;
   /** Keeps stateful workspace children mounted while the review panel opens. */
   preserveWorkspaceOnReviewOpen?: boolean;
 }
 
-type ReviewPanel = "changes" | "files" | "surface";
+type ReviewPanel = "changes" | "files" | "surface" | "tasks";
 
 /** Hosts every workspace review surface while preserving Ora's established panel interaction. */
 export function WorkspaceReviewLayout({
   context,
   children,
   onServer = false,
+  renderTasks,
   onOpenChange,
   preserveWorkspaceOnReviewOpen = false,
 }: WorkspaceReviewLayoutProps) {
@@ -161,7 +172,7 @@ export function WorkspaceReviewLayout({
       if (contextKind === "none") return;
       // A surface panel shows a native plugin webview, not a file; it has no
       // stored preview to replay.
-      if (panelToOpen === "surface") return;
+      if (panelToOpen === "surface" || panelToOpen === "tasks") return;
       const saved = useReviewStore.getState().byContext[contextKey];
       const savedFile = saved?.files[panelToOpen];
       if (savedFile === undefined) return;
@@ -195,7 +206,8 @@ export function WorkspaceReviewLayout({
     if (restoredForContextKey !== contextKey) return;
     // A surface panel cannot be restored from disk (its native instance dies
     // with the process), so the snapshot keeps the last persistable panel.
-    if (panel === "surface") return;
+    // Tasks belong to a session, not to the checkout the snapshot is for.
+    if (panel === "surface" || panel === "tasks") return;
     const file = buildReviewFilePersist({
       open,
       panel,
@@ -373,6 +385,13 @@ export function WorkspaceReviewLayout({
     setWorkspaceDirectoryRequest(undefined);
     setWorkspaceArtifactRequest(undefined);
     if (context.kind === "none" && panel === "changes") setPanel("files");
+  }
+
+  const hasTasks = renderTasks !== undefined;
+  if (panel === "tasks" && !hasTasks) {
+    // The selected session is not on a server.
+    setPanel("files");
+    setOpen(false);
   }
 
   const openWorkspaceFile = useCallback(
@@ -567,6 +586,21 @@ export function WorkspaceReviewLayout({
     }
   };
 
+  const [located, setLocated] = useState<BackgroundTasksPanel["located"]>(null);
+  const isShowingTasks = open && panel === "tasks";
+  const locate = (operationId: string) => {
+    setLocated((last) => ({ operationId, request: (last?.request ?? 0) + 1 }));
+    // The conversation is behind an expanded panel.
+    setExpanded(false);
+  };
+  const tasksPanel = hasTasks
+    ? {
+        isOpen: isShowingTasks,
+        toggle: () => selectPanel("tasks"),
+        located,
+      }
+    : null;
+
   const controls = (
     <div
       role="group"
@@ -638,7 +672,9 @@ export function WorkspaceReviewLayout({
           toolbar={context.kind === "none" ? undefined : controls}
         />
       )
-    ) : context.kind === "none" ? null : panel === "changes" ? (
+    ) : context.kind === "none" ? null : panel === "tasks" ? (
+      renderTasks?.({ toolbar: controls, onLocate: locate })
+    ) : panel === "changes" ? (
       <TaskDiffView
         key={`${context.kind}:${context.workspaceId}`}
         workspaceId={context.workspaceId}
@@ -736,37 +772,39 @@ export function WorkspaceReviewLayout({
       onOpenWorkspaceDirectory={openWorkspaceDirectory}
       onOpenWorkspaceArtifact={openWorkspaceArtifact}
     >
-      <div className="relative flex min-h-0 min-w-0 flex-1">
-        {context.kind !== "none" && !open && (
-          <div className="absolute right-4 top-2 z-30">{controls}</div>
-        )}
+      <BackgroundTasksContext.Provider value={tasksPanel}>
         <div className="relative flex min-h-0 min-w-0 flex-1">
-          <div
-            ref={contentRef}
-            className="flex min-h-0 min-w-0 flex-1"
-            aria-hidden={expanded || undefined}
-            inert={expanded || undefined}
-          >
-            {workspaceContent}
-          </div>
-          {hasPanelHost && open && expanded && (
-            <>
-              <button
-                type="button"
-                aria-label={t("diff.closeExpandedPanel")}
-                className={`ora-review-backdrop absolute inset-0 z-40 bg-background/45 backdrop-blur-[1.5px] ${closing ? "is-closing" : ""}`}
-                onClick={toggleExpanded}
-              />
-              <section
-                aria-label={t("diff.expandedPanel")}
-                className={`ora-review-overlay absolute inset-2 z-50 overflow-hidden rounded-xl border border-border/80 bg-background shadow-[0_24px_90px_rgba(0,0,0,0.32),0_2px_12px_rgba(0,0,0,0.16)] ring-1 ring-foreground/5 dark:shadow-[0_28px_100px_rgba(0,0,0,0.62),0_2px_16px_rgba(0,0,0,0.32)] ${closing ? "is-closing" : ""}`}
-              >
-                {panelContent}
-              </section>
-            </>
+          {context.kind !== "none" && !open && (
+            <div className="absolute right-4 top-2 z-30">{controls}</div>
           )}
+          <div className="relative flex min-h-0 min-w-0 flex-1">
+            <div
+              ref={contentRef}
+              className="flex min-h-0 min-w-0 flex-1"
+              aria-hidden={expanded || undefined}
+              inert={expanded || undefined}
+            >
+              {workspaceContent}
+            </div>
+            {hasPanelHost && open && expanded && (
+              <>
+                <button
+                  type="button"
+                  aria-label={t("diff.closeExpandedPanel")}
+                  className={`ora-review-backdrop absolute inset-0 z-40 bg-background/45 backdrop-blur-[1.5px] ${closing ? "is-closing" : ""}`}
+                  onClick={toggleExpanded}
+                />
+                <section
+                  aria-label={t("diff.expandedPanel")}
+                  className={`ora-review-overlay absolute inset-2 z-50 overflow-hidden rounded-xl border border-border/80 bg-background shadow-[0_24px_90px_rgba(0,0,0,0.32),0_2px_12px_rgba(0,0,0,0.16)] ring-1 ring-foreground/5 dark:shadow-[0_28px_100px_rgba(0,0,0,0.62),0_2px_16px_rgba(0,0,0,0.32)] ${closing ? "is-closing" : ""}`}
+                >
+                  {panelContent}
+                </section>
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      </BackgroundTasksContext.Provider>
     </TaskChangesNavigationProvider>
   );
 }
