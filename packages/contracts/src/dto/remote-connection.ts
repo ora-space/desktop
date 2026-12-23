@@ -175,6 +175,7 @@ export type RemoteFailureReason =
   | "hostKeyChanged"
   | "hostKeyLost"
   | "passwordRejected"
+  | "passwordUnjudged"
   | "passphraseRejected"
   | "answerRejected"
   | "methodNotOffered"

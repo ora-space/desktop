@@ -212,6 +212,7 @@ fn login_reason(failure: &LoginFailure) -> (Reason, Option<String>) {
             detail,
         ),
         LoginFailure::Interrupted { detail, .. } => detailed(Reason::Interrupted, detail),
+        LoginFailure::PasswordUnjudged { detail } => detailed(Reason::PasswordUnjudged, detail),
         LoginFailure::HostKeyChanged => (Reason::HostKeyChanged, None),
         LoginFailure::HostKeyLost => (Reason::HostKeyLost, None),
         LoginFailure::Rejected(answer) => (

@@ -29,8 +29,10 @@
 ## 状态
 
 `Connection` 对外只有一个状态，所有界面看到的都一样。只有 `Connected` 时才能在服务器上工作。自动登录从不提问，需要输入时转为
-`LoginRequired`。连上过的连接断开后不限次数地重连；从没连上的直接失败，由用户决定何时重试。`LoginFailure` 和
-`PreparationFailure` 说明是哪一步、什么原因，因此服务器上的问题不会被报成密码错误。
+`LoginRequired`。连上过的连接断开后不限次数地重连；从没连上的直接失败，由用户决定何时重试。因此打开项目
+（`Connection::open`）只在 `Disconnected` 时才开始登录，在 `Failed` 和 `LoginRequired` 时什么都不做。如果连续三次发出保存的
+密码后，服务器没说对错就断开，重连也会停止，转为 `Failed`（`PasswordUnjudged`），因为服务器可能会锁住账号。密码仍然保存着；
+登录成功一次就重新计数。`LoginFailure` 和 `PreparationFailure` 说明是哪一步、什么原因，因此服务器上的问题不会被报成密码错误。
 
 状态、等待回答的问题或保存的内容变化时，后端发布 `AppEvent::RemoteConnectionChanged`，界面随后重新读取列表。
 

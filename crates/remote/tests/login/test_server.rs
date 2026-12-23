@@ -1,7 +1,7 @@
 //! An SSH server inside the test process for logins an unprivileged `sshd` cannot check.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,6 +34,7 @@ pub struct TestServer {
     pub key: KeyPair,
     attempts: Arc<Mutex<Vec<String>>>,
     refuses: Arc<AtomicBool>,
+    hang_ups: Arc<AtomicU32>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -74,6 +75,8 @@ impl TestServer {
         let seen = Arc::clone(&attempts);
         let refuses = Arc::<AtomicBool>::default();
         let refusing = Arc::clone(&refuses);
+        let hang_ups = Arc::<AtomicU32>::default();
+        let hanging_up = Arc::clone(&hang_ups);
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let login = Login {
@@ -82,6 +85,7 @@ impl TestServer {
                     password: None,
                     helper: helper.clone(),
                     refuses: Arc::clone(&refusing),
+                    hang_ups: Arc::clone(&hanging_up),
                     channel: None,
                 };
                 let config = Arc::clone(&config);
@@ -97,6 +101,7 @@ impl TestServer {
             key,
             attempts,
             refuses,
+            hang_ups,
             task,
         }
     }
@@ -109,6 +114,11 @@ impl TestServer {
     /// From now on the account's password is another one.
     pub fn change_password(&self) {
         self.refuses.store(true, Ordering::Relaxed);
+    }
+
+    /// Closes the connection when a password arrives, for this many logins.
+    pub fn hang_up(&self, logins: u32) {
+        self.hang_ups.store(logins, Ordering::Relaxed);
     }
 
     /// The fingerprint in the form `ssh` shows it.
@@ -124,6 +134,7 @@ struct Login {
     password: Option<String>,
     helper: Option<HelperPlan>,
     refuses: Arc<AtomicBool>,
+    hang_ups: Arc<AtomicU32>,
     channel: Option<Channel<Msg>>,
 }
 
@@ -147,7 +158,13 @@ impl Handler for Login {
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         let attempt = format!("{user}:{password}");
         self.attempts.lock().expect("attempts").push(attempt);
-        if self.check == Check::HangUp {
+        let hangs_up = self
+            .hang_ups
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if self.check == Check::HangUp || hangs_up {
             return Err(russh::Error::Disconnect);
         }
         Ok(

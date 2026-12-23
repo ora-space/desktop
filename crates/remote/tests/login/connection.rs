@@ -87,6 +87,23 @@ impl Setup {
         }
     }
 
+    /// Opens the connection for a project and expects that no login follows.
+    async fn opening_changes_nothing(&self) {
+        let mut status = self.connection.subscribe();
+        status.mark_unchanged();
+        self.connection.open();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let changed = status.has_changed().expect("the connection exists");
+        assert!(!changed, "{:?}", *status.borrow());
+    }
+
+    /// Breaks the line and lets the connection come back.
+    async fn interrupt(&self) {
+        self.network.cut();
+        self.reaches(reconnecting).await;
+        self.network.restore();
+    }
+
     async fn is_up(&self) -> bool {
         match self.connection.link() {
             Some(link) => link.call(&Ping {}).await.is_ok(),
@@ -186,14 +203,8 @@ async fn restoring_never_interrupts_the_person() {
     assert_eq!(state, ConnectionState::LoginRequired(LoginDemand::Input));
     assert_eq!(first.0.asked(), ["host key", "password"]);
 
-    // Opening a project does not ask either, the click on "log in" does.
-    setup.connection.open();
-    setup
-        .reaches(|state| *state == ConnectionState::Connecting)
-        .await;
-    setup
-        .reaches(|state| matches!(state, ConnectionState::LoginRequired(_)))
-        .await;
+    // Opening a project does not even try, the click on "log in" does.
+    setup.opening_changes_nothing().await;
     let again = person([typed(PASSWORD)]);
     setup
         .connection
@@ -219,6 +230,46 @@ async fn refused_password_stops_restoring() {
     );
     assert_eq!(setup.memory.state().secret, None);
     assert_eq!(setup.server.attempts().len(), 2, "tried once and no more");
+}
+
+/// A server that takes the password and hangs up may count it as wrong, so Ora stops before the
+/// account is locked. A login that works in between starts the count again.
+#[tokio::test(flavor = "multi_thread")]
+async fn password_without_a_verdict_is_not_sent_for_ever() {
+    let setup = Setup::remembered([Behavior::Ready]).await;
+    for _ in 0..2 {
+        setup.server.hang_up(2);
+        setup.interrupt().await;
+        setup.reaches(connected).await;
+    }
+    assert_eq!(setup.server.attempts().len(), 1 + 3 + 3);
+
+    setup.server.hang_up(u32::MAX);
+    setup.interrupt().await;
+    let state = setup
+        .reaches(|state| matches!(state, ConnectionState::Failed(_)))
+        .await;
+    assert!(
+        matches!(
+            &state,
+            ConnectionState::Failed(ConnectFailure::Login(LoginFailure::PasswordUnjudged { .. }))
+        ),
+        "{state:?}"
+    );
+    assert_eq!(setup.server.attempts().len(), 7 + 3);
+    setup.opening_changes_nothing().await;
+    assert_eq!(setup.server.attempts().len(), 7 + 3);
+
+    // The password may well be right, so the person can go on with it.
+    assert_eq!(setup.memory.state().secret.as_deref(), Some(PASSWORD));
+    setup.server.hang_up(0);
+    let nobody = person([]);
+    setup
+        .connection
+        .connect(nobody.clone())
+        .await
+        .expect("connect");
+    assert_eq!(nobody.0.asked(), Vec::<&str>::new());
 }
 
 /// "Cannot take over yet" outlasts the preparation limit, passes while a line is being restored,
@@ -298,6 +349,7 @@ async fn first_connection_needs_the_network() {
         setup.connection.status().state,
         ConnectionState::Failed(_)
     ));
+    setup.opening_changes_nothing().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -347,6 +399,47 @@ async fn keeps_the_address_when_the_machine_differs() {
         ConnectionState::Disconnected
     );
     assert_eq!(setup.memory.state().port, old_port);
+}
+
+/// A second address entered while the first one is still being tried does not make the connection
+/// forget that it was up.
+#[tokio::test(flavor = "multi_thread")]
+async fn corrected_address_still_leads_back() {
+    let setup = Setup::remembered([Behavior::Ready]).await;
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let stranger = TestServer::start(Check::Password).await;
+    let at = |address: std::net::SocketAddr| {
+        SshAddress::new("127.0.0.1", Some(address.port())).expect("address")
+    };
+    let first = setup
+        .connection
+        .change_address(at(silent.local_addr().expect("address")), person([]));
+    let second = async {
+        setup
+            .reaches(|state| *state == ConnectionState::Connecting)
+            .await;
+        setup
+            .connection
+            .change_address(at(stranger.address), person([]))
+            .await
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert!(matches!(
+        first,
+        Err(AddressKept(ConnectFailure::Login(
+            LoginFailure::Cancelled { .. }
+        )))
+    ));
+    assert_eq!(
+        second,
+        Err(AddressKept(ConnectFailure::Login(
+            LoginFailure::HostKeyChanged
+        )))
+    );
+    setup.reaches(connected).await;
+    assert!(setup.is_up().await);
 }
 
 /// Closing the question and pressing "disconnect" while it is open both end the attempt.

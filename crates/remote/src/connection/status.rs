@@ -79,6 +79,10 @@ impl StatusBoard {
         self.0.subscribe()
     }
 
+    pub(super) fn state(&self) -> ConnectionState {
+        self.0.borrow().state.clone()
+    }
+
     pub(super) fn set(&self, state: ConnectionState) {
         self.0.send_if_modified(|status| {
             let changed = status.state != state;
@@ -146,7 +150,7 @@ impl<A: Answers + Clone> Answers for Desk<A> {
         };
         let asking = Asking {
             board: &self.board,
-            before: self.board.0.borrow().state.clone(),
+            before: self.board.state(),
         };
         self.board.set(ConnectionState::AwaitingInput);
         let answer = person.ask(question).await;

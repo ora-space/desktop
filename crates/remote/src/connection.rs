@@ -28,6 +28,9 @@ use crate::target::SshAddress;
 
 /// Intervals without a sign of life before a line counts as broken.
 const SILENT_HEARTBEATS: u32 = 4;
+/// Automatic logins in a row that may send the remembered password without learning whether it is
+/// right. A server that counts them as wrong locks the account sooner or later.
+const UNJUDGED_LOGINS: u32 = 3;
 
 /// Paces of a connection. They are first values that may be tuned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +78,7 @@ impl Timing {
 type Outcome = Result<HelperLink, ConnectFailure>;
 
 enum Command<A> {
-    /// Connect without asking anybody anything.
+    /// Connect without asking anybody anything, unless an earlier attempt already failed.
     Open,
     /// Retry a lost connection at once.
     Hurry,
@@ -135,6 +138,7 @@ impl<A: Answers + Clone + 'static> Connection<A> {
             person: Arc::default(),
             phase: Phase::Idle,
             failures: 0,
+            unjudged: 0,
         };
         tokio::spawn(worker.run(received));
         Self { commands, status }
@@ -165,6 +169,10 @@ impl<A: Answers + Clone + 'static> Connection<A> {
 
     /// Connects because a project or chat is being opened. It never asks anything: where a person
     /// is needed, the state says so.
+    ///
+    /// It starts something only in `Disconnected`. In `Failed` and `LoginRequired` it does nothing,
+    /// so opening one chat after another never repeats a login that already failed; only
+    /// [`Self::connect`], [`Self::change_address`] and [`Self::disconnect`] lead out of them.
     pub fn open(&self) {
         let _ = self.commands.send(Command::Open);
     }
@@ -253,6 +261,23 @@ enum Event {
 }
 
 impl Phase {
+    /// Whether the connection was up, or being restored, at the stored address. An unfinished
+    /// change of the address has interrupted that, so it passes on what it found.
+    fn was_up(&self) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::Up { .. } | Self::Pausing { .. } => true,
+            Self::Attempting {
+                purpose, waiters, ..
+            } => {
+                *purpose == Purpose::Restore
+                    || waiters
+                        .iter()
+                        .any(|waiter| matches!(waiter, Waiter::ChangeAddress { was_up: true, .. }))
+            }
+        }
+    }
+
     /// Waits for the phase to end by itself. Can be dropped and called again.
     async fn next(&mut self) -> Event {
         match self {
@@ -278,6 +303,9 @@ struct Worker<R, A> {
     phase: Phase,
     /// Attempts to restore the connection that failed in a row.
     failures: u32,
+    /// Automatic logins since the last successful one that sent the remembered password and got no
+    /// verdict. Failures before the password was sent neither count nor start over.
+    unjudged: u32,
 }
 
 impl<R: ConnectionRecords, A: Answers + Clone + 'static> Worker<R, A> {
@@ -300,7 +328,9 @@ impl<R: ConnectionRecords, A: Answers + Clone + 'static> Worker<R, A> {
     async fn obey(&mut self, command: Command<A>) {
         match command {
             Command::Open => {
-                if matches!(self.phase, Phase::Idle) {
+                if matches!(self.phase, Phase::Idle)
+                    && self.board.state() == ConnectionState::Disconnected
+                {
                     self.start(Purpose::Connect, None, Vec::new());
                 }
             }
@@ -315,11 +345,7 @@ impl<R: ConnectionRecords, A: Answers + Clone + 'static> Worker<R, A> {
                 answers,
                 done,
             } => {
-                let was_up = match &self.phase {
-                    Phase::Up { .. } | Phase::Pausing { .. } => true,
-                    Phase::Attempting { purpose, .. } => *purpose == Purpose::Restore,
-                    Phase::Idle => false,
-                };
+                let was_up = self.phase.was_up();
                 self.stop().await;
                 self.person = Arc::new(Mutex::new(Some(answers)));
                 let waiter = Waiter::ChangeAddress { done, was_up };
@@ -365,6 +391,7 @@ impl<R: ConnectionRecords, A: Answers + Clone + 'static> Worker<R, A> {
         drop(phase);
         self.keeper.settled().await;
         self.failures = 0;
+        self.unjudged = 0;
         self.forget_person();
     }
 
@@ -439,14 +466,26 @@ impl<R: ConnectionRecords, A: Answers + Clone + 'static> Worker<R, A> {
             return;
         };
         self.forget_person();
+        if attempt.is_unjudged {
+            self.unjudged += 1;
+        } else if attempt.has_logged_in() {
+            self.unjudged = 0;
+        }
         self.board.notice(attempt.notice);
         let address_kept = attempt.outcome.is_err() && !attempt.identified;
         let give_back = waiters.iter().find_map(|waiter| match waiter {
             Waiter::ChangeAddress { was_up, .. } => address_kept.then_some(*was_up),
             Waiter::Connect(_) => None,
         });
-        let outcome = attempt.outcome.clone();
-        match (attempt.outcome, give_back) {
+        let outcome = match attempt.outcome {
+            Err(ConnectFailure::Login(LoginFailure::Interrupted { detail, .. }))
+                if purpose == Purpose::Restore && self.unjudged >= UNJUDGED_LOGINS =>
+            {
+                Err(LoginFailure::PasswordUnjudged { detail }.into())
+            }
+            outcome => outcome,
+        };
+        match (outcome.clone(), give_back) {
             (Ok(link), _) => {
                 self.board.set(ConnectionState::Connected(link.clone()));
                 self.phase = Phase::Up {
@@ -465,6 +504,7 @@ impl<R: ConnectionRecords, A: Answers + Clone + 'static> Worker<R, A> {
                     self.pause(Some(failure));
                 } else {
                     self.failures = 0;
+                    self.unjudged = 0;
                     self.board.set(ConnectionState::after(failure));
                 }
             }

@@ -111,6 +111,8 @@ export const remoteConnectionTranslations = {
     "remote.reason.hostKeyLost":
       "以前确认过的指纹记录丢失了，无法确认是不是原来的服务器。请新建一个连接。",
     "remote.reason.passwordRejected": "密码不对，请重新输入。",
+    "remote.reason.passwordUnjudged":
+      "服务器几次收到保存的密码后都直接断开，没有说密码对不对。为了不让账号被锁，Ora 停止了自动重连。保存的密码还在，可以手动再连一次。",
     "remote.reason.passphraseRejected": "私钥口令不对，请重新输入。",
     "remote.reason.answerRejected": "服务器没有接受刚才的回答，请重新登录。",
     "remote.reason.methodNotOffered":
@@ -315,6 +317,8 @@ export const remoteConnectionTranslations = {
     "remote.reason.passwordRejected": "Wrong password. Enter it again.",
     "remote.reason.passphraseRejected":
       "Wrong private key passphrase. Enter it again.",
+    "remote.reason.passwordUnjudged":
+      "The server hung up several times after getting the saved password, without saying whether it is right. Ora stopped reconnecting so that the account is not locked. The password is still saved, and you can connect again yourself.",
     "remote.reason.answerRejected":
       "The server did not accept the last answer. Log in again.",
     "remote.reason.methodNotOffered":

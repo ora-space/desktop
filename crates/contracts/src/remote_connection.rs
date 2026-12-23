@@ -53,6 +53,9 @@ pub enum RemoteFailureReason {
     HostKeyChanged,
     HostKeyLost,
     PasswordRejected,
+    /// The server kept ending the login after the remembered password without a verdict, so Ora
+    /// stopped sending it before the account is locked.
+    PasswordUnjudged,
     PassphraseRejected,
     AnswerRejected,
     MethodNotOffered,

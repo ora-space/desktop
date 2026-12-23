@@ -273,7 +273,9 @@ impl RemoteConnections {
         Ok(())
     }
 
-    /// Connects because a project or session is being opened; never asks anything.
+    /// Connects because a project or session is being opened; never asks anything. A connection
+    /// that is in `failed` or `loginRequired` stays there: only what the person does with the
+    /// connection itself repeats a login that failed.
     pub async fn open_for_use(&self, id: &RemoteConnectionId) -> Result<(), BackendError> {
         self.find(id).await?;
         self.active(id).connection.open();

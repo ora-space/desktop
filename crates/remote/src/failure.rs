@@ -62,6 +62,10 @@ pub enum LoginFailure {
     },
     #[error("the connection ended during the login: {detail}")]
     Interrupted { at: LoginStep, detail: String },
+    /// Several automatic logins in a row sent the remembered password and were cut off without a
+    /// verdict. Going on could lock the account.
+    #[error("the server keeps ending the login after the password: {detail}")]
+    PasswordUnjudged { detail: String },
     #[error("the server presented a different host key")]
     HostKeyChanged,
     #[error("the confirmed host key of this connection is no longer on record")]
@@ -97,6 +101,7 @@ impl LoginFailure {
             Self::HostKeyChanged | Self::HostKeyLost => LoginStep::HostKey,
             Self::Interrupted { at, .. } | Self::Cancelled { at } => *at,
             Self::Rejected(_)
+            | Self::PasswordUnjudged { .. }
             | Self::MethodNotOffered { .. }
             | Self::KeyNotAccepted
             | Self::KeyUnusable(_)

@@ -45,6 +45,8 @@ impl ConnectFailure {
 pub(super) struct Attempt {
     /// The address leads to the connection's machine and is stored.
     pub(super) identified: bool,
+    /// The remembered password was sent, and the server neither accepted nor refused it.
+    pub(super) is_unjudged: bool,
     pub(super) notice: Option<CredentialNotice>,
     pub(super) outcome: Result<HelperLink, ConnectFailure>,
 }
@@ -53,9 +55,15 @@ impl Attempt {
     pub(super) fn failed(failure: impl Into<ConnectFailure>) -> Self {
         Self {
             identified: false,
+            is_unjudged: false,
             notice: None,
             outcome: Err(failure.into()),
         }
+    }
+
+    /// Whether the server let the account in, whatever happened afterwards.
+    pub(super) fn has_logged_in(&self) -> bool {
+        matches!(self.outcome, Ok(_) | Err(ConnectFailure::Preparation(_)))
     }
 }
 
@@ -86,6 +94,7 @@ pub(super) async fn attempt<R: ConnectionRecords, A: Answers>(
     };
     Attempt {
         identified: signed_in.identified,
+        is_unjudged: signed_in.is_unjudged,
         notice: signed_in.notice,
         outcome,
     }

@@ -39,6 +39,10 @@ An automatic login never asks anything and ends in `LoginRequired` instead. A co
 up is restored without a limit; one that was never up fails, and the person decides when to retry.
 `LoginFailure` and `PreparationFailure` name the step and the cause, so that a problem on the
 server is never reported as a wrong password.
+Opening a project (`Connection::open`) therefore starts a login only from `Disconnected`, never
+from `Failed` or `LoginRequired`. Restoring also stops in `Failed` (`PasswordUnjudged`) after three
+logins that sent the saved password and were cut off without a verdict, because the server may lock
+the account. The password stays saved, and a successful login starts the count again.
 
 The backend publishes `AppEvent::RemoteConnectionChanged` whenever the state, the open question or
 the stored connection changes. The interface then reads the list again.

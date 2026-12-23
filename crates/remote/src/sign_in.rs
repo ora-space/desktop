@@ -11,7 +11,7 @@ use crate::failure::LoginFailure;
 use crate::host_key::{HostKey, HostTrust};
 use crate::login::{Answers, LoginRequest, SavedCredential, SshClient, SshSession};
 use crate::secret::Secret;
-use crate::target::SshTarget;
+use crate::target::{LoginMethod, SshTarget};
 
 /// Everything a login needs to know about a saved connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +130,9 @@ pub enum CredentialNotice {
 pub struct SignIn {
     /// The address of the profile leads to the connection's machine and is now stored.
     pub identified: bool,
+    /// The remembered password was sent, and the server neither accepted nor refused it. Never
+    /// set for a passphrase, which does not leave this computer.
+    pub is_unjudged: bool,
     pub notice: Option<CredentialNotice>,
     pub outcome: Result<SshSession, LoginFailure>,
 }
@@ -164,6 +167,8 @@ pub async fn sign_in<R: Records, A: Answers>(
             answers,
         )
         .await;
+    let is_unjudged = report.saved == SavedCredential::Undecided
+        && *profile.target.method() == LoginMethod::Password;
     let findings = Findings {
         profile: profile.clone(),
         identified: report.identified,
@@ -178,12 +183,14 @@ pub async fn sign_in<R: Records, A: Answers>(
     match stored {
         Ok(notice) => SignIn {
             identified: report.identified,
+            is_unjudged,
             notice,
             outcome: report.outcome,
         },
         // Going on would leave a session whose server nobody can recognize next time.
         Err(error) => SignIn {
             identified: false,
+            is_unjudged,
             notice: None,
             outcome: Err(LoginFailure::Internal {
                 detail: error.to_string(),
