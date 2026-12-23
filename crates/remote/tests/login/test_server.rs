@@ -1,0 +1,187 @@
+//! An SSH server inside the test process for logins an unprivileged `sshd` cannot check.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use russh::server::{Auth, Config, Handler, Msg, Response, Session};
+use russh::{Channel, ChannelId, MethodSet};
+use russh_keys::key::KeyPair;
+use tokio::net::TcpListener;
+
+pub const USER: &str = "alice";
+pub const PASSWORD: &str = "correct horse";
+pub const CODE: &str = "123456";
+
+/// How the server checks the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    Password,
+    /// Asks for the password and then a code, in the form PAM modules do, and does not say which
+    /// of the two was wrong.
+    PasswordAndCode,
+    KeysOnly,
+    /// Closes the connection when the password arrives.
+    HangUp,
+}
+
+pub struct TestServer {
+    pub address: SocketAddr,
+    pub key: KeyPair,
+    attempts: Arc<Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl TestServer {
+    pub async fn start(check: Check) -> Self {
+        let key = KeyPair::generate_ed25519().expect("host key");
+        let methods = match check {
+            Check::Password | Check::HangUp => MethodSet::PASSWORD,
+            Check::PasswordAndCode => MethodSet::KEYBOARD_INTERACTIVE,
+            Check::KeysOnly => MethodSet::PUBLICKEY,
+        };
+        let config = Arc::new(Config {
+            methods,
+            auth_rejection_time: Duration::ZERO,
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            keys: vec![key.clone()],
+            ..Config::default()
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let attempts = Arc::<Mutex<Vec<String>>>::default();
+        let seen = Arc::clone(&attempts);
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let login = Login {
+                    check,
+                    attempts: Arc::clone(&seen),
+                    password: None,
+                };
+                let config = Arc::clone(&config);
+                tokio::spawn(async move {
+                    if let Ok(session) = russh::server::run_stream(config, stream, login).await {
+                        let _ = session.await;
+                    }
+                });
+            }
+        });
+        Self {
+            address,
+            key,
+            attempts,
+            task,
+        }
+    }
+
+    /// Every secret that reached the server, as `user:secret`.
+    pub fn attempts(&self) -> Vec<String> {
+        self.attempts.lock().expect("attempts").clone()
+    }
+
+    /// The fingerprint in the form `ssh` shows it.
+    pub fn fingerprint(&self) -> String {
+        let key = self.key.clone_public_key().expect("public key");
+        format!("SHA256:{}", key.fingerprint())
+    }
+}
+
+struct Login {
+    check: Check,
+    attempts: Arc<Mutex<Vec<String>>>,
+    password: Option<String>,
+}
+
+const REJECTED: Auth = Auth::Reject {
+    proceed_with_methods: None,
+};
+
+/// Asks one question the way `pam_unix` and one-time-code modules do.
+fn question(text: &'static str) -> Auth {
+    Auth::Partial {
+        name: "".into(),
+        instructions: "".into(),
+        prompts: vec![(text.into(), false)].into(),
+    }
+}
+
+#[async_trait]
+impl Handler for Login {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        let attempt = format!("{user}:{password}");
+        self.attempts.lock().expect("attempts").push(attempt);
+        if self.check == Check::HangUp {
+            return Err(russh::Error::Disconnect);
+        }
+        Ok(if (user, password) == (USER, PASSWORD) {
+            Auth::Accept
+        } else {
+            REJECTED
+        })
+    }
+
+    async fn auth_keyboard_interactive(
+        &mut self,
+        user: &str,
+        _submethods: &str,
+        response: Option<Response<'async_trait>>,
+    ) -> Result<Auth, Self::Error> {
+        let Some(mut response) = response else {
+            return Ok(question("Password: "));
+        };
+        let answer = response.next().unwrap_or_default();
+        let answer = String::from_utf8_lossy(answer).into_owned();
+        self.attempts
+            .lock()
+            .expect("attempts")
+            .push(format!("{user}:{answer}"));
+        let Some(password) = self.password.take() else {
+            self.password = Some(answer);
+            return Ok(question("Verification code: "));
+        };
+        Ok(if password == PASSWORD && answer == CODE {
+            Auth::Accept
+        } else {
+            REJECTED
+        })
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+
+    /// Every command echoes what it was asked to run and then its input.
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel);
+        session.data(channel, [data, b"\n"].concat().into());
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.data(channel, data.to_vec().into());
+        Ok(())
+    }
+}
