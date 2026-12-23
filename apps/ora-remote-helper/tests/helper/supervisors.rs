@@ -3,8 +3,8 @@
 use crate::commands::{background, finish, outcome, report, running, stop, text};
 use crate::harness::{Account, Helper, TestResult, eventually};
 use ora_remote_protocol::{
-    EndStatus, OperationOutcome, OperationReport, OperationState, ProcessEvidence, ProcessRef,
-    RemoteProcesses, StartCommand, StopReason,
+    CommandMode, EndStatus, OperationOutcome, OperationReport, OperationState, ProcessEvidence,
+    ProcessRef, RemoteProcesses, StartCommand, StopReason,
 };
 use pretty_assertions::assert_eq;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
@@ -65,6 +65,30 @@ fn a_command_outlives_its_helper_and_is_picked_up_again() -> TestResult {
             OperationOutcome::Exited(EndStatus::Code(0)),
             "before\nafter\n".to_owned()
         )
+    );
+    Ok(())
+}
+
+/// The time limit of a foreground command needs no helper.
+#[test]
+fn a_timeout_applies_while_nobody_is_connected() -> TestResult {
+    let account = Account::new()?;
+    let helper = account.connect()?;
+    helper.call(&StartCommand {
+        mode: CommandMode::Foreground {
+            timeout_secs: Some(1),
+        },
+        ..background(&account, "late", "exec sleep 300")?
+    })?;
+    drop(helper);
+    let result = account.record("connection")?.join("ops/late/result.json");
+    eventually("the command to be ended", || result.exists())?;
+    assert_eq!(
+        outcome(report(&account.connect()?, "late")?)?,
+        OperationOutcome::Stopped {
+            reason: StopReason::TimedOut,
+            status: EndStatus::Signal(15),
+        }
     );
     Ok(())
 }
