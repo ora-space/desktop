@@ -104,12 +104,14 @@ impl RemoteOperations {
                 }
             }
         }
-        let is_intact = rows.values().all(|row| {
+        let (fitting, others): (Vec<_>, Vec<_>) = rows.values().partition(|row| {
             row.record_id != record
                 || answers
                     .get(&row.id)
                     .is_none_or(|answer| rules::agrees(row, answer))
         });
+        let is_intact = others.is_empty();
+        let fitting = fitting.into_iter().map(|row| row.id.clone()).collect();
         if !is_intact {
             ora_warn!(connection_id = %connection, "the server's record of operations went back to an older state");
         }
@@ -117,11 +119,6 @@ impl RemoteOperations {
             .values()
             .filter(|row| row.is_unknown)
             .map(|row| row.id.to_string())
-            .collect();
-        let present: Vec<_> = answers
-            .iter()
-            .filter(|(_, answer)| matches!(answer, Answer::Found(_)))
-            .map(|(id, _)| id.clone())
             .collect();
         let (ids, current, at) = (rows.into_keys().collect(), record.clone(), now());
         let settled = log
@@ -133,9 +130,9 @@ impl RemoteOperations {
             })
             .await?;
         if !is_intact {
-            // The rest of the missing operations has served as evidence now. From here on the
+            // What is missing or older than it was has served as evidence now. From here on the
             // record is complete again.
-            log.forget_registrations(connection.clone(), record, present)
+            log.forget_registrations(connection.clone(), record, fitting)
                 .await?;
         }
         let unknown = settled

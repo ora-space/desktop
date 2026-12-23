@@ -325,6 +325,8 @@ async fn notices_a_record_from_earlier_in_the_same_login() -> TestResult {
     let mut world = World::connected().await?;
     let first = write(&world, "first").await?;
     world.finish(&first.id).await?;
+    // Until then the server still changes the files that are copied.
+    world.acknowledged(&first.id).await?;
     let backup = world.home()?.join("backup");
     copy(&world.server_record()?, &backup)?;
     for name in ["second", "third"] {
@@ -344,6 +346,55 @@ async fn notices_a_record_from_earlier_in_the_same_login() -> TestResult {
     world.lose_connection().await?;
     world.connect().await?;
     assert_eq!(world.get(&next.id).await?.outcome(), Some(&NEVER_ARRIVED));
+    Ok(())
+}
+
+/// An operation that ended after the copy was made is listed again with an older state. That must
+/// not make the record look incomplete at every later login.
+#[tokio::test(flavor = "multi_thread")]
+async fn counts_on_a_record_again_after_it_went_back() -> TestResult {
+    let mut world = World::connected().await?;
+    let command = world
+        .run("until [ -e go ]; do sleep 0.05; done; exit 5", FOREGROUND)
+        .await?;
+    world
+        .until(&command.id, |now| now.state == OperationState::Started)
+        .await?;
+    let backup = world.home()?.join("backup");
+    copy(&world.server_record()?, &backup)?;
+    std::fs::write(world.project()?.join("go"), "")?;
+    let known = world.finish(&command.id).await?.operation;
+    assert_eq!(known.outcome(), Some(&Outcome::Exited(EndStatus::Code(5))));
+    world.deafen()?;
+    let lost = world.touch_unheard("lost").await?;
+    world.lose_connection().await?;
+    put_back(&world, &backup)?;
+    world.connect().await?;
+    assert_eq!(world.get(&lost.id).await?.outcome(), Some(&RECORDS_LOST));
+    world.operations.mark_told(&session(), &[lost.id]).await?;
+
+    for name in ["second", "third", "fourth"] {
+        world.deafen()?;
+        let next = world.touch_unheard(name).await?;
+        world.lose_connection().await?;
+        world.connect().await?;
+        assert_eq!(
+            world.get(&next.id).await?.outcome(),
+            Some(&NEVER_ARRIVED),
+            "{name}"
+        );
+    }
+    assert_eq!(world.get(&command.id).await?.outcome(), known.outcome());
+    // The server was told again that the outcome is saved, so it stops listing the operation.
+    let noted = world
+        .server_operation(&command.id)?
+        .join("acknowledged.json");
+    let is_noted = async {
+        while !noted.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, is_noted).await?;
     Ok(())
 }
 

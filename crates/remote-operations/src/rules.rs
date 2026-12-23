@@ -21,7 +21,10 @@ pub(crate) enum Answer {
 /// Takes over what the server says about an operation.
 pub(crate) fn observe(operation: &mut RemoteOperation, report: &OperationReport) {
     let was_finished = operation.phase == RemoteOperationPhase::Finished;
-    operation.registered_at = Some(millis(report.registered_at_ms));
+    // One that was given up as evidence does not become evidence again, see `agrees`.
+    if !was_finished || operation.registered_at.is_some() {
+        operation.registered_at = Some(millis(report.registered_at_ms));
+    }
     let is_news = match &report.state {
         OperationState::Registered => !was_finished,
         OperationState::Started { .. } => {
@@ -62,6 +65,11 @@ pub(crate) fn settle(operation: &mut RemoteOperation, answer: &Answer, is_proof:
                 );
             }
             observe(operation, report);
+            if matches!(report.state, OperationState::Finished { .. }) && !report.acknowledged {
+                // The server does not know, or no longer, that the outcome is saved here. It would
+                // report the operation at every login.
+                operation.acknowledged = false;
+            }
         }
         Answer::Damaged(detail) => {
             let detail = detail.clone();

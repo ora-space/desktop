@@ -5,8 +5,11 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use ora_db::{DatabaseBootstrapper, DatabaseLocation, default_migration_catalog};
-use ora_domain::{RemoteConnectionId, SessionId};
+use ora_db::{
+    DatabaseBootstrapper, DatabaseLocation, SqliteRemoteOperationRepository,
+    default_migration_catalog,
+};
+use ora_domain::{RemoteConnectionId, RemoteOperationId, SessionId};
 use ora_remote::{ConnectionState, ConnectionStatus, HelperLink, Introduction};
 use ora_remote_operations::{
     Availability, CommandRequest, Operation, OperationEvent, OutputWanted, Owner, Progress,
@@ -26,6 +29,8 @@ pub const PATIENCE: Duration = Duration::from_secs(30);
 pub struct World {
     root: TempDir,
     pub operations: RemoteOperations,
+    /// The same record, for looking at it and changing it directly.
+    pub stored: SqliteRemoteOperationRepository,
     status: watch::Sender<ConnectionStatus>,
     helper: Option<Child>,
     /// What Ora's connection record would hold.
@@ -40,10 +45,11 @@ impl World {
         let root = TempDir::new()?;
         std::fs::create_dir_all(root.path().join("home/project"))?;
         let database = "ora.sqlite".to_owned();
-        let (operations, status) = open(&root, &database)?;
+        let (operations, stored, status) = open(&root, &database)?;
         Ok(Self {
             root,
             operations,
+            stored,
             status,
             helper: None,
             epoch: Epoch::default(),
@@ -63,11 +69,7 @@ impl World {
         let mut events = self.operations.subscribe();
         self.log_in(&[]).await?;
         // The state of the previous login may still be shown for a moment.
-        let checked = async {
-            while !matches!(events.recv().await?, OperationEvent::Checked { .. }) {}
-            TestResult::Ok(())
-        };
-        tokio::time::timeout(PATIENCE, checked).await??;
+        Self::checked(&mut events).await?;
         self.ready().await
     }
 
@@ -129,6 +131,36 @@ impl World {
         self.epoch = epoch;
     }
 
+    /// The directory of one operation in the server's record.
+    pub fn server_operation(&self, id: &OperationId) -> TestResult<PathBuf> {
+        Ok(self.server_record()?.join("ops").join(id.as_str()))
+    }
+
+    /// Makes everything the server recorded about an operation unreadable.
+    pub fn damage(&self, id: &OperationId) -> TestResult {
+        for entry in std::fs::read_dir(self.server_operation(id)?)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|it| it == "json") {
+                std::fs::write(path, "{")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits for the end of the next check and returns what it announces.
+    pub async fn checked(
+        events: &mut tokio::sync::broadcast::Receiver<OperationEvent>,
+    ) -> TestResult<Vec<OperationId>> {
+        let checked = async {
+            loop {
+                if let OperationEvent::Checked { unknown, .. } = events.recv().await? {
+                    return Ok(unknown);
+                }
+            }
+        };
+        tokio::time::timeout(PATIENCE, checked).await?
+    }
+
     pub async fn ready(&self) -> TestResult {
         tokio::time::timeout(PATIENCE, self.operations.ready(&connection())).await?;
         Ok(())
@@ -172,9 +204,12 @@ impl World {
             .ok_or("no helper")?;
         let pipe = std::fs::File::open(format!("/proc/{id}/fd/0"))?;
         let before = rustix::io::ioctl_fionread(&pipe)?;
-        let operation = self.run(&format!("touch {name}"), FOREGROUND).await?;
+        // Signs of life and acknowledgements arrive there as well, but are much smaller.
+        let padding = "x".repeat(4096);
+        let command = format!("touch {name} # {padding}");
+        let operation = self.run(&command, FOREGROUND).await?;
         let is_sent = async {
-            while rustix::io::ioctl_fionread(&pipe)? == before {
+            while rustix::io::ioctl_fionread(&pipe)? < before + padding.len() as u64 {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
             TestResult::Ok(())
@@ -205,17 +240,18 @@ impl World {
         self.lose_connection().await
     }
 
-    /// Ends this Ora without a word and starts another one on the same database.
+    /// Starts another Ora on the same database. Requests the previous one was about to send are
+    /// lost with the connection; [`Self::stored`] can show one that was never sent at all.
     pub async fn restart(&mut self) -> TestResult {
         self.lose_connection().await?;
-        (self.operations, self.status) = open(&self.root, &self.database)?;
+        (self.operations, self.stored, self.status) = open(&self.root, &self.database)?;
         Ok(())
     }
 
     /// Removes everything Ora has recorded.
     pub async fn forget_everything(&mut self) -> TestResult {
         self.lose_connection().await?;
-        (self.operations, self.status) = {
+        (self.operations, self.stored, self.status) = {
             let name = format!("ora-{}.sqlite", self.epoch.value());
             self.database = name;
             open(&self.root, &self.database)?
@@ -289,6 +325,18 @@ impl World {
         Ok(found.ok_or("no such operation")?)
     }
 
+    /// Waits until the server has noted that the outcome is saved.
+    pub async fn acknowledged(&self, id: &OperationId) -> TestResult {
+        let id = RemoteOperationId::new(id.as_str());
+        let is_noted = async {
+            while !self.stored.find(&id)?.is_some_and(|row| row.acknowledged) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            TestResult::Ok(())
+        };
+        tokio::time::timeout(PATIENCE, is_noted).await?
+    }
+
     /// Waits until the record of an operation satisfies the condition.
     pub async fn until(
         &self,
@@ -313,16 +361,21 @@ impl World {
 fn open(
     root: &TempDir,
     database: &str,
-) -> TestResult<(RemoteOperations, watch::Sender<ConnectionStatus>)> {
+) -> TestResult<(
+    RemoteOperations,
+    SqliteRemoteOperationRepository,
+    watch::Sender<ConnectionStatus>,
+)> {
     let location = DatabaseLocation::path(root.path().join(database));
     let catalog = default_migration_catalog()?;
     let pool = ora_logging::with_trace_logging(|| {
         DatabaseBootstrapper::system().bootstrap_repository_pool(&location, &catalog)
     })?;
+    let stored = SqliteRemoteOperationRepository::new(pool.clone());
     let operations = RemoteOperations::new(pool);
     let (status, receiver) = watch::channel(ConnectionStatus::default());
     operations.attach(&connection(), receiver);
-    Ok((operations, status))
+    Ok((operations, stored, status))
 }
 
 pub fn connection() -> RemoteConnectionId {
