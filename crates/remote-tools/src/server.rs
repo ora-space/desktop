@@ -1,0 +1,241 @@
+//! The MCP endpoint on the loopback interface: streamable HTTP without sessions of its own, one
+//! JSON answer per request.
+
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use ora_domain::SessionId;
+use ora_logging::ora_warn;
+use ora_remote_operations::RemoteOperations;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+use crate::briefing::briefing;
+use crate::call::{Answer, Call};
+use crate::catalog::{SERVER_NAME, Tool};
+use crate::sessions::{Desk, Endpoint, SessionSpec, Sessions};
+use crate::{Servers, wording};
+
+/// Protocol versions with the message forms used here, the newest first.
+const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
+/// A whole file of the largest size that can be written, spelled as JSON.
+const BODY_LIMIT: usize = 24 * 1024 * 1024;
+
+/// JSON-RPC's codes.
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+
+/// Serves the tools of all sessions until it is dropped.
+pub struct ToolServer<S> {
+    host: Arc<Host<S>>,
+    serving: JoinHandle<()>,
+}
+
+struct Host<S> {
+    port: u16,
+    servers: Arc<S>,
+    operations: RemoteOperations,
+    sessions: Sessions,
+}
+
+impl<S: Servers> ToolServer<S> {
+    /// Starts listening on a free port that only this computer can reach.
+    pub async fn start(servers: S, operations: RemoteOperations) -> io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        let host = Arc::new(Host {
+            port,
+            servers: Arc::new(servers),
+            operations,
+            sessions: Sessions::default(),
+        });
+        let router = Router::new()
+            .route("/mcp", post(receive::<S>))
+            .layer(DefaultBodyLimit::max(BODY_LIMIT))
+            .with_state(Arc::clone(&host));
+        let serving = tokio::spawn(async move {
+            if let Err(error) = axum::serve(listener, router).await {
+                ora_warn!(error = %error, "the remote tools are not served any more");
+            }
+        });
+        Ok(Self { host, serving })
+    }
+
+    /// Lets the session's agent call the tools. Asking again gives the same answer, so an agent
+    /// that is already running keeps its access.
+    pub fn open(&self, spec: SessionSpec) -> Endpoint {
+        Endpoint {
+            url: format!("http://127.0.0.1:{}/mcp", self.host.port),
+            token: self.host.sessions.open(spec),
+        }
+    }
+
+    /// Ends the session's access.
+    pub fn close(&self, session: &SessionId) {
+        self.host.sessions.close(session);
+    }
+
+    /// Starts a new context of the session's agent and returns what its first message has to say.
+    /// `None` if the session is not served.
+    pub async fn begin_context(&self, session: &SessionId) -> Option<String> {
+        let desk = self.host.sessions.of(session)?;
+        // What an earlier context has read or was told is not known to this one.
+        if let Err(error) = self.host.operations.forget_context(session).await {
+            ora_warn!(error = %error, "an agent may not be told again what it no longer knows");
+        }
+        let SessionSpec {
+            connection,
+            project,
+            ..
+        } = &desk.spec;
+        let server = self.host.servers.name(connection).await;
+        let link = self.host.servers.link(connection);
+        let cleanup = link.map(|link| link.ready().server.logout_cleanup);
+        Some(briefing(&server, project, cleanup))
+    }
+
+    /// Calls from now on belong to this turn. When the user stops it, its foreground commands
+    /// end, and calls that arrive after that are refused.
+    pub fn begin_turn(&self, session: &SessionId, turn: String) {
+        if let Some(desk) = self.host.sessions.of(session) {
+            desk.begin_turn(turn);
+        }
+    }
+}
+
+impl<S> Drop for ToolServer<S> {
+    fn drop(&mut self) {
+        self.serving.abort();
+    }
+}
+
+/// A JSON-RPC message. Agents do not send batches.
+#[derive(Debug, Deserialize)]
+struct Message {
+    id: Option<Value>,
+    #[serde(default)]
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+async fn receive<S: Servers>(
+    State(host): State<Arc<Host<S>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let text = |name| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    };
+    // A web page sends its origin, and one that points its own name here sends that name.
+    let own = format!("127.0.0.1:{}", host.port);
+    if headers.contains_key(header::ORIGIN) || text(header::HOST) != own {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let desk = text(header::AUTHORIZATION)
+        .strip_prefix("Bearer ")
+        .and_then(|token| host.sessions.with_token(token));
+    let Some(desk) = desk else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Ok(message) = serde_json::from_slice::<Message>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(id) = message.id.filter(|id| !id.is_null()) else {
+        if message.method == "notifications/cancelled" {
+            desk.give_up(message.params["requestId"].to_string());
+        }
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let answer = match message.method.as_str() {
+        "initialize" => Ok(host.introduce(&desk, &message.params).await),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": Tool::ALL.map(Tool::definition) })),
+        "tools/call" => host.call(desk, &id, message.params).await,
+        _ => Err((METHOD_NOT_FOUND, "method not found")),
+    };
+    Json(match answer {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err((code, problem)) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": problem },
+        }),
+    })
+    .into_response()
+}
+
+impl<S: Servers> Host<S> {
+    async fn introduce(&self, desk: &Desk, params: &Value) -> Value {
+        let asked = params["protocolVersion"].as_str().unwrap_or_default();
+        let version = PROTOCOL_VERSIONS
+            .into_iter()
+            .find(|version| *version == asked)
+            .unwrap_or(PROTOCOL_VERSIONS[0]);
+        let server = self.servers.name(&desk.spec.connection).await;
+        json!({
+            "protocolVersion": version,
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
+            "instructions": format!(
+                "The project of this session is on the server \"{server}\", in {}. Use these \
+                 tools for its files and commands; built-in tools only act on this computer. {}",
+                desk.spec.project,
+                wording::SAME_PATH
+            ),
+        })
+    }
+
+    async fn call(
+        &self,
+        desk: Arc<Desk>,
+        id: &Value,
+        mut params: Value,
+    ) -> Result<Value, (i64, &'static str)> {
+        let tool = params["name"].as_str().and_then(Tool::named);
+        let tool = tool.ok_or((INVALID_PARAMS, "there is no such tool"))?;
+        let arguments = params["arguments"].take();
+        let call = Call::new(
+            Arc::clone(&self.servers),
+            self.operations.clone(),
+            Arc::clone(&desk),
+        );
+        // An agent that hangs up ends this function, but not what it asked for.
+        let running = tokio::spawn(call.run(tool, arguments));
+        let answer = running.await.unwrap_or_else(|error| {
+            ora_warn!(tool = tool.name(), error = %error, "a remote tool failed");
+            Answer::failed("The tool failed inside Ora.")
+        });
+        // It has to be on record before the agent can act on the answer: an unknown outcome it
+        // was not told of blocks its next write.
+        if !answer.tells.is_empty() && !desk.was_given_up(&id.to_string()) {
+            let told = self
+                .operations
+                .mark_told(&desk.spec.session, &answer.tells)
+                .await;
+            if let Err(error) = told {
+                ora_warn!(error = %error, "it was not recorded what the agent knows");
+            }
+        }
+        Ok(json!({
+            "content": [{ "type": "text", "text": answer.text }],
+            "isError": answer.is_error,
+        }))
+    }
+}
+
+/// Nothing here panics while it holds a lock, and what it guards stays usable if it did.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

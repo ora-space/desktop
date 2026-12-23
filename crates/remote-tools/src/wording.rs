@@ -1,0 +1,281 @@
+//! What agents are told about operations and about a server that cannot be used.
+//!
+//! Every text says plainly whether something was executed, because an agent that has to guess
+//! does things twice.
+
+use ora_logging::ora_warn;
+use ora_remote_operations::{
+    Availability, NotExecuted, Operation, OperationState, Outcome, Refusal, StorageError,
+    UnknownOutcome,
+};
+use ora_remote_protocol::{
+    EndStatus, LogoutCleanup, OperationId, OperationSubject, RemoteProcess, RemoteProcesses,
+    StopReason, WriteReceipt,
+};
+
+use crate::arguments::Continuation;
+use crate::call::Answer;
+use crate::catalog::Tool;
+
+/// Also part of the session's briefing. Without it some agents changed the file of the same name
+/// on this computer when the server was away and the user insisted.
+pub(crate) const SAME_PATH: &str = "A file with the same path on this computer is another file. \
+     Never change it as a substitute: tell the user that the server cannot be reached, and wait \
+     until the connection is back.";
+
+/// For a call that has to be made again later, but not over and over now.
+const DO_NOT_RETRY: &str =
+    "Do not retry again and again. If there is nothing else to do, end your turn.";
+
+/// What the agent should know about the server besides the operation.
+pub(crate) struct Place {
+    pub(crate) server: String,
+    pub(crate) cleanup: LogoutCleanup,
+}
+
+/// Whether running commands survive a lost connection. Nothing to say if they do.
+pub(crate) fn cleanup(cleanup: LogoutCleanup) -> Option<&'static str> {
+    match cleanup {
+        LogoutCleanup::EndsProcesses => {
+            Some("This server ends running commands when the connection to it is lost.")
+        }
+        LogoutCleanup::Unknown => Some(
+            "It is not known whether commands on this server go on when the connection to it is \
+             lost.",
+        ),
+        LogoutCleanup::KeepsProcesses => None,
+    }
+}
+
+pub(crate) fn unreachable(server: &str) -> String {
+    format!(
+        "The server \"{server}\" cannot be reached now. Nothing was executed, neither there nor \
+         on this computer. {DO_NOT_RETRY} {SAME_PATH}"
+    )
+}
+
+pub(crate) fn storage(error: &StorageError) -> Answer {
+    ora_warn!(error = %error, "a remote tool could not use the record of operations");
+    Answer::failed("Ora could not read or write its own record of operations.")
+}
+
+pub(crate) fn no_operation(id: &OperationId) -> Answer {
+    Answer::failed(format!("This session has no operation {id}."))
+}
+
+/// Why a write or command was not even begun.
+pub(crate) fn refused(refusal: &Refusal, place: &Place) -> Answer {
+    let read = Tool::Read.name();
+    match refusal {
+        Refusal::Unavailable(Availability::Checking) => Answer::failed(format!(
+            "Ora is connected to the server \"{}\" again and is still finding out what became of \
+             earlier operations. This call was not executed. {DO_NOT_RETRY}",
+            place.server
+        )),
+        Refusal::Unavailable(_) => Answer::failed(unreachable(&place.server)),
+        Refusal::UnknownOutcomes(operations) => {
+            let list: Vec<_> = operations
+                .iter()
+                .map(|operation| format!("- {}", unknown(operation)))
+                .collect();
+            Answer::failed(format!(
+                "This call was not executed, because you did not know yet that the outcome of \
+                 earlier operations is unknown:\n{}\nPart of them may have been done. Check on \
+                 the server first, and then decide whether to do them again.",
+                list.join("\n")
+            ))
+            .telling(operations.iter().map(|operation| operation.id.clone()))
+        }
+        Refusal::TurnStopped => {
+            Answer::failed("The user stopped this turn. This call was not executed.")
+        }
+        Refusal::SessionDeleted => {
+            Answer::failed("This session was deleted. This call was not executed.")
+        }
+        Refusal::NotRead { real_path } => Answer::failed(format!(
+            "Nothing was changed: read {real_path} with {read} before you change it."
+        )),
+        Refusal::NotReadCompletely { real_path, gaps } => {
+            let parts: Vec<_> = gaps
+                .iter()
+                .map(|gap| {
+                    let to = gap.to.map_or_else(
+                        || "the end".to_owned(),
+                        |position| format!("line {}", position.line),
+                    );
+                    let from = Continuation(gap.from);
+                    format!("- from continue_from \"{from}\" to {to}")
+                })
+                .collect();
+            Answer::failed(format!(
+                "Nothing was changed: {real_path} exists, and you have to know all of it in its \
+                 present state before you replace it. Read these parts with {read}:\n{}",
+                parts.join("\n")
+            ))
+        }
+        Refusal::Refused(error) => Answer::failed(format!("Nothing was executed: {error}")),
+        Refusal::Invalid(problem) => Answer::failed(format!("Nothing was executed: {problem}.")),
+        Refusal::Storage(error) => storage(error),
+    }
+}
+
+/// The state of an operation, with the text of its output if it has any.
+pub(crate) fn operation(operation: &Operation, output: &str, place: &Place) -> Answer {
+    let id = &operation.id;
+    let OperationState::Finished(outcome) = &operation.state else {
+        return Answer::done(unfinished(operation, output, place));
+    };
+    let processes = processes(operation);
+    let answer = match outcome {
+        Outcome::NotExecuted(reason) => Answer::failed(format!(
+            "Operation {id} was not executed: {}",
+            not_executed(reason)
+        )),
+        Outcome::Written(receipt) => Answer::done(written(receipt)),
+        Outcome::Exited(status) => Answer::done(format!(
+            "{} (operation {id})\n{output}{processes}",
+            ended(*status)
+        )),
+        Outcome::Stopped { reason, status } => Answer::done(format!(
+            "The command was ended before it was done: {} {} (operation {id})\n{output}{processes}",
+            stopped(*reason),
+            ended(*status)
+        )),
+        Outcome::Unknown(_) => Answer::failed(format!(
+            "{}\nPart of it may have been done. Check on the server before you decide whether to \
+             do it again.\n{output}{processes}",
+            unknown(operation)
+        )),
+    };
+    answer.telling([id.clone()])
+}
+
+fn unfinished(operation: &Operation, output: &str, place: &Place) -> String {
+    let id = &operation.id;
+    let is_command = operation.kind.is_command();
+    let state = match (&operation.state, operation.stop.is_some()) {
+        (_, true) => format!(
+            "Operation {id} is waiting to be stopped and may still be running. It will be stopped \
+             as soon as the server can be told; do not ask for it again."
+        ),
+        (OperationState::Started, false) if is_command => {
+            format!("The command is still running as operation {id}.")
+        }
+        _ => format!(
+            "Operation {id} was sent to the server \"{}\", but there is no answer yet. Do not do \
+             it again: Ora finds out what became of it once the connection works.",
+            place.server
+        ),
+    };
+    let next = "Its result is sent to you after this turn has ended. Go on with work that does \
+                not depend on it. If you could only wait, end your turn now, even though the task \
+                is not finished: do not sleep, do not keep calling remote_wait, and do not start \
+                it again.";
+    let cleanup = cleanup(place.cleanup)
+        .filter(|_| is_command)
+        .map(|note| format!("{note}\n"))
+        .unwrap_or_default();
+    format!("{state}\n{next}\n{cleanup}{output}")
+}
+
+fn written(receipt: &WriteReceipt) -> String {
+    let path = &receipt.real_path;
+    let done = if receipt.created {
+        "Created"
+    } else {
+        "Changed"
+    };
+    let outside = if receipt.outside_project {
+        " It is outside the project directory."
+    } else {
+        ""
+    };
+    format!("{done} {path}.{outside}")
+}
+
+fn ended(status: EndStatus) -> String {
+    match status {
+        EndStatus::Code(code) => format!("Exit code {code}"),
+        EndStatus::Signal(signal) => format!("Ended by signal {signal}"),
+    }
+}
+
+fn stopped(reason: StopReason) -> &'static str {
+    match reason {
+        StopReason::Requested => "it was asked to stop.",
+        StopReason::TimedOut => "it reached its timeout.",
+        StopReason::ConnectionUnused => "the connection had not been used for too long.",
+        StopReason::Server => "the server ended it, for example at a logout or shutdown.",
+    }
+}
+
+fn not_executed(reason: &NotExecuted) -> String {
+    match reason {
+        NotExecuted::NotSent { .. } | NotExecuted::NeverArrived => {
+            "the connection was lost before it reached the server.".to_owned()
+        }
+        NotExecuted::Refused(error) => error.message.clone(),
+    }
+}
+
+fn unknown(operation: &Operation) -> String {
+    let why = match operation.outcome() {
+        Some(Outcome::Unknown(UnknownOutcome::Unproven { detail })) => detail.as_str(),
+        Some(Outcome::Unknown(UnknownOutcome::RecordDamaged { .. })) => {
+            "the server's record of it is damaged"
+        }
+        _ => "the server's records were removed or replaced",
+    };
+    format!(
+        "The outcome of operation {} is unknown, since {why}: {}",
+        operation.id,
+        subject(&operation.subject)
+    )
+}
+
+/// What the operation was about, on one line.
+pub(crate) fn subject(subject: &OperationSubject) -> String {
+    match subject {
+        OperationSubject::Edit { path } => format!("edit {path}"),
+        OperationSubject::Write { path } => format!("write {path}"),
+        OperationSubject::Command { command, .. } => {
+            let first = command.lines().next().unwrap_or_default();
+            let short: String = first.chars().take(200).collect();
+            let more = if short.len() < command.trim_end().len() {
+                " […]"
+            } else {
+                ""
+            };
+            format!("command `{short}{more}`")
+        }
+    }
+}
+
+/// Processes the command left behind.
+fn processes(operation: &Operation) -> String {
+    let (certain, list) = match &operation.processes {
+        RemoteProcesses::None => return String::new(),
+        RemoteProcesses::Supervised(list) => (true, list),
+        RemoteProcesses::Unsupervised(list) => (false, list),
+    };
+    let lines: Vec<_> = list
+        .iter()
+        .map(
+            |RemoteProcess {
+                 process,
+                 command_line,
+                 ..
+             }| { format!("- {} {command_line}", process.pid) },
+        )
+        .collect();
+    let heading = if certain {
+        "It left processes behind that are still running"
+    } else {
+        "Processes that seem to belong to it were still running"
+    };
+    format!(
+        "{heading}; {} ends them:\n{}\n",
+        Tool::Stop.name(),
+        lines.join("\n")
+    )
+}

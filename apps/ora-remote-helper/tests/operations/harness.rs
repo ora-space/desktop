@@ -259,6 +259,12 @@ impl World {
         Ok(())
     }
 
+    /// What everybody else sees of the connection.
+    #[allow(dead_code, reason = "used by the tests of the agent tools")]
+    pub fn status(&self) -> watch::Receiver<ConnectionStatus> {
+        self.status.subscribe()
+    }
+
     fn show(&self, state: ConnectionState) {
         self.status.send_replace(ConnectionStatus {
             state,

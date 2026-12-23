@@ -4750,6 +4750,7 @@ dependencies = [
  "ora-remote",
  "ora-remote-operations",
  "ora-remote-protocol",
+ "ora-remote-tools",
  "ora-utils",
  "pretty_assertions",
  "regex",
@@ -4791,6 +4792,26 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.20",
  "tokio",
+]
+
+[[package]]
+name = "ora-remote-tools"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "ora-domain",
+ "ora-logging",
+ "ora-remote",
+ "ora-remote-operations",
+ "ora-remote-protocol",
+ "ora-utils",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
