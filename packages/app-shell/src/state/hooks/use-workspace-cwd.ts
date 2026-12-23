@@ -9,7 +9,7 @@ import { useWorkspaces } from "./use-workspaces";
  *
  * A Workspace on a server has none and the host refuses; `useWorkspaceRoot` covers both.
  */
-export function useWorkspaceCwd(workspaceId: string | undefined) {
+function useWorkspaceCwd(workspaceId: string | undefined) {
   const platform = useOptionalPlatform();
   return useQuery({
     queryKey: workspaceKeys.workspaceCwd(workspaceId ?? ""),
@@ -39,12 +39,14 @@ export function useWorkspaceRoot(workspaceId: string | undefined): {
   /** The directory is on a server: its paths are case-sensitive and nothing here can open them. */
   onServer: boolean;
 } {
-  const { data: workspaces } = useWorkspaces();
+  const { data: workspaces, isPending } = useWorkspaces();
   const location = remoteLocation(
     workspaces?.find((workspace) => workspace.id === workspaceId),
   );
-  // A local project does not wait for the list; for one on a server the host just refuses.
-  const cwd = useWorkspaceCwd(location === null ? workspaceId : undefined);
+  // Only the list tells where the project is, and the host reports a failure if it is asked for one
+  // on a server. Without a list a local project still works.
+  const isLocal = !isPending && location === null;
+  const cwd = useWorkspaceCwd(isLocal ? workspaceId : undefined);
   const root = location?.path ?? cwd.data;
   return {
     root,
