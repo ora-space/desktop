@@ -28,6 +28,72 @@ const edge: WorkflowDefinitionEdge = {
 };
 
 describe("graph envelope codec", () => {
+  it("keeps optional layout and graph extensions across failure route changes", () => {
+    const base = {
+      nodes: [node],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const stageLayout = {
+      stages: [{ id: "s", name: "Build", color: "future" }],
+      byNode: { start: "s" },
+    };
+    const original = { ...base, stageLayout, future: { value: 42 } };
+    expect(JSON.parse(serializeWorkflowGraph(base))).not.toHaveProperty(
+      "stageLayout",
+    );
+    const parsed = parseWorkflowGraphWithReport(JSON.stringify(original));
+    const branch = {
+      ...node,
+      data: {
+        ...node.data,
+        kind: "agent" as const,
+        failureStrategy: "failBranch" as const,
+      },
+    };
+    const wrapped = JSON.parse(
+      serializeWorkflowGraph({
+        ...parsed.envelope,
+        graphExtensions: parsed.extensions,
+        nodes: [branch],
+      }),
+    );
+    expect(wrapped).toMatchObject({
+      schemaVersion: 3,
+      graph: { stageLayout, future: original.future },
+    });
+    const v3 = parseWorkflowGraphWithReport(
+      JSON.stringify({ ...wrapped, other: true }),
+    );
+    expect(
+      JSON.parse(
+        serializeWorkflowGraph({
+          ...v3.envelope,
+          graphExtensions: v3.extensions,
+        }),
+      ),
+    ).toMatchObject({ other: true, graph: { stageLayout } });
+    expect(
+      JSON.parse(
+        serializeWorkflowGraph({
+          ...v3.envelope,
+          graphExtensions: v3.extensions,
+          nodes: [node],
+        }),
+      ),
+    ).toMatchObject({ ...original, other: true });
+    const conflict = parseWorkflowGraphWithReport(
+      JSON.stringify({ ...wrapped, future: false }),
+    );
+    expect(() =>
+      serializeWorkflowGraph({
+        ...conflict.envelope,
+        graphExtensions: conflict.extensions,
+        nodes: [node],
+      }),
+    ).toThrow("$.future");
+  });
+
   it("wraps and unwraps failure routes without conflating graph versions", () => {
     const input = {
       nodes: [
