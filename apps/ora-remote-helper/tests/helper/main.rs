@@ -3,8 +3,12 @@
 #![cfg(target_os = "linux")]
 
 mod changes;
+mod commands;
+mod environment;
 mod harness;
 mod packages;
 mod reading;
 mod searching;
+mod stopping;
 mod stream;
+mod supervisors;

@@ -1,22 +1,24 @@
 //! Running the requests of an open stream.
 
+use crate::helper::clock::now_ms;
 use crate::helper::error::invalid;
+use crate::helper::operations::Operations;
 use crate::helper::outbox::Outbox;
 use crate::helper::packages::Packages;
 use crate::helper::serve::encode;
 use crate::helper::stop::Cancellation;
 use crate::helper::{files, search};
 use ora_remote_protocol::{
-    Call, CancelRequest, CommitPackage, EditFile, Empty, Epoch, ErrorCode, FindProjects,
-    ListDirectory, OpenPackage, OperationId, OperationOutcome, OperationReport, OperationState,
-    OperationSubject, ReadFile, RemoteError, RemoteProcesses, Request, RequestId, SearchContents,
-    SearchNames, StatPaths, UnknownCall, UploadChunk, WriteFile,
+    Call, CancelRequest, CommitPackage, EditFile, Empty, ErrorCode, FindProjects, GetOperation,
+    ListDirectory, ListOperations, OpenPackage, OperationId, OperationOutcome, OperationReport,
+    OperationState, OperationSubject, ReadFile, RemoteError, RemoteProcesses, Request, RequestId,
+    SearchContents, SearchNames, StartCommand, StatPaths, StopCommand, UnknownCall, UploadChunk,
+    WaitCommand, WriteFile,
 };
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Requests that may be open at once. Ora stays far below it; it bounds threads and memory.
 const MAX_OPEN_REQUESTS: usize = 64;
@@ -24,7 +26,7 @@ const MAX_OPEN_REQUESTS: usize = 64;
 /// What the requests of one stream share.
 pub struct Calls {
     outbox: Arc<Outbox>,
-    epoch: Epoch,
+    operations: Arc<Operations>,
     packages: Packages,
     /// Held from checking a file to replacing it, so that sessions sharing the connection never
     /// overwrite each other.
@@ -33,10 +35,10 @@ pub struct Calls {
 }
 
 impl Calls {
-    pub fn new(outbox: Arc<Outbox>, epoch: Epoch, private_directory: &Path) -> Self {
+    pub fn new(outbox: Arc<Outbox>, operations: Arc<Operations>, private_directory: &Path) -> Self {
         Self {
             outbox,
-            epoch,
+            operations,
             packages: Packages::new(private_directory),
             changes: Mutex::new(()),
             open: Mutex::default(),
@@ -56,6 +58,7 @@ impl Calls {
                 if let Some(cancellation) = self.open_requests().get(&call.request) {
                     cancellation.cancel();
                 }
+                self.operations.wake();
                 self.outbox
                     .respond(id, encode::<CancelRequest>(Ok(Empty {})));
             }
@@ -120,9 +123,18 @@ impl Calls {
             Call::CommitPackage(call) => {
                 encode::<CommitPackage>(self.packages.commit(&call.upload))
             }
+            Call::StartCommand(call) => {
+                encode::<StartCommand>(self.operations.start_command(&call))
+            }
+            Call::WaitCommand(call) => {
+                encode::<WaitCommand>(self.operations.wait_command(&call, cancellation))
+            }
+            Call::StopCommand(call) => encode::<StopCommand>(self.operations.stop_command(&call)),
+            Call::GetOperation(call) => encode::<GetOperation>(self.operations.get(&call)),
+            Call::ListOperations(call) => encode::<ListOperations>(self.operations.list(&call)),
             _ => Err(RemoteError::new(
                 ErrorCode::UnknownMethod,
-                "this helper does not run commands yet",
+                "this helper does not clean up yet",
             )),
         }
     }
@@ -143,7 +155,7 @@ impl Calls {
         Ok(OperationReport {
             operation,
             subject,
-            epoch: self.epoch,
+            epoch: self.operations.connection.epoch(),
             registered_at_ms,
             state: OperationState::Finished {
                 at_ms: now_ms(),
@@ -157,24 +169,25 @@ impl Calls {
         })
     }
 
-    /// Gives up reads and searches, and waits until no file is being replaced.
+    /// Gives up reads and searches, and waits until nothing is being started or replaced.
     pub fn finish(&self) {
         for cancellation in self.open_requests().values() {
             cancellation.cancel();
         }
         drop(self.changes.lock());
+        // A failure means that a newer helper is in charge, so nothing of this one is under way.
+        drop(self.operations.connection.turn());
+    }
+
+    /// Notes that Ora is still there.
+    pub fn mark_online(&self) {
+        // The next message tries again, and the limits it matters for are days long.
+        let _ = self.operations.connection.mark_online();
     }
 
     fn open_requests(&self) -> MutexGuard<'_, HashMap<RequestId, Cancellation>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// Current wall clock for records and replies; they only order and display events.
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 fn overloaded() -> RemoteError {

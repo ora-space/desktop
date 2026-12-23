@@ -1,7 +1,9 @@
 //! The account and system the helper runs in.
 
+use crate::helper::command::shell;
 use crate::helper::error::remote_path;
-use ora_remote_protocol::{ErrorCode, LogoutCleanup, RemoteError, ServerInfo};
+use crate::helper::logout;
+use ora_remote_protocol::{ErrorCode, RemoteError, ServerInfo};
 use std::path::{Path, PathBuf};
 
 /// Home directory of the account, where `~` led when Ora uploaded this program.
@@ -23,17 +25,14 @@ pub fn describe(home: &Path, private_directory: &Path) -> Result<ServerInfo, Rem
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("LOGNAME"))
         .unwrap_or_else(|_| rustix::process::getuid().as_raw().to_string());
-    let shell = std::env::var_os("SHELL")
-        .map(PathBuf::from)
-        .filter(|shell| shell.is_absolute())
-        .unwrap_or_else(|| PathBuf::from("/bin/sh"));
+    let logout_cleanup = logout::detect(&user);
     Ok(ServerInfo {
         architecture: system.machine().to_string_lossy().into_owned(),
         kernel: system.release().to_string_lossy().into_owned(),
         user,
         home: remote_path(home)?,
         private_directory: remote_path(private_directory)?,
-        shell: remote_path(&shell)?,
-        logout_cleanup: LogoutCleanup::Unknown,
+        shell: remote_path(&shell::for_commands())?,
+        logout_cleanup,
     })
 }

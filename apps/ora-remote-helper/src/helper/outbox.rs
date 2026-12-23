@@ -1,7 +1,8 @@
 //! The one place that writes to the stream.
 
 use ora_remote_protocol::{
-    ErrorCode, FrameError, HelperMessage, RemoteError, RequestId, Response, encode_frame,
+    ErrorCode, FrameError, HelperMessage, Notification, RemoteError, RequestId, Response,
+    encode_frame,
 };
 use serde_json::Value;
 use std::io::{self, Write};
@@ -28,6 +29,10 @@ impl Outbox {
                 result: Err(error),
             }));
         }
+    }
+
+    pub fn notify(&self, notification: Notification) {
+        let _ = self.send(&HelperMessage::Notification(notification));
     }
 
     fn send(&self, message: &HelperMessage) -> Result<(), FrameError> {

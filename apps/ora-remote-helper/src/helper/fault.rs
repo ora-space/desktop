@@ -31,3 +31,19 @@ pub fn point(name: &str) {
 
 #[cfg(not(debug_assertions))]
 pub fn point(_name: &str) {}
+
+/// Fails in the place of a system call that `ORA_REMOTE_HELPER_FAULT` selects as `<name>:fail`.
+#[cfg(debug_assertions)]
+pub fn fail(name: &str) -> std::io::Result<()> {
+    match std::env::var("ORA_REMOTE_HELPER_FAULT") {
+        Ok(selected) if selected.strip_suffix(":fail") == Some(name) => {
+            Err(std::io::ErrorKind::StorageFull.into())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(debug_assertions))]
+pub fn fail(_name: &str) -> std::io::Result<()> {
+    Ok(())
+}

@@ -2,6 +2,8 @@
 
 use ora_remote_protocol::{ErrorCode, RemoteError};
 use ora_utils::fs::{ExclusiveFileLock, ExclusiveLockError};
+use std::fs::{File, TryLockError};
+use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -25,5 +27,26 @@ pub fn wait_for(path: &Path, patience: Duration) -> Result<ExclusiveFileLock, Re
                 return Err(RemoteError::new(ErrorCode::LockFailed, error.to_string()));
             }
         }
+    }
+}
+
+/// Whether another process holds the lock at `path`. Looking does not disturb: it neither
+/// creates the file nor keeps anybody from looking at the same time.
+pub fn is_held(path: &Path) -> Result<bool, RemoteError> {
+    let failed = |error: io::Error| {
+        RemoteError::new(
+            ErrorCode::LockFailed,
+            format!("{}: {error}", path.display()),
+        )
+    };
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(failed(error)),
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(failed(error)),
     }
 }

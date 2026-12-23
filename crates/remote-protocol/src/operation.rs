@@ -153,7 +153,8 @@ pub enum ProcessEvidence {
     SessionOnly,
 }
 
-/// Sent when a command ends, and again when the last process it left behind does.
+/// Sent when a command ends, and again when the last process it left behind does. Without a
+/// supervisor nobody notices the latter; a query does.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct EndedCommand {
     pub report: OperationReport,

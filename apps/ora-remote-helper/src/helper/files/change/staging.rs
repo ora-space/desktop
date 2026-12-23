@@ -1,10 +1,10 @@
 //! The temporary file that becomes the changed file.
 
+use crate::helper::durable::rename_new;
 use crate::helper::error::io_failure;
 use crate::helper::files::Opened;
 use ora_remote_protocol::{OperationId, RemoteError};
-use rustix::fs::{CWD, RenameFlags, XattrFlags, renameat_with};
-use rustix::io::Errno;
+use rustix::fs::XattrFlags;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
@@ -56,13 +56,7 @@ impl StagedFile {
 
     /// Creates the file, failing when something exists at `path` by now.
     pub fn create_at(&self, path: &Path) -> io::Result<()> {
-        match renameat_with(CWD, &self.0, CWD, path, RenameFlags::NOREPLACE) {
-            Ok(()) => {}
-            // Old kernels and some network file systems lack this flag. A hard link has the same
-            // guarantee; the temporary name is removed with `self`.
-            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => fs::hard_link(&self.0, path)?,
-            Err(error) => return Err(error.into()),
-        }
+        rename_new(&self.0, path)?;
         sync_parent(path);
         Ok(())
     }

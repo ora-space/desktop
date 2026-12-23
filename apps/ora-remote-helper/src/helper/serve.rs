@@ -2,7 +2,9 @@
 //! own thread, and every request gets one reply.
 
 use crate::helper::calls::Calls;
+use crate::helper::connection::Connection;
 use crate::helper::error::invalid;
+use crate::helper::operations::Operations;
 use crate::helper::outbox::Outbox;
 use crate::helper::{account, private_directory};
 use ora_remote_protocol::limits::HEARTBEAT_TIMEOUT;
@@ -16,17 +18,28 @@ use serde_json::Value;
 use std::error::Error;
 use std::io::{self, Read};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How precisely the end of a login is known when its helper was killed.
+const ONLINE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Serves one stream until Ora ends it, stops sending anything, or asks for the end.
 pub fn serve() -> Result<(), Box<dyn Error>> {
     let outbox = Arc::new(Outbox::default());
     let mut calls: Option<Arc<Calls>> = None;
+    let mut marked_online = Instant::now();
     let ended = loop {
         let request: Request = match read_frame(&mut Input) {
             Ok(Some(request)) => request,
             Ok(None) => break Ok(()),
             Err(error) => break Err(error.into()),
         };
+        if let Some(calls) = &calls
+            && marked_online.elapsed() >= ONLINE_INTERVAL
+        {
+            calls.mark_online();
+            marked_online = Instant::now();
+        }
         let id = request.id;
         match (request.method.as_str(), &calls) {
             (Ping::NAME, _) => outbox.respond(id, encode::<Ping>(Ok(Empty {}))),
@@ -86,8 +99,15 @@ fn hello(
     let home = account::home()?;
     let private = private_directory::prepare(&home)?;
     let server = account::describe(&home, &private)?;
-    let epoch = Epoch::new(hello.known_epoch.value() + 1);
-    *calls = Some(Arc::new(Calls::new(outbox.clone(), epoch, &private)));
+    let connection = Connection::open(
+        &private,
+        &hello.computer,
+        &hello.connection,
+        hello.known_epoch,
+    )?;
+    let epoch = connection.epoch();
+    let operations = Operations::new(connection, outbox.clone())?;
+    *calls = Some(Arc::new(Calls::new(outbox.clone(), operations, &private)));
     Ok(HelloReply::Ready(Box::new(Ready {
         protocol,
         epoch,

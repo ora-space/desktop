@@ -12,14 +12,17 @@ workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 globset = { workspace = true }
 ignore = { workspace = true }
+libc = { workspace = true }
 memchr = { workspace = true }
 ora-remote-protocol = { workspace = true }
 ora-utils = { path = "../../crates/utils", default-features = false, features = ["hash"] }
 regex = { workspace = true }
-rustix = { workspace = true, features = ["event", "process", "system"] }
+rustix = { workspace = true, features = ["event", "process", "stdio", "system", "time"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 pretty_assertions = { workspace = true }
+rustix = { workspace = true, features = ["process"] }
+serde_json = { workspace = true }
 tempfile = { workspace = true }

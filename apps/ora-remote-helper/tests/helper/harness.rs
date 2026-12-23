@@ -2,11 +2,11 @@
 
 use ora_remote_protocol::{
     ComputerId, ConnectionId, Epoch, ErrorCode, Hello, HelloReply, HelperMessage, Method,
-    OperationId, ReadFile, ReadFrom, Ready, RemotePath, Request, RequestId, Response,
-    SUPPORTED_PROTOCOLS, read_frame, write_frame,
+    Notification, OperationId, OperationReport, ReadFile, ReadFrom, Ready, RemotePath, Request,
+    RequestId, Response, SUPPORTED_PROTOCOLS, read_frame, write_frame,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -117,8 +117,9 @@ pub struct Helper {
     pub ready: Option<Ready>,
     input: Option<ChildStdin>,
     messages: Receiver<HelperMessage>,
-    /// Replies that arrived while the test waited for another one.
+    /// Replies and notifications that arrived while the test waited for something else.
     replies: RefCell<HashMap<RequestId, Response>>,
+    ended: RefCell<VecDeque<OperationReport>>,
     last_id: Cell<u64>,
 }
 
@@ -140,6 +141,7 @@ impl Helper {
             ready: None,
             messages,
             replies: RefCell::default(),
+            ended: RefCell::default(),
             last_id: Cell::new(0),
         })
     }
@@ -163,16 +165,36 @@ impl Helper {
             if let Some(response) = self.replies.borrow_mut().remove(&id) {
                 return Ok(response.decode::<M>()?);
             }
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.messages.recv_timeout(left) {
-                Ok(HelperMessage::Response(response)) => {
-                    self.replies.borrow_mut().insert(response.id, response);
-                }
-                Ok(HelperMessage::Notification(_)) => {}
-                Err(RecvTimeoutError::Timeout) => return Err("no reply in time".into()),
-                Err(RecvTimeoutError::Disconnected) => return Err("the helper ended".into()),
-            }
+            self.receive(deadline)?;
         }
+    }
+
+    /// Waits for the next notification that a command ended.
+    pub fn next_ended(&self) -> TestResult<OperationReport> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some(report) = self.ended.borrow_mut().pop_front() {
+                return Ok(report);
+            }
+            self.receive(deadline)?;
+        }
+    }
+
+    /// Takes one message from the stream.
+    fn receive(&self, deadline: Instant) -> TestResult {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.messages.recv_timeout(left) {
+            Ok(HelperMessage::Response(response)) => {
+                self.replies.borrow_mut().insert(response.id, response);
+            }
+            Ok(HelperMessage::Notification(Notification::CommandEnded(ended))) => {
+                self.ended.borrow_mut().push_back(ended.report);
+            }
+            Ok(HelperMessage::Notification(_)) => {}
+            Err(RecvTimeoutError::Timeout) => return Err("no message in time".into()),
+            Err(RecvTimeoutError::Disconnected) => return Err("the helper ended".into()),
+        }
+        Ok(())
     }
 
     /// Sends a request and expects it to succeed.

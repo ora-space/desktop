@@ -4420,6 +4420,7 @@ version = "0.0.0"
 dependencies = [
  "globset",
  "ignore",
+ "libc",
  "memchr",
  "ora-remote-protocol",
  "ora-utils",
