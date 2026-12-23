@@ -3,7 +3,9 @@
 //! A session's socket lives under the deployment's `ora-git` directory with a random name, and
 //! its path reaches the agent plugin as `ORA_GIT_SOCKET`. A request belongs to the session whose
 //! socket it arrived on, never to anything it declares; the peer must be the workload user, and
-//! the session must still be running. One request runs at a time per session. The socket is
+//! the session must still be running. One request runs at a time per session; a request's slot is
+//! released before its reply is written, so a client that has read a reply never finds the session
+//! `busy` on its next connection unless another request holds the slot by then. The socket is
 //! removed when the session leaves the runtime, and the Node removes the sockets a previous process
 //! left when it starts.
 
@@ -28,7 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 /// What a session's requests act on, all from the Node's own records.
 #[derive(Clone, Debug)]
@@ -58,6 +60,8 @@ pub(crate) struct OraGitSocket {
     running: Arc<AtomicBool>,
     /// The session's one request slot, held by the request's Git until it ends.
     slot: Arc<Semaphore>,
+    /// Connections that are running a request or writing its reply, which closing waits for.
+    answering: watch::Receiver<usize>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -70,11 +74,26 @@ impl OraGitSocket {
     /// Ends the session's access: new requests fail as `no_session` at once, and a request whose
     /// Git is already running is waited for, so nothing the session asked for still writes its
     /// checkout or the Git Server once the session is recorded as ended and delivery may start.
-    /// That wait is bounded by the request's Git Server time limit.
+    /// Holding the slot only turns new requests away from Git; replies already accepted are
+    /// waited for through the answering count, even though their Git has released the slot. The
+    /// wait for a request's Git is bounded by the request's Git Server time limit, but waiting for
+    /// an accepted reply's write has no timeout: a peer that stops reading holds `close` until its
+    /// connection ends.
     pub(crate) async fn close(self) {
         self.running.store(false, Ordering::SeqCst);
+        // Holding the slot keeps new requests out of Git while the answering count drains.
         let slot = Arc::clone(&self.slot);
         let _idle = slot.acquire().await;
+        let mut answering = self.answering.clone();
+        loop {
+            let count = *answering.borrow_and_update();
+            if count == 0 {
+                break;
+            }
+            if answering.changed().await.is_err() {
+                break;
+            }
+        }
         drop(self);
     }
 }
@@ -185,11 +204,13 @@ where
         fs::set_permissions(&path, fs::Permissions::from_mode(/*mode*/ 0o666))?;
         let running = Arc::new(AtomicBool::new(true));
         let slot = Arc::new(Semaphore::new(/*permits*/ 1));
+        let (answering, answering_rx) = watch::channel(0usize);
         let session = Arc::new(Serving {
             service: Arc::clone(self),
             session,
             running: Arc::clone(&running),
             slot: Arc::clone(&slot),
+            answering,
         });
         let task = tokio::spawn(async move {
             // The listener owns its connections. Aborting it on session exit also closes peers
@@ -212,6 +233,7 @@ where
             path,
             running,
             slot,
+            answering: answering_rx,
             task,
         })
     }
@@ -238,6 +260,26 @@ struct Serving<R: Send + 'static, N: Send + 'static> {
     session: SessionGit,
     running: Arc<AtomicBool>,
     slot: Arc<Semaphore>,
+    /// Counts connections whose request is running or whose reply is being written.
+    answering: watch::Sender<usize>,
+}
+
+/// One connection that acquired the session slot and has not finished writing its reply.
+struct Answering(watch::Sender<usize>);
+
+impl Answering {
+    /// Counts one more connection answering on `sender`'s socket.
+    fn enter(sender: &watch::Sender<usize>) -> Self {
+        sender.send_modify(|count| *count += 1);
+        Self(sender.clone())
+    }
+}
+
+impl Drop for Answering {
+    /// Ends this connection's answering count, waking a socket close that waits for it.
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
 }
 
 impl<R, N> Serving<R, N>
@@ -248,27 +290,34 @@ where
     /// Answers one connection with exactly one result line.
     async fn serve(self: Arc<Self>, mut stream: UnixStream) -> io::Result<()> {
         let mut slot = None;
-        let reply = Arc::clone(&self).answer(&mut stream, &mut slot).await;
+        let mut answering = None;
+        let reply = Arc::clone(&self)
+            .answer(&mut stream, &mut slot, &mut answering)
+            .await;
         let reply = match reply {
             Ok(output) => Reply::Done { output },
             Err((code, message)) => Reply::Failed { code, message },
         };
         let mut line = serde_json::to_vec(&reply).map_err(io::Error::other)?;
         line.push(b'\n');
-        let written = stream.write_all(&line).await;
-        // The request's slot is given back only once its answer is out, so a closing socket
-        // never cuts off the answer of a request it waited for.
+        // The slot is given back before the reply is written, so a client that has read a reply
+        // can send its next request without finding the session `busy` unless another request holds
+        // the slot by then. The answering count stays raised until the write ends, so closing the
+        // socket still waits for an accepted answer.
         drop(slot);
+        let written = stream.write_all(&line).await;
+        drop(answering);
         written?;
         stream.shutdown().await
     }
 
     /// Checks the peer, the session and the request, then runs it off the async workers; the
-    /// session's slot the request ran in ends up in `held`.
+    /// session's slot the request ran in ends up in `held` and its answering count in `answering`.
     async fn answer(
         self: Arc<Self>,
         stream: &mut UnixStream,
         held: &mut Option<OwnedSemaphorePermit>,
+        answering: &mut Option<Answering>,
     ) -> Result<String, operations::Failure> {
         let peer = stream.peer_cred().map_err(|_| {
             (
@@ -312,10 +361,12 @@ where
                 "another ora-git request of this session is running".to_owned(),
             ));
         };
+        // The answering count rises while the slot is still held, so a closing socket either
+        // waits for this request's Git or never sees it start.
+        let answer = Answering::enter(&self.answering);
         let serving = Arc::clone(&self);
         // The slot moves into the blocking work and comes back with its result: it is released
-        // no earlier than the Git ends, even if this connection is dropped first, which is what
-        // closing the socket waits for.
+        // no earlier than the Git ends, even if this connection is dropped first.
         let finished = tokio::task::spawn_blocking(move || {
             // Running means the socket is open, the Node is not stopping, and the ledger has
             // neither an end nor a requested end for the session.
@@ -340,12 +391,13 @@ where
                 }
                 None => Err((ErrorCode::Internal, "Git service closed".to_owned())),
             };
-            (result, slot)
+            (result, slot, answer)
         })
         .await;
         match finished {
-            Ok((result, slot)) => {
+            Ok((result, slot, answer)) => {
                 *held = Some(slot);
+                *answering = Some(answer);
                 result
             }
             Err(_) => Err((ErrorCode::Internal, "the request stopped".to_owned())),
