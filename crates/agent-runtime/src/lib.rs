@@ -18,6 +18,7 @@ mod events;
 mod handoff;
 mod history;
 mod host;
+mod host_tools;
 mod limits;
 mod load;
 mod manager_startup;
@@ -76,6 +77,7 @@ pub use host::{
     SessionDirectory, SessionSetup, SessionStore, SkillCatalogEntry, SkillCatalogSnapshot,
     SkillCatalogSource, WorkspaceDirectory,
 };
+pub use host_tools::{HostTools, NoHostTools};
 pub use mcp_resolver::{
     EligibleMcpMember, InstalledMcpCandidate, McpConfigurationEligibility, SessionMcpCatalog,
     SessionMcpConfigurationSource, SessionMcpError, SessionMcpErrorCode, effective_members,
@@ -159,6 +161,7 @@ struct ManagerInner<H: AgentRuntimeHost> {
     connections: ConnectionSupervisors<H>,
     sessions_root: PathBuf,
     session_mcp: H::Setup,
+    host_tools: H::Tools,
     skill_catalog: H::Skills,
     barriers: Arc<AgentSessionBarriers>,
     clock: SystemClock,
@@ -219,6 +222,7 @@ struct RuntimeActor<H: AgentRuntimeHost> {
     title_acquisition: TitleAcquisition,
     command_sender: mpsc::WeakUnboundedSender<RuntimeCommand>,
     session_mcp: H::Setup,
+    host_tools: host_tools::SessionTools<H::Tools>,
     skill_catalog: H::Skills,
     announced_skills: Option<skill_catalog::AnnouncedSkills>,
     barriers: Arc<AgentSessionBarriers>,
@@ -249,6 +253,8 @@ pub struct AgentRuntimeSetup<H: AgentRuntimeHost> {
     pub directory: H::Directory,
     /// Resolves session MCP with the automatic selection; sessions narrow it to their own.
     pub session_setup: H::Setup,
+    /// Serves tools of the host's own to the sessions that need them.
+    pub host_tools: H::Tools,
     /// Supplies available Skills and readable Skill roots for session prompts and ACP setup.
     pub skill_catalog: H::Skills,
     pub events: H::Events,
@@ -786,6 +792,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 title_acquisition: setup.title_acquisition,
                 command_sender: commands.downgrade(),
                 session_mcp: setup.session_mcp,
+                host_tools: host_tools::SessionTools::new(self.inner.host_tools.clone()),
                 skill_catalog: self.inner.skill_catalog.clone(),
                 announced_skills: None,
                 barriers: self.inner.barriers.clone(),

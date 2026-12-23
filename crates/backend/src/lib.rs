@@ -14,6 +14,7 @@ mod plugin_gateway;
 mod plugin_origins;
 mod project;
 mod proxy;
+mod remote_agent;
 mod remote_connection;
 mod remote_project;
 mod repository_work;

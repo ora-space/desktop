@@ -322,7 +322,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         if let SessionUpdate::SessionInfoUpdate(info) = update
             && is_parent_compaction_completed(info)
         {
-            self.forget_announced_skills();
+            self.forget_announcements();
         }
     }
 

@@ -48,6 +48,7 @@ module boundaries. Implementation details inside a crate or package live in that
 - [Session history](agents/session-history.md): recording, switching agents, degraded history, deletion
 - [Native sessions](agents/native-sessions.md): reading Claude Code, OpenCode, and Pi Agent sessions from their own stores, read-only
 - [Session MCP](agents/session-mcp.md): selection, delivery, live refresh, Host MCP health
+- [Tools for projects on a server](agents/remote-tools.md): how an Agent on this computer works on a server
 - [Agent definitions and Skills](agents/agents-and-skills.md): roles, the Skill catalog, packages, imports and session delivery
 - [Skill plugin configuration](agents/skill-configuration.md): public and secret settings, startup environment snapshots, restart behavior and security boundaries
 

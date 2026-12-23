@@ -30,6 +30,10 @@ SSH 位置只保存连接编号和服务器上的绝对路径。服务器的名�
 
 `WorkspaceApi::execution` 返回 `WorkspaceExecution`：`Local` 带路径，`Remote` 带连接编号和项目根目录。两种都能处理的代码对它做匹配。远程操作经过 `RemoteExecutor` trait，由 Workspace 层定义，连接层实现。实现不登录、不弹窗、不使用本机文件，并在服务器上解析符号链接后确认路径仍在项目内。
 
+## Agent 的工具
+
+Agent 只能通过 Ora 提供的工具操作服务器。它自带的工具仍然保留，作用于本机。见 [服务器项目的工具](../agents/remote-tools.zh.md)。
+
 ## 创建项目
 
 `remoteProject` 接口列出服务器上的目录、查找项目并创建项目，全部走已经打开的连接。`RemoteProjects::create` 先在服务器上确认目录，

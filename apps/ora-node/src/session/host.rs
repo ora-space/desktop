@@ -56,6 +56,7 @@ impl<L: SessionLedger> AgentRuntimeHost for NodeRuntimeHost<L> {
     type Skills = NoSkillCatalog;
     type Events = ThreadMirror<L>;
     type Directory = CheckoutDirectory;
+    type Tools = ora_agent_runtime::NoHostTools;
 }
 
 /// Exports one session's environment to the agent plugin and to everything it runs: the commit

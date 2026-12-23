@@ -3,7 +3,7 @@
 
 mod credential;
 #[cfg(test)]
-mod fake_store;
+pub(crate) mod fake_store;
 mod input;
 mod patience;
 mod person;

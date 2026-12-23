@@ -91,6 +91,7 @@ fn test_plugin_api(root: &Path, pool: &RepositoryPool) -> Plugins {
             agent_directories: crate::workspace::AgentDirectories::new(
                 root.join("remote-agent-directories"),
             ),
+            remote_agents: crate::remote_agent::RemoteAgents::new(pool.clone()),
             sessions_root: root.join("sessions"),
             scheduler: Scheduler::new(chrono_tz::Asia::Shanghai),
             app_events: events.publisher(),
@@ -397,6 +398,7 @@ fn pack_test_plugins(root: &Path, pool: &RepositoryPool) -> (Plugins, Arc<Plugin
             agent_directories: crate::workspace::AgentDirectories::new(
                 root.join("remote-agent-directories"),
             ),
+            remote_agents: crate::remote_agent::RemoteAgents::new(pool.clone()),
             sessions_root: root.join("sessions"),
             scheduler: Scheduler::new(chrono_tz::Asia::Shanghai),
             app_events: events.publisher(),

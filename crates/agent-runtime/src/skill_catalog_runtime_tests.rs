@@ -48,6 +48,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 #[path = "skill_catalog_runtime_tests/discovery_lifecycle.rs"]
 mod discovery_lifecycle;
+#[path = "skill_catalog_runtime_tests/host_tools.rs"]
+mod host_tools;
 
 const PLUGIN_ID: &str = "official/skill-test.agent";
 
@@ -177,6 +179,7 @@ impl AgentRuntimeHost for SkillTestHost {
     type Skills = DynamicSkillCatalog;
     type Events = RecordedEvents;
     type Directory = FixedDir;
+    type Tools = crate::NoHostTools;
 }
 
 struct FixedDir(PathBuf);
@@ -196,6 +199,8 @@ struct PluginControls {
     prompt_hold: Mutex<Option<oneshot::Receiver<()>>>,
     /// Every `agent/start` and `agent/stop` received, in order.
     lifecycle: Mutex<Vec<String>>,
+    /// Leaves HTTP MCP servers out of what the agent says it supports.
+    without_http_mcp: AtomicBool,
 }
 
 #[derive(Default)]
@@ -412,6 +417,9 @@ async fn serve_skill_plugin(
                                     "protocolVersion": 1,
                                     "agentCapabilities": {
                                         "loadSession": true,
+                                        "mcpCapabilities": {
+                                            "http": !controls.without_http_mcp.load(Ordering::Acquire)
+                                        },
                                         "sessionCapabilities": session_caps
                                     }
                                 }
@@ -557,12 +565,16 @@ fn entry(name: &str, desc: &str, path: &str, dir: &str) -> SkillCatalogEntry {
     }
 }
 
-async fn send_prompt(manager: &AgentRuntimeManager<SkillTestHost>, session_id: &str, text: &str) {
+async fn send_prompt<H: AgentRuntimeHost>(
+    manager: &AgentRuntimeManager<H>,
+    session_id: &str,
+    text: &str,
+) {
     send_prompt_texts(manager, session_id, &[text]).await;
 }
 
-async fn send_prompt_texts(
-    manager: &AgentRuntimeManager<SkillTestHost>,
+async fn send_prompt_texts<H: AgentRuntimeHost>(
+    manager: &AgentRuntimeManager<H>,
     session_id: &str,
     texts: &[&str],
 ) {
@@ -647,6 +659,7 @@ async fn run_skill_catalog_e2e_scenario() {
         store: store.clone(),
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp.clone(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills.clone(),
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -811,6 +824,7 @@ async fn run_skill_catalog_e2e_scenario() {
         store: store.clone(),
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp.clone(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills.clone(),
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -990,6 +1004,7 @@ async fn run_empty_init_and_compaction_reset_scenario() {
         store,
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp.clone(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills.clone(),
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -1141,6 +1156,7 @@ async fn run_catalog_read_failure_scenario() {
         store,
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp.clone(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills.clone(),
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -1419,6 +1435,7 @@ async fn run_discovery_matches_session_setup_scenario() {
         store: MemorySessionStore::default(),
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: ControllableMcpSetup::default(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills.clone(),
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -1559,6 +1576,7 @@ async fn run_mcp_refresh_replay_compaction_scenario() {
         store,
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp.clone(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills,
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -1657,6 +1675,7 @@ async fn run_stale_load_rebuild_scenario() {
         store,
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp,
+        host_tools: crate::NoHostTools,
         skill_catalog: skills,
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -1826,6 +1845,7 @@ async fn run_direct_attach_reset_scenario() {
         title_acquisition: crate::TitleAcquisition::disabled(),
         command_sender,
         session_mcp: ControllableMcpSetup::default(),
+        host_tools: crate::host_tools::SessionTools::new(crate::NoHostTools),
         skill_catalog: DynamicSkillCatalog::default(),
         announced_skills: Some(crate::skill_catalog::AnnouncedSkills::default()),
         barriers: Arc::new(crate::session_setup::AgentSessionBarriers::new()),

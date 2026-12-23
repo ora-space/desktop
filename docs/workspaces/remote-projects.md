@@ -45,6 +45,11 @@ the `RemoteExecutor` trait, which the Workspace layer owns and the connection la
 Implementations never log in, prompt or use local files, and they check on the server, after
 resolving symbolic links, that a path stays inside the project.
 
+## The Agent's tools
+
+The Agent works on the server only through tools that Ora serves. Its own tools stay and act on this
+computer. See [Tools for projects on a server](../agents/remote-tools.md).
+
 ## Creating a project
 
 The `remoteProject` operations list directories on a server, look for projects and create one, all

@@ -6,6 +6,7 @@ use crate::error::BackendError;
 use crate::native_session::NativeSessions;
 use crate::plugin::{PluginApi, Plugins};
 use crate::project::ProjectApi;
+use crate::remote_agent::RemoteAgents;
 use crate::remote_connection::{RemoteConnectionSetup, RemoteConnections};
 use crate::remote_project::RemoteProjects;
 use crate::scheduled_task::{ScheduledTaskApi, ScheduledTaskSetup};
@@ -106,6 +107,7 @@ pub struct Backend {
     database_origin: DatabaseOrigin,
     update_admission: crate::worktree_admission::WorktreeAdmission,
     update_metadata_pool: ora_db::RepositoryPool,
+    remote_agents: RemoteAgents,
     /// Keeps the loopback completion MCP server alive for this backend composition.
     _completion_server: Arc<crate::workflow::run::interactive::CompletionMcpServer>,
 }
@@ -134,11 +136,13 @@ impl Backend {
 
     /// Opens the saved SSH connections with what the host provides for them. Contacts no server.
     pub fn open_remote_connections(&self, setup: RemoteConnectionSetup) -> RemoteConnections {
-        RemoteConnections::open(
+        let connections = RemoteConnections::open(
             self.update_metadata_pool.clone(),
             self.app_events.publisher(),
             setup,
-        )
+        );
+        self.remote_agents.attach(connections.clone());
+        connections
     }
 
     /// Provides creating, browsing and reading projects on servers over the given connections.
@@ -224,6 +228,7 @@ impl Backend {
                 .join(&paths.app_data_directory)
                 .join("remote-agent-directories"),
         );
+        let remote_agents = RemoteAgents::new(pool.clone());
         let agent_signals = Arc::new(
             crate::workflow::run::interactive::AgentSignalStore::with_handoff_root(
                 crate::workflow::run::handoffs_root(&sessions_root),
@@ -255,6 +260,7 @@ impl Backend {
                 skill_revision: skill_revision.clone(),
                 relative_path_base: relative_path_base.clone(),
                 agent_directories: agent_directories.clone(),
+                remote_agents: remote_agents.clone(),
                 sessions_root: sessions_root.clone(),
                 scheduler: scheduler.clone(),
                 app_events: app_events.publisher(),
@@ -440,6 +446,7 @@ impl Backend {
             database_origin,
             update_admission: admission,
             update_metadata_pool: pool,
+            remote_agents,
             _completion_server: completion_server,
         })
     }

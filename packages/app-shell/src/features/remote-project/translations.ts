@@ -2,6 +2,10 @@
 export const remoteProjectTranslations = {
   "zh-CN": {
     "errors.remote_connection_unavailable": "服务器没有连接，请先连接服务器。",
+    "errors.remote_tools_unavailable":
+      "没有启动会话：Ora 没能提供在服务器上工作的工具。请重启 Ora 后再试。",
+    "errors.remote_tools_unsupported":
+      "没有启动会话：这个 Agent 不支持 HTTP MCP，不能用于服务器上的项目。请换一个 Agent。",
 
     "remoteProject.mode.label": "Agent 在哪里运行",
     "remoteProject.mode.hint": "Agent 在本机，操作 {{name}}",
@@ -71,6 +75,10 @@ export const remoteProjectTranslations = {
   "en-US": {
     "errors.remote_connection_unavailable":
       "The server is not connected. Connect it first.",
+    "errors.remote_tools_unavailable":
+      "The session was not started because Ora could not offer its tools for the server. Restart Ora and try again.",
+    "errors.remote_tools_unsupported":
+      "The session was not started because this Agent does not support HTTP MCP, which projects on a server need. Choose another Agent.",
 
     "remoteProject.mode.label": "Where the agent runs",
     "remoteProject.mode.hint": "Agent on this computer, working on {{name}}",

@@ -4161,6 +4161,7 @@ dependencies = [
  "ora-remote",
  "ora-remote-operations",
  "ora-remote-protocol",
+ "ora-remote-tools",
  "ora-runtime-settings",
  "ora-scheduler",
  "ora-session-store",

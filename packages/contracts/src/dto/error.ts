@@ -143,6 +143,8 @@ export type ContractError =
     | { "code": "file_system_file_too_large"; "params": EmptyErrorParams }
     | { "code": "file_system_file_not_text"; "params": EmptyErrorParams }
     | { "code": "remote_connection_unavailable"; "params": EmptyErrorParams }
+    | { "code": "remote_tools_unavailable"; "params": EmptyErrorParams }
+    | { "code": "remote_tools_unsupported"; "params": EmptyErrorParams }
     | { "code": "worktree_root_not_absolute"; "params": EmptyErrorParams }
     | { "code": "worktree_root_not_directory"; "params": EmptyErrorParams }
     | { "code": "open_location_failed"; "params": OpenLocationFailedParams }
@@ -505,6 +507,8 @@ export type PublicError =
   | { "code": "file_system_file_too_large"; "params": EmptyErrorParams }
   | { "code": "file_system_file_not_text"; "params": EmptyErrorParams }
   | { "code": "remote_connection_unavailable"; "params": EmptyErrorParams }
+  | { "code": "remote_tools_unavailable"; "params": EmptyErrorParams }
+  | { "code": "remote_tools_unsupported"; "params": EmptyErrorParams }
   | { "code": "worktree_root_not_absolute"; "params": EmptyErrorParams }
   | { "code": "worktree_root_not_directory"; "params": EmptyErrorParams }
   | { "code": "open_location_failed"; "params": OpenLocationFailedParams }

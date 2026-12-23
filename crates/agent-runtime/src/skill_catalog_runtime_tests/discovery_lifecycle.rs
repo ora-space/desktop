@@ -47,6 +47,7 @@ impl Running {
             store: MemorySessionStore::default(),
             directory: FixedDir(directory.path().to_path_buf()),
             session_setup: ControllableMcpSetup::default(),
+            host_tools: crate::NoHostTools,
             skill_catalog: skills.clone(),
             events: events.clone(),
             home_directory: directory.path().to_path_buf(),

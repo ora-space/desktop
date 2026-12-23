@@ -11,7 +11,7 @@ use super::session_followers::{FollowerOutput, SessionFollowers};
 use super::title_acquisition::PollAttempt;
 use super::tool_timing::ToolTimings;
 use super::*;
-use crate::attach::{LoadRestoration, RebuiltBindingCommit};
+use crate::attach::LoadRestoration;
 use crate::config_changes::TurnChannelEnd;
 use crate::host::SkillCatalogSource;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
@@ -44,6 +44,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             end_report.record(PromptEndCause::StreamDropped);
             return;
         }
+        let _turn = self.host_tools.begin_turn(&self.session.id, &end_report);
         self.run_prompt_attempt(
             operation_id,
             turn_id,
@@ -224,6 +225,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 (blocks, None)
             }
         };
+        let blocks = match self.host_tools.introduction(&self.session.id).await {
+            Some(text) => crate::skill_catalog::insert_catalog_block(blocks, text, prefix_len),
+            None => blocks,
+        };
         let agent_session_id = self.provider_session_id().to_string();
         let mut request = PromptRequest::new(agent_session_id.clone(), blocks);
         if let Some(instruction) = &record_prompt.attempt_instruction {
@@ -249,6 +254,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         .await
         {
             Ok(pending) => {
+                self.host_tools.introduced = true;
                 // Commit announced skill paths only once the ACP request is accepted on the wire:
                 // any failure before admission or send leaves the next prompt free to re-emit.
                 // A catalog read error skips both injection and commit so the next turn retries
@@ -286,31 +292,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let windows = &PROMPT_INACTIVITY_WINDOWS;
         let mut liveness = PromptLiveness::for_policy(windows, inactivity_policy);
         if settles_handoff {
-            // Accepting the request is the last thing Ora can observe about delivery:
-            // past it the frame is on the agent's stdin and what the agent does with
-            // it is unobservable. Treating that as delivered keeps a connection lost
-            // mid-turn from re-injecting the whole conversation into a provider session
-            // that already holds it — the transcript's preamble, which tells its reader
-            // it is inheriting prior work from an earlier session, would be false if it
-            // did.
-            //
-            // It is also what earns a rebuilt binding its place in the row: the
-            // provider session is only worth pointing at once its first handoff-settling
-            // prompt has been accepted (even when history was empty and carried no
-            // transcript).
-            let debt = std::mem::replace(&mut self.handoff, HandoffDebt::Settled);
-            let record_delivery = match self.commit_rebuilt_binding() {
-                RebuiltBindingCommit::Committed => true,
-                RebuiltBindingCommit::NonePending => matches!(debt, HandoffDebt::Recorded(_)),
-                RebuiltBindingCommit::PersistFailed => false,
-            };
-            if record_delivery {
-                // Recording can itself fail, which degrades the session and leaves no
-                // delivery line behind. The next actor then reads the binding as still
-                // owing a handoff and sends it again, the harmless direction to be wrong in.
-                let outcome = self.recorder.record_handoff_delivered(agent_session_id);
-                self.settle_record(outcome);
-            }
+            self.settle_delivered_handoff(agent_session_id);
         }
         let mut permissions = crate::prompt_permissions::PromptPermissions::default();
         let mut input_state = ActiveInputState::default();
@@ -785,6 +767,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
 
 #[path = "actor_prompt/completion.rs"]
 mod completion;
+#[path = "actor_prompt/delivery.rs"]
+mod delivery;
 #[path = "actor_prompt/failure.rs"]
 mod failure;
 #[path = "actor_prompt/follow.rs"]

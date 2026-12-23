@@ -19,6 +19,7 @@ mod unavailable_session_tests;
 use crate::BackendError;
 use crate::app_event::AppEventPublisher;
 use crate::plugin::PluginApi;
+use crate::remote_agent::RemoteAgents;
 use crate::session_setup::{
     SessionMcpError, SessionMcpHost, observe_session_mcp_health, resolve_session_mcp,
     resolve_session_mcp_revision,
@@ -106,6 +107,7 @@ impl AgentRuntimeHost for DesktopRuntimeHost {
     type Skills = DesktopSkillCatalog;
     type Events = DesktopRuntimeEvents;
     type Directory = DesktopWorkspaceDirectory;
+    type Tools = RemoteAgents;
 }
 
 /// Groups the fixed Desktop dependencies the agent runtime is constructed from.
@@ -120,6 +122,8 @@ pub(crate) struct AgentRuntimeSetup {
     pub relative_path_base: PathBuf,
     /// Supplies the working directory of Agents whose project is on a server.
     pub agent_directories: AgentDirectories,
+    /// Serves the tools of Agents whose project is on a server.
+    pub remote_agents: RemoteAgents,
     pub sessions_root: PathBuf,
     pub scheduler: Scheduler,
     pub app_events: AppEventPublisher,
@@ -147,6 +151,7 @@ pub(crate) fn open_agent_runtime(
         skill_revision,
         relative_path_base,
         agent_directories,
+        remote_agents,
         sessions_root,
         scheduler,
         app_events,
@@ -164,6 +169,7 @@ pub(crate) fn open_agent_runtime(
                 task_verdict_server,
                 handoff_server,
             ),
+            host_tools: remote_agents,
             attach: plugin_host.clone(),
             redactions: plugin_host.lifecycle().redaction_registry(),
             store: DesktopSessionStore { pool: pool.clone() },
