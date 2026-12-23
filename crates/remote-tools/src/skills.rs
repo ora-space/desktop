@@ -5,6 +5,7 @@
 
 mod loading;
 mod package;
+mod upload;
 
 use std::future::Future;
 
@@ -12,6 +13,8 @@ use ora_remote::{CallError, HelperLink};
 use ora_remote_protocol::RemotePath;
 
 pub use package::{DirectoryError, SkillDirectory, SkillPackage, Unsuited};
+
+pub use upload::upload;
 
 pub(crate) use loading::Uploads;
 

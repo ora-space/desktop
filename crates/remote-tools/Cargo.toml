@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 axum = { workspace = true }
+futures-util = { workspace = true }
 ora-domain = { workspace = true }
 ora-logging = { workspace = true }
 ora-remote = { workspace = true }
