@@ -532,6 +532,81 @@ describe("native sessions formatting and layout", () => {
     expect(container.querySelector(".text-destructive")).toBeNull();
   });
 
+  it("renders a spilled CodeAgentCLI tool output pointer and 2KB preview verbatim", async () => {
+    const user = userEvent.setup();
+    const pointer =
+      "[Output too large (1.5 MB). Full output saved to: C:\\Users\\dev\\.cac\\projects\\C--Users-dev\\s1\\tool-results\\toolu_01.txt]";
+    const preview = `${pointer}\n\npreview line one\n**not markdown**\n${"p".repeat(2048)}`;
+    renderWithClient({
+      list: {
+        sessions: [
+          makeSession({
+            harness: "codeagentcli",
+            nativeSessionId: "ca-spill",
+            title: "Spilled log",
+          }),
+        ],
+        harnesses: [
+          {
+            id: "codeagentcli",
+            displayName: "CodeAgentCLI",
+            sessionCount: 1,
+            status: "available",
+            truncationReason: "none",
+          },
+        ],
+      },
+      transcript: {
+        entries: [
+          {
+            role: "assistant",
+            timestamp: null,
+            model: "test-model",
+            subagentOf: null,
+            subagentLabel: null,
+            parts: [
+              {
+                kind: "tool_use",
+                id: "t_spill",
+                name: "bash",
+                input: { command: "cat big.log" },
+              },
+            ],
+          },
+          {
+            role: "tool",
+            timestamp: null,
+            model: null,
+            subagentOf: null,
+            subagentLabel: null,
+            parts: [
+              {
+                kind: "tool_result",
+                toolUseId: "t_spill",
+                text: preview,
+                isError: false,
+              },
+            ],
+          },
+        ],
+        usage: EMPTY_USAGE,
+        nextOffset: null,
+        truncated: false,
+        generation: "gen-1",
+      },
+    });
+
+    await user.click(await screen.findByText("Spilled log"));
+    await user.click(await screen.findByText(/1 step/i));
+    await user.click(await screen.findByText("bash"));
+    const output = await screen.findByText(
+      (_content, element) =>
+        element?.tagName === "PRE" && element.textContent === preview,
+    );
+    expect(output).toBeInTheDocument();
+    expect(screen.queryByText(/FULL OUTPUT/)).toBeNull();
+  });
+
   it("marks Ora-owned sessions on the list row and offers neither copy nor preview resume controls", async () => {
     const user = userEvent.setup();
     const resumeSpy =
@@ -677,6 +752,84 @@ describe("native sessions formatting and layout", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Codex/)).toBeNull();
+  });
+
+  it("renders unknown harness ids dynamically in available, unsupported_layout, and read_failed states", async () => {
+    const user = userEvent.setup();
+    renderWithClient({
+      list: {
+        sessions: [
+          makeSession({
+            harness: "future_available",
+            nativeSessionId: "future-1",
+            title: "Future session",
+          }),
+          makeSession({
+            harness: "opencode",
+            nativeSessionId: "known-1",
+            title: "Known OpenCode session",
+          }),
+        ],
+        harnesses: [
+          {
+            id: "future_available",
+            displayName: "Future Available",
+            sessionCount: 1,
+            status: "available",
+            truncationReason: "none",
+          },
+          {
+            id: "future_layout",
+            displayName: "Future Layout",
+            sessionCount: 0,
+            status: "unsupported_layout",
+            truncationReason: "none",
+          },
+          {
+            id: "future_read",
+            displayName: "Future Read",
+            sessionCount: 0,
+            status: "read_failed",
+            truncationReason: "none",
+          },
+        ],
+      },
+    });
+
+    expect(await screen.findByText("Future session")).toBeInTheDocument();
+    expect(screen.getByText("Known OpenCode session")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Failed to read local session store for Future Read/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Local session store layout for Future Layout is not supported/i,
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Agents" }));
+    const availableItem = await screen.findByRole("button", {
+      name: /Future Available/,
+    });
+    expect(within(availableItem).getByText("1")).toBeInTheDocument();
+    expect(await screen.findByText("Future Layout")).toBeInTheDocument();
+    expect(screen.getByText("Unsupported layout")).toBeInTheDocument();
+    expect(screen.getByText("Future Read")).toBeInTheDocument();
+    expect(screen.getByText("Read failed")).toBeInTheDocument();
+
+    // The unknown available harness is filterable by its descriptor id, not a closed enum.
+    await user.click(availableItem);
+    await waitFor(() => {
+      expect(screen.queryByText("Known OpenCode session")).toBeNull();
+    });
+    expect(screen.getByText("Future session")).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByText("Future Layout")).toBeNull();
+    });
+    await user.click(screen.getByText("Future session"));
+    expect(await screen.findByText("Future Available")).toBeInTheDocument();
   });
 
   it("displays readable transcript error messages for StoreTooLarge, unprocessable, unsupported layout, and not_found", async () => {
