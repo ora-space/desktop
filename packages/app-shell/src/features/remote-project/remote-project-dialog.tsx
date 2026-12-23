@@ -53,7 +53,7 @@ export function RemoteProjectDialog({
       : { kind: dialog.from },
   );
   const remove = useRemoteConnectionAction((client, id: string) =>
-    client.delete({ id }),
+    client.delete({ id, cleanServer: false }),
   );
 
   // With no server to choose from, the first step is adding one.

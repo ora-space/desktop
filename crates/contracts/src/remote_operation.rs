@@ -283,6 +283,110 @@ pub struct ContinueRemoteSessionRequest {
 #[ts(export_to = "remote-operation.ts")]
 pub struct ContinueRemoteSessionResponse {}
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct ReadRemoteOutputRequest {
+    pub session_id: String,
+    pub operation_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct ReadRemoteOutputResponse {
+    pub output: RemoteOutput,
+}
+
+/// What a command has printed so far.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteOutput {
+    /// It never ran.
+    None,
+    Kept {
+        stdout: RemoteStream,
+        stderr: RemoteStream,
+    },
+    /// The server has removed it to save space. The outcome is still valid.
+    Removed,
+    /// Only the server has it, and it cannot be asked now.
+    Unreachable,
+    Failed {
+        detail: String,
+    },
+}
+
+/// The end of one of the two streams.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteStream {
+    pub text: String,
+    /// There was more before it.
+    pub is_cut: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct StopRemoteOperationRequest {
+    pub operation_id: String,
+    /// Processes to end as well that may not belong to the command. Ignored without a connection.
+    pub also: Vec<RemoteProcessRef>,
+}
+
+/// One process and no later one with the same number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteProcessRef {
+    pub pid: u32,
+    #[ts(type = "number")]
+    pub start_ticks: u64,
+}
+
+/// Reply without content: the operation shows whether its end is confirmed yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct StopRemoteOperationResponse {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct ListRunningRemoteOperationsRequest {
+    pub scope: RemoteOperationScope,
+}
+
+/// What is about to be deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteOperationScope {
+    Sessions { session_ids: Vec<String> },
+    Connection { id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct ListRunningRemoteOperationsResponse {
+    /// Commands that may still run, or have left something running.
+    pub operations: Vec<RemoteOperation>,
+    /// False if a server cannot be asked now, so that they may have ended by themselves.
+    pub is_certain: bool,
+}
+
 /// Writes the TypeScript declarations of this module.
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RemoteTool::export(config)?;
@@ -304,5 +408,15 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     ListRemoteOperationsResponse::export(config)?;
     ContinueRemoteSessionRequest::export(config)?;
     ContinueRemoteSessionResponse::export(config)?;
+    ReadRemoteOutputRequest::export(config)?;
+    ReadRemoteOutputResponse::export(config)?;
+    RemoteOutput::export(config)?;
+    RemoteStream::export(config)?;
+    StopRemoteOperationRequest::export(config)?;
+    RemoteProcessRef::export(config)?;
+    StopRemoteOperationResponse::export(config)?;
+    ListRunningRemoteOperationsRequest::export(config)?;
+    RemoteOperationScope::export(config)?;
+    ListRunningRemoteOperationsResponse::export(config)?;
     Ok(())
 }

@@ -129,7 +129,7 @@ export function remoteProjectHandlers(
       remote.connections = remote.connections.filter(
         (connection) => connection.id !== id,
       );
-      return { kind: "deleted", credentialRemoved: true };
+      return { kind: "deleted", credentialRemoved: true, mayRun: [] };
     },
     openRemoteWorkspace: async ({ workspaceId }) => {
       remote.calls.push(`open ${workspaceId}`);

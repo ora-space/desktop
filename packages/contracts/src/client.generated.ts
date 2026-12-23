@@ -127,6 +127,9 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
     remoteOperation: {
       continue: (request, options) => executeOperation("continueRemoteSession", request, transport, options),
       list: (request, options) => executeOperation("listRemoteOperations", request, transport, options),
+      output: (request, options) => executeOperation("readRemoteOutput", request, transport, options),
+      running: (request, options) => executeOperation("listRunningRemoteOperations", request, transport, options),
+      stop: (request, options) => executeOperation("stopRemoteOperation", request, transport, options),
     },
     remoteProject: {
       create: (request, options) => executeOperation("createRemoteProject", request, transport, options),

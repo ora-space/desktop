@@ -374,6 +374,7 @@ impl Backend {
             skills_root.clone(),
             sessions_root.clone(),
             agent_runtime.clone(),
+            remote_agents.clone(),
             workflow_run.session_turns(),
             app_events.publisher(),
         ));
@@ -414,6 +415,7 @@ impl Backend {
                 agent_directories,
                 clock,
                 git_cleanup.clone(),
+                remote_agents.clone(),
             )),
             task,
             workspace: WorkspaceApi::new(

@@ -9,9 +9,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
+  Checkbox,
   toast,
 } from "@ora/ui";
 import type {
+  RemoteCleaningProblem,
   RemoteConnection,
   RemoteConnectionDependent,
 } from "@ora/contracts";
@@ -20,7 +22,9 @@ import {
   useRemoteConnectionAction,
   useRemoteConnectionDependents,
 } from "../../state/hooks/use-remote-connections";
+import { useRunningOnServer } from "../../state/hooks/use-remote-operations";
 import { DependentList } from "./connection-text";
+import { CommandList, RunningOnServer } from "./running-on-server";
 
 /** Confirms a deletion, or lists what has to be deleted first. The host decides again itself. */
 export function ConnectionDeleteDialog({
@@ -33,9 +37,15 @@ export function ConnectionDeleteDialog({
   const { t } = useTranslation();
   const known = useRemoteConnectionDependents(connection.id, true);
   const [refused, setRefused] = useState<RemoteConnectionDependent[]>([]);
+  const isConnected = connection.state.kind === "connected";
+  // Only a server that can be reached can be cleaned, and nobody can do it later.
+  const [wantsCleaning, setWantsCleaning] = useState(true);
+  const cleanServer = isConnected && wantsCleaning;
+  const [problem, setProblem] = useState<RemoteCleaningProblem | null>(null);
   const remove = useRemoteConnectionAction((client) =>
-    client.delete({ id: connection.id }),
+    client.delete({ id: connection.id, cleanServer }),
   );
+  const running = useRunningOnServer({ kind: "connection", id: connection.id });
   const dependents = refused.length > 0 ? refused : (known.data ?? []);
   const isInUse = dependents.length > 0;
   const directory =
@@ -55,10 +65,40 @@ export function ConnectionDeleteDialog({
           <AlertDialogDescription className="max-w-full break-words">
             {isInUse
               ? t("remote.delete.inUse")
-              : t("remote.delete.description", { directory })}
+              : t("remote.delete.description")}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {isInUse && <DependentList dependents={dependents} />}
+        {!isInUse && (
+          <>
+            <RunningOnServer running={running} isConnectionDeleted />
+            {isConnected && (
+              <label className="flex items-start gap-2 text-sm">
+                <Checkbox
+                  checked={wantsCleaning}
+                  onCheckedChange={(checked) => {
+                    setWantsCleaning(checked === true);
+                    setProblem(null);
+                  }}
+                />
+                <span className="min-w-0 break-words">
+                  {t("remote.delete.clean", { directory })}
+                </span>
+              </label>
+            )}
+            {!cleanServer && (
+              <p className="break-words text-sm text-muted-foreground">
+                {t(
+                  isConnected
+                    ? "remote.delete.notCleaned"
+                    : "remote.delete.cannotClean",
+                  { directory },
+                )}
+              </p>
+            )}
+            {problem !== null && <CleaningProblem problem={problem} />}
+          </>
+        )}
         {error !== null && (
           <p role="alert" className="break-words text-sm text-destructive">
             {localizeContractError(error, t)}
@@ -71,7 +111,11 @@ export function ConnectionDeleteDialog({
           {!isInUse && (
             <Button
               variant="destructive"
-              disabled={known.data === undefined || remove.isPending}
+              disabled={
+                known.data === undefined ||
+                running.isPending ||
+                remove.isPending
+              }
               onClick={() =>
                 remove.mutate(undefined, {
                   onSuccess: (result) => {
@@ -79,6 +123,16 @@ export function ConnectionDeleteDialog({
                       setRefused(result.dependents);
                       return;
                     }
+                    if (result.kind === "notCleaned") {
+                      setProblem(result.problem);
+                      return;
+                    }
+                    if (result.mayRun.length > 0)
+                      toast.warning(t("remote.delete.mayRun"), {
+                        description: result.mayRun.join("\n"),
+                        duration: Infinity,
+                        closeButton: true,
+                      });
                     if (!result.credentialRemoved)
                       toast.warning(t("remote.delete.credentialKept"));
                     onClose();
@@ -92,5 +146,33 @@ export function ConnectionDeleteDialog({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+/** Nothing was deleted, and why. */
+function CleaningProblem({ problem }: { problem: RemoteCleaningProblem }) {
+  const { t } = useTranslation();
+  return (
+    <div role="alert" className="space-y-1.5 text-sm text-destructive">
+      <p className="break-words">
+        {t(`remote.delete.problem.${problem.kind}`, {
+          detail: problem.kind === "refused" ? problem.detail : "",
+        })}
+      </p>
+      {problem.kind === "stillRunning" && (
+        <>
+          {problem.commands.length > 0 && (
+            <CommandList commands={problem.commands} />
+          )}
+          {problem.unreadable > 0 && (
+            <p>
+              {t("remote.delete.problem.unreadable", {
+                count: problem.unreadable,
+              })}
+            </p>
+          )}
+        </>
+      )}
+    </div>
   );
 }

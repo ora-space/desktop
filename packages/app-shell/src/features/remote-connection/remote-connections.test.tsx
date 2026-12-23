@@ -6,6 +6,8 @@ import { expect, it, vi } from "vitest";
 import { toast } from "@ora/ui";
 import type {
   AnswerRemotePromptRequest,
+  ListRunningRemoteOperationsResponse,
+  RemoteCleaningProblem,
   RemoteConnection,
   RemoteConnectionDependent,
   RemoteConnectionFailure,
@@ -21,6 +23,7 @@ import {
   createTestClient,
   type TestHandlers,
 } from "../../test/contracts-transport";
+import { serverCommand } from "../../test/memory/remote-operations";
 import { LoginPromptDialog } from "./login-prompt-dialog";
 import { offerPassword } from "./typed-passwords";
 import { RemoteConnectionSettings } from "./remote-connection-settings";
@@ -97,6 +100,12 @@ function createHost(initial: RemoteConnection[]) {
     dependents: [] as RemoteConnectionDependent[],
     reports: [] as TestRemoteConnectionResponse[],
     calls: [] as string[],
+    running: {
+      operations: [],
+      isCertain: true,
+    } as ListRunningRemoteOperationsResponse,
+    problems: [] as RemoteCleaningProblem[],
+    mayRun: [] as string[],
     removesCredentials: true,
     answers: [] as AnswerRemotePromptRequest[],
     /** What a test asks the person before it goes on. */
@@ -120,10 +129,17 @@ function createHost(initial: RemoteConnection[]) {
       if (host.asks !== null) await host.asks(id);
       return host.reports.shift() ?? reportOf(null);
     },
-    deleteRemoteConnection: async ({ id }) => {
-      host.calls.push(`delete ${id}`);
+    listRunningRemoteOperations: async () => host.running,
+    deleteRemoteConnection: async ({ id, cleanServer }) => {
+      host.calls.push(`delete ${id}${cleanServer ? " and clean" : ""}`);
+      const problem = host.problems.shift();
+      if (problem !== undefined) return { kind: "notCleaned", problem };
       host.connections = host.connections.filter((entry) => entry.id !== id);
-      return { kind: "deleted", credentialRemoved: true };
+      return {
+        kind: "deleted",
+        credentialRemoved: true,
+        mayRun: host.mayRun,
+      };
     },
     listRemoteConnectionDependents: async () => ({
       dependents: host.dependents,
@@ -555,6 +571,49 @@ it("lists what uses a connection instead of deleting it", async () => {
   await user.click(confirm);
   await screen.findByText("还没有添加服务器。");
   expect(host.calls).toEqual(["delete c1"]);
+});
+
+/** Opens the dialog that deletes the only connection. */
+async function openDeletion(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: /更多操作/ }));
+  await user.click(await screen.findByRole("menuitem", { name: "删除连接" }));
+  const dialog = await screen.findByRole("alertdialog");
+  const confirm = within(dialog).getByRole("button", { name: "删除连接" });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  return { dialog, confirm };
+}
+
+it("deletes nothing while the server could not be cleaned, unless told to leave it", async () => {
+  const { host, user } = await renderPage([
+    connectionOf({ state: { kind: "connected", server: SERVER } }),
+  ]);
+  host.running = { operations: [serverCommand()], isCertain: true };
+  host.problems = [
+    { kind: "stillRunning", commands: ["make test"], unreadable: 1 },
+  ];
+  const { dialog, confirm } = await openDeletion(user);
+  expect(within(dialog).getByText(/删除会直接终止它们/)).toBeVisible();
+
+  await user.click(confirm);
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    /没有删除：不能确认这些命令已经停止.*make test.*另有 1 条操作的记录已损坏/,
+  );
+  await user.click(within(dialog).getByRole("checkbox"));
+  expect(within(dialog).queryByRole("alert")).toBeNull();
+  await user.click(confirm);
+  await screen.findByText("还没有添加服务器。");
+  expect(host.calls).toEqual(["delete c1 and clean", "delete c1"]);
+});
+
+it("says what is unknown when a server without a connection is deleted", async () => {
+  const { host, user } = await renderPage([connectionOf({})]);
+  host.running = { operations: [serverCommand()], isCertain: false };
+  const { dialog } = await openDeletion(user);
+  expect(
+    within(dialog).getByText(/无法确认这些命令是否仍在运行/),
+  ).toBeVisible();
+  expect(within(dialog).getByText(/不能清理服务器/)).toBeVisible();
+  expect(within(dialog).queryByRole("checkbox")).toBeNull();
 });
 
 it("keeps the address dialog open when another machine answered", async () => {

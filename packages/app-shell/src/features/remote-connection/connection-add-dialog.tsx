@@ -59,10 +59,11 @@ export function ConnectionAddDialog({
   const left = useRef(false);
 
   const remove = useRemoteConnectionAction((client, id: string) =>
-    client.delete({ id }),
+    client.delete({ id, cleanServer: false }),
   );
   const test = useRemoteConnectionAction(async (client) => {
-    if (draftId !== null) await client.delete({ id: draftId });
+    if (draftId !== null)
+      await client.delete({ id: draftId, cleanServer: false });
     setDraftId(null);
     const created = await client.create({
       name: name.trim() === "" ? host.trim() : name.trim(),
@@ -72,7 +73,7 @@ export function ConnectionAddDialog({
       ...loginOf(login),
     });
     if (left.current) {
-      await client.delete({ id: created.id });
+      await client.delete({ id: created.id, cleanServer: false });
       return null;
     }
     setDraftId(created.id);

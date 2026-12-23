@@ -317,6 +317,12 @@ impl FollowUps {
         self.go_on_if_due(session).await;
     }
 
+    /// The session was deleted.
+    pub(super) async fn forget(&self, session: &SessionId) {
+        self.sessions().remove(session);
+        self.0.missed.store(session, || Some(Vec::new())).await;
+    }
+
     /// Whether it is worth looking at the record.
     pub(super) fn may_go_on(&self, session: &SessionId) -> bool {
         self.sessions()

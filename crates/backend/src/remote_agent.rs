@@ -5,6 +5,7 @@ mod follow_up;
 mod missed;
 mod operation_view;
 mod starter;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod view;

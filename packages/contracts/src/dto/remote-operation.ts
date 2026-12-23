@@ -38,6 +38,28 @@ export type ListRemoteOperationsResponse = {
   waitsForUser: boolean;
 };
 
+export type ListRunningRemoteOperationsRequest = {
+  scope: RemoteOperationScope;
+};
+
+export type ListRunningRemoteOperationsResponse = {
+  /**
+   * Commands that may still run, or have left something running.
+   */
+  operations: Array<RemoteOperation>;
+  /**
+   * False if a server cannot be asked now, so that they may have ended by themselves.
+   */
+  isCertain: boolean;
+};
+
+export type ReadRemoteOutputRequest = {
+  sessionId: string;
+  operationId: string;
+};
+
+export type ReadRemoteOutputResponse = { output: RemoteOutput };
+
 /**
  * A call of one of Ora's tools for a project on a server.
  */
@@ -129,6 +151,14 @@ export type RemoteOperation = {
 };
 
 /**
+ * What is about to be deleted.
+ */
+export type RemoteOperationScope = {
+  "kind": "sessions";
+  sessionIds: Array<string>;
+} | { "kind": "connection"; id: string };
+
+/**
  * How far an operation got.
  */
 export type RemoteOperationState =
@@ -165,6 +195,16 @@ export type RemoteOperationSubject = { "kind": "edit"; path: string } | {
 };
 
 /**
+ * What a command has printed so far.
+ */
+export type RemoteOutput =
+  | { "kind": "none" }
+  | { "kind": "kept"; stdout: RemoteStream; stderr: RemoteStream }
+  | { "kind": "removed" }
+  | { "kind": "unreachable" }
+  | { "kind": "failed"; detail: string };
+
+/**
  * A process on the server.
  */
 export type RemoteProcess = {
@@ -179,6 +219,11 @@ export type RemoteProcess = {
    */
   certain: boolean;
 };
+
+/**
+ * One process and no later one with the same number.
+ */
+export type RemoteProcessRef = { pid: number; startTicks: number };
 
 /**
  * Why a call was not executed at all.
@@ -207,6 +252,17 @@ export type RemoteStopRequest = {
 export type RemoteStopRequester = "user" | "agent";
 
 /**
+ * The end of one of the two streams.
+ */
+export type RemoteStream = {
+  text: string;
+  /**
+   * There was more before it.
+   */
+  isCut: boolean;
+};
+
+/**
  * The tools Ora offers for projects on a server.
  */
 export type RemoteTool =
@@ -219,3 +275,16 @@ export type RemoteTool =
   | "stop";
 
 export type RemoteUnknownCause = "unproven" | "recordDamaged" | "recordsLost";
+
+export type StopRemoteOperationRequest = {
+  operationId: string;
+  /**
+   * Processes to end as well that may not belong to the command. Ignored without a connection.
+   */
+  also: Array<RemoteProcessRef>;
+};
+
+/**
+ * Reply without content: the operation shows whether its end is confirmed yet.
+ */
+export type StopRemoteOperationResponse = Record<symbol, never>;

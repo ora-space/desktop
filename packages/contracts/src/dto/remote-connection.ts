@@ -40,12 +40,30 @@ export type CreateRemoteConnectionRequest = {
 };
 
 /**
+ * Deletes one saved connection.
+ */
+export type DeleteRemoteConnectionRequest = {
+  id: string;
+  /**
+   * Also remove what Ora keeps for the connection on the server.
+   */
+  cleanServer: boolean;
+};
+
+/**
  * Outcome of deleting a connection.
  */
-export type DeleteRemoteConnectionResponse = {
-  "kind": "deleted";
-  credentialRemoved: boolean;
-} | { "kind": "inUse"; dependents: Array<RemoteConnectionDependent> };
+export type DeleteRemoteConnectionResponse =
+  | {
+    "kind": "deleted";
+    credentialRemoved: boolean;
+    /**
+     * Commands that could not be confirmed to have ended.
+     */
+    mayRun: Array<string>;
+  }
+  | { "kind": "notCleaned"; problem: RemoteCleaningProblem }
+  | { "kind": "inUse"; dependents: Array<RemoteConnectionDependent> };
 
 /**
  * Whether the secure store removed a remembered secret. It is out of use either way.
@@ -67,6 +85,21 @@ export type ListRemoteConnectionsRequest = Record<symbol, never>;
 export type ListRemoteConnectionsResponse = {
   connections: Array<RemoteConnection>;
 };
+
+/**
+ * Why the server still has what belongs to a connection.
+ */
+export type RemoteCleaningProblem =
+  | {
+    "kind": "stillRunning";
+    commands: Array<string>;
+    /**
+     * How many there are besides whose record cannot be read.
+     */
+    unreadable: number;
+  }
+  | { "kind": "unavailable" }
+  | { "kind": "refused"; detail: string };
 
 /**
  * A saved connection and its current state.

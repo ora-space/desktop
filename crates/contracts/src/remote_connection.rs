@@ -297,6 +297,16 @@ pub struct RemoteConnectionRequest {
     pub id: String,
 }
 
+/// Deletes one saved connection.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-connection.ts")]
+pub struct DeleteRemoteConnectionRequest {
+    pub id: String,
+    /// Also remove what Ora keeps for the connection on the server.
+    pub clean_server: bool,
+}
+
 /// How far one step of a connection test came.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -374,10 +384,38 @@ pub struct ListRemoteConnectionDependentsResponse {
 #[ts(export_to = "remote-connection.ts")]
 pub enum DeleteRemoteConnectionResponse {
     /// `credential_removed` is false when the secure store still holds the unused secret.
-    Deleted { credential_removed: bool },
+    Deleted {
+        credential_removed: bool,
+        /// Commands that could not be confirmed to have ended.
+        may_run: Vec<String>,
+    },
+    /// Nothing was deleted, because the server was to be cleaned and could not be.
+    NotCleaned { problem: RemoteCleaningProblem },
     /// Nothing was changed; these have to be deleted first.
     InUse {
         dependents: Vec<RemoteConnectionDependent>,
+    },
+}
+
+/// Why the server still has what belongs to a connection.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "remote-connection.ts")]
+pub enum RemoteCleaningProblem {
+    /// These may still run, so their records stay.
+    StillRunning {
+        commands: Vec<String>,
+        /// How many there are besides whose record cannot be read.
+        unreadable: u32,
+    },
+    /// Not connected, or earlier operations are still being looked up.
+    Unavailable,
+    Refused {
+        detail: String,
     },
 }
 
@@ -451,7 +489,9 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     ForgetRemoteCredentialResponse::export(config)?;
     RemoteConnectionDependent::export(config)?;
     ListRemoteConnectionDependentsResponse::export(config)?;
+    DeleteRemoteConnectionRequest::export(config)?;
     DeleteRemoteConnectionResponse::export(config)?;
+    RemoteCleaningProblem::export(config)?;
     RemotePromptAnswer::export(config)?;
     AnswerRemotePromptRequest::export(config)?;
     RemoteConnectionAccepted::export(config)?;

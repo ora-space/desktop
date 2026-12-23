@@ -3,11 +3,11 @@
 use ora_backend::{BackendError, RemoteConnections};
 use ora_contracts::{
     AnswerRemotePromptRequest, ChangeRemoteAddressRequest, ChangeRemoteAddressResponse,
-    CreateRemoteConnectionRequest, DeleteRemoteConnectionResponse, ForgetRemoteCredentialResponse,
-    ListRemoteConnectionDependentsResponse, ListRemoteConnectionsRequest,
-    ListRemoteConnectionsResponse, RemoteConnection, RemoteConnectionAccepted,
-    RemoteConnectionRequest, RenameRemoteConnectionRequest, SetRemoteLoginRequest,
-    SetRemoteLoginResponse, TestRemoteConnectionResponse,
+    CreateRemoteConnectionRequest, DeleteRemoteConnectionRequest, DeleteRemoteConnectionResponse,
+    ForgetRemoteCredentialResponse, ListRemoteConnectionDependentsResponse,
+    ListRemoteConnectionsRequest, ListRemoteConnectionsResponse, RemoteConnection,
+    RemoteConnectionAccepted, RemoteConnectionRequest, RenameRemoteConnectionRequest,
+    SetRemoteLoginRequest, SetRemoteLoginResponse, TestRemoteConnectionResponse,
 };
 use tauri::State;
 
@@ -126,10 +126,10 @@ remote_command!(
 
 remote_command!(
     delete_remote_connection,
-    RemoteConnectionRequest,
+    DeleteRemoteConnectionRequest,
     DeleteRemoteConnectionResponse,
     "Deletes a connection nothing uses, together with its credential.",
-    |connections, request| connections.delete(&request.id).await
+    |connections, request| connections.delete(request).await
 );
 
 remote_command!(

@@ -5,6 +5,7 @@ mod credential;
 #[cfg(test)]
 pub(crate) mod fake_store;
 mod input;
+mod leftovers;
 mod patience;
 mod person;
 mod records;
@@ -19,9 +20,9 @@ use std::time::Duration;
 use ora_application::Clock as _;
 use ora_contracts::{
     AnswerRemotePromptRequest, AppEvent, ChangeRemoteAddressRequest, ChangeRemoteAddressResponse,
-    CreateRemoteConnectionRequest, DeleteRemoteConnectionResponse, EmptyErrorParams, PublicError,
-    RemoteConnectionDependent, RemotePromptAnswer, SetRemoteLoginRequest,
-    TestRemoteConnectionResponse,
+    CreateRemoteConnectionRequest, DeleteRemoteConnectionRequest, DeleteRemoteConnectionResponse,
+    EmptyErrorParams, PublicError, RemoteConnectionDependent, RemotePromptAnswer,
+    SetRemoteLoginRequest, TestRemoteConnectionResponse,
 };
 use ora_db::{DeleteRemoteConnection, RepositoryPool, SqliteRemoteConnectionRepository};
 use ora_domain::{
@@ -388,14 +389,30 @@ impl RemoteConnections {
         Ok(dependents.into_iter().map(view::dependent).collect())
     }
 
-    /// Deletes the connection and its credential, unless a project or session still uses it.
-    pub async fn delete(&self, id: &str) -> Result<DeleteRemoteConnectionResponse, BackendError> {
-        let dependents = self.dependents(id).await?;
+    /// Deletes the connection and its credential, unless a project or session still uses it. What
+    /// still runs on the server is ended first. If the server was to be cleaned and could not be,
+    /// nothing is deleted, since nobody could do it later.
+    pub async fn delete(
+        &self,
+        request: DeleteRemoteConnectionRequest,
+    ) -> Result<DeleteRemoteConnectionResponse, BackendError> {
+        let DeleteRemoteConnectionRequest { id, clean_server } = request;
+        let dependents = self.dependents(&id).await?;
         if !dependents.is_empty() {
             return Ok(DeleteRemoteConnectionResponse::InUse { dependents });
         }
         let id = RemoteConnectionId::new(id);
         self.find(&id).await?;
+        let mut may_run = Vec::new();
+        if clean_server {
+            if let Err(error) = self.0.operations.remove_from_server(&id).await {
+                return Ok(DeleteRemoteConnectionResponse::NotCleaned {
+                    problem: leftovers::problem(error)?,
+                });
+            }
+        } else {
+            may_run = leftovers::end(&self.0.operations, &id).await?;
+        }
         let active = self.active(&id);
         // Whatever needs the server has to happen before this point: from here on nobody can log
         // in with the remembered credential any more.
@@ -416,6 +433,7 @@ impl RemoteConnections {
                     Ok(DeleteRemoteConnectionResponse::Deleted {
                         credential_removed: !had_credential
                             || inner.remove_unused_credential(&target),
+                        may_run,
                     })
                 }
                 DeleteRemoteConnection::NotFound => Err(not_found()),

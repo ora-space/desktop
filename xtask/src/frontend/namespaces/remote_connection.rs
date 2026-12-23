@@ -89,7 +89,7 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         operation_name: "deleteRemoteConnection",
         namespace: NAMESPACE,
         member_name: "delete",
-        request_type: "RemoteConnectionRequest",
+        request_type: "DeleteRemoteConnectionRequest",
         response_type: "DeleteRemoteConnectionResponse",
         response_mode: FrontendResponseMode::Unary,
     },

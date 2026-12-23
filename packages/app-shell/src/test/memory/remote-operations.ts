@@ -4,6 +4,8 @@ import type {
   RemoteCall,
   RemoteNews,
   RemoteOperation,
+  RemoteOutput,
+  StopRemoteOperationRequest,
 } from "@ora/contracts";
 import type { TestHandlers } from "../contracts-transport";
 
@@ -83,6 +85,10 @@ export function newsMetadata(
 export interface RemoteOperationMemoryState {
   answer: ListRemoteOperationsResponse;
   continued: string[];
+  output: RemoteOutput;
+  stops: StopRemoteOperationRequest[];
+  /** False while the server cannot be asked. */
+  isCertain: boolean;
 }
 
 /** Creates an independent memory in which nothing has been started. */
@@ -97,6 +103,9 @@ export function createRemoteOperationMemory(): RemoteOperationMemoryState {
       waitsForUser: false,
     },
     continued: [],
+    output: { kind: "none" },
+    stops: [],
+    isCertain: true,
   };
 }
 
@@ -115,5 +124,25 @@ export function remoteOperationHandlers(state: {
       };
       return {};
     },
+    readRemoteOutput: async () => ({ output: remoteOperations.output }),
+    stopRemoteOperation: async (request) => {
+      remoteOperations.stops.push(request);
+      const { answer } = remoteOperations;
+      remoteOperations.answer = {
+        ...answer,
+        operations: answer.operations.map((operation) =>
+          operation.id === request.operationId
+            ? { ...operation, stop: { by: "user", pending: true } }
+            : operation,
+        ),
+      };
+      return {};
+    },
+    listRunningRemoteOperations: async () => ({
+      operations: remoteOperations.answer.operations.filter(
+        (operation) => operation.mayRun,
+      ),
+      isCertain: remoteOperations.isCertain,
+    }),
   } satisfies TestHandlers;
 }

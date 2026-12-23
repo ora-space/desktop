@@ -22,6 +22,7 @@ impl RemoteAgents {
             return;
         };
         let mut changes = connections.operations().subscribe();
+        self.discard_orphans().await;
         loop {
             let sessions = match changes.recv().await {
                 Ok(OperationEvent::Changed { session, .. }) => session.into_iter().collect(),
@@ -144,6 +145,6 @@ impl RemoteAgents {
     }
 }
 
-fn not_open() -> BackendError {
+pub(super) fn not_open() -> BackendError {
     tools_unavailable("the SSH connections have not been opened")
 }

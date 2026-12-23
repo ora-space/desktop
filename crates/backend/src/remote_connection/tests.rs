@@ -4,9 +4,10 @@ use std::sync::atomic::Ordering;
 use ora_application::ProjectRepository as _;
 use ora_contracts::{
     AnswerRemotePromptRequest, AppEvent, ChangeRemoteAddressRequest, ChangeRemoteAddressResponse,
-    CreateRemoteConnectionRequest, DeleteRemoteConnectionResponse, RemoteConnectionDependent,
-    RemoteConnectionState, RemoteConnectionStep, RemoteFailureReason, RemoteLoginMethod,
-    RemotePromptAnswer, RemotePromptKind, RemoteTestOutcome, SetRemoteLoginRequest,
+    CreateRemoteConnectionRequest, DeleteRemoteConnectionRequest, DeleteRemoteConnectionResponse,
+    RemoteConnectionDependent, RemoteConnectionState, RemoteConnectionStep, RemoteFailureReason,
+    RemoteLoginMethod, RemotePromptAnswer, RemotePromptKind, RemoteTestOutcome,
+    SetRemoteLoginRequest,
 };
 use ora_db::{
     DatabaseBootstrapper, DatabaseLocation, RepositoryPool, SqliteProjectRepository,
@@ -262,6 +263,14 @@ async fn changing_the_login_drops_what_no_longer_applies() {
     assert_eq!(connection.login, RemoteLoginMethod::Password);
 }
 
+/// Leaves the server as it is.
+fn deletion(id: &str) -> DeleteRemoteConnectionRequest {
+    DeleteRemoteConnectionRequest {
+        id: id.to_owned(),
+        clean_server: false,
+    }
+}
+
 #[tokio::test]
 async fn connection_in_use_is_not_deleted() {
     let fixture = Fixture::new();
@@ -281,7 +290,11 @@ async fn connection_in_use_is_not_deleted() {
         name: "App".to_owned(),
     }];
     assert_eq!(
-        fixture.connections.delete(&id).await.expect("answer"),
+        fixture
+            .connections
+            .delete(deletion(&id))
+            .await
+            .expect("answer"),
         DeleteRemoteConnectionResponse::InUse { dependents }
     );
     assert!(fixture.is_saved(&id).await);
@@ -296,9 +309,14 @@ async fn deleting_leaves_no_secret_behind() {
     fixture.remember(&first);
     fixture.remember(&second);
     assert_eq!(
-        fixture.connections.delete(&first).await.expect("delete"),
+        fixture
+            .connections
+            .delete(deletion(&first))
+            .await
+            .expect("delete"),
         DeleteRemoteConnectionResponse::Deleted {
-            credential_removed: true
+            credential_removed: true,
+            may_run: Vec::new(),
         }
     );
     assert!(!fixture.is_stored(&first));
@@ -308,16 +326,26 @@ async fn deleting_leaves_no_secret_behind() {
         .refuses_deletion
         .store(true, Ordering::Relaxed);
     assert_eq!(
-        fixture.connections.delete(&second).await.expect("delete"),
+        fixture
+            .connections
+            .delete(deletion(&second))
+            .await
+            .expect("delete"),
         DeleteRemoteConnectionResponse::Deleted {
-            credential_removed: false
+            credential_removed: false,
+            may_run: Vec::new(),
         }
     );
     // Where nothing was remembered, the store is not asked and nothing is reported.
     assert_eq!(
-        fixture.connections.delete(&without).await.expect("delete"),
+        fixture
+            .connections
+            .delete(deletion(&without))
+            .await
+            .expect("delete"),
         DeleteRemoteConnectionResponse::Deleted {
-            credential_removed: true
+            credential_removed: true,
+            may_run: Vec::new(),
         }
     );
     assert_eq!(fixture.connections.list().await.expect("list"), vec![]);
@@ -350,7 +378,7 @@ async fn status_can_be_followed() {
     assert!(!failed.by_person && failed.person_turns > 0);
     fixture
         .connections
-        .delete(id.as_ref())
+        .delete(deletion(id.as_ref()))
         .await
         .expect("delete");
     while status.changed().await.is_ok() {}
