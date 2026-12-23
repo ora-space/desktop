@@ -100,7 +100,8 @@ export type ServerSkillExclusion =
   | "unusable_file"
   | "too_many_files"
   | "too_large"
-  | "needs_configuration";
+  | "needs_configuration"
+  | "unreadable";
 
 /**
  * Describes a public skill payload without persistence audit metadata.

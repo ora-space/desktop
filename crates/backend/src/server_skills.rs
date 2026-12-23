@@ -54,11 +54,17 @@ pub(crate) fn examine_for_server(
     skills_root: &Path,
     skill: &Skill,
 ) -> Result<SkillDirectory, DirectoryError> {
-    if let SkillOrigin::Plugin { package_root, .. } = &skill.origin
-        && let Some(plugin) = contributing_package_root(package_root)
-        && declares_configuration(plugin)?
-    {
-        return Err(Unsuited::NeedsConfiguration.into());
+    if let SkillOrigin::Plugin { package_root, .. } = &skill.origin {
+        // Without the plugin nobody can tell whether it has settings.
+        let plugin = contributing_package_root(package_root).ok_or_else(|| {
+            unreadable(
+                package_root,
+                "it is not where a plugin keeps its skills, so the plugin cannot be checked",
+            )
+        })?;
+        if declares_configuration(plugin)? {
+            return Err(Unsuited::NeedsConfiguration.into());
+        }
     }
     SkillDirectory::examine(&skill_package_dir(skills_root, skill))
 }
@@ -68,10 +74,17 @@ fn declares_configuration(plugin: &Path) -> Result<bool, DirectoryError> {
     match ConfigurationService::declaration_from_package(plugin) {
         Ok(declaration) => Ok(declaration.is_some()),
         Err(ConfigurationError::InvalidDeclaration(_)) => Ok(true),
-        Err(error) => Err(DirectoryError::Unreadable {
-            path: plugin.display().to_string(),
-            source: io::Error::other(error),
-        }),
+        Err(error) => Err(unreadable(plugin, error)),
+    }
+}
+
+fn unreadable(
+    path: &Path,
+    source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> DirectoryError {
+    DirectoryError::Unreadable {
+        path: path.display().to_string(),
+        source: io::Error::other(source),
     }
 }
 

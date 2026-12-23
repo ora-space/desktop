@@ -541,8 +541,11 @@ it("offers the skills of Ora and says why some cannot be used on the server", as
       },
     },
     {
-      skills: [skill("large"), skill("review")],
-      serverExclusions: { "id-large": "too_large" },
+      skills: [skill("large"), skill("locked"), skill("review")],
+      serverExclusions: {
+        "id-large": "too_large",
+        "id-locked": "unreadable",
+      },
     },
   );
   const user = userEvent.setup();
@@ -557,6 +560,9 @@ it("offers the skills of Ora and says why some cannot be used on the server", as
   expect(menu.getByRole("option", { name: "large" })).toHaveTextContent(
     "不能用于服务器：超过 20 MiB",
   );
+  const locked = menu.getByRole("option", { name: "locked" });
+  expect(locked).toHaveAttribute("aria-disabled", "true");
+  expect(locked).toHaveTextContent("不能用于服务器：现在读不到它的目录");
   expect(menu.getByText(/请先导入 Ora，或在消息里写明路径/)).toBeVisible();
   await user.click(menu.getByRole("option", { name: "large" }));
   expect(screen.getByRole("textbox")).not.toHaveTextContent("large");

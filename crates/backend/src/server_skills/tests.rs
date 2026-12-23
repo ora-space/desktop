@@ -15,6 +15,7 @@ const PLUGIN_SKILL: &str = "plugin:official/pack:review";
 struct Installed {
     directory: TempDir,
     skills: ServerSkills,
+    repository: SqliteSkillRepository,
 }
 
 impl Installed {
@@ -36,11 +37,17 @@ impl Installed {
             .expect("insert local skill");
         let installed = Self {
             skills: ServerSkills::new(pool, &skills_root),
+            repository,
             directory,
         };
         let package_root = installed.plugin().join("assets/review");
         write_skill(&package_root, "plugin text");
-        repository
+        installed.replace_plugin_skill(package_root, 2);
+        installed
+    }
+
+    fn replace_plugin_skill(&self, package_root: PathBuf, now: i64) {
+        self.repository
             .replace_plugin_skills(
                 &PluginId::new("official", "pack").expect("plugin id"),
                 "1.0.0",
@@ -49,10 +56,9 @@ impl Installed {
                     description: "Reviews a change".to_owned(),
                     package_root,
                 }],
-                2,
+                now,
             )
             .expect("insert plugin skill");
-        installed
     }
 
     fn plugin(&self) -> PathBuf {
@@ -107,6 +113,21 @@ fn a_plugin_with_settings_offers_nothing() {
         assert_eq!(installed.digest(PLUGIN_SKILL), Err(excluded));
     }
     assert!(installed.digest("local-review").is_ok());
+}
+
+/// Its settings are looked for in the plugin. Where the plugin cannot be told, nothing is offered.
+#[test]
+fn a_plugin_that_cannot_be_found_offers_nothing() {
+    let installed = Installed::new();
+    let package_root = installed.plugin().join("elsewhere/review");
+    write_skill(&package_root, "plugin text");
+    installed.replace_plugin_skill(package_root, 3);
+    let problem = installed.digest(PLUGIN_SKILL).expect_err("no plugin");
+    assert!(
+        matches!(&problem, SkillProblem::Unreadable { name: Some(name), detail }
+            if name == "review" && detail.contains("plugin cannot be checked")),
+        "{problem:?}"
+    );
 }
 
 #[cfg(unix)]

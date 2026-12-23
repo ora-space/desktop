@@ -108,10 +108,11 @@ export const chatTranslations = {
     "chat.remoteCall.skill.interrupted": "没有加载完：Ora 中途退出了",
     "chat.serverSkillExclusion.outside_link": "目录里有指向目录外的链接",
     "chat.serverSkillExclusion.unusable_file": "目录里有无法复制的文件",
-    "chat.serverSkillExclusion.too_many_files": "文件超过 1000 个",
+    "chat.serverSkillExclusion.too_many_files": "文件或目录超过 1000 个",
     "chat.serverSkillExclusion.too_large": "超过 20 MiB",
     "chat.serverSkillExclusion.needs_configuration":
       "所属插件有配置，配置只留在本机",
+    "chat.serverSkillExclusion.unreadable": "现在读不到它的目录",
     "chat.hostNotes.other": "收到消息",
     "chat.hostNotes.received": "收到消息：{{news}}",
     "chat.hostNotes.receivedMany_one": "收到 {{count}} 条消息",
@@ -714,10 +715,12 @@ export const chatTranslations = {
       "its directory has a link that leads out of it",
     "chat.serverSkillExclusion.unusable_file":
       "its directory has a file that cannot be copied",
-    "chat.serverSkillExclusion.too_many_files": "it has more than 1000 files",
+    "chat.serverSkillExclusion.too_many_files":
+      "it has more than 1000 files or directories",
     "chat.serverSkillExclusion.too_large": "it is larger than 20 MiB",
     "chat.serverSkillExclusion.needs_configuration":
       "its plugin has settings, which stay on this computer",
+    "chat.serverSkillExclusion.unreadable": "its directory cannot be read now",
     "chat.hostNotes.other": "Received a message",
     "chat.hostNotes.received": "Received a message: {{news}}",
     "chat.hostNotes.receivedMany_one": "Received {{count}} message",
