@@ -605,7 +605,10 @@ describe("native sessions formatting and layout", () => {
         element?.tagName === "PRE" && element.textContent === preview,
     );
     expect(output).toBeInTheDocument();
-    expect(screen.queryByText(/FULL OUTPUT/)).toBeNull();
+    // Tool output is preformatted text: Markdown markers stay literal and create no <strong>.
+    expect(output.children).toHaveLength(0);
+    expect(output.textContent).toContain("**not markdown**");
+    expect(output.querySelector("strong")).toBeNull();
   });
 
   it("marks Ora-owned sessions on the list row and offers neither copy nor preview resume controls", async () => {

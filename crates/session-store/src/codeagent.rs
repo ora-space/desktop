@@ -2044,8 +2044,17 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if std::fs::read(&spill_file).is_err() {
-                // Unreadable as intended on a normal user account.
+            let is_root = unsafe { libc::geteuid() == 0 };
+            if is_root {
+                // A privileged host (root) bypasses mode 000; skip the unreadable positive control.
+                eprintln!(
+                    "privileged host bypasses mode 000; skipping the unreadable spill-file probe"
+                );
+            } else {
+                assert!(
+                    std::fs::read(&spill_file).is_err(),
+                    "the spill file must be unreadable during the probe"
+                );
             }
             std::fs::set_permissions(&spill_file, std::fs::Permissions::from_mode(0o644)).unwrap();
         }

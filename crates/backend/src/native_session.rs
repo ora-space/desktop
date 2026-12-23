@@ -1890,6 +1890,14 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let original = std::fs::metadata(&pi_file).unwrap().permissions();
             std::fs::set_permissions(&pi_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&pi_file).is_ok() {
+                // A privileged host (root) bypasses mode 000; skip the read_failed state.
+                std::fs::set_permissions(&pi_file, original).unwrap();
+                eprintln!(
+                    "privileged host bypasses mode 000; skipping the read_failed Pi descriptor probe"
+                );
+                return;
+            }
             original
         };
         #[cfg(windows)]
@@ -2834,13 +2842,20 @@ mod tests {
         let mut readonly = history_permissions.clone();
         readonly.set_readonly(true);
         std::fs::set_permissions(&history_path, readonly).unwrap();
+        let append_trap_enforced = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&history_path)
+            .is_err();
         assert!(
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(&history_path)
-                .is_err(),
+            append_trap_enforced || cfg!(unix),
             "the read-only binding history file must reject appends before the query"
         );
+        if !append_trap_enforced {
+            // A privileged host (root) can bypass file modes; keep the byte-snapshot check.
+            eprintln!(
+                "privileged host bypasses the read-only binding history trap; skipping the append positive control"
+            );
+        }
         let history_before = snapshot_tree(&history_root);
 
         let listed = fixture
