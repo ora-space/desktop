@@ -201,7 +201,7 @@ impl RemoteAgents {
                     key,
                     connection_id: connection.clone(),
                     tool: report.tool.name().to_owned(),
-                    subject: report.subject.summary(),
+                    subject: report.summary(),
                     missed_at: SystemClock.now_timestamp_millis(),
                 };
                 follow_ups.missed(session, call, end.resumes);

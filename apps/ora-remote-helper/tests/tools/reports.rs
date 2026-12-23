@@ -44,6 +44,7 @@ async fn a_command_is_reported_from_its_start_to_its_end() -> TestResult {
                 directory: world.remote("")?.to_string(),
             },
             operation: None,
+            skill: None,
             end: None,
         };
         assert_eq!(begun, &base);

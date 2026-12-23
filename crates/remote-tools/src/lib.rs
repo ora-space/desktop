@@ -19,6 +19,7 @@ mod report;
 mod running;
 mod server;
 mod sessions;
+mod skills;
 mod standing;
 mod wording;
 
@@ -27,12 +28,16 @@ use std::future::Future;
 use ora_domain::RemoteConnectionId;
 use ora_remote::HelperLink;
 
-pub use catalog::{SERVER_NAME, Tool};
+pub use catalog::{SERVER_NAME, SKILL_ID_ARGUMENT, Tool};
 pub use instructions::InstructionsProblem;
 pub use news::{MissedCall, News, NewsItem, NewsTopic, Occasion, Owed};
 pub use report::{CallEnd, CallId, CallRefusal, CallReport, CallSubject, Reports};
 pub use server::ToolServer;
 pub use sessions::{Endpoint, SessionSpec};
+pub use skills::{
+    DirectoryError, SkillDirectory, SkillLoad, SkillLoadState, SkillPackage, SkillProblem, Skills,
+    Unsuited,
+};
 pub use standing::{ServerState, Standing};
 
 /// What the tools have to know about the saved connections.

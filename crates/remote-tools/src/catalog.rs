@@ -6,6 +6,8 @@ use crate::output::{READ_LINES, SEARCH_RESULTS};
 
 /// The MCP server's name. Agents show it in front of the tool names.
 pub const SERVER_NAME: &str = "ora-remote";
+/// The argument of [`Tool::LoadSkill`]. Lists of skills name it, so that agents need not guess.
+pub const SKILL_ID_ARGUMENT: &str = "skill_id";
 
 /// One tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,10 +19,11 @@ pub enum Tool {
     Exec,
     Wait,
     Stop,
+    LoadSkill,
 }
 
 impl Tool {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Read,
         Self::Search,
         Self::Edit,
@@ -28,6 +31,7 @@ impl Tool {
         Self::Exec,
         Self::Wait,
         Self::Stop,
+        Self::LoadSkill,
     ];
 
     /// The exact name in requests.
@@ -40,6 +44,7 @@ impl Tool {
             Self::Exec => "remote_exec",
             Self::Wait => "remote_wait",
             Self::Stop => "remote_stop",
+            Self::LoadSkill => "remote_load_skill",
         }
     }
 
@@ -48,10 +53,10 @@ impl Tool {
     }
 
     /// Whether the tool certainly changes nothing. Ora cannot tell what a command will do, so
-    /// every command counts as a change.
+    /// every command counts as a change. Loading a skill only writes Ora's own directory.
     pub fn is_read_only(self) -> bool {
         match self {
-            Self::Read | Self::Search | Self::Wait => true,
+            Self::Read | Self::Search | Self::Wait | Self::LoadSkill => true,
             Self::Edit | Self::Write | Self::Exec | Self::Stop => false,
         }
     }
@@ -66,6 +71,7 @@ impl Tool {
             Self::Exec => "run a shell command, in the foreground or in the background",
             Self::Wait => "get the state, result and output of an earlier command or change",
             Self::Stop => "stop a command and the processes it left behind",
+            Self::LoadSkill => "get one of the skills listed for this project ready on the server",
         }
     }
 
@@ -105,6 +111,11 @@ impl Tool {
                 .to_owned(),
             Self::Stop => "Stops a command that was started with remote_exec in this session, \
                            and the processes it left behind."
+                .to_owned(),
+            Self::LoadSkill => "Loads one of the skills that were listed for this project. Puts \
+                                the skill's own files on the server, if they are not there yet, \
+                                and returns the text of its SKILL.md and its directory on the \
+                                server. Takes the id from the list, not the name."
                 .to_owned(),
         }
     }
@@ -177,6 +188,10 @@ impl Tool {
                 &["operation"],
             ),
             Self::Stop => (json!({ "operation": operation }), &["operation"]),
+            Self::LoadSkill => (
+                json!({ SKILL_ID_ARGUMENT: text("The skill_id given in the list of skills") }),
+                &[SKILL_ID_ARGUMENT],
+            ),
         }
     }
 

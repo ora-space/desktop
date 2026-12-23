@@ -15,6 +15,7 @@ use crate::catalog::Tool;
 use crate::instructions::{Found, Instructions, LOOK_TIME, Room};
 use crate::report::{CallRefusal, Reporter};
 use crate::sessions::Desk;
+use crate::skills::{Skills, Uploads};
 use crate::wording::{self, Place};
 
 /// How long one call may take. The tightest agent gives a tool 60 seconds until its answer
@@ -119,14 +120,16 @@ pub(crate) struct Call<S> {
     pub(crate) deadline: Instant,
     pub(crate) reporter: Reporter,
     instructions: Arc<Instructions>,
+    pub(crate) uploads: Arc<Uploads>,
 }
 
-impl<S: Servers> Call<S> {
+impl<S: Servers + Skills> Call<S> {
     pub(crate) fn new(
         servers: Arc<S>,
         operations: RemoteOperations,
         desk: Arc<Desk>,
         reporter: Reporter,
+        uploads: Arc<Uploads>,
     ) -> Self {
         Self {
             servers,
@@ -135,6 +138,7 @@ impl<S: Servers> Call<S> {
             desk,
             deadline: Instant::now() + CALL_LIMIT,
             reporter,
+            uploads,
         }
     }
 
@@ -168,12 +172,15 @@ impl<S: Servers> Call<S> {
                 self.with(arguments, async |call, a| call.stop(a).await)
                     .await
             }
+            Tool::LoadSkill => return self.load_skill(arguments).await,
         };
         let answer = step.unwrap_or_else(|answer| answer);
         self.reporter.end(&answer);
         answer
     }
+}
 
+impl<S: Servers> Call<S> {
     async fn with<T: serde::de::DeserializeOwned>(
         &self,
         arguments: Value,

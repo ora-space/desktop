@@ -77,6 +77,12 @@ pub(crate) struct Stop {
     pub(crate) operation: OperationId,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoadSkill {
+    pub(crate) skill_id: String,
+}
+
 /// Where a read goes on, written as `line:byte`. A line number alone would not do, because a very
 /// long line is returned in several parts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

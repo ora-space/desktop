@@ -32,7 +32,7 @@ const ANOTHER_FILE: &str = "A file with the same path on this computer is anothe
      change it as a substitute.";
 
 /// For a call that has to be made again later, but not over and over now.
-const DO_NOT_RETRY: &str =
+pub(crate) const DO_NOT_RETRY: &str =
     "Do not retry again and again. If there is nothing else to do, end your turn.";
 
 pub(crate) const OUTPUT_AWAY: &str = "Its output is on the server and cannot be read now.\n";
