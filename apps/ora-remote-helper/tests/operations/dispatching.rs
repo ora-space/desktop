@@ -5,10 +5,10 @@ use std::time::Duration;
 use ora_domain::SessionId;
 use ora_remote_operations::{
     Availability, EditRequest, NotExecuted, OperationEvent, OperationState, Outcome, Output,
-    OutputWanted, Owner, Refusal, WriteRequest,
+    OutputWanted, Owner, Refusal,
 };
 use ora_remote_protocol::{
-    CommandMode, EndStatus, ErrorCode, ExpectedContent, OutputChunk, RemotePath, Sha256Digest,
+    CommandMode, EndStatus, ErrorCode, OutputChunk, RemotePath, Sha256Digest,
 };
 use pretty_assertions::assert_eq;
 
@@ -46,7 +46,6 @@ async fn writes_and_edits_files() -> TestResult {
             EditRequest {
                 path: world.remote("a.txt")?,
                 project: world.remote("")?,
-                expected: receipt.sha256.clone(),
                 old_text: "two".to_owned(),
                 new_text: "three".to_owned(),
             },
@@ -134,11 +133,10 @@ async fn notices_the_end_of_a_command_by_itself() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn tells_what_was_not_executed() -> TestResult {
     let mut world = World::connected().await?;
+    let request = world.new_file("a.txt", "mine")?;
+    let written = world.operations.write(&owner(), request.clone()).await?;
+    let written = world.finish(&written.id).await?.operation;
     std::fs::write(world.project()?.join("a.txt"), "other")?;
-    let request = WriteRequest {
-        expected: ExpectedContent::Digest(Sha256Digest::of(b"mine")),
-        ..world.new_file("a.txt", "new")?
-    };
     let conflict = world.operations.write(&owner(), request).await?;
     let conflict = world.finish(&conflict.id).await?.operation;
     match conflict.outcome() {
@@ -161,7 +159,10 @@ async fn tells_what_was_not_executed() -> TestResult {
         world.operations.write(&owner(), request).await,
         Err(Refusal::Unavailable(Availability::Disconnected))
     );
-    assert_eq!(world.operations.list(&session()).await?, [conflict]);
+    assert_eq!(
+        world.operations.list(&session()).await?,
+        [written, conflict]
+    );
     Ok(())
 }
 

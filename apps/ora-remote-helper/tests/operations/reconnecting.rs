@@ -43,7 +43,7 @@ fn put_back(world: &World, copy_of_record: &Path) -> TestResult {
 async fn proves_that_a_request_never_arrived() -> TestResult {
     let mut world = World::connected().await?;
     world.deafen()?;
-    let operation = world.write_unheard("a.txt").await?;
+    let operation = world.touch_unheard("a.txt").await?;
     world.lose_connection().await?;
     assert_eq!(
         world.get(&operation.id).await?.state,
@@ -54,7 +54,7 @@ async fn proves_that_a_request_never_arrived() -> TestResult {
     assert_eq!(operation.outcome(), Some(&NEVER_ARRIVED));
     assert!(!world.project()?.join("a.txt").exists());
     // Its absence is proof, so the agent may go on right away.
-    write(&world, "a.txt").await?;
+    world.run("true", FOREGROUND).await?;
     Ok(())
 }
 
@@ -69,11 +69,14 @@ async fn looks_up_operations_after_a_restart() -> TestResult {
         .until(&command.id, |now| now.state == OperationState::Started)
         .await?;
     world.deafen()?;
-    let write = world.write_unheard("a.txt").await?;
+    let unheard = world.touch_unheard("a.txt").await?;
     world.restart().await?;
     tokio::time::sleep(Duration::from_millis(700)).await;
     world.connect().await?;
-    assert_eq!(world.get(&write.id).await?.outcome(), Some(&NEVER_ARRIVED));
+    assert_eq!(
+        world.get(&unheard.id).await?.outcome(),
+        Some(&NEVER_ARRIVED)
+    );
     // It ended while Ora was not running, with its own result.
     let done = world.finish(&command.id).await?;
     assert_eq!(
@@ -278,7 +281,11 @@ async fn holds_the_session_until_its_agent_knows() -> TestResult {
             .is_err()
     );
     world.operations.mark_told(&session(), &ids).await?;
-    world.operations.write(&owner(), request).await?;
+    world.operations.write(&owner(), request.clone()).await?;
+    // Another agent has to be told as well.
+    world.operations.forget_context(&session()).await?;
+    let refusal = world.operations.write(&owner(), request).await;
+    assert!(matches!(refusal, Err(Refusal::UnknownOutcomes(_))));
     Ok(())
 }
 
@@ -325,7 +332,7 @@ async fn notices_a_record_from_earlier_in_the_same_login() -> TestResult {
         world.finish(&operation.id).await?;
     }
     world.deafen()?;
-    let lost = world.write_unheard("lost").await?;
+    let lost = world.touch_unheard("lost").await?;
     world.lose_connection().await?;
     put_back(&world, &backup)?;
     world.connect().await?;
@@ -333,7 +340,7 @@ async fn notices_a_record_from_earlier_in_the_same_login() -> TestResult {
 
     world.operations.mark_told(&session(), &[lost.id]).await?;
     world.deafen()?;
-    let next = world.write_unheard("next").await?;
+    let next = world.touch_unheard("next").await?;
     world.lose_connection().await?;
     world.connect().await?;
     assert_eq!(world.get(&next.id).await?.outcome(), Some(&NEVER_ARRIVED));
@@ -388,7 +395,7 @@ async fn follows_a_takeover() -> TestResult {
     world.deafen()?;
     let mut operations = Vec::<OperationId>::new();
     for name in ["a", "b"] {
-        operations.push(world.write_unheard(name).await?.id);
+        operations.push(world.touch_unheard(name).await?.id);
     }
     // The old stream is still open, so Ora goes straight from one to the other.
     let previous = world.keep_helper();

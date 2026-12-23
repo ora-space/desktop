@@ -8,15 +8,16 @@ use ora_domain::{
 use ora_logging::ora_warn;
 use ora_remote::{CallError, HelperLink};
 use ora_remote_protocol::{
-    AcknowledgeOperation, CommandMode, EditFile, ErrorCode, ExpectedContent, GetOperation, Method,
-    OperationId, OperationLookup, OperationReport, OperationSubject, RemotePath, Sha256Digest,
-    StartCommand, WriteFile,
+    AcknowledgeOperation, CommandMode, EditFile, ErrorCode, GetOperation, Method, OperationId,
+    OperationLookup, OperationOutcome, OperationReport, OperationState, OperationSubject,
+    RemotePath, StartCommand, WriteFile,
 };
 use uuid::Uuid;
 
 use crate::access::Access;
 use crate::log::{now, stored_id};
 use crate::operation::{NotExecuted, Operation, Outcome, encode};
+use crate::reads::Change;
 use crate::refusal::Refusal;
 use crate::stopping::is_pending;
 use crate::{RemoteOperations, lock, rules};
@@ -30,23 +31,21 @@ pub struct Owner {
     pub turn: String,
 }
 
-/// Replaces one piece of text in a file.
+/// Replaces one piece of text in a file the session has read. The text must occur exactly once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditRequest {
     pub path: RemotePath,
     /// The project directory; the result says whether the file lies outside it.
     pub project: RemotePath,
-    pub expected: Sha256Digest,
     pub old_text: String,
     pub new_text: String,
 }
 
-/// Creates a file or replaces all of it.
+/// Creates a file, or replaces all of a file the session has read completely.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteRequest {
     pub path: RemotePath,
     pub project: RemotePath,
-    pub expected: ExpectedContent,
     pub content: String,
 }
 
@@ -64,12 +63,21 @@ pub struct CommandRequest {
 struct Draft {
     kind: RemoteOperationKind,
     subject: OperationSubject,
+    /// For changes of files: the context that asked, and what the result says about the file.
+    change: Option<(u64, Change)>,
 }
 
 impl RemoteOperations {
     /// Edits a file. Returns once the operation is recorded; [`Self::wait`] gives the outcome.
     pub async fn edit(&self, owner: &Owner, request: EditRequest) -> Result<Operation, Refusal> {
+        let context = lock(&self.0.reads).context(&owner.session);
+        let link = self.admit(owner).await?;
+        let expected = self
+            .read_before(&link, &owner.session, &request.path)
+            .await?;
+        let replaced = expected.clone();
         let draft = Draft {
+            change: Some((context, Change::Edit { replaced })),
             kind: RemoteOperationKind::Edit,
             subject: OperationSubject::Edit {
                 path: request.path.clone(),
@@ -79,7 +87,7 @@ impl RemoteOperations {
             operation,
             path: request.path,
             project: request.project,
-            expected: request.expected,
+            expected,
             old_text: request.old_text,
             new_text: request.new_text,
         })
@@ -88,7 +96,13 @@ impl RemoteOperations {
 
     /// Creates or replaces a file. Returns once the operation is recorded.
     pub async fn write(&self, owner: &Owner, request: WriteRequest) -> Result<Operation, Refusal> {
+        let context = lock(&self.0.reads).context(&owner.session);
+        let link = self.admit(owner).await?;
+        let expected = self
+            .read_completely_before(&link, &owner.session, &request.path)
+            .await?;
         let draft = Draft {
+            change: Some((context, Change::Write)),
             kind: RemoteOperationKind::Write,
             subject: OperationSubject::Write {
                 path: request.path.clone(),
@@ -98,7 +112,7 @@ impl RemoteOperations {
             operation,
             path: request.path,
             project: request.project,
-            expected: request.expected,
+            expected,
             content: request.content,
         })
         .await
@@ -112,6 +126,7 @@ impl RemoteOperations {
             .timeout()
             .map_err(|error| Refusal::Invalid(error.to_string()))?;
         let draft = Draft {
+            change: None,
             kind: match request.mode {
                 CommandMode::Foreground { .. } => RemoteOperationKind::ForegroundCommand,
                 CommandMode::Background => RemoteOperationKind::BackgroundCommand,
@@ -150,6 +165,10 @@ impl RemoteOperations {
         let recorded = tokio::spawn(async move {
             let admission = operations.0.admission.clone().read_owned().await;
             let link = operations.admit(&owner).await?;
+            if let Some((context, change)) = draft.change {
+                let mut reads = lock(&operations.0.reads);
+                reads.begin(&owner.session, context, id.clone(), change);
+            }
             let now = now();
             let row = RemoteOperation {
                 id: stored_id(&id),
@@ -226,6 +245,7 @@ impl RemoteOperations {
                 return self.stop_if_wanted(link, row).await;
             }
         };
+        lock(&self.0.reads).finish(&id, None);
         let outcome = Outcome::NotExecuted(reason);
         let concluded = self
             .0
@@ -270,6 +290,8 @@ impl RemoteOperations {
         report: &OperationReport,
     ) -> Option<RemoteOperation> {
         let (id, news) = (stored_id(&report.operation), report.clone());
+        // Before anybody hears of the outcome, so that the next change of the file can follow.
+        self.follow_change(report);
         let updated = self
             .0
             .log
@@ -287,6 +309,18 @@ impl RemoteOperations {
                 None
             }
         }
+    }
+
+    /// Notes what a finished change of a file means for what its session has read.
+    pub(crate) fn follow_change(&self, report: &OperationReport) {
+        let OperationState::Finished { outcome, .. } = &report.state else {
+            return;
+        };
+        let receipt = match outcome {
+            OperationOutcome::Written(receipt) => Some(receipt),
+            _ => None,
+        };
+        lock(&self.0.reads).finish(&report.operation, receipt);
     }
 
     /// Lets the server forget the output some day, once the outcome is on record here.

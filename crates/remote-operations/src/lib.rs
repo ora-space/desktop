@@ -10,8 +10,10 @@
 mod access;
 mod check;
 mod dispatch;
+mod files;
 mod log;
 mod operation;
+mod reads;
 mod refusal;
 mod rules;
 mod stopping;
@@ -27,9 +29,12 @@ use tokio::sync::{RwLock, broadcast};
 pub use access::Availability;
 use access::Desk;
 pub use dispatch::{CommandRequest, EditRequest, Owner, WriteRequest};
+pub use files::ReadError;
 use log::Log;
 pub use log::StorageError;
 pub use operation::{NotExecuted, Operation, OperationState, Outcome, UnknownOutcome};
+pub use reads::Gap;
+use reads::Reads;
 pub use refusal::Refusal;
 use stopping::Closed;
 pub use stopping::RemovalError;
@@ -64,6 +69,7 @@ struct Inner {
     /// stopped: nothing slips in between.
     admission: Arc<RwLock<()>>,
     closed: Mutex<Closed>,
+    reads: Mutex<Reads>,
     events: broadcast::Sender<OperationEvent>,
 }
 
@@ -76,6 +82,7 @@ impl RemoteOperations {
             desks: Mutex::default(),
             admission: Arc::default(),
             closed: Mutex::default(),
+            reads: Mutex::default(),
             events,
         }))
     }

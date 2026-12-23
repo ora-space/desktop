@@ -67,6 +67,18 @@ impl SqliteRemoteOperationRepository {
         )
     }
 
+    /// Counts them as untold again, since the agent that knew them is gone.
+    pub fn untell_unknown(&self, id: &SessionId, now: i64) -> Result<(), DatabaseError> {
+        self.pool.with_connection(|connection| {
+            connection.execute(
+                "UPDATE remote_operations SET told = 0, updated_at = ?2
+                 WHERE session_id = ?1 AND is_unknown = 1 AND told = 1",
+                params![id.as_ref(), now],
+            )?;
+            Ok(())
+        })
+    }
+
     /// The operation the server registered last in one of its records, as far as it said so.
     /// A record without it went back to an older state.
     pub fn last_registered(

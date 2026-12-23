@@ -12,9 +12,7 @@ use ora_remote_operations::{
     Availability, CommandRequest, Operation, OperationEvent, OutputWanted, Owner, Progress,
     RemoteOperations, WriteRequest,
 };
-use ora_remote_protocol::{
-    CommandMode, ComputerId, ConnectionId, Epoch, ExpectedContent, OperationId, RemotePath,
-};
+use ora_remote_protocol::{CommandMode, ComputerId, ConnectionId, Epoch, OperationId, RemotePath};
 use tempfile::TempDir;
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
@@ -165,8 +163,8 @@ impl World {
         self.signal(rustix::process::Signal::STOP)
     }
 
-    /// Asks a deaf helper for a new file and returns once the request has left Ora.
-    pub async fn write_unheard(&self, name: &str) -> TestResult<Operation> {
+    /// Asks a deaf helper to create a file and returns once the request has left Ora.
+    pub async fn touch_unheard(&self, name: &str) -> TestResult<Operation> {
         let id = self
             .helper
             .as_ref()
@@ -174,8 +172,7 @@ impl World {
             .ok_or("no helper")?;
         let pipe = std::fs::File::open(format!("/proc/{id}/fd/0"))?;
         let before = rustix::io::ioctl_fionread(&pipe)?;
-        let request = self.new_file(name, "content\n")?;
-        let operation = self.operations.write(&owner(), request).await?;
+        let operation = self.run(&format!("touch {name}"), FOREGROUND).await?;
         let is_sent = async {
             while rustix::io::ioctl_fionread(&pipe)? == before {
                 tokio::time::sleep(Duration::from_millis(2)).await;
@@ -258,7 +255,6 @@ impl World {
         Ok(WriteRequest {
             path: self.remote(name)?,
             project: self.remote("")?,
-            expected: ExpectedContent::Absent,
             content: content.to_owned(),
         })
     }

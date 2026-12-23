@@ -23,7 +23,7 @@ use crate::log::{StorageError, now, stored_id};
 use crate::operation::encode;
 use crate::rules::{self, Answer};
 use crate::stopping::is_pending;
-use crate::{OperationEvent, RemoteOperations};
+use crate::{OperationEvent, RemoteOperations, lock};
 
 /// Operations asked for at once.
 const PAGE: u32 = 100;
@@ -94,6 +94,16 @@ impl RemoteOperations {
             rows.insert(id.clone(), row);
         }
 
+        for (id, answer) in &answers {
+            match answer {
+                Answer::Found(report) => self.follow_change(report),
+                Answer::Missing | Answer::Damaged(_) => {
+                    if let Ok(id) = OperationId::new(id.as_ref()) {
+                        lock(&self.0.reads).finish(&id, None);
+                    }
+                }
+            }
+        }
         let is_intact = rows.values().all(|row| {
             row.record_id != record
                 || answers

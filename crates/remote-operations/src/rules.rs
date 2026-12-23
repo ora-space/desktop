@@ -183,3 +183,7 @@ fn is_same(left: &Outcome, right: &Outcome) -> bool {
 fn millis(at: u64) -> i64 {
     i64::try_from(at).unwrap_or(i64::MAX)
 }
+
+#[cfg(test)]
+#[path = "rules_tests.rs"]
+mod tests;

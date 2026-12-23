@@ -295,3 +295,39 @@ async fn removes_a_connection_from_the_server() -> TestResult {
     );
     Ok(())
 }
+
+/// Without its supervisor nobody can prove how a command ends, and a stop does not change that.
+#[tokio::test(flavor = "multi_thread")]
+async fn ends_what_is_left_of_an_unknown_command() -> TestResult {
+    let world = World::connected().await?;
+    let command = start(&world, "sleep 60", CommandMode::Background).await?;
+    let record = world.server_record()?.join("ops").join(command.id.as_str());
+    let supervisor: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(record.join("supervisor.json"))?)?;
+    let pid = supervisor["pid"].as_i64().ok_or("no process id")?;
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid)?).ok_or("no process id")?;
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL)?;
+
+    let is_unknown = async {
+        loop {
+            // Nobody announces it, but asking tells.
+            world.operations.refresh(&connection()).await;
+            let now = world.get(&command.id).await?;
+            if now.is_unknown() {
+                return TestResult::Ok(now);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    let unknown = tokio::time::timeout(PATIENCE, is_unknown).await??;
+    assert!(unknown.may_run(), "{unknown:?}");
+    let stopped = world
+        .operations
+        .stop_for_user(&command.id, Vec::new())
+        .await?
+        .ok_or("no such operation")?;
+    assert_eq!(stopped.state, unknown.state);
+    assert_eq!(stopped.processes, RemoteProcesses::None);
+    assert_eq!(stopped.stop, stop(BY_USER, false));
+    Ok(())
+}

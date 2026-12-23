@@ -20,11 +20,16 @@ connection never leads to doing something twice, or to claiming a result nobody 
 - **A wish to stop is stored first** and carried out as soon as the server can be told, after the
   check of the next login if need be. Until the server confirms it, it is pending. What the user
   wanted to stop stays marked, so that nobody starts it again unasked.
+- **Read before changing**: `reads` remembers per session which parts of which content its agent was
+  shown, so this crate, not the caller, tells the server what content a change may replace. An edit
+  needs any part of the present file, replacing all of it needs every part. It is kept in memory:
+  a new context, another agent or a restart begins with nothing read.
 - **Callers give up freely**: an operation belongs to a background task. A dropped future changes
   nothing about it.
 
-`dispatch` admits, records and sends. `access` follows one connection through its logins. `stopping` ends
-commands of a turn, a deleted session or a connection. `waiting` waits for outcomes
-and reads output. The crate knows sessions and turns only as ids and decides nothing about agents.
+`dispatch` admits, records and sends. `access` follows one connection through its logins. `files`
+reads files and looks up what was read before a change. `stopping` ends the commands of a turn, a
+deleted session or a connection. `waiting` waits for outcomes and reads output. The crate knows
+sessions and turns only as ids and decides nothing about agents.
 
 The tests that matter run against the real helper, in `apps/ora-remote-helper/tests/operations`.

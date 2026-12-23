@@ -3,6 +3,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod changing;
 mod dispatching;
 mod harness;
 mod reconnecting;
