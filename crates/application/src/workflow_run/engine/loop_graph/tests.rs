@@ -59,21 +59,162 @@ fn scoped_task_verdict_requires_v8_in_loop_and_foreach_members() {
             .unwrap();
         agent["data"]["agentConfig"]["schemaVersion"] = json!(8);
         assert!(WorkflowGraph::parse(&graph.to_string()).is_ok());
-        let config = &mut graph["nodes"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|node| node["data"]["kind"] == "agent")
-            .unwrap()["data"]["agentConfig"];
-        config["interactive"] = json!(true);
-        config["completionSignal"] = json!("agent");
+        {
+            let config = &mut graph["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|node| node["data"]["kind"] == "agent")
+                .unwrap()["data"]["agentConfig"];
+            config["interactive"] = json!(true);
+            config["completionSignal"] = json!("agent");
+        }
+        let error = WorkflowGraph::parse(&graph.to_string()).unwrap_err();
+        assert!(error.to_string().contains("schemaVersion 9"), "{error}");
+        {
+            let config = &mut graph["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|node| node["data"]["kind"] == "agent")
+                .unwrap()["data"]["agentConfig"];
+            config["schemaVersion"] = json!(9);
+        }
+        assert!(WorkflowGraph::parse(&graph.to_string()).is_ok());
+        {
+            let config = &mut graph["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|node| node["data"]["kind"] == "agent")
+                .unwrap()["data"]["agentConfig"];
+            config["completionSignal"] = json!("end_turn");
+        }
         let error = WorkflowGraph::parse(&graph.to_string()).unwrap_err();
         assert!(
             error
                 .to_string()
-                .contains("interactive failureBlock is only supported outside containers")
+                .contains("requires completionSignal agent"),
+            "{error}"
         );
     }
+}
+
+/// Scoped interactive version gating: foreach interactive always requires v9, while interactive
+/// without failureBlock preserves legacy missing/3..=8 compatibility, and autoAcceptAgentCompletion
+/// keeps its >= 4 gate for 4..=9 graphs.
+#[test]
+fn scoped_interactive_version_gates_and_legacy_compat() {
+    let foreach_with = |agent_config: serde_json::Value| {
+        json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start","inputVariables":[{"name":"prs","valueType":"array[string]"}]}},
+                {"id":"iter","data":{"kind":"iteration","iterationConfig":{"iteratorSelector":["start","prs"],"collectSelector":["fix","output"]}}},
+                {"id":"fix","parentId":"iter","data":{"kind":"agent","agentConfig":agent_config}},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[{"source":"start","target":"iter"},{"source":"iter","target":"fix"},{"source":"iter","target":"out"}]
+        })
+    };
+    let loop_with = |agent_config: serde_json::Value| {
+        let mut graph = snapshot();
+        graph["nodes"][3]["data"]["agentConfig"] = agent_config;
+        graph
+    };
+
+    // foreach + interactive rejects missing and 3..=8, accepts 9 with end_turn or agent + handoff + files.
+    let error = WorkflowGraph::parse(
+        &foreach_with(json!({"interactive": true})).to_string(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("schemaVersion 9"), "{error}");
+    for v in 3..=8 {
+        let error = WorkflowGraph::parse(
+            &foreach_with(json!({"schemaVersion": v, "interactive": true})).to_string(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("schemaVersion 9"), "v{v}: {error}");
+    }
+    assert!(
+        WorkflowGraph::parse(
+            &foreach_with(json!({
+                "schemaVersion": 9,
+                "interactive": true,
+                "completionSignal": "end_turn",
+                "handoff": true,
+                "completion": {"files": [{"path": "out.md"}]}
+            }))
+            .to_string()
+        )
+        .is_ok()
+    );
+    assert!(
+        WorkflowGraph::parse(
+            &foreach_with(json!({
+                "schemaVersion": 9,
+                "interactive": true,
+                "completionSignal": "agent",
+                "autoAcceptAgentCompletion": true,
+                "handoff": true,
+                "failureBlock": {"criteria": "tests pass"},
+                "completion": {"files": [{"path": "out.md"}]}
+            }))
+            .to_string()
+        )
+        .is_ok()
+    );
+
+    // Legacy while + interactive (without failureBlock) stays compatible for missing and 3..=9.
+    assert!(
+        WorkflowGraph::parse(&loop_with(json!({"interactive": true})).to_string()).is_ok()
+    );
+    for v in 3..=9 {
+        assert!(
+            WorkflowGraph::parse(
+                &loop_with(json!({"schemaVersion": v, "interactive": true})).to_string()
+            )
+            .is_ok(),
+            "while legacy interactive v{v}"
+        );
+    }
+
+    // autoAcceptAgentCompletion preserves >= 4 gate and 4..=8 non-interactive / end_turn compat.
+    for v in 4..=9 {
+        assert!(
+            WorkflowGraph::parse(
+                &loop_with(json!({
+                    "schemaVersion": v,
+                    "interactive": false,
+                    "completionSignal": "end_turn",
+                    "autoAcceptAgentCompletion": true
+                }))
+                .to_string()
+            )
+            .is_ok(),
+            "autoAccept compat v{v}"
+        );
+    }
+    assert!(
+        WorkflowGraph::parse(
+            &loop_with(json!({
+                "schemaVersion": 3,
+                "interactive": false,
+                "autoAcceptAgentCompletion": false
+            }))
+            .to_string()
+        )
+        .is_err()
+    );
+    assert!(
+        WorkflowGraph::parse(
+            &loop_with(json!({
+                "interactive": true,
+                "autoAcceptAgentCompletion": true
+            }))
+            .to_string()
+        )
+        .is_err()
+    );
 }
 
 /// Scope queries cannot expose child nodes as independently schedulable outer nodes.

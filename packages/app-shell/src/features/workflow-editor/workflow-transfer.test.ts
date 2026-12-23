@@ -305,9 +305,9 @@ describe("completion declaration transfer", () => {
     },
     {
       name: "an unsupported version",
-      config: { schemaVersion: 9 },
+      config: { schemaVersion: 10 },
       detail:
-        "unsupported agentConfig.schemaVersion 9; supported versions are 3 through 8",
+        "unsupported agentConfig.schemaVersion 10; supported versions are 3 through 9",
     },
     {
       name: "handoff without version 6",
@@ -341,6 +341,53 @@ describe("completion declaration transfer", () => {
     }
     expect(result.failure.nodeTitle).toBe(agent.data.title);
     expect(result.failure.detail).toContain(detail);
+  });
+
+  it("enforces schemaVersion 9 for foreach interactive and while interactive failureBlock while keeping legacy while compat", () => {
+    const workflow = createMockWorkflow("en-US");
+    const agent = workflow.nodes.find((node) => node.data.kind === "agent")!;
+
+    // foreach interactive rejects v8, accepts v9.
+    agent.parentId = "iter-1";
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      schemaVersion: 8,
+      interactive: true,
+    };
+    const foreachV8 = parseWorkflowImportFile(JSON.stringify(workflow));
+    expect(foreachV8.ok).toBe(false);
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      schemaVersion: 9,
+      interactive: true,
+    };
+    expect(parseWorkflowImportFile(JSON.stringify(workflow)).ok).toBe(true);
+
+    // while interactive without failureBlock keeps legacy v8 compat; with failureBlock requires v9 + agent.
+    delete agent.parentId;
+    agent.data.containerId = "loop-1";
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      schemaVersion: 8,
+      interactive: true,
+    };
+    expect(parseWorkflowImportFile(JSON.stringify(workflow)).ok).toBe(true);
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      schemaVersion: 8,
+      interactive: true,
+      completionSignal: "agent",
+      failureBlock: { criteria: "checks pass" },
+    };
+    expect(parseWorkflowImportFile(JSON.stringify(workflow)).ok).toBe(false);
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      schemaVersion: 9,
+      interactive: true,
+      completionSignal: "agent",
+      failureBlock: { criteria: "checks pass" },
+    };
+    expect(parseWorkflowImportFile(JSON.stringify(workflow)).ok).toBe(true);
   });
 });
 

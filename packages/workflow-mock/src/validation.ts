@@ -50,7 +50,11 @@ export function isDemoWorkflow(value: unknown): value is DemoWorkflow {
           (isWorkflowAgentConfig(node.data.agentConfig) &&
             workflowAgentFailureBlockIssue(
               node.data.agentConfig,
-              node.parentId != null || node.data.containerId != null,
+              node.parentId != null
+                ? "iteration"
+                : node.data.containerId != null
+                  ? "loop"
+                  : "root",
             ) === null)) &&
         (node.data.kind === "agent" ||
           !workflowAgentConfigHasHandoffKey(node.data.agentConfig)),
@@ -148,7 +152,10 @@ export function agentConfigNeedsSchemaVersion4(
   );
 }
 
-/** Validates the task gate on saved and imported execution graphs. */
+/** Container scope of an Agent node for schema-version gating. */
+export type WorkflowAgentConfigScope = "root" | "iteration" | "loop";
+
+/** Validates scoped interactive and task-gate rules on saved and imported execution graphs. */
 export function workflowAgentFailureBlockIssue(
   config: {
     schemaVersion?: unknown;
@@ -156,16 +163,29 @@ export function workflowAgentFailureBlockIssue(
     interactive?: unknown;
     completionSignal?: unknown;
   },
-  inContainer: boolean,
+  scope: boolean | WorkflowAgentConfigScope,
 ): string | null {
+  const inContainer =
+    scope === true || scope === "iteration" || scope === "loop";
+  const inIteration = scope === "iteration";
+  if (inIteration && config.interactive === true && config.schemaVersion !== 9)
+    return "interactive Agent inside foreach requires agentConfig.schemaVersion 9";
   const block = config.failureBlock;
   if (block == null) return null;
-  if (inContainer && config.interactive === true)
-    return "agentConfig.failureBlock on an interactive Agent is only available outside containers";
-  if (inContainer && config.schemaVersion !== 8)
-    return "agentConfig.failureBlock in containers requires agentConfig.schemaVersion 8";
-  if (config.interactive === true) {
-    if (config.schemaVersion !== 7 && config.schemaVersion !== 8)
+  if (inContainer && config.interactive === true) {
+    if (config.schemaVersion !== 9)
+      return "agentConfig.failureBlock requires agentConfig.schemaVersion 9";
+    if (config.completionSignal !== "agent")
+      return "agentConfig.failureBlock on an interactive Agent requires completionSignal agent";
+  } else if (inContainer) {
+    if (config.schemaVersion !== 8 && config.schemaVersion !== 9)
+      return "agentConfig.failureBlock in containers requires agentConfig.schemaVersion 8";
+  } else if (config.interactive === true) {
+    if (
+      config.schemaVersion !== 7 &&
+      config.schemaVersion !== 8 &&
+      config.schemaVersion !== 9
+    )
       return "agentConfig.failureBlock requires agentConfig.schemaVersion 7";
     if (config.completionSignal !== "agent")
       return "agentConfig.failureBlock on an interactive Agent requires completionSignal agent";
@@ -173,7 +193,8 @@ export function workflowAgentFailureBlockIssue(
     config.schemaVersion !== 5 &&
     config.schemaVersion !== 6 &&
     config.schemaVersion !== 7 &&
-    config.schemaVersion !== 8
+    config.schemaVersion !== 8 &&
+    config.schemaVersion !== 9
   ) {
     return "agentConfig.failureBlock requires agentConfig.schemaVersion 5";
   }
@@ -216,6 +237,7 @@ export function workflowAgentConfigVersion(
     Partial<Pick<WorkflowAgentConfig, "schemaVersion">>,
   inContainer = false,
 ): WorkflowAgentConfig["schemaVersion"] {
+  if (inContainer && config.interactive === true) return 9;
   if (
     config.failureBlock != null &&
     (inContainer || config.schemaVersion === 8)
@@ -245,12 +267,14 @@ function isWorkflowAgentConfig(value: unknown): value is WorkflowAgentConfig {
       config.schemaVersion === 5 ||
       config.schemaVersion === 6 ||
       config.schemaVersion === 7 ||
-      config.schemaVersion === 8) &&
+      config.schemaVersion === 8 ||
+      config.schemaVersion === 9) &&
     // Any present `handoff` key requires version 6 and a boolean value.
     (!hasHandoff ||
       ((config.schemaVersion === 6 ||
         config.schemaVersion === 7 ||
-        config.schemaVersion === 8) &&
+        config.schemaVersion === 8 ||
+        config.schemaVersion === 9) &&
         typeof handoffValue === "boolean")) &&
     // Version 3 forbids every field that belongs to the version-4 shape.
     (!agentConfigNeedsSchemaVersion4(config) || config.schemaVersion !== 3) &&
