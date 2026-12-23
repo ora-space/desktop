@@ -292,7 +292,6 @@ function WorkflowNodeInspector({
                 onRetryCatalogs={onRetryAgentCatalogs}
                 executionNodes={executionNodes}
                 skillReplacement={skillReplacement}
-                iterationMember={node.parentId !== undefined}
                 failureBlockUnavailable={
                   node.parentId != null || node.data.containerId != null
                 }
@@ -493,7 +492,6 @@ function AgentConfigurationFields({
   catalogsLoading,
   catalogsError,
   onRetryCatalogs,
-  iterationMember,
   failureBlockUnavailable,
   executionNodes = [],
   skillReplacement,
@@ -514,7 +512,6 @@ function AgentConfigurationFields({
   onRetryCatalogs?: () => void;
   executionNodes?: Node<WorkflowNodeData, "workflow">[];
   skillReplacement?: WorkflowSkillReplacementActions;
-  iterationMember: boolean;
   failureBlockUnavailable: boolean;
   onChange: (config: WorkflowAgentConfig) => void;
 }) {
