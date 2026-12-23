@@ -82,6 +82,15 @@ fn limits_apply_to_the_whole_skill() -> TestResult {
     assert_eq!(skill.unsuited(), None);
     fs::write(skill.path("more"), "")?;
     assert_eq!(skill.unsuited(), Some(Unsuited::TooManyFiles));
+
+    // The skill itself and `scripts` are directories too.
+    let skill = Skill::new()?;
+    for index in 2..MAX_DIRECTORIES {
+        fs::create_dir(skill.path(&format!("empty-{index}")))?;
+    }
+    assert_eq!(skill.unsuited(), None);
+    fs::create_dir(skill.path("more"))?;
+    assert_eq!(skill.unsuited(), Some(Unsuited::TooManyFiles));
     Ok(())
 }
 
@@ -148,7 +157,85 @@ mod links {
         let skill = Skill::new()?;
         let link = skill.0.path().join("link");
         symlink(skill.path(""), &link)?;
-        assert_eq!(SkillDirectory::examine(&link)?.0.len(), 2);
+        assert_eq!(SkillDirectory::examine(&link)?.entries.len(), 2);
+        Ok(())
+    }
+
+    /// Each level doubles the ways to the last one, which holds no file that could be counted.
+    #[test]
+    fn links_that_multiply_do_not_keep_the_search_going() -> TestResult {
+        let skill = Skill::new()?;
+        for level in 0..30 {
+            let directory = skill.path(&format!("level-{level}"));
+            fs::create_dir(&directory)?;
+            for name in ["a", "b"] {
+                symlink(format!("../level-{}", level + 1), directory.join(name))?;
+            }
+        }
+        fs::create_dir(skill.path("level-30"))?;
+        assert_eq!(skill.unsuited(), Some(Unsuited::TooManyFiles));
+        Ok(())
+    }
+
+    /// Between looking at a skill and reading it, something else may take the place of its files.
+    #[test]
+    fn what_replaces_a_file_is_not_read() -> TestResult {
+        let replace: [(&str, fn(&Skill) -> io::Result<()>); 4] = [
+            ("link", |skill| {
+                fs::remove_file(skill.path("scripts/go.sh"))?;
+                symlink("../../private", skill.path("scripts/go.sh"))
+            }),
+            ("directory", |skill| {
+                fs::rename(skill.path("scripts"), skill.path("old"))?;
+                fs::create_dir(skill.path("../other"))?;
+                fs::write(skill.path("../other/go.sh"), "secret")?;
+                symlink("../other", skill.path("scripts"))
+            }),
+            // Opening it would wait for someone who writes.
+            ("pipe", |skill| {
+                fs::remove_file(skill.path("scripts/go.sh"))?;
+                let made = std::process::Command::new("mkfifo")
+                    .arg(skill.path("scripts/go.sh"))
+                    .status()?;
+                assert!(made.success());
+                Ok(())
+            }),
+            ("nothing", |skill| {
+                fs::remove_file(skill.path("scripts/go.sh"))
+            }),
+        ];
+        for (what, replace) in replace {
+            let skill = Skill::new()?;
+            let examined = SkillDirectory::examine(&skill.path(""))?;
+            replace(&skill)?;
+            let read = examined.read("skill".to_owned());
+            assert!(
+                matches!(read, Err(DirectoryError::Unreadable { .. })),
+                "{what}: {read:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_has_grown_is_not_read_beyond_the_limit() -> TestResult {
+        let skill = Skill::new()?;
+        let examined = SkillDirectory::examine(&skill.path(""))?;
+        File::create(skill.path("scripts/go.sh"))?.set_len(1 << 40)?;
+        let read = examined.read("skill".to_owned());
+        assert!(matches!(
+            read,
+            Err(DirectoryError::Unsuited(Unsuited::TooLarge))
+        ));
+        Ok(())
+    }
+
+    /// Package managers store ordinary files this way.
+    #[test]
+    fn hard_links_are_ordinary_files() -> TestResult {
+        let skill = Skill::new()?;
+        fs::hard_link(skill.path("scripts/go.sh"), skill.path("go"))?;
+        assert_eq!(skill.read(ProgramMarks::Recorded)?.len(), 3);
         Ok(())
     }
 
