@@ -23,9 +23,18 @@ const UP_STATEMENTS: &[&str] = &[
     is_deleted       INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
     CHECK ((login_method = 'key_file') = (key_path IS NOT NULL))
 );"#,
+    // One row: the name under which servers keep this installation's records apart from those of
+    // other computers.
+    r#"CREATE TABLE remote_computer (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    computer_id TEXT NOT NULL
+);"#,
 ];
 
-const DOWN_STATEMENTS: &[&str] = &[r#"DROP TABLE remote_connections;"#];
+const DOWN_STATEMENTS: &[&str] = &[
+    r#"DROP TABLE remote_computer;"#,
+    r#"DROP TABLE remote_connections;"#,
+];
 
 /// Adds the saved logins to servers.
 pub fn migration() -> Migration {

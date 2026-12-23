@@ -161,3 +161,38 @@ fn refuses_to_delete_a_connection_in_use() {
     );
     assert_eq!(repository.list().expect("list"), vec![]);
 }
+
+/// Servers keep this computer's records under its name, so it never changes once given.
+#[test]
+fn keeps_the_first_computer_id() {
+    let repository = SqliteRemoteConnectionRepository::new(pool());
+    let ids = ["first", "second"].map(|id| repository.computer_id(id).expect("id"));
+    assert_eq!(ids, ["first".to_owned(), "first".to_owned()]);
+}
+
+/// An unused secret stays listed until it is gone, also after its connection was deleted.
+#[test]
+fn lists_credentials_that_are_out_of_use() {
+    let repository = SqliteRemoteConnectionRepository::new(pool());
+    for id in ["c1", "c2"] {
+        repository.insert(&connection(id)).expect("insert");
+    }
+    let (deleted, kept) = (RemoteConnectionId::new("c1"), RemoteConnectionId::new("c2"));
+    for id in [&deleted, &kept] {
+        repository
+            .set_credential(id, RemoteCredential::Saved, 1)
+            .expect("save");
+    }
+    assert_eq!(repository.leftover_credentials().expect("list"), vec![]);
+    repository.delete(&deleted, 2).expect("delete");
+    assert_eq!(
+        repository.leftover_credentials().expect("list"),
+        vec![deleted.clone()]
+    );
+    for id in [&deleted, &kept] {
+        repository.credential_removed(id).expect("record");
+    }
+    assert_eq!(repository.leftover_credentials().expect("list"), vec![]);
+    let kept = repository.find(&kept).expect("find").expect("connection");
+    assert_eq!(kept.credential, RemoteCredential::Saved);
+}

@@ -1,0 +1,368 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use ora_application::ProjectRepository as _;
+use ora_contracts::{
+    AnswerRemotePromptRequest, AppEvent, ChangeRemoteAddressRequest, ChangeRemoteAddressResponse,
+    CreateRemoteConnectionRequest, DeleteRemoteConnectionResponse, RemoteConnectionDependent,
+    RemoteConnectionState, RemoteConnectionStep, RemoteFailureReason, RemoteLoginMethod,
+    RemotePromptAnswer, RemotePromptKind, RemoteTestOutcome, SetRemoteLoginRequest,
+};
+use ora_db::{
+    DatabaseBootstrapper, DatabaseLocation, RepositoryPool, SqliteProjectRepository,
+    SqliteRemoteConnectionRepository, default_migration_catalog,
+};
+use ora_domain::{
+    AuditFields, Project, ProjectId, RemoteConnectionId, RemoteCredential, WorkspaceLocation,
+};
+use ora_remote::{
+    Answer, Answers as _, AskpassError, AskpassProgram, HelperPackages, Question, QuestionKind,
+    Secret, SshClient, Timing,
+};
+use pretty_assertions::assert_eq;
+
+use super::fake_store::FakeStore;
+use super::{RemoteConnectionSetup, RemoteConnections};
+use crate::AppEventHub;
+
+/// Saved connections whose logins always fail before anything is contacted. Real logins are tested
+/// in `ora-remote`; here only what surrounds them matters.
+struct Fixture {
+    pool: RepositoryPool,
+    store: Arc<FakeStore>,
+    events: AppEventHub,
+    connections: RemoteConnections,
+}
+
+fn open(pool: &RepositoryPool, store: &Arc<FakeStore>, events: &AppEventHub) -> RemoteConnections {
+    RemoteConnections::open(
+        pool.clone(),
+        events.publisher(),
+        RemoteConnectionSetup {
+            credential_store: store.clone(),
+            client: SshClient::new(AskpassProgram::unavailable(AskpassError::NotIncluded)),
+            packages: HelperPackages::default(),
+            timing: Timing::default(),
+        },
+    )
+    .expect("open")
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let pool = ora_logging::with_trace_logging(|| {
+            DatabaseBootstrapper::new(crate::test_clock::TestClock)
+                .bootstrap_repository_pool(
+                    &DatabaseLocation::InMemory,
+                    &default_migration_catalog().expect("catalog"),
+                )
+                .expect("database")
+        });
+        let (store, events) = (Arc::default(), AppEventHub::new());
+        let connections = open(&pool, &store, &events);
+        Self {
+            pool,
+            store,
+            events,
+            connections,
+        }
+    }
+
+    async fn create(&self) -> String {
+        self.connections
+            .create(request("build.invalid", RemoteLoginMethod::Password))
+            .await
+            .expect("create")
+            .id
+    }
+
+    /// Pretends that a login has remembered its password.
+    fn remember(&self, id: &str) {
+        use super::CredentialStore as _;
+        self.store
+            .save(id, &Secret::new("secret".to_owned()))
+            .expect("save");
+        SqliteRemoteConnectionRepository::new(self.pool.clone())
+            .set_credential(&RemoteConnectionId::new(id), RemoteCredential::Saved, 1)
+            .expect("state");
+    }
+
+    fn is_stored(&self, id: &str) -> bool {
+        self.store.entries.lock().expect("entries").contains_key(id)
+    }
+
+    async fn is_saved(&self, id: &str) -> bool {
+        let connection = self.connections.get(id).await.expect("connection");
+        connection.credential_saved
+    }
+}
+
+fn request(host: &str, login: RemoteLoginMethod) -> CreateRemoteConnectionRequest {
+    CreateRemoteConnectionRequest {
+        name: " Build ".to_owned(),
+        host: host.to_owned(),
+        port: None,
+        user: "alice".to_owned(),
+        login,
+        ssh_program: Some(" ".to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn saves_only_what_a_login_could_use() {
+    let fixture = Fixture::new();
+    let mut events = fixture.events.subscribe();
+    assert!(matches!(events.recv().await, Some(Ok(AppEvent::Ready))));
+    let created = fixture
+        .connections
+        .create(request("build.invalid", RemoteLoginMethod::AutomaticKey))
+        .await
+        .expect("create");
+    assert_eq!(
+        (created.name.as_str(), &created.ssh_program, &created.state),
+        ("Build", &None, &RemoteConnectionState::Disconnected)
+    );
+    assert_eq!(
+        fixture.connections.list().await.expect("list"),
+        vec![created.clone()]
+    );
+    assert!(matches!(
+        events.recv().await,
+        Some(Ok(AppEvent::RemoteConnectionChanged { connection_id })) if connection_id == created.id
+    ));
+
+    for (host, login) in [
+        ("-oProxyCommand=x", RemoteLoginMethod::Password),
+        ("a b", RemoteLoginMethod::Password),
+        (
+            "build",
+            RemoteLoginMethod::KeyFile {
+                path: "relative".to_owned(),
+            },
+        ),
+    ] {
+        assert!(
+            fixture
+                .connections
+                .create(request(host, login))
+                .await
+                .is_err()
+        );
+    }
+    // A home directory may be written the short way.
+    let key = fixture
+        .connections
+        .create(request(
+            "build",
+            RemoteLoginMethod::KeyFile {
+                path: "~/.ssh/id".to_owned(),
+            },
+        ))
+        .await
+        .expect("create");
+    let RemoteLoginMethod::KeyFile { path } = key.login else {
+        panic!("key file");
+    };
+    assert!(std::path::Path::new(&path).is_absolute(), "{path}");
+}
+
+/// The step that failed is named, and later ones are not claimed to have passed.
+#[tokio::test]
+async fn test_reports_every_step() {
+    let fixture = Fixture::new();
+    let id = fixture.create().await;
+    let report = fixture.connections.test(&id).await.expect("test");
+    let failure = report.failure.expect("failure");
+    assert_eq!(
+        (failure.step, failure.reason, failure.temporary),
+        (
+            RemoteConnectionStep::CheckConfig,
+            RemoteFailureReason::AskpassUnavailable,
+            false
+        )
+    );
+    let outcomes: Vec<_> = report.steps.iter().map(|step| step.outcome).collect();
+    let mut expected = vec![RemoteTestOutcome::NotReached; 6];
+    expected[0] = RemoteTestOutcome::Failed;
+    assert_eq!(outcomes, expected);
+    assert_eq!(report.server, None);
+    assert!(matches!(
+        fixture
+            .connections
+            .get(&id)
+            .await
+            .expect("connection")
+            .state,
+        RemoteConnectionState::Failed { .. }
+    ));
+
+    let kept = fixture
+        .connections
+        .change_address(ChangeRemoteAddressRequest {
+            id: id.clone(),
+            host: "other.invalid".to_owned(),
+            port: Some(2222),
+        })
+        .await
+        .expect("answer");
+    assert!(matches!(kept, ChangeRemoteAddressResponse::Kept { .. }));
+    let connection = fixture.connections.get(&id).await.expect("connection");
+    assert_eq!(
+        (connection.host.as_str(), connection.port, connection.state),
+        ("build.invalid", None, RemoteConnectionState::Disconnected)
+    );
+}
+
+#[tokio::test]
+async fn changing_the_login_drops_what_no_longer_applies() {
+    let fixture = Fixture::new();
+    let id = fixture.create().await;
+    fixture.remember(&id);
+    let change = |login, program: &str| SetRemoteLoginRequest {
+        id: id.clone(),
+        login,
+        ssh_program: Some(program.to_owned()),
+    };
+    fixture
+        .connections
+        .set_login(change(RemoteLoginMethod::Password, "/opt/ssh"))
+        .await
+        .expect("change the program");
+    assert!(fixture.is_saved(&id).await, "still the same password");
+    fixture
+        .connections
+        .set_login(change(RemoteLoginMethod::AutomaticKey, "/opt/ssh"))
+        .await
+        .expect("change the login");
+    assert!(!fixture.is_saved(&id).await && !fixture.is_stored(&id));
+}
+
+#[tokio::test]
+async fn connection_in_use_is_not_deleted() {
+    let fixture = Fixture::new();
+    let id = fixture.create().await;
+    fixture.remember(&id);
+    SqliteProjectRepository::new(fixture.pool.clone())
+        .create_project(
+            Project::new(ProjectId::new("p"), "App", AuditFields::new(1, 1, false)),
+            WorkspaceLocation::Ssh {
+                connection_ref: id.clone(),
+                path: "/srv/app".to_owned(),
+            },
+        )
+        .expect("project");
+    let dependents = vec![RemoteConnectionDependent::Project {
+        id: "p".to_owned(),
+        name: "App".to_owned(),
+    }];
+    assert_eq!(
+        fixture.connections.delete(&id).await.expect("answer"),
+        DeleteRemoteConnectionResponse::InUse { dependents }
+    );
+    assert!(fixture.is_saved(&id).await);
+}
+
+/// A secret the store does not let go is reported, never used again, and removed later.
+#[tokio::test]
+async fn deleting_leaves_no_secret_behind() {
+    let fixture = Fixture::new();
+    let (first, second) = (fixture.create().await, fixture.create().await);
+    fixture.remember(&first);
+    fixture.remember(&second);
+    assert_eq!(
+        fixture.connections.delete(&first).await.expect("delete"),
+        DeleteRemoteConnectionResponse::Deleted {
+            credential_removed: true
+        }
+    );
+    assert!(!fixture.is_stored(&first));
+
+    fixture
+        .store
+        .refuses_deletion
+        .store(true, Ordering::Relaxed);
+    assert_eq!(
+        fixture.connections.delete(&second).await.expect("delete"),
+        DeleteRemoteConnectionResponse::Deleted {
+            credential_removed: false
+        }
+    );
+    assert_eq!(fixture.connections.list().await.expect("list"), vec![]);
+    assert!(fixture.is_stored(&second));
+    fixture
+        .store
+        .refuses_deletion
+        .store(false, Ordering::Relaxed);
+    let restarted = open(&fixture.pool, &fixture.store, &fixture.events);
+    restarted
+        .remove_leftover_credentials()
+        .await
+        .expect("clean up");
+    assert!(!fixture.is_stored(&second));
+}
+
+/// The question is part of the connection for as long as it is open.
+#[tokio::test]
+async fn question_waits_for_its_answer() {
+    let fixture = Fixture::new();
+    let id = fixture.create().await;
+    let person = fixture
+        .connections
+        .active(&RemoteConnectionId::new(id.as_str()))
+        .person;
+    let ask = |kind| {
+        person.ask(Question {
+            kind,
+            text: "alice@build's password: ".to_owned(),
+        })
+    };
+    let reply = async {
+        let prompt = loop {
+            let connection = fixture.connections.get(&id).await.expect("connection");
+            if let Some(prompt) = connection.prompt {
+                break prompt;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(prompt.kind, RemotePromptKind::Password);
+        assert!(prompt.can_remember);
+        let answer = |prompt_id: &str, value: &str| AnswerRemotePromptRequest {
+            connection_id: id.clone(),
+            prompt_id: prompt_id.to_owned(),
+            answer: RemotePromptAnswer::Text {
+                value: value.to_owned(),
+                remember: true,
+            },
+        };
+        assert!(!format!("{:?}", answer("", "typed")).contains("typed"));
+        fixture.connections.answer(answer("another", "wrong"));
+        fixture.connections.answer(answer(&prompt.id, "typed"));
+    };
+    let (answer, ()) = tokio::join!(ask(QuestionKind::Password), reply);
+    assert_eq!(
+        answer,
+        Answer::Text {
+            secret: Secret::new("typed".to_owned()),
+            remember: true
+        }
+    );
+    let connection = fixture.connections.get(&id).await.expect("connection");
+    assert_eq!(connection.prompt, None);
+
+    // Without a working secure store there is nothing to offer.
+    fixture.store.is_broken.store(true, Ordering::Relaxed);
+    let look = async {
+        loop {
+            if let Some(question) = person.open_question() {
+                break question.can_remember;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    let can_remember = tokio::select! {
+        _ = ask(QuestionKind::Password) => panic!("nobody answers"),
+        can_remember = look => can_remember,
+    };
+    assert!(!can_remember);
+    assert_eq!(person.open_question(), None, "taken back with the login");
+}

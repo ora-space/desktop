@@ -176,6 +176,50 @@ impl SqliteRemoteConnectionRepository {
         )
     }
 
+    /// The stable name of this installation towards servers. `candidate` becomes it on first use.
+    pub fn computer_id(&self, candidate: &str) -> Result<String, DatabaseError> {
+        self.pool.with_connection(|connection| {
+            connection.execute(
+                "INSERT OR IGNORE INTO remote_computer (id, computer_id) VALUES (1, ?1)",
+                params![candidate],
+            )?;
+            Ok(connection.query_row(
+                "SELECT computer_id FROM remote_computer WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    /// Connections whose secure store entry is no longer used but may still exist, deleted
+    /// connections included.
+    pub fn leftover_credentials(&self) -> Result<Vec<RemoteConnectionId>, DatabaseError> {
+        self.pool.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT id FROM remote_connections WHERE credential_state = 'disabled' ORDER BY id",
+            )?;
+            let mut rows = statement.query([])?;
+            let mut ids = Vec::new();
+            while let Some(row) = rows.next()? {
+                ids.push(RemoteConnectionId::new(row.get::<_, String>(0)?));
+            }
+            Ok(ids)
+        })
+    }
+
+    /// Records that an entry which was no longer used is gone. An entry saved anew meanwhile stays
+    /// in use.
+    pub fn credential_removed(&self, id: &RemoteConnectionId) -> Result<(), DatabaseError> {
+        self.pool.with_connection(|connection| {
+            connection.execute(
+                "UPDATE remote_connections SET credential_state = 'none'
+                 WHERE id = ?1 AND credential_state = 'disabled'",
+                params![id.as_ref()],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Lists the projects and sessions that use the connection.
     pub fn dependents(
         &self,
@@ -186,7 +230,8 @@ impl SqliteRemoteConnectionRepository {
     }
 
     /// Deletes the connection unless something still uses it. The check and the change share one
-    /// write transaction, so nothing can start using the connection in between.
+    /// write transaction, so nothing can start using the connection in between. A remembered
+    /// credential is out of use from then on and listed by [`Self::leftover_credentials`].
     pub fn delete(
         &self,
         id: &RemoteConnectionId,
@@ -199,7 +244,9 @@ impl SqliteRemoteConnectionRepository {
                 return Ok(DeleteRemoteConnection::InUse(dependents));
             }
             let deleted = transaction.execute(
-                "UPDATE remote_connections SET is_deleted = 1, updated_at = ?2
+                "UPDATE remote_connections SET is_deleted = 1, updated_at = ?2,
+                    credential_state = CASE credential_state
+                        WHEN 'none' THEN 'none' ELSE 'disabled' END
                  WHERE id = ?1 AND is_deleted = 0",
                 params![id.as_ref(), now],
             )?;

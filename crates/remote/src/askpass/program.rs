@@ -1,5 +1,6 @@
 //! Places the askpass program where `ssh` can start it and nobody else can replace it.
 
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -13,6 +14,8 @@ use crate::private_dir::{PrivateDirectory, is_exclusive};
 
 /// Marks the directories this module creates.
 const DIRECTORY_PREFIX: &str = "ora-askpass-";
+/// Locked for as long as the process that created the directory runs.
+const IN_USE_FILE: &str = "in-use";
 
 /// The askpass program could not be prepared or no longer is what Ora wrote. Never a statement
 /// about a fingerprint or a password.
@@ -30,12 +33,14 @@ pub enum AskpassError {
 
 /// The installed program, shared by every login of this process and removed with it.
 #[derive(Debug, Clone)]
-pub struct AskpassProgram(Arc<Installed>);
+pub struct AskpassProgram(Result<Arc<Installed>, AskpassError>);
 
 #[derive(Debug)]
 struct Installed {
     path: PathBuf,
     digest: [u8; 32],
+    /// Tells other processes that the directory is in use. Released before the directory goes.
+    _in_use: File,
     directory: PrivateDirectory,
 }
 
@@ -52,18 +57,25 @@ impl AskpassProgram {
         }
         let mut reasons = Vec::new();
         for base in bases {
+            remove_leftovers(base);
             match install_below(contents, base) {
-                Ok(installed) => return Ok(Self(Arc::new(installed))),
+                Ok(installed) => return Ok(Self(Ok(Arc::new(installed)))),
                 Err(error) => reasons.push(format!("{}: {error}", base.display())),
             }
         }
         Err(AskpassError::NotInstalled(reasons.join("; ")))
     }
 
+    /// Stands for a program that could not be installed: every login fails with the reason, while
+    /// the saved connections stay visible.
+    pub fn unavailable(reason: AskpassError) -> Self {
+        Self(Err(reason))
+    }
+
     /// Checks, before every start of `ssh`, that the program is still exactly what Ora wrote and
     /// that nobody else can change it. Blocking.
     pub fn verify(&self) -> Result<&Path, AskpassError> {
-        let installed = &self.0;
+        let installed = self.0.as_ref().map_err(Clone::clone)?;
         let contents = std::fs::read(&installed.path).map_err(|_| AskpassError::Missing)?;
         let unchanged = Sha256::digest(&contents)[..] == installed.digest
             && is_exclusive(installed.directory.path());
@@ -90,6 +102,8 @@ fn install_below(contents: &[u8], base: &Path) -> io::Result<Installed> {
     if !is_exclusive(directory.path()) {
         return Err(io::Error::other("other users can change this directory"));
     }
+    let in_use = File::create_new(directory.path().join(IN_USE_FILE))?;
+    in_use.try_lock()?;
     let path = directory.path().join(if cfg!(windows) {
         "ora-askpass.exe"
     } else {
@@ -100,8 +114,36 @@ fn install_below(contents: &[u8], base: &Path) -> io::Result<Installed> {
     Ok(Installed {
         path,
         digest: Sha256::digest(contents).into(),
+        _in_use: in_use,
         directory,
     })
+}
+
+/// Removes the directories of processes that ended without cleaning up. Best effort: they only
+/// take space.
+fn remove_leftovers(base: &Path) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_ours = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(DIRECTORY_PREFIX))
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && is_exclusive(&entry.path());
+        if !is_ours {
+            continue;
+        }
+        // A directory without the file is just being created by another process.
+        let Ok(in_use) = File::open(entry.path().join(IN_USE_FILE)) else {
+            continue;
+        };
+        if in_use.try_lock().is_ok() {
+            drop(in_use);
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Creates the file with its final permissions.
@@ -176,6 +218,22 @@ mod tests {
             std::fs::read_dir(base.path()).expect("list base").count(),
             0
         );
+    }
+
+    /// What a crashed Ora left is removed; what a running one uses is not.
+    #[test]
+    fn cleans_up_after_a_crash() {
+        let base = private_base();
+        let bases = [base.path().to_owned()];
+        let running = AskpassProgram::install(PROGRAM, &bases).expect("install");
+        let crashed = crate::private_dir::PrivateDirectory::create(base.path(), "ora-askpass-")
+            .expect("directory");
+        std::fs::write(crashed.path().join(super::IN_USE_FILE), b"").expect("file");
+        let unrelated = base.path().join("ora-askpass-notes");
+        std::fs::write(&unrelated, b"").expect("file");
+        let next = AskpassProgram::install(PROGRAM, &bases).expect("install");
+        assert!(!crashed.path().exists());
+        assert!(unrelated.exists() && running.verify().is_ok() && next.verify().is_ok());
     }
 
     /// A program that cannot run, or that the build left out, is found before any login.

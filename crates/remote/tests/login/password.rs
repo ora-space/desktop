@@ -381,10 +381,8 @@ fn installed_program(base: &Path) -> std::path::PathBuf {
         .expect("home")
         .map(|entry| entry.expect("entry").path())
         .find(|path| path.is_dir())
-        .and_then(|directory| std::fs::read_dir(directory).expect("directory").next())
-        .expect("program")
-        .expect("program")
-        .path()
+        .expect("directory")
+        .join(format!("ora-askpass{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// A replaced or missing askpass program is named as the problem and nothing is contacted.

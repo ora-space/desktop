@@ -11,17 +11,20 @@ use ora_domain::{
 };
 use ora_logging::ora_warn;
 use ora_remote::{
-    HostKey, HostTrust, InvalidTarget, KeySource, LoginMethod, Profile, RecordError, Records,
-    Secret, SshTarget,
+    ConnectionRecords, HostKey, HostTrust, Introduction, InvalidTarget, KeySource, LoginMethod,
+    Profile, RecordError, Records, Secret, SshAddress, SshTarget,
 };
+
+use ora_remote_protocol::{ComputerId, ConnectionId, Epoch, Ready};
 
 use super::credential::{self, CredentialStore};
 use crate::clock::SystemClock;
 
 /// The stored side of one connection.
 #[derive(Clone)]
-pub(super) struct ConnectionRecords {
+pub(super) struct StoredConnection {
     id: RemoteConnectionId,
+    computer: ComputerId,
     repository: SqliteRemoteConnectionRepository,
     store: Arc<dyn CredentialStore>,
     clock: SystemClock,
@@ -32,19 +35,29 @@ fn failed(error: impl std::fmt::Display) -> RecordError {
     RecordError(error.to_string())
 }
 
-impl ConnectionRecords {
+impl StoredConnection {
     pub(super) fn new(
         id: RemoteConnectionId,
+        computer: ComputerId,
         repository: SqliteRemoteConnectionRepository,
         store: Arc<dyn CredentialStore>,
         clock: SystemClock,
     ) -> Self {
         Self {
             id,
+            computer,
             repository,
             store,
             clock,
         }
+    }
+
+    /// Reads the row as it is now.
+    fn load(&self) -> Result<RemoteConnection, RecordError> {
+        self.repository
+            .find(&self.id)
+            .map_err(failed)?
+            .ok_or_else(|| RecordError("the connection was deleted".to_owned()))
     }
 
     /// Changes whether the secure store's entry may be used.
@@ -75,8 +88,7 @@ pub(super) fn profile(connection: &RemoteConnection) -> Result<Profile, InvalidT
     Ok(Profile {
         target: SshTarget::new(
             connection.id.as_ref(),
-            connection.address.host.as_str(),
-            connection.address.port,
+            SshAddress::new(connection.address.host.as_str(), connection.address.port)?,
             connection.user.as_str(),
             method,
         )?,
@@ -85,7 +97,7 @@ pub(super) fn profile(connection: &RemoteConnection) -> Result<Profile, InvalidT
     })
 }
 
-impl Records for ConnectionRecords {
+impl Records for StoredConnection {
     /// An entry that belongs to something else is removed on the spot, and one the store cannot
     /// return is treated as absent: the person is asked instead.
     fn saved_credential(&self, profile: &Profile) -> Option<Secret> {
@@ -150,6 +162,30 @@ impl Records for ConnectionRecords {
         // The entry is gone, so a state that could not be written no longer matters for safety.
         disabled?;
         self.set_credential(RemoteCredential::None)
+    }
+}
+
+impl ConnectionRecords for StoredConnection {
+    fn profile(&self) -> Result<Profile, RecordError> {
+        profile(&self.load()?).map_err(failed)
+    }
+
+    fn introduction(&self) -> Result<Introduction, RecordError> {
+        Ok(Introduction {
+            computer: self.computer.clone(),
+            connection: ConnectionId::new(self.id.as_ref()).map_err(failed)?,
+            known_epoch: Epoch::new(self.load()?.known_epoch),
+        })
+    }
+
+    fn opened(&self, ready: &Ready) -> Result<(), RecordError> {
+        self.repository
+            .raise_known_epoch(
+                &self.id,
+                ready.epoch.value(),
+                self.clock.now_timestamp_millis(),
+            )
+            .map_err(failed)
     }
 }
 

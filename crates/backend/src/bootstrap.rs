@@ -6,6 +6,7 @@ use crate::error::BackendError;
 use crate::native_session::NativeSessions;
 use crate::plugin::{PluginApi, Plugins};
 use crate::project::ProjectApi;
+use crate::remote_connection::{RemoteConnectionSetup, RemoteConnections};
 use crate::scheduled_task::{ScheduledTaskApi, ScheduledTaskSetup};
 use crate::session::Sessions;
 use crate::settings::Settings;
@@ -128,6 +129,18 @@ impl Backend {
         prompt_inactivity_windows: &'static [std::time::Duration],
     ) -> Result<Self, BackendBootstrapError> {
         Self::open_with_prompt_inactivity_windows(paths, Some(prompt_inactivity_windows))
+    }
+
+    /// Opens the saved SSH connections with what the host provides for them. Contacts no server.
+    pub fn open_remote_connections(
+        &self,
+        setup: RemoteConnectionSetup,
+    ) -> Result<RemoteConnections, BackendError> {
+        RemoteConnections::open(
+            self.update_metadata_pool.clone(),
+            self.app_events.publisher(),
+            setup,
+        )
     }
 
     /// Runs the production composition with an optional instance-local inactivity schedule.

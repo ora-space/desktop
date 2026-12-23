@@ -47,7 +47,9 @@ pub use ora_db::DatabaseOrigin;
 pub use plugin::{AdmittedSync, Plugins};
 pub use plugin_gateway::{GatewayError, PluginGateway};
 pub use project::ProjectApi;
-pub use remote_connection::{CredentialStore, CredentialStoreError};
+pub use remote_connection::{
+    CredentialStore, CredentialStoreError, RemoteConnectionSetup, RemoteConnections,
+};
 pub use request_lifecycle::{RequestIdGenerator, RequestLifecycle, UuidRequestIdGenerator};
 pub use scheduled_task::ScheduledTaskApi;
 pub use session::{SessionExportContext, SessionPromptInactivity, Sessions};

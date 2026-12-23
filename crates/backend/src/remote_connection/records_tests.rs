@@ -1,6 +1,5 @@
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use ora_db::{
     DatabaseBootstrapper, DatabaseLocation, RepositoryPool, SqliteRemoteConnectionRepository,
@@ -11,50 +10,17 @@ use ora_domain::{
     RemoteHostKey, RemoteLogin,
 };
 use ora_remote::{HostKey, HostTrust, Profile, Records as _, Secret};
+use ora_remote_protocol::ComputerId;
 use pretty_assertions::assert_eq;
 
-use super::{ConnectionRecords, CredentialStore, profile};
-use crate::CredentialStoreError;
+use super::{StoredConnection, profile};
 use crate::clock::SystemClock;
+use crate::remote_connection::fake_store::FakeStore;
 
 const KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILoRqSr5jHUiCytbGuyWf0WHoi8TIlxnmhm2u3UDRm+v";
 const OTHER_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
-
-/// A secure store in memory whose deletions can be made to fail.
-#[derive(Default)]
-struct FakeStore {
-    entries: Mutex<BTreeMap<String, Secret>>,
-    refuses_deletion: AtomicBool,
-}
-
-impl CredentialStore for FakeStore {
-    fn load(&self, connection_id: &str) -> Result<Option<Secret>, CredentialStoreError> {
-        Ok(self
-            .entries
-            .lock()
-            .expect("entries")
-            .get(connection_id)
-            .cloned())
-    }
-
-    fn save(&self, connection_id: &str, entry: &Secret) -> Result<(), CredentialStoreError> {
-        self.entries
-            .lock()
-            .expect("entries")
-            .insert(connection_id.to_owned(), entry.clone());
-        Ok(())
-    }
-
-    fn delete(&self, connection_id: &str) -> Result<(), CredentialStoreError> {
-        if self.refuses_deletion.load(Ordering::Relaxed) {
-            return Err(CredentialStoreError("locked".to_owned()));
-        }
-        self.entries.lock().expect("entries").remove(connection_id);
-        Ok(())
-    }
-}
 
 /// One stored connection. Opening its records again stands for a restart of Ora.
 struct Fixture {
@@ -101,9 +67,10 @@ impl Fixture {
         SqliteRemoteConnectionRepository::new(self.pool.clone())
     }
 
-    fn records(&self) -> ConnectionRecords {
-        ConnectionRecords::new(
+    fn records(&self) -> StoredConnection {
+        StoredConnection::new(
             RemoteConnectionId::new("c1"),
+            ComputerId::new("computer").expect("id"),
             self.repository(),
             self.store.clone(),
             SystemClock,
