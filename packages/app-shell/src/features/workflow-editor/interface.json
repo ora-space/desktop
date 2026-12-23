@@ -1,6 +1,18 @@
 {
   "owner": "Workflow definition editing",
   "modules": {
+    "./workflow-stage-context": {
+      "exports": ["useStageDimmed"],
+      "purpose": "The run overview dims nodes outside the selected stage without changing the execution graph."
+    },
+    "./workflow-stage-navigation": {
+      "exports": ["StageProvider", "StageNavigation", "StageBadge"],
+      "purpose": "The run overview reuses the editor’s read-only stage navigation and node marks."
+    },
+    "./workflow-stages": {
+      "exports": ["readStages"],
+      "purpose": "The run projection reads the same optional layout and ignores malformed foreign assignments."
+    },
     "./run-node-config-form": {
       "exports": [
         "RunNodeConfigForm",

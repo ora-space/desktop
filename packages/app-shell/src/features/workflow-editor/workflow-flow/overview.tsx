@@ -1,3 +1,5 @@
+import { useStageMap } from "../workflow-stage-context";
+import { stageColor } from "../workflow-stages";
 import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import { MiniMap, type Node } from "@xyflow/react";
@@ -18,6 +20,7 @@ export const WorkflowFlowOverview = memo(function WorkflowFlowOverview({
   nodeCount: number;
 }) {
   const { t } = useTranslation();
+  const stages = useStageMap();
 
   if (nodeCount < 2) {
     return null;
@@ -30,7 +33,12 @@ export const WorkflowFlowOverview = memo(function WorkflowFlowOverview({
       maskColor="color-mix(in oklch, var(--background) 72%, transparent)"
       maskStrokeColor="color-mix(in oklch, var(--foreground) 22%, transparent)"
       nodeBorderRadius={8}
-      nodeColor={workflowOverviewNodeColor}
+      nodeColor={(node: Node<WorkflowNodeData>) => {
+        const mark = stages?.marks.get(node.id);
+        return mark
+          ? stageColor(mark.stage.color)
+          : workflowOverviewNodeColor(node);
+      }}
       nodeStrokeColor="var(--background)"
       nodeStrokeWidth={2}
       pannable

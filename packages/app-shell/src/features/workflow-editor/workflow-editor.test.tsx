@@ -2248,6 +2248,37 @@ describe("WorkflowEditor", () => {
     });
   });
 
+  it("keeps stages optional and restores the assignment after undoing the last deletion", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    await user.click(
+      (await screen.findByText("代码审查工作流")).closest("button")!,
+    );
+    const agent = await screen.findByLabelText("Agent节点: 理解改动");
+    expect(screen.queryByRole("navigation", { name: "阶段导航" })).toBeNull();
+    await user.click(agent.closest(".react-flow__node") ?? agent);
+    await user.selectOptions(await screen.findByLabelText("所属阶段"), "new");
+    await user.keyboard("设计");
+    expect(screen.getByLabelText("阶段名称")).toHaveValue("设计");
+    await user.click(screen.getByRole("button", { name: "新建阶段" }));
+    const nav = await screen.findByRole("navigation", { name: "阶段导航" });
+    expect(within(nav).getByTitle("设计")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "管理阶段" }));
+    await user.click(screen.getByRole("button", { name: "orange" }));
+    expect(screen.getByRole("button", { name: "orange" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await user.click(screen.getByRole("button", { name: "删除阶段 设计" }));
+    expect(screen.queryByRole("navigation", { name: "阶段导航" })).toBeNull();
+    await user.keyboard("{Control>}z{/Control}");
+    expect(
+      await screen.findByRole("navigation", { name: "阶段导航" }),
+    ).toBeInTheDocument();
+    await user.click(agent.closest(".react-flow__node") ?? agent);
+    expect(screen.getByLabelText("所属阶段")).toHaveDisplayValue("1 · 设计");
+  });
+
   it("duplicates the selected node beside it and undoes that copy in one step", async () => {
     const user = userEvent.setup();
     renderEditor();

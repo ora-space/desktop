@@ -1,3 +1,5 @@
+import { useStageMap } from "../workflow-stage-context";
+import { StageNavigation } from "../workflow-stage-navigation";
 import {
   useCallback,
   useEffect,
@@ -481,7 +483,19 @@ function WorkflowCanvasInner({
     WorkflowCanvasNode[] | null
   >(null);
   const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
-  const renderedNodes = liveDragNodes ?? canvasNodes;
+  const stages = useStageMap();
+  const renderedNodes = useMemo(() => {
+    const all = liveDragNodes ?? canvasNodes;
+    if (!stages?.active) return all;
+    const visible = new Set(
+      all
+        .filter((n) => stages.marks.get(n.id)?.stage.id === stages.active)
+        .flatMap((n) => [n.id, n.parentId]),
+    );
+    return all.map((n) =>
+      visible.has(n.id) ? n : { ...n, style: { ...n.style, opacity: 0.28 } },
+    );
+  }, [liveDragNodes, canvasNodes, stages]);
   const reconnectingEdgeIdRef = useRef<string | null>(null);
 
   /** Rejects self-loops, duplicate directed edges, and edges that cross an iteration
@@ -1146,6 +1160,7 @@ function WorkflowCanvasInner({
 
         {/* Version state remains top-right while viewport controls stay independently bottom-right. */}
         <div className="pointer-events-none absolute inset-x-2 top-2 z-40 flex items-center gap-2">
+          <StageNavigation />
           {inspectorCollapsed && inspectorAvailable && (
             <div className="pointer-events-auto">
               <WorkflowCanvasInspectorRestore

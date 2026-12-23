@@ -1,3 +1,4 @@
+import { StageControls } from "./workflow-stage-controls";
 import { WorkflowLoopLimitFields } from "./workflow-loop-limit-fields";
 import { selectorToText, textToSelector } from "./workflow-selector-text";
 import { useState } from "react";
@@ -312,6 +313,7 @@ export function WorkflowNodeDetailsHeader({
           })}
         </span>
       </div>
+      <StageControls />
     </header>
   );
 }

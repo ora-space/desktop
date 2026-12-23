@@ -1,3 +1,4 @@
+import { StageBadge } from "../workflow-stage-navigation";
 import { Fragment, memo, useEffect, useState } from "react";
 import {
   Handle,
@@ -81,17 +82,20 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
 
   if (data.kind === "iteration") {
     return (
-      <IterationNodeFrame
-        id={id}
-        data={data}
-        selected={selected}
-        deletable={deletable}
-        isInputCandidate={isInputCandidate}
-        isOutputCandidate={isOutputCandidate}
-        positionAbsoluteX={positionAbsoluteX}
-        positionAbsoluteY={positionAbsoluteY}
-        nodeKindLabel={nodeKindLabel}
-      />
+      <>
+        <StageBadge id={id} />
+        <IterationNodeFrame
+          id={id}
+          data={data}
+          selected={selected}
+          deletable={deletable}
+          isInputCandidate={isInputCandidate}
+          isOutputCandidate={isOutputCandidate}
+          positionAbsoluteX={positionAbsoluteX}
+          positionAbsoluteY={positionAbsoluteY}
+          nodeKindLabel={nodeKindLabel}
+        />
+      </>
     );
   }
 
@@ -106,6 +110,7 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
           lineClassName="!border-ring/60"
         />
       )}
+      <StageBadge id={id} />
       <WorkflowNodeCardShell
         data-workflow-node=""
         data-workflow-node-id={id}
