@@ -438,7 +438,7 @@ async function nodeReminder(
         // The round the reminder named, as `isViewing` compares it: the loop may have moved on
         // before the click. Unknown only when the run could not be read back then.
         {
-          if (kind === "node_task_blocked") {
+          if (nodeRunId !== undefined || kind === "node_task_blocked") {
             const located =
               nodeRunId === undefined ? null : locateNodeRun(run, nodeRunId);
             const focus = useRunNodeFocusStore.getState();
@@ -565,7 +565,7 @@ export async function attentionReminder(
             target.runId,
             target.nodeId,
             kind,
-            kind === "node_task_blocked" ? target.nodeRunId : undefined,
+            target.nodeRunId,
           )
         : null;
     case "run_succeeded":
