@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
@@ -14,24 +14,54 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::{FollowUps, MissedCalls, StartError, Surroundings, Unsaid};
+use super::{FollowUps, MissedCalls, StartError, Surroundings, Unsaid, Usable};
 use crate::workspace::execution_tests::seeding_pool;
 
 type Admit = Box<dyn FnOnce() -> bool + Send + Sync>;
 
 /// Accepts every turn that is still wanted, or fails like an agent that cannot be started.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Turns {
     begun: Arc<Mutex<usize>>,
     is_broken: bool,
     is_occupied: bool,
     /// The server can be used.
     is_usable: Arc<AtomicBool>,
+    /// The count of the person's turns, now and when the server could last be used.
+    turns: Arc<AtomicU64>,
+    last_usable: Arc<AtomicU64>,
+}
+
+impl Default for Turns {
+    fn default() -> Self {
+        Self {
+            begun: Arc::default(),
+            is_broken: false,
+            is_occupied: false,
+            is_usable: Arc::new(AtomicBool::new(true)),
+            turns: Arc::default(),
+            last_usable: Arc::default(),
+        }
+    }
+}
+
+impl Turns {
+    fn now(&self) -> Option<Usable> {
+        let turns = self.turns.load(Ordering::Relaxed);
+        self.is_usable.load(Ordering::Relaxed).then(|| Usable {
+            turns,
+            needed_person: self.last_usable.load(Ordering::Relaxed) != turns,
+        })
+    }
 }
 
 impl Surroundings for Turns {
     fn is_usable(&self, _: &RemoteConnectionId) -> bool {
         self.is_usable.load(Ordering::Relaxed)
+    }
+
+    fn usable(&self, _: &RemoteConnectionId) -> BoxFuture<'static, Option<Usable>> {
+        Box::pin(std::future::ready(self.now()))
     }
 
     fn start(&self, _: SessionId, admit: Admit) -> BoxFuture<'static, Result<(), StartError>> {
@@ -116,7 +146,9 @@ impl Case {
     }
 
     fn begin(&self, name: &str, origin: TurnOrigin) {
-        self.follow_ups.turn_began(&self.session, name, origin);
+        let connection = RemoteConnectionId::new("c1");
+        self.follow_ups
+            .turn_began(&self.session, connection, name, origin);
     }
 
     async fn end(&self, name: &str, cause: PromptEndCause) {
@@ -137,22 +169,29 @@ impl Case {
 
     /// The agent asks for a file while the server is away.
     async fn missed(&self, path: &str, turns: Option<u64>) {
-        self.turns.is_usable.store(false, Ordering::Relaxed);
+        self.went_away();
         self.follow_ups.missed(&self.session, call(path), turns);
         self.follow_ups.settle_missed(&self.session).await;
     }
 
-    /// The server can be used again after so many turns of the person.
-    async fn came_back(&self, turns: u64, needed_person: bool) {
+    fn went_away(&self) {
+        self.turns.is_usable.store(false, Ordering::Relaxed);
+    }
+
+    /// The server is connected again and what became of earlier operations is known, but nobody
+    /// has been told so.
+    fn is_ready(&self, turns: u64) {
+        self.turns.turns.store(turns, Ordering::Relaxed);
         self.turns.is_usable.store(true, Ordering::Relaxed);
-        self.follow_ups
-            .came_back(
-                &self.session,
-                &RemoteConnectionId::new("c1"),
-                turns,
-                needed_person,
-            )
-            .await;
+    }
+
+    /// The server can be used again after so many turns of the person.
+    async fn came_back(&self, turns: u64) {
+        self.is_ready(turns);
+        let usable = self.turns.now().expect("usable");
+        self.follow_ups.came_back(&self.session, usable).await;
+        self.turns.last_usable.store(turns, Ordering::Relaxed);
+        self.follow_ups.go_on_if_due(&self.session).await;
     }
 
     async fn unsaid(&self) -> Vec<RemoteMissedCall> {
@@ -337,13 +376,14 @@ async fn the_user_is_faster() {
 async fn a_connection_that_came_back_by_itself_lets_the_agent_go_on() {
     for (turns, begun, waits) in [(4, 1, false), (6, 0, true)] {
         let case = Case::new(Turns::default());
+        case.came_back(4).await;
         case.begin("user", TurnOrigin::Message);
         case.missed("a", Some(4)).await;
         case.missed("b", Some(4)).await;
         case.end("user", PromptEndCause::Settled).await;
         assert_eq!(case.begun(), 0, "the server is still away");
         assert!(!case.waits_for_user().await, "nobody can go on yet");
-        case.came_back(turns, turns != 4).await;
+        case.came_back(turns).await;
         assert_eq!((case.begun(), case.waits_for_user().await), (begun, waits));
     }
     // The agent was told to wait for the user, whatever happens to the connection.
@@ -351,7 +391,7 @@ async fn a_connection_that_came_back_by_itself_lets_the_agent_go_on() {
     case.begin("user", TurnOrigin::Message);
     case.missed("a", None).await;
     case.end("user", PromptEndCause::Settled).await;
-    case.came_back(0, false).await;
+    case.came_back(0).await;
     assert_eq!((case.begun(), case.waits_for_user().await), (0, true));
 }
 
@@ -359,18 +399,60 @@ async fn a_connection_that_came_back_by_itself_lets_the_agent_go_on() {
 /// connection that stays up does not.
 #[tokio::test]
 async fn results_wait_after_the_person_had_to_connect() {
-    let case = Case::new(Turns::default());
-    case.talk().await;
-    case.exited("a");
-    case.came_back(2, true).await;
-    assert_eq!((case.begun(), case.waits_for_user().await), (0, true));
+    // Whoever notices the result first: while it is looked up, or just before all is settled.
+    for is_ready in [false, true] {
+        let case = Case::new(Turns::default());
+        case.talk().await;
+        case.went_away();
+        case.exited("a");
+        if is_ready {
+            case.is_ready(2);
+        }
+        case.result_came_in().await;
+        assert_eq!(case.begun(), 0, "ready: {is_ready}");
+        case.came_back(2).await;
+        case.result_came_in().await;
+        assert_eq!(
+            (case.begun(), case.waits_for_user().await),
+            (0, true),
+            "ready: {is_ready}"
+        );
+    }
 
     let case = Case::new(Turns::default());
     case.talk().await;
-    case.came_back(2, true).await;
+    case.came_back(2).await;
     case.exited("a");
     case.result_came_in().await;
     assert_eq!(case.begun(), 1);
+}
+
+/// After a login results come in one by one. The agent gets them together with what it missed, in
+/// one turn that begins when it can work again, and not at all if one of them is unknown.
+#[tokio::test]
+async fn one_recovery_begins_one_turn_and_not_before_it_is_complete() {
+    let case = Case::new(Turns::default());
+    case.begin("user", TurnOrigin::Message);
+    case.missed("a", Some(0)).await;
+    case.end("user", PromptEndCause::Settled).await;
+    for id in ["a", "b"] {
+        case.exited(id);
+        case.result_came_in().await;
+        assert_eq!(case.begun(), 0, "the look-up still goes on");
+    }
+    case.came_back(0).await;
+    case.result_came_in().await;
+    assert_eq!(case.begun(), 1);
+
+    let case = Case::new(Turns::default());
+    case.talk().await;
+    case.went_away();
+    case.exited("a");
+    case.result_came_in().await;
+    let unknown = Outcome::Unknown(UnknownOutcome::RecordsLost);
+    case.finished("b", &unknown, None);
+    case.came_back(0).await;
+    assert_eq!((case.begun(), case.waits_for_user().await), (0, true));
 }
 
 /// What the agent did by itself in the meantime is not brought up any more.
@@ -380,7 +462,7 @@ async fn a_call_that_succeeded_since_is_forgotten() {
     case.begin("user", TurnOrigin::Message);
     assert_eq!(case.unsaid().await, []);
     case.missed("a", Some(0)).await;
-    case.came_back(0, false).await;
+    case.came_back(0).await;
     assert!(case.follow_ups.made(&case.session, "a"));
     case.follow_ups.settle_missed(&case.session).await;
     case.end("user", PromptEndCause::Settled).await;
@@ -406,7 +488,7 @@ async fn missed_calls_are_kept_until_the_agent_knows() {
         ..case
     };
     assert_eq!(later.unsaid().await, [call("a")]);
-    later.came_back(0, false).await;
+    later.came_back(0).await;
     assert_eq!((later.begun(), later.waits_for_user().await), (0, true));
 
     let carried = || vec!["a".to_owned()];

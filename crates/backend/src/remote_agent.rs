@@ -92,9 +92,8 @@ impl LastUsable {
         self.counts().get(id).copied().unwrap_or_default()
     }
 
-    /// Stores the present count and returns the one before.
-    fn replace(&self, id: &RemoteConnectionId, turns: u64) -> u64 {
-        self.counts().insert(id.clone(), turns).unwrap_or_default()
+    fn replace(&self, id: &RemoteConnectionId, turns: u64) {
+        self.counts().insert(id.clone(), turns);
     }
 
     fn counts(&self) -> MutexGuard<'_, HashMap<RemoteConnectionId, u64>> {
@@ -175,7 +174,8 @@ impl RemoteAgents {
         let operations = connections.operations().clone();
         let turns = RuntimeTurns {
             runtime: self.0.runtime.clone(),
-            operations: operations.clone(),
+            connections: connections.clone(),
+            last_usable: self.0.last_usable.clone(),
         };
         let missed = MissedCalls::new(self.0.pool.clone());
         let follow_ups = FollowUps::new(operations, missed, turns);
@@ -306,6 +306,7 @@ impl HostTools for RemoteAgents {
         let cards = TurnCards::new(calls);
         let server = self.0.server.get()?;
         let connection = server.connection(session)?;
+        let at = connection.clone();
         let (this, of) = (self.clone(), session.clone());
         // Later calls may find what could not be read of the project's instructions.
         let problem = Mutex::new(server.instructions_problem(session));
@@ -318,7 +319,7 @@ impl HostTools for RemoteAgents {
             return None;
         }
         if let Some(follow_ups) = self.0.follow_ups.get() {
-            follow_ups.turn_began(session, turn, origin);
+            follow_ups.turn_began(session, at, turn, origin);
         }
         if origin == TurnOrigin::Host {
             self.0.events.try_publish(AppEvent::SessionTurnStarted {
@@ -330,6 +331,8 @@ impl HostTools for RemoteAgents {
 
     async fn news(&self, session: &SessionId, turn: &str) -> Option<HostNews> {
         let (server, follow_ups) = (self.0.server.get()?, self.0.follow_ups.get()?);
+        // Asked for in every session of Ora, and most have nothing to do with servers.
+        server.connection(session)?;
         let unsaid = follow_ups.unsaid(session).await;
         let occasion = match unsaid.origin {
             TurnOrigin::Message => Occasion::Message,

@@ -5,7 +5,7 @@
 //! still to be delivered is never kept here: the record of operations knows it, so nothing is lost
 //! when Ora ends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::future::BoxFuture;
@@ -23,6 +23,10 @@ pub(super) trait Surroundings: Send + Sync + 'static {
     /// Whether writes and commands are accepted now.
     fn is_usable(&self, connection: &RemoteConnectionId) -> bool;
 
+    /// The same with what led to it. `None` if the server cannot be used, or what became of
+    /// earlier operations is still being looked up.
+    fn usable(&self, connection: &RemoteConnectionId) -> BoxFuture<'static, Option<Usable>>;
+
     /// Resolves once the turn has been accepted; it then goes on whether or not anybody watches.
     /// `admit` is asked right before that and may still refuse.
     fn start(
@@ -30,6 +34,15 @@ pub(super) trait Surroundings: Send + Sync + 'static {
         session: SessionId,
         admit: Box<dyn FnOnce() -> bool + Send + Sync>,
     ) -> BoxFuture<'static, Result<(), StartError>>;
+}
+
+/// How a server that can be used has got there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Usable {
+    /// The present count of the person's turns.
+    pub(super) turns: u64,
+    /// It has changed since the server could last be used.
+    pub(super) needed_person: bool,
 }
 
 #[derive(Debug)]
@@ -51,6 +64,8 @@ struct Inner {
 }
 
 struct Follow {
+    /// The session's server. A session never changes it. `None` until its first turn.
+    connection: Option<RemoteConnectionId>,
     turn: Option<Turn>,
     /// The attempt to begin a turn that is under way.
     attempt: Option<u64>,
@@ -84,6 +99,7 @@ impl Default for Follow {
     /// A session nobody has used since Ora was started waits for its user, who may not be there.
     fn default() -> Self {
         Self {
+            connection: None,
             turn: None,
             attempt: None,
             attempts: 0,
@@ -146,6 +162,20 @@ impl Follow {
         })
     }
 
+    /// Leaves it to the user to go on if they had to bring back what the agent waits for. They may
+    /// have come back for something else than this work.
+    fn hold_after_help(&mut self, operations: &[Operation], usable: Usable) {
+        let Some(connection) = &self.connection else {
+            return;
+        };
+        let is_affected = operations.iter().any(|operation| {
+            operation.connection == *connection
+                && (operation.outcome().is_none() || self.is_untold(operation))
+        });
+        self.is_held |=
+            (usable.needed_person && is_affected) || self.missed.waits(connection, usable.turns);
+    }
+
     /// The agent might do again what may have been done, so somebody should be there.
     fn has_unknown(&self, operations: &[Operation]) -> bool {
         operations
@@ -179,8 +209,15 @@ impl FollowUps {
         work(self.sessions().entry(session.clone()).or_default())
     }
 
-    pub(super) fn turn_began(&self, session: &SessionId, name: &str, origin: TurnOrigin) {
+    pub(super) fn turn_began(
+        &self,
+        session: &SessionId,
+        connection: RemoteConnectionId,
+        name: &str,
+        origin: TurnOrigin,
+    ) {
         self.with(session, |follow| {
+            follow.connection = Some(connection);
             follow.attempt = None;
             follow.is_held &= origin == TurnOrigin::Host;
             follow.turn = Some(Turn {
@@ -292,35 +329,25 @@ impl FollowUps {
             .await;
     }
 
-    /// The server of a connection can be used again, and what became of earlier operations is on
-    /// record. `turns` is the present count of the person's turns, and `needed_person` whether it
-    /// has changed since the server could last be used.
-    pub(super) async fn came_back(
-        &self,
-        session: &SessionId,
-        connection: &RemoteConnectionId,
-        turns: u64,
-        needed_person: bool,
-    ) {
-        let Ok(operations) = self.0.operations.list(session).await else {
-            return;
-        };
-        self.with(session, |follow| {
-            let is_affected = operations.iter().any(|operation| {
-                operation.connection == *connection
-                    && (operation.outcome().is_none() || follow.is_untold(operation))
+    /// The server can be used again, and what became of earlier operations is on record. Only
+    /// settles who lets the agent go on. To be followed by [`Self::go_on_if_due`], once the count
+    /// of the person's turns that `usable` compares with has been replaced.
+    pub(super) async fn came_back(&self, session: &SessionId, usable: Usable) {
+        if let Ok(operations) = self.0.operations.list(session).await {
+            self.with(session, |follow| {
+                follow.hold_after_help(&operations, usable);
             });
-            // The person may have come back for something else than this work.
-            follow.is_held |=
-                (needed_person && is_affected) || follow.missed.waits(connection, turns);
-        });
-        self.go_on_if_due(session).await;
+        }
     }
 
     /// The session was deleted.
     pub(super) async fn forget(&self, session: &SessionId) {
-        self.sessions().remove(session);
-        self.0.missed.store(session, || Some(Vec::new())).await;
+        let is_known = self.sessions().remove(session).is_some();
+        // Most sessions have nothing to do with servers.
+        let is_stored = async || self.0.missed.load(session).await != Some(Vec::new());
+        if is_known || is_stored().await {
+            self.0.missed.store(session, || Some(Vec::new())).await;
+        }
     }
 
     /// Whether it is worth looking at the record.
@@ -340,11 +367,38 @@ impl FollowUps {
         self.sessions().keys().cloned().collect()
     }
 
+    /// Those of one server.
+    pub(super) fn known_on(&self, connection: &RemoteConnectionId) -> Vec<SessionId> {
+        self.sessions()
+            .iter()
+            .filter(|(_, follow)| follow.connection.as_ref() == Some(connection))
+            .map(|(session, _)| session.clone())
+            .collect()
+    }
+
+    /// The servers of all known sessions.
+    pub(super) fn connections(&self) -> HashSet<RemoteConnectionId> {
+        self.sessions()
+            .values()
+            .filter_map(|follow| follow.connection.clone())
+            .collect()
+    }
+
     /// Begins a turn if the agent has results to get and nothing speaks against it.
+    ///
+    /// Results come in one by one while earlier operations are looked up after a login. Nothing
+    /// begins until that is complete, so that one turn tells them all and the agent can work.
     pub(super) async fn go_on_if_due(&self, session: &SessionId) {
         if !self.may_go_on(session) {
             return;
         }
+        let Some(connection) = self.with(session, |follow| follow.connection.clone()) else {
+            return;
+        };
+        // Asked first: what is read afterwards is complete.
+        let Some(usable) = self.0.surroundings.usable(&connection).await else {
+            return;
+        };
         let operations = match self.0.operations.list(session).await {
             Ok(operations) => operations,
             Err(error) => {
@@ -353,6 +407,7 @@ impl FollowUps {
             }
         };
         let attempt = self.with(session, |follow| {
+            follow.hold_after_help(&operations, usable);
             let is_due = follow.is_idle()
                 && !follow.is_held
                 && (follow.has_news(&operations) || self.can_make_up(follow))

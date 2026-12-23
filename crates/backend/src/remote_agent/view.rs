@@ -8,6 +8,7 @@ use ora_domain::{RemoteConnectionId, SessionId};
 use ora_remote_operations::{Availability, OperationEvent};
 use tokio::sync::broadcast::error::RecvError;
 
+use super::follow_up::Usable;
 use super::operation_view::operation_view;
 use super::{RemoteAgents, person_turns, tools_unavailable};
 use crate::BackendError;
@@ -37,7 +38,16 @@ impl RemoteAgents {
                     }
                     continue;
                 }
-                Err(RecvError::Lagged(_)) => follow_ups.known(),
+                Err(RecvError::Lagged(_)) => {
+                    // Whether a server came back may be among what was missed.
+                    for connection in follow_ups.connections() {
+                        if connections.operations().availability(&connection) == Availability::Ready
+                        {
+                            self.came_back(&connection).await;
+                        }
+                    }
+                    follow_ups.known()
+                }
                 Err(RecvError::Closed) => return,
             };
             for session in sessions {
@@ -61,14 +71,20 @@ impl RemoteAgents {
             return;
         };
         let turns = person_turns(connections, connection).await;
-        let needed_person = self.0.last_usable.replace(connection, turns) != turns;
-        for session in follow_ups.known() {
+        let usable = Usable {
+            turns,
+            needed_person: self.0.last_usable.get(connection) != turns,
+        };
+        let sessions = follow_ups.known_on(connection);
+        // The count is what others go by who want a session to go on, so all are settled first.
+        for session in &sessions {
+            follow_ups.came_back(session, usable).await;
+        }
+        self.0.last_usable.replace(connection, turns);
+        for session in sessions {
             let (this, follow_ups) = (self.clone(), follow_ups.clone());
-            let connection = connection.clone();
             tokio::spawn(async move {
-                follow_ups
-                    .came_back(&session, &connection, turns, needed_person)
-                    .await;
+                follow_ups.go_on_if_due(&session).await;
                 this.tell_changed(&session);
             });
         }

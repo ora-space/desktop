@@ -3,15 +3,18 @@
 use futures::future::BoxFuture;
 use ora_contracts::{EmptyErrorParams, PublicError};
 use ora_domain::{RemoteConnectionId, SessionId};
-use ora_remote_operations::{Availability, RemoteOperations};
+use ora_remote_operations::Availability;
 
-use super::follow_up::{StartError, Surroundings};
+use super::follow_up::{StartError, Surroundings, Usable};
+use super::{LastUsable, person_turns};
 use crate::agent_runtime::LateRuntimeHandle;
+use crate::remote_connection::RemoteConnections;
 use crate::{BackendError, ErrorClassification};
 
 pub(super) struct RuntimeTurns {
     pub(super) runtime: LateRuntimeHandle,
-    pub(super) operations: RemoteOperations,
+    pub(super) connections: RemoteConnections,
+    pub(super) last_usable: LastUsable,
 }
 
 fn busy() -> BackendError {
@@ -42,7 +45,23 @@ impl From<StartError> for BackendError {
 
 impl Surroundings for RuntimeTurns {
     fn is_usable(&self, connection: &RemoteConnectionId) -> bool {
-        self.operations.availability(connection) == Availability::Ready
+        self.connections.operations().availability(connection) == Availability::Ready
+    }
+
+    fn usable(&self, connection: &RemoteConnectionId) -> BoxFuture<'static, Option<Usable>> {
+        let is_usable = self.is_usable(connection);
+        let (connections, last_usable) = (self.connections.clone(), self.last_usable.clone());
+        let connection = connection.clone();
+        Box::pin(async move {
+            if !is_usable {
+                return None;
+            }
+            let turns = person_turns(&connections, &connection).await;
+            Some(Usable {
+                turns,
+                needed_person: last_usable.get(&connection) != turns,
+            })
+        })
     }
 
     fn start(
