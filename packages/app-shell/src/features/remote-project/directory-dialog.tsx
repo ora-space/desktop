@@ -41,12 +41,16 @@ export function DirectoryDialog({
   connection,
   isNewServer,
   onClose,
+  onCancel,
   onCreated,
 }: {
   connection: RemoteConnection;
-  /** The server was added in this same flow and is kept only once the project exists. */
+  /** The server was added in this same flow, so cancelling removes it again. */
   isNewServer: boolean;
+  /** The dialog was dismissed, by Escape, its close button or a press outside. */
   onClose: () => void;
+  /** The cancel button was pressed. */
+  onCancel: () => void;
   onCreated: () => void;
 }) {
   const { t } = useTranslation();
@@ -256,13 +260,20 @@ export function DirectoryDialog({
                 {localizeContractError(create.error, t)}
               </p>
             )}
+            {isNewServer && (
+              <p className="text-xs text-muted-foreground">
+                {t("remoteProject.directory.cancelRemoves", {
+                  name: connection.name,
+                })}
+              </p>
+            )}
           </div>
           <DialogFooter className="mx-0 mb-0">
             <Button
               type="button"
               variant="outline"
               disabled={create.isPending}
-              onClick={onClose}
+              onClick={onCancel}
             >
               {t("common.cancel")}
             </Button>

@@ -30,8 +30,9 @@ type Step =
  * Creates a project on a server: which server, then which directory. Every entry point opens this
  * one flow at the step it already has an answer for.
  *
- * A server added on the way is only kept once its project exists. Leaving earlier removes it with
- * its password, so an abandoned attempt leaves nothing behind.
+ * A server added on the way can be taken back with the cancel button of the directory step, which
+ * says so. Closing the dialog in any other way keeps it: that is easily done by accident, and the
+ * address and password would have to be entered again.
  */
 export function RemoteProjectDialog({
   dialog,
@@ -91,7 +92,8 @@ export function RemoteProjectDialog({
           connection={connection}
           isNewServer={step.isNewServer}
           onCreated={onClose}
-          onClose={() => {
+          onClose={onClose}
+          onCancel={() => {
             if (step.isNewServer) remove.mutate(step.connectionId);
             onClose();
           }}
@@ -106,6 +108,7 @@ function ConnectedDirectoryDialog(props: {
   connection: RemoteConnection;
   isNewServer: boolean;
   onClose: () => void;
+  onCancel: () => void;
   onCreated: () => void;
 }) {
   const { id, state } = props.connection;

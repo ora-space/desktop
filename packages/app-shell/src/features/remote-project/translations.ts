@@ -54,6 +54,8 @@ export const remoteProjectTranslations = {
     "remoteProject.directory.noPermission": "没有权限",
     "remoteProject.directory.truncated":
       "目录太多，只显示一部分。继续输入可以缩小范围。",
+    "remoteProject.directory.cancelRemoves":
+      "点“取消”会同时删除刚添加的服务器 {{name}}；直接关闭窗口会保留它。",
     "remoteProject.directory.save": "保存并使用",
     "remoteProject.directory.use": "使用这个目录",
 
@@ -138,6 +140,8 @@ export const remoteProjectTranslations = {
     "remoteProject.directory.noPermission": "No permission",
     "remoteProject.directory.truncated":
       "Too many directories to show them all. Keep typing to narrow them down.",
+    "remoteProject.directory.cancelRemoves":
+      "Cancel also removes the server you just added, {{name}}. Closing this window keeps it.",
     "remoteProject.directory.save": "Save and use",
     "remoteProject.directory.use": "Use this directory",
 

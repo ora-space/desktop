@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { TooltipProvider } from "@ora/ui";
 import { createChatStore } from "@ora/chat";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -228,11 +228,12 @@ describe("choosing the server", () => {
     expect(screen.getByText("Agent 在本机（当前方式）")).toBeInTheDocument();
   });
 
-  it("removes a server added on the way when no project was created", async () => {
+  /** Adds a server in the flow and stops at its directory step, before any project exists. */
+  async function addServerOnTheWay() {
     const state = createState();
     state.remote.connections = [];
     const added = serverConnection({ id: "new" });
-    const { user, onClose } = openDialog(
+    const opened = openDialog(
       state,
       { kind: "remoteProject", from: "addServer" },
       {
@@ -247,7 +248,7 @@ describe("choosing the server", () => {
         }),
       },
     );
-
+    const { user } = opened;
     await user.type(await screen.findByLabelText("主机"), "b.example");
     await user.type(screen.getByLabelText("用户名"), "alice");
     await user.click(screen.getByRole("button", { name: "测试连接" }));
@@ -255,10 +256,55 @@ describe("choosing the server", () => {
       await screen.findByRole("button", { name: "下一步：选择目录" }),
     );
     await field();
+    return { ...opened, state, added };
+  }
+
+  it("says that cancelling removes the server just added, and does so", async () => {
+    const { state, user, onClose } = await addServerOnTheWay();
+
+    expect(
+      screen.getByText(/“取消”会同时删除刚添加的服务器 server-b/),
+    ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "取消" }));
 
     await waitFor(() => expect(state.remote.connections).toEqual([]));
     expect(onClose).toHaveBeenCalledOnce();
     expect(state.projects).toEqual([]);
+  });
+
+  it.each([
+    ["Escape", (user: UserEvent) => user.keyboard("{Escape}")],
+    [
+      "the close button",
+      (user: UserEvent) =>
+        user.click(screen.getByRole("button", { name: "Close" })),
+    ],
+    [
+      "a press outside",
+      (user: UserEvent) =>
+        user.click(document.querySelector('[data-slot="dialog-overlay"]')!),
+    ],
+  ])("keeps the server just added when closed with %s", async (_, dismiss) => {
+    const { state, user, onClose, added } = await addServerOnTheWay();
+
+    await dismiss(user);
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    // A removal would be requested by now: it is sent before the dialog closes.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state.remote.connections).toEqual([added]);
+    expect(state.remote.calls).not.toContain("delete new");
+  });
+
+  it("does not mention removal for a server that was there before", async () => {
+    const state = createState();
+    const { user, onClose } = openDialog(state);
+    await field();
+
+    expect(screen.queryByText(/会同时删除/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "取消" }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(state.remote.connections).toHaveLength(1);
   });
 });
