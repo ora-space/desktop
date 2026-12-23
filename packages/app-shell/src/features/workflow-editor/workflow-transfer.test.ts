@@ -389,6 +389,27 @@ describe("completion declaration transfer", () => {
       failureBlock: { criteria: "checks pass" },
     };
     expect(parseWorkflowImportFile(JSON.stringify(workflow)).ok).toBe(true);
+
+    // Re-saving or exporting a legacy while v8 interactive graph upgrades it to v9 automatically
+    // without requiring the user to touch the Agent node's controls (ADR D1.2 / V03).
+    agent.parentId = "loop-1";
+    agent.data.containerId = "loop-1";
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      schemaVersion: 8,
+      interactive: true,
+    };
+    delete agent.data.agentConfig.failureBlock;
+    const saved = JSON.parse(serializeWorkflowGraph(workflow));
+    const savedAgent = saved.nodes.find(
+      (node: { id: string }) => node.id === agent.id,
+    );
+    expect(savedAgent.data.agentConfig.schemaVersion).toBe(9);
+    const exported = JSON.parse(serializeWorkflowExport(workflow, {}));
+    const exportedAgent = exported.nodes.find(
+      (node: { id: string }) => node.id === agent.id,
+    );
+    expect(exportedAgent.data.agentConfig.schemaVersion).toBe(9);
   });
 
   it("round-trips legal v8 failureBlock configs in foreach and while containers without stripping", () => {

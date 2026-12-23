@@ -324,7 +324,9 @@ export function serializeWorkflowExport(
           description: workflow.description,
           updatedAt: workflow.updatedAt,
         }
-      : workflow;
+      : isRecord(graphDocument) && Array.isArray(graphDocument.nodes)
+        ? { ...workflow, nodes: graphDocument.nodes }
+        : workflow;
   const write = (value: object) => `${JSON.stringify(value, null, 2)}\n`;
   const complete = write(withSkillDigests(document, skillDigests));
   return new TextEncoder().encode(complete).length > MAX_WORKFLOW_IMPORT_BYTES

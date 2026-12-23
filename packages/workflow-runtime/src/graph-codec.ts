@@ -64,6 +64,39 @@ export interface WorkflowGraphParseResult {
  * The envelope carries serializable geometry, annotations, and the description; the workflow
  * name and timestamps stay on the Workflow record. Unknown fields ride through parsing unchanged.
  */
+/**
+ * Upgrades legacy scoped interactive agent configs to schemaVersion 9 on save/export so
+ * re-saving an older `while` interactive workflow satisfies ADR D1.2 without requiring the
+ * user to touch the Agent node's controls.
+ */
+function normalizeSerializedNodes(
+  nodes: readonly WorkflowDefinitionNode[],
+): WorkflowDefinitionNode[] {
+  return nodes.map((node) => {
+    if (
+      node.data.kind !== "agent" ||
+      node.data.agentConfig?.interactive !== true ||
+      (node.data.containerId == null && node.parentId == null)
+    ) {
+      return node;
+    }
+    const currentVersion = node.data.agentConfig.schemaVersion ?? 3;
+    if (currentVersion >= 9) {
+      return node;
+    }
+    return {
+      ...node,
+      data: {
+        ...node.data,
+        agentConfig: {
+          ...node.data.agentConfig,
+          schemaVersion: 9,
+        },
+      },
+    };
+  });
+}
+
 export function serializeWorkflowGraph<
   Edge extends { source: string; target: string },
 >(input: {
@@ -74,12 +107,13 @@ export function serializeWorkflowGraph<
   globalVariables?: readonly WorkflowGlobalVariable[];
   description?: string;
 }): string {
-  const usesLoopContainers = input.nodes.some(
+  const nodes = normalizeSerializedNodes(input.nodes);
+  const usesLoopContainers = nodes.some(
     (node) => node.data.kind === "loop" || node.data.containerId !== undefined,
   );
   const graph = {
     ...(usesLoopContainers ? { schemaVersion: 2 } : {}),
-    nodes: input.nodes,
+    nodes,
     edges: input.edges,
     viewport: input.viewport,
     annotations: input.annotations ?? [],
@@ -89,7 +123,7 @@ export function serializeWorkflowGraph<
       : { description: input.description }),
   };
   return JSON.stringify(
-    input.nodes.some((node) => node.data.failureStrategy === "failBranch")
+    nodes.some((node) => node.data.failureStrategy === "failBranch")
       ? { schemaVersion: 3, graph }
       : graph,
   );
