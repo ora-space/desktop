@@ -8,7 +8,7 @@
 //! `busy` on its next connection unless another request holds the slot by then. Accepted replies
 //! that are not yet written are bounded per session, and a request beyond that bound fails as
 //! `overloaded` without running Git. Closing the socket waits for accepted replies for a bounded
-//! time, then closes connections that are still writing. The socket is removed when the session
+//! time, then aborts connections that are still writing. The socket is removed when the session
 //! leaves the runtime, and the Node removes the sockets a previous process left when it starts.
 
 mod availability;
@@ -92,8 +92,8 @@ impl OraGitSocket {
     /// waited for by taking back every reply permit, even though their Git has released the slot.
     /// The wait for a request's Git is bounded by its Git Server time limit, and the wait for
     /// accepted replies to be written by [`CLOSE_REPLY_WRITE_TIMEOUT`]. Connections still writing
-    /// when that deadline passes are closed when the socket is dropped, abandoning the rest of
-    /// their replies.
+    /// when that deadline passes are aborted when the socket is dropped, abandoning the rest of
+    /// their replies; the slot was drained first, so no blocking Git work remains.
     pub(crate) async fn close(self) {
         self.running.store(false, Ordering::SeqCst);
         // Holding the slot keeps new requests out of Git while accepted replies drain.

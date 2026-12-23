@@ -63,9 +63,10 @@ be opened ends as `agent_failed{ora_git_unavailable}`.
   the session asked for still writes its checkout or the Git Server once the session is recorded as
   ended and delivery may start. The wait for a request's Git is bounded by the request's Git Server
   time limit; the wait for accepted replies to be written is bounded to 5 seconds. Connections still
-  writing when that deadline passes are closed with their remaining reply abandoned, the socket file
-  is removed, and no connection task is left behind. A client whose connection closes without an
-  answer reports `no_session`.
+  writing when that deadline passes are aborted when the socket is dropped, abandoning any part of
+  their replies not yet written; the socket file is removed. Because the request slot is drained
+  before this wait, no blocking Git work remains. A client whose connection closes before a complete
+  answer line arrives reports `no_session`, including when the close deadline cuts a reply short.
 
 Requests reach the Git Server with the session execution's `Ora-Execution-Id`; the Git Server decides
 from Cloud's current state what that execution may read and write and stays authoritative. In this

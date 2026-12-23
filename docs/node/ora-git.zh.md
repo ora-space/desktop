@@ -45,8 +45,8 @@ socket 无法打开的会话以 `agent_failed{ora_git_unavailable}` 结束。
 - 每个会话最多有四个已接受请求的回复尚未写完（正在执行 Git 的请求也算一个）。当这四条回复都还未写完时，新到的请求在执行 Git 之前就以
   `overloaded` 拒绝。只要读过一条未读回复或该连接关闭，会话就重新接受请求。
 - 会话离开运行时时，socket 立即拒绝新请求，但会等待 Git 已在运行的请求，以及已接受、回复尚未写完的连接，所以会话被记为结束、交付可能开始之后，它请求的
-  任何操作都不会再写它的 checkout 或 Git Server。等待请求的 Git 以请求的 Git Server 时限为界；等待已接受回复写完以 5 秒为界。期限到时仍未写完的连接会被关闭，
-  剩余回复放弃，随后删除 socket 文件，不留下连接任务。连接在得到回答之前关闭时，客户端报告 `no_session`。
+  任何操作都不会再写它的 checkout 或 Git Server。等待请求的 Git 以请求的 Git Server 时限为界；等待已接受回复写完以 5 秒为界。期限到时仍未写完的连接会在 socket 被丢弃时中止，
+  放弃尚未写出的回复，随后删除 socket 文件。由于这段等待之前已收回请求槽位，不会残留阻塞的 Git 操作。连接在收到完整回答行之前关闭时，客户端报告 `no_session`，包括回复因关闭期限被截断的情况。
 
 请求以会话执行的 `Ora-Execution-Id` 访问 Git Server；Git Server 根据 Cloud 当前状态判定该执行能读写什么，并以它为准。
 第一阶段只授权 IssueRun 的会话：WorkflowRun 的 Agent 会话中，凡是访问 Git Server 的动词都得到 `denied`。
