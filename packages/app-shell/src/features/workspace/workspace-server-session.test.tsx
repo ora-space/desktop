@@ -1,7 +1,12 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createChatStore } from "@ora/chat";
-import type { LoadSessionEvent, PromptSessionEvent } from "@ora/contracts";
+import type {
+  LoadSessionEvent,
+  PromptSessionEvent,
+  PromptSessionRequest,
+  Skill,
+} from "@ora/contracts";
 import { toast, TooltipProvider } from "@ora/ui";
 import { beforeEach, expect, it, vi } from "vitest";
 import { AppI18nProvider } from "../../i18n/i18n";
@@ -48,7 +53,11 @@ import {
   createSessionMemory,
   sessionHandlers,
 } from "../../test/memory/sessions";
-import { createSkillMemory, skillHandlers } from "../../test/memory/skills";
+import {
+  createSkillMemory,
+  skillHandlers,
+  type SkillMemoryState,
+} from "../../test/memory/skills";
 import {
   createWorkflowMemory,
   workflowHandlers,
@@ -90,6 +99,7 @@ function ended(at: number): LoadSessionEvent {
 /** Opens the session of a project on a server that has one recorded turn with a running command. */
 async function openSession(
   overrides: TestHandlers = {},
+  skills: Partial<SkillMemoryState> = {},
   resolveWorkspaceCwd?: (workspaceId: string) => Promise<string>,
 ) {
   const state = {
@@ -99,6 +109,7 @@ async function openSession(
     ...createPluginMemory(),
     ...createAgentMemory(),
     ...createSkillMemory(),
+    ...skills,
     ...createWorkflowMemory(),
     remote: createRemoteProjectMemory(),
     remoteOperations: createRemoteOperationMemory(),
@@ -483,7 +494,7 @@ it("counts a command that the lost connection took from the agent, and confirms 
 
 it("never asks this computer for the directory of a project on a server", async () => {
   const resolve = vi.fn(async () => "/ws/project");
-  const session = await openSession({}, resolve);
+  const session = await openSession({}, {}, resolve);
   await session.announce();
   expect(resolve).not.toHaveBeenCalled();
 });
@@ -510,4 +521,50 @@ it("keeps the list while the server is away, and stops a command later", async (
 
   await user.click(within(panel).getByRole("button", { name: /make test/ }));
   expect(await within(panel).findByText(/读不到输出/)).toBeVisible();
+});
+
+it("offers the skills of Ora and says why some cannot be used on the server", async () => {
+  const skill = (name: string): Skill => ({
+    id: `id-${name}`,
+    namespace: "local",
+    name,
+    description: `Does ${name}`,
+    source: { kind: "local" },
+    availability: "available",
+  });
+  const prompts: PromptSessionRequest[] = [];
+  await openSession(
+    {
+      promptSession: async function* (request) {
+        prompts.push(request);
+        yield { type: "completed", stopReason: "end_turn" };
+      },
+    },
+    {
+      skills: [skill("large"), skill("review")],
+      serverExclusions: { "id-large": "too_large" },
+    },
+  );
+  const user = userEvent.setup();
+  await user.type(screen.getByRole("textbox"), "/");
+  const menu = within(await screen.findByRole("listbox", { name: "快捷操作" }));
+  await waitFor(() =>
+    expect(menu.getByRole("option", { name: "large" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    ),
+  );
+  expect(menu.getByRole("option", { name: "large" })).toHaveTextContent(
+    "不能用于服务器：超过 20 MiB",
+  );
+  expect(menu.getByText(/请先导入 Ora，或在消息里写明路径/)).toBeVisible();
+  await user.click(menu.getByRole("option", { name: "large" }));
+  expect(screen.getByRole("textbox")).not.toHaveTextContent("large");
+
+  await user.click(menu.getByRole("option", { name: "review" }));
+  await user.click(screen.getByRole("button", { name: "发送消息" }));
+  await waitFor(() => expect(prompts).toHaveLength(1));
+  expect(prompts[0]?.selectedSkills).toEqual([
+    { skillId: "id-review", name: "review" },
+  ]);
 });

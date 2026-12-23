@@ -19,6 +19,7 @@ import {
   useFilesAfterRemoteWork,
   useRemoteOperations,
 } from "../../state/hooks/use-remote-operations";
+import { useServerSkillExclusions } from "../../state/hooks/use-skills";
 import { ChatView } from "../chat/chat-view";
 import { ComposerContextBar } from "../chat/composer-context-bar";
 import { SessionHistoryBanner } from "../chat/session-history-banner";
@@ -43,7 +44,6 @@ const NO_HISTORY_NOTICES: SessionHistoryNotice[] = [];
 const NO_SETUPS: SessionSetupPresentation[] = [];
 const NO_TURNS: ChatTurn[] = [];
 const NO_OPERATIONS: RemoteOperation[] = [];
-const NO_SKILLS: Skill[] = [];
 
 /**
  * Usage arrives on the same conversation object as each streamed token.
@@ -240,6 +240,7 @@ export function WorkspaceChatPane({
     conversation?.isLoaded !== true &&
     conversation?.error == null;
   const availableCommands = conversation?.availableCommands ?? null;
+  const skillExclusions = useServerSkillExclusions(remote !== null);
   const discoveredCommands = useDiscoveredCommands({
     sessionId,
     hasReport: availableCommands !== null,
@@ -265,7 +266,8 @@ export function WorkspaceChatPane({
       isLoading={isLoadingHistory}
       error={chatError}
       pendingPermissions={conversation?.pendingPermissions ?? []}
-      skills={remote === null ? skills : NO_SKILLS}
+      skills={skills}
+      skillExclusions={remote === null ? undefined : skillExclusions}
       roles={roles}
       availableCommands={availableCommands}
       discoveredCommands={discoveredCommands}

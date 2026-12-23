@@ -1,9 +1,10 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { Skill } from "@ora/contracts";
+import type { ServerSkillExclusion, Skill } from "@ora/contracts";
 import { useContractsClient } from "../../contracts-client-context";
 import { skillKeys } from "../data/skills";
 
+const NO_EXCLUSIONS: Readonly<Record<string, ServerSkillExclusion>> = {};
 const NO_RETIRED_SKILLS: readonly string[] = [];
 
 /** Pickers only surface skills whose on-disk package is still usable. */
@@ -36,4 +37,20 @@ export function useSkills(enabled = true) {
     retiredSkillIds: query.data?.retiredSkillIds ?? NO_RETIRED_SKILLS,
     localSkillNamesForExport,
   };
+}
+
+/**
+ * The Skills that cannot be used for projects on a server, with the reason.
+ *
+ * It is empty until the backend has answered. Picking a Skill too early does no harm, because the
+ * backend refuses the message.
+ */
+export function useServerSkillExclusions(enabled: boolean) {
+  const client = useContractsClient();
+  const query = useQuery({
+    queryKey: skillKeys.serverExclusions,
+    queryFn: () => client.skill.serverExclusions({}),
+    enabled,
+  });
+  return query.data?.exclusions ?? NO_EXCLUSIONS;
 }
