@@ -5,9 +5,11 @@
 //! socket it arrived on, never to anything it declares; the peer must be the workload user, and
 //! the session must still be running. One request runs at a time per session; a request's slot is
 //! released before its reply is written, so a client that has read a reply never finds the session
-//! `busy` on its next connection unless another request holds the slot by then. The socket is
-//! removed when the session leaves the runtime, and the Node removes the sockets a previous process
-//! left when it starts.
+//! `busy` on its next connection unless another request holds the slot by then. Accepted replies
+//! that are not yet written are bounded per session, and a request beyond that bound fails as
+//! `overloaded` without running Git. Closing the socket waits for accepted replies for a bounded
+//! time, then closes connections that are still writing. The socket is removed when the session
+//! leaves the runtime, and the Node removes the sockets a previous process left when it starts.
 
 mod availability;
 mod operations;
@@ -28,9 +30,20 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// The most accepted requests one session may have whose replies have not finished being
+/// written. A request arriving while all of them are outstanding fails as `overloaded` before
+/// running Git, so a peer that stops reading holds only a bounded number of replies.
+const MAX_PENDING_REPLIES: usize = 4;
+
+/// How long [`OraGitSocket::close`] waits for accepted replies to finish being written.
+/// Connections still writing when it passes are closed when the socket is dropped, abandoning
+/// the rest of their replies.
+const CLOSE_REPLY_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a session's requests act on, all from the Node's own records.
 #[derive(Clone, Debug)]
@@ -60,8 +73,9 @@ pub(crate) struct OraGitSocket {
     running: Arc<AtomicBool>,
     /// The session's one request slot, held by the request's Git until it ends.
     slot: Arc<Semaphore>,
-    /// Connections that are running a request or writing its reply, which closing waits for.
-    answering: watch::Receiver<usize>,
+    /// Permits of accepted requests whose replies have not finished being written; a request
+    /// takes one before it runs, and `close` waits to take all of them back.
+    replies: Arc<Semaphore>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -75,24 +89,28 @@ impl OraGitSocket {
     /// Git is already running is waited for, so nothing the session asked for still writes its
     /// checkout or the Git Server once the session is recorded as ended and delivery may start.
     /// Holding the slot only turns new requests away from Git; replies already accepted are
-    /// waited for through the answering count, even though their Git has released the slot. The
-    /// wait for a request's Git is bounded by the request's Git Server time limit, but waiting for
-    /// an accepted reply's write has no timeout: a peer that stops reading holds `close` until its
-    /// connection ends.
+    /// waited for by taking back every reply permit, even though their Git has released the slot.
+    /// The wait for a request's Git is bounded by its Git Server time limit, and the wait for
+    /// accepted replies to be written by [`CLOSE_REPLY_WRITE_TIMEOUT`]. Connections still writing
+    /// when that deadline passes are closed when the socket is dropped, abandoning the rest of
+    /// their replies.
     pub(crate) async fn close(self) {
         self.running.store(false, Ordering::SeqCst);
-        // Holding the slot keeps new requests out of Git while the answering count drains.
+        // Holding the slot keeps new requests out of Git while accepted replies drain.
         let slot = Arc::clone(&self.slot);
         let _idle = slot.acquire().await;
-        let mut answering = self.answering.clone();
-        loop {
-            let count = *answering.borrow_and_update();
-            if count == 0 {
-                break;
-            }
-            if answering.changed().await.is_err() {
-                break;
-            }
+        let drained = tokio::time::timeout(
+            CLOSE_REPLY_WRITE_TIMEOUT,
+            self.replies.acquire_many(MAX_PENDING_REPLIES as u32),
+        )
+        .await
+        .is_ok_and(|acquired| acquired.is_ok());
+        if !drained {
+            let pending = MAX_PENDING_REPLIES - self.replies.available_permits();
+            ora_logging::ora_warn!(
+                pending,
+                "ora-git replies were still unwritten when the close deadline passed"
+            );
         }
         drop(self);
     }
@@ -204,13 +222,13 @@ where
         fs::set_permissions(&path, fs::Permissions::from_mode(/*mode*/ 0o666))?;
         let running = Arc::new(AtomicBool::new(true));
         let slot = Arc::new(Semaphore::new(/*permits*/ 1));
-        let (answering, answering_rx) = watch::channel(0usize);
+        let replies = Arc::new(Semaphore::new(MAX_PENDING_REPLIES));
         let session = Arc::new(Serving {
             service: Arc::clone(self),
             session,
             running: Arc::clone(&running),
             slot: Arc::clone(&slot),
-            answering,
+            replies: Arc::clone(&replies),
         });
         let task = tokio::spawn(async move {
             // The listener owns its connections. Aborting it on session exit also closes peers
@@ -233,7 +251,7 @@ where
             path,
             running,
             slot,
-            answering: answering_rx,
+            replies,
             task,
         })
     }
@@ -260,26 +278,8 @@ struct Serving<R: Send + 'static, N: Send + 'static> {
     session: SessionGit,
     running: Arc<AtomicBool>,
     slot: Arc<Semaphore>,
-    /// Counts connections whose request is running or whose reply is being written.
-    answering: watch::Sender<usize>,
-}
-
-/// One connection that acquired the session slot and has not finished writing its reply.
-struct Answering(watch::Sender<usize>);
-
-impl Answering {
-    /// Counts one more connection answering on `sender`'s socket.
-    fn enter(sender: &watch::Sender<usize>) -> Self {
-        sender.send_modify(|count| *count += 1);
-        Self(sender.clone())
-    }
-}
-
-impl Drop for Answering {
-    /// Ends this connection's answering count, waking a socket close that waits for it.
-    fn drop(&mut self) {
-        self.0.send_modify(|count| *count -= 1);
-    }
+    /// Permits of accepted requests whose replies have not finished being written.
+    replies: Arc<Semaphore>,
 }
 
 impl<R, N> Serving<R, N>
@@ -290,9 +290,9 @@ where
     /// Answers one connection with exactly one result line.
     async fn serve(self: Arc<Self>, mut stream: UnixStream) -> io::Result<()> {
         let mut slot = None;
-        let mut answering = None;
+        let mut pending = None;
         let reply = Arc::clone(&self)
-            .answer(&mut stream, &mut slot, &mut answering)
+            .answer(&mut stream, &mut slot, &mut pending)
             .await;
         let reply = match reply {
             Ok(output) => Reply::Done { output },
@@ -302,22 +302,22 @@ where
         line.push(b'\n');
         // The slot is given back before the reply is written, so a client that has read a reply
         // can send its next request without finding the session `busy` unless another request holds
-        // the slot by then. The answering count stays raised until the write ends, so closing the
-        // socket still waits for an accepted answer.
+        // the slot by then. The reply permit stays held until the write ends, so closing the socket
+        // still waits for an accepted answer and the session's unwritten replies stay bounded.
         drop(slot);
         let written = stream.write_all(&line).await;
-        drop(answering);
+        drop(pending);
         written?;
         stream.shutdown().await
     }
 
     /// Checks the peer, the session and the request, then runs it off the async workers; the
-    /// session's slot the request ran in ends up in `held` and its answering count in `answering`.
+    /// session's slot the request ran in ends up in `held` and its reply permit in `pending`.
     async fn answer(
         self: Arc<Self>,
         stream: &mut UnixStream,
         held: &mut Option<OwnedSemaphorePermit>,
-        answering: &mut Option<Answering>,
+        pending: &mut Option<OwnedSemaphorePermit>,
     ) -> Result<String, operations::Failure> {
         let peer = stream.peer_cred().map_err(|_| {
             (
@@ -351,8 +351,22 @@ where
         request
             .validate()
             .map_err(|message| (ErrorCode::Usage, message))?;
+        // The reply permit is taken before the slot so the unwritten-reply capacity is checked
+        // even when the slot is free; a closing socket's peers learn the session ended instead of
+        // either limit.
+        let Ok(reply) = Arc::clone(&self.replies).try_acquire_owned() else {
+            if !self.running.load(Ordering::SeqCst) {
+                return Err(no_session());
+            }
+            return Err((
+                ErrorCode::Overloaded,
+                "this session already has the most accepted replies that are not yet written"
+                    .to_owned(),
+            ));
+        };
         // A closing socket holds the slot too; its waiting peers learn the session ended.
         let Ok(slot) = Arc::clone(&self.slot).try_acquire_owned() else {
+            drop(reply);
             if !self.running.load(Ordering::SeqCst) {
                 return Err(no_session());
             }
@@ -361,9 +375,7 @@ where
                 "another ora-git request of this session is running".to_owned(),
             ));
         };
-        // The answering count rises while the slot is still held, so a closing socket either
-        // waits for this request's Git or never sees it start.
-        let answer = Answering::enter(&self.answering);
+        *pending = Some(reply);
         let serving = Arc::clone(&self);
         // The slot moves into the blocking work and comes back with its result: it is released
         // no earlier than the Git ends, even if this connection is dropped first.
@@ -391,13 +403,12 @@ where
                 }
                 None => Err((ErrorCode::Internal, "Git service closed".to_owned())),
             };
-            (result, slot, answer)
+            (result, slot)
         })
         .await;
         match finished {
-            Ok((result, slot, answer)) => {
+            Ok((result, slot)) => {
                 *held = Some(slot);
-                *answering = Some(answer);
                 result
             }
             Err(_) => Err((ErrorCode::Internal, "the request stopped".to_owned())),

@@ -250,6 +250,22 @@ impl Fixture {
         )
     }
 
+    /// Makes every `list` reply outgrow the socket buffers so its write stalls while unread.
+    fn block_list_replies(&mut self) {
+        let commit = self.commit("work");
+        let workspace = "1a2b3c4d-5e6f-4708-9a0b-1c2d3e4f5a6b";
+        let reference = WorkspaceRef::of(workspace, "main").unwrap();
+        self.publish(&commit, reference.as_str());
+        self.session.directory = vec![WorkspaceListing {
+            workspace_id: workspace.to_owned(),
+            kind: "run".into(),
+            issue_id: Some("issue".into()),
+            issue_title: Some("t".repeat(BLOCKED_REPLY_TITLE_BYTES)),
+            issue_run_id: Some("run".into()),
+            run_status: Some("running".into()),
+        }];
+    }
+
     /// Creates a new local commit and returns its ID.
     fn commit(&self, message: &str) -> String {
         git(
@@ -691,6 +707,154 @@ async fn a_reply_frees_the_slot_before_its_write_completes() {
     tokio::time::timeout(Duration::from_secs(/*secs*/ 10), closing)
         .await
         .unwrap();
+}
+
+/// A client that reads a reply never finds the session `busy` because of that reply's
+/// connection, even while the connection stays open; `busy` is only for a concurrent Git
+/// request.
+#[tokio::test(flavor = "multi_thread")]
+async fn sequential_requests_after_a_read_reply_are_not_busy() {
+    let fixture = Fixture::new();
+    let socket = fixture.service.open(fixture.session.clone()).unwrap();
+    let path = socket.path().to_owned();
+    let mut previous = Vec::new();
+    for _ in 0..(MAX_PENDING_REPLIES * 2) {
+        let mut stream = UnixStream::connect(&path).await.unwrap();
+        stream.write_all(b"{\"verb\":\"info\"}\n").await.unwrap();
+        let mut response = String::new();
+        BufReader::new(&mut stream)
+            .read_line(&mut response)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                serde_json::from_str::<Reply>(&response).unwrap(),
+                Reply::Done { .. }
+            ),
+            "sequential request was refused: {response}"
+        );
+        previous.push(stream);
+    }
+    drop(previous);
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 10), socket.close())
+        .await
+        .unwrap();
+}
+
+/// A session refuses requests as `overloaded` once its accepted but unwritten replies reach the
+/// capacity, without running Git, and accepts requests again after a stalled reply is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn pending_replies_are_bounded_and_recover_after_they_drain() {
+    let mut fixture = Fixture::new();
+    fixture.block_list_replies();
+    let socket = fixture.service.open(fixture.session.clone()).unwrap();
+    let path = socket.path().to_owned();
+    let mut stalled = Vec::new();
+    for expected in 1..=MAX_PENDING_REPLIES {
+        tokio::time::timeout(Duration::from_secs(/*secs*/ 30), async {
+            while socket.slot.available_permits() == 0 {
+                tokio::time::sleep(Duration::from_millis(/*millis*/ 20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut stream = UnixStream::connect(&path).await.unwrap();
+        stream.write_all(b"{\"verb\":\"list\"}\n").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
+            while socket.replies.available_permits() > MAX_PENDING_REPLIES - expected {
+                tokio::time::sleep(Duration::from_millis(/*millis*/ 20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        stalled.push(stream);
+    }
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 30), async {
+        while socket.slot.available_permits() == 0 {
+            tokio::time::sleep(Duration::from_millis(/*millis*/ 20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let served = fixture.server.served().len();
+    let Reply::Failed { code, .. } = request(&path, b"{\"verb\":\"list\"}\n").await else {
+        panic!("a request beyond the reply capacity was accepted")
+    };
+    assert_eq!(
+        (code, fixture.server.served().len()),
+        (ErrorCode::Overloaded, served)
+    );
+    // Draining one stalled reply frees its permit, so the next request runs normally.
+    let mut response = String::new();
+    BufReader::new(&mut stalled[0])
+        .read_line(&mut response)
+        .await
+        .unwrap();
+    let Reply::Done { output } = serde_json::from_str::<Reply>(&response).unwrap() else {
+        panic!("the stalled list reply failed")
+    };
+    assert!(output.len() >= BLOCKED_REPLY_TITLE_BYTES);
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
+        while socket.replies.available_permits() == 0 {
+            tokio::time::sleep(Duration::from_millis(/*millis*/ 20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        request(&path, b"{\"verb\":\"info\"}\n").await,
+        Reply::Done { .. }
+    ));
+    drop(stalled);
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 10), socket.close())
+        .await
+        .unwrap();
+}
+
+/// A client that stops reading holds an accepted reply only until `close`'s deadline: the
+/// stalled connection is closed and the socket removed instead of waiting for the client.
+#[tokio::test(flavor = "multi_thread")]
+async fn close_ends_a_stalled_reply_after_its_deadline() {
+    let mut fixture = Fixture::new();
+    fixture.block_list_replies();
+    let socket = fixture.service.open(fixture.session.clone()).unwrap();
+    let path = socket.path().to_owned();
+    let mut stalled = UnixStream::connect(&path).await.unwrap();
+    stalled.write_all(b"{\"verb\":\"list\"}\n").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 30), async {
+        while socket.replies.available_permits() == MAX_PENDING_REPLIES
+            || socket.slot.available_permits() == 0
+        {
+            tokio::time::sleep(Duration::from_millis(/*millis*/ 20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Let the write fill the socket buffers so the reply is genuinely stalled.
+    tokio::time::sleep(Duration::from_millis(/*millis*/ 300)).await;
+    let started = tokio::time::Instant::now();
+    tokio::time::timeout(
+        CLOSE_REPLY_WRITE_TIMEOUT + Duration::from_secs(/*secs*/ 5),
+        socket.close(),
+    )
+    .await
+    .expect("close waited past its reply deadline");
+    assert!(started.elapsed() >= CLOSE_REPLY_WRITE_TIMEOUT);
+    assert!(!path.exists());
+    let mut tail = [0u8; 64 * 1024];
+    let ended = tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
+        loop {
+            match stalled.read(&mut tail).await {
+                Ok(0) | Err(_) => break true,
+                Ok(_) => continue,
+            }
+        }
+    })
+    .await;
+    assert!(
+        ended.expect("the stalled connection stayed open after close"),
+        "the stalled connection stayed open after close"
+    );
 }
 
 /// `fetch upstream` maps the binding's upstream heads to `refs/remotes/ora/upstream/`; with none
