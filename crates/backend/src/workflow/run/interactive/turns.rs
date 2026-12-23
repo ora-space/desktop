@@ -65,6 +65,11 @@ impl WorkflowSessionTurns {
         }
     }
 
+    /// Enforces workflow execution-position admission before cancelling an active prompt turn.
+    pub(crate) fn admit_stop(&self, session_id: &str) -> Result<(), BackendError> {
+        super::session::admit_human_stop(&self.pool, &self.run_locks, session_id)
+    }
+
     /// Streams one structured ACP prompt turn for a running session.
     ///
     /// When the session belongs to an awaiting interactive workflow node, the node flips to

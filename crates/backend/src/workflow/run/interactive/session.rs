@@ -147,10 +147,22 @@ pub(crate) async fn begin_human_turn(
         {
             return Err(node_not_awaiting(&node_run.node_id));
         }
+        if !repository
+            .active_interactive_position(&node_run.id)
+            .map_err(repository_error)?
+        {
+            return Err(node_not_awaiting(&node_run.node_id));
+        }
         // Resolve policy before the state transition, so a malformed frozen graph cannot strand
         // an awaiting node at Running or let a newer draft change an admitted turn's behavior.
-        let graph = WorkflowGraph::parse(&context.graph_json)
-            .map_err(ApplicationError::WorkflowRunGraphParse)?;
+        let graph = match repository
+            .revised_graph(&node_run.run_id, &node_run.id)
+            .map_err(repository_error)?
+        {
+            Some(revised) => revised,
+            None => WorkflowGraph::parse(&context.graph_json)
+                .map_err(ApplicationError::WorkflowRunGraphParse)?,
+        };
         let node = graph
             .execution_node(&node_run.node_id)
             .ok_or_else(|| node_not_awaiting(&node_run.node_id))?;
@@ -238,6 +250,46 @@ pub(crate) async fn begin_human_turn(
     })
     .await
     .map_err(|source| BackendError::internal("repository operation did not complete", source))?
+}
+
+/// Validates whether a user stop request is allowed for a session bound to a workflow node.
+///
+/// Ordinary (non-workflow) sessions are always admitted. Workflow sessions are checked under the
+/// per-run gate: the run must still be `Running`, the attempt must be `Running` and not debug-
+/// fenced, and its execution position must still be valid (allowing stops inside a failed
+/// `foreach` item so doomed in-flight turns do not keep writing to the shared worktree).
+pub(crate) fn admit_human_stop(
+    pool: &RepositoryPool,
+    run_locks: &Arc<KeyedResourceLocks>,
+    session_id: &str,
+) -> Result<(), BackendError> {
+    let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    let session_id = SessionId::new(session_id);
+    let Some(observed) = repository
+        .find_node_run_by_session_id(&session_id)
+        .map_err(repository_error)?
+    else {
+        return Ok(());
+    };
+    let _gate = run_locks.acquire_exclusive(observed.run_id.as_ref());
+    let Some(node_run) = repository
+        .find_node_run_by_session_id(&session_id)
+        .map_err(repository_error)?
+        .filter(|row| row.id == observed.id && !row.audit_fields.is_deleted)
+    else {
+        return Err(node_not_awaiting(&observed.node_id));
+    };
+    if repository
+        .debug_dispatch_fence(&node_run.run_id)
+        .map_err(repository_error)?
+        .is_some_and(|fence| fence.affected_attempts.contains(&node_run.id))
+        || !repository
+            .active_stop_position(&node_run.id)
+            .map_err(repository_error)?
+    {
+        return Err(node_not_awaiting(&node_run.node_id));
+    }
+    Ok(())
 }
 
 /// Parks an interactive node once its human turn ends or its stream is dropped.

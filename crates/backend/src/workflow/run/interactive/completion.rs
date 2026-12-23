@@ -191,6 +191,11 @@ pub(crate) fn claim_node_for_completion(
                 EmptyErrorParams {},
             )));
         }
+    } else if !repository
+        .active_interactive_position(&attempt)
+        .map_err(repository_error)?
+    {
+        return Err(rejected().into());
     }
     if approval.force && approval.confirm_initial_turn {
         let graph = WorkflowGraph::parse(&context.graph_json)
@@ -285,6 +290,14 @@ pub(crate) fn revalidate_completion(
             }
             .into());
         }
+    } else if !repository
+        .active_interactive_position(node_run_id)
+        .map_err(repository_error)?
+    {
+        return Err(ApplicationError::WorkflowNodeNotAwaitingInput {
+            node_id: node_id.to_string(),
+        }
+        .into());
     }
     if context.run.status != WorkflowRunStatus::Running
         || &node_run.run_id != run_id

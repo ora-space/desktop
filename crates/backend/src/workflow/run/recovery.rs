@@ -260,7 +260,8 @@ pub(super) fn pending_loop_exits(
     Ok(ids)
 }
 
-/// Recognizes interactive waits under their existing completion contract.
+/// Recognizes interactive waits by graph flag (used by legacy root-level unit tests).
+#[cfg(test)]
 pub(super) fn is_interactive_awaiting_input(node: &WorkflowNodeRun, graph: &WorkflowGraph) -> bool {
     node.status == WorkflowNodeStatus::Pending
         && node.node_type == "agent"
@@ -271,11 +272,12 @@ pub(super) fn is_interactive_awaiting_input(node: &WorkflowNodeRun, graph: &Work
             .is_some_and(|config| config.interactive)
 }
 
-/// A persisted task block only protects an active execution position with a valid candidate.
-/// The same authoritative repository admission is consumed by boot sweep and reconcile.
+/// A persisted wait only protects an active execution position with a proven session/snapshot
+/// (interactive) or valid candidate (automatic task block). Consumed by both boot sweep and
+/// reconcile as the single source of truth (ADR D4.1).
 pub(super) fn stable_waiting_nodes(
     repository: &SqliteWorkflowRunEngineRepository,
-    graph: &WorkflowGraph,
+    _graph: &WorkflowGraph,
     nodes: &[WorkflowNodeRun],
 ) -> Result<std::collections::HashSet<WorkflowNodeRunId>, RepositoryError> {
     let mut waiting = std::collections::HashSet::new();
@@ -283,8 +285,7 @@ pub(super) fn stable_waiting_nodes(
         .iter()
         .filter(|row| row.status == WorkflowNodeStatus::Pending)
     {
-        let revised = repository.revised_graph(&node.run_id, &node.id)?;
-        if is_interactive_awaiting_input(node, revised.as_ref().unwrap_or(graph))
+        if repository.active_interactive_waiting(&node.id)?
             || repository.active_task_block_position(&node.id)?
         {
             waiting.insert(node.id.clone());
@@ -293,8 +294,9 @@ pub(super) fn stable_waiting_nodes(
     Ok(waiting)
 }
 
-/// A running Loop owner is only coordinating if its active round has a stable wait or a
-/// persisted retry timer, and no child is actually executing. Preserve that scope on restart.
+/// A running Loop owner is only coordinating if its active round has a stable wait (automatic
+/// task block, proven scoped interactive wait, or persisted script retry timer) and no child is
+/// actually executing. Preserve that scope on restart.
 pub(super) fn loops_only_waiting(
     repository: &SqliteWorkflowRunEngineRepository,
     nodes: &[WorkflowNodeRun],
@@ -309,12 +311,9 @@ pub(super) fn loops_only_waiting(
             continue;
         };
         let scope_nodes = repository.list_node_runs_in_scope(&scope.id)?;
-        let has_wait = scope_nodes.iter().any(|child| {
-            (waiting.contains(&child.id)
-                && ora_application::BlockedTaskVerdict::from_payload(child.payload.as_deref())
-                    .is_some())
-                || is_scheduled_script_retry_wait(child)
-        });
+        let has_wait = scope_nodes
+            .iter()
+            .any(|child| waiting.contains(&child.id) || is_scheduled_script_retry_wait(child));
         let has_execution = scope_nodes.iter().any(|child| {
             child.status == WorkflowNodeStatus::Running && !is_scheduled_script_retry_wait(child)
         });

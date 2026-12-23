@@ -51,14 +51,22 @@ pub(crate) type ConcreteWorkflowRunControl = WorkflowRunControlHandler<
 pub(crate) struct WorkflowRunEngineCallback {
     engine: RwLock<Option<Arc<ConcreteWorkflowRunEngine>>>,
     run_locks: Arc<KeyedResourceLocks>,
+    pool: RepositoryPool,
+    agent_signals: Arc<super::interactive::AgentSignalStore>,
 }
 
 impl WorkflowRunEngineCallback {
     /// Creates a callback with no engine attached yet.
-    fn new(run_locks: Arc<KeyedResourceLocks>) -> Self {
+    fn new(
+        run_locks: Arc<KeyedResourceLocks>,
+        pool: RepositoryPool,
+        agent_signals: Arc<super::interactive::AgentSignalStore>,
+    ) -> Self {
         Self {
             engine: RwLock::new(None),
             run_locks,
+            pool,
+            agent_signals,
         }
     }
 
@@ -142,6 +150,26 @@ impl WorkflowRunCallback for WorkflowRunEngineCallback {
         {
             ora_error!(run_id = %run_id, node_run_id = %node_run_id, error = %callback_error, "node fail callback failed");
         }
+        // Revoke completion, verdict, and handoff tokens for any sibling attempts cancelled by
+        // this committed failure (foreach same-item failure or while fatal sibling failure).
+        let repository = SqliteWorkflowRunEngineRepository::new(self.pool.clone());
+        if let Ok(nodes) = repository.list_node_runs(run_id) {
+            let cancelled: Vec<&str> = nodes
+                .iter()
+                .filter(|node| node.status == WorkflowNodeStatus::Cancelled)
+                .map(|node| node.id.as_ref())
+                .collect();
+            if !cancelled.is_empty() {
+                let _ = self
+                    .agent_signals
+                    .task_verdicts
+                    .cancel_nodes(&cancelled, || Ok::<(), ()>(()));
+                for id in cancelled {
+                    self.agent_signals.revoke_node(id);
+                    self.agent_signals.handoffs.revoke_node(id);
+                }
+            }
+        }
     }
 }
 
@@ -222,7 +250,11 @@ pub(crate) fn build_workflow_run_engine(
     admissions: Arc<super::admission::RunAdmissions>,
 ) -> WorkflowRunEngineAssembly {
     let run_locks = KeyedResourceLocks::new();
-    let callback = Arc::new(WorkflowRunEngineCallback::new(run_locks.clone()));
+    let callback = Arc::new(WorkflowRunEngineCallback::new(
+        run_locks.clone(),
+        pool.clone(),
+        agent_signals.clone(),
+    ));
     // One invalidation mechanism serves every commit site: the engine publishes its own
     // transitions, and the interactive chain's direct commits (parking an awaiting node,
     // human turns beginning and ending) publish through the same bridge via the transitions
@@ -325,7 +357,13 @@ pub(crate) fn reconcile_running_workflow_runs(
         let graph = match WorkflowGraph::parse(&context.graph_json) {
             Ok(graph) => graph,
             Err(error) => {
-                ora_error!(run_id = %run_id, error = %error, "workflow run reconcile failed to parse graph");
+                ora_error!(run_id = %run_id, error = %error, "workflow run reconcile failed to parse graph; failing run closed");
+                if let Err(fail_error) = repository.fail_invalid_pending_run(
+                    &run_id,
+                    ora_application::Clock::now_timestamp_millis(&SystemClock),
+                ) {
+                    ora_error!(run_id = %run_id, error = %fail_error, "failed to close run with unreadable graph");
+                }
                 continue;
             }
         };

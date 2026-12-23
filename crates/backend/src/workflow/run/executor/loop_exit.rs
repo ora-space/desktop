@@ -304,6 +304,19 @@ async fn drain(
             .iter()
             .filter(|node| node.status == WorkflowNodeStatus::Cancelled)
             .collect();
+        // Revoke completion, task-verdict, and handoff tokens for every attempt cancelled by this
+        // committed loopExit so late host tool calls fail closed immediately (ADR D3.3).
+        let cancelled_ids: Vec<&str> = cancelled.iter().map(|node| node.id.as_ref()).collect();
+        if !cancelled_ids.is_empty() {
+            let _ = executor
+                .agent_signals
+                .task_verdicts
+                .cancel_nodes(&cancelled_ids, || Ok::<(), ()>(()));
+            for node in &cancelled {
+                executor.agent_signals.revoke_node(node.id.as_ref());
+                executor.agent_signals.handoffs.revoke_node(node.id.as_ref());
+            }
+        }
         for node in &cancelled {
             if let Some(receipt) = executor.loop_exit_tasks.pin(&node.id) {
                 receipt.cancel_startup();
