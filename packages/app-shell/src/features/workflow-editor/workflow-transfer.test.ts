@@ -342,6 +342,38 @@ describe("completion declaration transfer", () => {
     expect(result.failure.nodeTitle).toBe(agent.data.title);
     expect(result.failure.detail).toContain(detail);
   });
+
+  it("round-trips legal v8 failureBlock configs in foreach and while containers without stripping", () => {
+    for (const scope of ["foreach", "while"] as const) {
+      const workflow = createMockWorkflow("en-US");
+      const agent = workflow.nodes.find((node) => node.data.kind === "agent")!;
+      if (scope === "foreach") {
+        agent.parentId = "iter-1";
+      } else {
+        agent.data.containerId = "loop-1";
+      }
+      agent.data.agentConfig = {
+        ...agent.data.agentConfig!,
+        schemaVersion: 8,
+        interactive: false,
+        failureBlock: { criteria: `all ${scope} checks pass` },
+      };
+
+      const exported = serializeWorkflowExport(workflow, {});
+      const imported = parseWorkflowImportFile(exported);
+      expect(imported.ok).toBe(true);
+      if (!imported.ok) {
+        throw new Error(`expected ${scope} v8 export to re-import cleanly`);
+      }
+      const roundTripped = imported.workflow.nodes.find(
+        (node) => node.id === agent.id,
+      );
+      expect(roundTripped?.data.agentConfig?.schemaVersion).toBe(8);
+      expect(roundTripped?.data.agentConfig?.failureBlock).toEqual({
+        criteria: `all ${scope} checks pass`,
+      });
+    }
+  });
 });
 
 describe("collectWorkflowDependencies", () => {
