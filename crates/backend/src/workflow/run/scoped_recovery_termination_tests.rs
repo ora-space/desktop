@@ -1,22 +1,49 @@
 //! Direct behavioral evidence for scoped task-verdict recovery gaps (V17, V18, V22)
 //! and owner termination / incomplete evidence / late-report safety (V24, V25).
 
+use super::engine::reconcile_running_workflow_runs;
 use super::loop_exit_tests::PendingCleanup;
 use super::recovery::sweep_one_run;
-use super::retry_tests::{Harness, agent, graph, retry};
-use super::test_fixture::{bootstrap, started_run_with};
+use super::retry_tests::{DispatchLog, Harness, agent, graph, retry};
+use super::test_fixture::{bootstrap, locks, started_run_with};
 use ora_application::{
     AdvanceWorkflowRunResult, NodeFailure, NodeFailureKind, SessionRepository,
-    WorkflowRunEngineRepository,
+    UuidWorkflowNodeRunIdGenerator, WorkflowRunEngine, WorkflowRunEngineRepository,
 };
-use ora_db::{SqliteSessionRepository, SqliteWorkflowRunEngineRepository};
+use ora_db::{RepositoryPool, SqliteSessionRepository, SqliteWorkflowRunEngineRepository};
 use ora_domain::{
     AgentRef, AuditFields, HistoryState, Session, SessionHostCapabilities, SessionId,
     SessionMcpSelection, SessionStatus, WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunStatus,
+    WorkflowScopeId,
 };
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Runs the production startup reconcile entrypoint against `pool` and returns recorded dispatches.
+fn run_startup_reconcile(
+    pool: &RepositoryPool,
+    times: usize,
+) -> Vec<(String, String, WorkflowScopeId)> {
+    let log = DispatchLog::default();
+    let engine = Arc::new(WorkflowRunEngine::new(
+        SqliteWorkflowRunEngineRepository::new(pool.clone()),
+        log.clone(),
+        UuidWorkflowNodeRunIdGenerator::new(),
+        crate::clock::SystemClock,
+    ));
+    let run_locks = locks().0;
+    for _ in 0..times {
+        reconcile_running_workflow_runs(&engine, &run_locks, pool);
+    }
+    log.0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|d| (d.node_id.clone(), d.node_run_id.clone(), d.scope_id.clone()))
+        .collect()
+}
 
 /// Builds a failed task-verdict park payload with candidate output and file changes.
 fn park_payload(output: &str, file_changes: Value) -> Value {
@@ -206,10 +233,26 @@ fn root_interactive_wait_boot_recovery_dispatches_ready_independent_branch() {
         );
     }
     // Startup reconcile dispatches only the independent ready branch (`indep`), not `interactive`.
-    h.engine.resume(&h.run_id).unwrap();
-    h.engine.resume(&h.run_id).unwrap();
-    assert_eq!(h.dispatched("interactive"), interactive_dispatches);
-    assert_eq!(h.dispatched("indep").len(), 1);
+    let reconciled = run_startup_reconcile(&h.pool, 2);
+    assert!(
+        !reconciled
+            .iter()
+            .any(|(node_id, _, _)| node_id == "interactive")
+    );
+    assert_eq!(
+        reconciled
+            .iter()
+            .filter(|(node_id, _, _)| node_id == "indep")
+            .count(),
+        1
+    );
+    assert_eq!(
+        repo.find_node_run_by_id(&parked.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        WorkflowNodeStatus::Pending
+    );
     let indep_row = h.running("indep");
     h.complete(&indep_row.id, "done-indep", 140);
     assert_eq!(h.run().status, WorkflowRunStatus::Running);
@@ -304,21 +347,25 @@ fn while_active_round_ready_independent_branch_dispatches_on_recovery() {
         );
     }
     // Startup reconcile dispatches the independent ready node inside the active round scope.
-    h.engine.resume(&h.run_id).unwrap();
-    h.engine.resume(&h.run_id).unwrap();
-    assert_eq!(h.dispatched("worker"), worker_dispatches);
+    let reconciled = run_startup_reconcile(&h.pool, 2);
+    assert!(!reconciled.iter().any(|(node_id, _, _)| node_id == "worker"));
     assert_eq!(
         repo.find_node_run_by_id(&w2.id).unwrap().unwrap().status,
         WorkflowNodeStatus::Pending
     );
 
     // Independent ready node inside round 2 was dispatched in the exact active scope.
-    assert_eq!(h.dispatched("indep").len(), 2);
+    let indep_reconciled: Vec<_> = reconciled
+        .iter()
+        .filter(|(node_id, _, _)| node_id == "indep")
+        .collect();
+    assert_eq!(indep_reconciled.len(), 1);
+    assert_eq!(indep_reconciled[0].2, w2.scope_id);
     let i2 = h.running("indep");
     assert_eq!(i2.scope_id, w2.scope_id);
     h.complete(&i2.id, "i2", 140);
 
-    // Manual retry of round 2 `worker` completes in the same scope and finishes the run.
+    // Manual retry of round 2 `worker` dispatches in the same scope and finishes the run.
     let replacement = repo
         .retry_blocked_agent(
             &h.run_id,
@@ -330,6 +377,14 @@ fn while_active_round_ready_independent_branch_dispatches_on_recovery() {
         .unwrap()
         .expect("replacement attempt created");
     assert_eq!(replacement.scope_id, w2.scope_id);
+    h.set_now(150);
+    h.engine
+        .dispatch_blocked_retry(&h.run_id, &replacement)
+        .unwrap();
+    let dispatches = h.dispatches();
+    let retried = dispatches.last().unwrap();
+    assert_eq!(retried.node_run_id, replacement.id.to_string());
+    assert_eq!(retried.scope_id, w2.scope_id);
     h.complete(&replacement.id, "done", 160);
     assert_eq!(h.run().status, WorkflowRunStatus::Succeeded);
     let output: Value = serde_json::from_str(h.run().output.as_deref().unwrap()).unwrap();
@@ -350,16 +405,21 @@ fn scoped_misowned_pending_fails_closed_on_repeated_boot_sweep() {
         repo.park_node_run(&second.id, &park_payload("cand-2", json!([])), 110)
             .unwrap();
 
-        // Corrupt ownership so the Pending row no longer belongs to a live execution position:
-        // for `while`, close its round scope as already Succeeded; for `foreach`, point it at the
-        // already-settled item 0 (soft-deleting the old item 0 row to satisfy the unique index).
+        // Corrupt ownership so a Pending row no longer belongs to a live execution position:
+        // for `while`, keep round 2 legally parked while leaving a stale Pending row in the
+        // already-closed round 1 scope; for `foreach`, point `second` at already-settled item 0
+        // (soft-deleting the old item 0 row to satisfy the unique index).
         let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
-        if is_while {
+        let misowned_id = if is_while {
             db.execute(
-                "UPDATE workflow_execution_scopes SET status = 2 WHERE id = ?1",
-                [second.scope_id.as_ref()],
+                "UPDATE workflow_node_runs SET status = 0, output = NULL, finished_at = NULL, payload = ?2 WHERE id = ?1",
+                [
+                    first.id.to_string(),
+                    park_payload("stale", json!([])).to_string(),
+                ],
             )
             .unwrap();
+            first.id.clone()
         } else {
             db.execute(
                 "UPDATE workflow_node_runs SET is_deleted = 1 WHERE id = ?1",
@@ -371,21 +431,30 @@ fn scoped_misowned_pending_fails_closed_on_repeated_boot_sweep() {
                 [second.id.as_ref()],
             )
             .unwrap();
-        }
+            second.id.clone()
+        };
 
         let dispatches_before = h.dispatched("worker");
-        for ts in [120, 130] {
-            sweep_one_run(&repo, &h.run_id, ts).unwrap();
-            assert_eq!(h.run().status, WorkflowRunStatus::Failed);
-            let row = repo.find_node_run_by_id(&second.id).unwrap().unwrap();
-            assert_eq!(row.status, WorkflowNodeStatus::Failed);
-            assert!(
-                row.error.as_deref().is_some_and(|msg| !msg.is_empty()),
-                "misowned Pending must record non-empty failure reason"
-            );
-            assert_eq!(h.dispatched("worker"), dispatches_before);
-            assert_eq!(h.dispatched("out").len(), 0);
-        }
+        sweep_one_run(&repo, &h.run_id, 120).unwrap();
+        let failed = h.run();
+        assert_eq!(failed.status, WorkflowRunStatus::Failed);
+        let row = repo.find_node_run_by_id(&misowned_id).unwrap().unwrap();
+        assert_eq!(row.status, WorkflowNodeStatus::Failed);
+        assert!(
+            row.error.as_deref().is_some_and(|msg| !msg.is_empty()),
+            "misowned Pending must record non-empty failure reason"
+        );
+        assert_eq!(h.dispatched("worker"), dispatches_before);
+        assert_eq!(h.dispatched("out").len(), 0);
+
+        sweep_one_run(&repo, &h.run_id, 130).unwrap();
+        assert_eq!(h.run(), failed);
+        assert_eq!(
+            repo.find_node_run_by_id(&misowned_id).unwrap().unwrap(),
+            row
+        );
+        assert_eq!(h.dispatched("worker"), dispatches_before);
+        assert_eq!(h.dispatched("out").len(), 0);
     }
 }
 
@@ -534,7 +603,21 @@ fn while_sibling_fatal_failure_and_loop_exit_cleanup_failure_fail_closed() {
         .unwrap()
         .run;
     assert_eq!(failed_run.status, WorkflowRunStatus::Failed);
+    assert_eq!(failed_run.error.as_deref(), Some("session stop timed out"));
     assert!(failed_run.output.is_none());
+    let failed_payload: ora_application::WorkflowRunPayload =
+        serde_json::from_str(failed_run.payload.as_deref().unwrap()).unwrap();
+    assert!(
+        !failed_payload
+            .variable_pool
+            .values
+            .contains_key("container.result")
+    );
+    let failed_owner = exit_repo
+        .find_node_run_by_id(&loop_owner.id)
+        .unwrap()
+        .unwrap();
+    assert!(failed_owner.output.is_none());
     assert!(
         !exit_repo
             .list_node_runs(&exit_run_id)
@@ -579,76 +662,138 @@ fn while_sibling_fatal_failure_and_loop_exit_cleanup_failure_fail_closed() {
 }
 
 /// V25: incomplete candidate file-change status (`unavailable`) is never promoted to `recorded`
-/// on termination, and a late park/report after external failure preserves checkpoint & evidence
-/// without reopening `Pending`, writing output, or dispatching successors.
+/// on cancellation or external failure, and a late park/report after termination preserves
+/// checkpoint & evidence via `WorkflowRunTransitions` without promoting status, reopening
+/// `Pending`, writing output, emitting blocked attention, or broadcasting duplicate invalidations.
 #[test]
 fn scoped_incomplete_evidence_status_and_checkpoint_late_report_settle_safely() {
     for is_while in [false, true] {
-        // 1. Parked candidate with `file_changes_status = "unavailable"` + checkpoint preserves
-        // both across cancellation without promoting completeness to `"recorded"`.
-        let h = start_scoped(is_while, "fail", false, true);
-        let repo = h.repository();
-        let worker = h.running("worker");
-        let evidence = json!([{"path": "partial.rs", "additions": 1, "deletions": 0}]);
-        let mut payload = park_payload("cand-incomplete", evidence.clone());
-        payload["checkpoint"] = json!("chk-v25-abc123");
-        payload["file_changes_status"] = json!("unavailable");
-        repo.park_node_run(&worker.id, &payload, 110).unwrap();
+        for fail_externally in [false, true] {
+            let expected_run_status = if fail_externally {
+                WorkflowRunStatus::Failed
+            } else {
+                WorkflowRunStatus::Cancelled
+            };
 
-        h.engine.cancel(&h.run_id).unwrap();
-        assert_eq!(h.run().status, WorkflowRunStatus::Cancelled);
-        let settled = repo.find_node_run_by_id(&worker.id).unwrap().unwrap();
-        assert_eq!(settled.status, WorkflowNodeStatus::Cancelled);
-        let settled_payload: Value =
-            serde_json::from_str(settled.payload.as_deref().unwrap()).unwrap();
-        assert_eq!(settled_payload["file_changes"], evidence);
-        assert_eq!(settled_payload["checkpoint"], "chk-v25-abc123");
-        assert_eq!(
-            settled_payload["file_changes_status"], "unavailable",
-            "incomplete file_changes_status must never be promoted to recorded"
-        );
-        assert!(settled.output.is_none());
+            // 1. Parked candidate with `file_changes_status = "unavailable"` + checkpoint preserves
+            // both across cancellation / external failure without promoting to `"recorded"`.
+            let h = start_scoped(is_while, "fail", false, true);
+            let repo = h.repository();
+            let worker = h.running("worker");
+            let outer = h.running("outer");
+            let evidence = json!([{"path": "partial.rs", "additions": 1, "deletions": 0}]);
+            let mut payload = park_payload("cand-incomplete", evidence.clone());
+            payload["checkpoint"] = json!("chk-v25-abc123");
+            payload["file_changes_status"] = json!("unavailable");
+            repo.park_node_run(&worker.id, &payload, 110).unwrap();
 
-        // 2. Run is cancelled while worker has a recorded checkpoint & unavailable status; late
-        // park returns Advanced, preserves checkpoint + evidence without promoting status or
-        // reopening Pending / writing output.
-        let h_late = start_scoped(is_while, "fail", false, true);
-        let late_repo = h_late.repository();
-        let late_worker = h_late.running("worker");
-        let db = rusqlite::Connection::open(h_late.temp.path().join("repository.sqlite3")).unwrap();
-        db.execute(
-            "UPDATE workflow_node_runs SET payload = ?1 WHERE id = ?2",
-            [
-                json!({"checkpoint": "chk-late-999", "file_changes_status": "unavailable"})
-                    .to_string(),
-                late_worker.id.to_string(),
-            ],
-        )
-        .unwrap();
+            if fail_externally {
+                h.fail(&outer.id, NodeFailureKind::Session, 120);
+            } else {
+                h.engine.cancel(&h.run_id).unwrap();
+            }
+            let expected_node_status = if fail_externally {
+                WorkflowNodeStatus::Failed
+            } else {
+                WorkflowNodeStatus::Cancelled
+            };
+            assert_eq!(h.run().status, expected_run_status);
+            let settled = repo.find_node_run_by_id(&worker.id).unwrap().unwrap();
+            assert_eq!(settled.status, expected_node_status);
+            let settled_payload: Value =
+                serde_json::from_str(settled.payload.as_deref().unwrap()).unwrap();
+            assert_eq!(settled_payload["file_changes"], evidence);
+            assert_eq!(settled_payload["checkpoint"], "chk-v25-abc123");
+            assert_eq!(
+                settled_payload["file_changes_status"], "unavailable",
+                "incomplete file_changes_status must never be promoted to recorded"
+            );
+            assert!(h.run().output.is_none());
+            assert_eq!(h.dispatched("out").len(), 0);
+            if fail_externally {
+                assert_eq!(settled.output.as_deref(), Some("cand-incomplete"));
+            } else {
+                assert!(settled.output.is_none());
+            }
 
-        h_late.engine.cancel(&h_late.run_id).unwrap();
-        assert_eq!(h_late.run().status, WorkflowRunStatus::Cancelled);
-
-        let late_evidence = json!([{"path": "late.rs", "additions": 4, "deletions": 0}]);
-        let late_result = late_repo
-            .park_node_run(
-                &late_worker.id,
-                &park_payload("late-cand", late_evidence.clone()),
-                200,
+            // 2. Run terminates while worker has only a recorded checkpoint (production Running row
+            // does not pre-populate `file_changes_status`); late park carries `unavailable` through
+            // `WorkflowRunTransitions`, settles safely on first delivery, is idempotent on replay,
+            // publishes one invalidation, and emits no blocked attention.
+            let h_late = start_scoped(is_while, "fail", false, true);
+            let late_repo = h_late.repository();
+            let late_worker = h_late.running("worker");
+            let late_outer = h_late.running("outer");
+            let db =
+                rusqlite::Connection::open(h_late.temp.path().join("repository.sqlite3")).unwrap();
+            db.execute(
+                "UPDATE workflow_node_runs SET payload = ?1 WHERE id = ?2",
+                [
+                    json!({"checkpoint": "chk-late-999"}).to_string(),
+                    late_worker.id.to_string(),
+                ],
             )
             .unwrap();
-        assert_eq!(late_result, AdvanceWorkflowRunResult::Advanced);
-        let after_late = late_repo
-            .find_node_run_by_id(&WorkflowNodeRunId::new(late_worker.id.as_ref()))
-            .unwrap()
-            .unwrap();
-        assert_eq!(after_late.status, WorkflowNodeStatus::Cancelled);
-        assert!(after_late.output.is_none());
-        let after_payload: Value =
-            serde_json::from_str(after_late.payload.as_deref().unwrap()).unwrap();
-        assert_eq!(after_payload["checkpoint"], "chk-late-999");
-        assert_eq!(after_payload["file_changes"], late_evidence);
-        assert_eq!(after_payload["file_changes_status"], "unavailable");
-        assert_eq!(h_late.dispatched("out").len(), 0);
+
+            if fail_externally {
+                h_late.fail(&late_outer.id, NodeFailureKind::Session, 120);
+            } else {
+                h_late.engine.cancel(&h_late.run_id).unwrap();
+            }
+            assert_eq!(h_late.run().status, expected_run_status);
+
+            let late_evidence = json!([{"path": "late.rs", "additions": 4, "deletions": 0}]);
+            let mut report = park_payload("late-cand", late_evidence.clone());
+            report["file_changes_status"] = json!("unavailable");
+            let invalidations = Arc::new(super::test_fixture::RecordingInvalidations::default());
+            let attention = Arc::new(super::test_fixture::RecordingAttention::default());
+            let transitions = super::transitions::WorkflowRunTransitions::new(
+                h_late.pool.clone(),
+                invalidations.clone(),
+                crate::git_cleanup::KeyedResourceLocks::new(),
+            )
+            .with_attention(attention.clone());
+            let park = || {
+                transitions
+                    .park_node_run(
+                        &h_late.run_id,
+                        &late_worker.id,
+                        &report,
+                        super::attention::ParkAttention::Publish,
+                    )
+                    .unwrap()
+                    .result
+            };
+            assert_eq!(park(), AdvanceWorkflowRunResult::Advanced);
+            assert_eq!(park(), AdvanceWorkflowRunResult::NotRunning);
+            assert_eq!(
+                *invalidations.published.lock().unwrap(),
+                vec![h_late.run_id.to_string()]
+            );
+            assert!(attention.published.lock().unwrap().is_empty());
+
+            let after_late = late_repo
+                .find_node_run_by_id(&WorkflowNodeRunId::new(late_worker.id.as_ref()))
+                .unwrap()
+                .unwrap();
+            let expected_late_node_status = if fail_externally {
+                WorkflowNodeStatus::Failed
+            } else {
+                WorkflowNodeStatus::Cancelled
+            };
+            assert_eq!(after_late.status, expected_late_node_status);
+            assert!(h_late.run().output.is_none());
+            if fail_externally {
+                assert_eq!(after_late.output.as_deref(), Some("late-cand"));
+            } else {
+                assert!(after_late.output.is_none());
+            }
+            let after_payload: Value =
+                serde_json::from_str(after_late.payload.as_deref().unwrap()).unwrap();
+            assert_eq!(after_payload["checkpoint"], "chk-late-999");
+            assert_eq!(after_payload["file_changes"], late_evidence);
+            assert_eq!(after_payload["file_changes_status"], "unavailable");
+            assert_eq!(h_late.dispatched("out").len(), 0);
+        }
     }
 }
