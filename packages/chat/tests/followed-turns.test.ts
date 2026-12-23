@@ -221,3 +221,24 @@ test("a conversation nobody has opened is not read", async () => {
   await session.store.getState().followTurns("s");
   assert.equal(session.reads, 0);
 });
+
+test("times a turn that Ora began and that ended while it was followed", async () => {
+  const session = new Session();
+  const state = session.store.getState();
+  session.recorded = [chunk("user_message_chunk", "build it", 1), ended(3)];
+  await state.loadSession("s");
+  for (const isRecorded of [true, false]) {
+    session.now = 20;
+    session.live = (async function* () {
+      yield* session.recorded;
+      const news = chunk("user_message_chunk", "it ended", 20, NEWS);
+      yield isRecorded ? news : { ...news, recordedAt: undefined };
+      session.now = 27;
+      yield { type: "turn_ended", stopReason: "end_turn" };
+      yield COMPLETED;
+    })();
+    await state.followTurns("s");
+    assert.equal(session.shown.turns.at(-1)?.durationMs, 7000);
+    await state.loadSession("s");
+  }
+});

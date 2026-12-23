@@ -1540,17 +1540,18 @@ class HistoryBuilder {
       this.activeTurnId = undefined;
     }
     if (last === undefined) return;
+    // Only a turn that is followed live ends without a recorded time, and it ends now.
+    const startedAt =
+      this.recordedTurnStarts.get(last.id) ??
+      (recordedAt === undefined ? last.createdAt : undefined);
     const settled: ChatTurn = {
       ...last,
       status: stopReason === "cancelled" ? "cancelled" : "completed",
       stopReason,
-      ...(recordedAt === undefined || !this.recordedTurnStarts.has(last.id)
+      ...(startedAt === undefined
         ? {}
         : {
-            durationMs: elapsedDuration(
-              this.recordedTurnStarts.get(last.id)!,
-              recordedAt,
-            ),
+            durationMs: elapsedDuration(startedAt, this.timestamp(recordedAt)),
           }),
     };
     this.replaceLast(
