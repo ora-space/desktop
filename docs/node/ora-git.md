@@ -52,13 +52,20 @@ be opened ends as `agent_failed{ora_git_unavailable}`.
   session acts on it), or the session has ended.
 - One request per session runs at a time; a concurrent one gets `busy`. A request's slot is released
   before its reply is written, so a client that has read a reply can send its next request without
-  getting `busy`, unless another request holds the slot by then.
+  getting `busy`, unless another request holds the slot by then. `busy` never reports the reply
+  backlog.
+- At most four accepted requests per session may have replies that are not yet fully written; a
+  request still running its Git counts as one of them. A request arriving while four such replies are
+  outstanding fails as `overloaded` before running Git. Once an unread reply is read or its
+  connection closes, the session accepts requests again.
 - When the session leaves the runtime, the socket refuses new requests at once but waits for a request
   whose Git is already running and for replies already accepted to finish being written, so nothing
   the session asked for still writes its checkout or the Git Server once the session is recorded as
-  ended and delivery may start. The socket file is then removed. Waiting for an accepted reply's write
-  has no timeout, so a client that stops reading holds the close open until its connection ends. A
-  client whose connection closes without an answer reports `no_session`.
+  ended and delivery may start. The wait for a request's Git is bounded by the request's Git Server
+  time limit; the wait for accepted replies to be written is bounded to 5 seconds. Connections still
+  writing when that deadline passes are closed with their remaining reply abandoned, the socket file
+  is removed, and no connection task is left behind. A client whose connection closes without an
+  answer reports `no_session`.
 
 Requests reach the Git Server with the session execution's `Ora-Execution-Id`; the Git Server decides
 from Cloud's current state what that execution may read and write and stays authoritative. In this
@@ -109,10 +116,11 @@ Failures print `ora-git: <code>: <hint>` on stderr; hints name refs, commits or 
 | `usage`            | 2    | Malformed command line or request                                               |
 | `no_session`       | 3    | No running session behind the socket                                            |
 | `forbidden`        | 4    | The caller is not the workload user                                             |
-| `busy`             | 5    | Another request of the session is running                                       |
+| `busy`             | 5    | Another Git request of the session is running                                   |
 | `not_found`        | 6    | No matching ref or local branch                                                 |
 | `conflict`         | 7    | The Workspace branch moved since this checkout last saw it                      |
 | `not_fast_forward` | 8    | The pushed commit does not contain the branch's last known value                |
 | `denied`           | 9    | The Git Server refused the request or the Node's git-access identity (401, 403) |
 | `unavailable`      | 10   | The Git Server could not be reached                                             |
 | `internal`         | 11   | The Node failed locally; the cause is in the Node log                           |
+| `overloaded`       | 12   | The session already has the most accepted replies awaiting their write          |

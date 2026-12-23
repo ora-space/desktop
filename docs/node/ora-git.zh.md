@@ -41,10 +41,12 @@ socket 无法打开的会话以 `agent_failed{ora_git_unavailable}` 结束。
   （`SO_PEERCRED`）必须是工作负载用户，否则回答 `forbidden`。
 - Node 正在停止、已接受 `EndSession`（在会话处理它之前）或会话已结束后，请求以 `no_session` 失败。
 - 每个会话同一时间只运行一个请求；并发的请求得到 `busy`。请求的槽位在回复写出之前释放，所以读过回复的客户端再发下一个请求时不会得到
-  `busy`，除非此刻另一个请求持有槽位。
+  `busy`，除非此刻另一个请求持有槽位。`busy` 从不表示回复积压。
+- 每个会话最多有四个已接受请求的回复尚未写完（正在执行 Git 的请求也算一个）。当这四条回复都还未写完时，新到的请求在执行 Git 之前就以
+  `overloaded` 拒绝。只要读过一条未读回复或该连接关闭，会话就重新接受请求。
 - 会话离开运行时时，socket 立即拒绝新请求，但会等待 Git 已在运行的请求，以及已接受、回复尚未写完的连接，所以会话被记为结束、交付可能开始之后，它请求的
-  任何操作都不会再写它的 checkout 或 Git Server。随后删除 socket 文件。等待已接受回复的写出没有超时，因此停止读取的客户端会一直阻塞关闭直到其连接结束。
-  连接在得到回答之前关闭时，客户端报告 `no_session`。
+  任何操作都不会再写它的 checkout 或 Git Server。等待请求的 Git 以请求的 Git Server 时限为界；等待已接受回复写完以 5 秒为界。期限到时仍未写完的连接会被关闭，
+  剩余回复放弃，随后删除 socket 文件，不留下连接任务。连接在得到回答之前关闭时，客户端报告 `no_session`。
 
 请求以会话执行的 `Ora-Execution-Id` 访问 Git Server；Git Server 根据 Cloud 当前状态判定该执行能读写什么，并以它为准。
 第一阶段只授权 IssueRun 的会话：WorkflowRun 的 Agent 会话中，凡是访问 Git Server 的动词都得到 `denied`。
@@ -87,10 +89,11 @@ checkout 自己成功推送或拉取自己 Workspace 之后记录；`refs/remote
 | `usage`            | 2      | 命令行或请求格式错误                                        |
 | `no_session`       | 3      | socket 背后没有运行中的会话                                 |
 | `forbidden`        | 4      | 调用者不是工作负载用户                                      |
-| `busy`             | 5      | 会话的另一个请求正在运行                                    |
+| `busy`             | 5      | 会话的另一个 Git 请求正在运行                               |
 | `not_found`        | 6      | 没有匹配的 ref 或本地分支                                   |
 | `conflict`         | 7      | Workspace 分支在本 checkout 上次看到之后移动过              |
 | `not_fast_forward` | 8      | 推送的提交不包含该分支最后已知的值                          |
 | `denied`           | 9      | Git Server 拒绝了请求或 Node 的 git-access 身份（401、403） |
 | `unavailable`      | 10     | 无法访问 Git Server                                         |
 | `internal`         | 11     | Node 本地失败；原因记在 Node 日志中                         |
+| `overloaded`       | 12     | 会话未写完的已接受回复已达上限                              |
