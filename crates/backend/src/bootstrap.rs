@@ -132,10 +132,7 @@ impl Backend {
     }
 
     /// Opens the saved SSH connections with what the host provides for them. Contacts no server.
-    pub fn open_remote_connections(
-        &self,
-        setup: RemoteConnectionSetup,
-    ) -> Result<RemoteConnections, BackendError> {
+    pub fn open_remote_connections(&self, setup: RemoteConnectionSetup) -> RemoteConnections {
         RemoteConnections::open(
             self.update_metadata_pool.clone(),
             self.app_events.publisher(),

@@ -1,21 +1,18 @@
 //! Places the askpass program where `ssh` can start it and nobody else can replace it.
 
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::wire::SELF_TEST_ARGUMENT;
-use crate::private_dir::{PrivateDirectory, is_exclusive};
+use crate::private_dir::{PrivateDirectory, is_exclusive, remove_leftovers};
 
 /// Marks the directories this module creates.
 const DIRECTORY_PREFIX: &str = "ora-askpass-";
-/// Locked for as long as the process that created the directory runs.
-const IN_USE_FILE: &str = "in-use";
 
 /// The askpass program could not be prepared or no longer is what Ora wrote. Never a statement
 /// about a fingerprint or a password.
@@ -31,60 +28,78 @@ pub enum AskpassError {
     Changed,
 }
 
-/// The installed program, shared by every login of this process and removed with it.
+/// The program every login of this process shares. It is written when the first login needs it, so
+/// that an Ora nobody uses SSH with writes and starts nothing, and removed with the last handle.
 #[derive(Debug, Clone)]
-pub struct AskpassProgram(Result<Arc<Installed>, AskpassError>);
+pub struct AskpassProgram(Arc<Source>);
+
+#[derive(Debug)]
+struct Source {
+    contents: &'static [u8],
+    bases: Vec<PathBuf>,
+    installed: Mutex<Option<Installed>>,
+}
 
 #[derive(Debug)]
 struct Installed {
     path: PathBuf,
     digest: [u8; 32],
-    /// Tells other processes that the directory is in use. Released before the directory goes.
-    _in_use: File,
     directory: PrivateDirectory,
 }
 
 impl AskpassProgram {
-    /// Writes `contents` into a new private directory below the first of `bases` that works.
+    /// Remembers what to write and where: a new private directory below the first of `bases` that
+    /// works.
     ///
     /// Ora carries the program inside itself and writes its own copy, so the copy does not depend
     /// on what an installer or packager did to files next to it, and the path can be chosen: the
     /// `ssh` that ships with Windows cannot start a program whose path is not plain ASCII, which a
-    /// user name alone can cause. Blocking; run it off the async workers.
-    pub fn install(contents: &[u8], bases: &[PathBuf]) -> Result<Self, AskpassError> {
-        if contents.is_empty() {
-            return Err(AskpassError::NotIncluded);
-        }
-        let mut reasons = Vec::new();
-        for base in bases {
-            remove_leftovers(base);
-            match install_below(contents, base) {
-                Ok(installed) => return Ok(Self(Ok(Arc::new(installed)))),
-                Err(error) => reasons.push(format!("{}: {error}", base.display())),
-            }
-        }
-        Err(AskpassError::NotInstalled(reasons.join("; ")))
+    /// user name alone can cause.
+    pub fn new(contents: &'static [u8], bases: Vec<PathBuf>) -> Self {
+        Self(Arc::new(Source {
+            contents,
+            bases,
+            installed: Mutex::default(),
+        }))
     }
 
-    /// Stands for a program that could not be installed: every login fails with the reason, while
-    /// the saved connections stay visible.
-    pub fn unavailable(reason: AskpassError) -> Self {
-        Self(Err(reason))
-    }
-
-    /// Checks, before every start of `ssh`, that the program is still exactly what Ora wrote and
-    /// that nobody else can change it. Blocking.
-    pub fn verify(&self) -> Result<&Path, AskpassError> {
-        let installed = self.0.as_ref().map_err(Clone::clone)?;
-        let contents = std::fs::read(&installed.path).map_err(|_| AskpassError::Missing)?;
-        let unchanged = Sha256::digest(&contents)[..] == installed.digest
-            && is_exclusive(installed.directory.path());
+    /// Makes sure, before every start of `ssh`, that the program is there and still exactly what
+    /// Ora wrote, and that nobody else can change it. One that was changed is not replaced, but a
+    /// failure to write it is not final. Blocking; run it off the async workers.
+    pub fn ready(&self) -> Result<PathBuf, AskpassError> {
+        let mut installed = self
+            .0
+            .installed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let program = match &mut *installed {
+            Some(program) => program,
+            missing => missing.insert(install(self.0.contents, &self.0.bases)?),
+        };
+        let contents = std::fs::read(&program.path).map_err(|_| AskpassError::Missing)?;
+        let unchanged = Sha256::digest(&contents)[..] == program.digest
+            && is_exclusive(program.directory.path());
         if unchanged {
-            Ok(&installed.path)
+            Ok(program.path.clone())
         } else {
             Err(AskpassError::Changed)
         }
     }
+}
+
+fn install(contents: &[u8], bases: &[PathBuf]) -> Result<Installed, AskpassError> {
+    if contents.is_empty() {
+        return Err(AskpassError::NotIncluded);
+    }
+    let mut reasons = Vec::new();
+    for base in bases {
+        remove_leftovers(base, DIRECTORY_PREFIX);
+        match install_below(contents, base) {
+            Ok(installed) => return Ok(installed),
+            Err(error) => reasons.push(format!("{}: {error}", base.display())),
+        }
+    }
+    Err(AskpassError::NotInstalled(reasons.join("; ")))
 }
 
 /// Whether the `ssh` of this platform can start a program below `base`.
@@ -99,11 +114,6 @@ fn install_below(contents: &[u8], base: &Path) -> io::Result<Installed> {
         return Err(io::Error::other("ssh cannot start programs from this path"));
     }
     let directory = PrivateDirectory::create(base, DIRECTORY_PREFIX)?;
-    if !is_exclusive(directory.path()) {
-        return Err(io::Error::other("other users can change this directory"));
-    }
-    let in_use = File::create_new(directory.path().join(IN_USE_FILE))?;
-    in_use.try_lock()?;
     let path = directory.path().join(if cfg!(windows) {
         "ora-askpass.exe"
     } else {
@@ -114,36 +124,8 @@ fn install_below(contents: &[u8], base: &Path) -> io::Result<Installed> {
     Ok(Installed {
         path,
         digest: Sha256::digest(contents).into(),
-        _in_use: in_use,
         directory,
     })
-}
-
-/// Removes the directories of processes that ended without cleaning up. Best effort: they only
-/// take space.
-fn remove_leftovers(base: &Path) {
-    let Ok(entries) = std::fs::read_dir(base) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let is_ours = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(DIRECTORY_PREFIX))
-            && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && is_exclusive(&entry.path());
-        if !is_ours {
-            continue;
-        }
-        // A directory without the file is just being created by another process.
-        let Ok(in_use) = File::open(entry.path().join(IN_USE_FILE)) else {
-            continue;
-        };
-        if in_use.try_lock().is_ok() {
-            drop(in_use);
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
 }
 
 /// Creates the file with its final permissions.
@@ -192,66 +174,67 @@ mod tests {
     use super::{AskpassError, AskpassProgram};
 
     /// The default permissions follow the umask, which may let the group write.
-    fn private_base() -> tempfile::TempDir {
+    fn close_to_others(directory: &std::path::Path) {
         use std::os::unix::fs::PermissionsExt as _;
-        let base = tempfile::tempdir().expect("temporary directory");
-        std::fs::set_permissions(base.path(), std::fs::Permissions::from_mode(0o700))
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
             .expect("permissions");
+    }
+
+    fn private_base() -> tempfile::TempDir {
+        let base = tempfile::tempdir().expect("temporary directory");
+        close_to_others(base.path());
         base
     }
 
     const PROGRAM: &[u8] = b"#!/bin/sh\nexit 0\n";
 
-    /// A replaced or deleted program is reported as such and never handed to `ssh`.
+    fn entries(base: &std::path::Path) -> usize {
+        std::fs::read_dir(base).expect("list base").count()
+    }
+
+    /// Nothing is written before a login needs it, and every login uses the same copy. A replaced
+    /// or deleted program is reported as such and never handed to `ssh`.
     #[test]
-    fn notices_replacement_and_removal() {
+    fn is_written_once_and_never_trusted_after_a_change() {
         let base = private_base();
-        let bases = [base.path().join("missing"), base.path().to_owned()];
-        let program = AskpassProgram::install(PROGRAM, &bases).expect("install");
-        let path = program.verify().expect("unchanged").to_owned();
+        let bases = vec![base.path().join("missing"), base.path().to_owned()];
+        let program = AskpassProgram::new(PROGRAM, bases);
+        assert_eq!(entries(base.path()), 0);
+        let path = program.ready().expect("install");
+        assert_eq!(program.clone().ready(), Ok(path.clone()));
+        assert_eq!(entries(base.path()), 1);
         std::fs::write(&path, b"#!/bin/sh\necho stolen\n").expect("replace");
-        assert_eq!(program.verify().err(), Some(AskpassError::Changed));
+        assert_eq!(program.ready(), Err(AskpassError::Changed));
         std::fs::remove_file(&path).expect("remove");
-        assert_eq!(program.verify().err(), Some(AskpassError::Missing));
+        assert_eq!(program.ready(), Err(AskpassError::Missing));
         drop(program);
-        assert_eq!(
-            std::fs::read_dir(base.path()).expect("list base").count(),
-            0
-        );
+        assert_eq!(entries(base.path()), 0);
     }
 
-    /// What a crashed Ora left is removed; what a running one uses is not.
-    #[test]
-    fn cleans_up_after_a_crash() {
-        let base = private_base();
-        let bases = [base.path().to_owned()];
-        let running = AskpassProgram::install(PROGRAM, &bases).expect("install");
-        let crashed = crate::private_dir::PrivateDirectory::create(base.path(), "ora-askpass-")
-            .expect("directory");
-        std::fs::write(crashed.path().join(super::IN_USE_FILE), b"").expect("file");
-        let unrelated = base.path().join("ora-askpass-notes");
-        std::fs::write(&unrelated, b"").expect("file");
-        let next = AskpassProgram::install(PROGRAM, &bases).expect("install");
-        assert!(!crashed.path().exists());
-        assert!(unrelated.exists() && running.verify().is_ok() && next.verify().is_ok());
-    }
-
-    /// A program that cannot run, or that the build left out, is found before any login.
+    /// A program that cannot run, or that the build left out, is found before `ssh` starts. The
+    /// next login tries again, because the reason may be gone.
     #[test]
     fn refuses_a_program_that_does_not_start() {
         let base = private_base();
-        let bases = [base.path().to_owned()];
+        let later = base.path().join("later");
+        let bases = vec![later.clone()];
         assert_eq!(
-            AskpassProgram::install(b"", &bases).err(),
-            Some(AskpassError::NotIncluded)
+            AskpassProgram::new(b"", bases.clone()).ready(),
+            Err(AskpassError::NotIncluded)
         );
+        let program = AskpassProgram::new(PROGRAM, bases.clone());
         assert!(matches!(
-            AskpassProgram::install(b"#!/bin/sh\nexit 3\n", &bases),
+            program.ready(),
             Err(AskpassError::NotInstalled(_))
         ));
-        assert_eq!(
-            std::fs::read_dir(base.path()).expect("list base").count(),
-            0
-        );
+        std::fs::create_dir(&later).expect("directory");
+        close_to_others(&later);
+        assert!(program.ready().is_ok());
+        drop(program);
+        assert!(matches!(
+            AskpassProgram::new(b"#!/bin/sh\nexit 3\n", bases).ready(),
+            Err(AskpassError::NotInstalled(_))
+        ));
+        assert_eq!(entries(&later), 0);
     }
 }

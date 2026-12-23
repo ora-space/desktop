@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ora_backend::{Backend, BackendError, RemoteConnectionSetup, RemoteConnections};
+use ora_backend::{Backend, RemoteConnectionSetup, RemoteConnections};
 use ora_logging::ora_warn;
 use ora_remote::{AskpassProgram, HelperPackage, HelperPackages, SshClient, Timing};
 
@@ -31,17 +31,10 @@ const HELPERS: [(&str, &[u8]); 2] = [
 /// How long the exit of Ora waits for connections to end by themselves.
 const SHUT_DOWN_LIMIT: Duration = Duration::from_secs(3);
 
-/// Opens the saved connections without contacting a server. Blocking.
-pub(crate) fn open(
-    backend: &Backend,
-    data_directory: &Path,
-) -> Result<RemoteConnections, BackendError> {
-    let askpass =
-        AskpassProgram::install(ASKPASS, &askpass_places(data_directory)).unwrap_or_else(|error| {
-            // Everything but SSH logins works without it, and each login names the reason.
-            ora_warn!(error = %error, "SSH connections cannot log in");
-            AskpassProgram::unavailable(error)
-        });
+/// Opens the saved connections. Contacts no server and writes and starts nothing: whoever has no
+/// connection must not notice this part of Ora, and its trouble must not keep Ora from starting.
+pub(crate) fn open(backend: &Backend, data_directory: &Path) -> RemoteConnections {
+    let askpass = AskpassProgram::new(ASKPASS, askpass_places(data_directory));
     let packages: HelperPackages = HELPERS
         .into_iter()
         .filter(|(_, program)| !program.is_empty())
@@ -54,7 +47,7 @@ pub(crate) fn open(
         client: SshClient::new(askpass),
         packages,
         timing: Timing::default(),
-    })?;
+    });
     // The secure store may ask the person to unlock it, which must not hold up the start.
     let leftovers = connections.clone();
     tauri::async_runtime::spawn(async move {
@@ -62,7 +55,7 @@ pub(crate) fn open(
             ora_warn!(error = %error, "unused SSH credentials were not looked for");
         }
     });
-    Ok(connections)
+    connections
 }
 
 /// Where the askpass program may be written, best place first. The data directory can be mounted

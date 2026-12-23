@@ -9,8 +9,7 @@ use ora_domain::{
     AuditFields, RemoteAddress, RemoteConnection, RemoteConnectionId, RemoteCredential,
     RemoteHostKey, RemoteLogin,
 };
-use ora_remote::{HostKey, HostTrust, Profile, Records as _, Secret};
-use ora_remote_protocol::ComputerId;
+use ora_remote::{ConnectionRecords as _, HostKey, HostTrust, Profile, Records as _, Secret};
 use pretty_assertions::assert_eq;
 
 use super::{StoredConnection, profile};
@@ -70,7 +69,6 @@ impl Fixture {
     fn records(&self) -> StoredConnection {
         StoredConnection::new(
             RemoteConnectionId::new("c1"),
-            ComputerId::new("computer").expect("id"),
             self.repository(),
             self.store.clone(),
             SystemClock,
@@ -190,3 +188,11 @@ fn damaged_host_key_counts_as_lost() {
         .expect("damage");
     assert_eq!(fixture.profile().trust, HostTrust::Lost);
 }
+/// Servers recognize this computer by the same name after a restart.
+#[test]
+fn introduces_itself_with_the_same_name() {
+    let fixture = Fixture::new(RemoteLogin::Password);
+    let first = fixture.records().introduction().expect("introduction");
+    assert_eq!(fixture.records().introduction(), Ok(first));
+}
+

@@ -16,8 +16,8 @@ use ora_domain::{
     AuditFields, Project, ProjectId, RemoteConnectionId, RemoteCredential, WorkspaceLocation,
 };
 use ora_remote::{
-    Answer, Answers as _, AskpassError, AskpassProgram, HelperPackages, Question, QuestionKind,
-    Secret, SshClient, Timing,
+    Answer, Answers as _, AskpassProgram, HelperPackages, Question, QuestionKind, Secret,
+    SshClient, Timing,
 };
 use pretty_assertions::assert_eq;
 
@@ -35,17 +35,17 @@ struct Fixture {
 }
 
 fn open(pool: &RepositoryPool, store: &Arc<FakeStore>, events: &AppEventHub) -> RemoteConnections {
+    let client = SshClient::new(AskpassProgram::new(b"", Vec::new()));
     RemoteConnections::open(
         pool.clone(),
         events.publisher(),
         RemoteConnectionSetup {
             credential_store: store.clone(),
-            client: SshClient::new(AskpassProgram::unavailable(AskpassError::NotIncluded)),
+            client,
             packages: HelperPackages::default(),
             timing: Timing::default(),
         },
     )
-    .expect("open")
 }
 
 impl Fixture {
@@ -164,6 +164,15 @@ async fn saves_only_what_a_login_could_use() {
         panic!("key file");
     };
     assert!(std::path::Path::new(&path).is_absolute(), "{path}");
+}
+
+/// Trouble with the stored connections must not keep Ora from starting.
+#[tokio::test]
+async fn opening_does_not_touch_what_is_stored() {
+    let fixture = Fixture::new();
+    let (_, reads) =
+        RepositoryPool::observe_reads(|| open(&fixture.pool, &fixture.store, &fixture.events));
+    assert_eq!(reads, vec![]);
 }
 
 /// The step that failed is named, and later ones are not claimed to have passed.

@@ -3,9 +3,9 @@
 use std::path::Path;
 
 use ora_remote::{
-    Answer, AskpassProgram, HostTrust, LoginFailure, LoginMethod, LoginReport, LoginRequest,
-    LoginStep, ProxySetting, QuestionKind, RejectedAnswer, SavedCredential, Secret, SshAddress,
-    SshClient, SshTarget, UnreachableReason,
+    Answer, HostTrust, LoginFailure, LoginMethod, LoginReport, LoginRequest, LoginStep,
+    ProxySetting, QuestionKind, RejectedAnswer, SavedCredential, Secret, SshAddress, SshClient,
+    SshTarget, UnreachableReason,
 };
 use pretty_assertions::assert_eq;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -391,6 +391,15 @@ async fn replaced_or_missing_askpass_program_is_reported() {
     let base = private_base();
     let client = client(base.path(), "");
     let server = TestServer::start(Check::Password).await;
+    let first = login(
+        &client,
+        &target(&server),
+        &HostTrust::Unconfirmed,
+        Some(PASSWORD),
+        &Person::replying([Answer::Confirm]),
+    )
+    .await;
+    assert!(first.outcome.is_ok());
     let program = installed_program(base.path());
     for damage in [std::fs::write as fn(_, _) -> _, |path: &Path, _: &[u8]| {
         std::fs::remove_file(path)
@@ -414,6 +423,31 @@ async fn replaced_or_missing_askpass_program_is_reported() {
     }
 }
 
+/// The files of an attempt that was running when Ora crashed go with the next login.
+#[cfg(unix)]
+#[tokio::test]
+async fn first_login_removes_what_a_crash_left() {
+    let base = private_base();
+    let left = tempfile::Builder::new()
+        .prefix("ora-ssh-")
+        .tempdir()
+        .expect("directory");
+    crate::create_private(left.path());
+    std::fs::write(left.path().join("in-use"), "").expect("file");
+    std::fs::write(left.path().join("known_hosts"), "build ssh-ed25519 A").expect("file");
+    let server = TestServer::start(Check::Password).await;
+    let report = login(
+        &client(base.path(), ""),
+        &target(&server),
+        &HostTrust::Unconfirmed,
+        Some(PASSWORD),
+        &Person::replying([Answer::Confirm]),
+    )
+    .await;
+    assert!(report.outcome.is_ok());
+    assert!(!left.path().exists());
+}
+
 /// A program that starts but never reaches Ora is not mistaken for a refused fingerprint.
 #[cfg(unix)]
 #[tokio::test]
@@ -422,7 +456,7 @@ async fn silent_askpass_program_is_not_a_fingerprint_failure() {
     let config = base.path().join("config");
     std::fs::write(&config, "").expect("configuration");
     let silent = b"#!/bin/sh\n[ \"$1\" = --ora-self-test ]\n";
-    let askpass = AskpassProgram::install(silent, &[base.path().to_owned()]).expect("install");
+    let askpass = ora_remote::AskpassProgram::new(silent, vec![base.path().to_owned()]);
     let client = SshClient::new(askpass).with_user_config(config);
     let server = TestServer::start(Check::Password).await;
     let report = login(

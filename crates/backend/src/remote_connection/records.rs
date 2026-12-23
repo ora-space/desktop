@@ -17,6 +17,8 @@ use ora_remote::{
 
 use ora_remote_protocol::{ComputerId, ConnectionId, Epoch, Ready};
 
+use uuid::Uuid;
+
 use super::credential::{self, CredentialStore};
 use crate::clock::SystemClock;
 
@@ -24,7 +26,6 @@ use crate::clock::SystemClock;
 #[derive(Clone)]
 pub(super) struct StoredConnection {
     id: RemoteConnectionId,
-    computer: ComputerId,
     repository: SqliteRemoteConnectionRepository,
     store: Arc<dyn CredentialStore>,
     clock: SystemClock,
@@ -38,14 +39,12 @@ fn failed(error: impl std::fmt::Display) -> RecordError {
 impl StoredConnection {
     pub(super) fn new(
         id: RemoteConnectionId,
-        computer: ComputerId,
         repository: SqliteRemoteConnectionRepository,
         store: Arc<dyn CredentialStore>,
         clock: SystemClock,
     ) -> Self {
         Self {
             id,
-            computer,
             repository,
             store,
             clock,
@@ -58,6 +57,15 @@ impl StoredConnection {
             .find(&self.id)
             .map_err(failed)?
             .ok_or_else(|| RecordError("the connection was deleted".to_owned()))
+    }
+
+    /// The name of this installation towards servers, made up when the first server is told.
+    fn computer(&self) -> Result<ComputerId, RecordError> {
+        let id = self
+            .repository
+            .computer_id(&Uuid::new_v4().to_string())
+            .map_err(failed)?;
+        ComputerId::new(id).map_err(failed)
     }
 
     /// Changes whether the secure store's entry may be used.
@@ -172,7 +180,7 @@ impl ConnectionRecords for StoredConnection {
 
     fn introduction(&self) -> Result<Introduction, RecordError> {
         Ok(Introduction {
-            computer: self.computer.clone(),
+            computer: self.computer()?,
             connection: ConnectionId::new(self.id.as_ref()).map_err(failed)?,
             known_epoch: Epoch::new(self.load()?.known_epoch),
         })

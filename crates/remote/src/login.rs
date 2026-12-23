@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::Duration;
 
 use ora_process::{
@@ -25,7 +25,7 @@ use crate::askpass::wire::{ADDRESS_VARIABLE, TOKEN_VARIABLE};
 use crate::askpass::{AskpassChannel, AskpassProgram};
 use crate::failure::{LoginFailure, UnusableKey};
 use crate::host_key::{HostKey, HostTrust};
-use crate::private_dir::PrivateDirectory;
+use crate::private_dir::{PrivateDirectory, remove_leftovers};
 use crate::secret::Secret;
 use crate::ssh_config::{AttemptTrust, ResolvedConfig};
 use crate::target::{KeySource, LoginMethod, SshTarget};
@@ -36,12 +36,16 @@ const RESOLVE_LIMIT: Duration = Duration::from_secs(10);
 /// How long an attempt may take before the login succeeds, not counting the time a person is
 /// typing. `ssh` itself gives up on an unreachable address after 15 seconds.
 const LOGIN_LIMIT: Duration = Duration::from_secs(45);
+/// Marks the directories of single attempts.
+const DIRECTORY_PREFIX: &str = "ora-ssh-";
 
 /// Starts the system's `ssh` for this computer's connections.
 #[derive(Debug, Clone)]
 pub struct SshClient {
     askpass: AskpassProgram,
     user_config: Option<PathBuf>,
+    /// The first login removes what attempts of a crashed Ora left behind.
+    cleanup: Arc<Once>,
 }
 
 /// One attempt to log in.
@@ -148,6 +152,7 @@ impl SshClient {
         Self {
             askpass,
             user_config: None,
+            cleanup: Arc::new(Once::new()),
         }
     }
 
@@ -183,10 +188,17 @@ impl SshClient {
             Ok(config) => config,
             Err(failure) => return not_started(failure),
         };
-        let askpass = self.askpass.clone();
-        let verified =
-            tokio::task::spawn_blocking(move || askpass.verify().map(Path::to_owned)).await;
-        let askpass = match verified {
+        let (askpass, cleanup) = (self.askpass.clone(), Arc::clone(&self.cleanup));
+        let ready = tokio::task::spawn_blocking(move || {
+            cleanup.call_once(|| {
+                for base in attempt_bases() {
+                    remove_leftovers(&base, DIRECTORY_PREFIX);
+                }
+            });
+            askpass.ready()
+        })
+        .await;
+        let askpass = match ready {
             Ok(Ok(path)) => path,
             Ok(Err(error)) => return not_started(error.into()),
             Err(error) => return not_started(internal(error)),
@@ -428,17 +440,32 @@ impl Attempt {
     }
 }
 
-/// Creates the attempt's directory in the shortest usable place: a Unix socket path may not
-/// exceed about 100 bytes, which a configured temporary directory can use up on its own.
-fn private_directory() -> io::Result<PrivateDirectory> {
+/// Where attempts may keep their files, best place first. A Unix socket path may not exceed about
+/// 100 bytes, which a configured temporary directory can use up on its own.
+fn attempt_bases() -> Vec<PathBuf> {
     const LONGEST_BASE: usize = 70;
     let configured = std::env::temp_dir();
-    let base = if cfg!(unix) && configured.as_os_str().len() > LONGEST_BASE {
-        PathBuf::from("/tmp")
-    } else {
-        configured
-    };
-    PrivateDirectory::create(&base, "ora-ssh-")
+    let mut bases = Vec::new();
+    if cfg!(windows) || configured.as_os_str().len() <= LONGEST_BASE {
+        bases.push(configured);
+    }
+    let system = PathBuf::from("/tmp");
+    if cfg!(unix) && !bases.contains(&system) {
+        bases.push(system);
+    }
+    bases
+}
+
+/// Creates the attempt's directory in the first place that keeps other users out.
+fn private_directory() -> io::Result<PrivateDirectory> {
+    let mut failure = io::Error::other("there is no temporary directory");
+    for base in attempt_bases() {
+        match PrivateDirectory::create(&base, DIRECTORY_PREFIX) {
+            Ok(directory) => return Ok(directory),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
 }
 
 /// Feeds every line `ssh` writes into the transcript for as long as the process lives, so its

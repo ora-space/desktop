@@ -28,8 +28,8 @@ fn client(base: &Path, config: &str) -> SshClient {
     let config_path = home.join("config");
     std::fs::write(&config_path, config).expect("write the configuration");
     let program = std::fs::read(env!("CARGO_BIN_EXE_ora-askpass")).expect("read the program");
-    let askpass = AskpassProgram::install(&program, &[home]).expect("install the program");
-    SshClient::new(askpass).with_user_config(config_path)
+    // Ora carries the program for as long as it runs.
+    SshClient::new(AskpassProgram::new(program.leak(), vec![home])).with_user_config(config_path)
 }
 
 /// Creates `path` unless it exists, writable by this user only whatever the umask says.

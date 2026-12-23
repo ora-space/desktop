@@ -32,7 +32,7 @@ use ora_remote::{
     Answer, ConnectFailure, Connection, ConnectionStatus, HelperLink, HelperPackages, LoginFailure,
     LoginStep, Records as _, Secret, SshAddress, SshClient, Timing,
 };
-use ora_remote_protocol::{ComputerId, Ping};
+use ora_remote_protocol::Ping;
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
@@ -63,7 +63,6 @@ pub struct RemoteConnections(Arc<Inner>);
 
 struct Inner {
     repository: SqliteRemoteConnectionRepository,
-    computer: ComputerId,
     store: Arc<dyn CredentialStore>,
     client: SshClient,
     packages: Arc<HelperPackages>,
@@ -102,20 +101,15 @@ fn not_found() -> BackendError {
 }
 
 impl RemoteConnections {
+    /// Reads and writes nothing, so trouble with the saved connections shows where they are used
+    /// and never keeps Ora from starting.
     pub(crate) fn open(
         pool: RepositoryPool,
         events: AppEventPublisher,
         setup: RemoteConnectionSetup,
-    ) -> Result<Self, BackendError> {
-        let repository = SqliteRemoteConnectionRepository::new(pool);
-        let computer = repository
-            .computer_id(&Uuid::new_v4().to_string())
-            .map_err(storage_failed)?;
-        let computer = ComputerId::new(computer)
-            .map_err(|error| BackendError::internal("this computer's id is unusable", error))?;
-        Ok(Self(Arc::new(Inner {
-            repository,
-            computer,
+    ) -> Self {
+        Self(Arc::new(Inner {
+            repository: SqliteRemoteConnectionRepository::new(pool),
             store: setup.credential_store,
             client: setup.client,
             packages: Arc::new(setup.packages),
@@ -123,7 +117,7 @@ impl RemoteConnections {
             clock: SystemClock,
             events,
             active: Mutex::default(),
-        })))
+        }))
     }
 
     /// Removes secrets that were taken out of use but could not be removed at the time.
@@ -490,7 +484,6 @@ impl Inner {
     fn records(&self, id: &RemoteConnectionId) -> StoredConnection {
         StoredConnection::new(
             id.clone(),
-            self.computer.clone(),
             self.repository.clone(),
             Arc::clone(&self.store),
             self.clock,

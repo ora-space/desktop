@@ -29,8 +29,6 @@ pub enum DesktopBootstrapError {
     Update(#[source] crate::update::UpdateError),
     #[error("failed to schedule automatic marketplace synchronization")]
     MarketplaceSync(#[source] ora_scheduler::SchedulerError),
-    #[error("failed to open the saved SSH connections")]
-    RemoteConnections(#[source] Box<BackendError>),
 }
 
 impl From<BackendBootstrapError> for DesktopBootstrapError {

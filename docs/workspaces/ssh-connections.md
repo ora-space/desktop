@@ -24,8 +24,10 @@ interface (`SSH_CONNECTIONS_AVAILABLE`) until projects on a server can be opened
   check, the login method and the chosen key. A configured jump host or proxy command is refused
   before anything is contacted.
 - `ssh` asks through `ora-askpass`. Ora carries that program inside itself, writes it to a private
-  directory at startup, and checks it before every login. It reaches Ora through a channel only
-  the current user can open. A secret never appears in arguments, environment variables or files.
+  directory at the first login, and checks it before every login. Starting Ora writes and starts
+  nothing for SSH. The first login also removes private directories a crashed Ora left behind. The
+  program reaches Ora through a channel only the current user can open. A secret never appears in
+  arguments, environment variables or files.
 - A first login shows the fingerprint. The confirmed host key is stored with the connection, and a
   different one ends every later login before a secret is sent. There is no way to ignore that.
 - A password, or the passphrase of a chosen key file, is stored in the secure store only when the

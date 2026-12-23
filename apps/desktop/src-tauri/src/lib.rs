@@ -318,8 +318,7 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
     )
     .map_err(DesktopBootstrapError::MarketplaceSync)?;
     let cloud_connection = cloud_connection::start(app.clone(), backend.settings().clone());
-    let remote_connections = remote_connection::open(&backend, &app_data_directory)
-        .map_err(|error| DesktopBootstrapError::RemoteConnections(Box::new(error)))?;
+    let remote_connections = remote_connection::open(&backend, &app_data_directory);
     let runtime_log_level = RuntimeLogLevelManager::new(
         level_control,
         backend.settings().preferred_log_level_store(),
