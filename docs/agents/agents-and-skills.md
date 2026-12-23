@@ -149,7 +149,8 @@ into any Workspace:
   sent as plain text.
 - For a project on a server the catalog holds ids, names and descriptions but no local path, and
   changes are found by id. The Agent loads a Skill by its id with a tool, and the readable roots below
-  are not passed. See [Tools for projects on a server](remote-tools.md#skills).
+  are not passed. A Skill picked from the `/` menu likewise goes as its id with the name of the tool.
+  See [Tools for projects on a server](remote-tools.md#skills).
 - When an agent advertises `sessionCapabilities.additionalDirectories`, `session/new` and
   `session/load` also pass the two readable storage roots plus `_meta["ora/skillDirectories"]`.
 - A workflow Agent node's Skill bindings freeze only `{ node_id, skill_id, invocation_name }` and
