@@ -37,7 +37,8 @@ const ITEM_CLASS =
 
 /**
  * Compact plus on a Workspace row: ordinary task, optional worktree task, or workflow run.
- * The worktree task is left out for a project whose folder is not a Git repository.
+ * The worktree task is left out for a project whose folder is not a Git repository. A project on
+ * a server offers only the ordinary task: neither worktrees nor workflows run there yet.
  *
  * The first panel is a Popover. Workflow templates open as a second floating
  * panel to the right and list only workflows that already have a published
@@ -56,7 +57,9 @@ export function SidebarCreateMenu({
   // A worktree task branches the project's folder with Git, so a plain folder cannot offer it.
   const gitAvailability = useWorkspaceGitAvailability({ workspaceId });
   const offersWorktreeTask =
-    scope === "project" && gitAvailability !== "notRepository";
+    scope === "project" &&
+    (gitAvailability === "available" || gitAvailability === "checking");
+  const offersWorkflow = gitAvailability !== "onServer";
   const uninstalledSources = useUninstalledWorkflowSources(libraryQuery.data);
   const pluginDisplayName = usePluginDisplayName(
     (libraryQuery.data ?? []).some(
@@ -177,141 +180,145 @@ export function SidebarCreateMenu({
             {t("sidebar.newTask")}
           </button>
         )}
-        <Popover
-          open={workflowOpen}
-          onOpenChange={(open, details) => {
-            // Hover already opened the panel. The click that follows would
-            // otherwise toggle it shut via the trigger or an outside-press
-            // on that same button (the popup is portaled beside it).
-            if (
-              !open &&
-              (details.reason === "trigger-press" ||
-                details.reason === "outside-press")
-            ) {
-              return;
-            }
-            setWorkflowOpen(open);
-          }}
-        >
-          <PopoverTrigger
-            render={
-              <button
-                type="button"
-                className={ITEM_CLASS}
-                disabled={workspaceId === null}
-                aria-haspopup="true"
-                aria-expanded={workflowOpen}
-                onMouseEnter={() => setWorkflowOpen(true)}
-                onPointerDown={(event) => {
-                  // Hover already opened the panel; the click that follows
-                  // must not toggle it shut through Popover's trigger.
-                  event.preventDefault();
-                  setWorkflowOpen(true);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key !== "ArrowRight" && event.key !== "Enter") {
-                    return;
-                  }
-                  event.preventDefault();
-                  if (workflowOpen) {
-                    workflowSearchRef.current?.focus();
-                    return;
-                  }
-                  focusWorkflowSearch.current = true;
-                  setWorkflowOpen(true);
-                }}
-              />
-            }
+        {offersWorkflow && (
+          <Popover
+            open={workflowOpen}
+            onOpenChange={(open, details) => {
+              // Hover already opened the panel. The click that follows would
+              // otherwise toggle it shut via the trigger or an outside-press
+              // on that same button (the popup is portaled beside it).
+              if (
+                !open &&
+                (details.reason === "trigger-press" ||
+                  details.reason === "outside-press")
+              ) {
+                return;
+              }
+              setWorkflowOpen(open);
+            }}
           >
-            <IconRoute className="size-4" />
-            {t("sidebar.newWorkflow")}
-            <IconChevronRight className="ml-auto size-3.5 opacity-50" />
-          </PopoverTrigger>
-          <PopoverContent
-            align="start"
-            side="right"
-            alignOffset={-4}
-            sideOffset={6}
-            className="w-max min-w-56 max-w-80 gap-1 p-1"
-          >
-            <div className="relative">
-              <IconSearch className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                ref={workflowSearchRef}
-                value={templateQuery}
-                onChange={(event) => setTemplateQuery(event.target.value)}
-                placeholder={t("sidebar.searchWorkflows")}
-                aria-label={t("sidebar.searchWorkflows")}
-                className="h-7 min-w-0 border-transparent bg-muted/50 pl-7 text-xs shadow-none"
-                onKeyDown={(event) => event.stopPropagation()}
-                onClick={(event) => event.stopPropagation()}
-              />
-            </div>
-            <div className="scrollbar-hide max-h-52 overflow-y-auto">
-              {libraryQuery.isPending && (
-                <p className="px-2 py-2 text-xs text-muted-foreground">
-                  {t("sidebar.loading")}
-                </p>
-              )}
-              {!libraryQuery.isPending && visibleWorkflows.length === 0 && (
-                <p className="px-2 py-2 text-xs text-muted-foreground">
-                  {t("sidebar.noWorkflows")}
-                </p>
-              )}
-              {visibleWorkflows.map((workflow) => {
-                const sourceUninstalled = uninstalledSources.has(workflow.id);
-                const titleParts = [workflow.name];
-                if (workflow.publishedVersion != null) {
-                  titleParts.push(workflow.publishedVersion);
-                }
-                if (workflow.sourcePluginId !== null) {
-                  titleParts.push(
-                    t("sidebar.workflowSourcePlugin", {
-                      name: pluginDisplayName(workflow.sourcePluginId),
-                    }),
+            <PopoverTrigger
+              render={
+                <button
+                  type="button"
+                  className={ITEM_CLASS}
+                  disabled={workspaceId === null}
+                  aria-haspopup="true"
+                  aria-expanded={workflowOpen}
+                  onMouseEnter={() => setWorkflowOpen(true)}
+                  onPointerDown={(event) => {
+                    // Hover already opened the panel; the click that follows
+                    // must not toggle it shut through Popover's trigger.
+                    event.preventDefault();
+                    setWorkflowOpen(true);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "ArrowRight" && event.key !== "Enter") {
+                      return;
+                    }
+                    event.preventDefault();
+                    if (workflowOpen) {
+                      workflowSearchRef.current?.focus();
+                      return;
+                    }
+                    focusWorkflowSearch.current = true;
+                    setWorkflowOpen(true);
+                  }}
+                />
+              }
+            >
+              <IconRoute className="size-4" />
+              {t("sidebar.newWorkflow")}
+              <IconChevronRight className="ml-auto size-3.5 opacity-50" />
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              side="right"
+              alignOffset={-4}
+              sideOffset={6}
+              className="w-max min-w-56 max-w-80 gap-1 p-1"
+            >
+              <div className="relative">
+                <IconSearch className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  ref={workflowSearchRef}
+                  value={templateQuery}
+                  onChange={(event) => setTemplateQuery(event.target.value)}
+                  placeholder={t("sidebar.searchWorkflows")}
+                  aria-label={t("sidebar.searchWorkflows")}
+                  className="h-7 min-w-0 border-transparent bg-muted/50 pl-7 text-xs shadow-none"
+                  onKeyDown={(event) => event.stopPropagation()}
+                  onClick={(event) => event.stopPropagation()}
+                />
+              </div>
+              <div className="scrollbar-hide max-h-52 overflow-y-auto">
+                {libraryQuery.isPending && (
+                  <p className="px-2 py-2 text-xs text-muted-foreground">
+                    {t("sidebar.loading")}
+                  </p>
+                )}
+                {!libraryQuery.isPending && visibleWorkflows.length === 0 && (
+                  <p className="px-2 py-2 text-xs text-muted-foreground">
+                    {t("sidebar.noWorkflows")}
+                  </p>
+                )}
+                {visibleWorkflows.map((workflow) => {
+                  const sourceUninstalled = uninstalledSources.has(workflow.id);
+                  const titleParts = [workflow.name];
+                  if (workflow.publishedVersion != null) {
+                    titleParts.push(workflow.publishedVersion);
+                  }
+                  if (workflow.sourcePluginId !== null) {
+                    titleParts.push(
+                      t("sidebar.workflowSourcePlugin", {
+                        name: pluginDisplayName(workflow.sourcePluginId),
+                      }),
+                    );
+                  }
+                  if (sourceUninstalled) {
+                    titleParts.push(
+                      t("sidebar.workflowSourcePluginUninstalled"),
+                    );
+                  }
+                  return (
+                    <button
+                      key={workflow.id}
+                      type="button"
+                      title={titleParts.join(" · ")}
+                      className={`${ITEM_CLASS} min-w-0`}
+                      onClick={() => {
+                        if (workspaceId === null) return;
+                        closeAll();
+                        setDialog({
+                          kind: "runWorkflow",
+                          projectId,
+                          workspaceId,
+                          ...(taskId !== undefined ? { taskId } : {}),
+                          workflowId: workflow.id,
+                          workflowName: workflow.name,
+                        });
+                      }}
+                    >
+                      <span className="min-w-0 flex-1 truncate">
+                        {workflow.name}
+                      </span>
+                      {sourceUninstalled && (
+                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
+                          {t("sidebar.workflowSourcePluginUninstalled")}
+                        </span>
+                      )}
+                      {workflow.publishedVersion != null && (
+                        <span className="max-w-16 shrink truncate text-[10px] text-muted-foreground">
+                          {workflow.publishedVersion}
+                        </span>
+                      )}
+                    </button>
                   );
-                }
-                if (sourceUninstalled) {
-                  titleParts.push(t("sidebar.workflowSourcePluginUninstalled"));
-                }
-                return (
-                  <button
-                    key={workflow.id}
-                    type="button"
-                    title={titleParts.join(" · ")}
-                    className={`${ITEM_CLASS} min-w-0`}
-                    onClick={() => {
-                      if (workspaceId === null) return;
-                      closeAll();
-                      setDialog({
-                        kind: "runWorkflow",
-                        projectId,
-                        workspaceId,
-                        ...(taskId !== undefined ? { taskId } : {}),
-                        workflowId: workflow.id,
-                        workflowName: workflow.name,
-                      });
-                    }}
-                  >
-                    <span className="min-w-0 flex-1 truncate">
-                      {workflow.name}
-                    </span>
-                    {sourceUninstalled && (
-                      <span className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
-                        {t("sidebar.workflowSourcePluginUninstalled")}
-                      </span>
-                    )}
-                    {workflow.publishedVersion != null && (
-                      <span className="max-w-16 shrink truncate text-[10px] text-muted-foreground">
-                        {workflow.publishedVersion}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </PopoverContent>
-        </Popover>
+                })}
+              </div>
+            </PopoverContent>
+          </Popover>
+        )}
       </PopoverContent>
     </Popover>
   );

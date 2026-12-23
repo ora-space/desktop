@@ -1,8 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useOptionalPlatform } from "../../platform";
 import { workspaceKeys } from "../data/workspace";
+import { remoteLocation } from "./use-remote-workspace";
+import { useWorkspaces } from "./use-workspaces";
 
-/** Resolves a Workspace's local execution directory through the injected host adapter. */
+/**
+ * Resolves a Workspace's local execution directory through the injected host adapter.
+ *
+ * A Workspace on a server has none and the host refuses; `useWorkspaceRoot` covers both.
+ */
 export function useWorkspaceCwd(workspaceId: string | undefined) {
   const platform = useOptionalPlatform();
   return useQuery({
@@ -18,4 +24,31 @@ export function useWorkspaceCwd(workspaceId: string | undefined) {
     enabled: workspaceId !== undefined && platform !== null,
     retry: false,
   });
+}
+
+/**
+ * The absolute project directory that paths in chats and in the file panel are relative to.
+ *
+ * For a project on a server this is the directory there. It only relates paths to each other and
+ * must never be opened on this computer.
+ */
+export function useWorkspaceRoot(workspaceId: string | undefined): {
+  root: string | undefined;
+  /** True while no root is known, also after the host failed to resolve one. */
+  isUnresolved: boolean;
+  /** The directory is on a server: its paths are case-sensitive and nothing here can open them. */
+  onServer: boolean;
+} {
+  const { data: workspaces } = useWorkspaces();
+  const location = remoteLocation(
+    workspaces?.find((workspace) => workspace.id === workspaceId),
+  );
+  // A local project does not wait for the list; for one on a server the host just refuses.
+  const cwd = useWorkspaceCwd(location === null ? workspaceId : undefined);
+  const root = location?.path ?? cwd.data;
+  return {
+    root,
+    isUnresolved: root === undefined,
+    onServer: location !== null,
+  };
 }

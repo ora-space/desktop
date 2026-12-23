@@ -23,6 +23,7 @@ import {
 import type { ComponentType } from "react";
 import { usePlatform } from "../../platform";
 import type { LocationTarget } from "../../platform";
+import { useRemoteWorkspace } from "../../state/hooks/use-remote-workspace";
 import {
   useLocationActionsStore,
   type DefaultLocationTarget,
@@ -69,6 +70,7 @@ interface LocationActionsButtonProps {
  * the chevron half opens a menu to switch it. Choosing an opener both runs it and makes
  * it the new default. "Copy Path" is a menu-only action that never becomes the default.
  *
+ * A project on a server has nothing to open on this computer, so only copying its path is left.
  */
 export function LocationActionsButton({
   workspaceId,
@@ -83,12 +85,14 @@ export function LocationActionsButton({
 
   const hasTarget = Boolean(workspaceId) || Boolean(taskId);
   const DefaultIcon = OPENER_ICONS[defaultTarget];
+  const remote = useRemoteWorkspace(workspaceId);
 
   /**
    * Resolves the absolute path to act on through the owning Workspace or task.
    * Returns null when no execution context is selected or its location is unavailable.
    */
   const resolvePath = async (): Promise<string | null> => {
+    if (remote !== null) return remote.path;
     if (workspaceId) {
       try {
         return await locationActions.resolveWorkspaceCwd(workspaceId);
@@ -141,6 +145,28 @@ export function LocationActionsButton({
     setDefaultTarget(target);
     void openWith(target);
   };
+
+  if (remote !== null) {
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={t("locationActions.copyServerPath")}
+              className="size-8 rounded-md border border-border/60 text-muted-foreground hover:text-foreground"
+              onClick={() => void copyPath()}
+            />
+          }
+        >
+          <IconCopy className="size-4" />
+        </TooltipTrigger>
+        <TooltipContent>{t("locationActions.copyServerPath")}</TooltipContent>
+      </Tooltip>
+    );
+  }
 
   return (
     <div

@@ -70,6 +70,8 @@ export type WorkspaceReviewContext =
 interface WorkspaceReviewLayoutProps {
   context: WorkspaceReviewContext;
   children: ReactNode;
+  /** The files are on a server, where changes cannot be shown. */
+  onServer?: boolean;
   /** Fires when the side/expanded review panel opens or closes (not on expand-only). */
   onOpenChange?: (open: boolean) => void;
   /** Keeps stateful workspace children mounted while the review panel opens. */
@@ -82,6 +84,7 @@ type ReviewPanel = "changes" | "files" | "surface";
 export function WorkspaceReviewLayout({
   context,
   children,
+  onServer = false,
   onOpenChange,
   preserveWorkspaceOnReviewOpen = false,
 }: WorkspaceReviewLayoutProps) {
@@ -438,6 +441,11 @@ export function WorkspaceReviewLayout({
   const openDiff = useCallback(
     (path: string, location?: FileNavigationLocation) => {
       if (context.kind === "none") return;
+      if (onServer) {
+        // Changes are not available there; the file still shows what the edit left behind.
+        openWorkspaceFile(path, location);
+        return;
+      }
       fileRequestSequence.current += 1;
       setFileRequest({
         path,
@@ -454,7 +462,14 @@ export function WorkspaceReviewLayout({
       // A close slide may still be in flight; switch it back to opening.
       if (panelAnimationRef.current !== null) slidePanelOpen();
     },
-    [context.kind, releaseSurface, setReviewOpen, slidePanelOpen],
+    [
+      context.kind,
+      onServer,
+      openWorkspaceFile,
+      releaseSurface,
+      setReviewOpen,
+      slidePanelOpen,
+    ],
   );
 
   // The panel mounts collapsed, so opening (or re-opening after a context switch)

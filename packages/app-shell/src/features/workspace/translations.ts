@@ -79,6 +79,10 @@ export const workspaceTranslations = {
     "delete.title": "删除“{{name}}”？",
     "delete.projectDescription":
       "该项目下所有任务的数据、会话记录、Git 工作树及 ora/* 分支都将被删除。工作树中未提交的修改和仅存在于这些分支上的提交将永久丢失，此操作无法撤销。",
+    "delete.remoteProjectDescription":
+      "该项目下所有会话记录都将被删除，此操作无法撤销。服务器上的项目文件（{{path}}）不会删除。",
+    "delete.keptAgentDirectory":
+      "项目已删除。Agent 在这台电脑上留下了一些文件，没有删除，位置如下。不需要的话可以自己删掉。",
     "delete.taskDescription":
       "该任务的会话记录、Git 工作树及其 ora/* 分支将被删除。未提交的修改和仅存在于该分支的提交将永久丢失，此操作无法撤销。",
     "delete.directTaskDescription":
@@ -104,6 +108,7 @@ export const workspaceTranslations = {
     "locationActions.menu": "选择打开方式",
     "locationActions.openWith": "用 {{app}} 打开",
     "locationActions.copyPath": "复制路径",
+    "locationActions.copyServerPath": "复制服务器上的路径",
     "locationActions.explorer": "文件管理器",
     "locationActions.terminal": "终端",
     "locationActions.vscode": "VS Code",
@@ -258,6 +263,10 @@ export const workspaceTranslations = {
     "delete.title": "Delete “{{name}}”?",
     "delete.projectDescription":
       "All task data, session history, Git worktrees, and ora/* branches in this project will be deleted. Uncommitted changes and commits that exist only on those branches will be permanently lost. This cannot be undone.",
+    "delete.remoteProjectDescription":
+      "All session history in this project will be deleted. This cannot be undone. The project files on the server ({{path}}) are not deleted.",
+    "delete.keptAgentDirectory":
+      "Project deleted. The agent left some files on this computer. They were kept at this location; delete them yourself if you do not need them.",
     "delete.taskDescription":
       "This task's session history, Git worktree, and its ora/* branch will be deleted. Uncommitted changes and commits that exist only on that branch will be permanently lost. This cannot be undone.",
     "delete.directTaskDescription":
@@ -287,6 +296,7 @@ export const workspaceTranslations = {
     "locationActions.menu": "Choose how to open",
     "locationActions.openWith": "Open in {{app}}",
     "locationActions.copyPath": "Copy Path",
+    "locationActions.copyServerPath": "Copy path on the server",
     "locationActions.explorer": "File Manager",
     "locationActions.terminal": "Terminal",
     "locationActions.vscode": "VS Code",

@@ -44,7 +44,10 @@ import {
 } from "../../state/hooks/use-workspace-diff";
 import { useWorkspaceStatus } from "../../state/hooks/use-workspace-status";
 import { useWorkspaceGitAvailability } from "../../state/hooks/use-workspace-git";
-import { TaskDiffNotGitState } from "./task-diff-not-git";
+import {
+  TaskDiffNotGitState,
+  TaskDiffOnServerState,
+} from "./task-diff-not-git";
 import { TaskDiffLargeChanges } from "./task-diff-large-changes";
 import { DiffLoadingState, DiffMessage } from "./task-diff-states";
 import {
@@ -382,7 +385,8 @@ export function TaskDiffView({
     !parseDeferred &&
     (requestedFilePath !== undefined ||
       diffQuery.error === null ||
-      gitAvailability === "notRepository");
+      gitAvailability === "notRepository" ||
+      gitAvailability === "onServer");
   if (
     fileRequest !== undefined &&
     canApplyFileRequest &&
@@ -706,6 +710,9 @@ export function TaskDiffView({
 
   if (gitAvailability === "notRepository") {
     return <TaskDiffNotGitState toolbar={toolbar} />;
+  }
+  if (gitAvailability === "onServer") {
+    return <TaskDiffOnServerState toolbar={toolbar} />;
   }
 
   const blockingError =

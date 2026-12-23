@@ -22,7 +22,7 @@ import {
 import { useConversationNavigation } from "./conversation-navigation";
 import type { ChatModelChange, ChatTurn } from "@ora/chat";
 import { useTaskWorkspace } from "../../state/hooks/use-task-workspace";
-import { useWorkspaceCwd } from "../../state/hooks/use-workspace-cwd";
+import { useWorkspaceRoot } from "../../state/hooks/use-workspace-cwd";
 import {
   collectCumulativeArtifactIndices,
   type TurnArtifactCacheEntry,
@@ -75,10 +75,10 @@ export function MessageList({
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const workspaceQuery = useTaskWorkspace(taskId);
-  const workspaceCwdQuery = useWorkspaceCwd(
+  const { root: workspaceRoot, onServer } = useWorkspaceRoot(
     taskId === undefined ? workspaceId : undefined,
   );
-  const cwd = workspaceQuery.data?.rootPath ?? workspaceCwdQuery.data ?? null;
+  const cwd = workspaceQuery.data?.rootPath ?? workspaceRoot ?? null;
   const parkedSelectionTextRef = useRef("");
   /** Select All must survive menu close: Base UI restores focus and drops the range. */
   const restoreSelectAllRef = useRef(false);
@@ -100,10 +100,10 @@ export function MessageList({
       return { index: artifactIndex, taskId, cwd };
     }
     if (projectId !== undefined) {
-      return { index: artifactIndex, cwd };
+      return { index: artifactIndex, cwd, onServer };
     }
     return null;
-  }, [artifactIndex, cwd, projectId, taskId]);
+  }, [artifactIndex, cwd, onServer, projectId, taskId]);
   const lastTurn = turns.at(-1);
   const lastAnchorId =
     lastTurn === undefined
@@ -237,11 +237,11 @@ export function MessageList({
         return { index: turnIndexValue, taskId, cwd };
       }
       if (projectId !== undefined) {
-        return { index: turnIndexValue, cwd };
+        return { index: turnIndexValue, cwd, onServer };
       }
       return null;
     },
-    [artifactIndices, cwd, projectId, taskId],
+    [artifactIndices, cwd, onServer, projectId, taskId],
   );
 
   const renderedRows = windowed
