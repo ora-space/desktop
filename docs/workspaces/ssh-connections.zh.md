@@ -35,6 +35,11 @@
 密码后，服务器没说对错就断开，重连也会停止，转为 `Failed`（`PasswordUnjudged`），因为服务器可能会锁住账号。密码仍然保存着；
 登录成功一次就重新计数。`LoginFailure` 和 `PreparationFailure` 说明是哪一步、什么原因，因此服务器上的问题不会被报成密码错误。
 
+`ConnectionStatus` 还说明状态背后是不是用户。用户发起或中途加入的连接正在进行时，以及由它连上之后，`by_person` 为真。连接开始
+等用户、不再等用户时，`person_turns` 都会变化，用户发起的连接过程也算在内。因此，把失败之前的值与恢复到 `Connected` 之后的值
+比较，就知道连接是不是自己恢复的，即使中间的状态短到没人看见。修改地址没有成功、连回原地址算自动进行。
+`RemoteConnections::status` 只订阅状态，不会开始连接。
+
 状态、等待回答的问题或保存的内容变化时，后端发布 `AppEvent::RemoteConnectionChanged`，界面随后重新读取列表。
 
 ## 修改和删除

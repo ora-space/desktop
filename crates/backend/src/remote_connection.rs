@@ -33,7 +33,7 @@ use ora_remote::{
     LoginStep, Records as _, Secret, SshAddress, SshClient, Timing,
 };
 use ora_remote_protocol::Ping;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use uuid::Uuid;
 
 pub use credential::{CredentialStore, CredentialStoreError};
@@ -279,6 +279,16 @@ impl RemoteConnections {
     pub fn link(&self, id: &RemoteConnectionId) -> Option<HelperLink> {
         let active = self.lock_active().get(id).cloned()?;
         active.connection.link()
+    }
+
+    /// What the connection is doing, now and from now on, without starting anything. The channel
+    /// closes when the connection is deleted.
+    pub async fn status(
+        &self,
+        id: &RemoteConnectionId,
+    ) -> Result<watch::Receiver<ConnectionStatus>, BackendError> {
+        self.find(id).await?;
+        Ok(self.active(id).connection.subscribe())
     }
 
     /// Goes through a real connection and reports every step. One that is up is only asked for a

@@ -16,8 +16,8 @@ use ora_domain::{
     AuditFields, Project, ProjectId, RemoteConnectionId, RemoteCredential, WorkspaceLocation,
 };
 use ora_remote::{
-    Answer, Answers as _, AskpassProgram, HelperPackages, Question, QuestionKind, Secret,
-    SshClient, Timing,
+    Answer, Answers as _, AskpassProgram, ConnectionState, ConnectionStatus, HelperPackages,
+    Question, QuestionKind, Secret, SshClient, Timing,
 };
 use pretty_assertions::assert_eq;
 
@@ -332,6 +332,29 @@ async fn deleting_leaves_no_secret_behind() {
         .await
         .expect("clean up");
     assert!(!fixture.is_stored(&second));
+}
+
+/// Looking at a connection starts nothing, and whoever looks learns that it was deleted.
+#[tokio::test]
+async fn status_can_be_followed() {
+    let fixture = Fixture::new();
+    let id = RemoteConnectionId::new(fixture.create().await);
+    let mut status = fixture.connections.status(&id).await.expect("status");
+    assert_eq!(*status.borrow(), ConnectionStatus::default());
+    fixture.connections.open_for_use(&id).await.expect("open");
+    let failed = status
+        .wait_for(|status| matches!(status.state, ConnectionState::Failed(_)))
+        .await
+        .expect("the connection exists")
+        .clone();
+    assert!(!failed.by_person && failed.person_turns > 0);
+    fixture
+        .connections
+        .delete(id.as_ref())
+        .await
+        .expect("delete");
+    while status.changed().await.is_ok() {}
+    assert!(fixture.connections.status(&id).await.is_err());
 }
 
 /// The question is part of the connection for as long as it is open.

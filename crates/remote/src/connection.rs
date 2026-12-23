@@ -368,6 +368,7 @@ impl<R: ConnectionRecords, A: Answers + Clone + 'static> Worker<R, A> {
             Phase::Attempting { waiters, .. } => {
                 // An attempt nobody was watching may ask from now on.
                 lock(&self.person).get_or_insert(answers);
+                self.board.join();
                 waiters.push(Waiter::Connect(done));
             }
             Phase::Pausing { .. } => {
@@ -401,9 +402,8 @@ impl<R: ConnectionRecords, A: Answers + Clone + 'static> Worker<R, A> {
 
     /// Starts an attempt at the stored address or at `address`.
     fn start(&mut self, purpose: Purpose, address: Option<SshAddress>, waiters: Vec<Waiter>) {
-        if purpose == Purpose::Connect {
-            self.board.set(ConnectionState::Connecting);
-        }
+        let by_person = lock(&self.person).is_some();
+        self.board.begin(by_person, purpose == Purpose::Connect);
         let (client, packages, timing) =
             (self.client.clone(), Arc::clone(&self.packages), self.timing);
         let (keeper, board) = (self.keeper.clone(), self.board.clone());

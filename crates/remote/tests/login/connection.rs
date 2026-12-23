@@ -1,13 +1,14 @@
 //! Whole connections: one login that prepares the server, restoring a lost line, and moving to
 //! another address.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ora_remote::{
-    AddressKept, Answer, ConnectFailure, Connection, ConnectionState, HelperPackage,
-    HelperPackages, LoginDemand, LoginFailure, LoginStep, PreparationFailure, RejectedAnswer,
-    SshAddress, Timing, UnreachableReason,
+    AddressKept, Answer, ConnectFailure, Connection, ConnectionState, ConnectionStatus,
+    HelperPackage, HelperPackages, LoginDemand, LoginFailure, LoginStep, PreparationFailure,
+    RejectedAnswer, SshAddress, Timing, UnreachableReason,
 };
 use ora_remote_protocol::{Epoch, LogoutCleanup, Ping};
 use pretty_assertions::assert_eq;
@@ -33,7 +34,7 @@ struct Setup {
     network: Network,
     memory: Arc<Memory>,
     connection: Connection<Shared>,
-    _base: TempDir,
+    base: TempDir,
 }
 
 impl Setup {
@@ -48,21 +49,14 @@ impl Setup {
             state.host = Some("127.0.0.1".to_owned());
             state.port = Some(network.address.port());
         }
-        let program: Vec<u8> = (0..=255_u8).cycle().take(700_000).collect();
-        let packages = HelperPackages::from_iter([HelperPackage::new("x86_64", "1", program)]);
-        let connection = Connection::new(
-            client(base.path(), ""),
-            Arc::new(packages),
-            TIMING,
-            Arc::clone(&memory),
-        );
+        let connection = connection(base.path(), &memory);
         Self {
             helper,
             server,
             network,
             memory,
             connection,
-            _base: base,
+            base,
         }
     }
 
@@ -75,6 +69,10 @@ impl Setup {
     }
 
     async fn reaches(&self, wanted: impl Fn(&ConnectionState) -> bool) -> ConnectionState {
+        self.status_when(wanted).await.state
+    }
+
+    async fn status_when(&self, wanted: impl Fn(&ConnectionState) -> bool) -> ConnectionStatus {
         let mut status = self.connection.subscribe();
         let reached = tokio::time::timeout(
             Duration::from_secs(20),
@@ -82,7 +80,7 @@ impl Setup {
         )
         .await;
         match reached {
-            Ok(status) => status.expect("the connection exists").state.clone(),
+            Ok(status) => status.expect("the connection exists").clone(),
             Err(_) => panic!("stuck in {:?}", self.connection.status()),
         }
     }
@@ -110,6 +108,18 @@ impl Setup {
             None => false,
         }
     }
+}
+
+/// A connection as it is when Ora has just started.
+fn connection(base: &Path, memory: &Arc<Memory>) -> Connection<Shared> {
+    let program: Vec<u8> = (0..=255_u8).cycle().take(700_000).collect();
+    let packages = HelperPackages::from_iter([HelperPackage::new("x86_64", "1", program)]);
+    Connection::new(
+        client(base, ""),
+        Arc::new(packages),
+        TIMING,
+        Arc::clone(memory),
+    )
 }
 
 fn person(replies: impl IntoIterator<Item = Answer>) -> Shared {
@@ -194,6 +204,7 @@ async fn restoring_never_interrupts_the_person() {
         .connect(first.clone())
         .await
         .expect("connect");
+    let up = setup.connection.status();
     setup.network.cut();
     setup.reaches(reconnecting).await;
     setup.network.restore();
@@ -202,6 +213,9 @@ async fn restoring_never_interrupts_the_person() {
         .await;
     assert_eq!(state, ConnectionState::LoginRequired(LoginDemand::Input));
     assert_eq!(first.0.asked(), ["host key", "password"]);
+    let waiting = setup.connection.status();
+    assert!(!waiting.by_person);
+    assert_ne!(waiting.person_turns, up.person_turns);
 
     // Opening a project does not even try, the click on "log in" does.
     setup.opening_changes_nothing().await;
@@ -440,6 +454,97 @@ async fn corrected_address_still_leads_back() {
     );
     setup.reaches(connected).await;
     assert!(setup.is_up().await);
+}
+
+/// Whoever waits for a connection can tell whether it came back without the person, however short
+/// their part was.
+#[tokio::test(flavor = "multi_thread")]
+async fn tells_whether_the_person_had_a_part_in_it() {
+    let mut setup = Setup::remembered([Behavior::Ready]).await;
+    let by_hand = setup.connection.status();
+    assert!(by_hand.by_person && by_hand.person_turns > 0);
+
+    // Lost and restored: nobody was needed.
+    setup.interrupt().await;
+    let restored = setup.status_when(connected).await;
+    assert_eq!(
+        (restored.by_person, restored.person_turns),
+        (false, by_hand.person_turns)
+    );
+
+    // The person disconnects, and opening another project connects.
+    setup.connection.disconnect().await;
+    let disconnected = setup.connection.status();
+    setup.connection.open();
+    let reopened = setup.status_when(connected).await;
+    assert!(!reopened.by_person);
+    assert_ne!(disconnected.person_turns, restored.person_turns);
+    assert_ne!(reopened.person_turns, restored.person_turns);
+    assert_ne!(reopened.person_turns, disconnected.person_turns);
+
+    // The person tries again while the line is being restored.
+    setup.network.cut();
+    setup.reaches(reconnecting).await;
+    let retry = setup.connection.connect(person([]));
+    let (_, joined) = tokio::join!(retry, async {
+        let mut status = setup.connection.subscribe();
+        let joined = status.wait_for(|status| status.by_person).await;
+        joined.expect("the connection exists").clone()
+    });
+    assert!(reconnecting(&joined.state));
+    assert_ne!(joined.person_turns, reopened.person_turns);
+    setup.network.restore();
+    let retried = setup.status_when(connected).await;
+    assert_ne!(retried.person_turns, reopened.person_turns);
+
+    // After a restart, opening a project connects without the person.
+    setup.connection.disconnect().await;
+    setup.connection = connection(setup.base.path(), &setup.memory);
+    assert_eq!(setup.connection.status(), ConnectionStatus::default());
+    setup.connection.open();
+    let opened = setup.status_when(connected).await;
+    assert_eq!((opened.by_person, opened.person_turns), (false, 0));
+}
+
+/// A change of the address is the person's doing until it has failed. Going back is not, but who
+/// failed before that has to wait for the person.
+#[tokio::test(flavor = "multi_thread")]
+async fn going_back_to_the_old_address_is_automatic() {
+    let setup = Setup::remembered([Behavior::Ready]).await;
+    let before = setup.connection.status();
+    let stranger = TestServer::start(Check::Password).await;
+    let address = SshAddress::new("127.0.0.1", Some(stranger.address.port())).expect("address");
+    let mut seen = Vec::new();
+    let mut status = setup.connection.subscribe();
+    status.mark_unchanged();
+    let watch = async {
+        loop {
+            status.changed().await.expect("the connection exists");
+            let now = status.borrow_and_update().clone();
+            let is_back = !now.by_person && connected(&now.state);
+            seen.push(now);
+            if is_back {
+                break;
+            }
+        }
+    };
+    let change = setup.connection.change_address(address, person([]));
+    let (result, ()) = tokio::join!(change, watch);
+    assert!(result.is_err());
+    let phase = |wanted: fn(&ConnectionState) -> bool| {
+        let status = seen.iter().find(|status| wanted(&status.state));
+        status.expect("the state was shown").clone()
+    };
+    let changing = phase(|state| *state == ConnectionState::Connecting);
+    let going_back = phase(reconnecting);
+    let back = phase(connected);
+    assert_eq!(
+        (changing.by_person, going_back.by_person, back.by_person),
+        (true, false, false)
+    );
+    assert_ne!(before.person_turns, back.person_turns);
+    assert_ne!(changing.person_turns, back.person_turns);
+    assert_eq!(going_back.person_turns, back.person_turns);
 }
 
 /// Closing the question and pressing "disconnect" while it is open both end the attempt.

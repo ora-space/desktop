@@ -46,6 +46,14 @@ the account. The password stays saved, and a successful login starts the count a
 `LoginFailure` and `PreparationFailure` name the step and the cause, so that a problem on the
 server is never reported as a wrong password.
 
+`ConnectionStatus` also tells who is behind the state. `by_person` is set while an attempt the person
+started or joined runs, and while the connection it made is up. `person_turns` changes whenever the
+connection starts or stops waiting for the person, attempts of theirs included. Whoever compares the
+value from before a failure with the one after `Connected` therefore learns whether the connection
+came back by itself, even when a state was too short to be seen. Going back to the old address
+after a failed change counts as automatic. `RemoteConnections::status` follows a connection without
+starting anything.
+
 The backend publishes `AppEvent::RemoteConnectionChanged` whenever the state, the open question or
 the stored connection changes. The interface then reads the list again.
 

@@ -56,12 +56,51 @@ impl ConnectionState {
     }
 }
 
-/// The state and what the person should know besides.
+/// The state, whether the person is behind it, and what they should know besides. The first three
+/// fields change together.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConnectionStatus {
     pub state: ConnectionState,
+    /// The attempt that runs, or the one that made the connection that is up, was started or
+    /// joined by the person: they connected, logged in, tried again or changed the connection.
+    /// `false` for what Ora does by itself, which includes going back to the old address.
+    pub by_person: bool,
+    /// Changes whenever it becomes the person's turn and again when that is over. It is their turn
+    /// while the state waits for them (`AwaitingInput`, `LoginRequired`, `Failed`, `Disconnected`)
+    /// and during an attempt of theirs. A connection nobody has used since Ora started waits for
+    /// nobody.
+    ///
+    /// Two equal values, the later one read in `Connected`, mean that everything between them
+    /// happened without the person, also what was too short for a watcher to see. Losing a
+    /// connection does not change the value, so the one read while it was up still stands for the
+    /// moment it broke.
+    pub person_turns: u64,
     /// Trouble with the remembered password or passphrase during the latest attempt.
     pub notice: Option<CredentialNotice>,
+}
+
+impl ConnectionStatus {
+    /// Applies a change and keeps `person_turns` in step with it. Tells whether anything differs.
+    fn update(&mut self, change: impl FnOnce(&mut Self)) -> bool {
+        let before = self.clone();
+        change(self);
+        // Turns begin and end alternately, starting with none.
+        let was_their_turn = before.person_turns % 2 == 1;
+        let is_their_turn = match self.state {
+            ConnectionState::AwaitingInput
+            | ConnectionState::LoginRequired(_)
+            | ConnectionState::Failed(_) => true,
+            ConnectionState::Disconnected => was_their_turn || before.state != self.state,
+            ConnectionState::Connecting
+            | ConnectionState::Preparing
+            | ConnectionState::Reconnecting { .. } => self.by_person,
+            ConnectionState::Connected(_) => false,
+        };
+        if is_their_turn != was_their_turn {
+            self.person_turns += 1;
+        }
+        *self != before
+    }
 }
 
 /// Publishes the state.
@@ -83,31 +122,44 @@ impl StatusBoard {
         self.0.borrow().state.clone()
     }
 
+    fn update(&self, change: impl FnOnce(&mut ConnectionStatus)) {
+        self.0.send_if_modified(|status| status.update(change));
+    }
+
+    /// An attempt starts. One that restores a connection keeps showing `Reconnecting`.
+    pub(super) fn begin(&self, by_person: bool, is_new: bool) {
+        self.update(|status| {
+            status.by_person = by_person;
+            if is_new {
+                status.state = ConnectionState::Connecting;
+            }
+        });
+    }
+
+    /// The person wants the connection that is being made anyway.
+    pub(super) fn join(&self) {
+        self.update(|status| status.by_person = true);
+    }
+
+    /// Shows what an attempt or a connection has led to.
     pub(super) fn set(&self, state: ConnectionState) {
-        self.0.send_if_modified(|status| {
-            let changed = status.state != state;
+        self.update(|status| {
+            status.by_person &= matches!(state, ConnectionState::Connected(_));
             status.state = state;
-            changed
         });
     }
 
     pub(super) fn notice(&self, notice: Option<CredentialNotice>) {
-        self.0.send_if_modified(|status| {
-            let changed = status.notice != notice;
-            status.notice = notice;
-            changed
-        });
+        self.update(|status| status.notice = notice);
     }
 
     /// Shows progress of a new connection. While one is being restored, the steps in between are
     /// of no use to anybody.
     pub(super) fn advance(&self, state: ConnectionState) {
-        self.0.send_if_modified(|status| {
-            let shown = status.state == ConnectionState::Connecting;
-            if shown {
+        self.update(|status| {
+            if status.state == ConnectionState::Connecting {
                 status.state = state;
             }
-            shown
         });
     }
 }
@@ -132,13 +184,11 @@ struct Asking<'a> {
 
 impl Drop for Asking<'_> {
     fn drop(&mut self) {
-        self.board.0.send_if_modified(|status| {
+        self.board.update(|status| {
             // The attempt may have ended meanwhile and shown something newer.
-            let asking = status.state == ConnectionState::AwaitingInput;
-            if asking {
+            if status.state == ConnectionState::AwaitingInput {
                 status.state = std::mem::take(&mut self.before);
             }
-            asking
         });
     }
 }
@@ -152,7 +202,8 @@ impl<A: Answers + Clone> Answers for Desk<A> {
             board: &self.board,
             before: self.board.state(),
         };
-        self.board.set(ConnectionState::AwaitingInput);
+        self.board
+            .update(|status| status.state = ConnectionState::AwaitingInput);
         let answer = person.ask(question).await;
         drop(asking);
         answer
