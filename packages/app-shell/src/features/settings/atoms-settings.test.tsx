@@ -262,6 +262,7 @@ describe("atom settings content", () => {
               availability: "available",
             },
           ],
+          storageRootReachable: true,
         });
         handlers.listInstalledPlugins = async () => ({
           plugins: [
@@ -344,6 +345,7 @@ describe("atom settings content", () => {
             availability: "available",
           },
         ],
+        storageRootReachable: true,
       });
       handlers.listInstalledPlugins = async () => ({ plugins: [] });
       handlers.listAvailablePlugins = async () => ({
@@ -454,6 +456,7 @@ describe("atom settings content", () => {
             availability: "available",
           },
         ],
+        storageRootReachable: true,
       });
       handlers.listInstalledPlugins = async () => ({
         plugins: [
@@ -765,6 +768,7 @@ describe("atom settings content", () => {
               availability: "available",
             },
           ],
+          storageRootReachable: true,
         });
         handlers.listInstalledPlugins = async () => ({
           plugins: [
@@ -865,6 +869,7 @@ describe("atom settings content", () => {
             availability: "unavailable",
           },
         ],
+        storageRootReachable: true,
       });
       handlers.listInstalledPlugins = async () => ({ plugins: [] });
     });
@@ -907,7 +912,10 @@ describe("atom settings content", () => {
       },
     ];
     const clientHandlers: TestHandlers = createFixtureHandlers(state);
-    const listSkills = vi.fn(async () => ({ skills: [...state.skills] }));
+    const listSkills = vi.fn(async () => ({
+      skills: [...state.skills],
+      storageRootReachable: true,
+    }));
     clientHandlers.listSkills = listSkills;
     const client = createTestClient(clientHandlers);
     const Wrapper = createHookWrapper(
@@ -979,7 +987,7 @@ describe("atom settings content", () => {
     let failList = false;
     const listSkills = vi.fn(async () => {
       if (failList) throw new Error("list failed");
-      return { skills: [...state.skills] };
+      return { skills: [...state.skills], storageRootReachable: true };
     });
     clientHandlers.listSkills = listSkills;
     const client = createTestClient(clientHandlers);
@@ -1034,6 +1042,122 @@ describe("atom settings content", () => {
     await user.click(bannerRetry);
     expect(await screen.findByText("locked-skill")).toBeInTheDocument();
     expect(screen.getByText("kept-skill")).toBeInTheDocument();
+  });
+
+  it("shows a storage root hint instead of per-package read failures when the root is unreachable", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.skills = [
+      {
+        id: "skill-1",
+        name: "locked-skill",
+        namespace: "local",
+        description: "Locked package",
+        source: { kind: "local" } as const,
+        availability: "unknown",
+      },
+    ];
+    const clientHandlers: TestHandlers = createFixtureHandlers(state);
+    const listSkills = vi.fn(async () => ({
+      skills: [...state.skills],
+      storageRootReachable: false,
+    }));
+    clientHandlers.listSkills = listSkills;
+    const client = createTestClient(clientHandlers);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+    );
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <SkillsSettings />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    const lockedRow = (
+      await screen.findByText("locked-skill")
+    ).closest<HTMLElement>('[role="listitem"]')!;
+    expect(within(lockedRow).getByText("读取失败")).toBeInTheDocument();
+    expect(
+      screen.getByText("无法访问技能存储目录，请检查磁盘连接或权限后重试。"),
+    ).toBeInTheDocument();
+    // The local row's read failure is attributed to the root, not an individual package.
+    expect(
+      screen.queryByText("1 个技能的技能包读取失败，请检查磁盘或权限后重试。"),
+    ).not.toBeInTheDocument();
+
+    const callsBeforeRetry = listSkills.mock.calls.length;
+    await user.click(within(lockedRow).getByRole("button", { name: "重试" }));
+    await waitFor(() =>
+      expect(listSkills.mock.calls.length).toBeGreaterThan(callsBeforeRetry),
+    );
+  });
+
+  it("keeps the storage root banner retry when the skill list refetch fails", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.skills = [
+      {
+        id: "skill-1",
+        name: "locked-skill",
+        namespace: "local",
+        description: "Locked package",
+        source: { kind: "local" } as const,
+        availability: "unknown",
+      },
+    ];
+    const clientHandlers: TestHandlers = createFixtureHandlers(state);
+    let failList = false;
+    const listSkills = vi.fn(async () => {
+      if (failList) throw new Error("list failed");
+      return { skills: [...state.skills], storageRootReachable: false };
+    });
+    clientHandlers.listSkills = listSkills;
+    const client = createTestClient(clientHandlers);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+    );
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <SkillsSettings />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    const lockedRow = (
+      await screen.findByText("locked-skill")
+    ).closest<HTMLElement>('[role="listitem"]')!;
+    failList = true;
+    const callsBeforeRetry = listSkills.mock.calls.length;
+    await user.click(within(lockedRow).getByRole("button", { name: "重试" }));
+    await waitFor(() =>
+      expect(screen.queryByText("locked-skill")).not.toBeInTheDocument(),
+    );
+    expect(listSkills.mock.calls.length).toBeGreaterThan(callsBeforeRetry);
+    expect(
+      screen.getByText("无法访问技能存储目录，请检查磁盘连接或权限后重试。"),
+    ).toBeInTheDocument();
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+    const bannerRetry = screen.getByRole("button", { name: "重试" });
+    expect(bannerRetry).toBeEnabled();
+
+    failList = false;
+    await user.click(bannerRetry);
+    expect(await screen.findByText("locked-skill")).toBeInTheDocument();
   });
 
   it("imports one Agent Markdown file with an overwrite decision", async () => {

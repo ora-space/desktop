@@ -10,6 +10,9 @@ use crate::scheduled_task::{ScheduledTaskApi, ScheduledTaskSetup};
 use crate::session::Sessions;
 use crate::settings::Settings;
 use crate::skill::SkillApi;
+use crate::skill_reconciliation::{
+    SkillStorageReconciliationOutcome, SkillStorageRecovery, reconcile_skill_storage,
+};
 use crate::skill_revision::SkillRevision;
 use crate::task::{TaskApi, TaskSetup};
 use crate::workflow::WorkflowApi;
@@ -165,8 +168,14 @@ impl Backend {
                 default_worktree_root
             }
         };
-        crate::skill_reconciliation::reconcile_skill_storage(&pool, &skills_root)
-            .map_err(BackendBootstrapError::SkillStorageReconciliation)?;
+        let storage_recovery = match reconcile_skill_storage(&pool, &skills_root)
+            .map_err(BackendBootstrapError::SkillStorageReconciliation)?
+        {
+            SkillStorageReconciliationOutcome::Reconciled => SkillStorageRecovery::reconciled(),
+            SkillStorageReconciliationOutcome::RootUnreachable => {
+                SkillStorageRecovery::deferred(pool.clone(), skills_root.clone())
+            }
+        };
         crate::skill_reconciliation::cleanup_import_temp_sessions()
             .map_err(BackendBootstrapError::SkillStorageReconciliation)?;
         let clock = SystemClock;
@@ -394,6 +403,7 @@ impl Backend {
                 skills_root.clone(),
                 skill_revision,
                 clock,
+                storage_recovery,
             )),
             agent: Arc::new(AgentApi::new(pool.clone(), clock)),
             workflow: Arc::new(

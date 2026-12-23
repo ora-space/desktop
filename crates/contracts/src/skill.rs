@@ -109,6 +109,12 @@ pub struct ListSkillsRequest {}
 #[ts(export_to = "skill.ts")]
 pub struct ListSkillsResponse {
     pub skills: Vec<Skill>,
+    /// Reports whether the local skills root could be inspected.
+    ///
+    /// `false` means the storage root itself is unreachable (for example a disconnected network
+    /// drive or revoked permissions), so local rows cannot be inspected for reasons unrelated
+    /// to an individual package. A missing root is empty, not unreachable, and reports `true`.
+    pub storage_root_reachable: bool,
     /// Portable names for local catalog IDs, including soft-deleted records, used only on export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -306,10 +312,20 @@ mod tests {
         assert_serialized_json(
             &ListSkillsResponse {
                 skills: vec![skill],
+                storage_root_reachable: true,
                 local_skill_names_for_export: Default::default(),
                 retired_skill_ids: None,
             },
-            json!({ "skills": [{ "id": "skill-1", "namespace": "local", "name": "review", "description": "Reviews implementation changes", "source": { "kind": "local" }, "availability": "available" }] }),
+            json!({ "skills": [{ "id": "skill-1", "namespace": "local", "name": "review", "description": "Reviews implementation changes", "source": { "kind": "local" }, "availability": "available" }], "storageRootReachable": true }),
+        );
+        assert_serialized_json(
+            &ListSkillsResponse {
+                skills: Vec::new(),
+                storage_root_reachable: false,
+                local_skill_names_for_export: Default::default(),
+                retired_skill_ids: None,
+            },
+            json!({ "skills": [], "storageRootReachable": false }),
         );
         assert_serialized_json(
             &DigestLocalSkillsRequest {

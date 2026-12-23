@@ -333,6 +333,10 @@ impl<S: SkillStorage> SkillStorage for CountedSkillStorage<S> {
         self.storage.formal_exists(name)
     }
 
+    fn check_formal_root(&self) -> Result<(), SkillStorageError> {
+        self.storage.check_formal_root()
+    }
+
     fn read_package_manifest(
         &self,
         package_root: &Path,
