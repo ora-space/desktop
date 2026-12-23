@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { SESSION_CHILD_NAVIGATION } from "./session-child-navigation";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -58,6 +59,8 @@ interface MessageListProps {
   availableCommands?: acp.AvailableCommand[];
   /** Optional presentation override for chats embedded inside another surface. */
   conversationNavigation?: ConversationNavigationPresentation;
+  /** Shown after the last turn, and able to lead to cards of the conversation. */
+  footer?: ReactNode;
 }
 
 const EMPTY_MODEL_CHANGES: ChatModelChange[] = [];
@@ -74,6 +77,7 @@ export function MessageList({
   workspaceId,
   availableCommands = [],
   conversationNavigation,
+  footer,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -396,6 +400,13 @@ export function MessageList({
                 {renderedRows}
               </OperationNavigation.Provider>
             </div>
+            {footer && (
+              <div className="mx-auto w-full max-w-[760px] px-3 pb-4 sm:px-5">
+                <OperationNavigation.Provider value={navigateToOperation}>
+                  {footer}
+                </OperationNavigation.Provider>
+              </div>
+            )}
           </TextEditContextMenu>
         </div>
         <ConversationNavigator

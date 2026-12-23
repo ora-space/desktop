@@ -146,4 +146,25 @@ describe("what Ora told the agent", () => {
     expect(screen.getByText("仍在运行 · 后台")).toBeVisible();
     expect(screen.getByText("已结束 · 后台 · 退出码 2")).toBeVisible();
   });
+
+  it("tells of a server that can be used again and what was not done", () => {
+    const missed = (usable: boolean): ChatHostNote => ({
+      text: "[Ora] about the server",
+      metadata: {
+        "ora/remote-news": {
+          server: "server-b",
+          topic: {
+            kind: "missedCalls",
+            calls: [{ tool: "read", subject: "/srv/app/main.rs" }],
+            usable,
+          },
+        },
+      },
+    });
+    show([missed(true), missed(false)]);
+    expect(
+      screen.getByText("服务器又可以用了 · 1 次调用没有执行"),
+    ).toBeVisible();
+    expect(screen.getByText("服务器仍不可用 · 1 次调用没有执行")).toBeVisible();
+  });
 });

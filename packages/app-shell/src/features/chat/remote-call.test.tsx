@@ -19,6 +19,7 @@ const COMMAND: RemoteOperation = {
   },
   state: { kind: "exited", end: { kind: "code", value: 0 } },
   processes: [],
+  mayRun: false,
   stop: null,
   createdAt: 1000,
   finishedAt: 3000,

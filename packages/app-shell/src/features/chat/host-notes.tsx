@@ -32,7 +32,7 @@ function HostNote({ note }: { note: ChatHostNote }) {
   const { t } = useTranslation();
   const navigate = useContext(OperationNavigation);
   const [open, setOpen] = useState(false);
-  const operation = remoteNews(note)?.operation;
+  const topic = remoteNews(note)?.topic;
   return (
     <div
       data-host-note
@@ -43,15 +43,26 @@ function HostNote({ note }: { note: ChatHostNote }) {
           className="size-3.5 shrink-0 text-muted-foreground"
           aria-hidden="true"
         />
-        {operation === undefined ? (
-          <span className="min-w-0 flex-1 truncate">
-            {t("chat.hostNotes.other")}
-          </span>
-        ) : (
+        {topic?.kind === "operation" ? (
           <OperationSummary
-            operation={operation}
-            onNavigate={navigate && (() => navigate(operation.id))}
+            operation={topic.operation}
+            onNavigate={navigate && (() => navigate(topic.operation.id))}
           />
+        ) : (
+          <span className="min-w-0 flex-1 truncate">
+            {topic === undefined
+              ? t("chat.hostNotes.other")
+              : [
+                  t(
+                    topic.usable
+                      ? "chat.hostNotes.serverUsable"
+                      : "chat.hostNotes.serverAway",
+                  ),
+                  t("chat.hostNotes.missedCalls", {
+                    count: topic.calls.length,
+                  }),
+                ].join(" · ")}
+          </span>
         )}
         <button
           type="button"
@@ -105,7 +116,9 @@ function OperationSummary({
           {name}
         </button>
       )}
-      <span className="min-w-0 flex-1 truncate text-muted-foreground">
+      <span
+        className={`min-w-0 flex-1 truncate ${state.kind === "unknown" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}
+      >
         {[t(`chat.hostNotes.state.${state.kind}`), ...notes].join(" · ")}
       </span>
     </>

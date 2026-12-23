@@ -22,6 +22,7 @@ export function serverCommand(
     },
     state: { kind: "running" },
     processes: [],
+    mayRun: true,
     stop: null,
     createdAt: 1000,
     finishedAt: null,
@@ -35,6 +36,7 @@ export function endedCommand(
 ): RemoteOperation {
   return serverCommand({
     state: { kind: "exited", end: { kind: "code", value: 0 } },
+    mayRun: false,
     finishedAt: 3000,
     ...changes,
   });
@@ -73,7 +75,8 @@ export function newsMetadata(
   operation: RemoteOperation,
   output = "",
 ): { "ora/remote-news": RemoteNews } {
-  return { "ora/remote-news": { server: "server-b", operation, output } };
+  const topic = { kind: "operation", operation, output } as const;
+  return { "ora/remote-news": { server: "server-b", topic } };
 }
 
 /** What the host knows about the agent's work on servers. */
@@ -84,7 +87,16 @@ export interface RemoteOperationMemoryState {
 
 /** Creates an independent memory in which nothing has been started. */
 export function createRemoteOperationMemory(): RemoteOperationMemoryState {
-  return { answer: { operations: [], waitsForUser: false }, continued: [] };
+  return {
+    answer: {
+      server: "server-b",
+      operations: [],
+      untoldUnknown: [],
+      checkProblem: null,
+      waitsForUser: false,
+    },
+    continued: [],
+  };
 }
 
 /** Registers the operations on servers. */

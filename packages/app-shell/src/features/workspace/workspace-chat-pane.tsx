@@ -25,7 +25,11 @@ import {
 } from "../chat/session-usage-surface";
 import { withLatestOperations } from "../chat/latest-operations";
 import { useDiscoveredCommands } from "../chat/use-discovered-commands";
-import { RemoteResultsNotice } from "./remote-results-notice";
+import { UnknownOutcomes } from "../chat/unknown-outcomes";
+import {
+  RemoteCheckNotice,
+  RemoteResultsNotice,
+} from "./remote-results-notice";
 
 const NO_HISTORY_NOTICES: SessionHistoryNotice[] = [];
 const NO_SETUPS: SessionSetupPresentation[] = [];
@@ -174,7 +178,14 @@ export function WorkspaceChatPane({
         : [pendingSetup]
       : sessionSetups;
   const operations = useRemoteOperations(remote === null ? null : sessionId);
-  const remoteOperations = operations.data?.operations ?? NO_OPERATIONS;
+  const remoteWork = operations.data;
+  const remoteOperations = remoteWork?.operations ?? NO_OPERATIONS;
+  const serverName = remoteWork?.server ?? remote?.connection?.name ?? "";
+  const checkProblem = remoteWork?.checkProblem ?? null;
+  const waitsForUser = remoteWork?.waitsForUser === true && !isResponding;
+  const unknownOutcomes = remoteOperations.filter((operation) =>
+    remoteWork?.untoldUnknown.includes(operation.id),
+  );
   const currentTurns = useMemo(
     () => withLatestOperations(turns, remoteOperations),
     [remoteOperations, turns],
@@ -242,10 +253,18 @@ export function WorkspaceChatPane({
       }
       sendDisabledHint={sendDisabledHint}
       trailing={
-        sessionId !== null &&
-        operations.data?.waitsForUser === true &&
-        !isResponding ? (
-          <RemoteResultsNotice sessionId={sessionId} />
+        sessionId !== null && (checkProblem !== null || waitsForUser) ? (
+          <div className="flex flex-col gap-1">
+            {checkProblem !== null && (
+              <RemoteCheckNotice server={serverName} problem={checkProblem} />
+            )}
+            {waitsForUser && <RemoteResultsNotice sessionId={sessionId} />}
+          </div>
+        ) : undefined
+      }
+      transcriptFooter={
+        unknownOutcomes.length > 0 ? (
+          <UnknownOutcomes server={serverName} operations={unknownOutcomes} />
         ) : undefined
       }
       // A persisted or optimistic session already fixes its project and

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createChatStore } from "@ora/chat";
 import type { LoadSessionEvent, PromptSessionEvent } from "@ora/contracts";
@@ -200,6 +200,7 @@ it("lets the user make the agent go on when it waits for them", async () => {
   const session = await openSession();
   expect(screen.queryByRole("button", { name: "让 Agent 继续" })).toBeNull();
   session.memory.answer = {
+    ...session.memory.answer,
     operations: [endedCommand()],
     waitsForUser: true,
   };
@@ -208,6 +209,44 @@ it("lets the user make the agent go on when it waits for them", async () => {
   await userEvent.setup().click(goOn);
   await waitFor(() => expect(goOn).not.toBeInTheDocument());
   expect(session.memory.continued).toEqual(["session-1"]);
+});
+
+it("warns about unknown outcomes until the agent knows, and leads to their cards", async () => {
+  const session = await openSession();
+  const lost = endedCommand({
+    state: { kind: "unknown", cause: "recordDamaged" },
+    mayRun: true,
+  });
+  session.memory.answer = {
+    ...session.memory.answer,
+    operations: [lost],
+    untoldUnknown: [lost.id],
+  };
+  await session.announce();
+  const warning = await screen.findByRole("alert");
+  expect(warning).toHaveTextContent("“server-b”上有 1 个操作结果未知");
+  expect(warning).toHaveTextContent(
+    "服务器上的记录已损坏 · 后台 · 可能仍在运行",
+  );
+  await userEvent
+    .setup()
+    .click(within(warning).getByRole("button", { name: "make test" }));
+
+  session.memory.answer = { ...session.memory.answer, untoldUnknown: [] };
+  await session.announce();
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+it("says why nothing can be changed on a server that is connected", async () => {
+  const session = await openSession();
+  session.memory.answer = {
+    ...session.memory.answer,
+    checkProblem: "disk error",
+  };
+  await session.announce();
+  expect(await screen.findByText(/已经连上“server-b”/)).toHaveTextContent(
+    "disk error",
+  );
 });
 
 it("asks the backend to stop a turn, so that its commands are stopped too", async () => {
@@ -232,14 +271,17 @@ it("asks the backend to stop a turn, so that its commands are stopped too", asyn
       return {};
     },
   });
-  const sending = session.chatStore
-    .getState()
-    .sendMessage({ oraSessionId: "session-1", text: "go" });
+  let sending: Promise<void> | undefined;
+  act(() => {
+    sending = session.chatStore
+      .getState()
+      .sendMessage({ oraSessionId: "session-1", text: "go" });
+  });
   await screen.findByText("working");
   await userEvent
     .setup()
     .click(screen.getByRole("button", { name: "停止生成" }));
-  await act(() => sending);
+  await act(async () => sending);
   expect(isStopped).toBe(true);
   const turns = session.chatStore.getState().conversations["session-1"]?.turns;
   expect(turns?.at(-1)?.status).toBe("cancelled");

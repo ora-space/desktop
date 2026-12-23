@@ -29,6 +29,10 @@
       "exports": ["MarkdownDocument"],
       "purpose": "Plugin README uses the same safe document renderer as conversation content."
     },
+    "./unknown-outcomes": {
+      "exports": ["UnknownOutcomes"],
+      "purpose": "Workspace knows which outcomes of the session's operations on a server are unknown to its agent; chat owns the warning."
+    },
     "./selected-skill-refusal": {
       "exports": ["isSelectedSkillRefusal"],
       "purpose": "Workspace and workflow node chat leave this one refusal to the composer, which puts the message back."

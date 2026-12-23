@@ -88,6 +88,7 @@ export const chatTranslations = {
     "chat.remoteCall.stopRequested": "已要求停止",
     "chat.remoteCall.leftProcesses_one": "留下 {{count}} 个仍在运行的进程",
     "chat.remoteCall.leftProcesses_other": "留下 {{count}} 个仍在运行的进程",
+    "chat.remoteCall.mayRun": "可能仍在运行",
     "chat.remoteCall.stopped.requested": "已按要求停止",
     "chat.remoteCall.stopped.timedOut": "超时，已停止",
     "chat.remoteCall.stopped.connectionUnused": "太久没有连接，已停止",
@@ -100,6 +101,10 @@ export const chatTranslations = {
     "chat.hostNotes.title_one": "Ora 告诉了 Agent 服务器上的 {{count}} 件事",
     "chat.hostNotes.title_other": "Ora 告诉了 Agent 服务器上的 {{count}} 件事",
     "chat.hostNotes.other": "Ora 告诉了 Agent 服务器上的情况",
+    "chat.hostNotes.serverUsable": "服务器又可以用了",
+    "chat.hostNotes.serverAway": "服务器仍不可用",
+    "chat.hostNotes.missedCalls_one": "{{count}} 次调用没有执行",
+    "chat.hostNotes.missedCalls_other": "{{count}} 次调用没有执行",
     "chat.hostNotes.show": "显示发给 Agent 的内容",
     "chat.hostNotes.navigate": "定位到这条命令",
     "chat.hostNotes.state.sent": "还没有回应",
@@ -112,6 +117,17 @@ export const chatTranslations = {
     "chat.remoteResults.waiting":
       "服务器上有新的结果，Agent 还不知道。你发消息时会一起告诉它，也可以让它现在继续。",
     "chat.remoteResults.continue": "让 Agent 继续",
+    "chat.remoteCheck.failing":
+      "已经连上“{{server}}”，但查不出之前的操作结果如何：{{problem}}。Ora 会一直重试，查清之前 Agent 不能修改服务器。",
+    "chat.unknownOutcomes.title_one":
+      "“{{server}}”上有 {{count}} 个操作结果未知",
+    "chat.unknownOutcomes.title_other":
+      "“{{server}}”上有 {{count}} 个操作结果未知",
+    "chat.unknownOutcomes.hint":
+      "它们可能已经执行了一部分。Agent 收到你的下一条消息或继续时会得知，请留意它是否要重做。",
+    "chat.unknownOutcomes.cause.unproven": "服务器无法证明它是怎样结束的",
+    "chat.unknownOutcomes.cause.recordDamaged": "服务器上的记录已损坏",
+    "chat.unknownOutcomes.cause.recordsLost": "服务器上的记录被删除或替换过",
     "chat.subagentToolUnknown": "结果未知",
     "errors.session_not_found": "未找到该会话。",
     "errors.agent_not_installed": "未安装提供该 Agent 的插件。",
@@ -638,6 +654,7 @@ export const chatTranslations = {
     "chat.remoteCall.stopRequested": "Asked to stop",
     "chat.remoteCall.leftProcesses_one": "Left {{count}} process running",
     "chat.remoteCall.leftProcesses_other": "Left {{count}} processes running",
+    "chat.remoteCall.mayRun": "May still be running",
     "chat.remoteCall.stopped.requested": "Stopped as asked",
     "chat.remoteCall.stopped.timedOut": "Stopped at its timeout",
     "chat.remoteCall.stopped.connectionUnused":
@@ -656,6 +673,10 @@ export const chatTranslations = {
     "chat.hostNotes.title_other":
       "Ora told the agent about {{count}} things on the server",
     "chat.hostNotes.other": "Ora told the agent about the server",
+    "chat.hostNotes.serverUsable": "The server can be used again",
+    "chat.hostNotes.serverAway": "The server still cannot be used",
+    "chat.hostNotes.missedCalls_one": "{{count}} call was not executed",
+    "chat.hostNotes.missedCalls_other": "{{count}} calls were not executed",
     "chat.hostNotes.show": "Show what the agent was sent",
     "chat.hostNotes.navigate": "Go to this command",
     "chat.hostNotes.state.sent": "No answer yet",
@@ -668,6 +689,20 @@ export const chatTranslations = {
     "chat.remoteResults.waiting":
       "There are new results on the server that the agent does not know. It gets them with your next message, or you can let it go on now.",
     "chat.remoteResults.continue": "Let the agent go on",
+    "chat.remoteCheck.failing":
+      'Connected to "{{server}}", but Ora cannot find out what became of earlier operations: {{problem}}. It keeps trying, and the agent cannot change the server until then.',
+    "chat.unknownOutcomes.title_one":
+      'The outcome of {{count}} operation on "{{server}}" is unknown',
+    "chat.unknownOutcomes.title_other":
+      'The outcome of {{count}} operations on "{{server}}" is unknown',
+    "chat.unknownOutcomes.hint":
+      "Part of them may have been done. The agent learns this with your next message or when it goes on. Watch whether it wants to do them again.",
+    "chat.unknownOutcomes.cause.unproven":
+      "the server has no proof of how it ended",
+    "chat.unknownOutcomes.cause.recordDamaged":
+      "its record on the server is damaged",
+    "chat.unknownOutcomes.cause.recordsLost":
+      "the records on the server were removed or replaced",
     "chat.subagentToolUnknown": "Outcome unknown",
     "errors.session_not_found": "The session was not found.",
     "errors.agent_not_installed":

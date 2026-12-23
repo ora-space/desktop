@@ -3,6 +3,26 @@ import { Button } from "@ora/ui";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useContinueRemoteSession } from "../../state/hooks/use-remote-operations";
 
+/** Says why nothing can be changed on a server that is connected. */
+export function RemoteCheckNotice({
+  server,
+  problem,
+}: {
+  server: string;
+  problem: string;
+}) {
+  const { t } = useTranslation();
+  return (
+    <p
+      role="status"
+      data-remote-check
+      className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+    >
+      {t("chat.remoteCheck.failing", { server, problem })}
+    </p>
+  );
+}
+
 /** Says that the agent has results to get but waits for the user, who can let it go on. */
 export function RemoteResultsNotice({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation();

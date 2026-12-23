@@ -45,9 +45,13 @@ export function useOperationNotes(operation: RemoteOperation | null): string[] {
     case "unknown":
       break;
   }
-  if (operation.processes.length > 0 && operation.finishedAt !== null)
+  if (operation.mayRun && operation.finishedAt !== null)
     notes.push(
-      t("chat.remoteCall.leftProcesses", { count: operation.processes.length }),
+      operation.processes.length > 0
+        ? t("chat.remoteCall.leftProcesses", {
+            count: operation.processes.length,
+          })
+        : t("chat.remoteCall.mayRun"),
     );
   return notes;
 }

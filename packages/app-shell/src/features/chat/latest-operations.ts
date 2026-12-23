@@ -5,10 +5,10 @@ import { REMOTE_CALL_KEY, remoteCall } from "./remote-call";
 /** Written by the backend, see `REMOTE_NEWS_META_KEY` there. */
 const REMOTE_NEWS_KEY = "ora/remote-news";
 
-/** The operation this note is about. */
+/** What this note is about. */
 export function remoteNews(note: ChatHostNote): RemoteNews | undefined {
   const news = note.metadata[REMOTE_NEWS_KEY];
-  return typeof news === "object" && news !== null && "operation" in news
+  return typeof news === "object" && news !== null && "topic" in news
     ? (news as RemoteNews)
     : undefined;
 }
@@ -63,10 +63,11 @@ function laterOutput(turns: ChatTurn[]): Map<string, ChatToolCall["content"]> {
   for (const turn of turns) {
     for (const note of turn.userMessage.hostNotes ?? []) {
       const news = remoteNews(note);
-      if (news !== undefined && news.output !== "")
-        output.set(news.operation.id, [
-          { type: "content", content: { type: "text", text: news.output } },
-        ]);
+      if (news?.topic.kind !== "operation" || news.topic.output === "")
+        continue;
+      output.set(news.topic.operation.id, [
+        { type: "content", content: { type: "text", text: news.topic.output } },
+      ]);
     }
     for (const item of turn.items) {
       if (item.kind !== "toolCall" || item.content.length === 0) continue;
