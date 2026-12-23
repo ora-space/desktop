@@ -33,6 +33,10 @@ define_id!(
     RemoteConnectionId,
     "Identifies a saved login to one server. Never reused, so nothing stored for a deleted connection can apply to a later one."
 );
+define_id!(
+    RemoteOperationId,
+    "Identifies one write or command on a server, here and in the server's own record."
+);
 define_id!(TaskId, "Identifies a persisted task.");
 define_id!(
     ScheduledTaskId,
