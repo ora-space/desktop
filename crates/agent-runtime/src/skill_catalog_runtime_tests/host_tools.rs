@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::{
-    HostCall, HostCallSink, HostNews, HostToolNames, HostTools, PromptEndCause, TurnOrigin,
+    Delivery, HostCall, HostCallSink, HostNews, HostToolNames, HostTools, PromptEndCause,
+    ServedTools, ToolAccess, TurnOrigin,
 };
 use agent_client_protocol_schema::v1::{
     McpServer, McpServerHttp, ToolCallStatus, ToolCallUpdateFields,
@@ -36,12 +37,17 @@ impl HostTools for RecordingTools {
         &self,
         _session: &SessionId,
         workspace: &WorkspaceId,
-    ) -> Result<Vec<McpServer>, RuntimeError> {
-        self.note(format!("servers of {workspace}"));
-        Ok(vec![McpServer::Http(McpServerHttp::new(
-            "host-tools",
-            "http://127.0.0.1:9/mcp",
-        ))])
+        delivery: Delivery,
+    ) -> Result<ServedTools, RuntimeError> {
+        self.note(format!("servers of {workspace} for {delivery:?}"));
+        let this = self.clone();
+        Ok(ServedTools {
+            servers: vec![McpServer::Http(McpServerHttp::new(
+                "host-tools",
+                "http://127.0.0.1:9/mcp",
+            ))],
+            access: ToolAccess::until(move || this.note("access over".to_owned())),
+        })
     }
 
     async fn introduction(&self, _session: &SessionId) -> Option<String> {
@@ -242,9 +248,29 @@ async fn the_host_hears_when_a_turn_begins_and_ends() {
             "introduction",
             &format!("news for {turn}"),
             &turn,
-            "ended: Some(Settled)"
+            "ended: Some(Settled)",
+            "access over",
         ]
     );
+    running.scheduler.shutdown().await;
+}
+
+/// An agent may use the tools from its setup until it is gone, and the next one gets its own access.
+#[tokio::test]
+async fn access_ends_with_the_agent() {
+    let running = Running::start(MockAgentAttach::default()).await;
+    let session = running.session().await.unwrap();
+    let new_agent = "servers of ws-1 for NewAgent";
+    assert_eq!(running.tools.take(), [new_agent]);
+    let stop = || StopSessionRequest {
+        session_id: session.clone(),
+    };
+    running.manager.stop_session(stop()).await.unwrap();
+    assert_eq!(running.tools.take(), ["access over"]);
+    send_prompt(&running.manager, &session, "after a restart").await;
+    let noted = running.tools.take();
+    assert_eq!(noted[0], new_agent);
+    assert!(!noted.contains(&"access over".to_owned()), "{noted:?}");
     running.scheduler.shutdown().await;
 }
 

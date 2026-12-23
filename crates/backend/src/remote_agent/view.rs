@@ -144,6 +144,11 @@ impl RemoteAgents {
                 .server
                 .get()
                 .and_then(|server| server.instructions_problem(&session)),
+            tools_missed: self
+                .0
+                .server
+                .get()
+                .is_some_and(|server| server.is_missed(&session)),
             waits_for_user: follow_ups.waits_for_user(&session, &operations).await,
             operations: operations.iter().map(operation_view).collect(),
         })

@@ -67,6 +67,17 @@ impl Place {
     }
 }
 
+/// Says that a state on record may be out of date, and why. Nothing to say if it is not.
+fn last_known(place: &Place) -> Option<String> {
+    (place.availability != Availability::Ready).then(|| {
+        format!(
+            "when Ora last heard of it. Whether it still is, is not known now. {} After that Ora \
+             finds out what became of it.",
+            obstacle(place)
+        )
+    })
+}
+
 /// Whether running commands survive a lost connection. Nothing to say if they do.
 pub(crate) fn cleanup(cleanup: LogoutCleanup) -> Option<&'static str> {
     match cleanup {
@@ -278,24 +289,31 @@ fn unfinished(operation: &Operation, output: &str, place: &Place) -> String {
             "Operation {id} is waiting to be stopped and may still be running. It will be stopped \
              as soon as the server can be told; do not ask for it again."
         ),
-        (OperationState::Started, false) if is_command => {
-            format!("The command is still running as operation {id}.")
-        }
+        (OperationState::Started, false) if is_command => match last_known(place) {
+            None => format!("The command is still running as operation {id}."),
+            Some(doubt) => {
+                format!("The command was still running as operation {id} {doubt}")
+            }
+        },
         _ => format!(
             "Operation {id} was sent to the server \"{}\", but there is no answer yet. Do not do \
              it again: Ora finds out what became of it once the connection works.",
             place.server
         ),
     };
-    let next = "Its result is sent to you after this turn has ended. Go on with work that does \
-                not depend on it. If you could only wait, end your turn now, even though the task \
-                is not finished: do not sleep, do not keep calling remote_wait, and do not start \
-                it again.";
+    let result = if place.availability == Availability::Ready || place.standing.resumes.is_some() {
+        "Its result is sent to you after this turn has ended."
+    } else {
+        "You get its result when the user lets you go on."
+    };
+    let next = "Go on with work that does not depend on it. If you could only wait, end your turn \
+                now, even though the task is not finished: do not sleep, do not keep calling \
+                remote_wait, and do not start it again.";
     let cleanup = cleanup(place.cleanup)
         .filter(|_| is_command)
         .map(|note| format!("{note}\n"))
         .unwrap_or_default();
-    format!("{state}\n{next}\n{cleanup}{output}")
+    format!("{state}\n{result} {next}\n{cleanup}{output}")
 }
 
 /// The state of an operation for an agent that did not ask for it. Every such text says itself who
@@ -314,10 +332,15 @@ pub(crate) fn news(operation: &Operation, output: &str, place: &Place) -> String
         (_, true) => format!(
             "The {what} (operation {id}) is waiting to be stopped and may still be running."
         ),
-        (OperationState::Started, false) => format!(
-            "The {what} is still running as operation {id}. Do not start it again. Its result is \
-             sent to you when it has ended."
-        ),
+        (OperationState::Started, false) => match last_known(place) {
+            None => format!(
+                "The {what} is still running as operation {id}. Do not start it again. Its result \
+                 is sent to you when it has ended."
+            ),
+            Some(doubt) => format!(
+                "The {what} was still running as operation {id} {doubt} Do not start it again."
+            ),
+        },
         (OperationState::Dispatched, false) => format!(
             "The {what} (operation {id}) was sent to the server, but there is no answer yet. Do \
              not do it again: you are told what became of it once the connection works."
@@ -348,10 +371,13 @@ pub(crate) fn missed(calls: &[MissedCall], usable: bool, place: &Place) -> Strin
 }
 
 /// The least that has to be said about an operation when there is no room for more.
-pub(crate) fn listed(operation: &Operation) -> String {
+pub(crate) fn listed(operation: &Operation, place: &Place) -> String {
     let state = match &operation.state {
         OperationState::Dispatched => "sent, no answer yet".to_owned(),
-        OperationState::Started => "still running".to_owned(),
+        OperationState::Started if place.availability == Availability::Ready => {
+            "still running".to_owned()
+        }
+        OperationState::Started => "still running when Ora last heard of it".to_owned(),
         OperationState::Finished(outcome) => match outcome {
             Outcome::NotExecuted(_) => "not executed".to_owned(),
             Outcome::Written(_) => "done".to_owned(),

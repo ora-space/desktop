@@ -35,13 +35,46 @@ async fn only_the_token_of_an_open_session_gets_in() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_session_keeps_its_token_and_nobody_else_has_it() -> TestResult {
+async fn an_agent_keeps_its_token_and_nobody_else_has_it() -> TestResult {
     let world = World::new()?;
-    let agent = Agent::of(&world).await?;
-    assert_eq!(agent.server.open(spec(&world, session())?), agent.endpoint);
+    let mut agent = Agent::of(&world).await?;
+    assert_eq!(
+        agent.server.reopen(spec(&world, session())?),
+        agent.endpoint
+    );
     let other = agent.server.open(spec(&world, SessionId::new("other"))?);
     assert_ne!(other.token, agent.endpoint.token);
     assert!(!format!("{:?}", agent.endpoint).contains(&agent.endpoint.token));
+
+    // The next agent of the session.
+    let next = agent.server.open(spec(&world, session())?);
+    let before = std::mem::replace(&mut agent.endpoint, next);
+    assert!(request(&before, "ping", Value::Null).await.is_err());
+    agent.server.revoke(&session(), &before.token);
+    request(&agent.endpoint, "ping", Value::Null).await?;
+    agent.server.revoke(&session(), &agent.endpoint.token);
+    assert!(request(&agent.endpoint, "ping", Value::Null).await.is_err());
+    request(&other, "ping", Value::Null).await?;
+    Ok(())
+}
+
+/// Nothing else tells that an agent works without them.
+#[tokio::test]
+async fn an_agent_that_never_connects_is_noticed() -> TestResult {
+    let world = World::new()?;
+    let agent = Agent::of(&world).await?;
+    let is_missed = || agent.server.is_missed(&session());
+    assert!(!is_missed(), "it may just be starting");
+    agent.server.end_turn(&session());
+    assert!(is_missed());
+    request(&agent.endpoint, "ping", Value::Null).await?;
+    assert!(!is_missed());
+    agent.server.end_turn(&session());
+    assert!(!is_missed());
+    // The next one has to come by itself.
+    agent.server.open(spec(&world, session())?);
+    agent.server.end_turn(&session());
+    assert!(is_missed());
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 //! Running commands, waiting for them and stopping them.
 
+use ora_remote::{ConnectionState, ConnectionStatus, LoginDemand};
 use ora_remote_protocol::OperationId;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -150,7 +151,24 @@ async fn the_outcome_of_a_command_that_was_under_way_is_not_guessed() -> TestRes
         .await?;
     assert!(!is_error);
     assert!(
-        text.contains("is still running") && text.contains("cannot be read now"),
+        text.contains(&format!(
+            "The command was still running as operation {running} when Ora last heard of it. \
+             Whether it still is, is not known now."
+        )) && text.contains("Ora is connecting again by itself")
+            && text.contains("Its result is sent to you after this turn has ended.")
+            && text.contains("cannot be read now"),
+        "{text}"
+    );
+    world.show_status(ConnectionStatus {
+        state: ConnectionState::LoginRequired(LoginDemand::Input),
+        ..ConnectionStatus::default()
+    });
+    let (text, _) = agent
+        .call("remote_wait", json!({ "operation": running }))
+        .await?;
+    assert!(
+        text.contains("until the user logs in")
+            && text.contains("You get its result when the user lets you go on."),
         "{text}"
     );
     world.connect().await?;

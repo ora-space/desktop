@@ -451,12 +451,16 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
             return Err(error.before_provider_session());
         }
     }
-    let host_servers = crate::host_tools::session_servers::<H>(
+    let crate::host_tools::ServedTools {
+        servers: host_servers,
+        access: tool_access,
+    } = crate::host_tools::session_servers::<H>(
         session_mcp.host_mcp_servers(),
         host_tools,
         ora_session_id,
         workspace_id,
         connection.http_mcp_supported,
+        crate::host_tools::Delivery::NewAgent,
     )
     .await
     .map_err(RuntimeError::before_provider_session)?;
@@ -532,6 +536,7 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
         ora_session_id.as_ref(),
         options_answered,
     )?;
+    channel.tool_access = tool_access;
     // Collected on the channel the actor inherits, so the non-command setup updates the agent sent
     // alongside them stay queued on it instead of being discarded with a throwaway registration.
     let mut config_options = response.config_options.unwrap_or_default();

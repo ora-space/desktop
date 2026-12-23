@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ora_domain::{RemoteConnectionId, SessionId};
@@ -24,7 +25,7 @@ pub struct SessionSpec {
 }
 
 /// Where an agent finds its tools. The token opens this session's server to whoever has it, so it
-/// must not get into histories, logs or messages.
+/// must not get into histories, logs or messages. It is good for as long as the agent runs.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Endpoint {
     pub url: String,
@@ -47,6 +48,10 @@ pub(crate) struct Desk {
     instructions: Mutex<Arc<Instructions>>,
     /// Calls that were given up by the agent while they were being answered.
     given_up: Mutex<HashSet<String>>,
+    /// The present agent has connected to the tools.
+    is_reached: AtomicBool,
+    /// It had not when its latest turn was over.
+    is_missed: AtomicBool,
 }
 
 /// The latest turn. A call between two turns counts to the earlier one.
@@ -65,7 +70,26 @@ impl Desk {
             }),
             instructions: Mutex::default(),
             given_up: Mutex::default(),
+            is_reached: AtomicBool::new(false),
+            is_missed: AtomicBool::new(false),
         }
+    }
+
+    /// The agent has sent something.
+    pub(crate) fn reach(&self) {
+        self.is_reached.store(true, Ordering::Relaxed);
+        self.is_missed.store(false, Ordering::Relaxed);
+    }
+
+    /// Every agent connects before it answers for the first time, so one that has not by the end
+    /// of a turn works without the tools.
+    pub(crate) fn end_turn(&self) {
+        let is_reached = self.is_reached.load(Ordering::Relaxed);
+        self.is_missed.store(!is_reached, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_missed(&self) -> bool {
+        self.is_missed.load(Ordering::Relaxed)
     }
 
     /// On whose behalf a call acts.
@@ -119,29 +143,44 @@ pub(crate) struct Sessions(Mutex<Open>);
 
 #[derive(Default)]
 struct Open {
-    desks: HashMap<SessionId, (String, Arc<Desk>)>,
+    desks: HashMap<SessionId, Place>,
     /// By the digest of the token, so that looking one up takes the same time for every guess.
     by_token: HashMap<String, SessionId>,
 }
 
+struct Place {
+    /// `None` while no agent runs.
+    token: Option<String>,
+    desk: Arc<Desk>,
+}
+
 impl Sessions {
-    /// Returns the session's token. It stays the same as long as Ora runs, because an agent that
-    /// is told its servers again must not lose the ones it already uses.
+    /// Returns a token for a new agent. The one before it may not call any more.
     pub(crate) fn open(&self, spec: SessionSpec) -> String {
+        lock(&self.0).open(spec)
+    }
+
+    /// Returns the token of the agent that runs already, since one that is told its servers again
+    /// must not lose those it uses.
+    pub(crate) fn reopen(&self, spec: SessionSpec) -> String {
         let mut open = lock(&self.0);
-        if let Some((token, desk)) = open.desks.get(&spec.session)
-            && desk.spec == spec
-        {
-            return token.clone();
+        match open.desks.get(&spec.session) {
+            Some(Place {
+                token: Some(token),
+                desk,
+            }) if desk.spec == spec => token.clone(),
+            _ => open.open(spec),
         }
-        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let session = spec.session.clone();
-        open.close(&session);
-        open.by_token
-            .insert(sha256_hex(token.as_bytes()), session.clone());
-        open.desks
-            .insert(session, (token.clone(), Arc::new(Desk::new(spec))));
-        token
+    }
+
+    /// The agent with this token is gone. Does nothing if another one has followed it.
+    pub(crate) fn revoke(&self, session: &SessionId, token: &str) {
+        let mut open = lock(&self.0);
+        if let Some(place) = open.desks.get_mut(session)
+            && place.token.take_if(|current| current == token).is_some()
+        {
+            open.by_token.retain(|_, of| of != session);
+        }
     }
 
     pub(crate) fn close(&self, session: &SessionId) {
@@ -151,18 +190,38 @@ impl Sessions {
     pub(crate) fn with_token(&self, token: &str) -> Option<Arc<Desk>> {
         let open = lock(&self.0);
         let session = open.by_token.get(&sha256_hex(token.as_bytes()))?;
-        open.desks.get(session).map(|(_, desk)| Arc::clone(desk))
+        open.desks.get(session).map(|place| Arc::clone(&place.desk))
     }
 
     pub(crate) fn of(&self, session: &SessionId) -> Option<Arc<Desk>> {
         lock(&self.0)
             .desks
             .get(session)
-            .map(|(_, desk)| Arc::clone(desk))
+            .map(|place| Arc::clone(&place.desk))
     }
 }
 
 impl Open {
+    fn open(&mut self, spec: SessionSpec) -> String {
+        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let session = spec.session.clone();
+        self.by_token.retain(|_, of| *of != session);
+        self.by_token
+            .insert(sha256_hex(token.as_bytes()), session.clone());
+        // What is known about the session outlives its agent.
+        let desk = match self.desks.remove(&session) {
+            Some(place) if place.desk.spec == spec => place.desk,
+            _ => Arc::new(Desk::new(spec)),
+        };
+        desk.is_reached.store(false, Ordering::Relaxed);
+        let place = Place {
+            token: Some(token.clone()),
+            desk,
+        };
+        self.desks.insert(session, place);
+        token
+    }
+
     fn close(&mut self, session: &SessionId) {
         if self.desks.remove(session).is_some() {
             self.by_token.retain(|_, of| of != session);

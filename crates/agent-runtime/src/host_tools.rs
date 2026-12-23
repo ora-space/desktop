@@ -30,6 +30,50 @@ pub struct HostNews {
     pub recorded: Vec<ContentBlock>,
 }
 
+/// Why the servers of a session are asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// For an agent that begins, or that is set up again after its last one was given up.
+    NewAgent,
+    /// For the agent that runs already. It must be able to go on with what it has.
+    SameAgent,
+}
+
+/// The servers of one session and how long its agent may use them.
+#[derive(Debug, Default)]
+pub struct ServedTools {
+    pub servers: Vec<McpServer>,
+    pub access: ToolAccess,
+}
+
+/// Dropped as soon as the agent it was granted to is gone, which ends the access.
+#[derive(Default)]
+pub struct ToolAccess(Option<Box<dyn FnOnce() + Send + Sync>>);
+
+impl ToolAccess {
+    /// `end` is called when the access is over. It must not block.
+    pub fn until(end: impl FnOnce() + Send + Sync + 'static) -> Self {
+        Self(Some(Box::new(end)))
+    }
+}
+
+impl std::fmt::Debug for ToolAccess {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("ToolAccess")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}
+
+impl Drop for ToolAccess {
+    fn drop(&mut self) {
+        if let Some(end) = self.0.take() {
+            end();
+        }
+    }
+}
+
 /// The host's tools for its sessions. A session that gets none is not affected in any way.
 ///
 /// Except for those that return futures, the methods are called from inside session actors and
@@ -38,13 +82,15 @@ pub trait HostTools: Clone + Send + Sync + 'static {
     /// The servers of one session, asked for before every ACP setup of its agent.
     ///
     /// They are not optional: the session does not start when this fails, nor when its agent
-    /// cannot use HTTP servers.
+    /// cannot use HTTP servers. The access that comes with them is kept until the agent is gone;
+    /// for [`Delivery::SameAgent`] the one it has goes on.
     fn servers(
         &self,
         _session: &SessionId,
         _workspace: &WorkspaceId,
-    ) -> impl Future<Output = Result<Vec<McpServer>, RuntimeError>> + Send {
-        async { Ok(Vec::new()) }
+        _delivery: Delivery,
+    ) -> impl Future<Output = Result<ServedTools, RuntimeError>> + Send {
+        async { Ok(ServedTools::default()) }
     }
 
     /// What the agent has to know before it does anything. Asked for before the first message of
@@ -112,14 +158,18 @@ pub(crate) async fn session_servers<H: AgentRuntimeHost>(
     session: &SessionId,
     workspace: &WorkspaceId,
     http_mcp_supported: bool,
-) -> Result<Vec<McpServer>, RuntimeError> {
+    delivery: Delivery,
+) -> Result<ServedTools, RuntimeError> {
     let mut servers = supported_host_mcp_servers(workflow_servers, http_mcp_supported);
-    let own = tools.servers(session, workspace).await?;
-    if !own.is_empty() && !http_mcp_supported {
+    let own = tools.servers(session, workspace, delivery).await?;
+    if !own.servers.is_empty() && !http_mcp_supported {
         return Err(crate::support::host_tools_unsupported());
     }
-    servers.extend(own);
-    Ok(servers)
+    servers.extend(own.servers);
+    Ok(ServedTools {
+        servers,
+        access: own.access,
+    })
 }
 
 /// The host's tools as one session uses them.

@@ -264,6 +264,9 @@ pub struct ListRemoteOperationsResponse {
     /// Why the project's instructions for agents could not be read. Ora tries again with the next
     /// file the agent reads or changes.
     pub instructions_problem: Option<String>,
+    /// The agent has done a turn without ever connecting to the tools for the server. It cannot do
+    /// anything there.
+    pub tools_missed: bool,
     /// Everything the session's agent has started, the oldest first.
     pub operations: Vec<RemoteOperation>,
     /// The agent has results to get but does not go on until the user writes or says so.

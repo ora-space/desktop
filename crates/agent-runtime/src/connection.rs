@@ -473,6 +473,7 @@ impl ConnectionSupervisor {
             config_changes: Default::default(),
             available_commands: Vec::new(),
             controls,
+            tool_access: Default::default(),
             _trace_registration: trace_registration,
             _registration: registration,
         })

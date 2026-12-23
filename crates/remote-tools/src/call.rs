@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use crate::Servers;
 use crate::arguments::parse;
 use crate::catalog::Tool;
-use crate::instructions::{Found, Instructions, Room};
+use crate::instructions::{Found, Instructions, LOOK_TIME, Room};
 use crate::report::{CallRefusal, Reporter};
 use crate::sessions::Desk;
 use crate::wording::{self, Place};
@@ -212,14 +212,15 @@ impl<S: Servers> Call<S> {
 
     /// Adds the project's instructions that apply to a file the agent has just read or changed,
     /// unless it knows them. For a file it creates without looking around, they come after the
-    /// fact.
+    /// fact. What is not there in the time of this call follows with the next file.
     pub(crate) async fn instruct(&self, file: &RemotePath, answer: Answer) -> Answer {
         let spec = &self.desk.spec;
         let link = self.servers.link(&spec.connection);
         let room = Room::beside(&answer.text);
+        let deadline = self.deadline.min(Instant::now() + LOOK_TIME);
         let found = self
             .instructions
-            .look(link.as_ref(), &spec.project, Some(file), room)
+            .look(link.as_ref(), &spec.project, Some(file), room, deadline)
             .await;
         answer.instructing(found)
     }

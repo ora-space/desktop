@@ -302,10 +302,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             &self.session.id,
             &self.session.workspace_id,
             channel.connection.http_mcp_supported,
+            crate::host_tools::Delivery::SameAgent,
         )
         .await
         {
-            Ok(servers) => servers,
+            // The access of the channel goes on.
+            Ok(served) => served.servers,
             Err(error) => {
                 // Nothing was sent, so the agent still has the servers it had.
                 self.channel = Some(channel);

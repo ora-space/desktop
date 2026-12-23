@@ -56,6 +56,20 @@ async fn each_part_is_sent_once_and_again_when_it_changes() -> TestResult {
     Ok(())
 }
 
+/// Calls made at the same time do not wait for each other, and still bring the text only once.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_at_the_same_time_bring_it_once() -> TestResult {
+    let world = World::connected().await?;
+    let agent = Agent::of(&world).await?;
+    let project = world.project()?;
+    std::fs::write(project.join("AGENTS.md"), "Use tabs.\n")?;
+    std::fs::write(project.join("main.rs"), "fn main() {}\n")?;
+    let texts = futures::future::try_join_all((0..4).map(|_| agent.read("main.rs"))).await?;
+    let told = texts.iter().filter(|(text, _)| instructions(text) != "");
+    assert_eq!(told.count(), 1);
+    Ok(())
+}
+
 /// The user sees the file on the card, not what the agent is told besides.
 #[tokio::test]
 async fn cards_leave_them_out() -> TestResult {

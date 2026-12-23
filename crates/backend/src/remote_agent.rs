@@ -17,7 +17,8 @@ use agent_client_protocol_schema::v1::{
     ContentBlock, HttpHeader, McpServer, McpServerHttp, Meta, TextContent,
 };
 use ora_agent_runtime::{
-    HostCallSink, HostNews, HostToolNames, HostTools, PromptEndCause, RuntimeError, TurnOrigin,
+    Delivery, HostCallSink, HostNews, HostToolNames, HostTools, PromptEndCause, RuntimeError,
+    ServedTools, ToolAccess, TurnOrigin,
 };
 use ora_application::Clock as _;
 use ora_contracts::{
@@ -40,8 +41,7 @@ use crate::app_event::AppEventPublisher;
 use crate::clock::SystemClock;
 use crate::remote_connection::RemoteConnections;
 use crate::repository_work::spawn_repository_work;
-use crate::task::workspace_execution;
-use crate::workspace::WorkspaceExecution;
+use crate::task::remote_workspace;
 use crate::{BackendError, ErrorClassification};
 use card::{TurnCards, remote_tool};
 use follow_up::FollowUps;
@@ -256,24 +256,47 @@ impl RemoteAgents {
         &self,
         session: &SessionId,
         workspace: &WorkspaceId,
-    ) -> Result<Vec<McpServer>, BackendError> {
+        delivery: Delivery,
+    ) -> Result<ServedTools, BackendError> {
+        let is_served = || self.0.server.get()?.connection(session);
+        // An agent that runs without the tools is on this computer. Nothing else is asked, so that
+        // no new trouble comes to its session.
+        if delivery == Delivery::SameAgent && is_served().is_none() {
+            return Ok(ServedTools::default());
+        }
         let (pool, workspace) = (self.0.pool.clone(), workspace.clone());
-        let execution =
-            spawn_repository_work(move || workspace_execution(&pool, &workspace)).await?;
-        let WorkspaceExecution::Remote(workspace) = execution else {
-            return Ok(Vec::new());
+        let remote = spawn_repository_work(move || remote_workspace(&pool, &workspace)).await?;
+        let Some(workspace) = remote else {
+            return Ok(ServedTools::default());
         };
         let project = RemotePath::new(workspace.root.as_str())
             .map_err(|error| BackendError::internal("the project path is unusable", error))?;
-        let endpoint = self.server().await?.open(SessionSpec {
+        let server = self.server().await?;
+        let spec = SessionSpec {
             session: session.clone(),
             connection: workspace.connection_id,
             project,
-        });
+        };
+        let (endpoint, access) = match delivery {
+            Delivery::SameAgent => (server.reopen(spec), ToolAccess::default()),
+            Delivery::NewAgent => {
+                let endpoint = server.open(spec);
+                let (this, of) = (self.clone(), session.clone());
+                let token = endpoint.token.clone();
+                let access = ToolAccess::until(move || {
+                    if let Some(server) = this.0.server.get() {
+                        server.revoke(&of, &token);
+                    }
+                });
+                (endpoint, access)
+            }
+        };
         let authorization = HttpHeader::new("Authorization", format!("Bearer {}", endpoint.token));
-        Ok(vec![McpServer::Http(
-            McpServerHttp::new(SERVER_NAME, endpoint.url).headers(vec![authorization]),
-        )])
+        let server = McpServerHttp::new(SERVER_NAME, endpoint.url).headers(vec![authorization]);
+        Ok(ServedTools {
+            servers: vec![McpServer::Http(server)],
+            access,
+        })
     }
 }
 
@@ -282,8 +305,9 @@ impl HostTools for RemoteAgents {
         &self,
         session: &SessionId,
         workspace: &WorkspaceId,
-    ) -> Result<Vec<McpServer>, RuntimeError> {
-        Ok(self.serve(session, workspace).await?)
+        delivery: Delivery,
+    ) -> Result<ServedTools, RuntimeError> {
+        Ok(self.serve(session, workspace, delivery).await?)
     }
 
     async fn introduction(&self, session: &SessionId) -> Option<String> {
@@ -394,6 +418,10 @@ impl HostTools for RemoteAgents {
         let operations = connections.operations().clone();
         if !follow_ups.knows(session) {
             return;
+        }
+        // One that failed may have failed before the agent came to its tools.
+        if let (Some(server), Some(PromptEndCause::Settled)) = (self.0.server.get(), cause) {
+            server.end_turn(session);
         }
         let (this, follow_ups) = (self.clone(), follow_ups.clone());
         let (session, turn) = (session.clone(), turn.to_owned());

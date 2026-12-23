@@ -21,7 +21,7 @@ use crate::server::lock;
 
 const NAME: &str = "AGENTS.md";
 /// How long the start of a context or an answer may be held up.
-const TIME: Duration = Duration::from_secs(10);
+pub(crate) const LOOK_TIME: Duration = Duration::from_secs(10);
 /// Less than this is not worth beginning with.
 const LEAST_BYTES: usize = 1024;
 const HEADING: &str = "Instructions of the project for agents, from its server. Follow them. \
@@ -69,8 +69,9 @@ struct Version {
 /// What one context of an agent has been told. A new context begins with a new one.
 #[derive(Debug, Default)]
 pub(crate) struct Instructions {
-    /// Held while looking, so that calls made at the same time do not all bring the same text.
-    known: tokio::sync::Mutex<HashMap<RemotePath, Version>>,
+    /// Also what a call is just reading, so that calls made at the same time do not all bring the
+    /// same text.
+    known: Mutex<HashMap<RemotePath, Version>>,
     /// Why some of it could not be read at the last attempt.
     problem: Mutex<Option<String>>,
 }
@@ -90,11 +91,8 @@ impl Instructions {
     }
 
     /// The agent did not get these after all.
-    pub(crate) async fn forget(&self, files: &[RemotePath]) {
-        self.known
-            .lock()
-            .await
-            .retain(|file, _| !files.contains(file));
+    pub(crate) fn forget(&self, files: &[RemotePath]) {
+        lock(&self.known).retain(|file, _| !files.contains(file));
     }
 
     /// Reads what applies to a file, or to the project as a whole, and is not known yet.
@@ -106,6 +104,7 @@ impl Instructions {
         project: &RemotePath,
         file: Option<&RemotePath>,
         mut room: Room,
+        deadline: Instant,
     ) -> Found {
         let places = places(project, file);
         if places.is_empty() {
@@ -113,8 +112,6 @@ impl Instructions {
         }
         let mut found = Found::default();
         let mut problem = None;
-        let mut known = self.known.lock().await;
-        let deadline = Instant::now() + TIME;
         let request = StatPaths {
             paths: places.clone(),
             within: Some(project.clone()),
@@ -139,7 +136,8 @@ impl Instructions {
                     continue;
                 }
             };
-            if known.get(&place) == Some(&version) {
+            let before = lock(&self.known).insert(place.clone(), version);
+            if before == Some(version) {
                 continue;
             }
             // Writing to a string cannot fail.
@@ -159,6 +157,7 @@ impl Instructions {
                 let slice = match ask(link, &request, deadline).await {
                     Ok(slice) => slice,
                     Err(why) => {
+                        self.forget(std::slice::from_ref(&place));
                         problem = Some(format!("{place}: {why}"));
                         continue;
                     }
@@ -169,7 +168,6 @@ impl Instructions {
                     let _ = writeln!(found.text, "[Cut here. Read the rest before you go on.]");
                 }
             }
-            known.insert(place.clone(), version);
             found.files.push(place);
         }
         if !found.text.is_empty() {

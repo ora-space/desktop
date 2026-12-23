@@ -17,11 +17,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::briefing::briefing;
 use crate::call::{Answer, Call};
 use crate::catalog::{SERVER_NAME, Tool};
-use crate::instructions::Room;
+use crate::instructions::{LOOK_TIME, Room};
 use crate::news::{News, Occasion, Owed};
 use crate::report::{Reporter, Reports};
 use crate::sessions::{Desk, Endpoint, SessionSpec, Sessions};
@@ -73,13 +74,39 @@ impl<S: Servers> ToolServer<S> {
         Ok(Self { host, serving })
     }
 
-    /// Lets the session's agent call the tools. Asking again gives the same answer, so an agent
-    /// that is already running keeps its access.
+    /// Lets a new agent of the session call the tools, and nobody who could before.
     pub fn open(&self, spec: SessionSpec) -> Endpoint {
+        self.endpoint(self.host.sessions.open(spec))
+    }
+
+    /// The same for the agent that runs already. It keeps its access.
+    pub fn reopen(&self, spec: SessionSpec) -> Endpoint {
+        self.endpoint(self.host.sessions.reopen(spec))
+    }
+
+    fn endpoint(&self, token: String) -> Endpoint {
         Endpoint {
             url: format!("http://127.0.0.1:{}/mcp", self.host.port),
-            token: self.host.sessions.open(spec),
+            token,
         }
+    }
+
+    /// Ends the access of an agent that is gone. One that came after it keeps its own.
+    pub fn revoke(&self, session: &SessionId, token: &str) {
+        self.host.sessions.revoke(session, token);
+    }
+
+    /// The latest turn is over.
+    pub fn end_turn(&self, session: &SessionId) {
+        if let Some(desk) = self.host.sessions.of(session) {
+            desk.end_turn();
+        }
+    }
+
+    /// Whether the agent has done a turn without ever connecting to its tools.
+    pub fn is_missed(&self, session: &SessionId) -> bool {
+        let desk = self.host.sessions.of(session);
+        desk.is_some_and(|desk| desk.is_missed())
     }
 
     /// The connection a session works over, if it is served.
@@ -93,7 +120,7 @@ impl<S: Servers> ToolServer<S> {
         self.host.sessions.of(session)?.instructions().problem()
     }
 
-    /// Ends the session's access.
+    /// Ends the session's access and forgets it.
     pub fn close(&self, session: &SessionId) {
         self.host.sessions.close(session);
     }
@@ -117,7 +144,13 @@ impl<S: Servers> ToolServer<S> {
         let cleanup = cleanup.map(|link| link.ready().server.logout_cleanup);
         let found = desk
             .begin_instructions()
-            .look(link.as_ref(), project, /*file*/ None, Room::MESSAGE)
+            .look(
+                link.as_ref(),
+                project,
+                /*file*/ None,
+                Room::MESSAGE,
+                Instant::now() + LOOK_TIME,
+            )
             .await;
         let mut text = briefing(&server, project, cleanup);
         if !found.text.is_empty() {
@@ -185,6 +218,7 @@ async fn receive<S: Servers>(
     let Some(desk) = desk else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    desk.reach();
     let Ok(message) = serde_json::from_slice::<Message>(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -265,7 +299,7 @@ impl<S: Servers> Host<S> {
         // It has to be on record before the agent can act on the answer: an unknown outcome it
         // was not told of blocks its next write.
         if desk.was_given_up(&id.to_string()) {
-            instructions.forget(&answer.instructions).await;
+            instructions.forget(&answer.instructions);
         } else if !answer.tells.is_empty() {
             let told = self
                 .operations

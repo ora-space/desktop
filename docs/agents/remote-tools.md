@@ -27,8 +27,10 @@ The token alone decides the session, and with it the connection and the project 
 from the Workspace. No tool has an argument for a server or a session, and unknown arguments are
 refused. Paths outside the project are allowed and pointed out in the answer.
 
-A session keeps its token while Ora runs. The token goes into the ACP setup and nowhere else: not
-into histories, logs, errors or answers. It is registered for redaction before an Agent gets it.
+Every Agent process that is set up for a session gets a token of its own. It keeps the token when
+Ora refreshes its MCP servers, and the token ends with it: when the session is stopped or unloaded,
+or when the Agent crashes. The token goes into the ACP setup and nowhere else: not into histories,
+logs, errors or answers. It is registered for redaction before an Agent gets it.
 
 ## The tools
 
@@ -63,6 +65,7 @@ Agents look for instruction files on this computer only, so Ora reads `AGENTS.md
 
 - The instructions of the project directory come with the introduction, in the first message of every new context.
 - Those of a directory below it come at the end of a tool's answer when the Agent first reads or changes a file in there. Ora looks in every directory from the project down to the file; the closest one counts most.
+- Looking for them never makes a call take longer than it may. What does not arrive in time follows with the next file.
 - Each is sent once per context, and again when it has changed, which is judged by size and time of modification.
 - Only files that really lie within the project are used. A long one is cut, and the text says so. Commands bring none; the introduction asks the Agent to look for `AGENTS.md` first.
 - A file that cannot be read is not taken for one that is missing: the Agent and the user are told why, and Ora tries again with the next file.
@@ -87,7 +90,8 @@ messages, so a chat never receives two cards for one call.
 
 The facts are stored in the metadata of the tool call: `ora/remote-call` holds a `RemoteCall` with the
 server, the operation and the reason if nothing was executed, and `ora/local-call` marks the Agent's
-own tools. A card keeps only the end of the output.
+own tools. A card keeps only the end of the output. In these sessions, `ora/` keys in the Agent's own
+tool messages are dropped, so only Ora can state them.
 
 ## After a turn
 
@@ -104,6 +108,8 @@ In these cases nothing begins until the user sends a message or chooses "Let the
 - the Agent has not been told yet that the outcome of an operation is unknown;
 - the connection was lost and did not come back without the user (see the next section).
 
+Nothing begins while the server cannot be used or earlier operations are still being looked up. Results that turn up during the lookup wait for its end, so one recovery leads to one turn at most.
+
 A command that the user asked to stop never leads to a turn; it only comes along with the next message. The message says that the user stopped it, so that the Agent does not take it for a failure and start it again. One that the Agent asked to stop is delivered as usual.
 
 A result counts as delivered once the turn that carries it has ended well or was stopped by the user; otherwise it comes again. Unknown outcomes are the exception and count as told when they are sent, because only then may the Agent write and run commands. The rules are in the backend's `FollowUps`. It does not keep results; the record of operations has them.
@@ -112,7 +118,7 @@ In the chat, what Ora said is shown as entries that can be opened, apart from th
 
 Ora announces a turn it begins with the `session_turn_started` event, which has only the session's id. A client that has the session open joins it with `followTurns`: everything on screen stays, and only later turns are added.
 
-A turn of a server project has to be stopped with `cancelSessionPrompt`. Only closing the event stream counts as a lost window, and commands go on.
+A turn of a server project has to be stopped with `cancelSessionPrompt`. Only closing the event stream counts as a lost window, and commands go on. If the request fails, the user is told so and the turn goes on.
 
 ## Background tasks
 
@@ -147,6 +153,8 @@ The tools stay. An answer says that nothing was executed, why, and who has to ac
 | Connecting or preparing, because the user asked for it | wait about 10 seconds | not executed        | waits for the user          |
 | Waiting for input or a login, failed, or not connected | answered at once      | not executed        | waits for the user          |
 
+Asking for a command that was running gives its last known state, and says that it is no more than that.
+
 If looking up earlier operations keeps failing, both the answers and the chat give the reason.
 
 **Missed calls.** Ora remembers every call that was not carried out because the server could not be used, including reads and searches, which have no record of their own. Once the server can be used, one entry lists them for the Agent, which decides whether to make them again. Ora never repeats them.
@@ -164,3 +172,5 @@ The session does not start, because an Agent without the tools would work on thi
 
 - `remote_tools_unsupported`: the Agent does not support HTTP MCP.
 - `remote_tools_unavailable`: Ora could not serve the tools.
+
+Whether an Agent really connects to them only shows later. If it has ended a turn without a single request to the tool server, the chat says so.

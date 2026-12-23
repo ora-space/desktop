@@ -125,7 +125,7 @@ pub(crate) async fn collect(
         } else {
             // The state of everything has to be there, whatever it costs.
             left = 0;
-            (wording::listed(&operation), String::new())
+            (wording::listed(&operation, place), String::new())
         };
         left = left.saturating_sub(text.len());
         let topic = NewsTopic::Operation {

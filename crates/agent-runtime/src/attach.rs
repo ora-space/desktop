@@ -246,14 +246,17 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     ) -> Result<(), RuntimeError> {
         let client = channel.connection.client.clone();
         let agent_session_id = self.provider_session_id().to_string();
-        let host_servers = crate::host_tools::session_servers::<H>(
+        let served = crate::host_tools::session_servers::<H>(
             self.session_mcp.host_mcp_servers(),
             &self.host_tools.tools,
             &self.session.id,
             &self.session.workspace_id,
             channel.connection.http_mcp_supported,
+            crate::host_tools::Delivery::NewAgent,
         )
         .await?;
+        channel.tool_access = served.access;
+        let host_servers = served.servers;
         let redactable = crate::mcp_resolver::redactable_mcp_values(snapshot, &host_servers);
         // The plugin id is the supervised identity, not a re-lookup, so a value is never delivered
         // without a registration (ADR D2).
