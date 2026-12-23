@@ -28,6 +28,7 @@ import {
   shouldShowSessionUsage,
 } from "../chat/session-usage-surface";
 import { withLatestOperations } from "../chat/latest-operations";
+import { withLatestSkills } from "../chat/latest-skills";
 import { useDiscoveredCommands } from "../chat/use-discovered-commands";
 import { OperationsUnconfirmed } from "../chat/operation-notes";
 import { BackgroundTasksContext, isUnconfirmed } from "./background-tasks";
@@ -190,6 +191,7 @@ export function WorkspaceChatPane({
   const tasksPanel = useContext(BackgroundTasksContext);
   useFilesAfterRemoteWork(remoteWork?.operations, projectId);
   const remoteOperations = remoteWork?.operations ?? NO_OPERATIONS;
+  const skillLoads = remoteWork?.skillLoads;
   const serverName = remoteWork?.server ?? remote?.connection?.name ?? "";
   const problems = [
     remoteWork?.checkProblem &&
@@ -210,8 +212,12 @@ export function WorkspaceChatPane({
     remoteWork?.untoldUnknown.includes(operation.id),
   );
   const currentTurns = useMemo(
-    () => withLatestOperations(turns, remoteOperations),
-    [remoteOperations, turns],
+    () =>
+      withLatestSkills(
+        withLatestOperations(turns, remoteOperations),
+        skillLoads,
+      ),
+    [remoteOperations, skillLoads, turns],
   );
   // The host may have begun turns while nobody was listening to its announcements.
   const isLoaded = conversation?.isLoaded === true;

@@ -9,7 +9,8 @@ use agent_client_protocol_schema::v1::{
 };
 use ora_agent_runtime::{HostCall, HostCallSink};
 use ora_contracts::{
-    REMOTE_CALL_META_KEY, RemoteCall, RemoteRefusal, RemoteSkill, RemoteSkillState, RemoteTool,
+    REMOTE_CALL_META_KEY, RemoteCall, RemoteRefusal, RemoteSkill, RemoteSkillLoad,
+    RemoteSkillState, RemoteTool,
 };
 use ora_remote_operations::{Operation, OperationState, Outcome};
 use ora_remote_protocol::{EndStatus, OperationId, WriteReceipt};
@@ -41,11 +42,17 @@ impl TurnCards {
         }
     }
 
-    pub(super) fn show(&self, report: &CallReport) {
+    /// Returns what clients can ask for later if the call loads a skill.
+    pub(super) fn show(&self, report: &CallReport) -> Option<RemoteSkillLoad> {
         let (id, named_by_agent) = match &report.id {
             CallId::Agent(id) => (id.clone(), true),
             CallId::Own(id) => (format!("ora-call-{id}"), false),
         };
+        let load = skill(report).map(|skill| RemoteSkillLoad {
+            call_id: id.clone(),
+            skill,
+            refusal: refusal(report),
+        });
         let card = Card {
             id: ToolCallId::new(id),
             named_by_agent,
@@ -62,7 +69,7 @@ impl TurnCards {
                 report.operation.as_ref(),
                 /*belongs_to*/ None,
             ));
-            return;
+            return load;
         };
         // Waiting and stopping are not shown on their own, only what they found out.
         self.sink.show(card.fill(
@@ -71,9 +78,7 @@ impl TurnCards {
             /*operation*/ None,
             Some(id.clone()),
         ));
-        let Some(operation) = &report.operation else {
-            return;
-        };
+        let operation = report.operation.as_ref()?;
         let original = self.cards().get(&operation.id).cloned();
         if let Some(original) = original {
             let fields = ToolCallUpdateFields::new()
@@ -86,6 +91,7 @@ impl TurnCards {
                 /*belongs_to*/ None,
             ));
         }
+        None
     }
 
     fn cards(&self) -> std::sync::MutexGuard<'_, HashMap<OperationId, Card>> {
@@ -103,21 +109,12 @@ impl Card {
         operation: Option<&Operation>,
         belongs_to: Option<String>,
     ) -> HostCall {
-        let refusal = report.end.as_ref().and_then(|end| end.refusal);
         let call = RemoteCall {
             tool: remote_tool(self.tool),
             server: self.server,
             operation: operation.map(operation_view),
             skill: skill(report),
-            refusal: refusal
-                .filter(|_| operation.is_none())
-                .map(|refusal| match refusal {
-                    CallRefusal::Disconnected => RemoteRefusal::Disconnected,
-                    CallRefusal::Checking => RemoteRefusal::Checking,
-                    CallRefusal::UnknownOutcomes => RemoteRefusal::UnknownOutcomes,
-                    CallRefusal::Stopped => RemoteRefusal::Stopped,
-                    CallRefusal::Rejected => RemoteRefusal::Rejected,
-                }),
+            refusal: refusal(report).filter(|_| operation.is_none()),
             belongs_to,
         };
         let mut meta = Meta::new();
@@ -129,8 +126,25 @@ impl Card {
             named_by_agent: self.named_by_agent,
             fields,
             meta,
+            outlives_turn: is_loading(report),
         }
     }
+}
+
+fn refusal(report: &CallReport) -> Option<RemoteRefusal> {
+    Some(match report.end.as_ref()?.refusal? {
+        CallRefusal::Disconnected => RemoteRefusal::Disconnected,
+        CallRefusal::Checking => RemoteRefusal::Checking,
+        CallRefusal::UnknownOutcomes => RemoteRefusal::UnknownOutcomes,
+        CallRefusal::Stopped => RemoteRefusal::Stopped,
+        CallRefusal::Rejected => RemoteRefusal::Rejected,
+    })
+}
+
+/// The call may have returned already, but its upload goes on.
+fn is_loading(report: &CallReport) -> bool {
+    let state = report.skill.as_ref().map(|load| &load.state);
+    matches!(state, Some(SkillLoadState::Loading))
 }
 
 pub(super) fn remote_tool(tool: Tool) -> RemoteTool {

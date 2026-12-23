@@ -71,7 +71,7 @@ function useOutcomeNotes(call: RemoteCall | undefined): string[] {
   const notes = useOperationNotes(call?.operation ?? null);
   const isUnconfirmed = useContext(OperationsUnconfirmed);
   if (call?.skill !== undefined && call.refusal !== "rejected")
-    return skillNotes(call.skill, t);
+    return skillNotes(call.skill, call.refusal, t);
   if (call !== undefined && call.refusal !== null)
     return [t(`chat.remoteCall.refusal.${call.refusal}`)];
   return isUnconfirmed && call?.operation?.mayRun
@@ -80,7 +80,11 @@ function useOutcomeNotes(call: RemoteCall | undefined): string[] {
 }
 
 /** What became of a skill that was to be used on the server. */
-function skillNotes({ state }: RemoteSkill, t: TFunction): string[] {
+function skillNotes(
+  { state }: RemoteSkill,
+  refusal: RemoteCall["refusal"],
+  t: TFunction,
+): string[] {
   switch (state.kind) {
     case "ready":
       return [];
@@ -90,6 +94,11 @@ function skillNotes({ state }: RemoteSkill, t: TFunction): string[] {
           reason: t(`chat.serverSkillExclusion.${state.reason}`),
         }),
       ];
+    case "notLoaded":
+      if (refusal === null) return [t("chat.remoteCall.skill.interrupted")];
+      return refusal === "disconnected"
+        ? [t("chat.remoteCall.skill.notLoaded")]
+        : [t(`chat.remoteCall.refusal.${refusal}`)];
     default:
       return [t(`chat.remoteCall.skill.${state.kind}`)];
   }

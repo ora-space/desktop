@@ -152,6 +152,7 @@ impl RemoteAgents {
             handed_over,
             waits_for_user: follow_ups.waits_for_user(&session, &operations).await,
             operations: operations.iter().map(operation_view).collect(),
+            skill_loads: self.0.skill_loads.of(&session),
         })
     }
 

@@ -44,6 +44,10 @@ export type ListRemoteOperationsResponse = {
    */
   handedOver: Array<string>;
   /**
+   * Every skill the agent has loaded since Ora started, in no particular order.
+   */
+  skillLoads: Array<RemoteSkillLoad>;
+  /**
    * The agent has results to get but does not go on until the user writes or says so.
    */
   waitsForUser: boolean;
@@ -271,6 +275,18 @@ export type RemoteSkill = {
    */
   name: string | null;
   state: RemoteSkillState;
+};
+
+/**
+ * The latest about one call that loads a skill. Its upload may outlast the turn it began in.
+ */
+export type RemoteSkillLoad = {
+  /**
+   * The tool call whose card shows it.
+   */
+  callId: string;
+  skill: RemoteSkill;
+  refusal: RemoteRefusal | null;
 };
 
 /**

@@ -4,6 +4,7 @@ mod card;
 mod follow_up;
 mod missed;
 mod operation_view;
+mod skill_loads;
 mod starter;
 mod tasks;
 #[cfg(test)]
@@ -50,6 +51,7 @@ use card::{TurnCards, remote_tool};
 use follow_up::FollowUps;
 use missed::{MissedCalls, missed_call};
 use operation_view::operation_view;
+use skill_loads::SkillLoads;
 use starter::RuntimeTurns;
 
 /// How calls of the tools are told from those of the agent's own, which act on this computer.
@@ -81,6 +83,7 @@ struct Inner {
     events: AppEventPublisher,
     runtime: LateRuntimeHandle,
     last_usable: LastUsable,
+    skill_loads: SkillLoads,
     /// Started by the first session that needs it.
     server: OnceCell<ToolServer<SavedServers>>,
 }
@@ -194,6 +197,7 @@ impl RemoteAgents {
             events,
             runtime,
             last_usable: LastUsable::default(),
+            skill_loads: SkillLoads::default(),
             server: OnceCell::new(),
         }))
     }
@@ -376,7 +380,10 @@ impl HostTools for RemoteAgents {
         // Later calls may find what could not be read of the project's instructions.
         let problem = Mutex::new(server.instructions_problem(session));
         let reports = Arc::new(move |report| {
-            cards.show(&report);
+            if let Some(load) = cards.show(&report) {
+                this.0.skill_loads.record(&of, load);
+                this.tell_changed(&of);
+            }
             this.note(&of, &connection, &report);
             this.note_instructions(&of, &problem, &report);
             this.note_handed_over(&of, &report);

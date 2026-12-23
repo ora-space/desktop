@@ -221,6 +221,7 @@ it("lets the user make the agent go on when it waits for them", async () => {
   session.memory.answer = {
     ...session.memory.answer,
     operations: [endedCommand()],
+    skillLoads: [],
     waitsForUser: true,
   };
   await session.announce();
