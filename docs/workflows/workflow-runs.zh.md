@@ -77,19 +77,19 @@ Agent 节点可以开启可选的**交接说明**（`agentConfig.handoff`，仅 
 
 调试操作正在停稳，或停稳失败且栅栏尚未释放时，受影响的交互尝试会拒绝后续提示和人工完成。编辑 Loop 上游节点时，被重建轮次中停靠的交互成员也受此保护，完成快照的修复写入同样会被拦截。即使完成请求先于调试操作受理，提交前也会再次校验尝试。被此校验拒绝的请求返回 `workflow_node_not_awaiting_input`。
 
-交互的 Agent 节点在第一个回合之后停下等待输入。后续消息作为人工回合在同一会话上运行，`completeWorkflowNode` 手动完成节点；一个完成认领防止后续回合与手动完成竞争。Iteration 区域的成员默认不是交互的，运行时拒绝交互成员。
+交互的 Agent 节点在第一个回合之后停下等待输入。后续消息作为人工回合在同一会话上运行，`completeWorkflowNode` 手动完成节点；一个完成认领防止后续回合与手动完成竞争。外层 `foreach`（Iteration）与 `while`（Loop）区域成员同样支持交互模式：`foreach` 交互成员（无论是否开启 `failureBlock`）以及 `while` 开启 `failureBlock` 的交互成员要求 Desktop Agent 配置版本 9，未开启 `failureBlock` 的历史 `while` 交互图（缺省或版本 3–8）继续兼容解析并在重新保存时升至版本 9。容器内交互等待绑定当前活动项或活动轮，在有效图、执行位置、会话能力列与完成快照均合法时跨重启保留；若 `foreach` 同项兄弟失败或 `while` 提交 `loopExit`，受影响的交互等待会取消并保全证据。
 
 每个停靠回合都会写入完成快照：turn key、stop reason、blockers 和最终 assistant 文本的 digest。新建或重新保存的交互 Agent 节点默认 `completionSignal: agent`：host 向该节点会话注入 loopback 完成工具，只有 agent 为结算的 attempt 调用它、并且用户确认（或节点配置了 `autoAcceptAgentCompletion`）后节点才完成。本轮没有信号时快照带 `agent_signal_pending`，有信号但未确认时带 `agent_confirmation_pending`，两者与其他 blocker 一起物化进停靠快照。`completionSignal: end_turn` 的遗留图仍按旧规则：只有 `EndTurn` 且没有 blocker 的回合才能正常完成。停止、截断、拒答或未知终态会保持等待输入，`completeWorkflowNode` 返回 `workflow_node_incomplete`（带上全部 blocker），除非显式传 `force`；turn key 或 digest 变化分别返回 `workflow_node_turn_changed` / `workflow_node_output_changed`，并给出 expected 与 actual。会话末尾的步骤卡片和右下角按钮是两个显式推进入口：继续、二次确认后的强制完成，或卡片 ready 时的完成并推进。确认请求携带用户看到的 `signalId`；过期 id 返回 `workflow_node_signal_changed`，不会落到新的回合上。attempt 失败、节点完成和运行取消都会撤销对应的 token；Desktop 重启后完成工具随持久化会话一起恢复。
 
 自动重试的最后一次尝试没有产生可用结果时，步骤显示「节点运行失败」。普通完成与自动完成都会被拦住，后继保持未启动。点击「重试本步」可在原会话继续，恢复后仍保留先前的失败记录。空重试的警告为 `retry_without_result`，失败记录保存在 `payload.promptFailures`。确认强制完成时覆盖原因写入 `completion_forced.retry_reason`。停靠、普通完成、自动接受与强制完成均采用最终尝试的同一产出窗口。
 
-节点可以在 `agentConfig.completion.files` 声明 1–32 个 workspace 相对的产出物路径或受限 glob：支持 `*`（不跨 `/`）、`**`（跨目录）和 `?`，不支持字符类、花括号、转义与取反；匹配大小写敏感、不做 Unicode 归一化，目录、gitlink 和逃出 workspace 的符号链接都不算匹配。声明 `completion` 的图需要 Agent 配置版本 4 至 8；版本 3 携带 `completion`、版本大于 8、或出现 `criteria`、`checklist` 等未定义字段时，图校验直接拒绝，而不是静默丢弃；版本 6 必须是 v5 的超集，支持 `handoff`，而只要出现 `handoff` 键（含显式 `false`、`null` 或非布尔值）就要求版本 6。编辑器在首次添加文件时写入版本 4，移除最后一个文件时清空声明，若没有其他完成策略则回到版本 3。
+节点可以在 `agentConfig.completion.files` 声明 1–32 个 workspace 相对的产出物路径或受限 glob：支持 `*`（不跨 `/`）、`**`（跨目录）和 `?`，不支持字符类、花括号、转义与取反；匹配大小写敏感、不做 Unicode 归一化，目录、gitlink 和逃出 workspace 的符号链接都不算匹配。声明 `completion` 的图需要 Agent 配置版本 4 至 9；版本 3 携带 `completion`、版本大于 9、或出现 `criteria`、`checklist` 等未定义字段时，图校验直接拒绝，而不是静默丢弃；版本 6 必须是 v5 的超集，支持 `handoff`，而只要出现 `handoff` 键（含显式 `false`、`null` 或非布尔值）就要求版本 6。编辑器在首次添加文件时写入版本 4，移除最后一个文件时清空声明，若没有其他完成策略则回到版本 3。
 
 根级以及 foreach 和 while 容器内的自动 Agent 节点可以开启**任务未达标时阻塞工作流**，并在节点设置中填写成功判定标准。支持 HTTP MCP 的 Agent 可以在任务结束后提交判定。判定未达标或缺失时，下游暂停。可以在运行检查器中查看原因并重试该节点，重试时可补充提示词。候选产出符合输出契约时可选择**强制放行**。根级自动节点需要 Desktop Agent 配置版本 5 或更高，容器成员需要版本 8 或更高。成员阻塞时保留当前项或轮，重试只替换该次尝试。兄弟失败已确定该项失败时取消阻塞节点并保全候选证据。重启后有效停靠的项或轮继续等待，不依赖它的就绪工作按普通调度规则推进。通知定位到原尝试。
 
-foreach 和 while 容器外的交互式 Agent 节点也可以开启此设置。打开开关会将完成策略切换为 Agent 完成信号，关闭开关后保留该策略。正常结束的回合提交完成信号时，判定未达标或缺失会暂停当前步骤。查看失败原因和未满足条件后，可以在原会话中补充提示词继续，获得新一轮判定。选择**仍然完成**需要显式确认，系统会记录放行审计。首轮还需要同时完成初始确认。普通提问和异常中断仍沿用原有参与与停靠规则。判定由当前配置的 Agent 在同一回合内报告，工作流不会额外启动 judge 会话或隐式重试。
+根级以及外层 `foreach` 和 `while` 容器内的交互式 Agent 节点也可以开启此设置。打开开关会将完成策略切换为 Agent 完成信号，关闭开关后保留该策略。正常结束的回合提交完成信号时，判定未达标或缺失会暂停当前步骤。查看失败原因和未满足条件后，可以在原会话中补充提示词继续，获得新一轮判定。选择**仍然完成**需要显式确认，系统会记录放行审计。首轮还需要同时完成初始确认。普通提问和异常中断仍沿用原有参与与停靠规则（包括在已失败的 `foreach` 项内停止仍在途的交互回合）。判定由当前配置的 Agent 在同一回合内报告，工作流不会额外启动 judge 会话或隐式重试。
 
-通过判定与本轮最终文本、已声明产出物的匹配路径和内容绑定。文件变化或无法复核时，需要重新判定或显式放行。未声明的文件不纳入此项检查。交互式节点的判定门禁需要 Desktop Agent 配置版本 7 和支持 HTTP MCP 的 Agent。不支持该能力的 Agent 仍可按既有完成信号规则继续或显式完成。Cloud 不执行这些配置。
+通过判定与本轮最终文本、已声明产出物的匹配路径和内容绑定。文件变化或无法复核时，需要重新判定或显式放行。未声明的文件不纳入此项检查。根级交互式节点的判定门禁需要 Desktop Agent 配置版本 7 或更高，容器内交互成员需要版本 9 及支持 HTTP MCP 的 Agent。不支持该能力的 Agent 仍可按既有完成信号规则继续或显式完成。Cloud 不执行这些配置。
 
 文件检查在每次点击完成时按现场 workspace 执行，不写入 `payload.completion`：每个声明至少要有一个匹配的普通文件存在，`mustChange: true` 还要求至少一个匹配文件相对节点启动时持久化的 worktree 基线发生变化。缺失或未变更分别返回 `file_missing` / `file_unchanged`，blocker 的 `params.path` 是原始声明；补齐或修改文件后可以直接重试，不需要重新停靠；`force` 可以覆盖这些 blocker 并写入 `completion_forced` 审计。基线缺失或损坏时，存在性仍然检查，`mustChange` 无法判定而降级为 `file_check_unavailable` warning，随完成快照投影可见并在完成后保留。Git 忽略的文件或内容快照超出预算时，存在性仍按 workspace 内的实际普通文件判定；旧基线用 `null` 记录、无法证明二进制文件是否变更时，同样只产生这个 warning。
 
