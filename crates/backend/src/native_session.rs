@@ -2779,9 +2779,13 @@ mod tests {
     /// repository rows and binding history files unchanged: no Ora Session is created,
     /// modified, or bound by a native session read.
     ///
-    /// Direct write traps (SQLite triggers that abort every session-row DML and a read-only
-    /// binding history file that rejects appends) fail the query path if it attempts a write;
-    /// the before/after row and byte snapshot remains as the auxiliary check.
+    /// The same queries run twice. The first pass installs no traps: an attempted write whose
+    /// error is swallowed (for example `list()` logs an ownership projection failure and keeps
+    /// rendering) still lands, so the before/after row and byte snapshots catch it. The second
+    /// pass installs direct write traps (SQLite triggers that abort every session-row DML and a
+    /// read-only binding history file that rejects appends): an attempted write that propagates
+    /// its error now fails the query path, while the snapshots still catch writes the traps do
+    /// not intercept.
     #[test]
     fn read_only_queries_do_not_write_ora_sessions_or_binding_history() {
         let fixture = Fixture::new();
@@ -2791,6 +2795,58 @@ mod tests {
         fixture.write_claude_session(external_id, "D:/plain/other");
         fixture.seed_session("session-1", "official/ora-space.claude", owned_id);
 
+        let history_root = fixture.temporary.path().join("sessions");
+        let history_path = ora_history::history_path(&history_root, "session-1").unwrap();
+
+        let run_queries = || {
+            let listed = fixture
+                .runtime
+                .block_on(
+                    fixture
+                        .native()
+                        .list(ora_contracts::ListNativeSessionsRequest {}),
+                )
+                .expect("list");
+            assert_eq!(listed.sessions.len(), 2);
+            for id in [owned_id, external_id] {
+                fixture
+                    .runtime
+                    .block_on(fixture.native().get_transcript(
+                        ora_contracts::GetNativeTranscriptRequest {
+                            harness: "claude_code".to_owned(),
+                            native_session_id: id.to_owned(),
+                            offset_entries: 0,
+                            max_entries: 50,
+                        },
+                    ))
+                    .expect("transcript");
+            }
+            fixture
+                .resume(resume_request(
+                    "claude_code",
+                    external_id,
+                    NativeResumeShell::Posix,
+                ))
+                .expect("external session stays resumable");
+        };
+
+        // First pass: no traps. Swallowed writes persist and show up in the snapshots.
+        let sessions_before = fixture.repository().list_sessions().unwrap();
+        let history_before = snapshot_tree(&history_root);
+        run_queries();
+        assert_eq!(
+            fixture.repository().list_sessions().unwrap(),
+            sessions_before,
+            "native session reads must not create or mutate Ora Session rows"
+        );
+        assert_eq!(
+            snapshot_tree(&history_root),
+            history_before,
+            "native session reads must not create, modify, or bind binding history"
+        );
+
+        // Second pass: trap session-row DML and binding history appends, then rerun the same
+        // queries; writes that surface their errors now fail instead of passing quietly.
         let database = fixture.temporary.path().join("ora.sqlite3");
         {
             let connection = rusqlite::Connection::open(&database).unwrap();
@@ -2835,9 +2891,6 @@ mod tests {
             assert!(delete_error.contains("write trap"), "{delete_error}");
         }
 
-        let sessions_before = fixture.repository().list_sessions().unwrap();
-        let history_root = fixture.temporary.path().join("sessions");
-        let history_path = ora_history::history_path(&history_root, "session-1").unwrap();
         let history_permissions = std::fs::metadata(&history_path).unwrap().permissions();
         let mut readonly = history_permissions.clone();
         readonly.set_readonly(true);
@@ -2856,47 +2909,19 @@ mod tests {
                 "privileged host bypasses the read-only binding history trap; skipping the append positive control"
             );
         }
-        let history_before = snapshot_tree(&history_root);
 
-        let listed = fixture
-            .runtime
-            .block_on(
-                fixture
-                    .native()
-                    .list(ora_contracts::ListNativeSessionsRequest {}),
-            )
-            .expect("list");
-        assert_eq!(listed.sessions.len(), 2);
-        for id in [owned_id, external_id] {
-            fixture
-                .runtime
-                .block_on(fixture.native().get_transcript(
-                    ora_contracts::GetNativeTranscriptRequest {
-                        harness: "claude_code".to_owned(),
-                        native_session_id: id.to_owned(),
-                        offset_entries: 0,
-                        max_entries: 50,
-                    },
-                ))
-                .expect("transcript");
-        }
-        fixture
-            .resume(resume_request(
-                "claude_code",
-                external_id,
-                NativeResumeShell::Posix,
-            ))
-            .expect("external session stays resumable");
-
+        let trapped_sessions_before = fixture.repository().list_sessions().unwrap();
+        let trapped_history_before = snapshot_tree(&history_root);
+        run_queries();
         std::fs::set_permissions(&history_path, history_permissions).unwrap();
         assert_eq!(
             fixture.repository().list_sessions().unwrap(),
-            sessions_before,
+            trapped_sessions_before,
             "native session reads must not create or mutate Ora Session rows"
         );
         assert_eq!(
             snapshot_tree(&history_root),
-            history_before,
+            trapped_history_before,
             "native session reads must not create, modify, or bind binding history"
         );
     }
