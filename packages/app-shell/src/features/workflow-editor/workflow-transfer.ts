@@ -150,12 +150,7 @@ function agentConfigImportIssue(
     return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 9`;
   }
   if (workflowAgentConfigHasHandoffKey(config)) {
-    if (
-      version !== 6 &&
-      version !== 7 &&
-      version !== 8 &&
-      version !== 9
-    ) {
+    if (version !== 6 && version !== 7 && version !== 8 && version !== 9) {
       return "agentConfig.handoff requires agentConfig.schemaVersion 6";
     }
     if (typeof config.handoff !== "boolean") {
@@ -270,10 +265,10 @@ export function parseWorkflowImportFile(
     }
     if (kind === "agent") {
       const scope =
-        isRecord(node) && node.parentId != null
-          ? "iteration"
-          : data?.containerId != null
-            ? "loop"
+        data?.containerId != null
+          ? "loop"
+          : isRecord(node) && node.parentId != null
+            ? "iteration"
             : "root";
       const detail = agentConfigImportIssue(data?.agentConfig, scope);
       if (detail !== null) {

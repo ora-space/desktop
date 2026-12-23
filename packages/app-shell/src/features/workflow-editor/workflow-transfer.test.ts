@@ -363,8 +363,9 @@ describe("completion declaration transfer", () => {
     };
     expect(parseWorkflowImportFile(JSON.stringify(workflow)).ok).toBe(true);
 
-    // while interactive without failureBlock keeps legacy v8 compat; with failureBlock requires v9 + agent.
-    delete agent.parentId;
+    // while interactive without failureBlock keeps legacy v8 compat even when real Loop members
+    // carry both parentId and data.containerId; with failureBlock requires v9 + agent.
+    agent.parentId = "loop-1";
     agent.data.containerId = "loop-1";
     agent.data.agentConfig = {
       ...agent.data.agentConfig!,

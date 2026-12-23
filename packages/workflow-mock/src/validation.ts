@@ -50,10 +50,10 @@ export function isDemoWorkflow(value: unknown): value is DemoWorkflow {
           (isWorkflowAgentConfig(node.data.agentConfig) &&
             workflowAgentFailureBlockIssue(
               node.data.agentConfig,
-              node.parentId != null
-                ? "iteration"
-                : node.data.containerId != null
-                  ? "loop"
+              node.data.containerId != null
+                ? "loop"
+                : node.parentId != null
+                  ? "iteration"
                   : "root",
             ) === null)) &&
         (node.data.kind === "agent" ||
