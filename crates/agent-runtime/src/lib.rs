@@ -18,6 +18,7 @@ mod events;
 mod handoff;
 mod history;
 mod host;
+mod host_calls;
 mod host_tools;
 mod limits;
 mod load;
@@ -77,6 +78,7 @@ pub use host::{
     SessionDirectory, SessionSetup, SessionStore, SkillCatalogEntry, SkillCatalogSnapshot,
     SkillCatalogSource, WorkspaceDirectory,
 };
+pub use host_calls::{HostCall, HostCallSink, HostToolNames};
 pub use host_tools::{HostTools, NoHostTools};
 pub use mcp_resolver::{
     EligibleMcpMember, InstalledMcpCandidate, McpConfigurationEligibility, SessionMcpCatalog,

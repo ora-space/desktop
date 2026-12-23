@@ -1,0 +1,242 @@
+use agent_client_protocol_schema::v1::{
+    Content, ContentBlock, Diff, TextContent, ToolCallContent, ToolCallLocation, ToolCallStatus,
+};
+use ora_agent_runtime::{HostCall, HostCallSink};
+use ora_contracts::{
+    REMOTE_CALL_META_KEY, RemoteCall, RemoteCommandEnd, RemoteOperation, RemoteOperationState,
+    RemoteOperationSubject, RemoteRefusal, RemoteTool,
+};
+use ora_domain::{RemoteConnectionId, RemoteOperationKind, SessionId};
+use ora_remote_operations::{Operation, OperationState, Outcome};
+use ora_remote_protocol::{
+    CommandMode, EndStatus, OperationId, OperationSubject, RemotePath, RemoteProcesses,
+    Sha256Digest, TextChange, WriteReceipt,
+};
+use ora_remote_tools::{CallEnd, CallId, CallRefusal, CallReport, CallSubject, Tool};
+use pretty_assertions::assert_eq;
+use uuid::Uuid;
+
+use super::TurnCards;
+
+fn path(path: &str) -> RemotePath {
+    RemotePath::new(path).expect("path")
+}
+
+fn operation(kind: RemoteOperationKind, subject: OperationSubject, outcome: Outcome) -> Operation {
+    Operation {
+        id: OperationId::new("operation-1").expect("id"),
+        connection: RemoteConnectionId::new("connection"),
+        session: Some(SessionId::new("session")),
+        turn: None,
+        kind,
+        subject,
+        state: OperationState::Finished(outcome),
+        processes: RemoteProcesses::None,
+        stop: None,
+        told: false,
+        created_at_ms: 1000,
+        finished_at_ms: Some(2000),
+    }
+}
+
+fn command(state: OperationState) -> Operation {
+    let subject = OperationSubject::Command {
+        command: "make".to_owned(),
+        directory: path("/srv/app"),
+        mode: CommandMode::Background,
+    };
+    let outcome = Outcome::Exited(EndStatus::Code(0));
+    Operation {
+        state,
+        ..operation(RemoteOperationKind::BackgroundCommand, subject, outcome)
+    }
+}
+
+fn report(id: &str, tool: Tool, subject: CallSubject) -> CallReport {
+    CallReport {
+        id: CallId::Agent(id.to_owned()),
+        tool,
+        server: "Build box".to_owned(),
+        subject,
+        operation: None,
+        end: None,
+    }
+}
+
+fn end(text: &str) -> Option<CallEnd> {
+    Some(CallEnd {
+        is_error: false,
+        refusal: None,
+        text: text.to_owned(),
+    })
+}
+
+fn text(text: &str) -> Vec<ToolCallContent> {
+    vec![ToolCallContent::Content(Content::new(ContentBlock::Text(
+        TextContent::new(text),
+    )))]
+}
+
+/// What the runtime gets for these reports of one turn.
+fn cards(reports: &[CallReport]) -> Vec<HostCall> {
+    let (sink, mut incoming) = HostCallSink::open();
+    let cards = TurnCards::new(sink);
+    for report in reports {
+        cards.show(report);
+    }
+    std::iter::from_fn(|| incoming.try_recv().ok()).collect()
+}
+
+fn facts(call: &HostCall) -> RemoteCall {
+    serde_json::from_value(call.meta[REMOTE_CALL_META_KEY].clone()).expect("facts")
+}
+
+/// The change comes from the server's receipt and says where it was made.
+#[test]
+fn a_change_shows_the_servers_receipt() {
+    let edit = OperationSubject::Edit {
+        path: path("/srv/app/link"),
+    };
+    let receipt = WriteReceipt {
+        real_path: path("/etc/motd"),
+        outside_project: true,
+        created: false,
+        sha256: Sha256Digest::of(b"new\n"),
+        change: Some(TextChange {
+            first_line: 3,
+            removed: "old\n".to_owned(),
+            added: "new\n".to_owned(),
+            shortened: false,
+        }),
+    };
+    let subject = CallSubject::File {
+        path: "/srv/app/link".to_owned(),
+    };
+    let cards = cards(&[CallReport {
+        operation: Some(operation(
+            RemoteOperationKind::Edit,
+            edit,
+            Outcome::Written(receipt),
+        )),
+        end: end("Changed."),
+        ..report("call-1", Tool::Edit, subject)
+    }]);
+    let [card] = cards.as_slice() else {
+        panic!("one card expected: {cards:?}");
+    };
+    assert_eq!(card.fields.status, Some(ToolCallStatus::Completed));
+    assert_eq!(
+        card.fields.locations,
+        Some(vec![ToolCallLocation::new("/etc/motd").line(3)])
+    );
+    let diff = Diff::new("/etc/motd", "new\n").old_text("old\n".to_owned());
+    assert_eq!(card.fields.content, Some(vec![ToolCallContent::Diff(diff)]));
+    assert_eq!(
+        facts(card).operation.map(|operation| operation.state),
+        Some(RemoteOperationState::Written {
+            real_path: "/etc/motd".to_owned(),
+            outside_project: true,
+            created: false,
+        })
+    );
+}
+
+/// Waiting for a command updates its card and gives the waiting call none of its own.
+#[test]
+fn waiting_updates_the_card_of_the_command() {
+    let run = CallSubject::Command {
+        command: "make".to_owned(),
+        directory: "/srv/app".to_owned(),
+    };
+    let wait = CallSubject::Operation {
+        id: "operation-1".to_owned(),
+    };
+    let failed = OperationState::Finished(Outcome::Exited(EndStatus::Code(2)));
+    let cards = cards(&[
+        CallReport {
+            operation: Some(command(OperationState::Started)),
+            end: end("started\n"),
+            ..report("call-1", Tool::Exec, run)
+        },
+        CallReport {
+            operation: Some(command(failed)),
+            end: end("broken\n"),
+            ..report("call-2", Tool::Wait, wait)
+        },
+    ]);
+    let base = RemoteCall {
+        tool: RemoteTool::Exec,
+        server: "Build box".to_owned(),
+        operation: Some(RemoteOperation {
+            id: "operation-1".to_owned(),
+            session_id: Some("session".to_owned()),
+            subject: RemoteOperationSubject::Command {
+                command: "make".to_owned(),
+                directory: "/srv/app".to_owned(),
+                background: true,
+            },
+            state: RemoteOperationState::Running,
+            processes: Vec::new(),
+            stop: None,
+            created_at: 1000,
+            finished_at: Some(2000),
+        }),
+        refusal: None,
+        belongs_to: None,
+    };
+    let mut ended = base.clone();
+    if let Some(operation) = &mut ended.operation {
+        operation.state = RemoteOperationState::Exited {
+            end: RemoteCommandEnd::Code(2),
+        };
+    }
+    let waiting = RemoteCall {
+        tool: RemoteTool::Wait,
+        operation: None,
+        belongs_to: Some("operation-1".to_owned()),
+        ..base.clone()
+    };
+    let shown: Vec<_> = cards
+        .iter()
+        .map(|card| (card.id.to_string(), facts(card)))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            ("call-1".to_owned(), base),
+            ("call-2".to_owned(), waiting),
+            ("call-1".to_owned(), ended),
+        ]
+    );
+    assert_eq!(cards[2].fields.status, Some(ToolCallStatus::Failed));
+    assert_eq!(cards[2].fields.content, Some(text("broken\n")));
+}
+
+/// Without a number of the agent the card stands on its own.
+#[test]
+fn a_refused_call_without_a_number_keeps_its_reason() {
+    let number = Uuid::nil();
+    let run = CallSubject::Command {
+        command: "make".to_owned(),
+        directory: "/srv/app".to_owned(),
+    };
+    let cards = cards(&[CallReport {
+        id: CallId::Own(number),
+        end: Some(CallEnd {
+            is_error: true,
+            refusal: Some(CallRefusal::Disconnected),
+            text: "for the agent".to_owned(),
+        }),
+        ..report("", Tool::Exec, run)
+    }]);
+    let [card] = cards.as_slice() else {
+        panic!("one card expected: {cards:?}");
+    };
+    assert_eq!(
+        (card.id.to_string(), card.named_by_agent),
+        (format!("ora-call-{number}"), false)
+    );
+    assert_eq!(card.fields.status, Some(ToolCallStatus::Failed));
+    assert_eq!(card.fields.content, Some(Vec::new()));
+    assert_eq!(facts(card).refusal, Some(RemoteRefusal::Disconnected));
+}

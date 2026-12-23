@@ -6,6 +6,7 @@
 use crate::end_cause::{PromptEndCause, PromptEndReport};
 use crate::error::RuntimeError;
 use crate::host::AgentRuntimeHost;
+use crate::host_calls::{HostCallSink, HostCalls, HostToolNames};
 use agent_client_protocol_schema::v1::McpServer;
 use ora_domain::{SessionId, WorkspaceId};
 use std::future::Future;
@@ -35,8 +36,16 @@ pub trait HostTools: Clone + Send + Sync + 'static {
         async { None }
     }
 
-    /// A turn is about to be sent. Whatever the tools are asked from now on belongs to it.
-    fn turn_began(&self, _session: &SessionId, _turn: &str) {}
+    /// A turn is about to be sent. Whatever the tools are asked from now on belongs to it and is
+    /// shown through `calls`. `None` if the session has no tools of the host.
+    fn turn_began(
+        &self,
+        _session: &SessionId,
+        _turn: &str,
+        _calls: HostCallSink,
+    ) -> Option<HostToolNames> {
+        None
+    }
 
     /// The turn is over. `cause` is `None` if nobody knows why.
     fn turn_ended(&self, _session: &SessionId, _turn: &str, _cause: Option<PromptEndCause>) {}
@@ -88,6 +97,7 @@ pub(crate) struct SessionTools<T> {
     pub(crate) tools: T,
     /// Whether the agent's present context holds what the tools want it to know.
     pub(crate) introduced: bool,
+    pub(crate) calls: HostCalls,
 }
 
 impl<T: HostTools> SessionTools<T> {
@@ -95,6 +105,7 @@ impl<T: HostTools> SessionTools<T> {
         Self {
             tools,
             introduced: false,
+            calls: HostCalls::default(),
         }
     }
 
@@ -107,9 +118,15 @@ impl<T: HostTools> SessionTools<T> {
     }
 
     /// Names a turn that is about to be sent. It lasts as long as the returned value.
-    pub(crate) fn begin_turn(&self, session: &SessionId, report: &PromptEndReport) -> HostTurn<T> {
+    pub(crate) fn begin_turn(
+        &mut self,
+        session: &SessionId,
+        report: &PromptEndReport,
+    ) -> HostTurn<T> {
         let turn = Uuid::new_v4().to_string();
-        self.tools.turn_began(session, &turn);
+        let calls = self.calls.begin_turn();
+        self.calls
+            .serve(self.tools.turn_began(session, &turn, calls));
         HostTurn {
             tools: self.tools.clone(),
             session: session.clone(),

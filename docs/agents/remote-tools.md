@@ -32,15 +32,15 @@ into histories, logs, errors or answers. It is registered for redaction before a
 
 ## The tools
 
-| Tool            | Changes something | What it does                                                    |
-| --------------- | ----------------- | --------------------------------------------------------------- |
-| `remote_read`   | no                | Reads a text file, a part at a time                             |
-| `remote_search` | no                | Finds files by name or content                                  |
-| `remote_edit`   | yes               | Replaces a piece of text in a file the Agent has read           |
-| `remote_write`  | yes               | Creates a file, or replaces one the Agent has read completely   |
-| `remote_exec`   | yes               | Runs a command, in the foreground or in the background          |
-| `remote_wait`   | no                | Waits for a command, or reads its output from a given position  |
-| `remote_stop`   | yes               | Stops a command                                                 |
+| Tool            | Changes something | What it does                                                   |
+| --------------- | ----------------- | -------------------------------------------------------------- |
+| `remote_read`   | no                | Reads a text file, a part at a time                            |
+| `remote_search` | no                | Finds files by name or content                                 |
+| `remote_edit`   | yes               | Replaces a piece of text in a file the Agent has read          |
+| `remote_write`  | yes               | Creates a file, or replaces one the Agent has read completely  |
+| `remote_exec`   | yes               | Runs a command, in the foreground or in the background         |
+| `remote_wait`   | no                | Waits for a command, or reads its output from a given position |
+| `remote_stop`   | yes               | Stops a command                                                |
 
 A call answers within about 45 seconds. A command that takes longer goes on and is known by its
 operation id. Answers stay below the sizes at which Agents cut tool results themselves, and say what
@@ -56,6 +56,28 @@ names of the tools, and that a file with the same path on this computer is anoth
 new after a start, a restart, a switch of Agents and a compaction. The introduction is not part of
 the recorded conversation, like the [Skill catalog](agents-and-skills.md). At the same moment Ora
 forgets which files the Agent had read, so they have to be read again before they are changed.
+
+## Cards in the chat
+
+A call that reaches Ora is shown from what Ora did, not from what the Agent says about it. The tool
+server reports each call when it begins, when its operation is on record and when it is answered. The
+backend turns a report into a tool call update, and the session actor merges that with the Agent's own
+messages, so a chat never receives two cards for one call.
+
+- **One number, one card.** Claude Code and Codex send their tool call id with the request. The first
+  message about an id creates the card and later ones update it, in any order. Once Ora has reported a
+  call, the Agent's text, status and output for it are ignored.
+- **No number, no guess.** Without an id, or with one the Agent never mentions, Ora shows a card with
+  an id of its own, and the Agent's card stays as it is.
+- **Waiting and stopping** belong to the card of the operation they name.
+- **"This computer".** In these sessions a card of any other tool is marked once the call has ended.
+  Calls of a tool with one of our names that never reached Ora get no mark, and neither does anything
+  after a call that could not be matched, since any plain card might then be a remote one. This last
+  rule is kept in memory and starts over when Ora restarts.
+
+The facts are stored in the metadata of the tool call: `ora/remote-call` holds a `RemoteCall` with the
+server, the operation and the reason if nothing was executed, and `ora/local-call` marks the Agent's
+own tools. A card keeps only the end of the output.
 
 ## When the tools cannot be offered
 

@@ -1,0 +1,213 @@
+//! What Ora knows about writes and commands on servers, as chats and lists show it.
+//!
+//! [`RemoteCall`] is stored in session histories, inside the metadata of a tool call. Fields may be
+//! added; existing ones keep their names and meaning.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// Metadata key of the tool call a [`RemoteCall`] belongs to.
+pub const REMOTE_CALL_META_KEY: &str = "ora/remote-call";
+/// Metadata key set to `true` on a call of an agent's own tool, which acted on this computer.
+pub const LOCAL_CALL_META_KEY: &str = "ora/local-call";
+
+/// The tools Ora offers for projects on a server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteTool {
+    Read,
+    Search,
+    Edit,
+    Write,
+    Exec,
+    Wait,
+    Stop,
+}
+
+/// A call of one of Ora's tools for a project on a server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteCall {
+    pub tool: RemoteTool,
+    /// The server's name at the time of the call.
+    pub server: String,
+    /// The write or command the call has begun, as it was when the call returned.
+    pub operation: Option<RemoteOperation>,
+    /// Why nothing was executed, if no operation was begun.
+    pub refusal: Option<RemoteRefusal>,
+    /// The call only looked after an earlier operation and is shown on the card of that one.
+    pub belongs_to: Option<String>,
+}
+
+/// Why a call was not executed at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteRefusal {
+    Disconnected,
+    /// Ora was still finding out what became of earlier operations.
+    Checking,
+    /// The agent did not know yet that the outcome of an earlier operation is unknown.
+    UnknownOutcomes,
+    /// The user had stopped the turn.
+    Stopped,
+    /// The request itself; the text of the card says what is wrong with it.
+    Rejected,
+}
+
+/// One write or command on a server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteOperation {
+    pub id: String,
+    /// `None` for one that was found on the server and is not on record here.
+    pub session_id: Option<String>,
+    pub subject: RemoteOperationSubject,
+    pub state: RemoteOperationState,
+    /// Processes of the command that may still run after it has ended.
+    pub processes: Vec<RemoteProcess>,
+    /// Somebody asked for its end.
+    pub stop: Option<RemoteStopRequest>,
+    #[ts(type = "number")]
+    pub created_at: i64,
+    #[ts(type = "number | null")]
+    pub finished_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteOperationSubject {
+    Edit {
+        path: String,
+    },
+    Write {
+        path: String,
+    },
+    Command {
+        command: String,
+        directory: String,
+        background: bool,
+    },
+}
+
+/// How far an operation got.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteOperationState {
+    /// Sent, without an answer yet.
+    Sent,
+    /// Begun, and not ended when the server was last heard of.
+    Running,
+    /// It certainly had no effect.
+    NotExecuted {
+        /// The server's reason. `None` if it never got there.
+        detail: Option<String>,
+    },
+    Written {
+        /// The file that was changed, after following links.
+        real_path: String,
+        outside_project: bool,
+        created: bool,
+    },
+    /// The command ended by itself.
+    Exited { end: RemoteCommandEnd },
+    /// The command was ended before it was done.
+    Stopped {
+        reason: RemoteStopReason,
+        end: RemoteCommandEnd,
+    },
+    /// Nobody can prove what happened.
+    Unknown { cause: RemoteUnknownCause },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteCommandEnd {
+    Code(i32),
+    Signal(i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteStopReason {
+    Requested,
+    TimedOut,
+    /// Nobody had logged in to the server over this connection for too long.
+    ConnectionUnused,
+    /// The server ended it, for example at a logout or shutdown.
+    Server,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteUnknownCause {
+    /// The server knows it but has no proof of how it ended.
+    Unproven,
+    RecordDamaged,
+    /// The server's records were removed or replaced by older ones.
+    RecordsLost,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteStopRequest {
+    pub by: RemoteStopRequester,
+    /// The server has not confirmed it yet.
+    pub pending: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteStopRequester {
+    User,
+    Agent,
+}
+
+/// A process on the server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteProcess {
+    pub pid: u32,
+    /// Tells it from a later process with the same number.
+    #[ts(type = "number")]
+    pub start_ticks: u64,
+    pub command_line: String,
+    /// It certainly belongs to the command. Others are ended only if the user picks them.
+    pub certain: bool,
+}
+
+/// Writes the TypeScript declarations of this module.
+pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
+    RemoteTool::export(config)?;
+    RemoteRefusal::export(config)?;
+    RemoteCall::export(config)?;
+    RemoteOperation::export(config)?;
+    RemoteOperationSubject::export(config)?;
+    RemoteOperationState::export(config)?;
+    RemoteCommandEnd::export(config)?;
+    RemoteStopReason::export(config)?;
+    RemoteUnknownCause::export(config)?;
+    RemoteStopRequest::export(config)?;
+    RemoteStopRequester::export(config)?;
+    RemoteProcess::export(config)?;
+    Ok(())
+}

@@ -1,19 +1,21 @@
 //! Agents whose project is on a server: the tools they get and what they are told about it.
 
+mod card;
+mod operation_view;
 #[cfg(test)]
 mod tests;
 
 use std::sync::{Arc, OnceLock};
 
 use agent_client_protocol_schema::v1::{HttpHeader, McpServer, McpServerHttp};
-use ora_agent_runtime::{HostTools, PromptEndCause, RuntimeError};
-use ora_contracts::{EmptyErrorParams, PublicError};
+use ora_agent_runtime::{HostCallSink, HostToolNames, HostTools, PromptEndCause, RuntimeError};
+use ora_contracts::{EmptyErrorParams, LOCAL_CALL_META_KEY, PublicError};
 use ora_db::RepositoryPool;
 use ora_domain::{RemoteConnectionId, SessionId, WorkspaceId};
 use ora_logging::ora_warn;
 use ora_remote::HelperLink;
 use ora_remote_protocol::RemotePath;
-use ora_remote_tools::{SERVER_NAME, Servers, SessionSpec, ToolServer};
+use ora_remote_tools::{SERVER_NAME, Servers, SessionSpec, Tool, ToolServer};
 use tokio::sync::OnceCell;
 
 use crate::remote_connection::RemoteConnections;
@@ -21,6 +23,22 @@ use crate::repository_work::spawn_repository_work;
 use crate::task::workspace_execution;
 use crate::workspace::WorkspaceExecution;
 use crate::{BackendError, ErrorClassification};
+use card::TurnCards;
+
+/// How calls of the tools are told from those of the agent's own, which act on this computer.
+const TOOL_NAMES: HostToolNames = HostToolNames {
+    names: &NAMES,
+    other_tool_key: LOCAL_CALL_META_KEY,
+};
+const NAMES: [&str; Tool::ALL.len()] = {
+    let mut names = [""; Tool::ALL.len()];
+    let mut index = 0;
+    while index < names.len() {
+        names[index] = Tool::ALL[index].name();
+        index += 1;
+    }
+    names
+};
 
 /// Gives the sessions of server projects their tools. Other sessions are left alone.
 #[derive(Clone)]
@@ -128,10 +146,18 @@ impl HostTools for RemoteAgents {
         self.0.server.get()?.begin_context(session).await
     }
 
-    fn turn_began(&self, session: &SessionId, turn: &str) {
-        if let Some(server) = self.0.server.get() {
-            server.begin_turn(session, turn.to_owned());
-        }
+    fn turn_began(
+        &self,
+        session: &SessionId,
+        turn: &str,
+        calls: HostCallSink,
+    ) -> Option<HostToolNames> {
+        let cards = TurnCards::new(calls);
+        let reports = Arc::new(move |report| cards.show(&report));
+        let server = self.0.server.get()?;
+        server
+            .begin_turn(session, turn.to_owned(), reports)
+            .then_some(TOOL_NAMES)
     }
 
     /// Only a stop by the user ends what the turn started. Anything else, such as a lost agent,

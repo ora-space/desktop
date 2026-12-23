@@ -325,11 +325,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         biased;
                         () = tokio::time::sleep_until(deadline) => continue,
                         input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
+                        call = self.host_tools.calls.next() => {
+                            self.show_host_calls(Some(call), &channel, &mut followers, &events, &mut tool_timings);
+                            continue;
+                        }
                     }
                 }
             } else {
                 tokio::select! {
                     input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
+                    call = self.host_tools.calls.next() => {
+                        self.show_host_calls(Some(call), &channel, &mut followers, &events, &mut tool_timings);
+                        continue;
+                    }
                     () = liveness.wait(), if inactivity_policy == PromptInactivityPolicy::Timeout => None,
                 }
             };
@@ -431,6 +439,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     }
                 }
             };
+            // Before the agent's own words about the same calls, and before the turn can end.
+            self.show_host_calls(None, &channel, &mut followers, &events, &mut tool_timings);
             match input {
                 ActiveInput::Event(SessionEvent::Update(update, arrived)) => {
                     saw_output |= produced_output(&update.update);
@@ -447,6 +457,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             tokio::time::Instant::now()
                         },
                     );
+                    let Some(update) = self.host_tools.calls.merge(update) else {
+                        continue;
+                    };
                     let tool_timing = tool_timings.observe(&update);
                     let outcome = match &tool_timing {
                         Some(timing) => self.recorder.record_timed_update(&update, timing),
