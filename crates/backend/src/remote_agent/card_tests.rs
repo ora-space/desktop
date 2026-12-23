@@ -4,7 +4,8 @@ use agent_client_protocol_schema::v1::{
 use ora_agent_runtime::{HostCall, HostCallSink};
 use ora_contracts::{
     REMOTE_CALL_META_KEY, RemoteCall, RemoteCommandEnd, RemoteOperation, RemoteOperationState,
-    RemoteOperationSubject, RemoteRefusal, RemoteTool,
+    RemoteOperationSubject, RemoteRefusal, RemoteSkill, RemoteSkillState, RemoteTool,
+    ServerSkillExclusion,
 };
 use ora_domain::{RemoteConnectionId, RemoteOperationKind, SessionId};
 use ora_remote_operations::{Operation, OperationState, Outcome};
@@ -12,7 +13,10 @@ use ora_remote_protocol::{
     CommandMode, EndStatus, OperationId, OperationSubject, RemotePath, RemoteProcesses,
     Sha256Digest, TextChange, WriteReceipt,
 };
-use ora_remote_tools::{CallEnd, CallId, CallRefusal, CallReport, CallSubject, Tool};
+use ora_remote_tools::{
+    CallEnd, CallId, CallRefusal, CallReport, CallSubject, SkillLoad, SkillLoadState, Tool,
+    Unsuited,
+};
 use pretty_assertions::assert_eq;
 use uuid::Uuid;
 
@@ -59,6 +63,7 @@ fn report(id: &str, tool: Tool, subject: CallSubject) -> CallReport {
         server: "Build box".to_owned(),
         subject,
         operation: None,
+        skill: None,
         end: None,
     }
 }
@@ -183,6 +188,7 @@ fn waiting_updates_the_card_of_the_command() {
             created_at: 1000,
             finished_at: Some(2000),
         }),
+        skill: None,
         refusal: None,
         belongs_to: None,
     };
@@ -243,4 +249,70 @@ fn a_refused_call_without_a_number_keeps_its_reason() {
     assert_eq!(card.fields.status, Some(ToolCallStatus::Failed));
     assert_eq!(card.fields.content, Some(Vec::new()));
     assert_eq!(facts(card).refusal, Some(RemoteRefusal::Disconnected));
+}
+
+/// A loaded skill shows where it is; its instructions are for the agent.
+#[test]
+fn a_skill_shows_its_place_and_not_its_text() {
+    let load = |state, end| CallReport {
+        skill: Some(SkillLoad {
+            name: Some("notes".to_owned()),
+            state,
+        }),
+        end,
+        ..report(
+            "call-1",
+            Tool::LoadSkill,
+            CallSubject::Skill {
+                id: "id-1".to_owned(),
+            },
+        )
+    };
+    let directory = path("/home/alice/.ora-remote/skills/1");
+    let reports = [
+        load(SkillLoadState::Loading, None),
+        load(
+            SkillLoadState::Ready {
+                directory: directory.clone(),
+            },
+            end("The whole SKILL.md"),
+        ),
+        load(
+            SkillLoadState::Unsuited(Unsuited::OutsideLink("data".to_owned())),
+            end(""),
+        ),
+    ];
+    let shown: Vec<_> = cards(&reports)
+        .into_iter()
+        .map(|card| {
+            let skill = facts(&card).skill.expect("skill");
+            (card.fields.title, card.fields.content, skill)
+        })
+        .collect();
+    let expected = |content, state| {
+        let skill = RemoteSkill {
+            id: "id-1".to_owned(),
+            name: Some("notes".to_owned()),
+            state,
+        };
+        (Some("notes".to_owned()), Some(content), skill)
+    };
+    assert_eq!(
+        shown,
+        vec![
+            expected(Vec::new(), RemoteSkillState::Loading),
+            expected(
+                text(directory.as_str()),
+                RemoteSkillState::Ready {
+                    directory: directory.as_str().to_owned()
+                }
+            ),
+            expected(
+                Vec::new(),
+                RemoteSkillState::NotOffered {
+                    reason: ServerSkillExclusion::OutsideLink
+                }
+            ),
+        ]
+    );
 }

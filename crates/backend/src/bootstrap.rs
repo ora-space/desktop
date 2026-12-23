@@ -10,6 +10,7 @@ use crate::remote_agent::RemoteAgents;
 use crate::remote_connection::{RemoteConnectionSetup, RemoteConnections};
 use crate::remote_project::RemoteProjects;
 use crate::scheduled_task::{ScheduledTaskApi, ScheduledTaskSetup};
+use crate::server_skills::ServerSkills;
 use crate::session::Sessions;
 use crate::settings::Settings;
 use crate::skill::SkillApi;
@@ -250,8 +251,12 @@ impl Backend {
             ),
         )];
         let runtime_handle = crate::agent_runtime::LateRuntimeHandle::default();
-        let remote_agents =
-            RemoteAgents::new(pool.clone(), app_events.publisher(), runtime_handle.clone());
+        let remote_agents = RemoteAgents::new(
+            pool.clone(),
+            ServerSkills::new(pool.clone(), &skills_root),
+            app_events.publisher(),
+            runtime_handle.clone(),
+        );
         // Compose one physical coordinator for every execution and mutation entry point.
         let git_cleanup_worker =
             crate::git_cleanup::GitCleanupWorker::new(pool.clone(), worktree_root.clone(), clock)

@@ -16,6 +16,21 @@ pub enum SkillAvailability {
     Unknown,
 }
 
+/// Why a Skill cannot be used for projects on a server. The first reason found is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "skill.ts")]
+pub enum ServerSkillExclusion {
+    /// Its directory holds a link that leads out of it.
+    OutsideLink,
+    /// Its directory holds a broken link, or something else that cannot be copied.
+    UnusableFile,
+    TooManyFiles,
+    TooLarge,
+    /// Its plugin has settings, which stay on this computer.
+    NeedsConfiguration,
+}
+
 /// Identifies whether a Skill is user-owned or supplied by an immutable plugin package.
 ///
 /// A plugin Skill carries its plugin's origin so every list can label namesakes without a second
@@ -184,6 +199,7 @@ pub struct DeleteSkillResponse {
 /// Exports every TypeScript binding declared in this module into the target directory.
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     SkillAvailability::export(config)?;
+    ServerSkillExclusion::export(config)?;
     SkillSource::export(config)?;
     Skill::export(config)?;
     SkillDetails::export(config)?;
