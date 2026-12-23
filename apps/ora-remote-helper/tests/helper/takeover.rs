@@ -245,6 +245,8 @@ fn an_interrupted_takeover_is_completed_by_the_next_login() -> TestResult {
 fn a_reused_process_number_is_not_killed() -> TestResult {
     let account = Account::new()?;
     drop(account.connect()?);
+    // Start times count in hundredths of a second, and a number is never used again that soon.
+    std::thread::sleep(Duration::from_millis(30));
     let mut innocent = std::process::Command::new("sleep").arg("300").spawn()?;
     let path = account.record("connection")?.join("helper.json");
     let mut holder: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
