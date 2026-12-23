@@ -66,7 +66,10 @@ fn digest(content: &str) -> Sha256Digest {
 fn slice(content: &str, start: TextPosition, next: Option<TextPosition>) -> FileSlice {
     FileSlice {
         real_path: path(),
-        text: String::new(),
+        text: match next {
+            Some(next) if next.byte <= start.byte => String::new(),
+            _ => "text".to_owned(),
+        },
         start,
         next,
         size: 30,
@@ -102,6 +105,26 @@ fn adds_up_parts() {
     assert!(file.whole().is_err());
     file.read("a", at(5, 1), Some(at(25, 3)));
     assert_eq!(file.whole(), expected("a"));
+}
+
+/// A line that does not exist shows nothing of the file. An empty file has nothing to show.
+#[test]
+fn does_not_count_what_shows_nothing() {
+    let mut file = Fixture::new();
+    let (session, path) = (file.session.clone(), file.path.clone());
+    let context = file.reads.context(&session);
+    let nothing = |content, start| FileSlice {
+        text: String::new(),
+        ..slice(content, start, None)
+    };
+    file.reads.saw(&session, context, &nothing("a", at(30, 4)));
+    assert_eq!(file.reads.digest(&session, &path), None);
+    // After the rest was read, the end of the file closes the last gap.
+    file.read("a", START, Some(at(30, 4)));
+    file.reads.saw(&session, context, &nothing("a", at(30, 4)));
+    assert_eq!(file.whole(), expected("a"));
+    file.reads.saw(&session, context, &nothing("", START));
+    assert_eq!(file.whole(), expected(""));
 }
 
 /// Parts of different contents never add up to a whole.

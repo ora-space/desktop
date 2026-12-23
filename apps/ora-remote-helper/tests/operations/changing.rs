@@ -82,6 +82,14 @@ async fn asks_for_reading_first() -> TestResult {
         matches!(refusal, Err(Refusal::NotRead { .. })),
         "{refusal:?}"
     );
+    // A line behind the end shows nothing of the file.
+    let nothing = read(&world, &session, "a.txt", ReadFrom::Line(9), 1).await?;
+    assert_eq!(nothing.text, "");
+    let refusal = operations.edit(&owner, edit.clone()).await;
+    assert!(
+        matches!(refusal, Err(Refusal::NotRead { .. })),
+        "{refusal:?}"
+    );
     // The first line is enough for an edit, by whatever name it was read.
     let first = read(&world, &session, "link", ReadFrom::Line(1), 1).await?;
     let Err(Refusal::NotReadCompletely { real_path, gaps }) =

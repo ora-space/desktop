@@ -82,14 +82,18 @@ impl Reads {
         let Some(digest) = slice.sha256.clone().filter(|_| current.number == context) else {
             return;
         };
-        let seen = current
-            .files
-            .entry(slice.real_path.to_string())
-            .or_insert_with(|| Seen::nothing_of(digest.clone()));
-        if seen.digest != digest {
-            *seen = Seen::nothing_of(digest);
+        let path = slice.real_path.to_string();
+        let is_whole = slice.start.byte == 0 && slice.next.is_none();
+        match current.files.get_mut(&path) {
+            Some(seen) if seen.digest == digest => seen.add(slice.start, slice.next),
+            // Behind the end of a file there is nothing to see of it, unless it is empty.
+            _ if slice.text.is_empty() && !is_whole => {}
+            _ => {
+                let mut seen = Seen::nothing_of(digest);
+                seen.add(slice.start, slice.next);
+                current.files.insert(path, seen);
+            }
         }
-        seen.add(slice.start, slice.next);
     }
 
     /// The content an edit may replace. `None` if the file was never read.
