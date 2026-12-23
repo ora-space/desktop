@@ -446,7 +446,7 @@ mod tests {
         let handoff_attempt =
             store
                 .handoffs
-                .begin(node_run_id, attempt_id, "run-1", WorkflowRunLocale::EnUs);
+                .begin("run-1", node_run_id, attempt_id, WorkflowRunLocale::EnUs);
         let handoff_block = (handoff_attempt.instruction())();
         let handoff_token = match handoff_block {
             ContentBlock::Text(text) => text
@@ -472,15 +472,20 @@ mod tests {
                 .accept_test_report(verdict_token)
                 .is_err()
         );
+        let handoff_err = store
+            .handoffs
+            .accept(json!({
+                "attemptToken": handoff_token.to_string(),
+                "decisions": "decided",
+                "verified": "checked",
+                "deadEnds": "none",
+                "assumptions": "none",
+            }))
+            .expect_err("revoked handoff token must be rejected");
         assert!(
-            store
-                .handoffs
-                .accept(json!({
-                    "attemptToken": handoff_token.to_string(),
-                    "status": "done",
-                    "summary": "late handoff",
-                }))
-                .is_err()
+            !handoff_err.message().contains("Invalid"),
+            "expected revocation error (not invalid arguments), got: {}",
+            handoff_err.message()
         );
     }
 }

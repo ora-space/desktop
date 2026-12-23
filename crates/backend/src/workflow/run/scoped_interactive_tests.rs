@@ -610,13 +610,38 @@ fn prepare_completion_enforces_active_position_and_uses_revised_graph() {
         output_digest: Some(format!("sha256:{}", ora_utils::hash::sha256_hex(b"done"))),
         provisional: false,
     };
-    let matching_payload = completion_payload_with_meta(
+    let mut matching_payload = completion_payload_with_meta(
         &matching_snapshot,
         &CompletionMeta {
             policy: CompletionPolicy::Agent,
-            ..CompletionMeta::default()
+            agent_signal: Some(super::completion_snapshot::AgentSignal {
+                signal_id: "sig-revised".to_string(),
+                requested_at: 190,
+                turn_key: TurnKey {
+                    user_seq: 0,
+                    ended_seq: 2,
+                },
+            }),
+            confirmation: Some(super::completion_snapshot::CompletionConfirmation {
+                by: super::completion_snapshot::ConfirmationBy::Human,
+                at: 195,
+            }),
+            auto_accept: false,
         },
     );
+    // Attach a passed task verdict matching the *revised* criteria ("revised checks pass", NOT
+    // the frozen criteria "checks pass"). Non-force `prepare_completion` only succeeds if it
+    // reads the revised graph; reverting to the frozen graph fails with TaskVerdictExpired.
+    matching_payload["completion"]["taskVerdict"] = json!({
+        "status": "passed",
+        "criteriaSnapshot": "revised checks pass",
+        "reason": "revised checks ok",
+        "unmetCriteria": [],
+        "evaluatedAt": 195,
+        "turnKey": { "userSeq": 0, "endedSeq": 2 },
+        "outputDigest": matching_snapshot.output_digest,
+        "declaredFiles": []
+    });
     repo.park_node_run(&worker.id, &matching_payload, 200)
         .unwrap();
 
@@ -627,16 +652,16 @@ fn prepare_completion_enforces_active_position_and_uses_revised_graph() {
         &worktree_root,
         &h.run_id,
         ("worker", &worker.id),
-        CompletionApproval::FORCE,
+        CompletionApproval::PLAIN,
     )
-    .expect("prepare_completion must accept interactive node under debug revision");
+    .expect("non-force prepare_completion must accept verdict matching revised criteria");
     assert_eq!(prepared.output.as_deref(), Some("done"));
 
     // 2. If active_interactive_position becomes false (e.g., parent loop is no longer Running),
     // prepare_completion must fail closed with WorkflowNodeNotAwaitingInput even if the child row
     // is still Pending (V07).
     db.execute(
-        "UPDATE workflow_node_runs SET status = 'cancelled' WHERE id = ?1",
+        "UPDATE workflow_node_runs SET status = 4 WHERE id = ?1",
         [loop_owner.id.as_ref()],
     )
     .unwrap();
@@ -647,12 +672,185 @@ fn prepare_completion_enforces_active_position_and_uses_revised_graph() {
         &worktree_root,
         &h.run_id,
         ("worker", &worker.id),
-        CompletionApproval::FORCE,
+        CompletionApproval::PLAIN,
     )
     .expect_err("prepare_completion must reject inactive execution position");
     assert!(
         err.to_string().contains("not awaiting input")
             || err.to_string().contains("WorkflowNodeNotAwaitingInput"),
         "unexpected error: {err:?}"
+    );
+}
+
+/// Blocking #1 & #2: when the last in-flight interactive turn in a failed `foreach` (`continue`)
+/// item ends — either via `park_node_run` + `AwaitingInput` outcome or via `restore_human_turn`
+/// after a failed turn start — it compensates to `Cancelled` (never leaving an orphan `Pending`)
+/// and advancing scheduling settles item 0 once and starts item 1.
+#[test]
+fn foreach_failed_item_last_interactive_turn_and_restore_advance_next_item() {
+    use super::transitions::WorkflowRunTransitions;
+
+    // Part A: in-flight interactive worker in failed item 0 parks -> compensated to Cancelled ->
+    // advancing settles item 0 once and dispatches item 1.
+    let h = start_scoped_interactive(false, false, true);
+    let repo = h.repository();
+    let worker = h.running("worker");
+    let sibling = h.running("sibling");
+    bind_session(
+        &h,
+        &worker.id,
+        "sess-foreach-drain-a",
+        SessionHostCapabilities::WorkflowCompletion,
+    );
+    h.engine
+        .fail_node(
+            &h.run_id,
+            &sibling.id,
+            NodeFailure::new(NodeFailureKind::Session, "sibling boom"),
+        )
+        .unwrap();
+    repo.park_node_run(&worker.id, &interactive_park_snapshot(), 200)
+        .unwrap();
+    assert_eq!(
+        repo.find_node_run_by_id(&worker.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        WorkflowNodeStatus::Cancelled
+    );
+    // Same scheduling step triggered by `report_outcome(AwaitingInput)` / human-turn cleanup.
+    h.engine.resume(&h.run_id).unwrap();
+    let item1_worker = repo
+        .list_node_runs(&h.run_id)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.node_id == "worker" && row.iteration == Some(1))
+        .expect("item 1 worker must start after failed item 0 drained");
+    assert_eq!(item1_worker.status, WorkflowNodeStatus::Running);
+
+    // Part B: `restore_human_turn` after a failed turn start in a failed item compensates to
+    // Cancelled (never leaving an orphan Pending) and signals the run id for scheduling advance.
+    let h_restore = start_scoped_interactive(false, false, true);
+    let r_repo = h_restore.repository();
+    let r_worker = h_restore.running("worker");
+    let r_sibling = h_restore.running("sibling");
+    bind_session(
+        &h_restore,
+        &r_worker.id,
+        "sess-foreach-drain-b",
+        SessionHostCapabilities::WorkflowCompletion,
+    );
+    r_repo
+        .park_node_run(&r_worker.id, &interactive_park_snapshot(), 200)
+        .unwrap();
+    // Simulate `begin_human_turn` flipping `r_worker` back to Running, then sibling failing before
+    // the runtime accepts the prompt.
+    r_repo
+        .transition_node_run_status(
+            &r_worker.id,
+            WorkflowNodeStatus::Pending,
+            WorkflowNodeStatus::Running,
+            210,
+        )
+        .unwrap();
+    h_restore
+        .engine
+        .fail_node(
+            &h_restore.run_id,
+            &r_sibling.id,
+            NodeFailure::new(NodeFailureKind::Session, "sibling boom during start"),
+        )
+        .unwrap();
+    let transitions = Arc::new(WorkflowRunTransitions::new(
+        h_restore.pool.clone(),
+        Arc::new(ora_application::NoRunInvalidations),
+        KeyedResourceLocks::new(),
+    ));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let compensated = rt
+        .block_on(super::interactive::restore_human_turn(
+            &h_restore.pool,
+            &transitions,
+            &r_worker.id,
+        ))
+        .unwrap();
+    assert_eq!(compensated, Some(h_restore.run_id.clone()));
+    assert_eq!(
+        r_repo
+            .find_node_run_by_id(&r_worker.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        WorkflowNodeStatus::Cancelled
+    );
+    h_restore.engine.resume(&h_restore.run_id).unwrap();
+    assert!(
+        r_repo
+            .list_node_runs(&h_restore.run_id)
+            .unwrap()
+            .iter()
+            .any(|row| row.node_id == "worker" && row.iteration == Some(1)),
+        "item 1 must start after restore_human_turn compensated item 0"
+    );
+}
+
+/// Blocking #3: root-level interactive Pending wait survives boot sweep even when another root
+/// branch has already failed the run (preserving pre-upgrade resume reconnection semantics).
+#[test]
+fn root_interactive_wait_survives_boot_sweep_on_failed_run() {
+    let mut interactive = agent("interactive", retry(false, 0, 0));
+    interactive["data"]["agentConfig"]["interactive"] = json!(true);
+    let other = agent("other", retry(false, 0, 0));
+    let raw = graph(
+        vec![
+            json!({"id": "start", "data": {"kind": "start"}}),
+            interactive,
+            other,
+            json!({"id": "out", "data": {"kind": "output", "outputs": []}}),
+        ],
+        &[
+            ("start", "interactive"),
+            ("interactive", "out"),
+            ("start", "other"),
+            ("other", "out"),
+        ],
+    );
+    let h = Harness::start(&raw);
+    let repo = h.repository();
+    let parked = h.running("interactive");
+    let failing = h.running("other");
+    bind_session(
+        &h,
+        &parked.id,
+        "sess-root-failed-run",
+        SessionHostCapabilities::WorkflowCompletion,
+    );
+    repo.park_node_run(&parked.id, &json!({}), 110).unwrap();
+    h.engine
+        .fail_node(
+            &h.run_id,
+            &failing.id,
+            NodeFailure::new(NodeFailureKind::Session, "other branch failed"),
+        )
+        .unwrap();
+    assert_eq!(
+        repo.find_execution_context(&h.run_id)
+            .unwrap()
+            .unwrap()
+            .run
+            .status,
+        WorkflowRunStatus::Failed
+    );
+    sweep_one_run(&repo, &h.run_id, 120).unwrap();
+    sweep_one_run(&repo, &h.run_id, 130).unwrap();
+    assert_eq!(
+        repo.find_node_run_by_id(&parked.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        WorkflowNodeStatus::Pending
     );
 }
