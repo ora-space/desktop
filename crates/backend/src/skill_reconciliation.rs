@@ -454,8 +454,8 @@ fn operation_failed(error: impl std::fmt::Display) -> SkillStorageReconciliation
 #[cfg(test)]
 mod tests {
     use super::{
-        SkillStorageReconciliationOutcome, SkillStorageRecovery, reconcile_skill_storage,
-        reconcile_with_storage,
+        SkillStorageReconciliationError, SkillStorageReconciliationOutcome, SkillStorageRecovery,
+        reconcile_skill_storage, reconcile_with_storage,
     };
     use crate::skill::{SKILL_STORAGE_RECOVERY_PENDING, SkillApi};
     use crate::skill_revision::SkillRevision;
@@ -527,6 +527,66 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, serde_json::to_string(journal).unwrap()).unwrap();
         assert!(file.exists());
+    }
+
+    /// Holds a filesystem condition that makes deleting one journal marker fail.
+    struct JournalRemovalBlock {
+        #[cfg(unix)]
+        journal_dir: std::path::PathBuf,
+        #[cfg(windows)]
+        journal_handle: fs::File,
+    }
+
+    impl JournalRemovalBlock {
+        /// Removes the blocking condition so a retried recovery can delete the marker.
+        fn release(self) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&self.journal_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            #[cfg(windows)]
+            {
+                drop(self.journal_handle);
+            }
+        }
+    }
+
+    /// Blocks journal deletion by read-only parent permissions on Unix.
+    ///
+    /// Returns `None` when the process bypasses permissions, such as running as root, because the
+    /// deletion failure being tested cannot be produced there.
+    #[cfg(unix)]
+    fn block_journal_removal(journal_file: &Path) -> Option<JournalRemovalBlock> {
+        use std::os::unix::fs::PermissionsExt;
+        let journal_dir = journal_file.parent()?.to_path_buf();
+        fs::set_permissions(&journal_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = journal_dir.join("write-probe");
+        if fs::write(&probe, b"").is_ok() {
+            let _ = fs::remove_file(&probe);
+            fs::set_permissions(&journal_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            return None;
+        }
+        Some(JournalRemovalBlock { journal_dir })
+    }
+
+    /// Blocks journal deletion by holding the marker open without delete sharing on Windows.
+    #[cfg(windows)]
+    fn block_journal_removal(journal_file: &Path) -> Option<JournalRemovalBlock> {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ only: other readers can still inspect the marker, but deletion is refused.
+        let journal_handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x0000_0001)
+            .open(journal_file)
+            .ok()?;
+        Some(JournalRemovalBlock { journal_handle })
+    }
+
+    /// Skips journal removal failure injection on platforms without a supported block.
+    #[cfg(not(any(unix, windows)))]
+    fn block_journal_removal(_journal_file: &Path) -> Option<JournalRemovalBlock> {
+        None
     }
 
     #[test]
@@ -654,6 +714,77 @@ mod tests {
             "staged body"
         );
         assert!(fs::symlink_metadata(skills_root.join(STAGING_DIR_NAME)).is_ok());
+    }
+
+    #[test]
+    fn deferred_recovery_retry_after_journal_removal_failure_keeps_restored_swap_package() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository_pool = pool(&database_path);
+        let repository = SqliteSkillRepository::new(repository_pool.clone());
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "review",
+                    "Old description",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        create_formal(&skills_root, "review", "new body");
+        let backup = skills_root.join(BACKUP_DIR_NAME).join("txn");
+        create_formal(&skills_root.join(BACKUP_DIR_NAME), "txn", "old body");
+        let staging = skills_root.join(STAGING_DIR_NAME).join("txn");
+        let journal_file = skills_root.join(JOURNAL_DIR_NAME).join("txn.json");
+        let journal = TransactionJournal {
+            op: ora_application::JournalOp::Swap {
+                previous_updated_at: Some(100),
+            },
+            skill_id: "skill-1".to_string(),
+            name: "review".to_string(),
+            from_name: "review".to_string(),
+            staging: staging.to_string_lossy().into_owned(),
+            backup: backup.to_string_lossy().into_owned(),
+            phase: ora_application::JournalPhase::Prepared,
+            file: journal_file.to_string_lossy().into_owned(),
+        };
+        write_journal(&journal);
+
+        let recovery = SkillStorageRecovery::deferred(repository_pool.clone(), skills_root.clone());
+        let Some(block) = block_journal_removal(&journal_file) else {
+            return;
+        };
+
+        // First deferred recovery restores the backup, then fails to delete the journal marker.
+        let error = ora_logging::with_trace_logging(|| recovery.ensure_recovered().unwrap_err());
+        assert!(matches!(
+            error,
+            SkillStorageReconciliationError::OperationFailed { .. }
+        ));
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap(),
+            "old body"
+        );
+        assert!(!backup.exists());
+        assert!(journal_file.is_file());
+
+        // The marker deletion now succeeds, but the backup is gone; the retry must keep the
+        // restored original package instead of deleting the only copy.
+        block.release();
+        ora_logging::with_trace_logging(|| {
+            recovery.ensure_recovered().unwrap();
+        });
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap(),
+            "old body"
+        );
+        assert!(!backup.exists());
+        assert!(!journal_file.exists());
     }
 
     #[test]
