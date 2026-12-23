@@ -58,6 +58,7 @@
     "npm:eslint-plugin-react-hooks@7.1.1": "7.1.1_eslint@10.3.0",
     "npm:eslint-plugin-react-refresh@0.5.2": "0.5.2_eslint@10.3.0",
     "npm:eslint@10.3.0": "10.3.0",
+    "npm:fflate@0.8.2": "0.8.2",
     "npm:globals@17.6.0": "17.6.0",
     "npm:husky@9.1.7": "9.1.7",
     "npm:i18next@25.10.10": "25.10.10_typescript@6.0.3",
@@ -65,6 +66,7 @@
     "npm:jsdom@29.1.1": "29.1.1",
     "npm:lodash@4.18.1": "4.18.1",
     "npm:next-themes@0.4.6": "0.4.6_react@19.2.6_react-dom@19.2.6__react@19.2.6",
+    "npm:pdfjs-dist@5.4.624": "5.4.624",
     "npm:prettier@3.9.6": "3.9.6",
     "npm:react-day-picker@10.0.1": "10.0.1_@types+react@19.2.14_react@19.2.6",
     "npm:react-diff-view@3.3.3": "3.3.3_react@19.2.6",
@@ -77,6 +79,7 @@
     "npm:recharts@3.8.0": "3.8.0_react@19.2.6_react-dom@19.2.6__react@19.2.6_react-is@19.3.1_@types+react@19.2.14_redux@5.0.1",
     "npm:remark-gfm@4.0.1": "4.0.1",
     "npm:remend@1.3.0": "1.3.0",
+    "npm:saxes@6.0.0": "6.0.0",
     "npm:shadcn@4.13.0": "4.13.0_typescript@6.0.3",
     "npm:shiki@3.23.0": "3.23.0",
     "npm:sonner@2.0.8": "2.0.8_@types+react@19.2.14_react@19.2.6_react-dom@19.2.6__react@19.2.6",
@@ -798,6 +801,77 @@
         "raw-body",
         "zod@3.25.76",
         "zod-to-json-schema"
+      ]
+    },
+    "@napi-rs/canvas-android-arm64@0.1.100": {
+      "integrity": "sha512-hjhCKhntPv9+t4ckHymdx0phYNcVW+GKQR6Lzw2zE+pOVjOplSmtx9nNNknTjbEDLcuLZqA1y8ufKg1XfgftzQ==",
+      "os": ["android"],
+      "cpu": ["arm64"]
+    },
+    "@napi-rs/canvas-darwin-arm64@0.1.100": {
+      "integrity": "sha512-2PcswRaC7Ly645DGt88///zuFDhJxJYdKAs1uU3mfk1atYkXufgcgLfBpk6Tm12nCQBaNt1wpybuPZ4qOhTo8A==",
+      "os": ["darwin"],
+      "cpu": ["arm64"]
+    },
+    "@napi-rs/canvas-darwin-x64@0.1.100": {
+      "integrity": "sha512-ePNZtj7pNIva/siZMg+HmbeozkIjqUIYdoymH8HaA3qK7LfzFN4WMBM8G6HQ9ZC+H3+Dnn5pqtiXpgLykaPOhw==",
+      "os": ["darwin"],
+      "cpu": ["x64"]
+    },
+    "@napi-rs/canvas-linux-arm-gnueabihf@0.1.100": {
+      "integrity": "sha512-d5cDB48oWFGU8/XPhUOFAlySgb/VAu7D+s8fi55K1Pcfg8aPplHWqMgibhVLU8ky7Pyg/fuiVLz4Nf3JrSTuUA==",
+      "os": ["linux"],
+      "cpu": ["arm"]
+    },
+    "@napi-rs/canvas-linux-arm64-gnu@0.1.100": {
+      "integrity": "sha512-rDxgxRu69RvDlX/bh9o22DxLsGr8EqsNgotL9+RwQE1S0b0cqeatqsw6aW45mukm0B42DIAaAacKaYQ8cqS1nw==",
+      "os": ["linux"],
+      "cpu": ["arm64"]
+    },
+    "@napi-rs/canvas-linux-arm64-musl@0.1.100": {
+      "integrity": "sha512-K3mDW66N+xT2/V439u1alFANiBUjdEx2gLiNYnCmUsva5jZMxWTjafBYwTzYK+EMFMHrUoabuU+T1BIP5CgbYQ==",
+      "os": ["linux"],
+      "cpu": ["arm64"]
+    },
+    "@napi-rs/canvas-linux-riscv64-gnu@0.1.100": {
+      "integrity": "sha512-mooqUBTIsccZpnoQC4NgrC1v6C1vof39etLNMnBwCY+p0gajWJvAHLGQ6g/gGyS5YrpDW+GefSN4+Cvcr08UWw==",
+      "os": ["linux"],
+      "cpu": ["riscv64"]
+    },
+    "@napi-rs/canvas-linux-x64-gnu@0.1.100": {
+      "integrity": "sha512-1eCvkDCazm7FFhsT7DfGOdSaHgZVK3bt/dSBl5EWHOWmnz+I7j8tPseJqqD81NF+MH21jKUK4wQSDjN0mdhnTg==",
+      "os": ["linux"],
+      "cpu": ["x64"]
+    },
+    "@napi-rs/canvas-linux-x64-musl@0.1.100": {
+      "integrity": "sha512-20arT6lnI19S68qNlii73TSEDbECNgzMz2EpldC1V3mZFuRkeujXkcebRk0LRJe9SEUAooYiLokfMViY8IX7yA==",
+      "os": ["linux"],
+      "cpu": ["x64"]
+    },
+    "@napi-rs/canvas-win32-arm64-msvc@0.1.100": {
+      "integrity": "sha512-DZFFT1wIAg37LJw37yhMRFfjATd3vTQzjZ1Yki8u2vhO6Hi5VE6BVaGQ1aaDu7xb4iMErz+9EOwjpS7xcxFeBw==",
+      "os": ["win32"],
+      "cpu": ["arm64"]
+    },
+    "@napi-rs/canvas-win32-x64-msvc@0.1.100": {
+      "integrity": "sha512-MyT1j3mHC2+Lu4pBi9mKyMJhtP6U7k7EldY7sj/uS5gJA65gTXt8MefJQXLJo5d/vZbuWmfxzkEUNc/urV3pHA==",
+      "os": ["win32"],
+      "cpu": ["x64"]
+    },
+    "@napi-rs/canvas@0.1.100": {
+      "integrity": "sha512-xglYA6q3XO5P3BNJYxVZ1IV7DLVjp1Py6nwag88YntrS+3vKHyYcMqXVS4ZztJmwz2uGvz1FWhI/4LgbR5uQDA==",
+      "optionalDependencies": [
+        "@napi-rs/canvas-android-arm64",
+        "@napi-rs/canvas-darwin-arm64",
+        "@napi-rs/canvas-darwin-x64",
+        "@napi-rs/canvas-linux-arm-gnueabihf",
+        "@napi-rs/canvas-linux-arm64-gnu",
+        "@napi-rs/canvas-linux-arm64-musl",
+        "@napi-rs/canvas-linux-riscv64-gnu",
+        "@napi-rs/canvas-linux-x64-gnu",
+        "@napi-rs/canvas-linux-x64-musl",
+        "@napi-rs/canvas-win32-arm64-msvc",
+        "@napi-rs/canvas-win32-x64-msvc"
       ]
     },
     "@napi-rs/wasm-runtime@1.2.5_@emnapi+core@1.10.0_@emnapi+runtime@1.10.0": {
@@ -1800,7 +1874,7 @@
         "@babel/code-frame",
         "@babel/runtime",
         "@types/aria-query",
-        "aria-query@5.3.0",
+        "aria-query",
         "dom-accessibility-api@0.5.16",
         "lz-string",
         "picocolors",
@@ -1812,7 +1886,7 @@
       "dependencies": [
         "@adobe/css-tools",
         "@testing-library/dom",
-        "aria-query@5.3.2",
+        "aria-query",
         "css.escape",
         "dom-accessibility-api@0.6.3",
         "picocolors",
@@ -2563,9 +2637,6 @@
       "dependencies": [
         "dequal"
       ]
-    },
-    "aria-query@5.3.2": {
-      "integrity": "sha512-COROpnaoap1E2F000S62r6A60uHZnmlvomhfyT2DlTcrY1OrBKn2UhH7qn5wTC9zMvD0AY7csdPSNwKP+7WiQw=="
     },
     "array-ify@1.0.0": {
       "integrity": "sha512-c5AMf34bKdvPhQ7tBGhqkgKNUzMr4WUs+WDtC2ZUGOUncbxKMTvqxYctiseW3+L4bA8ec+GcZ6/A/FW4m8ukng=="
@@ -3420,6 +3491,9 @@
       "optionalPeers": [
         "picomatch@4.0.7"
       ]
+    },
+    "fflate@0.8.2": {
+      "integrity": "sha512-cPJU47OaAoCbg0pBvzsgpTPhmhqI5eJjh/JIu8tPj5q+T7iLvW/JAYUqmE7KOB4R1ZyEhzBaIQpQpardBF5z8A=="
     },
     "figures@6.1.0": {
       "integrity": "sha512-d+l3qxjSesT4V7v2fh+QnmFnUWv9lSpjarhShNTgBOfA0ttejbQUAlHLitbjkoRiDulW0OPoQPYIGhIC8ohejg==",
@@ -4625,6 +4699,9 @@
         "react-dom"
       ]
     },
+    "node-readable-to-web-readable-stream@0.4.2": {
+      "integrity": "sha512-/cMZNI34v//jUTrI+UIo4ieHAB5EZRY/+7OmXZgBxaWBMcW2tGdceIw06RFxWxrKZ5Jp3sI2i5TsRo+CBhtVLQ=="
+    },
     "node-releases@2.0.59": {
       "integrity": "sha512-5qr2okC4ItAI0hG5SaV0HoYMpnM/Y6+Oqr7AmPYy/2uEoGvS+GbSKLeRxSS1uAdu59yz0ouzcuXievSgg///WA=="
     },
@@ -4822,6 +4899,13 @@
     "pathe@2.0.3": {
       "integrity": "sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w=="
     },
+    "pdfjs-dist@5.4.624": {
+      "integrity": "sha512-sm6TxKTtWv1Oh6n3C6J6a8odejb5uO4A4zo/2dgkHuC0iu8ZMAXOezEODkVaoVp8nX1Xzr+0WxFJJmUr45hQzg==",
+      "optionalDependencies": [
+        "@napi-rs/canvas",
+        "node-readable-to-web-readable-stream"
+      ]
+    },
     "picocolors@1.1.1": {
       "integrity": "sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA=="
     },
@@ -4880,7 +4964,7 @@
       "dependencies": [
         "ansi-regex@5.0.1",
         "ansi-styles@5.2.0",
-        "react-is@17.0.2"
+        "react-is"
       ]
     },
     "pretty-ms@9.3.1": {
@@ -5086,9 +5170,6 @@
     "react-is@17.0.2": {
       "integrity": "sha512-w2GsyukL62IJnlaff/nRegPQR94C/XXamvMWmSHRJ4y7Ts/4ocGRmTHvOs8PSE6pB3dWOrD/nueuU5sduBsQ4w=="
     },
-    "react-is@19.3.1": {
-      "integrity": "sha512-RRieF6IyxQBkcK6pP8xOHprLTPW6QjRkbGdImtqNme+/hYVwCZkLQLdlZGOhUqXwkS9IEynaGvPJtv6XB/cz0Q=="
-    },
     "react-markdown@10.1.0_@types+react@19.2.14_react@19.2.6": {
       "integrity": "sha512-qKxVopLT/TyA6BX3Ue5NwabOsAzm0Q7kAPwq6L+wWDwisYs7R8vZ0nRXqq6rkueboxpkjvLGU9fWifiX/ZZFxQ==",
       "dependencies": [
@@ -5194,7 +5275,6 @@
         "immer@10.2.0",
         "react",
         "react-dom",
-        "react-is@19.3.1",
         "react-redux",
         "reselect@5.1.1",
         "tiny-invariant",
@@ -5911,7 +5991,8 @@
       ]
     },
     "tw-animate-css@1.4.0": {
-      "integrity": "sha512-7bziOlRqH0hJx80h/3mbicLW7o8qLsH5+RaLR2t+OHM3D0JlWGODQKQ4cxbK7WlvmUxpcj6Kgu6EKqjrGFe3QQ=="
+      "integrity": "sha512-7bziOlRqH0hJx80h/3mbicLW7o8qLsH5+RaLR2t+OHM3D0JlWGODQKQ4cxbK7WlvmUxpcj6Kgu6EKqjrGFe3QQ==",
+      "deprecated": true
     },
     "type-check@0.4.0": {
       "integrity": "sha512-XleUoc9uwGXqjWwXaUTZAmzMcFZ5858QA2vvx1Ur5xIcixXIP+8LnFDgRplU30us6teqdlskFfu+ae4K79Ooew==",
@@ -6387,13 +6468,16 @@
             "npm:@vitejs/plugin-react@6.0.1",
             "npm:@xyflow/react@12.11.2",
             "npm:diff@8.0.4",
+            "npm:fflate@0.8.2",
             "npm:i18next@25.10.10",
             "npm:jsdom@29.1.1",
+            "npm:pdfjs-dist@5.4.624",
             "npm:react-diff-view@3.3.3",
             "npm:react-i18next@16.6.6",
             "npm:react-markdown@10.1.0",
             "npm:remark-gfm@4.0.1",
             "npm:remend@1.3.0",
+            "npm:saxes@6.0.0",
             "npm:shiki@3.23.0",
             "npm:vitest@4.1.10",
             "npm:zustand@5.0.14"

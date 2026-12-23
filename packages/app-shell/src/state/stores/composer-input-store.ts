@@ -1,3 +1,4 @@
+import type { Attachment } from "./composer-attachment";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -15,6 +16,9 @@ export interface ParkedComposerImage {
 export interface ParkedComposerInput {
   text: string;
   images: ParkedComposerImage[];
+  /** Extracted content is in memory only. */
+  documents?: Attachment[];
+  documentsExpired?: boolean;
   /**
    * TipTap document JSON so file/skill/command chips restore as chips (with
    * `kind`) instead of backtick/`$name`/`/name` plain text. Persisted with the
@@ -58,6 +62,8 @@ export const COMPOSER_INPUT_STORAGE_KEY = "ora.composer-input.v1";
 export function composerInputHasContent(input: ParkedComposerInput): boolean {
   return (
     input.text.trim().length > 0 ||
+    input.documentsExpired === true ||
+    !!input.documents?.length ||
     input.images.length > 0 ||
     input.retainedAttachments === true
   );
@@ -69,6 +75,14 @@ export function composerInputHasContent(input: ParkedComposerInput): boolean {
  * Restoring an empty retained stub after restart looked like a blank composer
  * with nothing to recover.
  */
+function hasDocumentMarker(input: object) {
+  return (
+    ("documentsExpired" in input && input.documentsExpired === true) ||
+    ("documents" in input &&
+      Array.isArray(input.documents) &&
+      input.documents.length > 0)
+  );
+}
 function diskPark(input: unknown): ParkedComposerInput | null {
   if (
     typeof input !== "object" ||
@@ -76,11 +90,12 @@ function diskPark(input: unknown): ParkedComposerInput | null {
     Array.isArray(input) ||
     !("text" in input) ||
     typeof input.text !== "string" ||
-    input.text.trim().length === 0
+    (input.text.trim().length === 0 && !hasDocumentMarker(input))
   ) {
     return null;
   }
   const parked: ParkedComposerInput = { text: input.text, images: [] };
+  if (hasDocumentMarker(input)) parked.documentsExpired = true;
   const doc = (input as { doc?: unknown }).doc;
   if (isParkedDoc(doc)) {
     parked.doc = doc;
@@ -131,6 +146,12 @@ export const useComposerInputStore = create<ComposerInputState>()(
             text: input.text,
             // Store ownership must not be bypassed by a caller mutating its array.
             images: [...input.images],
+            ...(previous.documentsExpired && input.documents === undefined
+              ? { documentsExpired: true }
+              : {}),
+            ...((input.documents ?? previous.documents)?.length
+              ? { documents: input.documents ?? previous.documents }
+              : {}),
             // Omit `doc` to keep a previously parked TipTap tree (text-only
             // repark from abandon must not wipe chips the composer already saved).
             ...(input.doc !== undefined

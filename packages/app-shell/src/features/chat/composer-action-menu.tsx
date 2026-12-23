@@ -9,6 +9,7 @@ import {
   IconInfoCircle,
   IconLoader2,
   IconPhoto,
+  IconPaperclip,
   IconPlug,
   IconRobot,
   IconSparkles,
@@ -426,6 +427,8 @@ function actionIcon(
     case "plugins":
       return <IconPlug className={commonClassName} aria-hidden="true" />;
     case "actions":
+      if (action.documents)
+        return <IconPaperclip className={commonClassName} aria-hidden="true" />;
       return <IconPhoto className={commonClassName} aria-hidden="true" />;
   }
 }

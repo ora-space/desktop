@@ -133,6 +133,7 @@ desktop_command_registry! {
     commands::plugin::probe_mcp_health,
     commands::workflow::publish_workflow,
     commands::workspace::push_workspace_branch,
+    chat_drop::read_chat_drop,
     commands::plugin::read_plugin_readme,
     commands::files::read_project_file,
     commands::scheduled_task::read_scheduled_run_artifact,

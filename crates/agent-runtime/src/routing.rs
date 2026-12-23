@@ -60,6 +60,28 @@ pub(super) struct SessionChannel {
 }
 
 impl SessionChannel {
+    /// Add the current handshake to the view only. Never mutate provider options or history.
+    pub(crate) fn view_options(
+        &self,
+        options: &[agent_client_protocol_schema::v1::SessionConfigOption],
+    ) -> Vec<agent_client_protocol_schema::v1::SessionConfigOption> {
+        Self::project_options(options, self.connection.image_prompt_supported)
+    }
+
+    fn project_options(
+        options: &[agent_client_protocol_schema::v1::SessionConfigOption],
+        supported: bool,
+    ) -> Vec<agent_client_protocol_schema::v1::SessionConfigOption> {
+        let mut result = options.to_vec();
+        for option in &mut result {
+            option.meta.get_or_insert_with(Default::default).insert(
+                "space.ora/promptImage".into(),
+                serde_json::Value::Bool(supported),
+            );
+        }
+        result
+    }
+
     /// Keeps the channel's command catalog level with what the provider last reported.
     pub(super) fn observe_commands(&mut self, update: &SessionUpdate) {
         if let SessionUpdate::AvailableCommandsUpdate(update) = update {
@@ -407,6 +429,25 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
     use std::sync::Arc;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn view_projects_handshake_without_changing_provider_options() {
+        let raw:Vec<agent_client_protocol_schema::v1::SessionConfigOption>=serde_json::from_value(json!([{"id":"mode","name":"Mode","type":"select","currentValue":"a","options":[{"value":"a","name":"A"}],"_meta":{"extra":1}}])).unwrap();
+        for supported in [false, true] {
+            let projected = super::SessionChannel::project_options(&raw, supported);
+            let meta = projected[0].meta.as_ref().unwrap();
+            assert_eq!(meta["space.ora/promptImage"], json!(supported));
+            assert_eq!(meta["extra"], json!(1));
+            assert!(
+                !raw[0]
+                    .meta
+                    .as_ref()
+                    .unwrap()
+                    .contains_key("space.ora/promptImage")
+            );
+            assert!(super::SessionChannel::project_options(&[], supported).is_empty());
+        }
+    }
 
     /// Records what one connection wrote, standing in for the plugin transport these tests do not
     /// need to exercise.

@@ -14,7 +14,7 @@ import { ImagePreviewDialog } from "./image-preview-dialog";
 
 interface ContentBlockProps {
   content: Exclude<acp.ContentBlock, { type: "text" }>;
-  appearance?: "message" | "tool";
+  appearance?: "message" | "tool" | "attachment";
 }
 
 /** Renders every structured ACP content block with stable, accessible media controls. */
@@ -40,7 +40,7 @@ function ImageBlock({
   appearance,
 }: {
   content: acp.ImageContent;
-  appearance: "message" | "tool";
+  appearance: "message" | "tool" | "attachment";
 }) {
   const { t } = useTranslation();
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -59,8 +59,12 @@ function ImageBlock({
   }
   const label = content.uri
     ? resourceName(content.uri)
-    : t("chat.content.generatedImage");
-  return (
+    : t(
+        appearance === "attachment"
+          ? "chat.content.attachedImage"
+          : "chat.content.generatedImage",
+      );
+  const figure = (
     <figure
       data-copyable-image
       className={`overflow-hidden rounded-md border border-border bg-muted/20 ${appearance === "tool" ? "max-w-xl" : "max-w-2xl"}`}
@@ -101,6 +105,13 @@ function ImageBlock({
         onOpenChange={setPreviewOpen}
       />
     </figure>
+  );
+  if (appearance !== "message") return figure;
+  return (
+    <details className="max-w-full text-xs text-muted-foreground">
+      <summary className="cursor-pointer py-1">{label}</summary>
+      {figure}
+    </details>
   );
 }
 

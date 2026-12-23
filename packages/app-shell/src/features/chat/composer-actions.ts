@@ -48,6 +48,7 @@ export type ComposerAction =
   | {
       id: "action:add-images";
       group: "actions";
+      documents?: boolean;
       label: string;
       description: string;
     };
@@ -72,6 +73,7 @@ export function buildComposerActions({
   plugins,
   translatePluginSummary,
   includeAttachments,
+  allowDocuments,
   attachmentLabel,
   attachmentDescription,
 }: {
@@ -81,6 +83,7 @@ export function buildComposerActions({
   plugins: PluginEntry[];
   translatePluginSummary: (summaryKey: string) => string;
   includeAttachments: boolean;
+  allowDocuments?: boolean;
   attachmentLabel: string;
   attachmentDescription: string;
 }): ComposerAction[] {
@@ -119,6 +122,7 @@ export function buildComposerActions({
           {
             id: "action:add-images" as const,
             group: "actions" as const,
+            ...(allowDocuments ? { documents: true } : {}),
             label: attachmentLabel,
             description: attachmentDescription,
           },

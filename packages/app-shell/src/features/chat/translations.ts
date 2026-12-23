@@ -239,6 +239,94 @@ export const chatTranslations = {
     "chat.plugins.applied_one": "已应用 {{count}} 个插件",
     "chat.plugins.applied_other": "已应用 {{count}} 个插件",
     "chat.actionMenu.addImages": "添加图片",
+    "chat.documents.expired":
+      "原附件已过期，请重新选择或点击此处移除提示后继续。",
+    "chat.documents.unverifiedAgent":
+      "此 Agent 的文档交付未验证，PDF 自动模式仅发送文字。",
+    "chat.documents.contextNotice":
+      "附件上限不代表模型剩余上下文。长文档建议按页分段发送。",
+    "chat.documents.unverifiedVision": "读图能力或图文交付尚未验证",
+    "chat.documents.textLimit":
+      "提取文字 {{actual}} 字符，上限 {{limit}}。请拆分文件。",
+    "chat.documents.decodeLimit":
+      "文本文件 {{actual}} B，解码前上限 512,003 B，请拆分。",
+    "chat.documents.pageCount":
+      "{{name}} 第 {{page}} 页使图片总数达到 {{actual}} 张，上限 {{limit}} 张。请缩小页码范围或改用纯文本。",
+    "chat.documents.pageBytes":
+      "{{name}} 第 {{page}} 页图片 {{actual}} B，单张上限 {{limit}} B。请跳过该页或改用纯文本。",
+    "chat.documents.totalBytes":
+      "{{name}} 第 {{page}} 页使图片合计达到 {{actual}} B，上限 {{limit}} B。请缩小页码范围或移除图片。",
+    "chat.documents.glyph": "部分字符无法识别，已用 � 标记。",
+    "chat.documents.pages": "共 {{pages}} 页 · 全文 {{total}} 字符",
+    "chat.documents.start": "起始页",
+    "chat.documents.end": "结束页",
+    "chat.documents.selected": "本轮文字 · {{selected}} / {{limit}} 字符",
+    "chat.documents.noPages": "所选页没有可提取的正文，请更换页码或移除附件。",
+    "chat.documents.budget":
+      "所选文字合计 {{actual}} 字符，超过本轮 {{limit}} 字符上限。请缩小页码范围、拆分文件或移除附件。",
+    "chat.documents.pdfPages":
+      "共 {{actual}} 页，本地解析最多 {{pages}} 页。请拆分 PDF 后重试。",
+    "chat.documents.pdfMemory":
+      "PDF 解析已达到 {{actual}} 个 UTF-16 码元，本地上限 {{units}}。请拆分 PDF 后重试。",
+    "chat.documents.count": "每条消息最多 10 份附件，请分批添加。",
+    "chat.documents.fileSize":
+      "当前文档 {{actual}} B，单份上限 10 MiB，请拆分文件。",
+    "chat.documents.imageSize":
+      "当前图片 {{actual}} B，单张上限 5 MiB，请压缩图片。",
+    "chat.documents.imageTotal":
+      "图片共 {{actual}} B，超过 10 MiB，请移除或压缩图片。",
+    "chat.documents.batchSize":
+      "附件共 {{actual}} B，超过 20 MiB，请分批发送。",
+    "chat.documents.mode": "解析模式",
+    "chat.documents.auto": "自动",
+    "chat.documents.text": "纯文本",
+    "chat.documents.mixed": "图文混合",
+    "chat.documents.vision": "视觉（每页转图片）",
+    "chat.documents.yes": "会话与模型均声明支持图片",
+    "chat.documents.unknown": "读图能力未确认，手动试用前请核对模型",
+    "chat.documents.no": "当前连接或模型不支持图片",
+    "chat.documents.rendering": "正在分析并渲染选中页面…",
+    "chat.documents.unsupportedVision":
+      "当前无法交付页面图片，请切换到纯文本或重新添加文件。",
+    "chat.documents.renderFailed": "页面渲染失败，请缩小范围或切换到纯文本。",
+    "chat.documents.renderLimit":
+      "页面图片与已选图片合计最多 32 张、10 MiB，单张最多 5 MiB。请缩小范围或改为纯文本。",
+    "chat.documents.confirmImages": "确认发送预览内容：",
+    "chat.documents.pictureCount":
+      "本次附加 {{pages}} 张页面图片 · {{bytes}} B",
+    "chat.documents.expand": "展开附件 {{name}}",
+    "chat.documents.collapse": "收起附件 {{name}}",
+    "chat.documents.review": "待确认",
+    "chat.documents.imageNumber": "{{n}} 张图",
+    "chat.documents.imagePreview": "图片预览",
+    "chat.documents.reduced":
+      "已保留选区文字。其余候选图页未附图（{{count}} 页）：{{pages}}。",
+    "chat.documents.fewer": "减少附图",
+    "chat.documents.allFigures": "附上全部候选图页（可能较慢）",
+    "chat.documents.notice": "仅发送预览范围。实际可用上下文取决于模型与会话。",
+    "chat.documents.busy": "正在读取附件，请稍后重试。",
+    "chat.documents.add": "添加附件",
+    "chat.documents.description":
+      "图片、PDF、Word、PowerPoint、Excel 和文本文件",
+    "chat.documents.loading": "正在读取…",
+    "chat.documents.preview": "预览发送内容 · {{count}} 字符",
+    "chat.documents.partial": "确认仅发送预览中的可读内容。限制或缺失位置：",
+    "chat.documents.visual": "不包含图片或图表",
+    "chat.documents.cached": "公式使用缓存，可能过期",
+    "chat.documents.missing": "部分公式没有缓存值",
+    "chat.documents.remove": "移除附件 {{name}}",
+    "chat.documents.timeout": "解析超时，请拆分后重试。",
+    "chat.documents.unsupported":
+      "格式不支持，请转换为 PDF、DOCX、PPTX、XLSX 或 UTF-8 文本。",
+    "chat.documents.encoding":
+      "无法识别文本编码或包含二进制数据，请另存为 UTF-8 后重试。",
+    "chat.documents.empty": "文件中没有可读文字，请检查内容。",
+    "chat.documents.inferred":
+      "推测编码为 {{encoding}}。我已核对预览，确认发送。",
+    "chat.documents.invalid": "文件损坏、加密或没有可读正文，请重新导出。",
+    "chat.documents.unreadable": "读取失败，请检查权限并重新选择。",
+    "chat.documents.limit":
+      "超出限制，请移除或拆分。最多 10 份，共 20 MiB。文档单份 10 MiB，图片单张 5 MiB、共 10 MiB。提取文本共 128,000 字符。",
     "chat.actionMenu.addImagesDescription": "将图片附加到下一条消息",
     "chat.attachments.add": "添加图片",
     "chat.attachments.selected": "已选择的图片",
@@ -365,6 +453,8 @@ export const chatTranslations = {
     "chat.fileLink.pathAria": "打开路径 {{path}}",
     "chat.fileLink.openFolderAria": "打开文件夹 {{path}}",
     "chat.unsupportedContent": "暂不支持显示 {{type}} 内容",
+    "chat.content.attachedImages": "附加图片 · {{n}} 张",
+    "chat.content.attachedImage": "附加图片",
     "chat.content.generatedImage": "Agent 生成的图片",
     "chat.content.previewImage": "预览图片 {{name}}",
     "chat.content.expandImage": "展开图片 {{name}}",
@@ -682,6 +772,102 @@ export const chatTranslations = {
     "chat.plugins.applied_one": "{{count}} plugin applied",
     "chat.plugins.applied_other": "{{count}} plugins applied",
     "chat.actionMenu.addImages": "Add images",
+    "chat.documents.expired":
+      "Attachments expired. Select again or click here to dismiss before sending.",
+    "chat.documents.unverifiedAgent":
+      "Document delivery is unverified for this agent. Auto sends PDF text only.",
+    "chat.documents.contextNotice":
+      "Attachment limits do not predict remaining model context. Send long documents in page ranges.",
+    "chat.documents.unverifiedVision":
+      "Image capability or delivery is unverified",
+    "chat.documents.textLimit":
+      "Extracted {{actual}} characters, limit {{limit}}. Split the document.",
+    "chat.documents.decodeLimit":
+      "Text file is {{actual}} B, pre-decode limit 512,003 B. Split the file.",
+    "chat.documents.pageCount":
+      "{{name}} page {{page}} brings the image count to {{actual}} (limit {{limit}}). Narrow the range or use text.",
+    "chat.documents.pageBytes":
+      "{{name}} page {{page}} is {{actual}} B (per-image limit {{limit}} B). Skip the page or use text.",
+    "chat.documents.totalBytes":
+      "{{name}} page {{page}} brings images to {{actual}} B (limit {{limit}} B). Narrow the range or remove images.",
+    "chat.documents.glyph": "Unrecognized characters are marked with �.",
+    "chat.documents.pages": "{{pages}} pages · {{total}} characters",
+    "chat.documents.start": "From page",
+    "chat.documents.end": "To page",
+    "chat.documents.selected":
+      "Text for this turn · {{selected}} / {{limit}} characters",
+    "chat.documents.noPages":
+      "No readable text on these pages. Change the range or remove the file.",
+    "chat.documents.budget":
+      "Selected text totals {{actual}} characters, above the {{limit}} limit. Narrow the page range, split or remove files.",
+    "chat.documents.pdfPages":
+      "{{actual}} pages exceed the {{pages}} page parsing limit. Split the PDF.",
+    "chat.documents.pdfMemory":
+      "PDF parsing reached {{actual}} UTF-16 units, above the {{units}} limit. Split the PDF.",
+    "chat.documents.count": "Up to 10 files per message. Send in batches.",
+    "chat.documents.fileSize":
+      "Document size {{actual}} B exceeds 10 MiB. Split this document.",
+    "chat.documents.imageSize":
+      "Image size {{actual}} B exceeds 5 MiB. Compress the image.",
+    "chat.documents.imageTotal":
+      "Images total {{actual}} B, above 10 MiB. Remove or compress images.",
+    "chat.documents.batchSize":
+      "Files total {{actual}} B, above 20 MiB. Send in batches.",
+    "chat.documents.mode": "PDF mode",
+    "chat.documents.auto": "Auto",
+    "chat.documents.text": "Text",
+    "chat.documents.mixed": "Mixed",
+    "chat.documents.vision": "Images only",
+    "chat.documents.yes": "Session and model report image support",
+    "chat.documents.unknown":
+      "Vision unverified. Check the model before trying images.",
+    "chat.documents.no": "Connection or model lacks image support",
+    "chat.documents.rendering": "Analyzing and rendering selected pages…",
+    "chat.documents.unsupportedVision":
+      "Images unavailable. Switch to text or reattach the PDF.",
+    "chat.documents.renderFailed":
+      "Rendering failed. Select fewer pages or switch to text.",
+    "chat.documents.renderLimit":
+      "Up to 32 images, 10 MiB combined and 5 MiB each. Select fewer pages or switch to text.",
+    "chat.documents.confirmImages":
+      "I checked the preview and confirm sending these pages including images:",
+    "chat.documents.pictureCount": "{{pages}} page images · {{bytes}} B.",
+    "chat.documents.expand": "Expand attachment {{name}}",
+    "chat.documents.collapse": "Collapse attachment {{name}}",
+    "chat.documents.review": "Review",
+    "chat.documents.imageNumber": "{{n}} images",
+    "chat.documents.imagePreview": "Preview images",
+    "chat.documents.reduced":
+      "Selected text retained. Other candidate pages without images ({{count}}): {{pages}}.",
+    "chat.documents.fewer": "Reduce images",
+    "chat.documents.allFigures": "Include all candidate pages (may be slow)",
+    "chat.documents.notice":
+      "Only previewed content is sent. Available context varies by session and model.",
+    "chat.documents.busy": "Reading files. Try again shortly.",
+    "chat.documents.add": "Add attachments",
+    "chat.documents.description":
+      "Images, PDF, Word, PowerPoint, Excel and text",
+    "chat.documents.loading": "Reading…",
+    "chat.documents.preview": "Preview content · {{count}} characters",
+    "chat.documents.partial":
+      "Send only the previewed text. Limitations or missing sections:",
+    "chat.documents.visual": "Images or charts excluded",
+    "chat.documents.cached": "Cached formula values may be stale",
+    "chat.documents.missing": "Missing cached formula values",
+    "chat.documents.remove": "Remove attachment {{name}}",
+    "chat.documents.timeout": "Processing timed out. Split the file and retry.",
+    "chat.documents.unsupported":
+      "Convert to PDF, DOCX, PPTX, XLSX or UTF-8 text.",
+    "chat.documents.encoding":
+      "Unknown text encoding or binary data. Save as UTF-8 and try again.",
+    "chat.documents.empty": "No readable text. Check the file contents.",
+    "chat.documents.inferred":
+      "Detected {{encoding}}. I checked the preview and confirm sending.",
+    "chat.documents.invalid":
+      "Damaged, encrypted or no readable text. Export again.",
+    "chat.documents.unreadable": "Read failed. Check access and select again.",
+    "chat.documents.limit":
+      "Remove or split files. Up to 10 files, 20 MiB total. Documents 10 MiB each, images 5 MiB each and 10 MiB total. Up to 128,000 extracted characters.",
     "chat.actionMenu.addImagesDescription": "Attach images to the next message",
     "chat.attachments.add": "Add images",
     "chat.attachments.selected": "Selected images",
@@ -834,6 +1020,8 @@ export const chatTranslations = {
     "chat.fileLink.pathAria": "Open path {{path}}",
     "chat.fileLink.openFolderAria": "Open folder {{path}}",
     "chat.unsupportedContent": "Unsupported {{type}} content",
+    "chat.content.attachedImages": "Attached images · {{n}}",
+    "chat.content.attachedImage": "Attached image",
     "chat.content.generatedImage": "Agent-generated image",
     "chat.content.previewImage": "Preview image {{name}}",
     "chat.content.expandImage": "Expand image {{name}}",

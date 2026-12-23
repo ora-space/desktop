@@ -78,6 +78,7 @@ interface WorkspaceChatPaneProps {
     text: string,
     images?: acp.ImageContent[],
     skillPicks?: SkillPicks,
+    files?: { summary: string; payload: string; userImageCount?: number },
   ) => void;
   onStop: () => void;
   onRespondToPermission: (
@@ -182,6 +183,7 @@ export function WorkspaceChatPane({
 
   return (
     <ChatView
+      allowDocuments
       sessionId={sessionId ?? undefined}
       taskId={taskId}
       projectId={projectId}

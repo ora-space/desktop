@@ -949,6 +949,39 @@ describe("WorkspaceView", () => {
       return composer;
     };
 
+    it("delivers attachment contents alongside a Skill and records only the name", async () => {
+      const user = userEvent.setup();
+      const prompts: PromptSessionRequest[] = [];
+      const store = renderProject(prompts);
+      await screen.findByRole("textbox");
+      const input =
+        document.querySelector<HTMLInputElement>('input[type="file"]')!;
+      await user.upload(
+        input,
+        new File(["confidential @designer"], "facts.md"),
+      );
+      await screen.findByText("1: confidential @designer");
+      const composer = await pickReview(user);
+      await user.type(composer, "check{Enter}");
+      await waitFor(() => expect(prompts).toHaveLength(1));
+      expect(prompts[0].prompt).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining("[skill 1: review] check"),
+        },
+      ]);
+      expect(JSON.stringify(prompts[0].prompt)).toContain(
+        "1: confidential @designer",
+      );
+      expect(JSON.stringify(prompts[0].prompt)).not.toContain("Draws screens");
+      expect(prompts[0].recordPrompt).toEqual([
+        { type: "text", text: "$review check\n\n📎 facts.md" },
+      ]);
+      expect(prompts[0].selectedSkills).toEqual(selectedSkills);
+      await waitFor(() =>
+        expect(store.getState().conversations.s1?.isResponding).toBe(false),
+      );
+    });
     it("sends the pick from a new chat and from an existing one", async () => {
       const user = userEvent.setup();
       const prompts: PromptSessionRequest[] = [];

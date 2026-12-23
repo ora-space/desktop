@@ -463,7 +463,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
                 // The channel is borrowed, not gone: the session still has its provider.
                 ActiveInput::Command(RuntimeCommand::ReadOptions { response }) => {
-                    let _ = response.send(Some(self.reported_config_options.clone()));
+                    let _ =
+                        response.send(Some(channel.view_options(&self.reported_config_options)));
                 }
                 ActiveInput::Command(RuntimeCommand::TitleUpdate { update }) => {
                     self.observe_session_update(&update);

@@ -1,7 +1,24 @@
+import { useOptionalPlatform } from "../../platform";
+import { usePdfDelivery } from "./use-pdf-delivery";
+import { unknownTarget } from "./pdf-vision";
+import { DocumentList } from "./document-attachments";
+import {
+  addDocument,
+  exceedsBudget,
+  useDocuments,
+  setDocuments,
+} from "./attachment-queue";
+import {
+  attachmentPayload,
+  documentExtensions,
+  extensionOf,
+  MAX_BYTES,
+} from "./attachment-content";
 import type * as acp from "@agentclientprotocol/sdk";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -77,6 +94,7 @@ import {
 const EMPTY_PLUGIN_IDS: string[] = [];
 
 interface ComposerProps {
+  allowDocuments?: boolean;
   taskId?: string;
   /** Project checkout used for @ mentions when no task is selected yet. */
   projectId?: string;
@@ -85,6 +103,7 @@ interface ComposerProps {
     text: string,
     images?: acp.ImageContent[],
     skillPicks?: SkillPicks,
+    files?: { summary: string; payload: string; userImageCount?: number },
   ) => void | Promise<void>;
   onStop?: () => void;
   isResponding: boolean;
@@ -145,6 +164,7 @@ const SEND_HINT_PINNED_MS = 2_400;
  * editor auto-grows up to a max height.
  */
 export function Composer({
+  allowDocuments = false,
   taskId,
   projectId,
   onSend,
@@ -185,6 +205,13 @@ export function Composer({
   const conversationKey = useWorkspaceSelectionStore((state) =>
     conversationKeyFor(state.selection),
   );
+  const expired = useComposerInputStore(
+    (state) =>
+      allowDocuments && state.byKey[conversationKey]?.documentsExpired === true,
+  );
+  const documents = useDocuments(conversationKey, allowDocuments);
+  const [readingImages, setReadingImages] = useState(false);
+  const imagesBusy = useRef(false);
   const draftId = useWorkspaceSelectionStore(
     (state) => state.selection.draftId,
   );
@@ -229,6 +256,8 @@ export function Composer({
   const rightControlsRef = useRef<HTMLDivElement>(null);
   const fullRightControlsWidthRef = useRef<number | null>(null);
   const [showModelSelector, setShowModelSelector] = useState(true);
+  const [visionTarget, setVisionTarget] = useState(unknownTarget);
+  const delivery = usePdfDelivery(documents, visionTarget, attachments);
   const actionOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const actionMenuId = useId();
   // Bumped on every submit so an older send's reject cannot restore text over a
@@ -478,10 +507,17 @@ export function Composer({
         plugins: composerPlugins,
         translatePluginSummary: (summaryKey) => t(summaryKey),
         includeAttachments: true,
-        attachmentLabel: t("chat.actionMenu.addImages"),
-        attachmentDescription: t("chat.actionMenu.addImagesDescription"),
+        allowDocuments,
+        attachmentLabel: t(
+          allowDocuments ? "chat.documents.add" : "chat.actionMenu.addImages",
+        ),
+        attachmentDescription: t(
+          allowDocuments
+            ? "chat.documents.description"
+            : "chat.actionMenu.addImagesDescription",
+        ),
       }),
-    [shownCommands, composerPlugins, roles, skills, t],
+    [allowDocuments, shownCommands, composerPlugins, roles, skills, t],
   );
   const filteredActions = useMemo(() => {
     if (plusMenuOpen) return filterComposerActions(allActions, "");
@@ -549,7 +585,17 @@ export function Composer({
   // never attach to it even when the agent dropped out mid-turn.
   const sendBlocked = !isResponding && sendDisabledHint !== undefined;
   const canSend =
-    (hasText || attachments.length > 0) &&
+    (hasText || attachments.length > 0 || documents.length > 0) &&
+    !expired &&
+    !readingImages &&
+    !delivery.status &&
+    !exceedsBudget(delivery.documents) &&
+    delivery.documents.every(
+      (item) =>
+        item.result &&
+        (item.result.text || item.result.imagePages?.length) &&
+        (!item.result.warnings.length || item.confirmed),
+    ) &&
     !isResponding &&
     !disabled &&
     !sendBlocked;
@@ -608,10 +654,15 @@ export function Composer({
     const text = (editorRef.current?.getText() ?? "").trim();
     const sentAttachments = attachments;
     const sentDoc = editorRef.current?.getJSON();
-    const sentImages =
-      sentAttachments.length === 0
-        ? undefined
-        : sentAttachments.map((attachment) => attachment.content);
+    const contents: acp.ImageContent[] = [
+      ...sentAttachments.map((item) => item.content),
+      ...delivery.pictures.map(({ data }) => ({
+        type: "image" as const,
+        mimeType: "image/jpeg",
+        data,
+      })),
+    ];
+    const sentImages = contents.length ? contents : undefined;
     const skillPicks = editorRef.current?.getSkillPicks();
     // Capture the surface this send left so a reject after navigation cannot
     // paint the abandoned message onto a different conversation's composer.
@@ -626,7 +677,35 @@ export function Composer({
     // Async wrapping turns a synchronous callback throw into the same rejected
     // promise path used by transport failures, so restoration always runs.
     const sendResult = (async () => {
-      if (skillPicks !== undefined) await onSend(text, sentImages, skillPicks);
+      const payload = attachmentPayload(delivery.documents);
+      if (payload)
+        await onSend(text, sentImages, skillPicks, {
+          payload,
+          userImageCount: sentAttachments.length,
+          summary: delivery.documents
+            .map((item) => {
+              const pdf = item.result?.pdf;
+              return (
+                "📎 " +
+                item.name.replace(/[\r\n]/g, " ") +
+                (pdf
+                  ? " · PDF p." +
+                    pdf.start +
+                    "–" +
+                    pdf.end +
+                    "/" +
+                    pdf.pages.length +
+                    (item.result?.imagePages?.length
+                      ? " · JPEG p." +
+                        item.result.imagePages.map((x) => x.page).join(",")
+                      : "")
+                  : "")
+              );
+            })
+            .join("\n"),
+        });
+      else if (skillPicks !== undefined)
+        await onSend(text, sentImages, skillPicks);
       else if (sentImages === undefined) await onSend(text);
       else await onSend(text, sentImages);
     })();
@@ -653,6 +732,37 @@ export function Composer({
       try {
         await sendResult;
       } catch (error: unknown) {
+        const failedKey = failedSendSession(error) ?? sendConversationKey;
+        const existing = useComposerInputStore.getState().byKey[failedKey];
+        // Check for newer input before restoring documents creates a fresh array.
+        if (
+          isSelectedSkillRefusal(error) &&
+          existing &&
+          composerInputHasContent(existing)
+        )
+          return;
+        if (
+          documents.length &&
+          lastSubmitByConversationRef.current.get(sendConversationKey) ===
+            submitGeneration
+        ) {
+          const key = failedKey;
+          const parked = existing;
+          if (!parked?.documents?.length) {
+            useComposerInputStore.getState().setInput(key, {
+              ...(parked ?? { text, images: sentAttachments, doc: sentDoc }),
+              documents: documents.map((item) =>
+                item.result?.pdf
+                  ? {
+                      ...item,
+                      confirmed: false,
+                      approvedTarget: undefined,
+                    }
+                  : item,
+              ),
+            });
+          }
+        }
         const selection = useWorkspaceSelectionStore.getState().selection;
         let superseded = submitGeneration !== submitGenerationRef.current;
         // A refusal is a promise that nothing was sent, so it must not cost the user the message
@@ -661,10 +771,6 @@ export function Composer({
         if (isSelectedSkillRefusal(error)) {
           const refusedKey = failedSendSession(error) ?? sendConversationKey;
           const inputs = useComposerInputStore.getState();
-          const current = inputs.byKey[refusedKey];
-          if (current !== undefined && composerInputHasContent(current)) {
-            return;
-          }
           if (conversationKeyFor(selection) !== refusedKey) {
             inputs.setInput(refusedKey, {
               text,
@@ -809,18 +915,170 @@ export function Composer({
       return;
     }
     const next = await Promise.all(selectedFiles.map(readImageAttachment));
+    if (conversationKeyRef.current !== conversationKey) return;
     const combined = [...attachmentsRef.current, ...next];
     replaceAttachments(combined);
     persistComposerInput(editorRef.current?.getText() ?? "", combined);
     setAttachmentError(null);
   };
 
+  const platform = useOptionalPlatform();
+  const handleNativeDrop = useEffectEvent(
+    async (drop: {
+      x: number;
+      y: number;
+      names: string[];
+      overflow: boolean;
+      read: (index: number) => Promise<ArrayBuffer>;
+    }) => {
+      if (
+        disabled ||
+        isResponding ||
+        !allowDocuments ||
+        !composerRef.current?.contains(
+          document.elementFromPoint(drop.x, drop.y),
+        )
+      )
+        return;
+      const key = conversationKey;
+      if (imagesBusy.current) {
+        setAttachmentError(t("chat.documents.busy"));
+        return;
+      }
+      imagesBusy.current = true;
+      setReadingImages(true);
+      const files: File[] = [];
+      const types: Record<string, string> = {
+        png: "image/png",
+        jpg: "image/jpeg",
+        jpeg: "image/jpeg",
+        bmp: "image/bmp",
+        webp: "image/webp",
+        avif: "image/avif",
+        gif: "image/gif",
+      };
+      try {
+        for (const [index, name] of drop.names.entries()) {
+          const ext = name.split(".").at(-1)?.toLowerCase() ?? "";
+          const type = Object.hasOwn(types, ext) ? types[ext] : "";
+          try {
+            if (!type && !documentExtensions.includes(ext)) {
+              addDocument(key, new File([], name), "unsupported");
+              continue;
+            }
+            const data = await drop.read(index);
+            if (conversationKeyRef.current !== key) return;
+            files.push(new File([data], name, { type }));
+          } catch (error) {
+            if (conversationKeyRef.current !== key) return;
+            addDocument(
+              key,
+              new File([], name),
+              error === "limit" ? "limit" : "unreadable",
+            );
+          }
+        }
+        if (drop.overflow) addDocument(key, new File([], "…"), "count");
+      } finally {
+        imagesBusy.current = false;
+        setReadingImages(false);
+      }
+      await pickFiles(files);
+    },
+  );
+  useEffect(() => {
+    if (allowDocuments)
+      return platform?.subscribeChatDrop?.(
+        (drop) => void handleNativeDrop(drop),
+      );
+  }, [allowDocuments, platform]);
+
+  async function pickFiles(files: File[]) {
+    if (imagesBusy.current) {
+      setAttachmentError(t("chat.documents.busy"));
+      return;
+    }
+    const key = conversationKey;
+    imagesBusy.current = true;
+    setReadingImages(true);
+    try {
+      if (!allowDocuments) {
+        await addImages(files);
+        return;
+      }
+      const latest =
+        useComposerInputStore.getState().byKey[key]?.documents ?? [];
+      let count =
+        attachmentsRef.current.length + latest.filter((d) => !d.error).length;
+      let total = [
+        ...attachmentsRef.current,
+        ...latest.filter((d) => !d.error),
+      ].reduce((n, item) => n + item.size, 0);
+      for (const file of files) {
+        if (conversationKeyRef.current !== key) return;
+        if (count >= 10) {
+          addDocument(key, file, "count");
+          break;
+        }
+        if (file.size > MAX_BYTES && !ACCEPTED_IMAGE_TYPES.has(file.type)) {
+          addDocument(key, file, "fileSize");
+          continue;
+        }
+        if (
+          !ACCEPTED_IMAGE_TYPES.has(file.type) &&
+          !documentExtensions.includes(extensionOf(file.name))
+        ) {
+          addDocument(key, file, "unsupported");
+          continue;
+        }
+        if (
+          ACCEPTED_IMAGE_TYPES.has(file.type) &&
+          (file.size > MAX_IMAGE_BYTES ||
+            attachmentsRef.current.reduce(
+              (sum, item) => sum + item.size,
+              file.size,
+            ) > MAX_TOTAL_IMAGE_BYTES)
+        ) {
+          addDocument(
+            key,
+            file,
+            file.size > MAX_IMAGE_BYTES ? "imageSize" : "imageTotal",
+            file.size > MAX_IMAGE_BYTES
+              ? file.size
+              : attachmentsRef.current.reduce((n, i) => n + i.size, file.size),
+          );
+          continue;
+        }
+        if (total + file.size > 2 * MAX_BYTES) {
+          addDocument(key, file, "batchSize", total + file.size);
+          continue;
+        }
+        count++;
+        total += file.size;
+        if (!ACCEPTED_IMAGE_TYPES.has(file.type)) {
+          addDocument(key, file);
+          continue;
+        }
+
+        try {
+          await addImages([file]);
+        } catch {
+          if (conversationKeyRef.current === key)
+            addDocument(key, file, "unreadable");
+        }
+      }
+    } catch {
+      setAttachmentError(t("chat.attachments.readFailed"));
+    } finally {
+      imagesBusy.current = false;
+      setReadingImages(false);
+    }
+  }
+
   /** Adds clipboard files through the same validation path as the attachment picker. */
   const handlePasteFiles = (files: File[]) => {
     if (files.length === 0) return;
-    void addImages(files).catch(() =>
-      setAttachmentError(t("chat.attachments.readFailed")),
-    );
+    void pickFiles(files);
   };
 
   const handleMenuKeyDown = (event: KeyboardEvent): boolean => {
@@ -973,6 +1231,17 @@ export function Composer({
   return (
     <div
       ref={composerRef}
+      onDragOver={(event) => {
+        if (allowDocuments && event.dataTransfer.types.includes("Files"))
+          event.preventDefault();
+      }}
+      onDropCapture={(event) => {
+        if (!allowDocuments || !event.dataTransfer.files.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!disabled && !isResponding)
+          void pickFiles([...event.dataTransfer.files]);
+      }}
       data-slot="composer"
       className="relative flex flex-col rounded-xl border border-border bg-card shadow-[0_1px_3px_rgba(0,0,0,0.06),0_8px_24px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-[0_2px_4px_rgba(0,0,0,0.06),0_10px_28px_rgba(0,0,0,0.06)] focus-within:border-foreground/30 focus-within:shadow-[0_2px_4px_rgba(0,0,0,0.07),0_12px_32px_rgba(0,0,0,0.07)] focus-within:ring-2 focus-within:ring-ring/25 dark:shadow-[0_1px_3px_rgba(0,0,0,0.28),0_10px_28px_rgba(0,0,0,0.18)]"
     >
@@ -1006,6 +1275,18 @@ export function Composer({
         />
       )}
       <div className="flex flex-col p-2">
+        {expired && (
+          <button
+            className="text-left text-xs text-amber-700 dark:text-amber-400"
+            type="button"
+            onClick={() => setDocuments(conversationKey, [])}
+          >
+            {t("chat.documents.expired")}
+          </button>
+        )}
+        {documents.length > 0 && (
+          <DocumentList delivery={delivery} chatKey={conversationKey} />
+        )}
         {attachments.length > 0 && (
           <TextEditContextMenu
             editable={false}
@@ -1107,13 +1388,16 @@ export function Composer({
             <input
               ref={fileInputRef}
               type="file"
-              accept={[...ACCEPTED_IMAGE_TYPES].join(",")}
+              accept={[
+                ...ACCEPTED_IMAGE_TYPES,
+                ...(allowDocuments
+                  ? documentExtensions.map((ext) => "." + ext)
+                  : []),
+              ].join(",")}
               multiple
               className="sr-only"
               onChange={(event) => {
-                void addImages(event.target.files).catch(() =>
-                  setAttachmentError(t("chat.attachments.readFailed")),
-                );
+                void pickFiles(Array.from(event.target.files ?? []));
                 event.target.value = "";
               }}
             />
@@ -1161,13 +1445,17 @@ export function Composer({
             ref={rightControlsRef}
             className="flex shrink-0 items-center gap-2"
           >
+            {(allowDocuments || showModelSelector) && (
+              <ModelSelector
+                hidden={!showModelSelector}
+                onVisionTarget={allowDocuments ? setVisionTarget : undefined}
+                disabled={modelSelectorDisabled}
+                discoveryScope={discoveryScope}
+                sessionId={modelSelectorSessionId}
+              />
+            )}
             {showModelSelector && (
               <>
-                <ModelSelector
-                  disabled={modelSelectorDisabled}
-                  discoveryScope={discoveryScope}
-                  sessionId={modelSelectorSessionId}
-                />
                 {/* Shares the model picker's overflow gate: both describe the
                     session's provider configuration and collapse together. */}
                 <ThoughtLevelSelector

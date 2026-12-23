@@ -136,6 +136,7 @@ commands.allow = [
     "probe_mcp_health",
     "publish_workflow",
     "push_workspace_branch",
+    "read_chat_drop",
     "read_plugin_readme",
     "read_project_file",
     "read_scheduled_run_artifact",

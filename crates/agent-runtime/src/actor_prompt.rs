@@ -492,14 +492,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         None => self.recorder.record_update(&update),
                     };
                     self.settle_record(outcome);
-                    followers.send_update(&update, tool_timing.clone());
-                    if events
-                        .try_send(Ok(PromptSessionEvent::SessionUpdate {
-                            update,
-                            tool_timing,
-                        }))
-                        .is_err()
-                    {
+                    if !follow::forward_update(
+                        &channel,
+                        &mut followers,
+                        &events,
+                        update,
+                        tool_timing,
+                    ) {
                         // The turn's owner stopped reading, so nobody is left to answer it: the
                         // host only does so when it ends the session or exits (D1).
                         end_report.record(PromptEndCause::StreamDropped);
@@ -754,7 +753,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
                 // The channel is borrowed, not gone: the session still has its provider.
                 ActiveInput::Command(RuntimeCommand::ReadOptions { response }) => {
-                    let _ = response.send(Some(self.reported_config_options.clone()));
+                    let _ =
+                        response.send(Some(channel.view_options(&self.reported_config_options)));
                 }
                 ActiveInput::Command(RuntimeCommand::McpDesiredMaybeChanged) => {
                     self.note_desired_mcp();

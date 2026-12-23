@@ -82,6 +82,9 @@ windows-sys = { workspace = true, features = ["Win32_Security_Credentials", "Win
 # brings in, so no new crate is built.
 windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 ora-fs = { workspace = true, features = ["test-support"] }
 pretty_assertions = "1"

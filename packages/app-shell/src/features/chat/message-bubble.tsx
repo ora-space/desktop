@@ -1,5 +1,7 @@
 import { useState } from "react";
 import {
+  IconPhoto,
+  IconChevronDown,
   IconCheck,
   IconCopy,
   IconThumbDown,
@@ -57,11 +59,40 @@ function UserMessageBody({
   showAnchorHighlight,
   mode = "view",
 }: UserMessageBodyProps) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const imageCount =
+    structuredContent?.filter((block) => block.type === "image").length ?? 0;
+  const grouped =
+    imageCount > 1 ||
+    (imageCount > 0 &&
+      content.includes(" · PDF p.") &&
+      content.includes(" · JPEG p."));
   return (
     <>
-      {structuredContent?.map((block, index) => (
-        <ContentBlock key={`${messageId}-content-${index}`} content={block} />
-      ))}
+      {grouped && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+          className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-muted"
+        >
+          <IconPhoto className="size-4" />
+          {t("chat.content.attachedImages", { n: imageCount })}
+          <IconChevronDown
+            className={expanded ? "size-4 rotate-180" : "size-4"}
+          />
+        </button>
+      )}
+      {structuredContent?.map((block, index) =>
+        grouped && !expanded && block.type === "image" ? null : (
+          <ContentBlock
+            key={`${messageId}-content-${index}`}
+            appearance="attachment"
+            content={block}
+          />
+        ),
+      )}
       {content.length > 0 && mode === "view" && (
         <div className="relative w-fit max-w-full overflow-visible rounded-2xl rounded-br-md bg-secondary px-4 py-2.5">
           {showAnchorHighlight && <AnchorHighlight />}

@@ -16,6 +16,7 @@ import { useTranslation } from "react-i18next";
 import type { SessionSetupPresentation } from "./session-setup";
 
 interface ChatViewProps {
+  allowDocuments?: boolean;
   sessionId?: string;
   taskId?: string;
   projectId?: string;
@@ -52,6 +53,7 @@ interface ChatViewProps {
     text: string,
     images?: acp.ImageContent[],
     skillPicks?: SkillPicks,
+    files?: { summary: string; payload: string; userImageCount?: number },
   ) => void;
   onStop?: () => void;
   onRespondToPermission?: (
@@ -108,6 +110,7 @@ const SLIDE_EASING = "cubic-bezier(0.32, 0.72, 0, 1)";
  * mounted across checkout switches.
  */
 export function ChatView({
+  allowDocuments = false,
   sessionId,
   taskId,
   projectId,
@@ -320,6 +323,7 @@ export function ChatView({
             >
               <TooltipTrigger render={<div />}>
                 <Composer
+                  allowDocuments={allowDocuments}
                   taskId={taskId}
                   projectId={projectId}
                   autoFocus

@@ -44,6 +44,10 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Native {
+        handler: "chat_drop::read_chat_drop",
+        permission: Permission::MainWebview,
+    },
+    Binding::Native {
         handler: "commands::workflow::read_workflow_import",
         permission: Permission::MainWebview,
     },
