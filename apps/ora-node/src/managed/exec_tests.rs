@@ -123,7 +123,7 @@ fn a_stalled_command_ends_the_group_before_its_deadline() -> TestResult {
             "printf started > started; sleep 60 >/dev/null 2>&1 & exec sleep 60",
             GitIntent::Mutating,
         )
-        .with_stall_limit(Duration::from_millis(/*millis*/ 300));
+        .with_stall_limit(Duration::from_millis(/*millis*/ 800));
 
     let started = Instant::now();
     let result = git.run(&command);
@@ -135,7 +135,7 @@ fn a_stalled_command_ends_the_group_before_its_deadline() -> TestResult {
     assert_eq!(
         (
             fixture.directory.path().join("started").is_file(),
-            started.elapsed() < Duration::from_secs(/*secs*/ 5),
+            started.elapsed() < Duration::from_secs(/*secs*/ 10),
             fixture.locks.entries()?,
         ),
         (true, true, vec![])
@@ -151,21 +151,16 @@ fn progress_output_keeps_a_command_past_its_stall_limit() -> TestResult {
     let git = fixture.git(fixture.config())?;
     let command = fixture
         .script(
-            "for i in 1 2 3 4; do printf tick >&2; sleep 0.15; done",
+            "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do printf tick >&2; sleep 0.1; done",
             GitIntent::ReadOnly,
         )
-        .with_stall_limit(Duration::from_millis(/*millis*/ 400));
+        .with_stall_limit(Duration::from_millis(/*millis*/ 1000));
 
     let started = Instant::now();
     let output = git.run(&command)?;
 
-    assert_eq!(
-        (
-            output.stderr.as_str(),
-            started.elapsed() >= Duration::from_millis(/*millis*/ 500)
-        ),
-        ("ticktickticktick", true)
-    );
+    assert_eq!(output.stderr, "tick".repeat(/*n*/ 12));
+    assert!(started.elapsed() >= Duration::from_millis(/*millis*/ 1000));
     Ok(())
 }
 

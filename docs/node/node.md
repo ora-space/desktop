@@ -92,7 +92,10 @@ persisted. Output over the limit fails the command, and truncated, failed or mis
 parsed as complete Git facts. `command_timeout_ms` bounds local commands and `network_timeout_ms`
 network ones. On a deadline, or once the grace of a Node stop has passed, the Node kills the whole
 process group; after the direct child ends it kills the group once more, then waits up to
-`cleanup_timeout_ms` for stop evidence. A command ends as exited (with a code), terminated (by a
+`cleanup_timeout_ms` for stop evidence. A command carrying a stall limit, which delivery pushes
+use, is cut the same way when neither captured stream produces output for that limit; every read
+chunk resets the window, and delivery pushes treat expiry as a retryable Git Server failure (see
+[Revisions](revisions.md#push-and-upload)). A command ends as exited (with a code), terminated (by a
 signal) or unverified. An unverified command leaves its execution `Unknown` with its reservations
 intact, while non-conflicting work can still proceed.
 

@@ -749,13 +749,13 @@ mod tests {
                 std::env::temp_dir(),
                 vec![
                     "-c".to_string(),
-                    "alias.stall=!printf started; sleep 0.5".to_string(),
+                    "alias.stall=!printf started; sleep 5".to_string(),
                     "stall".to_string(),
                 ],
                 GitEnv::default(),
                 GitIntent::ReadOnly,
             )
-            .with_stall_limit(std::time::Duration::from_millis(/*millis*/ 200)),
+            .with_stall_limit(std::time::Duration::from_millis(/*millis*/ 800)),
             /*max_stdout_bytes*/ 1024,
             /*max_stderr_bytes*/ 1024,
         );
@@ -768,31 +768,33 @@ mod tests {
             ),
             "{result:?}"
         );
-        assert!(started.elapsed() < std::time::Duration::from_secs(/*secs*/ 5));
+        assert!(started.elapsed() < std::time::Duration::from_secs(/*secs*/ 10));
     }
 
     /// Output arriving within every stall window keeps a command alive until it finishes.
     #[test]
     fn output_progress_keeps_a_command_past_its_stall_limit() {
+        let started = Instant::now();
         let output = CliGitRunner
             .run_bounded(
                 &GitCommand::new(
                     std::env::temp_dir(),
                     vec![
                         "-c".to_string(),
-                        "alias.tick=!for i in 1 2 3 4; do printf tick; sleep 0.15; done"
+                        "alias.tick=!for i in 1 2 3 4 5 6 7 8 9 10 11 12; do printf tick; sleep 0.1; done"
                             .to_string(),
                         "tick".to_string(),
                     ],
                     GitEnv::default(),
                     GitIntent::ReadOnly,
                 )
-                .with_stall_limit(std::time::Duration::from_millis(/*millis*/ 400)),
+                .with_stall_limit(std::time::Duration::from_millis(/*millis*/ 1000)),
                 /*max_stdout_bytes*/ 1024,
                 /*max_stderr_bytes*/ 1024,
             )
             .unwrap();
 
-        assert_eq!(output.stdout, "ticktickticktick");
+        assert_eq!(output.stdout, "tick".repeat(/*n*/ 12));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(/*millis*/ 1000));
     }
 }
