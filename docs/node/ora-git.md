@@ -57,16 +57,19 @@ be opened ends as `agent_failed{ora_git_unavailable}`.
 - At most four accepted requests per session may have replies that are not yet fully written; a
   request still running its Git counts as one of them. A request arriving while four such replies are
   outstanding fails as `overloaded` before running Git. Once an unread reply is read or its
-  connection closes, the session accepts requests again.
+  connection closes, the session accepts requests again; a request finding every permit still held
+  waits up to 100 ms for the reply-writing task to return its permit before failing as `overloaded`.
 - When the session leaves the runtime, the socket refuses new requests at once but waits for a request
   whose Git is already running and for replies already accepted to finish being written, so nothing
   the session asked for still writes its checkout or the Git Server once the session is recorded as
-  ended and delivery may start. The wait for a request's Git is bounded by the request's Git Server
-  time limit; the wait for accepted replies to be written is bounded to 5 seconds. Connections still
-  writing when that deadline passes are aborted when the socket is dropped, abandoning any part of
-  their replies not yet written; the socket file is removed. Because the request slot is drained
-  before this wait, no blocking Git work remains. A client whose connection closes before a complete
-  answer line arrives reports `no_session`, including when the close deadline cuts a reply short.
+  ended and delivery may start. Waiting for a running request can be much longer than its Git Server
+  time limit: it may first wait for the `git` lock shared across sessions, whose holder retries up to
+  three times. Once the request slot has been drained, the socket waits up to 5 seconds for accepted
+  replies to finish writing. Connections still writing when that deadline passes are aborted when the
+  socket is dropped, abandoning any part of their replies not yet written; the socket file is
+  removed. Because the request slot is drained before this wait, no blocking Git work remains. A
+  client whose connection closes before a complete answer line arrives reports `no_session`,
+  including when the close deadline cuts a reply short.
 
 Requests reach the Git Server with the session execution's `Ora-Execution-Id`; the Git Server decides
 from Cloud's current state what that execution may read and write and stays authoritative. In this
