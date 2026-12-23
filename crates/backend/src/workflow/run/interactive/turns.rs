@@ -176,11 +176,13 @@ impl WorkflowSessionTurns {
             // Admission already flipped the node to Running; capability lookup failure must put
             // it back at Pending and release any attempt token before returning.
             restore_admitted_turn(
+                &self.pool,
                 &self.transitions,
                 &admission,
                 attempt_id.as_deref(),
                 &self.agent_signals,
                 handoff_handle.as_ref(),
+                self.auto_completer.as_ref(),
             )
             .await?;
             return Err(error);
@@ -197,11 +199,13 @@ impl WorkflowSessionTurns {
                 let id = node_run_id.clone();
                 let Some(verdict_attempt_id) = attempt_id.clone() else {
                     restore_admitted_turn(
+                        &self.pool,
                         &self.transitions,
                         &admission,
                         attempt_id.as_deref(),
                         &self.agent_signals,
                         handoff_handle.as_ref(),
+                        self.auto_completer.as_ref(),
                     )
                     .await?;
                     return Err(BackendError::internal(
@@ -222,11 +226,13 @@ impl WorkflowSessionTurns {
                     Ok(Ok(Some(attempt))) => attempt,
                     Ok(Ok(None)) => {
                         restore_admitted_turn(
+                            &self.pool,
                             &self.transitions,
                             &admission,
                             attempt_id.as_deref(),
                             &self.agent_signals,
                             handoff_handle.as_ref(),
+                            self.auto_completer.as_ref(),
                         )
                         .await?;
                         return Err(ApplicationError::WorkflowNodeNotAwaitingInput {
@@ -236,11 +242,13 @@ impl WorkflowSessionTurns {
                     }
                     Ok(Err(error)) => {
                         restore_admitted_turn(
+                            &self.pool,
                             &self.transitions,
                             &admission,
                             attempt_id.as_deref(),
                             &self.agent_signals,
                             handoff_handle.as_ref(),
+                            self.auto_completer.as_ref(),
                         )
                         .await?;
                         return Err(BackendError::internal(
@@ -250,11 +258,13 @@ impl WorkflowSessionTurns {
                     }
                     Err(error) => {
                         restore_admitted_turn(
+                            &self.pool,
                             &self.transitions,
                             &admission,
                             attempt_id.as_deref(),
                             &self.agent_signals,
                             handoff_handle.as_ref(),
+                            self.auto_completer.as_ref(),
                         )
                         .await?;
                         return Err(BackendError::internal(
@@ -289,11 +299,13 @@ impl WorkflowSessionTurns {
                 // The turn never started; put the awaiting node back where it was without
                 // overwriting the snapshot of the turn that previously settled.
                 restore_admitted_turn(
+                    &self.pool,
                     &self.transitions,
                     &admission,
                     attempt_id.as_deref(),
                     &self.agent_signals,
                     handoff_handle.as_ref(),
+                    self.auto_completer.as_ref(),
                 )
                 .await?;
                 return Err(error.into());
@@ -368,6 +380,29 @@ impl WorkflowSessionTurns {
                 attention,
             )
             .await?;
+            // If `park_node_run` compensated a doomed scoped interactive turn to Cancelled
+            // (e.g., last in-flight member of a failed foreach item), trigger ordinary scheduling
+            // outside the per-run gate so `continue` can settle the item once and start the next.
+            if let Some(runs) = auto_completer.as_ref().cloned() {
+                let check_pool = pool.clone();
+                let check_node_run_id = node_run_id.clone();
+                let compensated_run = tokio::task::spawn_blocking(move || {
+                    SqliteWorkflowRunEngineRepository::new(check_pool)
+                        .find_node_run_by_id(&check_node_run_id)
+                        .ok()
+                        .flatten()
+                        .filter(|row| row.status != WorkflowNodeStatus::Pending)
+                        .map(|row| row.run_id)
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(run_id) = compensated_run {
+                    tokio::spawn(async move {
+                        runs.advance_after_compensated_park(run_id).await;
+                    });
+                }
+            }
             if let Some(runs) = auto_completer {
                 // Run outside the cleanup future: completing the node stops its session, and
                 // waiting for that stop from inside the stream's own cleanup could deadlock.
@@ -400,13 +435,16 @@ impl WorkflowSessionTurns {
     }
 }
 
-/// Rolls an admitted human turn back to Pending and revokes every attempt capability.
+/// Rolls an admitted human turn back to Pending (or compensates to Cancelled if its execution
+/// position closed while starting) and revokes every attempt capability.
 pub(crate) async fn restore_admitted_turn(
+    pool: &RepositoryPool,
     transitions: &Arc<WorkflowRunTransitions>,
     admission: &HumanTurnAdmission,
     attempt_id: Option<&str>,
     agent_signals: &AgentSignalStore,
     handoff_handle: Option<&HandoffAttempt>,
+    runs: Option<&std::sync::Weak<WorkflowRuns>>,
 ) -> Result<(), BackendError> {
     if let HumanTurnAdmission::Workflow { node_run_id, .. } = admission {
         if let Some(attempt) = attempt_id {
@@ -415,7 +453,11 @@ pub(crate) async fn restore_admitted_turn(
         if let Some(handle) = handoff_handle {
             handle.seal();
         }
-        restore_human_turn(transitions, node_run_id).await?;
+        if let Some(run_id) = restore_human_turn(pool, transitions, node_run_id).await?
+            && let Some(runs) = runs.and_then(std::sync::Weak::upgrade)
+        {
+            runs.advance_after_compensated_park(run_id).await;
+        }
     }
     Ok(())
 }

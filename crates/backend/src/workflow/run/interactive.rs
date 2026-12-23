@@ -33,7 +33,7 @@ pub(crate) use completion::{
 };
 pub(crate) use completion_server::CompletionMcpServer;
 #[cfg(test)]
-pub(crate) use session::admit_human_stop;
+pub(crate) use session::{admit_human_stop, restore_human_turn};
 #[allow(unused_imports)]
 // `end_human_turn` is the test-facing wrapper; production uses the signal variant.
 pub(crate) use session::{begin_human_turn, end_human_turn, end_human_turn_with_signal};

@@ -431,23 +431,41 @@ pub(crate) async fn end_human_turn_with_signal(
 /// Restores an awaiting node after a turn that never started and settled no turn.
 ///
 /// The prompt failed before the runtime accepted it, so there is no new user message and no
-/// `TurnEnded` to snapshot. The plain guarded transition puts the node back at `Pending` without
-/// overwriting the snapshot of the turn that previously settled.
+/// `TurnEnded` to snapshot. Routing through `park_node_run` with an empty JSON patch preserves
+/// the previously settled snapshot untouched while still enforcing `active_interactive_position`
+/// and compensating a doomed attempt to `Cancelled` (never leaving an orphan `Pending`, ADR D3.1).
+/// Returns `Ok(Some(run_id))` when the row was compensated to non-`Pending` so callers can
+/// advance ordinary scheduling after releasing the per-run gate.
 pub(crate) async fn restore_human_turn(
+    pool: &RepositoryPool,
     transitions: &Arc<WorkflowRunTransitions>,
     node_run_id: &WorkflowNodeRunId,
-) -> Result<(), BackendError> {
+) -> Result<Option<WorkflowRunId>, BackendError> {
+    let pool = pool.clone();
     let transitions = transitions.clone();
     let node_run_id = node_run_id.clone();
     tokio::task::spawn_blocking(move || {
-        transitions
-            .transition_node_run_status(
+        let repository = SqliteWorkflowRunEngineRepository::new(pool);
+        let Some(row) = repository
+            .find_node_run_by_id(&node_run_id)
+            .map_err(repository_error)?
+        else {
+            return Ok(None);
+        };
+        let run_id = row.run_id;
+        let _ = transitions
+            .park_node_run(
+                &run_id,
                 &node_run_id,
-                WorkflowNodeStatus::Running,
-                WorkflowNodeStatus::Pending,
+                &serde_json::json!({}),
+                ParkAttention::Defer,
             )
             .map_err(repository_error)?;
-        Ok(())
+        let compensated = repository
+            .find_node_run_by_id(&node_run_id)
+            .map_err(repository_error)?
+            .is_some_and(|after| after.status != WorkflowNodeStatus::Pending);
+        Ok(compensated.then_some(run_id))
     })
     .await
     .map_err(|source| BackendError::internal("repository operation did not complete", source))?
