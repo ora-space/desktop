@@ -34,15 +34,16 @@ logs, errors or answers. It is registered for redaction before an Agent gets it.
 
 ## The tools
 
-| Tool            | Changes something | What it does                                                   |
-| --------------- | ----------------- | -------------------------------------------------------------- |
-| `remote_read`   | no                | Reads a text file, a part at a time                            |
-| `remote_search` | no                | Finds files by name or content                                 |
-| `remote_edit`   | yes               | Replaces a piece of text in a file the Agent has read          |
-| `remote_write`  | yes               | Creates a file, or replaces one the Agent has read completely  |
-| `remote_exec`   | yes               | Runs a command, in the foreground or in the background         |
-| `remote_wait`   | no                | Waits for a command, or reads its output from a given position |
-| `remote_stop`   | yes               | Stops a command                                                |
+| Tool                | Changes something | What it does                                                   |
+| ------------------- | ----------------- | -------------------------------------------------------------- |
+| `remote_read`       | no                | Reads a text file, a part at a time                            |
+| `remote_search`     | no                | Finds files by name or content                                 |
+| `remote_edit`       | yes               | Replaces a piece of text in a file the Agent has read          |
+| `remote_write`      | yes               | Creates a file, or replaces one the Agent has read completely  |
+| `remote_exec`       | yes               | Runs a command, in the foreground or in the background         |
+| `remote_wait`       | no                | Waits for a command, or reads its output from a given position |
+| `remote_stop`       | yes               | Stops a command                                                |
+| `remote_load_skill` | no                | Gets one of Ora's Skills ready on the server                   |
 
 A call answers within about 45 seconds. A command that takes longer goes on and is known by its
 operation id. Answers stay below the sizes at which Agents cut tool results themselves, and say what
@@ -50,6 +51,22 @@ was left out.
 
 To add a tool, add it to `Tool` in `catalog.rs` with its description and arguments, and handle it in
 `Call::run`. The names in the introduction come from the same list.
+
+## Skills
+
+A Skill is installed on this computer, but its scripts have to run where the project is. The Agent
+asks for one by its catalog id, never by name, and gets the text of `SKILL.md` and the directory of
+the Skill on the server. `ServerSkills` in the backend decides whether a Skill can be used there, and
+reads it.
+
+- Only the Skill's own directory leaves this computer. A link inside it becomes an ordinary file.
+- The whole Skill is refused, with the reason, if its directory holds a link that leads out of it or
+  something that cannot be copied, if it has more than 1000 files or 20 MiB, or if its plugin
+  declares settings.
+- An upload that takes longer than one call goes on, and the call says so. That is not a failure: the
+  Agent asks again. Calls for the same content on the same connection share one upload.
+- Loading does not wait for earlier operations to be looked up, and is not recorded as an operation,
+  because repeating it is always safe.
 
 ## What the Agent is told
 
@@ -85,15 +102,17 @@ messages, so a chat never receives two cards for one call.
 - **No number, no guess.** Without an id, or with one the Agent never mentions, Ora shows a card with
   an id of its own, and the Agent's card stays as it is.
 - **Waiting and stopping** belong to the card of the operation they name.
+- **A Skill** gets one card for each time it is loaded. It shows the directory on the server or why
+  the Skill was not loaded. The text of the Skill is only for the Agent.
 - **"This computer".** In these sessions a card of any other tool is marked once the call has ended.
   Calls of a tool with one of our names that never reached Ora get no mark, and neither does anything
   after a call that could not be matched, since any plain card might then be a remote one. This last
   rule is kept in memory and starts over when Ora restarts.
 
 The facts are stored in the metadata of the tool call: `ora/remote-call` holds a `RemoteCall` with the
-server, the operation and the reason if nothing was executed, and `ora/local-call` marks the Agent's
-own tools. A card keeps only the end of the output. In these sessions, `ora/` keys in the Agent's own
-tool messages are dropped, so only Ora can state them.
+server, the operation or the Skill, and the reason if nothing was executed, and `ora/local-call` marks
+the Agent's own tools. A card keeps only the end of the output. In these sessions, `ora/` keys in the
+Agent's own tool messages are dropped, so only Ora can state them.
 
 ## After a turn
 
