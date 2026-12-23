@@ -1,4 +1,4 @@
-use super::point_at_selected_skills;
+use super::{SkillsFrom, point_at_selected_skills};
 use crate::error::BackendError;
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
 use ora_application::SkillRepository as _;
@@ -85,7 +85,15 @@ impl Namesakes {
 
     /// Runs the step under test against this catalog.
     fn point(&self, request: PromptSessionRequest) -> Result<PromptSessionRequest, BackendError> {
-        point_at_selected_skills(request, &self.skills_root, &self.repository)
+        self.point_from(request, SkillsFrom::ThisComputer)
+    }
+
+    fn point_from(
+        &self,
+        request: PromptSessionRequest,
+        from: SkillsFrom,
+    ) -> Result<PromptSessionRequest, BackendError> {
+        point_at_selected_skills(request, &self.skills_root, &self.repository, from)
     }
 
     fn plugin_package(&self, version: &str) -> PathBuf {
@@ -170,6 +178,55 @@ fn namesakes_reach_the_agent_as_their_own_paths_in_mention_order() {
         assert_eq!(sent.prompt[..1], marked);
         assert_eq!(sent.record_prompt, written);
         assert_eq!(sent.selected_skills, Vec::new());
+    });
+}
+
+/// The agent of a server project gets exactly the picked IDs and the names of the tool, no path.
+#[test]
+fn picks_in_a_server_project_are_loaded_by_id() {
+    with_trace_logging(|| {
+        let skills = Namesakes::installed();
+        let marked = vec![text("compare [skill 1: review] with [skill 2: review]")];
+        let request = message(marked, &[PLUGIN_REVIEW, "local-review"]);
+        let sent = skills
+            .point_from(request, SkillsFrom::RemoteTool)
+            .expect("both skills are usable");
+        assert_eq!(
+            pointed_paths(&sent),
+            vec![
+                format!("skill_id: {PLUGIN_REVIEW}"),
+                "skill_id: local-review".to_string()
+            ]
+        );
+        let Some(ContentBlock::Text(block)) = sent.prompt.last() else {
+            panic!("expected a trailing text block");
+        };
+        assert!(block.text.contains("call the tool `remote_load_skill`"));
+        assert!(!block.text.contains("SKILL.md"));
+        assert_eq!(sent.selected_skills, Vec::new());
+    });
+}
+
+/// What cannot go to a server refuses the whole message there, and only there.
+#[cfg(unix)]
+#[test]
+fn a_pick_that_cannot_be_used_on_a_server_refuses_the_message() {
+    with_trace_logging(|| {
+        let skills = Namesakes::installed();
+        let link = skills.skills_root.join("review/outside");
+        std::os::unix::fs::symlink(skills.temporary.path(), link).expect("link");
+        let picked = || message(vec![text("[skill 1: review]")], &["local-review"]);
+        let error = skills
+            .point_from(picked(), SkillsFrom::RemoteTool)
+            .expect_err("it must not be sent");
+        assert_eq!(
+            error.public_error(),
+            &PublicError::SelectedSkillUnavailable(SelectedSkillUnavailableParams {
+                skill_name: "review".to_string(),
+                position: 1,
+            })
+        );
+        skills.point(picked()).expect("usable on this computer");
     });
 }
 

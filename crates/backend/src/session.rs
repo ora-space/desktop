@@ -5,10 +5,16 @@ use crate::app_event::AppEventPublisher;
 use crate::clock::SystemClock;
 use crate::error::BackendError;
 use crate::remote_agent::RemoteAgents;
+use crate::task::workspace_execution;
 use crate::workflow::run::interactive::WorkflowSessionTurns;
-use ora_application::{GetSessionHandler, ListSessionsHandler, RenameSessionHandler};
+use crate::workspace::WorkspaceExecution;
+use ora_application::{
+    GetSessionHandler, ListSessionsHandler, RenameSessionHandler, SessionRepository as _,
+};
 use ora_contracts::*;
 use ora_db::{RepositoryPool, SqliteSessionRepository, SqliteSkillRepository};
+use ora_domain::SessionId;
+use selected_skills::SkillsFrom;
 use std::sync::Arc;
 
 pub(crate) mod bindings;
@@ -163,6 +169,23 @@ impl Sessions {
         Ok(self.agent_runtime.load_session(request).await?.into())
     }
 
+    /// A session that is gone is left for the prompt itself to report.
+    fn skills_from(&self, session: &SessionId) -> Result<SkillsFrom, BackendError> {
+        let session = self
+            .repository
+            .find_session(session)
+            .map_err(|error| BackendError::internal("read the session of a message", error))?;
+        let Some(session) = session else {
+            return Ok(SkillsFrom::ThisComputer);
+        };
+        Ok(
+            match workspace_execution(&self.pool, &session.workspace_id)? {
+                WorkspaceExecution::Local(_) => SkillsFrom::ThisComputer,
+                WorkspaceExecution::Remote(_) => SkillsFrom::RemoteTool,
+            },
+        )
+    }
+
     /// Streams a human prompt with workflow admission and drop cleanup owned by the run module.
     ///
     /// Picked Skills resolve before admission, so a message refused over one leaves an awaiting
@@ -171,10 +194,16 @@ impl Sessions {
         &self,
         request: PromptSessionRequest,
     ) -> Result<SessionEventStream<PromptSessionEvent>, BackendError> {
+        let from = if request.selected_skills.is_empty() {
+            SkillsFrom::ThisComputer
+        } else {
+            self.skills_from(&SessionId::new(&request.session_id))?
+        };
         let request = selected_skills::point_at_selected_skills(
             request,
             &self.skills_root,
             &self.skill_repository,
+            from,
         )?;
         self.workflow_turns
             .prompt(&self.agent_runtime, request)

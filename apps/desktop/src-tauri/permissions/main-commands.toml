@@ -126,6 +126,7 @@ commands.allow = [
     "list_scheduled_run_artifacts",
     "list_scheduled_task_history",
     "list_scheduled_tasks",
+    "list_server_skill_exclusions",
     "list_sessions",
     "list_skills",
     "list_tasks",

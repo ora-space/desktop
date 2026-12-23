@@ -159,6 +159,22 @@ pub struct DigestLocalSkillsResponse {
     pub digests: std::collections::BTreeMap<String, String>,
 }
 
+/// Asks which Skills cannot be used for projects on a server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "skill.ts")]
+pub struct ListServerSkillExclusionsRequest {}
+
+/// Returns the reason by Skill id.
+///
+/// A Skill whose files cannot be read has no entry, since nothing is known about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "skill.ts")]
+pub struct ListServerSkillExclusionsResponse {
+    pub exclusions: std::collections::BTreeMap<String, ServerSkillExclusion>,
+}
+
 /// Replaces one skill located by its stable identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -211,6 +227,8 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     ListSkillsResponse::export(config)?;
     DigestLocalSkillsRequest::export(config)?;
     DigestLocalSkillsResponse::export(config)?;
+    ListServerSkillExclusionsRequest::export(config)?;
+    ListServerSkillExclusionsResponse::export(config)?;
     UpdateSkillRequest::export(config)?;
     UpdateSkillResponse::export(config)?;
     DeleteSkillRequest::export(config)?;

@@ -177,6 +177,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       digestLocal: (request, options) => executeOperation("digestLocalSkills", request, transport, options),
       get: (request, options) => executeOperation("getSkill", request, transport, options),
       list: (request, options) => executeOperation("listSkills", request, transport, options),
+      serverExclusions: (request, options) => executeOperation("listServerSkillExclusions", request, transport, options),
       update: (request, options) => executeOperation("updateSkill", request, transport, options),
     },
     skillImport: {
