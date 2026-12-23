@@ -1,4 +1,5 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import type { Skill } from "@ora/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { appI18n } from "../../i18n/i18n-instance";
 import { AgentCommandIcon } from "./agent-command-icons.tsx";
@@ -15,6 +16,7 @@ import {
   fileBasename,
   fileParentPath,
   filterComposerActions,
+  isExcludedAction,
   MAX_COMPOSER_FILE_ACTIONS,
   mentionEntriesFromDirectoryListing,
   mentionEntriesFromFileSearch,
@@ -346,5 +348,65 @@ describe("agent command icons", () => {
       container.querySelectorAll('[role="option"]'),
     ).find((row) => row.textContent?.includes("mystery"));
     expect(mysteryRow?.querySelector("svg")).toHaveClass("tabler-icon-bolt");
+  });
+});
+
+describe("Skills in a project on a server", () => {
+  const skill = (id: string): Skill => ({
+    id,
+    namespace: "local",
+    name: id,
+    description: `Does ${id}`,
+    source: { kind: "local" },
+    availability: "available",
+  });
+  const actions = buildComposerActions({
+    skills: [skill("linked"), skill("review")],
+    skillExclusions: { linked: "outside_link" },
+    commands: [],
+    roles: [],
+    plugins: [],
+    translatePluginSummary: (key) => key,
+    includeAttachments: false,
+    attachmentLabel: "",
+    attachmentDescription: "",
+  });
+
+  it("lists those that cannot be used last", () => {
+    expect(
+      actions.map((action) => [action.label, isExcludedAction(action)]),
+    ).toEqual([
+      ["review", false],
+      ["linked", true],
+    ]);
+  });
+
+  it("says why one cannot be picked and does not pick it", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const onSelect = vi.fn();
+    render(
+      <ComposerActionMenu
+        id="server-menu"
+        actions={actions}
+        activeIndex={0}
+        expandedGroups={new Set()}
+        optionRefs={{ current: [] }}
+        notices={["one", "two"]}
+        onActiveIndexChange={() => {}}
+        onToggleGroup={() => {}}
+        onSelect={onSelect}
+      />,
+    );
+    const excluded = screen.getByRole("option", { name: "linked" });
+    expect(excluded).toHaveAttribute("aria-disabled", "true");
+    expect(excluded).toHaveTextContent(
+      "不能用于服务器：目录里有指向目录外的链接",
+    );
+    fireEvent.click(excluded);
+    fireEvent.click(screen.getByRole("option", { name: "review" }));
+    expect(onSelect.mock.calls).toEqual([[actions[0]]]);
+    expect(screen.getAllByRole("status").map((row) => row.textContent)).toEqual(
+      ["one", "two"],
+    );
   });
 });
