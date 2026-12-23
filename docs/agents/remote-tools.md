@@ -65,6 +65,13 @@ reads it.
   declares settings.
 - An upload that takes longer than one call goes on, and the call says so. That is not a failure: the
   Agent asks again. Calls for the same content on the same connection share one upload.
+- Copies on the server are stored by content in `~/.ora-remote/skills`. Unchanged content is used
+  again without another upload, and a copy whose own files were changed is replaced. A copy becomes
+  visible only when it is complete, so an interrupted upload leaves nothing usable. Every load counts
+  as a use, and the helper removes copies that have not been used for a long time.
+- An upload may outlast the turn that began it. `HostCall::outlives_turn` keeps such a call open, so
+  that its end is still written to the history. A chat that is open gets the latest from `skillLoads`
+  of `listRemoteOperations`. If Ora is closed meanwhile, the load is shown as not completed.
 - Loading does not wait for earlier operations to be looked up, and is not recorded as an operation,
   because repeating it is always safe.
 
