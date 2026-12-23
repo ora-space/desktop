@@ -74,7 +74,11 @@ pub struct LoginReport {
     /// The host key the person confirmed during this attempt. It stands even if the login failed
     /// afterwards.
     pub confirmed: Option<HostKey>,
+    /// The server proved to be the confirmed machine, before or during this attempt.
+    pub identified: bool,
     pub saved: SavedCredential,
+    /// A typed secret the person wants kept; present only after a successful login.
+    pub to_remember: Option<Secret>,
     pub outcome: Result<SshSession, LoginFailure>,
 }
 
@@ -140,7 +144,9 @@ impl SshClient {
     pub async fn login<A: Answers>(&self, request: LoginRequest<'_>, answers: &A) -> LoginReport {
         let not_started = |failure| LoginReport {
             confirmed: None,
+            identified: false,
             saved: SavedCredential::Unused,
+            to_remember: None,
             outcome: Err(failure),
         };
         if *request.trust == HostTrust::Lost {
@@ -330,7 +336,9 @@ impl Attempt {
         let (Some(stdin), Some(stdout), Some(stderr)) = pipes else {
             return LoginReport {
                 confirmed: None,
+                identified: false,
                 saved: SavedCredential::Unused,
+                to_remember: None,
                 outcome: Err(internal("ssh started without its standard streams")),
             };
         };
@@ -383,8 +391,10 @@ impl Attempt {
             ))
         };
         LoginReport {
+            identified: confirmed.is_some() || facts.host_matched,
             confirmed,
             saved: explain::judge_saved(&log, &facts, outcome.as_ref().err()),
+            to_remember: log.to_remember.filter(|_| outcome.is_ok()),
             outcome,
         }
     }

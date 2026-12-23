@@ -12,6 +12,8 @@ const KEPT_LINES: usize = 50;
 pub(crate) struct Transcript {
     /// The TCP connection was made.
     pub(crate) reached: bool,
+    /// The server proved to hold the confirmed key.
+    pub(crate) host_matched: bool,
     pub(crate) authenticated: bool,
     /// The server accepted one factor and wants another.
     pub(crate) partial_success: bool,
@@ -60,6 +62,8 @@ impl Transcript {
         }
         if text.starts_with("Connection established") {
             self.reached = true;
+        } else if text.starts_with("Host '") && text.contains("' is known and matches the ") {
+            self.host_matched = true;
         } else if let Some(methods) = text.strip_prefix("Authentications that can continue: ") {
             self.offered_methods = Some(methods.to_owned());
         } else if text.starts_with("read_passphrase: requested to askpass") {

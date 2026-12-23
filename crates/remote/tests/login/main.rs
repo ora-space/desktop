@@ -4,6 +4,7 @@ mod password;
 mod person;
 #[cfg(unix)]
 mod public_key;
+mod sign_in;
 #[cfg(unix)]
 mod sshd;
 mod test_server;

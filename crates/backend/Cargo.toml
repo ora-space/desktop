@@ -37,6 +37,7 @@ ora-plugin-protocol = { workspace = true }
 ora-plugin-runtime = { workspace = true }
 ora-plugin-registry = { workspace = true }
 ora-process = { workspace = true }
+ora-remote = { workspace = true }
 ora-runtime-settings = { workspace = true }
 ora-scheduler = { workspace = true }
 ora-session-store = { workspace = true }

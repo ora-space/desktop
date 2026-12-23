@@ -49,5 +49,8 @@ impl Answers for Person {
 }
 
 pub fn typed(text: &str) -> Answer {
-    Answer::Text(Secret::new(text.to_owned()))
+    Answer::Text {
+        secret: Secret::new(text.to_owned()),
+        remember: false,
+    }
 }

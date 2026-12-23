@@ -10,6 +10,7 @@ mod host_key;
 mod login;
 mod private_dir;
 mod secret;
+mod sign_in;
 mod ssh_config;
 mod target;
 mod transcript;
@@ -26,5 +27,6 @@ pub use login::{
     SshSession,
 };
 pub use secret::Secret;
+pub use sign_in::{CredentialNotice, Profile, RecordError, Records, SignIn, sign_in};
 pub use ssh_config::ProxySetting;
 pub use target::{InvalidTarget, KeySource, LoginMethod, SshTarget};

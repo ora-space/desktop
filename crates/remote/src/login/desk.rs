@@ -43,7 +43,11 @@ pub struct Question {
 pub enum Answer {
     /// The fingerprint is right.
     Confirm,
-    Text(Secret),
+    Text {
+        secret: Secret,
+        /// Keep it for later logins, once this one succeeded. Ignored where nothing may be kept.
+        remember: bool,
+    },
     /// The person closed the question, which ends the attempt.
     Cancel,
     /// Nobody asked for this login, so nobody may be interrupted for it.
@@ -79,6 +83,8 @@ pub(super) struct AnswerLog {
     pub(super) passphrase_given: bool,
     pub(super) other_given: bool,
     pub(super) saved_used: bool,
+    /// The typed password or passphrase the person wants kept.
+    pub(super) to_remember: Option<Secret>,
 }
 
 pub(super) struct Desk<'a, A> {
@@ -219,12 +225,19 @@ impl<'a, A: Answers> Desk<'a, A> {
                     .await
             }
             (
-                Some(Answer::Text(text)),
+                Some(Answer::Text { secret, remember }),
                 QuestionKind::Password | QuestionKind::Passphrase | QuestionKind::Other,
-            ) => self.reply(pending, &kind, &text).await,
+            ) => {
+                if remember && kind != QuestionKind::Other {
+                    lock(&self.log).to_remember = Some(secret.clone());
+                }
+                self.reply(pending, &kind, &secret).await
+            }
             (Some(Answer::Unattended), _) => Err(Stop::InputRequired),
             // A reply of the wrong shape cannot come from the question that was shown.
-            (Some(Answer::Cancel | Answer::Confirm | Answer::Text(_)), _) => Err(Stop::Cancelled),
+            (Some(Answer::Cancel | Answer::Confirm | Answer::Text { .. }), _) => {
+                Err(Stop::Cancelled)
+            }
         }
     }
 
