@@ -1,0 +1,96 @@
+//! This computer's record of the writes and commands it asked servers to do.
+//!
+//! Every operation is stored here before it is sent, under an id that is never used twice. Nothing
+//! is ever sent again: after a lost connection or a restart Ora asks the server what became of its
+//! operations, and what nobody can prove is reported as unknown.
+//!
+//! The crate knows connections, sessions and turns only as ids. It decides nothing about agents:
+//! what they are told, and when they continue, is up to the caller.
+
+mod access;
+mod dispatch;
+mod log;
+mod operation;
+mod refusal;
+mod rules;
+mod waiting;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use ora_db::{RepositoryPool, SqliteRemoteOperationRepository};
+use ora_domain::{RemoteConnectionId, SessionId};
+use tokio::sync::{RwLock, broadcast};
+
+pub use access::Availability;
+use access::Desk;
+pub use dispatch::{CommandRequest, EditRequest, Owner, WriteRequest};
+use log::Log;
+pub use log::StorageError;
+pub use operation::{NotExecuted, Operation, OperationState, Outcome, UnknownOutcome};
+pub use refusal::Refusal;
+pub use waiting::{Output, OutputWanted, Progress};
+
+/// Changes a slow listener may fall behind; it can always read the current state instead.
+const WAITING_EVENTS: usize = 1024;
+
+/// Something a listener may want to look at again. Events may be missed; the record is what counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperationEvent {
+    /// The operation is new or has changed.
+    Changed {
+        session: Option<SessionId>,
+        operation: ora_remote_protocol::OperationId,
+    },
+}
+
+/// The operations of all connections. Clones share one state.
+#[derive(Clone)]
+pub struct RemoteOperations(Arc<Inner>);
+
+struct Inner {
+    log: Log,
+    desks: Mutex<HashMap<RemoteConnectionId, Arc<Desk>>>,
+    /// Shared while an operation is admitted and stored, exclusive while a group of them is
+    /// stopped: nothing slips in between.
+    admission: Arc<RwLock<()>>,
+    events: broadcast::Sender<OperationEvent>,
+}
+
+impl RemoteOperations {
+    /// Opens the record. Nothing is contacted.
+    pub fn new(pool: RepositoryPool) -> Self {
+        let events = broadcast::Sender::new(WAITING_EVENTS);
+        Self(Arc::new(Inner {
+            log: Log::new(SqliteRemoteOperationRepository::new(pool), events.clone()),
+            desks: Mutex::default(),
+            admission: Arc::default(),
+            events,
+        }))
+    }
+
+    /// Changes from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<OperationEvent> {
+        self.0.events.subscribe()
+    }
+
+    /// Everything a session started, the oldest first.
+    pub async fn list(&self, session: &SessionId) -> Result<Vec<Operation>, StorageError> {
+        self.0.log.of_session(session.clone()).await
+    }
+
+    /// One operation, only if it belongs to the session.
+    pub async fn get(
+        &self,
+        session: &SessionId,
+        id: &ora_remote_protocol::OperationId,
+    ) -> Result<Option<Operation>, StorageError> {
+        let found = self.0.log.find(id).await?;
+        Ok(found.filter(|operation| operation.session.as_ref() == Some(session)))
+    }
+}
+
+/// Nothing here panics while it holds a lock, and what it guards stays usable if it did.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

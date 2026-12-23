@@ -33,6 +33,7 @@ use ora_remote::{
     Answer, ConnectFailure, Connection, ConnectionStatus, HelperLink, HelperPackages, LoginFailure,
     LoginStep, Records as _, Secret, SshAddress, SshClient, Timing, UnreachableReason,
 };
+use ora_remote_operations::RemoteOperations;
 use ora_remote_protocol::Ping;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use uuid::Uuid;
@@ -75,6 +76,7 @@ struct Inner {
     clock: SystemClock,
     events: AppEventPublisher,
     active: Mutex<HashMap<RemoteConnectionId, Active>>,
+    operations: RemoteOperations,
 }
 
 /// A connection somebody has used since Ora started.
@@ -126,6 +128,7 @@ impl RemoteConnections {
         setup: RemoteConnectionSetup,
     ) -> Self {
         Self(Arc::new(Inner {
+            operations: RemoteOperations::new(pool.clone()),
             repository: SqliteRemoteConnectionRepository::new(pool),
             store: setup.credential_store,
             client: setup.client,
@@ -135,6 +138,11 @@ impl RemoteConnections {
             events,
             active: Mutex::default(),
         }))
+    }
+
+    /// Writes and commands on the servers, and what became of them.
+    pub fn operations(&self) -> &RemoteOperations {
+        &self.0.operations
     }
 
     /// Removes secrets that were taken out of use but could not be removed at the time.
@@ -488,6 +496,7 @@ impl RemoteConnections {
                     inner.timing,
                     Arc::new(inner.records(id)),
                 );
+                inner.operations.attach(id, connection.subscribe());
                 let (mut status, events) = (connection.subscribe(), inner.events.clone());
                 let event = changed(id);
                 // Ends with the connection.

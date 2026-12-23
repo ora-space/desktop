@@ -1,0 +1,19 @@
+# ora-remote-operations
+
+This computer's record of the edits, writes and commands it asked servers to do, stored in the
+table `remote_operations`. `ora-remote` keeps the connection up; this crate makes sure that a lost
+connection never leads to doing something twice, or to claiming a result nobody can prove.
+
+- **Record first**: an operation is committed here under a new id before it is sent. It is sent
+  once. Whether it ran is afterwards only a matter of asking.
+- **An outcome is final**: reports may arrive late, twice or out of order, so `rules` only ever
+  moves an operation forward.
+- **Saved, then acknowledged**: the server may drop output and changed lines once it is told that
+  the outcome is saved here.
+- **Callers give up freely**: an operation belongs to a background task. A dropped future changes
+  nothing about it.
+
+`dispatch` admits, records and sends. `access` follows one connection. `waiting` waits for outcomes
+and reads output. The crate knows sessions and turns only as ids and decides nothing about agents.
+
+The tests that matter run against the real helper, in `apps/ora-remote-helper/tests/operations`.

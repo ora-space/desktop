@@ -4159,6 +4159,7 @@ dependencies = [
  "ora-plugin-runtime",
  "ora-process",
  "ora-remote",
+ "ora-remote-operations",
  "ora-remote-protocol",
  "ora-runtime-settings",
  "ora-scheduler",
@@ -4743,6 +4744,11 @@ dependencies = [
  "ignore",
  "libc",
  "memchr",
+ "ora-db",
+ "ora-domain",
+ "ora-logging",
+ "ora-remote",
+ "ora-remote-operations",
  "ora-remote-protocol",
  "ora-utils",
  "pretty_assertions",
@@ -4751,6 +4757,26 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "ora-remote-operations"
+version = "0.0.0"
+dependencies = [
+ "ora-db",
+ "ora-domain",
+ "ora-logging",
+ "ora-remote",
+ "ora-remote-protocol",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

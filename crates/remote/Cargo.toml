@@ -17,6 +17,10 @@ path = "src/bin/ora-askpass.rs"
 [lints]
 workspace = true
 
+[features]
+# Opens a stream over any pair of pipes, so other crates can test against a real helper.
+test-support = []
+
 [dependencies]
 base64 = { workspace = true }
 ora-process = { workspace = true }
