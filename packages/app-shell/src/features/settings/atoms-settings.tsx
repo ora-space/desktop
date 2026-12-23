@@ -299,6 +299,17 @@ export function SkillsSettings({
                 <IconAlertTriangle />
                 <AlertDescription>
                   {t("settings.skills.storageRootUnreachableBanner")}
+                  {skillsQuery.isRefetchError && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="mt-2 w-fit"
+                      disabled={skillsQuery.isFetching}
+                      onClick={() => void invalidateSkills(queryClient)}
+                    >
+                      {t("settings.skills.unknownAction")}
+                    </Button>
+                  )}
                 </AlertDescription>
               </Alert>
             )}

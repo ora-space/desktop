@@ -45,7 +45,7 @@ describe("useWorkflowUninstallImpact", () => {
     }));
     const client = createTestClient({
       listWorkflows: async () => ({ workflows: [] }),
-      listSkills: async () => ({ skills: [] }),
+      listSkills: async () => ({ skills: [], storageRootReachable: true }),
       getWorkflowAssetImpact,
     });
     const { result } = renderHookWithClient(
@@ -79,7 +79,7 @@ describe("useWorkflowUninstallImpact", () => {
       );
     const client = createTestClient({
       listWorkflows: async () => ({ workflows: [] }),
-      listSkills: async () => ({ skills: [] }),
+      listSkills: async () => ({ skills: [], storageRootReachable: true }),
       getWorkflowAssetImpact,
     });
     const queryClient = createWarmQueryClient();
