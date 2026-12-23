@@ -194,6 +194,8 @@ export function WorkspaceChatPane({
         server: serverName,
         problem: remoteWork.checkProblem,
       }),
+    remoteWork?.toolsMissed &&
+      t("chat.remoteTools.missed", { server: serverName }),
     remoteWork?.instructionsProblem &&
       t("chat.remoteInstructions.failing", {
         server: serverName,

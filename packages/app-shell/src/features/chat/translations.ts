@@ -119,6 +119,9 @@ export const chatTranslations = {
     "chat.remoteResults.continue": "让 Agent 继续",
     "chat.remoteCheck.failing":
       "已经连上“{{server}}”，但查不出之前的操作结果如何：{{problem}}。Ora 会一直重试，查清之前 Agent 不能修改服务器。",
+    "chat.remoteStop.failed": "没有停下来，Agent 和服务器上的命令仍在继续",
+    "chat.remoteTools.missed":
+      "Agent 没有连上 Ora 的工具，不能读写“{{server}}”上的文件，也不能在那里运行命令。请停止会话后重新发消息；如果仍然这样，检查代理设置是否拦截了对本机 127.0.0.1 的访问。",
     "chat.remoteInstructions.failing":
       "读不到“{{server}}”上项目的 AGENTS.md：{{problem}}。Agent 暂时不知道其中的规则，下次读取或修改文件时 Ora 会再试。",
     "chat.unknownOutcomes.title_one":
@@ -693,6 +696,10 @@ export const chatTranslations = {
     "chat.remoteResults.continue": "Let the agent go on",
     "chat.remoteCheck.failing":
       'Connected to "{{server}}", but Ora cannot find out what became of earlier operations: {{problem}}. It keeps trying, and the agent cannot change the server until then.',
+    "chat.remoteStop.failed":
+      "Not stopped. The agent and its commands on the server go on",
+    "chat.remoteTools.missed":
+      'The agent has not connected to Ora\'s tools, so it cannot read or change files on "{{server}}" or run commands there. Stop the session and send your message again. If this stays, check whether a proxy setting catches requests to 127.0.0.1 on this computer.',
     "chat.remoteInstructions.failing":
       'The project\'s AGENTS.md on "{{server}}" could not be read: {{problem}}. The agent does not know its rules for now. Ora tries again when the agent next reads or changes a file.',
     "chat.unknownOutcomes.title_one":

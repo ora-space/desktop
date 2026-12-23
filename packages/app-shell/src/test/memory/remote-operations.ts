@@ -100,6 +100,7 @@ export function createRemoteOperationMemory(): RemoteOperationMemoryState {
       untoldUnknown: [],
       checkProblem: null,
       instructionsProblem: null,
+      toolsMissed: false,
       waitsForUser: false,
     },
     continued: [],

@@ -8,6 +8,8 @@ import { isWrittenByUser } from "../chat/latest-operations";
  * Only closing the stream would look like a lost window to the backend, and commands on the server
  * go on in that case. So the backend is told, and the stream ends by itself. It is closed as well
  * while there is nothing to tell the agent yet, because then it may still be starting.
+ *
+ * Rejects if the backend cannot be told. The turn goes on then, and the user has to know.
  */
 export async function stopRemoteTurn(
   client: ContractsClient,
@@ -17,11 +19,6 @@ export async function stopRemoteTurn(
   const turn = chatStore.getState().conversations[sessionId]?.turns.at(-1);
   const isUnderWay =
     turn !== undefined && (turn.items.length > 0 || !isWrittenByUser(turn));
-  try {
-    await client.session.cancelPrompt({ sessionId });
-    if (isUnderWay) return;
-  } catch {
-    // Closing the stream is the other way to end the turn.
-  }
-  chatStore.getState().stopGeneration(sessionId);
+  await client.session.cancelPrompt({ sessionId });
+  if (!isUnderWay) chatStore.getState().stopGeneration(sessionId);
 }

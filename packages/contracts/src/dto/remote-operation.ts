@@ -29,6 +29,11 @@ export type ListRemoteOperationsResponse = {
    */
   instructionsProblem: string | null;
   /**
+   * The agent has done a turn without ever connecting to the tools for the server. It cannot do
+   * anything there.
+   */
+  toolsMissed: boolean;
+  /**
    * Everything the session's agent has started, the oldest first.
    */
   operations: Array<RemoteOperation>;

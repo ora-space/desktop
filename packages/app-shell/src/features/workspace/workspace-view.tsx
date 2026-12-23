@@ -34,6 +34,7 @@ import { refreshWorkspaceDirectories } from "../../state/data/workspace";
 import { describeChatError } from "../../i18n/contract-error";
 import { useContractsClient } from "../../contracts-client-context";
 import { stopRemoteTurn } from "./stop-remote-turn";
+import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useUiStore } from "../../state/stores/ui-store";
 import {
   chatSurfaceTargetKey,
@@ -166,6 +167,7 @@ function draftTurn(text: string, images: acp.ImageContent[]): ChatTurn {
 /** Shows useful project/task context until a session is selected, then opens its agent chat. */
 export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const { t } = useTranslation();
+  const showContractError = useContractErrorToast();
 
   const { data: projects = [] } = useProjects();
   const { data: tasks = [] } = useTasks();
@@ -868,7 +870,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
               }
               const { sessionId } = selection;
               if (remote !== null && sessionId !== null)
-                void stopRemoteTurn(client, chatStore, sessionId);
+                void stopRemoteTurn(client, chatStore, sessionId).catch(
+                  (error: unknown) =>
+                    showContractError(error, t("chat.remoteStop.failed")),
+                );
               else chatStore.getState().stopGeneration(sessionId ?? "");
             }}
             onRespondToPermission={(permissionRequestId, optionId) => {

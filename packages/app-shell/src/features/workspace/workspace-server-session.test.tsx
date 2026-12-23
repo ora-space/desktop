@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createChatStore } from "@ora/chat";
 import type { LoadSessionEvent, PromptSessionEvent } from "@ora/contracts";
-import { TooltipProvider } from "@ora/ui";
+import { toast, TooltipProvider } from "@ora/ui";
 import { beforeEach, expect, it, vi } from "vitest";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { appI18n } from "../../i18n/i18n-instance";
@@ -251,6 +251,7 @@ it("says what does not work on a server that is connected", async () => {
     ...session.memory.answer,
     checkProblem: "disk error",
     instructionsProblem: "permission denied",
+    toolsMissed: true,
   };
   await session.announce();
   expect(await screen.findByText(/已经连上“server-b”/)).toHaveTextContent(
@@ -259,6 +260,60 @@ it("says what does not work on a server that is connected", async () => {
   expect(
     screen.getByText(/读不到“server-b”上项目的 AGENTS.md/),
   ).toHaveTextContent("permission denied");
+  expect(screen.getByText(/Agent 没有连上 Ora 的工具/)).toHaveTextContent(
+    "server-b",
+  );
+});
+
+it("says so when a turn could not be stopped, and lets it go on", async () => {
+  let finish = () => {};
+  const finished = new Promise<void>((resolve) => (finish = resolve));
+  let isClosed = false;
+  const session = await openSession({
+    promptSession: async function* (): AsyncGenerator<PromptSessionEvent> {
+      try {
+        yield {
+          type: "session_update",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "working" },
+          },
+        };
+        await finished;
+        yield { type: "completed", stopReason: "end_turn" };
+      } catch (error) {
+        isClosed = true;
+        throw error;
+      }
+    },
+    cancelSessionPrompt: async () => {
+      throw new Error("unreachable");
+    },
+  });
+  const failed = vi.spyOn(toast, "error");
+  let sending: Promise<void> | undefined;
+  act(() => {
+    sending = session.chatStore
+      .getState()
+      .sendMessage({ oraSessionId: "session-1", text: "go" });
+  });
+  await screen.findByText("working");
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "停止生成" }));
+  await waitFor(() =>
+    expect(failed).toHaveBeenCalledWith(
+      "没有停下来，Agent 和服务器上的命令仍在继续",
+      expect.anything(),
+    ),
+  );
+  failed.mockRestore();
+  const last = () =>
+    session.chatStore.getState().conversations["session-1"]?.turns.at(-1);
+  expect(last()?.status).toBe("streaming");
+  finish();
+  await act(async () => sending);
+  expect([last()?.status, isClosed]).toEqual(["completed", false]);
 });
 
 it("asks the backend to stop a turn, so that its commands are stopped too", async () => {
