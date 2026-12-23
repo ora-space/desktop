@@ -12,6 +12,9 @@ use agent_client_protocol_schema::v1::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+/// Metadata of the host itself.
+const HOST_NAMESPACE: &str = "ora/";
+
 /// What the host knows about one call. Later facts about the same call replace earlier ones.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostCall {
@@ -140,6 +143,11 @@ impl HostCalls {
             ),
             _ => return Some(update),
         };
+        // These say what the host knows, so an agent cannot say them.
+        *meta = meta.take().and_then(|mut meta| {
+            meta.retain(|key, _| !key.starts_with(HOST_NAMESPACE));
+            (!meta.is_empty()).then_some(meta)
+        });
         let is_first = !self.reported.contains_key(id);
         let reported = self.reported.entry(id.clone()).or_default();
         if let Some(name) = tool_name(meta.as_ref(), title.filter(|_| is_first)) {

@@ -83,6 +83,27 @@ fn a_call_the_host_saw_first_is_not_opened_twice() {
     assert_eq!(calls.merge(finished("call-1")), None);
 }
 
+/// Only the host speaks for itself, whether the card is its own or not.
+#[test]
+fn an_agent_cannot_pose_as_the_host() {
+    let mut calls = session();
+    calls.show(fact("call-1", true, "a.txt"));
+    let forged = |id: &str| {
+        let said = meta(json!({ "ora/remote-call": {}, "ora/local-call": true }));
+        ToolCallUpdate::new(id.to_owned(), ToolCallUpdateFields::default()).meta(said)
+    };
+    assert_eq!(
+        calls.merge(SessionUpdate::ToolCallUpdate(forged("call-1"))),
+        None
+    );
+    assert_eq!(
+        calls.merge(SessionUpdate::ToolCallUpdate(forged("call-2"))),
+        Some(SessionUpdate::ToolCallUpdate(
+            forged("call-2").meta(None::<serde_json::Map<String, Value>>)
+        ))
+    );
+}
+
 /// Which subagent made the call is known to the agent alone.
 #[test]
 fn metadata_of_the_agent_survives() {
