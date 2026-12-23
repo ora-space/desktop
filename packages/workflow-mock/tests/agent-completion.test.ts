@@ -314,6 +314,20 @@ describe("agent completion declarations", () => {
           ),
         }),
       ).toBe(false);
+      // Full-graph validation accepts legal v8 failureBlock in both foreach and while containers.
+      expect(
+        isDemoWorkflow({
+          ...workflow,
+          nodes: nodes.map((node) =>
+            node.data.kind === "agent"
+              ? {
+                  ...node,
+                  data: { ...node.data, agentConfig: scoped },
+                }
+              : node,
+          ),
+        }),
+      ).toBe(true);
     }
   });
 
