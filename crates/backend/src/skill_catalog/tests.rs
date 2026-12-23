@@ -1,7 +1,7 @@
 use super::{DesktopSkillCatalog, ResolvedSkill, resolve_cataloged_skill, resolve_exact_skill};
 use crate::workspace::execution_tests::{seed_project, seeding_pool, ssh_location};
 use ora_agent_runtime::{
-    SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource, SkillLocator,
+    SkillAccess, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource, SkillLocator,
 };
 use ora_application::SkillRepository as _;
 use ora_db::{
@@ -499,7 +499,9 @@ fn follows_an_exact_id_to_a_usable_unusable_or_unreadable_package() {
     });
 }
 
-/// The Agent of a server project would run the scripts on this computer, so it gets no local path.
+/// The Agent of a server project would run the scripts on this computer, so it gets no local path,
+/// but IDs for the tool. What cannot be used on a server is left out.
+#[cfg(unix)]
 #[test]
 fn sessions_of_server_projects_get_no_local_path() {
     with_trace_logging(|| {
@@ -525,12 +527,32 @@ fn sessions_of_server_projects_get_no_local_path() {
             )
             .expect("insert skill");
         let workspace = seed_project(&pool, "remote", ssh_location("/srv/app"));
+        let package = skills_root.join("review");
         let catalog = DesktopSkillCatalog::new(pool, skills_root, temp.path(), Default::default());
         assert_eq!(
             catalog.skill_catalog(&workspace).expect("read catalog"),
-            SkillCatalogSnapshot::default()
+            SkillCatalogSnapshot {
+                entries: vec![SkillCatalogEntry {
+                    name: "review".to_string(),
+                    description: "Reviews".to_string(),
+                    locator: SkillLocator::Id("local-review".to_string()),
+                }],
+                unreadable: BTreeSet::new(),
+                access: SkillAccess::Tool {
+                    name: "remote_load_skill",
+                    argument: "skill_id",
+                },
+            }
         );
         assert_eq!(catalog.extra_read_roots(&workspace), Vec::<PathBuf>::new());
+        std::os::unix::fs::symlink(temp.path(), package.join("outside")).expect("link");
+        assert_eq!(
+            catalog
+                .skill_catalog(&workspace)
+                .expect("read catalog")
+                .entries,
+            Vec::new()
+        );
         let local = catalog
             .skill_catalog(&WorkspaceId::new("ws-1"))
             .expect("read catalog");

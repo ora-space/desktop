@@ -1,9 +1,11 @@
 #[cfg(test)]
 mod tests;
 
+use crate::server_skills::examine_for_server;
 use crate::skill_revision::SkillRevision;
 use ora_agent_runtime::{
-    RuntimeError, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource, SkillLocator,
+    RuntimeError, SkillAccess, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource,
+    SkillLocator,
 };
 use ora_application::{
     ApplicationError, FilesystemSkillStorage, RepositoryError, SkillRepository as _,
@@ -12,6 +14,7 @@ use ora_application::{
 use ora_db::{DatabaseError, RepositoryPool, SqliteSkillRepository, SqliteWorkspaceRepository};
 use ora_domain::{Skill, SkillId, SkillOrigin, WorkspaceId, WorkspaceLocation};
 use ora_logging::ora_warn;
+use ora_remote_tools::{DirectoryError, SKILL_ID_ARGUMENT, Tool};
 use ora_utils::path::strip_verbatim_prefix;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -20,7 +23,8 @@ use std::path::{Path, PathBuf};
 ///
 /// Local skills live under `<app_data>/atoms/skills/<name>` while plugin skills point directly
 /// into their installed package directories under `<home>/plugins/installed`. Sessions whose project is
-/// on a server get neither: their Agents would run the scripts on this computer.
+/// on a server get no path at all, since their Agents would run the scripts on this computer. They get
+/// IDs for the tool that brings a Skill to the server.
 #[derive(Clone)]
 pub(crate) struct DesktopSkillCatalog {
     skill_repository: SqliteSkillRepository,
@@ -119,10 +123,6 @@ impl SkillCatalogSource for DesktopSkillCatalog {
         let is_on_server = self.is_on_server(workspace_id).map_err(|error| {
             RuntimeError::internal("failed to find out where a session's files are", error)
         })?;
-        // Nothing is listed until Skills can be brought to the server.
-        if is_on_server {
-            return Ok(SkillCatalogSnapshot::default());
-        }
         // Read first: a change that lands while the packages are read is counted on its own.
         let revision = self.revision.current();
         let skills = self.skill_repository.list_skills().map_err(|error| {
@@ -137,10 +137,29 @@ impl SkillCatalogSource for DesktopSkillCatalog {
             match skill_package_is_usable(&storage, &skill) {
                 Ok(true) => {
                     usable.push(skill_md_path.clone());
+                    let locator = if is_on_server {
+                        let id = SkillLocator::Id(skill.id.to_string());
+                        match examine_for_server(&self.skills_root, &skill) {
+                            Ok(_) => id,
+                            Err(DirectoryError::Unsuited(_)) => continue,
+                            Err(error) => {
+                                ora_warn!(
+                                    skill_id = %skill.id,
+                                    skill_name = %skill.name,
+                                    error = %error,
+                                    "failed to look through a skill for a server; treating its availability as unknown",
+                                );
+                                unreadable.insert(id);
+                                continue;
+                            }
+                        }
+                    } else {
+                        SkillLocator::File(skill_md_path)
+                    };
                     entries.push(SkillCatalogEntry {
                         name: skill.name,
                         description: skill.description,
-                        locator: SkillLocator::File(skill_md_path),
+                        locator,
                     });
                 }
                 Ok(false) => {}
@@ -152,7 +171,11 @@ impl SkillCatalogSource for DesktopSkillCatalog {
                         error = %error,
                         "failed to read skill package manifest; treating skill availability as unknown",
                     );
-                    unreadable.insert(SkillLocator::File(skill_md_path));
+                    unreadable.insert(if is_on_server {
+                        SkillLocator::Id(skill.id.to_string())
+                    } else {
+                        SkillLocator::File(skill_md_path)
+                    });
                 }
             }
         }
@@ -161,7 +184,14 @@ impl SkillCatalogSource for DesktopSkillCatalog {
         Ok(SkillCatalogSnapshot {
             entries,
             unreadable,
-            ..SkillCatalogSnapshot::default()
+            access: if is_on_server {
+                SkillAccess::Tool {
+                    name: Tool::LoadSkill.name(),
+                    argument: SKILL_ID_ARGUMENT,
+                }
+            } else {
+                SkillAccess::File
+            },
         })
     }
 
