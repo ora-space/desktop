@@ -91,8 +91,10 @@ pub fn take_over(
         .map(Epoch::new)
         .ok_or_else(|| invalid("the epoch cannot grow any further"))?;
     let id = match recorded {
-        Some(stamp) => stamp.id,
-        None => new_identity().map_err(failed)?,
+        Some(stamp) if stamp.epoch >= hello.known_epoch => stamp.id,
+        // Ora has seen a later epoch, so the record went back to an older state. The new epoch
+        // hides that from the next login; the new identity does not, even if this reply is lost.
+        Some(_) | None => new_identity().map_err(failed)?,
     };
     let stamp = Stamp { id, epoch };
     replace_json(&directory.join(STAMP), &stamp, Persist::Now).map_err(failed)?;

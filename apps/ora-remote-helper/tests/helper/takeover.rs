@@ -33,16 +33,20 @@ fn every_login_gets_a_larger_epoch_and_the_same_record() -> TestResult {
     let (epoch, previous, id) = ready(0)?;
     assert_eq!((epoch, previous), (1, 0));
     assert_eq!(ready(1)?, (2, 1, id.clone()));
-    // Ora remembers more than the record: it went back to an older state.
-    assert_eq!(ready(7)?, (8, 2, id.clone()));
+    // Ora remembers more than the record: it went back to an older state. What is missing in it
+    // proves nothing any more, which the later logins have to notice as well.
+    let (epoch, previous, returned) = ready(7)?;
+    assert_eq!((epoch, previous), (8, 2));
+    assert_ne!(returned, id);
+    assert_eq!(ready(8)?, (9, 8, returned.clone()));
     // A record that is created anew, or cannot be read, has another identity.
     fs::write(account.record("connection")?.join("record.json"), "{")?;
-    let (epoch, previous, second) = ready(8)?;
-    assert_eq!((epoch, previous), (9, 0));
-    fs::remove_dir_all(account.record("connection")?)?;
-    let (epoch, previous, third) = ready(9)?;
+    let (epoch, previous, second) = ready(9)?;
     assert_eq!((epoch, previous), (10, 0));
-    assert!(id != second && second != third && id != third);
+    fs::remove_dir_all(account.record("connection")?)?;
+    let (epoch, previous, third) = ready(10)?;
+    assert_eq!((epoch, previous), (11, 0));
+    assert!(returned != second && second != third && returned != third);
     let refused = account
         .spawn(&[])?
         .refusal(&hello("connection", u64::MAX)?)?;

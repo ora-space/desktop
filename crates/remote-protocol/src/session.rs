@@ -69,6 +69,7 @@ pub struct Ready {
 /// than the epoch Ora remembers, or when an operation known to be registered is gone.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RecordIdentity {
+    /// Changes whenever the record is created anew or found to have gone back to an older state.
     pub id: RecordId,
     /// The epoch recorded before this takeover; zero in a new record.
     pub previous_epoch: Epoch,
