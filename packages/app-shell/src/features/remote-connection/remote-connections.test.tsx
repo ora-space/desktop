@@ -1,0 +1,395 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { expect, it } from "vitest";
+import type {
+  AnswerRemotePromptRequest,
+  RemoteConnection,
+  RemoteConnectionDependent,
+  RemoteConnectionFailure,
+  RemotePrompt,
+  RemoteServer,
+  TestRemoteConnectionResponse,
+} from "@ora/contracts";
+import { AppI18nProvider } from "../../i18n/i18n";
+import { appI18n } from "../../i18n/i18n-instance";
+import { ContractsClientContext } from "../../contracts-client-context";
+import { remoteConnectionKeys } from "../../state/data/remote-connections";
+import {
+  createTestClient,
+  type TestHandlers,
+} from "../../test/contracts-transport";
+import { LoginPromptDialog } from "./login-prompt-dialog";
+import { RemoteConnectionSettings } from "./remote-connection-settings";
+
+void appI18n;
+
+const SERVER: RemoteServer = {
+  architecture: "x86_64",
+  kernel: "Linux 6.1",
+  user: "alice",
+  home: "/home/alice",
+  privateDirectory: "/home/alice/.ora-remote",
+  logoutCleanup: "endsProcesses",
+  loginOutput: "",
+};
+
+const STEPS = [
+  "checkConfig",
+  "reach",
+  "hostKey",
+  "login",
+  "checkSystem",
+  "prepareHelper",
+] as const;
+
+const REFUSED: RemoteConnectionFailure = {
+  step: "reach",
+  reason: "connectionRefused",
+  detail: "port 22: Connection refused",
+  temporary: true,
+};
+
+/** What the host reports for a test that failed at one step, or passed. */
+function reportOf(
+  failure: RemoteConnectionFailure | null,
+): TestRemoteConnectionResponse {
+  const failed = STEPS.findIndex((step) => step === failure?.step);
+  return {
+    steps: STEPS.map((step, index) => ({
+      step,
+      outcome:
+        failed === -1 || index < failed
+          ? "passed"
+          : index === failed
+            ? "failed"
+            : "notReached",
+    })),
+    failure,
+    server: failure === null ? SERVER : null,
+  };
+}
+
+function connectionOf(changes: Partial<RemoteConnection>): RemoteConnection {
+  return {
+    id: "c1",
+    name: "Build server",
+    host: "build.example",
+    port: null,
+    user: "alice",
+    login: { kind: "password" },
+    sshProgram: null,
+    credentialSaved: false,
+    state: { kind: "disconnected" },
+    prompt: null,
+    notice: null,
+    ...changes,
+  };
+}
+
+/** A host that keeps connections in memory and records what it was asked to do. */
+function createHost(initial: RemoteConnection[]) {
+  const host = {
+    connections: initial,
+    dependents: [] as RemoteConnectionDependent[],
+    reports: [] as TestRemoteConnectionResponse[],
+    calls: [] as string[],
+    answers: [] as AnswerRemotePromptRequest[],
+  };
+  let created = 0;
+  const record = (name: string) => async (request: { id: string }) => {
+    host.calls.push(`${name} ${request.id}`);
+    return {};
+  };
+  const handlers: TestHandlers = {
+    listRemoteConnections: async () => ({ connections: host.connections }),
+    createRemoteConnection: async (request) => {
+      created += 1;
+      const connection = connectionOf({ ...request, id: `new-${created}` });
+      host.connections = [...host.connections, connection];
+      return connection;
+    },
+    testRemoteConnection: async ({ id }) => {
+      host.calls.push(`test ${id}`);
+      return host.reports.shift() ?? reportOf(null);
+    },
+    deleteRemoteConnection: async ({ id }) => {
+      host.calls.push(`delete ${id}`);
+      host.connections = host.connections.filter((entry) => entry.id !== id);
+      return { kind: "deleted", credentialRemoved: true };
+    },
+    listRemoteConnectionDependents: async () => ({
+      dependents: host.dependents,
+    }),
+    changeRemoteAddress: async ({ id, host: address }) => {
+      host.calls.push(`address ${id} ${address}`);
+      return {
+        kind: "kept",
+        failure: {
+          step: "hostKey",
+          reason: "hostKeyChanged",
+          detail: null,
+          temporary: false,
+        },
+      };
+    },
+    connectRemote: record("connect"),
+    disconnectRemote: record("disconnect"),
+    answerRemotePrompt: async (request) => {
+      host.answers.push(request);
+      host.connections = host.connections.map((connection) =>
+        connection.id === request.connectionId
+          ? { ...connection, prompt: null }
+          : connection,
+      );
+      return {};
+    },
+  };
+  return { host, client: createTestClient(handlers) };
+}
+
+async function renderPage(initial: RemoteConnection[]) {
+  const { host, client } = createHost(initial);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ContractsClientContext.Provider value={client}>
+        <AppI18nProvider>
+          <RemoteConnectionSettings />
+          <LoginPromptDialog />
+        </AppI18nProvider>
+      </ContractsClientContext.Provider>
+    </QueryClientProvider>,
+  );
+  await waitFor(() =>
+    expect(queryClient.getQueryData(remoteConnectionKeys.list)).toBeDefined(),
+  );
+  return { host, user: userEvent.setup() };
+}
+
+/** Opens the form and fills in a server that is not saved yet. */
+async function fillNewServer(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "添加服务器" }));
+  const dialog = await screen.findByRole("dialog");
+  await user.type(within(dialog).getByLabelText("主机"), "gpu.example");
+  await user.type(within(dialog).getByLabelText("用户名"), "bob");
+  return dialog;
+}
+
+it("saves a server only after its test passed", async () => {
+  const { host, user } = await renderPage([]);
+  host.reports = [reportOf(REFUSED), reportOf(null)];
+  const dialog = await fillNewServer(user);
+  expect(within(dialog).queryByRole("button", { name: "保存" })).toBeNull();
+
+  await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
+  await within(dialog).findByText(/服务器拒绝了连接/);
+  expect(within(dialog).getAllByText("没有执行")).toHaveLength(4);
+
+  await user.type(within(dialog).getByLabelText("端口"), "2222");
+  await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
+  // The hint stands with a passed step; it is no failure.
+  await within(dialog).findByText("这台服务器在断线后会终止命令。");
+  expect(within(dialog).getAllByText("通过")).toHaveLength(6);
+  await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(host.calls).toEqual(["test new-1", "delete new-1", "test new-2"]);
+  expect(
+    host.connections.map(({ id, name, port }) => ({ id, name, port })),
+  ).toEqual([{ id: "new-2", name: "gpu.example", port: 2222 }]);
+});
+
+it("leaves nothing behind when a tested server is not saved", async () => {
+  const { host, user } = await renderPage([]);
+  const dialog = await fillNewServer(user);
+  await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
+  await within(dialog).findByRole("button", { name: "保存" });
+  await user.click(within(dialog).getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(host.connections).toEqual([]));
+  await screen.findByText("还没有添加服务器。");
+});
+
+it("points to the connection that already exists", async () => {
+  const { user } = await renderPage([
+    connectionOf({ host: "gpu.example", user: "bob" }),
+  ]);
+  const dialog = await fillNewServer(user);
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("Build server");
+  expect(
+    within(dialog).getByRole("button", { name: "测试连接" }),
+  ).toBeDisabled();
+});
+
+it("asks for a password without offering to keep it by default", async () => {
+  const prompt: RemotePrompt = {
+    id: "p1",
+    kind: { kind: "password" },
+    text: "alice@build.example's password: ",
+    canRemember: true,
+  };
+  const { host, user } = await renderPage([
+    connectionOf({ state: { kind: "awaitingInput" }, prompt }),
+  ]);
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText(/build\.example's password/)).toBeVisible();
+  expect(within(dialog).getByRole("checkbox")).not.toBeChecked();
+  const field = within(dialog).getByLabelText("密码");
+  expect(field).toHaveAttribute("type", "password");
+  await user.type(field, "secret");
+  await user.click(within(dialog).getByRole("button", { name: "继续" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(host.answers).toEqual([
+    {
+      connectionId: "c1",
+      promptId: "p1",
+      answer: { kind: "text", value: "secret", remember: false },
+    },
+  ]);
+});
+
+it("shows the fingerprint and ends the login when it is not confirmed", async () => {
+  const { host, user } = await renderPage([
+    connectionOf({
+      state: { kind: "awaitingInput" },
+      prompt: {
+        id: "p1",
+        kind: {
+          kind: "hostKey",
+          keyKind: "ED25519",
+          fingerprint: "SHA256:abc",
+        },
+        text: "",
+        canRemember: false,
+      },
+    }),
+  ]);
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("SHA256:abc")).toBeVisible();
+  expect(within(dialog).queryByRole("checkbox")).toBeNull();
+  await user.click(within(dialog).getByRole("button", { name: "取消连接" }));
+  await waitFor(() => expect(host.answers).toHaveLength(1));
+  expect(host.answers[0]?.answer).toEqual({ kind: "cancel" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("offers the step that fits each state", async () => {
+  const { host, user } = await renderPage([
+    connectionOf({ id: "a", name: "A", state: { kind: "disconnected" } }),
+    connectionOf({
+      id: "b",
+      name: "B",
+      state: {
+        kind: "loginRequired",
+        failure: {
+          step: "login",
+          reason: "passwordRejected",
+          detail: null,
+          temporary: false,
+        },
+      },
+    }),
+    connectionOf({
+      id: "c",
+      name: "C",
+      state: { kind: "failed", failure: REFUSED },
+    }),
+    connectionOf({
+      id: "d",
+      name: "D",
+      state: { kind: "reconnecting", failure: null },
+    }),
+  ]);
+  const row = (name: string) => {
+    const found = screen
+      .getByRole("heading", { name })
+      .closest<HTMLElement>("li");
+    if (found === null) throw new Error(`no row ${name}`);
+    return within(found);
+  };
+  expect(row("B").getByText("密码不对，请重新输入。")).toBeVisible();
+  expect(row("C").getByText(/这是暂时的/)).toBeVisible();
+  await user.click(row("A").getByRole("button", { name: "连接" }));
+  await user.click(row("B").getByRole("button", { name: "登录" }));
+  await user.click(row("C").getByRole("button", { name: "重试" }));
+  await user.click(row("D").getByRole("button", { name: "断开" }));
+  await waitFor(() =>
+    expect(host.calls).toEqual([
+      "connect a",
+      "connect b",
+      "connect c",
+      "disconnect d",
+    ]),
+  );
+});
+
+it("lists what uses a connection instead of deleting it", async () => {
+  const { host, user } = await renderPage([connectionOf({})]);
+  host.dependents = [
+    { kind: "project", id: "p", name: "App" },
+    {
+      kind: "session",
+      id: "s",
+      title: "Fix the build",
+      projectId: "p",
+      projectName: "App",
+    },
+  ];
+  const openDelete = async () => {
+    await user.click(screen.getByRole("button", { name: /更多操作/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "删除连接" }));
+    return screen.findByRole("alertdialog");
+  };
+  let dialog = await openDelete();
+  await within(dialog).findByText("项目：App");
+  expect(
+    within(dialog).getByText("会话：Fix the build（项目 App）"),
+  ).toBeVisible();
+  expect(within(dialog).queryByRole("button", { name: "删除连接" })).toBeNull();
+  await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+  host.dependents = [];
+  dialog = await openDelete();
+  const confirm = await within(dialog).findByRole("button", {
+    name: "删除连接",
+  });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  await user.click(confirm);
+  await screen.findByText("还没有添加服务器。");
+  expect(host.calls).toEqual(["delete c1"]);
+});
+
+it("keeps the address dialog open when another machine answered", async () => {
+  const { host, user } = await renderPage([connectionOf({})]);
+  await user.click(screen.getByRole("button", { name: /更多操作/ }));
+  await user.click(await screen.findByRole("menuitem", { name: "修改地址" }));
+  const dialog = await screen.findByRole("dialog");
+  const submit = within(dialog).getByRole("button", { name: "核对并保存" });
+  expect(submit).toBeDisabled();
+  const field = within(dialog).getByLabelText("主机");
+  await user.clear(field);
+  await user.type(field, "other.example");
+  await user.click(submit);
+  await within(dialog).findByText("没有修改，仍使用原来的地址。");
+  expect(within(dialog).getByText(/服务器的指纹变了/)).toBeVisible();
+  expect(host.calls).toEqual(["address c1 other.example"]);
+});
+
+it("tells in the details that commands may end with the connection", async () => {
+  const { user } = await renderPage([
+    connectionOf({
+      state: {
+        kind: "connected",
+        server: { ...SERVER, logoutCleanup: "unknown", loginOutput: "Welcome" },
+      },
+    }),
+  ]);
+  await user.click(screen.getByRole("button", { name: "详情" }));
+  expect(screen.getByText("无法确认断线后命令是否继续运行。")).toBeVisible();
+  expect(screen.getByText("/home/alice/.ora-remote")).toBeVisible();
+  expect(screen.getByText("Welcome")).toBeVisible();
+  await screen.findByText("没有");
+});

@@ -59,7 +59,8 @@ describe("AppEventGate reconnect behavior", () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(attempts).toBe(1);
     await waitFor(() => expect(attempts).toBe(2), { timeout: 2_500 });
-    expect(refetch).toHaveBeenCalledTimes(3);
+    // Agent commands and SSH connections: both may have changed while the stream was down.
+    expect(refetch).toHaveBeenCalledTimes(4);
 
     unmount();
   });

@@ -1,0 +1,48 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ContractsClient } from "@ora/contracts";
+import { useContractsClient } from "../../contracts-client-context";
+import {
+  invalidateRemoteConnections,
+  remoteConnectionKeys,
+} from "../data/remote-connections";
+
+/** Reads the one list of saved SSH connections; the host announces every change to it. */
+export function useRemoteConnections(enabled = true) {
+  const client = useContractsClient();
+  return useQuery({
+    queryKey: remoteConnectionKeys.list,
+    queryFn: async () => (await client.remoteConnection.list({})).connections,
+    enabled,
+  });
+}
+
+/** Reads which projects and sessions use a connection. */
+export function useRemoteConnectionDependents(id: string, enabled: boolean) {
+  const client = useContractsClient();
+  return useQuery({
+    queryKey: remoteConnectionKeys.dependents(id),
+    queryFn: async () =>
+      (await client.remoteConnection.dependents({ id })).dependents,
+    enabled,
+    // A project may have been added since the last look, which no connection event announces.
+    staleTime: 0,
+  });
+}
+
+/**
+ * Runs one operation on the connections and reads them again afterwards, whether it worked or not.
+ * Several can run at once, for example a test and the answer it waits for.
+ */
+export function useRemoteConnectionAction<Input, Output>(
+  run: (
+    client: ContractsClient["remoteConnection"],
+    input: Input,
+  ) => Promise<Output>,
+) {
+  const client = useContractsClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Input) => run(client.remoteConnection, input),
+    onSettled: () => void invalidateRemoteConnections(queryClient),
+  });
+}
