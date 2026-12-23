@@ -1,6 +1,7 @@
 use crate::{Backend, test_backend::backend_paths};
 use ora_contracts::{
-    CreateSkillRequest, DeleteSkillRequest, DigestLocalSkillsRequest, UpdateSkillRequest,
+    CreateSkillRequest, DeleteSkillRequest, DigestLocalSkillsRequest,
+    ListServerSkillExclusionsRequest, ServerSkillExclusion, UpdateSkillRequest,
 };
 use pretty_assertions::assert_eq;
 use std::fs;
@@ -137,5 +138,42 @@ fn digests_only_usable_local_packages() {
         fs::write(skills_root.join("review").join("helper.sh"), "echo hi").unwrap();
         let after = digest(&["review"]);
         assert_ne!(before["Review"], after["review"]);
+    });
+}
+
+/// Only Skills with a reason are named. One that is broken anyway is no matter of servers.
+#[cfg(unix)]
+#[test]
+fn skills_that_cannot_be_used_on_a_server_are_named_with_the_reason() {
+    ora_logging::with_trace_logging(|| {
+        let temp = TempDir::new().unwrap();
+        let app_data_directory = temp.path().join("app");
+        let backend = Backend::open(backend_paths(
+            &app_data_directory,
+            &temp.path().join("home"),
+        ))
+        .unwrap();
+        let skills_root = app_data_directory.join("atoms").join("skills");
+        let create = |name: &str| {
+            let request = CreateSkillRequest {
+                name: name.to_string(),
+                description: "Reviews changes".to_string(),
+                content: None,
+            };
+            backend.skills().create(request).unwrap().skill.id
+        };
+        create("review");
+        let linked = create("linked");
+        create("gone");
+        std::os::unix::fs::symlink(temp.path(), skills_root.join("linked/outside")).unwrap();
+        fs::remove_dir_all(skills_root.join("gone")).unwrap();
+        assert_eq!(
+            backend
+                .skills()
+                .server_exclusions(ListServerSkillExclusionsRequest {})
+                .unwrap()
+                .exclusions,
+            std::collections::BTreeMap::from([(linked, ServerSkillExclusion::OutsideLink)])
+        );
     });
 }

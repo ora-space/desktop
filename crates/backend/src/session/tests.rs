@@ -1,4 +1,5 @@
-use super::Sessions;
+use super::{Sessions, SkillsFrom};
+use crate::workspace::execution_tests::{seed_project, ssh_location};
 use crate::{AppEventHub, Backend, test_backend::backend_paths};
 use ora_application::SessionRepository;
 use ora_contracts::*;
@@ -215,4 +216,44 @@ fn export_context_resolves_a_chat_and_refuses_bad_or_unknown_ids() {
             [Some(crate::error::ErrorClassification::InvalidRequest); 4]
         );
     });
+}
+
+/// Where the session's project is decides how its agent gets at a picked Skill.
+#[test]
+fn picked_skills_come_from_the_tool_only_in_a_project_on_a_server() {
+    let fixture = Fixture::stopped();
+    let pool = DatabaseBootstrapper::system()
+        .bootstrap_repository_pool(
+            &DatabaseLocation::path(&fixture.database),
+            &default_migration_catalog().expect("catalog"),
+        )
+        .expect("connection to the composed database");
+    let workspace = seed_project(&pool, "remote", ssh_location("/srv/app"));
+    SqliteSessionRepository::new(pool)
+        .create_session(Session::new(
+            SessionId::new("session-on-server"),
+            workspace,
+            AgentRef::parse("ora-space.fixture").expect("agent identity"),
+            "provider-session",
+            ora_domain::SessionStatus::Stopped,
+            ora_domain::SessionMcpSelection::Automatic,
+            AuditFields::new(1, 1, /*is_deleted*/ false),
+        ))
+        .expect("session row");
+    let found: Vec<_> = ["session-1", "session-on-server", "gone"]
+        .map(|id| {
+            fixture
+                .sessions
+                .skills_from(&SessionId::new(id))
+                .expect("where skills come from")
+        })
+        .into();
+    assert_eq!(
+        found,
+        [
+            SkillsFrom::ThisComputer,
+            SkillsFrom::RemoteTool,
+            SkillsFrom::ThisComputer
+        ]
+    );
 }

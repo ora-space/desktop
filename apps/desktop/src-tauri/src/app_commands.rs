@@ -123,6 +123,7 @@ desktop_command_registry! {
     commands::scheduled_task::list_scheduled_run_artifacts,
     commands::scheduled_task::list_scheduled_task_history,
     commands::scheduled_task::list_scheduled_tasks,
+    commands::skill::list_server_skill_exclusions,
     commands::session::list_sessions,
     commands::skill::list_skills,
     commands::task::list_tasks,

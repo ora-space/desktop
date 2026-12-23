@@ -1,6 +1,7 @@
 use crate::BackendError;
 use crate::clock::SystemClock;
 use crate::plugin_origins::SourceNamespaceOrigins;
+use crate::server_skills::{examine_for_server, exclusion};
 use crate::skill_catalog::skill_package_dir;
 use crate::skill_reconciliation::SkillStorageRecovery;
 use crate::skill_revision::{CountedSkillRepository, CountedSkillStorage, SkillRevision};
@@ -15,12 +16,14 @@ use ora_contracts::{
     CommitSkillImportResponse, CreateSkillRequest, CreateSkillResponse, DeleteSkillRequest,
     DeleteSkillResponse, DigestLocalSkillsRequest, DigestLocalSkillsResponse,
     GetSkillImportSessionRequest, GetSkillImportSessionResponse, GetSkillRequest, GetSkillResponse,
-    ListSkillsRequest, ListSkillsResponse, PrepareSkillImportRequest, PrepareSkillImportResponse,
-    UpdateSkillRequest, UpdateSkillResponse,
+    ListServerSkillExclusionsRequest, ListServerSkillExclusionsResponse, ListSkillsRequest,
+    ListSkillsResponse, PrepareSkillImportRequest, PrepareSkillImportResponse, UpdateSkillRequest,
+    UpdateSkillResponse,
 };
 use ora_db::{RepositoryPool, SqlitePluginSourceNamespaceRepository, SqliteSkillRepository};
 use ora_domain::SkillOrigin;
 use ora_logging::ora_warn;
+use ora_remote_tools::DirectoryError;
 use ora_utils::directory::digest_directory_content;
 use ora_utils::path::strip_verbatim_prefix;
 use std::collections::BTreeMap;
@@ -150,6 +153,29 @@ impl SkillApi {
                 .map_err(|error| BackendError::internal("read retired Skill identities", error))?,
         );
         Ok(response)
+    }
+
+    /// Looks through every usable Skill for what keeps it from being used on a server.
+    pub fn server_exclusions(
+        &self,
+        _request: ListServerSkillExclusionsRequest,
+    ) -> Result<ListServerSkillExclusionsResponse, BackendError> {
+        let skills = self
+            .repository
+            .list_skills()
+            .map_err(|error| BackendError::internal("read Skills for servers", error))?;
+        let exclusions =
+            skills
+                .iter()
+                .filter_map(|skill| match examine_for_server(&self.skills_root, skill) {
+                    Err(DirectoryError::Unsuited(reason)) => {
+                        Some((skill.id.to_string(), exclusion(&reason)))
+                    }
+                    Ok(_) | Err(DirectoryError::Unreadable { .. }) => None,
+                });
+        Ok(ListServerSkillExclusionsResponse {
+            exclusions: exclusions.collect(),
+        })
     }
 
     /// Digests the content of the named local Skills, leaving out those it cannot.
