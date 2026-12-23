@@ -173,6 +173,8 @@ fn finds_what_is_still_open() {
         ids(repository.untold_unknown(&session).expect("unknown")),
         ["unacknowledged"]
     );
+    let untold = || ids(repository.untold_unknown_on(&connection).expect("unknown"));
+    assert_eq!(untold(), ["unacknowledged"]);
 
     repository
         .update(&[settled.id.clone(), running.id.clone()], 3, |operation| {

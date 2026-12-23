@@ -1,7 +1,7 @@
 //! Noticing what supervisors write, without asking again and again. The files are the truth; this
 //! only says when it is worth looking.
 
-use crate::helper::operations::{GUARD, Operations, Record};
+use crate::helper::operations::{Described, GUARD, Operations, Record};
 use ora_remote_protocol::{
     EndedCommand, Notification, OperationId, OperationState, RemoteProcesses,
 };
@@ -167,7 +167,7 @@ impl Operations {
     /// Tells Ora once that a command ended, and once that nothing of it is left. Failures are
     /// left to queries, which also report them.
     fn tell(&self, id: &OperationId) {
-        let Ok(report) = self.look_up(id) else {
+        let Ok(Described::Known(report)) = self.look_up(id) else {
             return;
         };
         let reached = match (&report.state, &report.processes) {
@@ -194,7 +194,7 @@ impl Operations {
         }
         self.outbox
             .notify(Notification::CommandEnded(Box::new(EndedCommand {
-                report,
+                report: *report,
             })));
     }
 }

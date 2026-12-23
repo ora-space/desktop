@@ -1,15 +1,15 @@
 use ora_domain::{
     RemoteConnectionId, RemoteOperation, RemoteOperationId, RemoteOperationKind,
-    RemoteOperationPhase,
+    RemoteOperationPhase, RemoteStop, RemoteStopRequester,
 };
 use ora_remote_protocol::{
     CommandMode, EndStatus, Epoch, ErrorCode, InvalidIdentity, OperationId, OperationOutcome,
     OperationReport, OperationState, OperationSubject, ProcessEvidence, ProcessRef, RemoteError,
-    RemotePath, RemoteProcess, RemoteProcesses,
+    RemotePath, RemoteProcess, RemoteProcesses, UnreadableOperation,
 };
 use pretty_assertions::assert_eq;
 
-use super::{Answer, agrees, observe, settle};
+use super::{Answer, agrees, can_stop, observe, settle};
 use crate::operation::{NotExecuted, Outcome, UnknownOutcome, encode};
 
 fn sent() -> RemoteOperation {
@@ -98,6 +98,42 @@ fn late_reports_change_nothing() -> Result<(), InvalidIdentity> {
     // Not even the check of a later login changes it.
     settle(&mut operation, &Answer::Missing, false, 9);
     assert_eq!(operation.outcome, Some(encode(&outcome)));
+    Ok(())
+}
+
+/// What an unreadable record leaves unknown is how the command ended, not that it still runs.
+#[test]
+fn an_unreadable_record_does_not_end_a_command() -> Result<(), InvalidIdentity> {
+    let answer = |processes| -> Result<_, InvalidIdentity> {
+        Ok(Answer::Unreadable(UnreadableOperation {
+            operation: OperationId::new("o")?,
+            error: RemoteError::new(ErrorCode::RecordDamaged, "broken"),
+            processes,
+        }))
+    };
+    let mut operation = sent();
+    observe(&mut operation, &report(STARTED, left_over())?);
+    operation.stop = Some(RemoteStop {
+        by: RemoteStopRequester::User,
+        pending: true,
+    });
+    settle(&mut operation, &answer(left_over())?, true, 9);
+    let outcome = Outcome::Unknown(UnknownOutcome::RecordDamaged {
+        detail: "broken".to_owned(),
+    });
+    assert_eq!(operation.outcome, Some(encode(&outcome)));
+    assert_eq!(operation.processes, Some(encode(&left_over())));
+    assert!(can_stop(&operation));
+    assert_eq!(operation.stop.map(|stop| stop.pending), Some(true));
+
+    settle(&mut operation, &answer(RemoteProcesses::None)?, true, 9);
+    assert_eq!(operation.stop.map(|stop| stop.pending), Some(false));
+    let over = operation.clone();
+    settle(&mut operation, &answer(left_over())?, true, 9);
+    assert_eq!(
+        (operation.processes, operation.outcome),
+        (None, over.outcome)
+    );
     Ok(())
 }
 

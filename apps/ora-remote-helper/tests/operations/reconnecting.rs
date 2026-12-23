@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use ora_domain::SessionId;
+use ora_domain::{RemoteOperation, RemoteOperationId, RemoteOperationPhase, SessionId};
 use ora_remote_operations::{
     Availability, NotExecuted, Operation, OperationEvent, OperationState, Outcome, Output,
     OutputWanted, Owner, Refusal, UnknownOutcome,
@@ -58,7 +58,7 @@ async fn proves_that_a_request_never_arrived() -> TestResult {
     Ok(())
 }
 
-/// The process of Ora ends between recording and sending, or right after sending.
+/// Ora ends right after sending.
 #[tokio::test(flavor = "multi_thread")]
 async fn looks_up_operations_after_a_restart() -> TestResult {
     let mut world = World::connected().await?;
@@ -215,18 +215,15 @@ async fn takes_a_damaged_record_as_unknown() -> TestResult {
             .await?;
     }
     world.lose_connection().await?;
-    let record = world.server_record()?.join("ops").join(damaged.id.as_str());
-    for entry in std::fs::read_dir(record)? {
-        let path = entry?.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "json")
-        {
-            std::fs::write(path, "{")?;
-        }
-    }
+    world.damage(&damaged.id)?;
     let mut events = world.operations.subscribe();
-    world.connect().await?;
+    world.log_in(&[]).await?;
+    assert_eq!(World::checked(&mut events).await?, [damaged.id.clone()]);
+    // Whoever hears of it can go on at once.
+    assert_eq!(
+        world.operations.availability(&connection()),
+        Availability::Ready
+    );
     let operation = world.get(&damaged.id).await?;
     assert!(
         matches!(
@@ -236,12 +233,139 @@ async fn takes_a_damaged_record_as_unknown() -> TestResult {
         "{operation:?}"
     );
     assert_eq!(world.get(&intact.id).await?.state, OperationState::Started);
-    let unknown = loop {
-        if let OperationEvent::Checked { unknown, .. } = events.recv().await? {
-            break unknown;
+    // It still runs, and is not taken for over.
+    let mut running: Vec<_> = world
+        .operations
+        .unfinished(&connection())
+        .await?
+        .into_iter()
+        .map(|operation| operation.id)
+        .collect();
+    running.sort();
+    let mut expected = [damaged.id, intact.id];
+    expected.sort();
+    assert_eq!(running, expected);
+    Ok(())
+}
+
+/// Every login tells again what no agent knows, since the event may have been missed.
+#[tokio::test(flavor = "multi_thread")]
+async fn announces_unknown_outcomes_until_they_are_told() -> TestResult {
+    let mut world = World::connected().await?;
+    let command = world.run("sleep 60", CommandMode::Background).await?;
+    world
+        .until(&command.id, |now| now.state == OperationState::Started)
+        .await?;
+    world.lose_connection().await?;
+    world.damage(&command.id)?;
+    world.connect().await?;
+    for is_told in [false, true] {
+        if is_told {
+            let ids = [command.id.clone()];
+            world.operations.mark_told(&session(), &ids).await?;
+        }
+        world.restart().await?;
+        let mut events = world.operations.subscribe();
+        world.log_in(&[]).await?;
+        let unknown = World::checked(&mut events).await?;
+        assert_eq!(unknown.contains(&command.id), !is_told);
+        let listed = world.operations.untold_unknown(&connection()).await?;
+        assert_eq!(listed.is_empty(), is_told);
+    }
+    Ok(())
+}
+
+/// Puts a directory in the place of a file, which makes reading it fail for now.
+fn block(file: &Path) -> TestResult {
+    std::fs::rename(file, file.with_extension("aside"))?;
+    Ok(std::fs::create_dir(file)?)
+}
+
+/// The check is repeated while one record cannot be read. If that passes, nothing is lost, and if
+/// it does not, only that operation stays unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn repeats_a_failed_check() -> TestResult {
+    for passes in [true, false] {
+        let mut world = World::connected().await?;
+        let blocked = world.run("sleep 60", CommandMode::Background).await?;
+        let other = world.run("sleep 60", CommandMode::Background).await?;
+        for command in [&blocked, &other] {
+            world
+                .until(&command.id, |now| now.state == OperationState::Started)
+                .await?;
+        }
+        world.lose_connection().await?;
+        let file = world.server_operation(&blocked.id)?.join("spec.json");
+        block(&file)?;
+        let mut events = world.operations.subscribe();
+        world.log_in(&[]).await?;
+        let problem = loop {
+            match tokio::time::timeout(PATIENCE, events.recv()).await?? {
+                OperationEvent::CheckFailed { problem, .. } => break problem,
+                OperationEvent::Checked { .. } => return Err("the check succeeded".into()),
+                OperationEvent::Changed { .. } => {}
+            }
+        };
+        assert!(problem.contains(blocked.id.as_str()), "{problem}");
+        assert_eq!(
+            world.operations.availability(&connection()),
+            Availability::CheckFailing(problem)
+        );
+        assert_eq!(world.get(&blocked.id).await?.state, OperationState::Started);
+        if passes {
+            std::fs::remove_dir(&file)?;
+            std::fs::rename(file.with_extension("aside"), &file)?;
+        }
+        let unknown = World::checked(&mut events).await?;
+        let now = world.get(&blocked.id).await?;
+        assert!(now.may_run());
+        assert_eq!(now.is_unknown(), !passes);
+        assert_eq!(unknown.is_empty(), passes);
+        assert_eq!(world.get(&other.id).await?.state, OperationState::Started);
+    }
+    Ok(())
+}
+
+/// Recorded, but Ora ended before it sent anything. The connection breaks once more during the
+/// check, which decides nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn looks_up_what_was_never_sent() -> TestResult {
+    let mut world = World::connected().await?;
+    let command = world.run("true", FOREGROUND).await?;
+    world.finish(&command.id).await?;
+    let id = OperationId::new("never-sent")?;
+    let sent = world
+        .stored
+        .find(&RemoteOperationId::new(command.id.as_str()))?
+        .ok_or("no such operation")?;
+    world.lose_connection().await?;
+    world.stored.insert(&RemoteOperation {
+        id: RemoteOperationId::new(id.as_str()),
+        registered_at: None,
+        phase: RemoteOperationPhase::Dispatched,
+        outcome: None,
+        processes: None,
+        acknowledged: false,
+        finished_at: None,
+        ..sent
+    })?;
+    world.restart().await?;
+
+    world.log_in_deaf().await?;
+    let checking = async {
+        while world.operations.availability(&connection()) != Availability::Checking {
+            tokio::task::yield_now().await;
         }
     };
-    assert_eq!(unknown, [damaged.id]);
+    tokio::time::timeout(PATIENCE, checking).await?;
+    world.go_offline().await?;
+    assert_eq!(world.get(&id).await?.state, OperationState::Dispatched);
+
+    for _ in 0..2 {
+        world.connect().await?;
+        assert_eq!(world.get(&id).await?.outcome(), Some(&NEVER_ARRIVED));
+        world.lose_connection().await?;
+    }
     Ok(())
 }
 

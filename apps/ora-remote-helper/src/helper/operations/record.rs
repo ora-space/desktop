@@ -2,17 +2,20 @@
 //! changed, so whatever interrupts it leaves a stage that can be told.
 
 use crate::helper::clock::{boot_id, now_ms};
+use crate::helper::command::SUPERVISE;
 use crate::helper::durable::{Persist, create_json, read_json, replace_json, sync_directory};
-use crate::helper::error::io_failure;
+use crate::helper::error::{invalid, io_failure};
 use crate::helper::locks::is_held;
 use crate::helper::operations::output;
 use crate::helper::private_directory::create;
+use crate::helper::processes::session_leader_with;
 use ora_remote_protocol::{
     Epoch, ErrorCode, OperationId, OperationOutcome, OperationSubject, ProcessRef, RemoteError,
     RemotePath, Sha256Digest,
 };
 use ora_utils::process::linux_boot_ticks;
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::OpenOptionsExt;
@@ -151,6 +154,13 @@ impl Record {
         Ok(Self { directory })
     }
 
+    /// The id says so even when nothing in the record can be read.
+    pub fn id(&self) -> Result<OperationId, RemoteError> {
+        let name = self.directory.file_name().and_then(OsStr::to_str);
+        name.and_then(|name| OperationId::new(name).ok())
+            .ok_or_else(|| invalid(format!("{} names no operation", self.directory.display())))
+    }
+
     pub fn specification(&self) -> Result<Specification, RemoteError> {
         self.read(SPECIFICATION)?.ok_or_else(|| {
             RemoteError::new(
@@ -214,13 +224,22 @@ impl Record {
         self.read(ACKNOWLEDGED)
     }
 
-    /// The supervisor's process. Its number is also the Linux session of the command.
+    /// The supervisor's process as recorded. Its number is also the Linux session of the command.
     pub fn supervisor(&self) -> Result<Option<ProcessRef>, RemoteError> {
         self.read(SUPERVISOR)
     }
 
     pub fn set_supervisor(&self, process: ProcessRef) -> io::Result<()> {
         replace_json(&self.path(SUPERVISOR), &process, Persist::Eventually)
+    }
+
+    /// The process that supervises the command right now. If its record is missing or cannot be
+    /// read, the lock it holds tells which one it is.
+    pub fn living_supervisor(&self) -> io::Result<Option<ProcessRef>> {
+        match self.supervisor() {
+            Ok(Some(supervisor)) => Ok(Some(supervisor)),
+            Ok(None) | Err(_) => session_leader_with(SUPERVISE, &self.path(GUARD)),
+        }
     }
 
     /// Whether the supervisor still lives.

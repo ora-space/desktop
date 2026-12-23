@@ -80,7 +80,8 @@ pub enum NotExecuted {
 pub enum UnknownOutcome {
     /// The server knows the operation but has no proof of how it ended.
     Unproven { detail: String },
-    /// The server's record of this operation cannot be read any more.
+    /// The server's record of this operation cannot be read. What the command started may still
+    /// run; [`Operation::processes`] says so, and it can be stopped.
     RecordDamaged { detail: String },
     /// The server's records were removed, or went back to an older state, so that a missing
     /// operation proves nothing.

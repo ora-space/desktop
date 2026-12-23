@@ -5,7 +5,7 @@ use crate::harness::{Account, Helper, TestResult, operation, remote};
 use ora_remote_protocol::{
     CommandMode, CommandProgress, EndStatus, ErrorCode, GetOperation, OperationLookup,
     OperationOutcome, OperationReport, OperationState, OutputChunk, OutputFrom, RemoteProcess,
-    RemoteProcesses, StartCommand, StopCommand, StopReason, WaitCommand,
+    RemoteProcesses, StartCommand, StopCommand, StopReason, StopReply, WaitCommand,
 };
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
@@ -57,7 +57,7 @@ pub fn report(helper: &Helper, id: &str) -> TestResult<OperationReport> {
     };
     match helper.call(&request)? {
         OperationLookup::Found(report) => Ok(*report),
-        OperationLookup::NotRecorded => Err(format!("{id} is not recorded").into()),
+        other => Err(format!("no report of {id}: {other:?}").into()),
     }
 }
 
@@ -67,6 +67,14 @@ pub fn stop(id: &str) -> TestResult<StopCommand> {
         also: Vec::new(),
         wait_ms: 30_000,
     })
+}
+
+/// Ends a command and returns what its record says then.
+pub fn end(helper: &Helper, request: &StopCommand) -> TestResult<OperationReport> {
+    match helper.call(request)? {
+        StopReply::Known(report) => Ok(*report),
+        StopReply::Unreadable(operation) => Err(format!("unreadable: {operation:?}").into()),
+    }
 }
 
 /// The running processes, whoever looks after them.
@@ -175,7 +183,7 @@ fn a_foreground_command_is_ended_at_its_timeout() -> TestResult {
             status: EndStatus::Signal(15),
         }
     );
-    let late = helper.call(&stop("late")?)?;
+    let late = end(&helper, &stop("late")?)?;
     assert_eq!(late.processes, RemoteProcesses::None);
     assert_eq!(text(finish(&helper, "unlimited")?.stdout)?, "end\n");
     let early = report(&helper, "early")?;

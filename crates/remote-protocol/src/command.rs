@@ -1,6 +1,8 @@
 //! Running commands and reading their output.
 
-use crate::{Bytes, OperationId, OperationReport, ProcessRef, RemotePath, limits};
+use crate::{
+    Bytes, OperationId, OperationReport, ProcessRef, RemotePath, UnreadableOperation, limits,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -108,7 +110,8 @@ pub enum OutputChunk {
 /// Ends a command and every process it started, or the processes a finished command left behind.
 ///
 /// Repeating it is harmless. A command that already ended keeps its result. The reply is sent once
-/// everything has stopped, or after `wait_ms`; what then still runs is listed in the report.
+/// everything has stopped, or after `wait_ms`; what then still runs is listed in the report. It
+/// works without a readable record too.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct StopCommand {
     pub operation: OperationId,
@@ -117,4 +120,12 @@ pub struct StopCommand {
     #[serde(default)]
     pub also: Vec<ProcessRef>,
     pub wait_ms: u64,
+}
+
+/// The state of a command after it was asked to end.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReply {
+    Known(Box<OperationReport>),
+    Unreadable(UnreadableOperation),
 }

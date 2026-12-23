@@ -9,6 +9,7 @@ use rustix::process::{
 use std::collections::HashMap;
 use std::io;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 /// Longest command line shown of a process.
 const MAX_COMMAND_LINE_CHARACTERS: usize = 300;
@@ -71,6 +72,34 @@ pub fn in_session(session: u32, since_ticks: u64) -> io::Result<Vec<ProcessRef>>
         })
         .map(reference)
         .collect())
+}
+
+/// The process that runs this program in `role`, leads its own session and has the file open.
+/// Supervisors do, each with the lock file of its own operation; a child between its creation and
+/// its own program has the file open too, but does not lead the session.
+pub fn session_leader_with(role: &str, file: &Path) -> io::Result<Option<ProcessRef>> {
+    let file = match std::fs::metadata(file) {
+        Ok(file) => (file.dev(), file.ino()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let has_role = |pid: u32| {
+        std::fs::read(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|line| line.split(|byte| *byte == 0).nth(1) == Some(role.as_bytes()))
+    };
+    let has_file_open = |pid: u32| {
+        let open = std::fs::read_dir(format!("/proc/{pid}/fd"));
+        open.into_iter().flatten().flatten().any(|open| {
+            std::fs::metadata(open.path()).is_ok_and(|open| (open.dev(), open.ino()) == file)
+        })
+    };
+    Ok(snapshot()?
+        .iter()
+        .filter(|stat| stat.session == stat.pid && is_running(stat))
+        .filter(|stat| has_role(stat.pid) && has_file_open(stat.pid))
+        .map(reference)
+        // The number may have been given to another process while it was looked at.
+        .find(|process| identify(process.pid) == Some(*process)))
 }
 
 /// Adds what a user needs to recognize a process.

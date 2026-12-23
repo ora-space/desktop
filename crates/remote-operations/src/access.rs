@@ -10,19 +10,23 @@ use ora_remote_protocol::Notification;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinSet;
 
-use crate::{RemoteOperations, lock};
+use crate::{OperationEvent, RemoteOperations, lock};
 
 /// Pause before the check is repeated on a connection that still works.
 const CHECK_PAUSE: Duration = Duration::from_secs(2);
+/// Checks after which an operation whose record still cannot be read no longer holds up the rest.
+const CHECK_ATTEMPTS: u32 = 3;
 
 /// Whether writes and commands are accepted for a connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Availability {
     /// The connection is not up.
     Disconnected,
     /// The connection is up, but the earlier operations are still being looked up. Reads and
     /// searches work already.
     Checking,
+    /// The same, but the last attempt failed for this reason. It is repeated until it succeeds.
+    CheckFailing(String),
     Ready,
 }
 
@@ -30,7 +34,8 @@ pub enum Availability {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Access {
     Disconnected,
-    Checking(HelperLink),
+    /// With the reason why the last check failed.
+    Checking(HelperLink, Option<String>),
     Ready(HelperLink),
 }
 
@@ -38,7 +43,8 @@ impl Access {
     pub(crate) fn availability(&self) -> Availability {
         match self {
             Self::Disconnected => Availability::Disconnected,
-            Self::Checking(_) => Availability::Checking,
+            Self::Checking(_, None) => Availability::Checking,
+            Self::Checking(_, Some(problem)) => Availability::CheckFailing(problem.clone()),
             Self::Ready(_) => Availability::Ready,
         }
     }
@@ -136,15 +142,35 @@ impl RemoteOperations {
     async fn serve(&self, id: &RemoteConnectionId, desk: &Desk, link: &HelperLink) {
         // Listening starts first, so nothing that ends meanwhile is missed.
         let mut notifications = link.notifications();
-        desk.access.send_replace(Access::Checking(link.clone()));
+        desk.access
+            .send_replace(Access::Checking(link.clone(), None));
         // What was admitted on the previous stream is on record once this is granted. Whatever
         // of it has not arrived by now never will, since the new helper has taken over.
         drop(self.0.admission.write().await);
-        while let Err(error) = self.check(id, link).await {
-            ora_warn!(connection_id = %id, error = %error, "earlier remote operations were not looked up");
+        let mut attempt = 1;
+        let unknown = loop {
+            match self.check(id, link, attempt >= CHECK_ATTEMPTS).await {
+                Ok(unknown) => break unknown,
+                Err(error) => {
+                    ora_warn!(connection_id = %id, error = %error, "earlier remote operations were not looked up");
+                    let problem = error.to_string();
+                    desk.access
+                        .send_replace(Access::Checking(link.clone(), Some(problem.clone())));
+                    let _ = self.0.events.send(OperationEvent::CheckFailed {
+                        connection: id.clone(),
+                        problem,
+                    });
+                }
+            }
             tokio::time::sleep(CHECK_PAUSE).await;
-        }
+            attempt += 1;
+        };
         desk.access.send_replace(Access::Ready(link.clone()));
+        // Only now, since a listener may go on at once.
+        let _ = self.0.events.send(OperationEvent::Checked {
+            connection: id.clone(),
+            unknown,
+        });
         let mut work = JoinSet::new();
         let (operations, connection, stream) = (self.clone(), id.clone(), link.clone());
         work.spawn(async move { operations.attend_all(&connection, &stream).await });

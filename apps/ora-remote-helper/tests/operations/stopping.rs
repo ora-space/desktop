@@ -296,6 +296,45 @@ async fn removes_a_connection_from_the_server() -> TestResult {
     Ok(())
 }
 
+/// The server cannot read what it recorded of a command, but still finds and ends it. The wish made
+/// without a connection is kept until then, and a connection can still be deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn stops_a_command_without_a_readable_record() -> TestResult {
+    let mut world = World::connected().await?;
+    let command = "echo $$ > pid; exec sleep 60";
+    let wanted = start(&world, command, CommandMode::Background).await?;
+    let other = start(&world, "sleep 60", CommandMode::Background).await?;
+    let pid = world.project()?.join("pid");
+    let has_begun = async {
+        while !std::fs::read_to_string(&pid).is_ok_and(|text| text.ends_with('\n')) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, has_begun).await?;
+    let process = std::path::Path::new("/proc").join(std::fs::read_to_string(&pid)?.trim());
+    world.go_offline().await?;
+    world
+        .operations
+        .stop_for_user(&wanted.id, Vec::new())
+        .await?;
+    world.damage(&wanted.id)?;
+    world.damage(&other.id)?;
+    assert!(process.exists());
+    world.connect().await?;
+    let stopped = world.until(&wanted.id, |now| !now.may_run()).await?;
+    assert!(stopped.is_unknown(), "{stopped:?}");
+    assert_eq!(stopped.stop, stop(BY_USER, false));
+    assert!(!process.exists());
+
+    let left = world.get(&other.id).await?;
+    assert!(left.is_unknown() && left.may_run(), "{left:?}");
+    world.operations.remove_from_server(&connection()).await?;
+    let left = world.get(&other.id).await?;
+    assert_eq!((left.may_run(), left.stop), (false, stop(BY_USER, false)));
+    assert!(!world.server_record()?.exists());
+    Ok(())
+}
+
 /// Without its supervisor nobody can prove how a command ends, and a stop does not change that.
 #[tokio::test(flavor = "multi_thread")]
 async fn ends_what_is_left_of_an_unknown_command() -> TestResult {

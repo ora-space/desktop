@@ -5,11 +5,11 @@ use crate::helper::clock::now_ms;
 use crate::helper::error::io_failure;
 use crate::helper::fault;
 use crate::helper::limits::Limits;
-use crate::helper::operations::report::{as_acknowledged, may_run};
+use crate::helper::operations::report::as_acknowledged;
 use crate::helper::operations::{Found, Operations, Record, is_unfinished};
 use ora_remote_protocol::{
     AcknowledgeOperation, ErrorCode, OperationReport, OperationState, OperationSubject,
-    RemoteError, RemoveConnectionReply,
+    RemoteError, RemoteProcesses, RemoveConnectionReply,
 };
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -134,27 +134,29 @@ impl Operations {
     /// Removes everything recorded for this connection, unless something may still be running.
     pub fn remove(&self) -> Result<RemoveConnectionReply, RemoteError> {
         for (_, record) in self.records()? {
-            match self.settle(&record) {
-                Err(error) if error.code == ErrorCode::RecordDamaged => {}
-                result => result?,
-            }
+            self.examine(&record)?;
         }
         let turn = self.connection.turn()?;
-        let mut running = Vec::new();
+        let mut operations = Vec::new();
+        let mut unreadable = Vec::new();
         for (_, record) in self.records()? {
-            let report = match self.describe(&record) {
-                // Nothing more can be learned from it, so it only must not be in use.
-                Err(error) if error.code == ErrorCode::RecordDamaged && !may_run(&record) => {
-                    continue;
+            match self.describe(&record) {
+                Ok(report) if is_unfinished(&report) => operations.push(report),
+                Ok(_) => {}
+                Err(error) => {
+                    // Nothing more can be learned from it, so it only must not be in use.
+                    let operation = self.unreadable(&record, error)?;
+                    if operation.processes != RemoteProcesses::None {
+                        unreadable.push(operation);
+                    }
                 }
-                report => report?,
-            };
-            if is_unfinished(&report) {
-                running.push(report);
             }
         }
-        if !running.is_empty() {
-            return Ok(RemoveConnectionReply::StillRunning(running));
+        if !(operations.is_empty() && unreadable.is_empty()) {
+            return Ok(RemoveConnectionReply::StillRunning {
+                operations,
+                unreadable,
+            });
         }
         self.connection.remove(turn)?;
         // Requests that wait for a command find out that there is none any more.

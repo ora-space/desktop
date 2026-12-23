@@ -8,6 +8,7 @@ mod record;
 mod report;
 mod retention;
 mod settle;
+mod unreadable;
 mod watch;
 
 pub use record::{Finished, GUARD, Record, Specification, StartedChange};
@@ -22,9 +23,11 @@ use closed::Closed;
 use ora_remote_protocol::{
     ErrorCode, GetOperation, ListOperations, OperationId, OperationLookup, OperationPage,
     OperationReport, OperationState, OperationSubject, RemoteError, RemoteProcesses, Sha256Digest,
+    UnreadableOperation,
 };
 use serde::Serialize;
 use std::sync::{Arc, OnceLock};
+use unreadable::Described;
 use watch::Watch;
 
 /// Operations one page holds at most.
@@ -96,7 +99,8 @@ impl Operations {
     /// Reports one operation, or that there is no record of it.
     pub fn get(&self, request: &GetOperation) -> Result<OperationLookup, RemoteError> {
         match self.look_up(&request.operation) {
-            Ok(report) => Ok(OperationLookup::Found(Box::new(report))),
+            Ok(Described::Known(report)) => Ok(OperationLookup::Found(report)),
+            Ok(Described::Unreadable(operation)) => Ok(OperationLookup::Unreadable(operation)),
             Err(error) if error.code == ErrorCode::OperationNotFound => {
                 Ok(OperationLookup::NotRecorded)
             }
@@ -117,22 +121,23 @@ impl Operations {
             if matches!(record.acknowledged(), Ok(Some(_))) && record.is_over() {
                 continue;
             }
-            let report = match self.look_up(&id) {
-                Ok(report) if report.acknowledged && !is_unfinished(&report) => continue,
-                Ok(report) => Some(report),
+            let described = match self.look_up(&id) {
+                Ok(Described::Known(report)) if report.acknowledged && !is_unfinished(&report) => {
+                    continue;
+                }
+                Ok(described) => described,
                 Err(error) if error.code == ErrorCode::OperationNotFound => continue,
-                // It cannot be described, and must not hide all the others.
-                Err(error) if error.code == ErrorCode::RecordDamaged => None,
                 Err(error) => return Err(error),
             };
-            if page.operations.len() + page.damaged.len() == limit {
+            if page.operations.len() + page.unreadable.len() == limit {
                 page.next = last;
                 break;
             }
             last = Some(id.clone());
-            match report {
-                Some(report) => page.operations.push(report),
-                None => page.damaged.push(id),
+            match described {
+                Described::Known(report) => page.operations.push(*report),
+                // It must not hide all the others.
+                Described::Unreadable(operation) => page.unreadable.push(operation),
             }
         }
         Ok(page)
@@ -145,10 +150,18 @@ impl Operations {
     }
 
     /// Reports an operation the caller says exists.
-    fn look_up(&self, id: &OperationId) -> Result<OperationReport, RemoteError> {
+    fn look_up(&self, id: &OperationId) -> Result<Described, RemoteError> {
+        if let Err(error) = self.closed(id) {
+            return Ok(Described::Unreadable(UnreadableOperation {
+                operation: id.clone(),
+                error,
+                // Only operations without any are closed.
+                processes: RemoteProcesses::None,
+            }));
+        }
         self.with(id, |found| match found {
-            Found::Open(record) => self.report(record),
-            Found::Closed(closed) => Ok(closed.report.clone()),
+            Found::Open(record) => self.examine(record),
+            Found::Closed(closed) => Ok(Described::Known(Box::new(closed.report.clone()))),
         })
     }
 
@@ -239,7 +252,7 @@ impl Operations {
                 ),
             ));
         }
-        let report = self.look_up(&specification.operation)?;
+        let report = self.look_up(&specification.operation)?.known()?;
         Ok(Registration::Known(Box::new(report)))
     }
 

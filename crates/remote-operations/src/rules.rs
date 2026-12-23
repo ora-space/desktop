@@ -3,8 +3,8 @@
 
 use ora_domain::{RemoteOperation, RemoteOperationPhase};
 use ora_remote_protocol::{
-    OperationOutcome, OperationReport, OperationState, ProcessEvidence, RemoteProcess,
-    RemoteProcesses, WriteReceipt,
+    ErrorCode, OperationOutcome, OperationReport, OperationState, ProcessEvidence, RemoteProcess,
+    RemoteProcesses, UnreadableOperation, WriteReceipt,
 };
 
 use crate::operation::{NotExecuted, Outcome, UnknownOutcome, decode, encode};
@@ -15,7 +15,7 @@ pub(crate) enum Answer {
     Found(Box<OperationReport>),
     Missing,
     /// There is a record, but it cannot be read.
-    Damaged(String),
+    Unreadable(UnreadableOperation),
 }
 
 /// Takes over what the server says about an operation.
@@ -40,10 +40,7 @@ pub(crate) fn observe(operation: &mut RemoteOperation, report: &OperationReport)
         }
     };
     if is_news {
-        operation.processes = match &report.processes {
-            RemoteProcesses::None => None,
-            processes => Some(encode(processes)),
-        };
+        operation.processes = stored(&report.processes);
     }
     settle_stop(operation, &report.processes);
 }
@@ -71,11 +68,7 @@ pub(crate) fn settle(operation: &mut RemoteOperation, answer: &Answer, is_proof:
                 operation.acknowledged = false;
             }
         }
-        Answer::Damaged(detail) => {
-            let detail = detail.clone();
-            let outcome = Outcome::Unknown(UnknownOutcome::RecordDamaged { detail });
-            conclude(operation, &outcome, now);
-        }
+        Answer::Unreadable(found) => give_up(operation, found, now),
         Answer::Missing if is_proof && operation.registered_at.is_none() => {
             conclude(
                 operation,
@@ -93,6 +86,28 @@ pub(crate) fn settle(operation: &mut RemoteOperation, answer: &Answer, is_proof:
     }
 }
 
+/// Accepts that an operation's outcome will stay unknown because its record cannot be read. What it
+/// started may still run and can be stopped, so that is followed as before.
+pub(crate) fn give_up(operation: &mut RemoteOperation, found: &UnreadableOperation, now: i64) {
+    let detail = found.error.message.clone();
+    let outcome = Outcome::Unknown(UnknownOutcome::RecordDamaged { detail });
+    let was_over =
+        operation.phase == RemoteOperationPhase::Finished && operation.processes.is_none();
+    finish(operation, &outcome, now);
+    // The server cannot note it.
+    operation.acknowledged = true;
+    if !was_over {
+        operation.processes = stored(&found.processes);
+    }
+    settle_stop(operation, &found.processes);
+}
+
+/// Whether an unreadable record says all it ever will. Other failures may pass.
+pub(crate) fn is_final(operation: &RemoteOperation, found: &UnreadableOperation) -> bool {
+    found.error.code == ErrorCode::RecordDamaged
+        || operation.phase == RemoteOperationPhase::Finished
+}
+
 /// Whether an answer fits what the server said about the operation before. If it does not, the
 /// server's record went back to an older state.
 pub(crate) fn agrees(operation: &RemoteOperation, answer: &Answer) -> bool {
@@ -102,8 +117,8 @@ pub(crate) fn agrees(operation: &RemoteOperation, answer: &Answer) -> bool {
     let report = match answer {
         Answer::Found(report) => report,
         Answer::Missing => return false,
-        // Damage says nothing about the rest of the record.
-        Answer::Damaged(_) => return true,
+        // It is still there, so nothing before it was lost.
+        Answer::Unreadable(_) => return true,
     };
     let known = operation
         .outcome
@@ -142,6 +157,10 @@ fn finish(operation: &mut RemoteOperation, outcome: &Outcome, at: i64) {
     operation.outcome = Some(encode(outcome));
     operation.is_unknown = matches!(outcome, Outcome::Unknown(_));
     operation.finished_at = Some(at);
+}
+
+fn stored(processes: &RemoteProcesses) -> Option<String> {
+    (*processes != RemoteProcesses::None).then(|| encode(processes))
 }
 
 /// A stop is confirmed once the command has ended and nothing is left that certainly belongs to

@@ -3,7 +3,7 @@
 //! All answers are collected first, then all conclusions are stored in one transaction, and only
 //! then new writes and commands are accepted. A failure in between leaves the record as it was.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use ora_domain::{
     RemoteConnectionId, RemoteOperation, RemoteOperationId, RemoteOperationKind,
@@ -12,8 +12,8 @@ use ora_domain::{
 use ora_logging::ora_warn;
 use ora_remote::{CallError, HelperLink};
 use ora_remote_protocol::{
-    CommandMode, ErrorCode, GetOperation, ListOperations, OperationId, OperationLookup,
-    OperationReport, OperationSubject,
+    CommandMode, GetOperation, ListOperations, OperationId, OperationLookup, OperationReport,
+    OperationSubject, UnreadableOperation,
 };
 use thiserror::Error;
 use tokio::task::JoinSet;
@@ -23,7 +23,7 @@ use crate::log::{StorageError, now, stored_id};
 use crate::operation::encode;
 use crate::rules::{self, Answer};
 use crate::stopping::is_pending;
-use crate::{OperationEvent, RemoteOperations, lock};
+use crate::{RemoteOperations, lock};
 
 /// Operations asked for at once.
 const PAGE: u32 = 100;
@@ -36,6 +36,8 @@ pub(crate) enum CheckError {
     Call(#[from] CallError),
     #[error("the server lists operations in the wrong order")]
     Unordered,
+    #[error("the server cannot read operation {}: {}", .0.operation, .0.error)]
+    Unreadable(UnreadableOperation),
 }
 
 impl RemoteOperations {
@@ -48,12 +50,15 @@ impl RemoteOperations {
         }
     }
 
-    /// Settles everything that is open, and announces what turned out to be unknown.
+    /// Settles everything that is open, and returns what no agent knows to be unknown. If a record
+    /// cannot be read for a reason that may pass, this fails, unless `is_last_attempt`: then only
+    /// that operation stays unknown.
     pub(crate) async fn check(
         &self,
         connection: &RemoteConnectionId,
         link: &HelperLink,
-    ) -> Result<(), CheckError> {
+        is_last_attempt: bool,
+    ) -> Result<Vec<OperationId>, CheckError> {
         let log = &self.0.log;
         let record = link.ready().record.id.to_string();
         let mut answers = listed(link).await?;
@@ -89,15 +94,25 @@ impl RemoteOperations {
                     row
                 }
                 // Nobody can say what it was.
-                (None, Answer::Missing | Answer::Damaged(_)) => continue,
+                (None, Answer::Missing | Answer::Unreadable(_)) => continue,
             };
             rows.insert(id.clone(), row);
+        }
+
+        if !is_last_attempt {
+            for (id, answer) in &answers {
+                if let (Some(row), Answer::Unreadable(found)) = (rows.get(id), answer)
+                    && !rules::is_final(row, found)
+                {
+                    return Err(CheckError::Unreadable(found.clone()));
+                }
+            }
         }
 
         for (id, answer) in &answers {
             match answer {
                 Answer::Found(report) => self.follow_change(report),
-                Answer::Missing | Answer::Damaged(_) => {
+                Answer::Missing | Answer::Unreadable(_) => {
                     if let Ok(id) = OperationId::new(id.as_ref()) {
                         lock(&self.0.reads).finish(&id, None);
                     }
@@ -115,36 +130,22 @@ impl RemoteOperations {
         if !is_intact {
             ora_warn!(connection_id = %connection, "the server's record of operations went back to an older state");
         }
-        let before: BTreeSet<_> = rows
-            .values()
-            .filter(|row| row.is_unknown)
-            .map(|row| row.id.to_string())
-            .collect();
         let (ids, current, at) = (rows.into_keys().collect(), record.clone(), now());
-        let settled = log
-            .update(ids, move |row| {
-                if let Some(answer) = answers.get(&row.id) {
-                    let is_proof = is_intact && row.record_id == current;
-                    rules::settle(row, answer, is_proof, at);
-                }
-            })
-            .await?;
+        log.update(ids, move |row| {
+            if let Some(answer) = answers.get(&row.id) {
+                let is_proof = is_intact && row.record_id == current;
+                rules::settle(row, answer, is_proof, at);
+            }
+        })
+        .await?;
         if !is_intact {
             // What is missing or older than it was has served as evidence now. From here on the
             // record is complete again.
             log.forget_registrations(connection.clone(), record, fitting)
                 .await?;
         }
-        let unknown = settled
-            .iter()
-            .filter(|row| row.is_unknown && !before.contains(row.id.as_ref()))
-            .filter_map(|row| OperationId::new(row.id.as_ref()).ok())
-            .collect();
-        let _ = self.0.events.send(OperationEvent::Checked {
-            connection: connection.clone(),
-            unknown,
-        });
-        Ok(())
+        let unknown = log.untold_unknown_on(connection.clone()).await?;
+        Ok(unknown.into_iter().map(|operation| operation.id).collect())
     }
 
     /// Tells the server what it still has to know after a login: outcomes that are saved here, and
@@ -204,8 +205,8 @@ async fn listed(link: &HelperLink) -> Result<HashMap<RemoteOperationId, Answer>,
                 Answer::Found(Box::new(report)),
             );
         }
-        for id in page.damaged {
-            answers.insert(stored_id(&id), Answer::Damaged(String::new()));
+        for found in page.unreadable {
+            answers.insert(stored_id(&found.operation), Answer::Unreadable(found));
         }
         match page.next {
             None => return Ok(answers),
@@ -221,9 +222,7 @@ async fn ask(link: &HelperLink, id: &RemoteOperationId) -> Result<Answer, CheckE
     match link.call(&GetOperation { operation }).await {
         Ok(OperationLookup::Found(report)) => Ok(Answer::Found(report)),
         Ok(OperationLookup::NotRecorded) => Ok(Answer::Missing),
-        Err(CallError::Remote(error)) if error.code == ErrorCode::RecordDamaged => {
-            Ok(Answer::Damaged(error.message))
-        }
+        Ok(OperationLookup::Unreadable(found)) => Ok(Answer::Unreadable(found)),
         Err(error) => Err(error.into()),
     }
 }

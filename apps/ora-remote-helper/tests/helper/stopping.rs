@@ -1,6 +1,6 @@
 //! Ending commands and everything they started.
 
-use crate::commands::{background, finish, outcome, report, running, stop};
+use crate::commands::{background, end, finish, outcome, report, running, stop};
 use crate::harness::{Account, TestResult, eventually, operation};
 use ora_remote_protocol::{
     EndStatus, ErrorCode, GetOperation, OperationLookup, OperationOutcome, RemoteProcesses,
@@ -20,7 +20,7 @@ fn stopping_ends_every_process_and_names_the_reason() -> TestResult {
     eventually("the command to start its children", || ready.exists())?;
     let all_run = || report(&helper, "tree").is_ok_and(|report| running(&report).len() == 4);
     eventually("all processes to be listed", all_run)?;
-    let stopped = helper.call(&stop("tree")?)?;
+    let stopped = end(&helper, &stop("tree")?)?;
     assert_eq!(stopped.processes, RemoteProcesses::None);
     assert_eq!(
         outcome(stopped)?,
@@ -42,7 +42,7 @@ fn a_command_that_ignores_the_request_is_killed() -> TestResult {
     let ready = account.project()?.join("ready");
     eventually("the trap to be set", || ready.exists())?;
     assert_eq!(
-        outcome(helper.call(&stop("deaf")?)?)?,
+        outcome(end(&helper, &stop("deaf")?)?)?,
         OperationOutcome::Stopped {
             reason: StopReason::Requested,
             status: EndStatus::Signal(9),
@@ -59,13 +59,13 @@ fn stopping_after_the_end_does_not_change_the_result() -> TestResult {
     helper.call(&background(&account, "left", "sleep 300 & exit 3")?)?;
     let ended = finish(&helper, "left")?.report;
     assert_eq!(running(&ended).len(), 1);
-    let stopped = helper.call(&stop("left")?)?;
+    let stopped = end(&helper, &stop("left")?)?;
     assert_eq!(stopped.processes, RemoteProcesses::None);
     assert_eq!(
         outcome(stopped.clone())?,
         OperationOutcome::Exited(EndStatus::Code(3))
     );
-    assert_eq!(helper.call(&stop("left")?)?, stopped);
+    assert_eq!(end(&helper, &stop("left")?)?, stopped);
     Ok(())
 }
 

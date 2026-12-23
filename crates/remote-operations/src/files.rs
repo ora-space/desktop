@@ -38,7 +38,7 @@ impl RemoteOperations {
         session: &SessionId,
         request: &ReadFile,
     ) -> Result<FileSlice, ReadError> {
-        let (Access::Checking(link) | Access::Ready(link)) = self.access(connection) else {
+        let (Access::Checking(link, _) | Access::Ready(link)) = self.access(connection) else {
             return Err(ReadError::Unavailable);
         };
         let context = lock(&self.0.reads).context(session);

@@ -51,10 +51,17 @@ pub enum OperationEvent {
         session: Option<SessionId>,
         operation: ora_remote_protocol::OperationId,
     },
-    /// The earlier operations are looked up after a login. These turned out to be unknown.
+    /// The earlier operations are looked up after a login, and writes and commands are accepted.
+    /// These ended in an unknown way without their agents knowing it, whether this login found
+    /// that out or an earlier one; see [`RemoteOperations::untold_unknown`].
     Checked {
         connection: RemoteConnectionId,
         unknown: Vec<ora_remote_protocol::OperationId>,
+    },
+    /// Looking them up failed and will be tried again.
+    CheckFailed {
+        connection: RemoteConnectionId,
+        problem: String,
     },
 }
 
@@ -111,6 +118,15 @@ impl RemoteOperations {
             }
         }
         Ok(operations)
+    }
+
+    /// Operations on a server that ended in an unknown way without the agents of their sessions
+    /// knowing it. An event may be missed, for example when Ora ends; this never is.
+    pub async fn untold_unknown(
+        &self,
+        connection: &RemoteConnectionId,
+    ) -> Result<Vec<Operation>, StorageError> {
+        self.0.log.untold_unknown_on(connection.clone()).await
     }
 
     /// Notes that the session's agent now knows these outcomes. Call it only once the text that

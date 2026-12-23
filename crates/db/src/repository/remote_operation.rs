@@ -67,6 +67,18 @@ impl SqliteRemoteOperationRepository {
         )
     }
 
+    /// The same for all sessions of a connection that still exist.
+    pub fn untold_unknown_on(
+        &self,
+        id: &RemoteConnectionId,
+    ) -> Result<Vec<RemoteOperation>, DatabaseError> {
+        self.select(
+            "connection_id = ?1 AND session_id IS NOT NULL AND discarded = 0
+             AND is_unknown = 1 AND told = 0",
+            &[&id.as_ref()],
+        )
+    }
+
     /// Counts them as untold again, since the agent that knew them is gone.
     pub fn untell_unknown(&self, id: &SessionId, now: i64) -> Result<(), DatabaseError> {
         self.pool.with_connection(|connection| {

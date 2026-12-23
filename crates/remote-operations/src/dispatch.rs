@@ -10,7 +10,7 @@ use ora_remote::{CallError, HelperLink};
 use ora_remote_protocol::{
     AcknowledgeOperation, CommandMode, EditFile, ErrorCode, GetOperation, Method, OperationId,
     OperationLookup, OperationOutcome, OperationReport, OperationState, OperationSubject,
-    RemotePath, StartCommand, WriteFile,
+    RemotePath, StartCommand, UnreadableOperation, WriteFile,
 };
 use uuid::Uuid;
 
@@ -278,6 +278,7 @@ impl RemoteOperations {
         };
         match link.call(&question).await {
             Ok(OperationLookup::Found(report)) => self.observe(link, &report).await,
+            Ok(OperationLookup::Unreadable(found)) => self.observe_unreadable(found).await,
             Ok(OperationLookup::NotRecorded) | Err(_) => None,
         }
     }
@@ -306,6 +307,31 @@ impl RemoteOperations {
             // The server keeps everything that was not acknowledged, so nothing is lost.
             Err(error) => {
                 ora_warn!(operation = %report.operation.as_str(), error = %error, "state of a remote operation was not recorded");
+                None
+            }
+        }
+    }
+
+    /// Takes in what is left to say about an operation whose record the server cannot read.
+    pub(crate) async fn observe_unreadable(
+        &self,
+        found: UnreadableOperation,
+    ) -> Option<RemoteOperation> {
+        let id = found.operation.clone();
+        let updated = self
+            .0
+            .log
+            .update(vec![stored_id(&id)], move |operation| {
+                // Otherwise the next login decides, should the failure not pass.
+                if rules::is_final(operation, &found) {
+                    rules::give_up(operation, &found, now());
+                }
+            })
+            .await;
+        match updated {
+            Ok(mut rows) => rows.pop(),
+            Err(error) => {
+                ora_warn!(operation = %id, error = %error, "state of a remote operation was not recorded");
                 None
             }
         }

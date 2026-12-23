@@ -1,6 +1,6 @@
 //! Commands whose helper or supervisor ends before they do.
 
-use crate::commands::{background, finish, outcome, report, running, stop, text};
+use crate::commands::{background, end, finish, outcome, report, running, stop, text};
 use crate::harness::{Account, Helper, TestResult, eventually};
 use ora_remote_protocol::{
     CommandMode, EndStatus, OperationOutcome, OperationReport, OperationState, ProcessEvidence,
@@ -133,7 +133,7 @@ fn a_killed_supervisor_leaves_an_unknown_outcome_and_findable_processes() -> Tes
 
     let mut request = stop("orphaned")?;
     request.wait_ms = 300;
-    let stopped = helper.call(&request)?;
+    let stopped = end(&helper, &request)?;
     let rest = running(&stopped).to_vec();
     assert_eq!(rest.len(), 1);
     assert_eq!(rest[0].command_line, "sleep 301");
@@ -141,10 +141,10 @@ fn a_killed_supervisor_leaves_an_unknown_outcome_and_findable_processes() -> Tes
     let mut stale = rest[0].process;
     stale.start_ticks += 1;
     request.also = vec![stale];
-    assert_eq!(running(&helper.call(&request)?).len(), 1);
+    assert_eq!(running(&end(&helper, &request)?).len(), 1);
     request.also = vec![rest[0].process];
     request.wait_ms = 30_000;
-    let stopped = helper.call(&request)?;
+    let stopped = end(&helper, &request)?;
     assert_eq!(stopped.processes, RemoteProcesses::None);
     assert!(matches!(
         outcome(stopped)?,
@@ -192,7 +192,7 @@ fn processes_are_not_connected_with_a_command_from_before_a_restart() -> TestRes
     fs::write(&started, content)?;
 
     let helper = account.connect()?;
-    let stopped = helper.call(&stop("old")?)?;
+    let stopped = end(&helper, &stop("old")?)?;
     assert_eq!(stopped.processes, RemoteProcesses::None);
     assert!(fs::exists(format!("/proc/{}", survivor.pid))?);
     send(survivor.pid, Signal::KILL)

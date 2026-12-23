@@ -146,6 +146,17 @@ impl Log {
         rows.into_iter().map(Operation::try_from).collect()
     }
 
+    /// The same for all sessions of a connection.
+    pub(crate) async fn untold_unknown_on(
+        &self,
+        connection: RemoteConnectionId,
+    ) -> Result<Vec<Operation>, StorageError> {
+        let rows = self
+            .run(move |repository| repository.untold_unknown_on(&connection))
+            .await?;
+        rows.into_iter().map(Operation::try_from).collect()
+    }
+
     /// Counts the unknown outcomes of a session as untold again.
     pub(crate) async fn untell_unknown(&self, session: SessionId) -> Result<(), StorageError> {
         self.run(move |repository| repository.untell_unknown(&session, now()))

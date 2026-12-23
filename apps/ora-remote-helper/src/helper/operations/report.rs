@@ -106,13 +106,14 @@ pub fn may_run(record: &Record) -> bool {
 }
 
 /// The processes of a started operation that still run. Only commands have any.
-fn processes(record: &Record, started: &Started) -> Result<RemoteProcesses, RemoteError> {
+pub fn processes(record: &Record, started: &Started) -> Result<RemoteProcesses, RemoteError> {
     if matches!(started.effect, Effect::Change(_)) || record.is_over() {
         return Ok(RemoteProcesses::None);
     }
     let failed = |error: io::Error| io_failure("/proc", &error);
-    if record.is_supervised()? {
-        let supervisor = record.supervisor()?;
+    // A lock that cannot be looked at may be held.
+    if record.is_supervised().unwrap_or(true) {
+        let supervisor = record.living_supervisor().map_err(failed)?;
         let found = supervisor.map_or(Ok(Vec::new()), |supervisor| descendants(supervisor.pid));
         return Ok(RemoteProcesses::Supervised(
             found
@@ -128,7 +129,7 @@ fn processes(record: &Record, started: &Started) -> Result<RemoteProcesses, Remo
     }
     // Nothing is left that could start more. Remembering it keeps a session number that is given
     // out again later from being connected with this command.
-    if record.finished()?.is_some() {
+    if matches!(record.finished(), Ok(Some(_))) {
         let _ = record.set_over();
     }
     Ok(RemoteProcesses::None)

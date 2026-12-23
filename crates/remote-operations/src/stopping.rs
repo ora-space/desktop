@@ -8,21 +8,21 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use ora_domain::{
-    RemoteConnectionId, RemoteOperation, RemoteOperationKind, RemoteStop, RemoteStopRequester,
-    SessionId,
+    RemoteConnectionId, RemoteOperation, RemoteOperationKind, RemoteOperationPhase, RemoteStop,
+    RemoteStopRequester, SessionId,
 };
 use ora_logging::ora_warn;
 use ora_remote::{CallError, HelperLink};
 use ora_remote_protocol::{
     ErrorCode, OperationId, OperationReport, ProcessRef, RemoteError, RemoveConnection,
-    RemoveConnectionReply, StopCommand,
+    RemoveConnectionReply, StopCommand, StopReply, UnreadableOperation,
 };
 use thiserror::Error;
 use tokio::task::JoinSet;
 
 use crate::access::{Access, Availability};
-use crate::log::{StorageError, now, stored_id};
-use crate::operation::{Operation, Outcome, UnknownOutcome};
+use crate::log::{StorageError, stored_id};
+use crate::operation::Operation;
 use crate::{RemoteOperations, rules};
 
 /// How long the server may take to end a command: a polite request first, then force.
@@ -41,7 +41,11 @@ pub(crate) struct Closed {
 pub enum RemovalError {
     /// These may still run; the server's record stays, so that they can be found again.
     #[error("commands may still be running on the server")]
-    StillRunning(Vec<OperationReport>),
+    StillRunning {
+        operations: Vec<OperationReport>,
+        /// Their records cannot be read; the ids are those of [`RemoteOperations::unfinished`].
+        unreadable: Vec<UnreadableOperation>,
+    },
     #[error("the server cannot be used now")]
     Unavailable(Availability),
     #[error("the server did not remove its files: {0}")]
@@ -185,9 +189,13 @@ impl RemoteOperations {
         stopping.join_all().await;
         match link.call(&RemoveConnection {}).await {
             Ok(RemoveConnectionReply::Removed) => Ok(()),
-            Ok(RemoveConnectionReply::StillRunning(reports)) => {
-                Err(RemovalError::StillRunning(reports))
-            }
+            Ok(RemoveConnectionReply::StillRunning {
+                operations,
+                unreadable,
+            }) => Err(RemovalError::StillRunning {
+                operations,
+                unreadable,
+            }),
             Err(CallError::Remote(error)) => Err(RemovalError::Refused(error)),
             Err(CallError::UnreadableReply(detail)) => Err(RemovalError::Refused(
                 RemoteError::new(ErrorCode::Unrecognized, detail),
@@ -235,8 +243,10 @@ impl RemoteOperations {
         also: Vec<ProcessRef>,
     ) {
         // The server may not know the command yet. Its first answer leads here again.
-        let (Some(_), Ok(operation)) = (row.registered_at, OperationId::new(row.id.as_ref()))
-        else {
+        if row.registered_at.is_none() && row.phase == RemoteOperationPhase::Dispatched {
+            return;
+        }
+        let Ok(operation) = OperationId::new(row.id.as_ref()) else {
             return;
         };
         let request = StopCommand {
@@ -245,19 +255,11 @@ impl RemoteOperations {
             wait_ms: u64::try_from(STOP_WAIT.as_millis()).unwrap_or(u64::MAX),
         };
         match link.call(&request).await {
-            Ok(report) => {
+            Ok(StopReply::Known(report)) => {
                 self.observe(link, &report).await;
             }
-            // Nothing can be found out or done about it on the server any more.
-            Err(CallError::Remote(error)) if error.code == ErrorCode::RecordDamaged => {
-                let detail = error.message;
-                let outcome = Outcome::Unknown(UnknownOutcome::RecordDamaged { detail });
-                let concluded = self.0.log.update(vec![row.id.clone()], move |row| {
-                    rules::conclude(row, &outcome, now());
-                });
-                if let Err(error) = concluded.await {
-                    ora_warn!(operation = %row.id, error = %error, "outcome of a remote operation was not recorded");
-                }
+            Ok(StopReply::Unreadable(found)) => {
+                self.observe_unreadable(found).await;
             }
             Err(error) => {
                 ora_warn!(operation = %row.id, error = %error, "a remote command was not stopped yet");

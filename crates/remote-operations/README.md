@@ -24,6 +24,10 @@ connection never leads to doing something twice, or to claiming a result nobody 
   shown, so this crate, not the caller, tells the server what content a change may replace. An edit
   needs any part of the present file, replacing all of it needs every part. It is kept in memory:
   a new context, another agent or a restart begins with nothing read.
+- **Unknown is not over**: a command whose record the server cannot read has an unknown outcome,
+  but as long as it runs it stays listed and can be stopped.
+- **One record holds up nothing else**: the check after a login is repeated until it succeeds, and
+  says why it fails. A single operation that still cannot be read after three attempts is unknown.
 - **Callers give up freely**: an operation belongs to a background task. A dropped future changes
   nothing about it.
 
