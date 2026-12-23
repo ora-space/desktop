@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ora_remote::HelperLink;
 use ora_remote_operations::RemoteOperations;
-use ora_remote_protocol::{LogoutCleanup, OperationId, RemotePath};
+use ora_remote_protocol::{OperationId, RemotePath};
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -158,18 +158,8 @@ impl<S: Servers> Call<S> {
         Answer::failed(wording::unreachable(&server)).refused(CallRefusal::Disconnected)
     }
 
-    /// The server as it is now. Without a connection nobody can say what a lost one does.
     pub(crate) async fn place(&self) -> Place {
-        let connection = &self.desk.spec.connection;
-        Place {
-            server: self.servers.name(connection).await,
-            cleanup: self
-                .servers
-                .link(connection)
-                .map_or(LogoutCleanup::Unknown, |link| {
-                    link.ready().server.logout_cleanup
-                }),
-        }
+        Place::of(self.servers.as_ref(), &self.desk.spec.connection).await
     }
 
     /// What the agent named, seen from the project directory.

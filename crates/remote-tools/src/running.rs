@@ -101,10 +101,8 @@ impl<S: Servers> Call<S> {
                     text
                 }
             }
-            Output::Removed => "Its output has been removed from the server.\n".to_owned(),
-            Output::Unreachable(_) => {
-                "Its output is on the server and cannot be read now.\n".to_owned()
-            }
+            Output::Removed => wording::OUTPUT_REMOVED.to_owned(),
+            Output::Unreachable(_) => wording::OUTPUT_AWAY.to_owned(),
             Output::Failed(error) => format!("Its output cannot be read: {}\n", error.message),
         };
         let answer = wording::operation(&operation, &output, &self.place().await);

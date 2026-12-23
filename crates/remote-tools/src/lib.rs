@@ -12,6 +12,7 @@ mod call;
 mod catalog;
 mod changing;
 mod looking;
+mod news;
 mod output;
 mod report;
 mod running;
@@ -25,6 +26,7 @@ use ora_domain::RemoteConnectionId;
 use ora_remote::HelperLink;
 
 pub use catalog::{SERVER_NAME, Tool};
+pub use news::{News, NewsItem, Occasion};
 pub use report::{CallEnd, CallId, CallRefusal, CallReport, CallSubject, Reports};
 pub use server::ToolServer;
 pub use sessions::{Endpoint, SessionSpec};

@@ -3,6 +3,7 @@
 //! Every text says plainly whether something was executed, because an agent that has to guess
 //! does things twice.
 
+use ora_domain::RemoteConnectionId;
 use ora_logging::ora_warn;
 use ora_remote_operations::{
     Availability, NotExecuted, Operation, OperationState, Outcome, Refusal, StorageError,
@@ -13,9 +14,11 @@ use ora_remote_protocol::{
     StopReason, WriteReceipt,
 };
 
+use crate::Servers;
 use crate::arguments::Continuation;
 use crate::call::Answer;
 use crate::catalog::Tool;
+use crate::news::Occasion;
 use crate::report::CallRefusal;
 
 /// Also part of the session's briefing. Without it some agents changed the file of the same name
@@ -28,10 +31,27 @@ pub(crate) const SAME_PATH: &str = "A file with the same path on this computer i
 const DO_NOT_RETRY: &str =
     "Do not retry again and again. If there is nothing else to do, end your turn.";
 
+pub(crate) const OUTPUT_AWAY: &str = "Its output is on the server and cannot be read now.\n";
+pub(crate) const OUTPUT_REMOVED: &str = "Its output has been removed from the server.\n";
+
 /// What the agent should know about the server besides the operation.
 pub(crate) struct Place {
     pub(crate) server: String,
     pub(crate) cleanup: LogoutCleanup,
+}
+
+impl Place {
+    /// The server as it is now. Without a connection nobody can say what a lost one does.
+    pub(crate) async fn of(servers: &impl Servers, connection: &RemoteConnectionId) -> Self {
+        Self {
+            server: servers.name(connection).await,
+            cleanup: servers
+                .link(connection)
+                .map_or(LogoutCleanup::Unknown, |link| {
+                    link.ready().server.logout_cleanup
+                }),
+        }
+    }
 }
 
 /// Whether running commands survive a lost connection. Nothing to say if they do.
@@ -193,6 +213,70 @@ fn unfinished(operation: &Operation, output: &str, place: &Place) -> String {
         .map(|note| format!("{note}\n"))
         .unwrap_or_default();
     format!("{state}\n{next}\n{cleanup}{output}")
+}
+
+/// The state of an operation for an agent that did not ask for it. Every such text says itself who
+/// it is from, because the conversation may later be read by another agent.
+pub(crate) fn news(operation: &Operation, output: &str, place: &Place) -> String {
+    let id = &operation.id;
+    let what = subject(&operation.subject);
+    let text = match (&operation.state, operation.stop.is_some()) {
+        (OperationState::Finished(Outcome::Unknown(_)), _) => {
+            self::operation(operation, output, place).text
+        }
+        (OperationState::Finished(_), _) => format!(
+            "Result of the {what}\n{}",
+            self::operation(operation, output, place).text
+        ),
+        (_, true) => format!(
+            "The {what} (operation {id}) is waiting to be stopped and may still be running."
+        ),
+        (OperationState::Started, false) => format!(
+            "The {what} is still running as operation {id}. Do not start it again. Its result is \
+             sent to you when it has ended."
+        ),
+        (OperationState::Dispatched, false) => format!(
+            "The {what} (operation {id}) was sent to the server, but there is no answer yet. Do \
+             not do it again: you are told what became of it once the connection works."
+        ),
+    };
+    format!("[Ora] {}", text.trim_end())
+}
+
+/// The least that has to be said about an operation when there is no room for more.
+pub(crate) fn listed(operation: &Operation) -> String {
+    let state = match &operation.state {
+        OperationState::Dispatched => "sent, no answer yet".to_owned(),
+        OperationState::Started => "still running".to_owned(),
+        OperationState::Finished(outcome) => match outcome {
+            Outcome::NotExecuted(_) => "not executed".to_owned(),
+            Outcome::Written(_) => "done".to_owned(),
+            Outcome::Exited(status) => ended(*status).to_lowercase(),
+            Outcome::Stopped { .. } => "ended before it was done".to_owned(),
+            Outcome::Unknown(_) => "outcome unknown, part of it may have been done".to_owned(),
+        },
+    };
+    format!(
+        "[Ora] Operation {}: {state}. Get the rest with {}.",
+        operation.id,
+        Tool::Wait.name()
+    )
+}
+
+/// Everything one message tells, as the agent gets it.
+pub(crate) fn letter(texts: &[&str], occasion: Occasion, server: &str) -> String {
+    let reason = match occasion {
+        Occasion::Message => "",
+        Occasion::NewsOnly => {
+            " The user has not written anything. Go on with your task if this lets you, and \
+             otherwise tell the user briefly how it went."
+        }
+    };
+    format!(
+        "This is from Ora, not from the user. It is about what you did on the server \
+         \"{server}\".{reason}\n\n{}",
+        texts.join("\n\n")
+    )
 }
 
 fn written(receipt: &WriteReceipt) -> String {
