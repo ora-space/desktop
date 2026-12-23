@@ -75,8 +75,8 @@ pub use end_cause::{PromptEndCause, PromptEndReport};
 pub use error::{ErrorClassification, RuntimeError, SharedError};
 pub use host::{
     AgentAttach, AgentPluginAttachment, AgentRuntimeHost, PromptReservation, RuntimeEvents,
-    SessionDirectory, SessionSetup, SessionStore, SkillCatalogEntry, SkillCatalogSnapshot,
-    SkillCatalogSource, WorkspaceDirectory,
+    SessionDirectory, SessionSetup, SessionStore, SkillAccess, SkillCatalogEntry,
+    SkillCatalogSnapshot, SkillCatalogSource, SkillLocator, WorkspaceDirectory,
 };
 pub use host_calls::{HostCall, HostCallSink, HostToolNames};
 pub use host_tools::{
