@@ -6,10 +6,11 @@
 
 use super::super::completion_snapshot::{
     CompletionBlocker, CompletionBlockerKind, CompletionConfirmation, CompletionMeta,
-    CompletionPolicy, CompletionSnapshot, ConfirmationBy, FILE_CHECK_UNAVAILABLE, TurnOrigin,
-    completion_final_text, completion_payload, derive_completion_snapshot, forced_completion_audit,
-    has_precise_stop_blocker, parse_completion_snapshot, trailing_assistant_text,
-    unknown_completion_snapshot, with_file_check_warning,
+    CompletionPolicy, CompletionSnapshot, CompletionSnapshotExt, ConfirmationBy,
+    FILE_CHECK_UNAVAILABLE, TurnOrigin, completion_final_text, completion_payload,
+    derive_completion_snapshot, forced_completion_audit, has_precise_stop_blocker,
+    parse_completion_snapshot, trailing_assistant_text, unknown_completion_snapshot,
+    with_file_check_warning,
 };
 mod repairs;
 use super::super::executor::apply_output_contract;
@@ -198,8 +199,8 @@ pub(crate) fn claim_node_for_completion(
         return Err(rejected().into());
     }
     if approval.force && approval.confirm_initial_turn {
-        let graph = WorkflowGraph::parse(&context.graph_json)
-            .map_err(ApplicationError::WorkflowRunGraphParse)?;
+        let graph =
+            effective_graph_for_attempt(&repository, run_id, &node_run.id, &context.graph_json)?;
         let requires_verdict = graph
             .execution_node(&node_run.node_id)
             .and_then(|node| node.agent_config.as_ref())
@@ -216,6 +217,24 @@ pub(crate) fn claim_node_for_completion(
         return Err(rejected().into());
     }
     Ok(node_run.id)
+}
+
+/// Loads the effective graph for an attempt, preferring an applied debug revision over the
+/// frozen run snapshot graph.
+fn effective_graph_for_attempt(
+    repository: &SqliteWorkflowRunEngineRepository,
+    run_id: &WorkflowRunId,
+    attempt: &WorkflowNodeRunId,
+    frozen_graph_json: &str,
+) -> Result<WorkflowGraph, BackendError> {
+    match repository
+        .revised_graph(run_id, attempt)
+        .map_err(repository_error)?
+    {
+        Some(revised) => Ok(revised),
+        None => WorkflowGraph::parse(frozen_graph_json)
+            .map_err(|error| ApplicationError::WorkflowRunGraphParse(error).into()),
+    }
 }
 
 /// A parked attempt is unavailable at every completion stage while its debug fence holds.
@@ -370,9 +389,19 @@ pub(crate) fn prepare_completion(
         }
         return prepare_blocked_completion(node_run, approval, verdict);
     }
-    // Ordinary interactive completion still needs the frozen graph's declaration.
-    let graph = WorkflowGraph::parse(&context.graph_json)
-        .map_err(ApplicationError::WorkflowRunGraphParse)?;
+    if !repository
+        .active_interactive_position(attempt)
+        .map_err(repository_error)?
+    {
+        return Err(ApplicationError::WorkflowNodeNotAwaitingInput {
+            node_id: node_run.node_id,
+        }
+        .into());
+    }
+    // Ordinary interactive completion resolves the effective graph for this attempt (debug
+    // revision when present, otherwise the frozen snapshot graph).
+    let graph =
+        effective_graph_for_attempt(&repository, run_id, &node_run.id, &context.graph_json)?;
     let agent_config = graph
         .execution_node(&node_run.node_id)
         .and_then(|node| node.agent_config.as_ref());

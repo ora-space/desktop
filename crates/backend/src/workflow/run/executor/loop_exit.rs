@@ -307,16 +307,7 @@ async fn drain(
         // Revoke completion, task-verdict, and handoff tokens for every attempt cancelled by this
         // committed loopExit so late host tool calls fail closed immediately (ADR D3.3).
         let cancelled_ids: Vec<&str> = cancelled.iter().map(|node| node.id.as_ref()).collect();
-        if !cancelled_ids.is_empty() {
-            let _ = executor
-                .agent_signals
-                .task_verdicts
-                .cancel_nodes(&cancelled_ids, || Ok::<(), ()>(()));
-            for node in &cancelled {
-                executor.agent_signals.revoke_node(node.id.as_ref());
-                executor.agent_signals.handoffs.revoke_node(node.id.as_ref());
-            }
-        }
+        revoke_cancelled_attempt_tokens(&executor.agent_signals, &cancelled_ids);
         for node in &cancelled {
             if let Some(receipt) = executor.loop_exit_tasks.pin(&node.id) {
                 receipt.cancel_startup();
@@ -359,6 +350,23 @@ async fn drain(
     }
 }
 
+/// Revokes completion, task-verdict, and handoff tokens for attempts cancelled by `loopExit`.
+fn revoke_cancelled_attempt_tokens(
+    agent_signals: &crate::workflow::run::interactive::AgentSignalStore,
+    cancelled_ids: &[&str],
+) {
+    if cancelled_ids.is_empty() {
+        return;
+    }
+    let _ = agent_signals
+        .task_verdicts
+        .cancel_nodes(cancelled_ids, || Ok::<(), ()>(()));
+    for node_run_id in cancelled_ids {
+        agent_signals.revoke_node(node_run_id);
+        agent_signals.handoffs.revoke_node(node_run_id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,5 +404,83 @@ mod tests {
             Err(failure) => failure,
         };
         assert!(!failure.is_confirmed());
+    }
+
+    /// ADR D3.3: committed loopExit revokes completion, task-verdict, and handoff tokens so
+    /// late host tool calls fail closed immediately.
+    #[test]
+    fn loop_exit_revokes_completion_verdict_and_handoff_tokens() {
+        use agent_client_protocol_schema::v1::ContentBlock;
+        use ora_contracts::WorkflowRunLocale;
+        use serde_json::json;
+
+        let store = Arc::new(crate::workflow::run::interactive::AgentSignalStore::new());
+        let node_run_id = "nr-loop-exit-victim";
+        let attempt_id = "attempt-1";
+
+        // 1. Issue completion token.
+        let completion_token = store.issue(node_run_id, attempt_id);
+
+        // 2. Issue task-verdict token via TaskVerdictStore::begin + instruction.
+        let verdict_attempt = store
+            .task_verdicts
+            .begin(node_run_id, attempt_id, || Ok(true))
+            .unwrap()
+            .expect("verdict attempt registered");
+        let verdict_block = (verdict_attempt.instruction("checks pass".into()))();
+        let verdict_token = match verdict_block {
+            ContentBlock::Text(text) => text
+                .text
+                .split_whitespace()
+                .find_map(|part| {
+                    uuid::Uuid::parse_str(
+                        part.trim_matches(|c: char| !c.is_ascii_hexdigit() && c != '-'),
+                    )
+                    .ok()
+                })
+                .expect("verdict token uuid"),
+            other => panic!("unexpected verdict block: {other:?}"),
+        };
+
+        // 3. Issue handoff token via HandoffStore::begin + instruction.
+        let handoff_attempt =
+            store
+                .handoffs
+                .begin(node_run_id, attempt_id, "run-1", WorkflowRunLocale::EnUs);
+        let handoff_block = (handoff_attempt.instruction())();
+        let handoff_token = match handoff_block {
+            ContentBlock::Text(text) => text
+                .text
+                .split_whitespace()
+                .find_map(|part| {
+                    uuid::Uuid::parse_str(
+                        part.trim_matches(|c: char| !c.is_ascii_hexdigit() && c != '-'),
+                    )
+                    .ok()
+                })
+                .expect("handoff token uuid"),
+            other => panic!("unexpected handoff block: {other:?}"),
+        };
+
+        // Revoke all three token classes for the cancelled attempt.
+        revoke_cancelled_attempt_tokens(&store, &[node_run_id]);
+
+        assert!(store.accept(&completion_token, 100).is_err());
+        assert!(
+            store
+                .task_verdicts
+                .accept_test_report(verdict_token)
+                .is_err()
+        );
+        assert!(
+            store
+                .handoffs
+                .accept(json!({
+                    "attemptToken": handoff_token.to_string(),
+                    "status": "done",
+                    "summary": "late handoff",
+                }))
+                .is_err()
+        );
     }
 }
