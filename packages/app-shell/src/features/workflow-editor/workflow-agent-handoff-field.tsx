@@ -12,9 +12,11 @@ import {
  */
 export function WorkflowAgentHandoffField({
   config,
+  inContainer = false,
   onChange,
 }: {
   config: WorkflowAgentConfig;
+  inContainer?: boolean;
   onChange: (config: WorkflowAgentConfig) => void;
 }) {
   const { t } = useTranslation();
@@ -26,7 +28,10 @@ export function WorkflowAgentHandoffField({
       const next = { ...config, handoff: true };
       onChange({
         ...next,
-        schemaVersion: workflowAgentConfigVersion({ ...next, handoff: true }),
+        schemaVersion: workflowAgentConfigVersion(
+          { ...next, handoff: true },
+          inContainer,
+        ),
       });
       return;
     }
@@ -34,7 +39,7 @@ export function WorkflowAgentHandoffField({
     delete rest.handoff;
     onChange({
       ...rest,
-      schemaVersion: workflowAgentConfigVersion(rest),
+      schemaVersion: workflowAgentConfigVersion(rest, inContainer),
     });
   }
 

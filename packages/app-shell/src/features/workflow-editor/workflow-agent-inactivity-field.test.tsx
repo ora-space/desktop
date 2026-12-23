@@ -169,13 +169,14 @@ describe("Agent prompt inactivity settings", () => {
     ).toBeChecked();
   });
 
-  it("leaves silence handling editable inside an iteration region", async () => {
+  it("leaves silence handling editable inside an iteration region and allows interactive v9", async () => {
     await appI18n.changeLanguage("en-US");
     const user = userEvent.setup();
     render(<Harness parentId="iteration" />);
-    expect(
-      screen.getByRole("switch", { name: "Interactive mode" }),
-    ).toHaveAttribute("aria-disabled", "true");
+    const interactive = screen.getByRole("switch", {
+      name: "Interactive mode",
+    });
+    expect(interactive).not.toHaveAttribute("aria-disabled", "true");
     expect(
       screen.getByRole("combobox", { name: "When no progress is reported" }),
     ).toBeEnabled();
@@ -186,6 +187,11 @@ describe("Agent prompt inactivity settings", () => {
       await screen.findByRole("option", { name: "Keep waiting" }),
     );
     await waitFor(() => expect(savedConfig().promptInactivity).toBe("wait"));
+    await user.click(interactive);
+    await waitFor(() => {
+      expect(savedConfig().interactive).toBe(true);
+      expect(savedConfig().schemaVersion).toBe(9);
+    });
   });
 
   it("requires an explicit choice to save unbounded waiting", async () => {

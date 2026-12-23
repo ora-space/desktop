@@ -262,10 +262,13 @@ function prepareIterationMember(
   delete serializable.extent;
   delete serializable.expandParent;
   const data =
-    node.data.kind === "agent" && node.data.agentConfig != null
+    node.data.kind === "agent" && node.data.agentConfig?.interactive === true
       ? {
           ...node.data,
-          agentConfig: { ...node.data.agentConfig, interactive: false },
+          agentConfig: {
+            ...node.data.agentConfig,
+            schemaVersion: 9 as const,
+          },
         }
       : node.data;
   return {

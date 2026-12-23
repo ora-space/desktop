@@ -27,9 +27,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function WorkflowAgentCompletionFields({
   config,
+  inContainer = false,
   onChange,
 }: {
   config: WorkflowAgentConfig;
+  inContainer?: boolean;
   onChange: (config: WorkflowAgentConfig) => void;
 }) {
   const { t } = useTranslation();
@@ -51,7 +53,10 @@ export function WorkflowAgentCompletionFields({
     onChange({
       ...config,
       // Removing the last file may not downgrade a node that still carries the completion policy.
-      schemaVersion: workflowAgentConfigVersion({ ...config, completion }),
+      schemaVersion: workflowAgentConfigVersion(
+        { ...config, completion },
+        inContainer,
+      ),
       completion,
     });
   }
