@@ -249,6 +249,21 @@ mod script {
         assert_eq!(installed(home.path()), Vec::<String>::new());
     }
 
+    /// A server that was used before stays reachable with a full disk; otherwise nobody could make
+    /// room there through Ora.
+    #[tokio::test]
+    async fn full_disk_does_not_keep_an_installed_helper_from_starting() {
+        let home = tempfile::tempdir().expect("home");
+        let packages = packages(program());
+        let first = run("bash", home.path(), "", &packages).await;
+        assert_eq!(first.result, Ok(String::new()));
+
+        let nothing_can_be_written = "trap \"\" XFSZ; ulimit -f 0";
+        let second = run("bash", home.path(), nothing_can_be_written, &packages).await;
+        assert_eq!(second.result, Ok(String::new()));
+        assert_eq!(second.rest, format!("serve {}\n", umask()));
+    }
+
     #[tokio::test]
     async fn login_script_that_waits_is_reported_with_its_output() {
         let home = tempfile::tempdir().expect("home");
