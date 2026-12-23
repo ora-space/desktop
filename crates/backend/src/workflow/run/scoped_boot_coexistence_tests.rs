@@ -3,7 +3,7 @@
 
 use super::debug::{DebugSessionStopper, WorkflowDebugCoordinator};
 use super::loop_exit_tests::{PendingCleanup, graph as loop_exit_graph};
-use super::recovery::{run_workflow_run_boot_sweep, sweep_one_run};
+use super::recovery::run_workflow_run_boot_sweep;
 use super::retry_tests::{agent, graph, retry};
 use super::test_fixture::{
     ClockAt, RecordingExecutor, bootstrap, run_test, seeded_pending_run, started_run_with,
@@ -13,15 +13,17 @@ use crate::clock::SystemClock;
 use crate::error::BackendError;
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
-    LoopRoundExecutionState, NodeFailure, NodeFailureKind, UuidWorkflowNodeRunIdGenerator,
+    ExecutionContext, LoopExitCleanup, LoopRoundExecutionState, NodeExecutor, NodeFailure,
+    NodeFailureKind, UuidWorkflowNodeRunIdGenerator, WorkflowGraph, WorkflowGraphNode,
     WorkflowRunEngine, WorkflowRunEngineRepository, WorkflowRunInvalidationPublisher,
-    WorkflowRunRepository,
+    WorkflowRunRepository, WorkflowVariablePool,
 };
-use ora_contracts::{CommitWorkflowDebugRequest, WorkflowDebugPhase};
+use ora_contracts::{CommitWorkflowDebugRequest, PublicError, WorkflowDebugPhase};
 use ora_db::workflow_debug::WorkflowDebugStore;
 use ora_db::{SqliteWorkflowRunEngineRepository, SqliteWorkflowRunRepository};
 use ora_domain::{
     SessionId, WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus,
+    WorkflowScopeId,
 };
 use ora_logging::with_trace_logging;
 use pretty_assertions::assert_eq;
@@ -29,7 +31,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// No-op session stopper for debug replay on parked attempts without a live session host.
 struct NoSessions;
@@ -63,6 +65,38 @@ struct NoopInvalidations;
 impl WorkflowRunInvalidationPublisher for NoopInvalidations {
     fn publish_run_invalidated(&self, _run_id: &WorkflowRunId) {}
     fn publish_run_ended(&self, _ended: &ora_application::WorkflowRunEnded) {}
+}
+
+/// Records every `cleanup_loop_exit` invocation during boot reconcile while keeping cleanup pending.
+#[derive(Clone, Default)]
+struct RecordingPendingCleanup {
+    cleanups: Arc<Mutex<Vec<(WorkflowNodeRunId, WorkflowScopeId)>>>,
+}
+
+impl NodeExecutor for RecordingPendingCleanup {
+    fn dispatch(
+        &self,
+        _: &WorkflowNodeRunId,
+        _: &WorkflowGraphNode,
+        _: &WorkflowGraph,
+        _: &ExecutionContext,
+        _: &WorkflowScopeId,
+        _: &WorkflowVariablePool,
+    ) {
+    }
+
+    fn cleanup_loop_exit(
+        &self,
+        _: &ExecutionContext,
+        parent: &WorkflowNodeRunId,
+        scope: &WorkflowScopeId,
+    ) -> LoopExitCleanup {
+        self.cleanups
+            .lock()
+            .unwrap()
+            .push((parent.clone(), scope.clone()));
+        LoopExitCleanup::Pending
+    }
 }
 
 /// Builds a failed task-verdict park payload with candidate output and file changes.
@@ -600,7 +634,13 @@ fn scoped_parked_verdict_with_debug_fence_and_replay_survives_restart() {
                 .unwrap(),
             );
             assert!(
-                preview_after_reboot.is_err(),
+                matches!(
+                    preview_after_reboot
+                        .as_ref()
+                        .err()
+                        .map(BackendError::public_error),
+                    Some(PublicError::WorkflowDebugOperationActive(_))
+                ),
                 "StopFailed debug fence must stay closed after restart"
             );
         }
@@ -644,16 +684,21 @@ fn while_parked_verdict_with_pending_loop_exit_recovers_after_restart() {
             .unwrap();
         let scope = repo.find_active_loop_round(&parent.id).unwrap().unwrap();
 
-        // Simulate repeated restarts before cleanup acknowledgement.
+        // Simulate repeated restarts via production boot sweep + reconcile before cleanup ack.
         for ts in [65, 70] {
-            let recovered = WorkflowRunEngine::new(
+            let cleanup_exec = RecordingPendingCleanup::default();
+            let recovered = Arc::new(WorkflowRunEngine::new(
                 repo.clone(),
-                PendingCleanup,
-                UuidWorkflowNodeRunIdGenerator,
-                ClockAt(ts),
+                cleanup_exec.clone(),
+                UuidWorkflowNodeRunIdGenerator::new(),
+                SystemClock,
+            ));
+            run_workflow_run_boot_sweep(&pool, &recovered, &KeyedResourceLocks::new(), SystemClock);
+            assert_eq!(
+                cleanup_exec.cleanups.lock().unwrap().as_slice(),
+                &[(parent.id.clone(), scope.id.clone())],
+                "boot reconcile must re-request loopExit cleanup for the frozen scope"
             );
-            sweep_one_run(&repo, &id, ts).unwrap();
-            recovered.resume(&id).unwrap();
 
             let run = SqliteWorkflowRunRepository::new(pool.clone())
                 .find_run(&id)

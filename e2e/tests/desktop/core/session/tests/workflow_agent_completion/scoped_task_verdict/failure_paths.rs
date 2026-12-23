@@ -18,7 +18,7 @@ fn routed_graph(
         .ok_or("missing agent")?;
     agent["data"]["failureStrategy"] = json!("failBranch");
     if retry_enabled {
-        agent["data"]["retry"] =
+        agent["data"]["agentConfig"]["retry"] =
             json!({"enabled": true, "maxRetries": 1, "initialDelaySeconds": 0});
     }
     if structured {
@@ -28,16 +28,19 @@ fn routed_graph(
     }
     let mut fallback = agent.clone();
     fallback["id"] = json!("fallback");
-    let fallback_data = fallback["data"]
+    fallback["data"]
         .as_object_mut()
-        .ok_or("missing fallback data")?;
-    fallback_data.remove("failureStrategy");
-    fallback_data.remove("retry");
+        .ok_or("missing fallback data")?
+        .remove("failureStrategy");
     let config = fallback["data"]["agentConfig"]
         .as_object_mut()
         .ok_or("missing fallback agentConfig")?;
     config.remove("failureBlock");
     config.remove("outputContract");
+    config.insert(
+        "retry".into(),
+        json!({"enabled": false, "maxRetries": 0, "initialDelaySeconds": 0}),
+    );
     config.insert("prompt".into(), json!("FAKE_REPLY: recovered"));
     nodes.push(fallback);
     let container = nodes
