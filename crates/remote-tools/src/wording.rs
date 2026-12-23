@@ -3,7 +3,7 @@
 //! Every text says plainly whether something was executed, because an agent that has to guess
 //! does things twice.
 
-use ora_domain::RemoteConnectionId;
+use ora_domain::{RemoteConnectionId, RemoteStop, RemoteStopRequester};
 use ora_logging::ora_warn;
 use ora_remote_operations::{
     Availability, NotExecuted, Operation, OperationState, Outcome, Refusal, RemoteOperations,
@@ -258,7 +258,7 @@ pub(crate) fn operation(operation: &Operation, output: &str, place: &Place) -> A
         )),
         Outcome::Stopped { reason, status } => Answer::done(format!(
             "The command was ended before it was done: {} {} (operation {id})\n{output}{processes}",
-            stopped(*reason),
+            stopped(*reason, operation.stop),
             ended(*status)
         )),
         Outcome::Unknown(_) => Answer::failed(format!(
@@ -405,9 +405,15 @@ fn ended(status: EndStatus) -> String {
     }
 }
 
-fn stopped(reason: StopReason) -> &'static str {
+/// Says who wanted the end, since the agent must not start again what the user stopped.
+fn stopped(reason: StopReason, stop: Option<RemoteStop>) -> &'static str {
     match reason {
-        StopReason::Requested => "it was asked to stop.",
+        StopReason::Requested => match stop.map(|stop| stop.by) {
+            Some(RemoteStopRequester::User) => {
+                "the user stopped it. Do not start it again unless the user wants that."
+            }
+            Some(RemoteStopRequester::Agent) | None => "it was asked to stop.",
+        },
         StopReason::TimedOut => "it reached its timeout.",
         StopReason::ConnectionUnused => "the connection had not been used for too long.",
         StopReason::Server => "the server ended it, for example at a logout or shutdown.",

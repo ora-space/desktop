@@ -1,5 +1,6 @@
 //! Running commands, waiting for them and stopping them.
 
+use ora_remote_protocol::OperationId;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
@@ -53,6 +54,29 @@ async fn a_background_command_returns_at_once_and_can_be_stopped() -> TestResult
     assert!(!is_error);
     assert!(
         text.starts_with("The command was ended before it was done: it was asked to stop."),
+        "{text}"
+    );
+    Ok(())
+}
+
+/// The agent would otherwise take it for a failure and start the command again.
+#[tokio::test]
+async fn the_agent_learns_that_the_user_stopped_a_command() -> TestResult {
+    let world = World::connected().await?;
+    let agent = Agent::of(&world).await?;
+    let start = json!({ "command": "exec sleep 600", "background": true });
+    let (text, _) = agent.call("remote_exec", start).await?;
+    let id = operation(&text)?;
+    world
+        .operations
+        .stop_for_user(&OperationId::new(&id)?, Vec::new())
+        .await?;
+    let (text, is_error) = agent
+        .call("remote_wait", json!({ "operation": id }))
+        .await?;
+    assert!(!is_error);
+    assert!(
+        text.contains("the user stopped it. Do not start it again"),
         "{text}"
     );
     Ok(())

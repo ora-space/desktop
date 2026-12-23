@@ -104,7 +104,7 @@ In these cases nothing begins until the user sends a message or chooses "Let the
 - the Agent has not been told yet that the outcome of an operation is unknown;
 - the connection was lost and did not come back without the user (see the next section).
 
-A command that the user asked to stop never leads to a turn; it only comes along with the next message. One that the Agent asked to stop is delivered as usual.
+A command that the user asked to stop never leads to a turn; it only comes along with the next message. The message says that the user stopped it, so that the Agent does not take it for a failure and start it again. One that the Agent asked to stop is delivered as usual.
 
 A result counts as delivered once the turn that carries it has ended well or was stopped by the user; otherwise it comes again. Unknown outcomes are the exception and count as told when they are sent, because only then may the Agent write and run commands. The rules are in the backend's `FollowUps`. It does not keep results; the record of operations has them.
 
