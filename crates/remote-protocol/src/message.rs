@@ -138,6 +138,9 @@ pub enum ErrorCode {
     OperationConflict,
     /// The id has no record here.
     OperationNotFound,
+    /// The record of the operation exists but cannot be read any more, for example after a disk
+    /// failure. The operation may have been executed, and is never executed again.
+    RecordDamaged,
     /// The operation has no final result yet, so it cannot be acknowledged.
     OperationUnfinished,
     /// Too little space for another write or command, after removing acknowledged output.

@@ -8,8 +8,8 @@ use crate::helper::locks::is_held;
 use crate::helper::operations::output;
 use crate::helper::private_directory::create;
 use ora_remote_protocol::{
-    Epoch, OperationId, OperationOutcome, OperationSubject, ProcessRef, RemoteError, RemotePath,
-    Sha256Digest,
+    Epoch, ErrorCode, OperationId, OperationOutcome, OperationSubject, ProcessRef, RemoteError,
+    RemotePath, Sha256Digest,
 };
 use ora_utils::process::linux_boot_ticks;
 use serde::{Deserialize, Serialize};
@@ -141,7 +141,8 @@ impl Record {
         create_json(
             &unfinished.join(SPECIFICATION),
             specification,
-            Persist::Eventually,
+            // A power failure must not leave a registered operation without its description.
+            Persist::Now,
         )
         .and_then(|()| fs::rename(&unfinished, &directory))
         .inspect_err(|_| {
@@ -152,9 +153,9 @@ impl Record {
 
     pub fn specification(&self) -> Result<Specification, RemoteError> {
         self.read(SPECIFICATION)?.ok_or_else(|| {
-            io_failure(
-                self.path(SPECIFICATION).display(),
-                &ErrorKind::NotFound.into(),
+            RemoteError::new(
+                ErrorCode::RecordDamaged,
+                format!("{} is missing", self.path(SPECIFICATION).display()),
             )
         })
     }
@@ -172,7 +173,6 @@ impl Record {
     /// otherwise a record without this stage would no longer prove that nothing happened.
     pub fn start(&self, started: &Started) -> io::Result<()> {
         create_json(&self.path(STARTED), started, Persist::Now)?;
-        fs::File::open(self.path(SPECIFICATION))?.sync_all()?;
         self.directory.parent().map_or(Ok(()), sync_directory)
     }
 
@@ -257,7 +257,19 @@ impl Record {
 
     fn read<T: serde::de::DeserializeOwned>(&self, name: &str) -> Result<Option<T>, RemoteError> {
         let path = self.path(name);
-        read_json(&path).map_err(|error| io_failure(path.display(), &error))
+        read_json(&path).map_err(|error| unreadable(&path, &error))
+    }
+}
+
+/// Describes why a file of a record cannot be read. Content that makes no sense never will, which
+/// is not the same as a failure that may pass.
+pub fn unreadable(path: &Path, error: &io::Error) -> RemoteError {
+    match error.kind() {
+        ErrorKind::InvalidData => RemoteError::new(
+            ErrorCode::RecordDamaged,
+            format!("{}: {error}", path.display()),
+        ),
+        _ => io_failure(path.display(), error),
     }
 }
 

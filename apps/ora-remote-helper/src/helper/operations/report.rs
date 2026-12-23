@@ -7,8 +7,8 @@ use crate::helper::operations::record::{Effect, Started};
 use crate::helper::operations::{Operations, Record};
 use crate::helper::processes::{descendants, describe, in_session};
 use ora_remote_protocol::{
-    OperationReport, OperationState, ProcessEvidence, ProcessRef, RemoteError, RemoteProcess,
-    RemoteProcesses,
+    ErrorCode, OperationOutcome, OperationReport, OperationState, ProcessEvidence, ProcessRef,
+    RemoteError, RemoteProcess, RemoteProcesses,
 };
 use ora_utils::process::{EnvironmentMark, MarkScope};
 use std::io;
@@ -51,30 +51,58 @@ impl Operations {
         let acknowledged = record.acknowledged()?.is_some();
         // A record that is closed meanwhile looks like one that lacks its later stages.
         record.specification()?;
-        Ok(OperationReport {
+        let report = OperationReport {
             operation: specification.operation,
             subject: specification.subject,
             epoch: specification.epoch,
             registered_at_ms: specification.registered_at_ms,
             state,
             processes,
-            acknowledged,
+            acknowledged: false,
+        };
+        Ok(if acknowledged {
+            as_acknowledged(report)
+        } else {
+            report
         })
     }
 }
 
-/// Whether anything of a command of some connection may still run. What cannot be read counts.
+/// What is reported, and kept without a limit, once Ora has the outcome: without the lines of the
+/// user's files.
+pub fn as_acknowledged(mut report: OperationReport) -> OperationReport {
+    if let OperationState::Finished {
+        outcome: OperationOutcome::Written(receipt),
+        ..
+    } = &mut report.state
+    {
+        receipt.change = None;
+    }
+    report.acknowledged = true;
+    report
+}
+
+/// Whether anything of a command of some connection may still run. What cannot be read counts,
+/// apart from damaged records.
 pub fn has_running(operations: &Path) -> bool {
-    let Ok(records) = Record::all(operations) else {
-        return true;
-    };
-    records.iter().any(|(_, record)| match record.started() {
-        Ok(Some(started)) => {
-            processes(record, &started).map_or(true, |found| found != RemoteProcesses::None)
-        }
-        Ok(None) => false,
-        Err(_) => true,
+    Record::all(operations).map_or(true, |records| {
+        records.iter().any(|(_, record)| may_run(record))
     })
+}
+
+/// Whether anything of an operation may still run. A damaged record only counts while it has a
+/// supervisor, since it would count forever otherwise.
+pub fn may_run(record: &Record) -> bool {
+    let found = record
+        .started()
+        .and_then(|started| started.map_or(Ok(RemoteProcesses::None), |it| processes(record, &it)));
+    match found {
+        Ok(found) => found != RemoteProcesses::None,
+        Err(error) if error.code == ErrorCode::RecordDamaged => {
+            record.is_supervised().unwrap_or(true)
+        }
+        Err(_) => true,
+    }
 }
 
 /// The processes of a started operation that still run. Only commands have any.

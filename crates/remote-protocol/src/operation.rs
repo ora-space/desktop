@@ -101,7 +101,8 @@ pub struct WriteReceipt {
     pub outside_project: bool,
     pub created: bool,
     pub sha256: Sha256Digest,
-    /// `None` when the write was confirmed later from the file's content alone.
+    /// `None` when the write was confirmed later from the file's content alone, and once the
+    /// write was acknowledged.
     pub change: Option<TextChange>,
 }
 
@@ -161,7 +162,8 @@ pub struct EndedCommand {
 }
 
 /// Queries one operation. A query never executes anything, but it may settle an interrupted
-/// operation, whose outcome is then final.
+/// operation, whose outcome is then final. [`ErrorCode::RecordDamaged`](crate::ErrorCode) means
+/// that the outcome will stay unknown.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GetOperation {
     pub operation: OperationId,
@@ -177,7 +179,7 @@ pub enum OperationLookup {
 }
 
 /// Lists the operations that still need attention, ordered by id: not acknowledged, or with
-/// processes still running.
+/// processes still running. Both lists of a page together hold at most `limit` operations.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ListOperations {
     /// Continue behind this id.
@@ -186,9 +188,13 @@ pub struct ListOperations {
     pub limit: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct OperationPage {
     pub operations: Vec<OperationReport>,
+    /// Operations whose record cannot be read any more. They may have been executed, and their
+    /// outcome will stay unknown.
+    #[serde(default)]
+    pub damaged: Vec<OperationId>,
     /// `after` of the next page; `None` at the end.
     pub next: Option<OperationId>,
 }

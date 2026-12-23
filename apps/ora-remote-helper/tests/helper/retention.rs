@@ -1,11 +1,11 @@
 //! Acknowledging outcomes and removing output, without ever forgetting that something ran.
 
-use crate::changes::create;
+use crate::changes::{create, edit};
 use crate::commands::{background, finish, outcome, report, running, stop, text};
 use crate::harness::{Account, Helper, TestResult, eventually, operation};
 use ora_remote_protocol::{
     AcknowledgeOperation, CommandProgress, EndStatus, ErrorCode, ListOperations, OperationOutcome,
-    OperationReport, OutputChunk,
+    OperationReport, OutputChunk, WriteReceipt,
 };
 use pretty_assertions::assert_eq;
 use std::fs;
@@ -62,12 +62,10 @@ fn only_a_finished_operation_can_be_acknowledged() -> TestResult {
     assert_eq!(listed(&helper)?, ["running", "write"]);
 
     let acknowledged = acknowledge(&helper, "write")?;
+    assert!(acknowledged.acknowledged);
     assert_eq!(
-        acknowledged,
-        OperationReport {
-            acknowledged: true,
-            ..written
-        }
+        (&acknowledged.operation, acknowledged.registered_at_ms),
+        (&written.operation, written.registered_at_ms)
     );
     // Repeating the acknowledgement or the write changes nothing, also after a new login.
     assert_eq!(acknowledge(&helper, "write")?, acknowledged);
@@ -232,5 +230,31 @@ fn an_interrupted_removal_is_completed_by_the_next_helper() -> TestResult {
     assert!(is_removed(&finish(&helper, "done")?));
     assert!(helper.call(&request)?.acknowledged);
     assert_eq!(fs::read_to_string(account.project()?.join("ran"))?, "x\n");
+    Ok(())
+}
+
+/// The lines of a change are only kept until Ora has them.
+#[test]
+fn a_closed_write_keeps_no_content() -> TestResult {
+    let account = Account::new()?;
+    let project = account.project()?;
+    let path = project.join("file");
+    fs::write(&path, "old secret")?;
+    let helper = account.connect()?;
+    let request = edit("write", &path, &project, ("old", "new"))?;
+    let OperationOutcome::Written(receipt) = outcome(helper.call(&request)?)? else {
+        return Err("not written".into());
+    };
+    assert!(receipt.change.is_some());
+    let kept = OperationOutcome::Written(WriteReceipt {
+        change: None,
+        ..receipt
+    });
+    assert_eq!(outcome(acknowledge(&helper, "write")?)?, kept);
+    assert_eq!(outcome(report(&helper, "write")?)?, kept);
+    // The same request again is still answered with the outcome.
+    assert_eq!(outcome(helper.call(&request)?)?, kept);
+    let closed = account.record("connection")?.join("closed/write.json");
+    assert!(!fs::read_to_string(closed)?.contains("secret"));
     Ok(())
 }

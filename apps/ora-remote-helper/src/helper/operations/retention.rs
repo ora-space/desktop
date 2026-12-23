@@ -5,6 +5,7 @@ use crate::helper::clock::now_ms;
 use crate::helper::error::io_failure;
 use crate::helper::fault;
 use crate::helper::limits::Limits;
+use crate::helper::operations::report::{as_acknowledged, may_run};
 use crate::helper::operations::{Found, Operations, Record, is_unfinished};
 use ora_remote_protocol::{
     AcknowledgeOperation, ErrorCode, OperationReport, OperationState, OperationSubject,
@@ -42,10 +43,7 @@ impl Operations {
                         .acknowledge()
                         .map_err(|error| io_failure(record.directory.display(), &error))
                 })?;
-                Ok(OperationReport {
-                    acknowledged: true,
-                    ..report
-                })
+                Ok(as_acknowledged(report))
             }
         })?;
         fault::point("operation-acknowledged");
@@ -136,12 +134,21 @@ impl Operations {
     /// Removes everything recorded for this connection, unless something may still be running.
     pub fn remove(&self) -> Result<RemoveConnectionReply, RemoteError> {
         for (_, record) in self.records()? {
-            self.settle(&record)?;
+            match self.settle(&record) {
+                Err(error) if error.code == ErrorCode::RecordDamaged => {}
+                result => result?,
+            }
         }
         let turn = self.connection.turn()?;
         let mut running = Vec::new();
         for (_, record) in self.records()? {
-            let report = self.describe(&record)?;
+            let report = match self.describe(&record) {
+                // Nothing more can be learned from it, so it only must not be in use.
+                Err(error) if error.code == ErrorCode::RecordDamaged && !may_run(&record) => {
+                    continue;
+                }
+                report => report?,
+            };
             if is_unfinished(&report) {
                 running.push(report);
             }

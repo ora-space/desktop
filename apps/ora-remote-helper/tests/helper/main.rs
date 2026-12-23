@@ -5,6 +5,7 @@
 mod changes;
 mod cleaning;
 mod commands;
+mod damage;
 mod environment;
 mod harness;
 mod interruptions;

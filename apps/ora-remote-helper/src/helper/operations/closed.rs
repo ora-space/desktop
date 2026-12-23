@@ -4,6 +4,7 @@
 use crate::helper::durable::{Persist, create_json, read_json};
 use crate::helper::error::io_failure;
 use crate::helper::fault;
+use crate::helper::operations::record::unreadable;
 use crate::helper::operations::{Operations, Record};
 use ora_remote_protocol::{OperationId, OperationReport, RemoteError, Sha256Digest};
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,7 @@ impl Operations {
         let path = self.closed_path(id);
         read_json(&path)
             .map(|closed| closed.map(Box::new))
-            .map_err(|error| io_failure(path.display(), &error))
+            .map_err(|error| unreadable(&path, &error))
     }
 
     /// Replaces a record by what is kept of it. The report is final and acknowledged, and none

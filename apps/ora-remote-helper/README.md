@@ -34,6 +34,9 @@ seconds without a message.
 - **After an interruption** the next helper decides, for good. Registered but not started: not
   executed. A started write: judged by what the file holds now. A started command: still running if
   its supervisor lives, otherwise unknown.
+- **Damage.** A record that cannot be read any more, for example after a power failure, is reported
+  as damaged. Its operation may have run and is never executed again. Other operations of the
+  connection are not affected.
 - **Removing.** Only acknowledged operations are cleaned up. A write is closed at once. Output is
   removed 7 days after the acknowledgement, or earlier, the oldest first, when a connection keeps
   more than 1 GiB or less than 16 MiB of the disk is free. If that does not help, new writes and

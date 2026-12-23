@@ -107,32 +107,35 @@ impl Operations {
     /// Reports the operations that still need attention.
     pub fn list(&self, request: &ListOperations) -> Result<OperationPage, RemoteError> {
         let limit = (request.limit as usize).clamp(1, MAX_PAGE);
-        let mut operations: Vec<OperationReport> = Vec::new();
+        let mut page = OperationPage::default();
+        let mut last = None;
         let remaining = self
             .records()?
             .into_iter()
             .filter(|(id, _)| request.after.as_ref().is_none_or(|after| id > after));
         for (id, record) in remaining {
-            if record.acknowledged()?.is_some() && record.is_over() {
+            if matches!(record.acknowledged(), Ok(Some(_))) && record.is_over() {
                 continue;
             }
             let report = match self.look_up(&id) {
+                Ok(report) if report.acknowledged && !is_unfinished(&report) => continue,
+                Ok(report) => Some(report),
                 Err(error) if error.code == ErrorCode::OperationNotFound => continue,
-                report => report?,
+                // It cannot be described, and must not hide all the others.
+                Err(error) if error.code == ErrorCode::RecordDamaged => None,
+                Err(error) => return Err(error),
             };
-            if report.acknowledged && !is_unfinished(&report) {
-                continue;
+            if page.operations.len() + page.damaged.len() == limit {
+                page.next = last;
+                break;
             }
-            if operations.len() == limit {
-                let next = operations.last().map(|report| report.operation.clone());
-                return Ok(OperationPage { operations, next });
+            last = Some(id.clone());
+            match report {
+                Some(report) => page.operations.push(report),
+                None => page.damaged.push(id),
             }
-            operations.push(report);
         }
-        Ok(OperationPage {
-            operations,
-            next: None,
-        })
+        Ok(page)
     }
 
     /// Every operation that was not closed, sorted by id.

@@ -40,7 +40,8 @@ impl Operations {
             },
         };
         if !matches!(interruption, Interruption::Command)
-            && let Some(staged) = record.staged()?
+            // Without this name the temporary file stays, which harms nobody.
+            && let Ok(Some(staged)) = record.staged()
         {
             // Nobody is left who could still use the new content.
             let _ = fs::remove_file(staged);

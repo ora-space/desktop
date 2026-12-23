@@ -46,7 +46,7 @@ const CHANGE_STEPS: [(&str, Ended); 6] = [
     ("change-finished", Ended::Written { with_change: true }),
     (
         "operation-acknowledged",
-        Ended::Written { with_change: true },
+        Ended::Written { with_change: false },
     ),
 ];
 
