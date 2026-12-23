@@ -30,7 +30,7 @@
       "purpose": "Plugin README uses the same safe document renderer as conversation content."
     },
     "./operation-notes": {
-      "exports": ["useOperationNotes"],
+      "exports": ["OperationsUnconfirmed", "useOperationNotes"],
       "purpose": "The list of background tasks describes an operation in the same words as its card."
     },
     "./unknown-outcomes": {
