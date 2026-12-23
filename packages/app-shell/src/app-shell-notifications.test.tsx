@@ -84,6 +84,14 @@ const streamWithOneFact = streamOf({
   kind: "turn_completed",
 });
 
+/**
+ * No scheduled tasks. The startup pass over them is shared by every shell of this file, so one that
+ * waits to retry a missing handler would hold up the reminders of the next test.
+ */
+const noScheduledTasks: TestHandlers = {
+  listScheduledTasks: async () => ({ tasks: [] }),
+};
+
 /** A host with navigable notifications whose main window is not in the foreground. */
 function unfocusedNavigableHost() {
   const show = vi.fn<(notification: NavigableNotification) => Promise<boolean>>(
@@ -181,6 +189,7 @@ describe("AppShell reminders", () => {
       ...skillHandlers(state),
       ...settingsHandlers(state),
       ...workflowHandlers(state),
+      ...noScheduledTasks,
       watchAppEvents: streamWithOneFact,
     };
     const client = createTestClient(handlers);
@@ -257,6 +266,7 @@ describe("AppShell reminders", () => {
       ...skillHandlers(state),
       ...settingsHandlers(state),
       ...workflowHandlers(state),
+      ...noScheduledTasks,
       watchAppEvents: streamWithOneFact,
     });
     const { platform, show, pluginShow, click } = unfocusedNavigableHost();
