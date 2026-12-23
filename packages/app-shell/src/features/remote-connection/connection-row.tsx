@@ -12,13 +12,16 @@ import {
 import { IconDots, IconLoader2 } from "@tabler/icons-react";
 import type {
   RemoteConnection,
-  RemoteConnectionState,
   TestRemoteConnectionResponse,
 } from "@ora/contracts";
 import { OverflowText } from "../../components/overflow-text";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useRemoteConnectionAction } from "../../state/hooks/use-remote-connections";
-import { connectionAddress, stateFailure } from "./connection-model";
+import {
+  connectionAddress,
+  nextConnectionAction,
+  stateFailure,
+} from "./connection-model";
 import { ConnectionDeleteDialog } from "./connection-delete-dialog";
 import { ConnectionDetails } from "./connection-details";
 import {
@@ -57,7 +60,7 @@ export function ConnectionRow({
   );
 
   const failure = stateFailure(state);
-  const next = nextAction(state);
+  const next = nextConnectionAction(state);
   const act = () => {
     setReport(null);
     if (next === "disconnect" || next === "cancel")
@@ -195,23 +198,4 @@ export function ConnectionRow({
       )}
     </li>
   );
-}
-
-/** The one step that moves a connection on from its state. */
-function nextAction(state: RemoteConnectionState) {
-  switch (state.kind) {
-    case "disconnected":
-      return "connect";
-    case "connecting":
-    case "awaitingInput":
-    case "preparing":
-      return "cancel";
-    case "connected":
-    case "reconnecting":
-      return "disconnect";
-    case "loginRequired":
-      return "login";
-    case "failed":
-      return "retry";
-  }
 }

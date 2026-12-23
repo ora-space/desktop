@@ -30,6 +30,8 @@ import {
   IconGitBranch,
   IconPlus,
 } from "@tabler/icons-react";
+import { SSH_CONNECTIONS_AVAILABLE } from "../remote-connection/availability";
+import { MachineMenu } from "../remote-project/machine-menu";
 import { useProjects } from "../../state/hooks/use-projects";
 import { useTasks } from "../../state/hooks/use-tasks";
 import { useWorkspaceGitAvailability } from "../../state/hooks/use-workspace-git";
@@ -41,15 +43,19 @@ import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selecti
  * The compact row above the composer that states which project, environment,
  * and worktree a new task will run against.
  *
- * Project and branch are wired to the workspace selection. The environment tab
- * picks a value but has no execution behind it yet.
+ * Project and branch are wired to the workspace selection. Once servers can be added the last tab
+ * chooses the machine; until then the environment tab picks a value with no execution behind it.
  */
 export function ComposerContextBar() {
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1">
       <ProjectTab />
       <BranchTab />
-      <EnvironmentTab />
+      {SSH_CONNECTIONS_AVAILABLE ? (
+        <MachineMenu className={`${CONTEXT_TAB_CLASS} shrink-0`} />
+      ) : (
+        <EnvironmentTab />
+      )}
     </div>
   );
 }
@@ -273,9 +279,10 @@ function BranchTab() {
   const projectId = selection.projectId;
   // A new worktree branches from the project's main workspace, which is what this resolves; a
   // main folder that is not a Git repository (for example its `.git` was removed) cannot offer
-  // one.
+  // one, and neither can a project on a server.
+  const gitAvailability = useWorkspaceGitAvailability({ projectId });
   const offersNewWorktree =
-    useWorkspaceGitAvailability({ projectId }) !== "notRepository";
+    gitAvailability === "available" || gitAvailability === "checking";
   const projectTasks = tasks.filter((task) => task.projectId === projectId);
   const selectedTask = tasks.find((task) => task.id === selection.taskId);
 

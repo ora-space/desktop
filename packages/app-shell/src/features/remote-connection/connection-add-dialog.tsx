@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
@@ -32,7 +32,17 @@ import { offerPassword } from "./typed-passwords";
  * Adds a server. The test runs against a connection that already exists on the host, so a server
  * that passed stays logged in; leaving without saving removes that connection and its password.
  */
-export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
+export function ConnectionAddDialog({
+  onClose,
+  onAdded,
+  intro,
+}: {
+  onClose: () => void;
+  /** Takes over from here with the added server, for a flow that goes on after this dialog. */
+  onAdded?: (connectionId: string) => void;
+  /** What the flow explains before the form. */
+  intro?: ReactNode;
+}) {
   const { t } = useTranslation();
   const connections = useRemoteConnections();
   const [name, setName] = useState("");
@@ -117,8 +127,10 @@ export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
           onSubmit={(event) => {
             event.preventDefault();
             if (isTesting) return;
-            if (hasPassed) onClose();
-            else if (canTest) runTest();
+            if (hasPassed) {
+              if (onAdded !== undefined && draftId !== null) onAdded(draftId);
+              else onClose();
+            } else if (canTest) runTest();
           }}
         >
           <div className="max-h-[calc(min(44rem,100dvh-2rem)-4.5rem)] space-y-4 overflow-y-auto p-4">
@@ -128,6 +140,7 @@ export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
                 {t("remote.add.description")}
               </DialogDescription>
             </DialogHeader>
+            {intro}
             <AddressFields
               host={host}
               port={port}
@@ -195,7 +208,11 @@ export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
               {t("common.cancel")}
             </Button>
             {hasPassed ? (
-              <Button type="submit">{t("common.save")}</Button>
+              <Button type="submit">
+                {onAdded === undefined
+                  ? t("common.save")
+                  : t("remote.add.next")}
+              </Button>
             ) : (
               <Button type="submit" disabled={!canTest || isTesting}>
                 {isTesting && <IconLoader2 className="animate-spin" />}

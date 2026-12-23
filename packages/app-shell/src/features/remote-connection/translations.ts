@@ -12,6 +12,7 @@ export const remoteConnectionTranslations = {
     "remote.add": "添加服务器",
     "remote.add.description":
       "填写登录方式后先测试连接，通过后保存。测试会在这台服务器上安装 Ora 需要的程序。",
+    "remote.add.next": "下一步：选择目录",
     "remote.add.duplicate":
       "已经添加过这台服务器：{{name}}。请直接使用它，不用重复添加。",
     "remote.add.invalid":
@@ -214,6 +215,7 @@ export const remoteConnectionTranslations = {
     "remote.add": "Add server",
     "remote.add.description":
       "Enter how to log in, test the connection, then save it. The test installs the program Ora needs on this server.",
+    "remote.add.next": "Next: choose a directory",
     "remote.add.duplicate":
       "This server was already added as {{name}}. Use that connection instead.",
     "remote.add.invalid":
