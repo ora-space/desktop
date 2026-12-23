@@ -66,6 +66,10 @@ Git review, worktrees, workflows, scheduled tasks, opening locally and writing f
 the backend with `workspace_location_unsupported`, before it connects, runs Git or touches a local
 directory. The interface hides these entries; the Changes panel explains instead.
 
+Opening locally is refused where the Workspace directory is resolved. The command that opens a path
+receives nothing but the path and cannot tell which project it belongs to, so the interface opens
+project paths only through `openProjectPath`, which refuses a path on a server.
+
 ## Reading files
 
 `commands/files.rs` dispatches on `WorkspaceExecution`: local projects take their existing path, and

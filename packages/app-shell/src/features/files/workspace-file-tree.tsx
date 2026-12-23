@@ -35,6 +35,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { localizeContractError } from "../../i18n/contract-error";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
+import { openProjectPath } from "../../lib/open-project-path";
 import { joinOsAbsolutePath } from "../../lib/workspace-path";
 import { usePlatform } from "../../platform";
 import {
@@ -417,7 +418,11 @@ function FileTreeContextMenu({
       return;
     }
     try {
-      await locationActions.open("explorer", absolutePath);
+      await openProjectPath(locationActions, {
+        target: "explorer",
+        path: absolutePath,
+        onServer: session.readOnly,
+      });
     } catch {
       toast.error(
         t("locationActions.openFailed", {

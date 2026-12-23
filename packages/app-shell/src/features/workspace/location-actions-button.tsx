@@ -21,6 +21,7 @@ import {
   IconTerminal2,
 } from "@tabler/icons-react";
 import type { ComponentType } from "react";
+import { openProjectPath } from "../../lib/open-project-path";
 import { usePlatform } from "../../platform";
 import type { LocationTarget } from "../../platform";
 import { useRemoteWorkspace } from "../../state/hooks/use-remote-workspace";
@@ -88,11 +89,11 @@ export function LocationActionsButton({
   const remote = useRemoteWorkspace(workspaceId);
 
   /**
-   * Resolves the absolute path to act on through the owning Workspace or task.
-   * Returns null when no execution context is selected or its location is unavailable.
+   * Resolves the absolute path to open on this computer through the owning Workspace or task.
+   * Returns null when no execution context is selected or its location is unavailable. The host
+   * refuses a project on a server, so this never returns a server path.
    */
-  const resolvePath = async (): Promise<string | null> => {
-    if (remote !== null) return remote.path;
+  const resolveLocalPath = async (): Promise<string | null> => {
     if (workspaceId) {
       try {
         return await locationActions.resolveWorkspaceCwd(workspaceId);
@@ -111,13 +112,17 @@ export function LocationActionsButton({
   };
 
   const openWith = async (target: LocationTarget) => {
-    const path = await resolvePath();
+    const path = await resolveLocalPath();
     if (path === null) {
       toast.error(t("locationActions.pathUnavailable"));
       return;
     }
     try {
-      await locationActions.open(target, path);
+      await openProjectPath(locationActions, {
+        target,
+        path,
+        onServer: remote !== null,
+      });
     } catch {
       toast.error(
         t("locationActions.openFailed", {
@@ -128,7 +133,7 @@ export function LocationActionsButton({
   };
 
   const copyPath = async () => {
-    const path = await resolvePath();
+    const path = remote === null ? await resolveLocalPath() : remote.path;
     if (path === null) {
       toast.error(t("locationActions.pathUnavailable"));
       return;

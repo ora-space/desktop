@@ -45,6 +45,9 @@ SSH 位置只保存连接编号和服务器上的绝对路径。服务器的名�
 Git 评审、worktree、工作流、定时任务、本机打开和写文件，后端都用 `workspace_location_unsupported` 拒绝，发生在连接服务器、运行 Git
 或访问本机目录之前。界面隐藏这些入口；变更面板则说明原因。
 
+本机打开的拒绝发生在解析 Workspace 目录时。打开命令本身只收到一个路径，不知道它属于哪个项目，所以界面一律通过
+`openProjectPath` 打开项目里的路径，由它拒绝服务器上的路径。
+
 ## 读取文件
 
 `commands/files.rs` 根据 `WorkspaceExecution` 分派：本机项目走原来的路径，服务器项目交给 `RemoteProjects`。面板和 `@` 因此用同一组

@@ -90,7 +90,8 @@ export function hostError(
     | "file_system_path_not_found"
     | "file_system_file_too_large"
     | "file_system_file_not_text"
-    | "file_system_path_outside_workspace",
+    | "file_system_path_outside_workspace"
+    | "workspace_location_unsupported",
 ): RemoteContractError {
   return new RemoteContractError(
     { code, params: {}, requestId: "eb093a72-6961-4e9f-966a-3d5187958476" },

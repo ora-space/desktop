@@ -10,6 +10,7 @@ import {
 } from "@ora/ui";
 import { usePlatform } from "../../../platform";
 import { useTranslation } from "react-i18next";
+import { openProjectPath } from "../../../lib/open-project-path";
 import { joinOsAbsolutePath } from "../../../lib/workspace-path";
 import { ChatExternalLink } from "../chat-external-link";
 import {
@@ -253,7 +254,11 @@ function LinkedChatFile({
   const openOs = async (target: "explorer" | "vscode") => {
     if (osPath === null) return;
     try {
-      await locationActions.open(target, osPath);
+      await openProjectPath(locationActions, {
+        target,
+        path: osPath,
+        onServer,
+      });
     } catch {
       toast.error(
         t("locationActions.openFailed", {
