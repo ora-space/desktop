@@ -77,6 +77,26 @@ export const chatTranslations = {
     "chat.subagentRelationshipUnknown": "父子关系缺失或冲突，按独立来源显示。",
     "chat.subagentHistoryLimit":
       "只显示已收到的内容；未保存的历史无法补全，子代理终态未知。",
+    "chat.remoteCall.local": "本机",
+    "chat.remoteCall.localHint":
+      "Agent 自带的工具，在你的电脑上执行，不在服务器上",
+    "chat.remoteCall.background": "后台",
+    "chat.remoteCall.exitCode": "退出码 {{code}}",
+    "chat.remoteCall.signal": "被信号 {{signal}} 终止",
+    "chat.remoteCall.outsideProject": "在项目目录以外",
+    "chat.remoteCall.neverArrived": "未执行：没有送到服务器",
+    "chat.remoteCall.stopRequested": "已要求停止",
+    "chat.remoteCall.leftProcesses_one": "留下 {{count}} 个仍在运行的进程",
+    "chat.remoteCall.leftProcesses_other": "留下 {{count}} 个仍在运行的进程",
+    "chat.remoteCall.stopped.requested": "已按要求停止",
+    "chat.remoteCall.stopped.timedOut": "超时，已停止",
+    "chat.remoteCall.stopped.connectionUnused": "太久没有连接，已停止",
+    "chat.remoteCall.stopped.server": "被服务器终止",
+    "chat.remoteCall.refusal.disconnected": "未执行：连不上服务器",
+    "chat.remoteCall.refusal.checking": "未执行：正在核对之前的操作",
+    "chat.remoteCall.refusal.unknownOutcomes": "未执行：之前有操作结果未知",
+    "chat.remoteCall.refusal.stopped": "未执行：这一轮已停止",
+    "chat.remoteCall.refusal.rejected": "未执行",
     "chat.subagentToolUnknown": "结果未知",
     "errors.session_not_found": "未找到该会话。",
     "errors.agent_not_installed": "未安装提供该 Agent 的插件。",
@@ -592,6 +612,30 @@ export const chatTranslations = {
       "Parent relationship missing or conflicting; shown independently.",
     "chat.subagentHistoryLimit":
       "Only received content is shown; missing history cannot be recovered and child state is unknown.",
+    "chat.remoteCall.local": "This computer",
+    "chat.remoteCall.localHint":
+      "One of the agent's own tools. It ran on your computer, not on the server",
+    "chat.remoteCall.background": "In the background",
+    "chat.remoteCall.exitCode": "Exit code {{code}}",
+    "chat.remoteCall.signal": "Ended by signal {{signal}}",
+    "chat.remoteCall.outsideProject": "Outside the project directory",
+    "chat.remoteCall.neverArrived": "Not executed: never reached the server",
+    "chat.remoteCall.stopRequested": "Asked to stop",
+    "chat.remoteCall.leftProcesses_one": "Left {{count}} process running",
+    "chat.remoteCall.leftProcesses_other": "Left {{count}} processes running",
+    "chat.remoteCall.stopped.requested": "Stopped as asked",
+    "chat.remoteCall.stopped.timedOut": "Stopped at its timeout",
+    "chat.remoteCall.stopped.connectionUnused":
+      "Stopped after too long without a connection",
+    "chat.remoteCall.stopped.server": "Ended by the server",
+    "chat.remoteCall.refusal.disconnected":
+      "Not executed: the server cannot be reached",
+    "chat.remoteCall.refusal.checking":
+      "Not executed: earlier operations are being checked",
+    "chat.remoteCall.refusal.unknownOutcomes":
+      "Not executed: the outcome of an earlier operation is unknown",
+    "chat.remoteCall.refusal.stopped": "Not executed: this turn was stopped",
+    "chat.remoteCall.refusal.rejected": "Not executed",
     "chat.subagentToolUnknown": "Outcome unknown",
     "errors.session_not_found": "The session was not found.",
     "errors.agent_not_installed":
