@@ -429,6 +429,9 @@ impl RemoteConnections {
         .await?;
         if matches!(deleted, DeleteRemoteConnectionResponse::Deleted { .. }) {
             self.lock_active().remove(&id);
+            if let Err(error) = self.0.operations.forget_connection(&id).await {
+                ora_warn!(connection_id = %id, error = %error, "remote operations of a deleted SSH connection were not removed");
+            }
             self.0.events.try_publish(changed(&id));
         }
         Ok(deleted)

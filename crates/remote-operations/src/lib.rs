@@ -14,6 +14,7 @@ mod log;
 mod operation;
 mod refusal;
 mod rules;
+mod stopping;
 mod waiting;
 
 use std::collections::HashMap;
@@ -30,6 +31,8 @@ use log::Log;
 pub use log::StorageError;
 pub use operation::{NotExecuted, Operation, OperationState, Outcome, UnknownOutcome};
 pub use refusal::Refusal;
+use stopping::Closed;
+pub use stopping::RemovalError;
 pub use waiting::{Output, OutputWanted, Progress};
 
 /// Changes a slow listener may fall behind; it can always read the current state instead.
@@ -60,6 +63,7 @@ struct Inner {
     /// Shared while an operation is admitted and stored, exclusive while a group of them is
     /// stopped: nothing slips in between.
     admission: Arc<RwLock<()>>,
+    closed: Mutex<Closed>,
     events: broadcast::Sender<OperationEvent>,
 }
 
@@ -71,6 +75,7 @@ impl RemoteOperations {
             log: Log::new(SqliteRemoteOperationRepository::new(pool), events.clone()),
             desks: Mutex::default(),
             admission: Arc::default(),
+            closed: Mutex::default(),
             events,
         }))
     }

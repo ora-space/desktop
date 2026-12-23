@@ -18,7 +18,8 @@ use crate::access::Access;
 use crate::log::{now, stored_id};
 use crate::operation::{NotExecuted, Operation, Outcome, encode};
 use crate::refusal::Refusal;
-use crate::{RemoteOperations, rules};
+use crate::stopping::is_pending;
+use crate::{RemoteOperations, lock, rules};
 
 /// On whose behalf something is done. It comes from the session, never from an agent's arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +184,16 @@ impl RemoteOperations {
 
     /// Whether the session may write and run commands now.
     async fn admit(&self, owner: &Owner) -> Result<HelperLink, Refusal> {
+        {
+            let closed = lock(&self.0.closed);
+            if closed.sessions.contains(&owner.session) {
+                return Err(Refusal::SessionDeleted);
+            }
+            let turn = (owner.session.clone(), owner.turn.clone());
+            if closed.turns.contains(&turn) {
+                return Err(Refusal::TurnStopped);
+            }
+        }
         let link = match self.access(&owner.connection) {
             Access::Ready(link) => link,
             access => return Err(Refusal::Unavailable(access.availability())),
@@ -201,13 +212,19 @@ impl RemoteOperations {
         M: Method<Reply = OperationReport> + Send + Sync + 'static,
     {
         let reason = match link.call(&request).await {
-            Ok(report) => return self.observe(link, &report).await,
+            Ok(report) => {
+                let row = self.observe(link, &report).await;
+                return self.stop_if_wanted(link, row).await;
+            }
             // Every error means that this request began nothing.
             Err(CallError::Remote(error)) => NotExecuted::Refused(error),
             Err(CallError::NotSent(detail)) => NotExecuted::NotSent { detail },
             // Only the server knows. The next login asks it.
             Err(CallError::Lost) => return,
-            Err(CallError::UnreadableReply(_)) => return self.inquire(link, &id).await,
+            Err(CallError::UnreadableReply(_)) => {
+                let row = self.inquire(link, &id).await;
+                return self.stop_if_wanted(link, row).await;
+            }
         };
         let outcome = Outcome::NotExecuted(reason);
         let concluded = self
@@ -223,18 +240,35 @@ impl RemoteOperations {
         }
     }
 
-    /// Asks for the state of one operation.
-    pub(crate) async fn inquire(&self, link: &HelperLink, id: &OperationId) {
-        let question = GetOperation {
-            operation: id.clone(),
-        };
-        if let Ok(OperationLookup::Found(report)) = link.call(&question).await {
-            self.observe(link, &report).await;
+    /// Somebody may have wanted to stop the command before the server knew it.
+    async fn stop_if_wanted(&self, link: &HelperLink, row: Option<RemoteOperation>) {
+        if let Some(row) = row.filter(is_pending) {
+            self.carry_out(link, &row, Vec::new()).await;
         }
     }
 
-    /// Takes in what the server says about an operation, and then does what follows from it.
-    pub(crate) async fn observe(&self, link: &HelperLink, report: &OperationReport) {
+    /// Asks for the state of one operation. Returns what is on record then.
+    pub(crate) async fn inquire(
+        &self,
+        link: &HelperLink,
+        id: &OperationId,
+    ) -> Option<RemoteOperation> {
+        let question = GetOperation {
+            operation: id.clone(),
+        };
+        match link.call(&question).await {
+            Ok(OperationLookup::Found(report)) => self.observe(link, &report).await,
+            Ok(OperationLookup::NotRecorded) | Err(_) => None,
+        }
+    }
+
+    /// Takes in what the server says about an operation, and lets it know that an outcome is
+    /// saved. Returns what is on record then.
+    pub(crate) async fn observe(
+        &self,
+        link: &HelperLink,
+        report: &OperationReport,
+    ) -> Option<RemoteOperation> {
         let (id, news) = (stored_id(&report.operation), report.clone());
         let updated = self
             .0
@@ -242,27 +276,34 @@ impl RemoteOperations {
             .update(vec![id], move |operation| rules::observe(operation, &news))
             .await;
         match updated {
-            Ok(rows) => {
-                for row in rows {
-                    self.attend(link, &row).await;
-                }
+            Ok(mut rows) => {
+                let row = rows.pop()?;
+                self.acknowledge(link, &row).await;
+                Some(row)
             }
             // The server keeps everything that was not acknowledged, so nothing is lost.
             Err(error) => {
                 ora_warn!(operation = %report.operation.as_str(), error = %error, "state of a remote operation was not recorded");
+                None
             }
         }
     }
 
-    /// Does what the server still has to be told about an operation.
-    pub(crate) async fn attend(&self, link: &HelperLink, row: &RemoteOperation) {
-        if row.phase == RemoteOperationPhase::Finished && !row.acknowledged {
-            self.acknowledge(link, row).await;
+    /// Lets the server forget the output some day, once the outcome is on record here.
+    pub(crate) async fn acknowledge(&self, link: &HelperLink, row: &RemoteOperation) {
+        if row.phase != RemoteOperationPhase::Finished {
+            return;
+        }
+        if !row.acknowledged {
+            self.send_acknowledgement(link, row).await;
+        }
+        if row.discarded {
+            // Unless something of it still runs, nobody needs it any more.
+            let _ = self.0.log.remove_discarded(row.connection_id.clone()).await;
         }
     }
 
-    /// Lets the server forget the output some day. The outcome is on record here by now.
-    async fn acknowledge(&self, link: &HelperLink, row: &RemoteOperation) {
+    async fn send_acknowledgement(&self, link: &HelperLink, row: &RemoteOperation) {
         let Ok(operation) = OperationId::new(row.id.as_ref()) else {
             return;
         };

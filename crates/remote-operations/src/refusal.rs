@@ -15,6 +15,11 @@ pub enum Refusal {
     /// see [`RemoteOperations::mark_told`](crate::RemoteOperations::mark_told), it may go on.
     #[error("the outcome of earlier operations is unknown")]
     UnknownOutcomes(Vec<Operation>),
+    /// The user stopped the turn this call belongs to.
+    #[error("the turn was stopped")]
+    TurnStopped,
+    #[error("the session was deleted")]
+    SessionDeleted,
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]

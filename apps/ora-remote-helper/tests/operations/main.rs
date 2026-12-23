@@ -6,3 +6,4 @@
 mod dispatching;
 mod harness;
 mod reconnecting;
+mod stopping;

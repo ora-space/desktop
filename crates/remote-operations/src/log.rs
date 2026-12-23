@@ -96,6 +96,24 @@ impl Log {
             .await
     }
 
+    /// See [`SqliteRemoteOperationRepository::remove_discarded`].
+    pub(crate) async fn remove_discarded(
+        &self,
+        connection: RemoteConnectionId,
+    ) -> Result<(), StorageError> {
+        self.run(move |repository| repository.remove_discarded(&connection))
+            .await
+    }
+
+    /// See [`SqliteRemoteOperationRepository::remove_connection`].
+    pub(crate) async fn remove_connection(
+        &self,
+        connection: RemoteConnectionId,
+    ) -> Result<(), StorageError> {
+        self.run(move |repository| repository.remove_connection(&connection))
+            .await
+    }
+
     /// See [`SqliteRemoteOperationRepository::last_registered`].
     pub(crate) async fn last_registered(
         &self,

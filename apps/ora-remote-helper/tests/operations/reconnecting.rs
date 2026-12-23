@@ -43,7 +43,7 @@ fn put_back(world: &World, copy_of_record: &Path) -> TestResult {
 async fn proves_that_a_request_never_arrived() -> TestResult {
     let mut world = World::connected().await?;
     world.deafen()?;
-    let operation = write(&world, "a.txt").await?;
+    let operation = world.write_unheard("a.txt").await?;
     world.lose_connection().await?;
     assert_eq!(
         world.get(&operation.id).await?.state,
@@ -69,7 +69,7 @@ async fn looks_up_operations_after_a_restart() -> TestResult {
         .until(&command.id, |now| now.state == OperationState::Started)
         .await?;
     world.deafen()?;
-    let write = write(&world, "a.txt").await?;
+    let write = world.write_unheard("a.txt").await?;
     world.restart().await?;
     tokio::time::sleep(Duration::from_millis(700)).await;
     world.connect().await?;
@@ -182,13 +182,15 @@ async fn acknowledges_again() -> TestResult {
     world.die().await?;
     let outcome = Outcome::Exited(EndStatus::Code(0));
     assert_eq!(world.get(&command.id).await?.outcome(), Some(&outcome));
-    world.connect().await?;
-    assert_eq!(world.get(&command.id).await?.outcome(), Some(&outcome));
     let acknowledged = world
         .server_record()?
         .join("ops")
         .join(command.id.as_str())
         .join("acknowledged.json");
+    // It ended before it could answer. Take away its note too, as if it had never been told.
+    std::fs::remove_file(&acknowledged)?;
+    world.connect().await?;
+    assert_eq!(world.get(&command.id).await?.outcome(), Some(&outcome));
     let is_noted = async {
         while !acknowledged.exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -323,7 +325,7 @@ async fn notices_a_record_from_earlier_in_the_same_login() -> TestResult {
         world.finish(&operation.id).await?;
     }
     world.deafen()?;
-    let lost = write(&world, "lost").await?;
+    let lost = world.write_unheard("lost").await?;
     world.lose_connection().await?;
     put_back(&world, &backup)?;
     world.connect().await?;
@@ -331,7 +333,7 @@ async fn notices_a_record_from_earlier_in_the_same_login() -> TestResult {
 
     world.operations.mark_told(&session(), &[lost.id]).await?;
     world.deafen()?;
-    let next = write(&world, "next").await?;
+    let next = world.write_unheard("next").await?;
     world.lose_connection().await?;
     world.connect().await?;
     assert_eq!(world.get(&next.id).await?.outcome(), Some(&NEVER_ARRIVED));
@@ -386,7 +388,7 @@ async fn follows_a_takeover() -> TestResult {
     world.deafen()?;
     let mut operations = Vec::<OperationId>::new();
     for name in ["a", "b"] {
-        operations.push(write(&world, name).await?.id);
+        operations.push(world.write_unheard(name).await?.id);
     }
     // The old stream is still open, so Ora goes straight from one to the other.
     let previous = world.keep_helper();

@@ -9,8 +9,8 @@ use ora_db::{DatabaseBootstrapper, DatabaseLocation, default_migration_catalog};
 use ora_domain::{RemoteConnectionId, SessionId};
 use ora_remote::{ConnectionState, ConnectionStatus, HelperLink, Introduction};
 use ora_remote_operations::{
-    CommandRequest, Operation, OperationEvent, OutputWanted, Owner, Progress, RemoteOperations,
-    WriteRequest,
+    Availability, CommandRequest, Operation, OperationEvent, OutputWanted, Owner, Progress,
+    RemoteOperations, WriteRequest,
 };
 use ora_remote_protocol::{
     CommandMode, ComputerId, ConnectionId, Epoch, ExpectedContent, OperationId, RemotePath,
@@ -147,10 +147,43 @@ impl World {
         Ok(())
     }
 
+    /// Loses the connection and waits until Ora has noticed.
+    pub async fn go_offline(&mut self) -> TestResult {
+        self.lose_connection().await?;
+        let noticed = async {
+            while self.operations.availability(&connection()) != Availability::Disconnected {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, noticed).await?;
+        Ok(())
+    }
+
     /// Keeps the helper from reading anything more. What is sent now arrives once it may listen
     /// again, and never if it ends before.
     pub fn deafen(&self) -> TestResult {
         self.signal(rustix::process::Signal::STOP)
+    }
+
+    /// Asks a deaf helper for a new file and returns once the request has left Ora.
+    pub async fn write_unheard(&self, name: &str) -> TestResult<Operation> {
+        let id = self
+            .helper
+            .as_ref()
+            .and_then(Child::id)
+            .ok_or("no helper")?;
+        let pipe = std::fs::File::open(format!("/proc/{id}/fd/0"))?;
+        let before = rustix::io::ioctl_fionread(&pipe)?;
+        let request = self.new_file(name, "content\n")?;
+        let operation = self.operations.write(&owner(), request).await?;
+        let is_sent = async {
+            while rustix::io::ioctl_fionread(&pipe)? == before {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            TestResult::Ok(())
+        };
+        tokio::time::timeout(PATIENCE, is_sent).await??;
+        Ok(operation)
     }
 
     pub fn listen_again(&self) -> TestResult {

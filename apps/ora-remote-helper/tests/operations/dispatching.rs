@@ -12,7 +12,7 @@ use ora_remote_protocol::{
 };
 use pretty_assertions::assert_eq;
 
-use crate::harness::{FOREGROUND, PATIENCE, TestResult, World, connection, owner, session};
+use crate::harness::{FOREGROUND, PATIENCE, TestResult, World, owner, session};
 
 fn stdout(output: &Output) -> TestResult<String> {
     match output {
@@ -155,13 +155,7 @@ async fn tells_what_was_not_executed() -> TestResult {
     let refusal = world.operations.run(&owner(), request).await;
     assert!(matches!(refusal, Err(Refusal::Invalid(_))));
 
-    world.lose_connection().await?;
-    let offline = async {
-        while world.operations.availability(&connection()) != Availability::Disconnected {
-            tokio::task::yield_now().await;
-        }
-    };
-    tokio::time::timeout(PATIENCE, offline).await?;
+    world.go_offline().await?;
     let request = world.new_file("b.txt", "")?;
     assert_eq!(
         world.operations.write(&owner(), request).await,

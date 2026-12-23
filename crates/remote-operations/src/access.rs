@@ -155,7 +155,9 @@ impl RemoteOperations {
             match notifications.recv().await {
                 Ok(Notification::CommandEnded(ended)) => {
                     // The next announcement must not wait for what follows from this one.
-                    work.spawn(async move { operations.observe(&stream, &ended.report).await });
+                    work.spawn(async move {
+                        operations.observe(&stream, &ended.report).await;
+                    });
                 }
                 Ok(Notification::WaitingForTakeover | Notification::Unrecognized) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {

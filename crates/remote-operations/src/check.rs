@@ -16,10 +16,13 @@ use ora_remote_protocol::{
     OperationReport, OperationSubject,
 };
 use thiserror::Error;
+use tokio::task::JoinSet;
 
+use crate::access::Access;
 use crate::log::{StorageError, now, stored_id};
 use crate::operation::encode;
 use crate::rules::{self, Answer};
+use crate::stopping::is_pending;
 use crate::{OperationEvent, RemoteOperations};
 
 /// Operations asked for at once.
@@ -36,6 +39,15 @@ pub(crate) enum CheckError {
 }
 
 impl RemoteOperations {
+    /// Asks the server for the current state of everything that may still be going on. Processes
+    /// without a supervisor end without anybody noticing, so a list that is shown needs this from
+    /// time to time. Does nothing without a usable connection.
+    pub async fn refresh(&self, connection: &RemoteConnectionId) {
+        if let Access::Ready(link) = self.access(connection) {
+            self.catch_up(connection, &link).await;
+        }
+    }
+
     /// Settles everything that is open, and announces what turned out to be unknown.
     pub(crate) async fn check(
         &self,
@@ -128,13 +140,24 @@ impl RemoteOperations {
         Ok(())
     }
 
-    /// Tells the server what it still has to know after a login.
+    /// Tells the server what it still has to know after a login: outcomes that are saved here, and
+    /// commands that somebody wanted to stop meanwhile.
     pub(crate) async fn attend_all(&self, connection: &RemoteConnectionId, link: &HelperLink) {
         match self.0.log.open(connection.clone()).await {
             Ok(rows) => {
+                let mut stopping = JoinSet::new();
                 for row in rows {
-                    self.attend(link, &row).await;
+                    if is_pending(&row) {
+                        // One command that takes long to end must not keep the others running.
+                        let (operations, link, row) = (self.clone(), link.clone(), row.clone());
+                        stopping.spawn(async move {
+                            operations.carry_out(&link, &row, Vec::new()).await;
+                        });
+                    }
+                    self.acknowledge(link, &row).await;
                 }
+                stopping.join_all().await;
+                let _ = self.0.log.remove_discarded(connection.clone()).await;
             }
             Err(error) => {
                 ora_warn!(connection_id = %connection, error = %error, "open remote operations were not read");
@@ -142,8 +165,9 @@ impl RemoteOperations {
         }
     }
 
-    /// Asks again for everything open, after announcements were missed. Something that is just
-    /// being sent may not have arrived yet, so only what the server knows counts.
+    /// Asks again for everything open, because announcements were missed or nobody would announce
+    /// it. Something that is just being sent may not have arrived yet, so only what the server
+    /// knows counts.
     pub(crate) async fn catch_up(&self, connection: &RemoteConnectionId, link: &HelperLink) {
         let Ok(rows) = self.0.log.open(connection.clone()).await else {
             return;

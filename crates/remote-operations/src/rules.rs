@@ -147,6 +147,16 @@ fn settle_stop(operation: &mut RemoteOperation, processes: &RemoteProcesses) {
     }
 }
 
+/// Whether there is anything a stop would certainly end.
+pub(crate) fn can_stop(operation: &RemoteOperation) -> bool {
+    let processes = operation
+        .processes
+        .as_deref()
+        .and_then(|processes| decode(processes).ok())
+        .unwrap_or(RemoteProcesses::None);
+    operation.phase != RemoteOperationPhase::Finished || has_confirmed(&processes)
+}
+
 fn has_confirmed(processes: &RemoteProcesses) -> bool {
     let confirmed = |process: &RemoteProcess| process.evidence == ProcessEvidence::Confirmed;
     match processes {

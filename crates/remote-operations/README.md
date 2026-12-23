@@ -17,10 +17,14 @@ connection never leads to doing something twice, or to claiming a result nobody 
   the server's record is the one it was sent to and has lost nothing. The record's identity, and
   the operation it is known to have registered last, tell. Otherwise the outcome is unknown.
 - **Unknown holds the session**: until `mark_told` says that the agent knows, nothing new begins.
+- **A wish to stop is stored first** and carried out as soon as the server can be told, after the
+  check of the next login if need be. Until the server confirms it, it is pending. What the user
+  wanted to stop stays marked, so that nobody starts it again unasked.
 - **Callers give up freely**: an operation belongs to a background task. A dropped future changes
   nothing about it.
 
-`dispatch` admits, records and sends. `access` follows one connection through its logins. `waiting` waits for outcomes
+`dispatch` admits, records and sends. `access` follows one connection through its logins. `stopping` ends
+commands of a turn, a deleted session or a connection. `waiting` waits for outcomes
 and reads output. The crate knows sessions and turns only as ids and decides nothing about agents.
 
 The tests that matter run against the real helper, in `apps/ora-remote-helper/tests/operations`.
