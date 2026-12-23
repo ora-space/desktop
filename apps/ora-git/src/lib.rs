@@ -218,6 +218,7 @@ pub enum ErrorCode {
     Denied,
     Unavailable,
     Internal,
+    Overloaded,
 }
 
 impl ErrorCode {
@@ -234,6 +235,7 @@ impl ErrorCode {
             Self::Denied => 9,
             Self::Unavailable => 10,
             Self::Internal => 11,
+            Self::Overloaded => 12,
         }
     }
 
@@ -250,6 +252,7 @@ impl ErrorCode {
             Self::Denied => "denied",
             Self::Unavailable => "unavailable",
             Self::Internal => "internal",
+            Self::Overloaded => "overloaded",
         }
     }
 }
@@ -422,9 +425,10 @@ mod tests {
                 ErrorCode::Denied,
                 ErrorCode::Unavailable,
                 ErrorCode::Internal,
+                ErrorCode::Overloaded,
             ]
             .map(ErrorCode::exit_code),
-            [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
         );
         assert!(
             serde_json::from_str::<Request>(r#"{"verb":"push","refspec":"x"}"#).is_err(),
