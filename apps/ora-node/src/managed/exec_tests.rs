@@ -112,6 +112,58 @@ fn a_deadline_ends_the_group_before_the_result_returns() -> TestResult {
     Ok(())
 }
 
+/// A command that stops producing output is ended at its stall limit, long before its ordinary
+/// deadline, and only returns once the whole process group is gone.
+#[test]
+fn a_stalled_command_ends_the_group_before_its_deadline() -> TestResult {
+    let fixture = Fixture::new()?;
+    let git = fixture.git(fixture.config())?;
+    let command = fixture
+        .script(
+            "printf started > started; sleep 60 >/dev/null 2>&1 & exec sleep 60",
+            GitIntent::Mutating,
+        )
+        .with_stall_limit(Duration::from_millis(/*millis*/ 800));
+
+    let started = Instant::now();
+    let result = git.run(&command);
+
+    assert!(
+        matches!(result, Err(GitExecError::OutputReadFailed { source, .. })
+        if source.kind() == std::io::ErrorKind::TimedOut)
+    );
+    assert_eq!(
+        (
+            fixture.directory.path().join("started").is_file(),
+            started.elapsed() < Duration::from_secs(/*secs*/ 10),
+            fixture.locks.entries()?,
+        ),
+        (true, true, vec![])
+    );
+    Ok(())
+}
+
+/// Output arriving within every stall window counts as progress and keeps the command alive past
+/// its stall limit.
+#[test]
+fn progress_output_keeps_a_command_past_its_stall_limit() -> TestResult {
+    let fixture = Fixture::new()?;
+    let git = fixture.git(fixture.config())?;
+    let command = fixture
+        .script(
+            "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do printf tick >&2; sleep 0.1; done",
+            GitIntent::ReadOnly,
+        )
+        .with_stall_limit(Duration::from_millis(/*millis*/ 1000));
+
+    let started = Instant::now();
+    let output = git.run(&command)?;
+
+    assert_eq!(output.stderr, "tick".repeat(/*n*/ 12));
+    assert!(started.elapsed() >= Duration::from_millis(/*millis*/ 1000));
+    Ok(())
+}
+
 /// Git exiting 0 is not success while something of its tree may still write. What it left in its
 /// group is ended and the result waits for the lock, so a clean exit returns promptly and clean.
 #[test]

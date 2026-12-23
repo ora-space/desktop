@@ -60,12 +60,14 @@ pub struct GitCommand {
     pub args: Vec<String>,
     pub env: GitEnv,
     pub intent: GitIntent, // ReadOnly | Mutating | Network
+    pub time_limit: Option<Duration>,
+    pub stall_limit: Option<Duration>,
 }
 ```
 
 `GitIntent` 只分类不强制；上层用它决定命令能否自动运行、是否需要确认、能否重试。`GitEnv::automation_defaults` 禁用终端提示，固定 `LANG=C` 并禁用分页，所以 Agent 驱动的命令不会卡在交互界面上。调用方设置的 `LC_ALL` 仍会覆盖 `LANG`；按文本分类 stderr 的命令（工作树探测、未跟踪文件的 diff）会加上 `GitEnv::with_english_messages`，只为该命令固定 `LC_ALL=C`。它不作为默认值，因为 `LC_ALL` 也会覆盖提交和推送时运行的 hook 的 `LC_CTYPE`。
 
-`CliGitRunner` 在应用 `GitEnv` 之前清掉继承来的仓库、索引、对象库、发现边界、ref 命名空间、历史视图覆盖变量和注入的配置变量（`GIT_DIR`、`GIT_WORK_TREE`、`GIT_COMMON_DIR`、`GIT_INDEX_FILE`、`GIT_OBJECT_DIRECTORY`、`GIT_ALTERNATE_OBJECT_DIRECTORIES`、`GIT_CEILING_DIRECTORIES`、`GIT_NAMESPACE`、`GIT_SHALLOW_FILE`、`GIT_GRAFT_FILE`、`GIT_REPLACE_REF_BASE`、`GIT_NO_REPLACE_OBJECTS`、`GIT_CONFIG`、`GIT_CONFIG_PARAMETERS`、`GIT_CONFIG_COUNT`），因此宿主 shell 或 CI 的设置不能把命令带到别处；`clear_repository_overrides` 把同一份列表暴露给外部夹具 Git 命令，同时保留继承的 `PATH`、`HOME`，以及 `GIT_CONFIG_GLOBAL`、`GIT_CONFIG_SYSTEM` 等用户配置来源。只保证清理这份列表里的变量。`CliGitRunner` 运行系统的 `git`，测量耗时，报告可选的遥测，返回 `GitOutput { code, stdout, stderr, duration_ms }`。`run_bounded` 并发地读取 stdout 和 stderr，任一流超出预算就杀掉 Git（`GitExecError::OutputTooLarge`，diff 中映射为 `GitlancerError::DiffTooLarge`）。`run_within(command, limit)` 是按次选择开启的期限，目前只有工作树探测使用。`CliGitRunner` 在超过期限后杀掉 Git，返回带 `ErrorKind::TimedOut` 的 `OutputReadFailed`；期限也覆盖 Git 退出后孙进程仍占着输出管道时的等待，这样的孙进程会继续运行。它不限制回收操作系统暂时无法终止的已杀进程（不可中断的文件系统等待），也不限制调用方在命令前后做的事情，例如探测里对 `.git` 的 `stat` 检查。其他 runner 会把期限当作命令的 `time_limit` 收到，有执行预算的 runner 会遵守它。非零退出会保留退出码、参数和输出供诊断。`RecordingGitRunner` 不执行任何东西，用于测试命令构造。遥测通过 `gitlancer::logging::register` 选择开启，见[日志](../core/logging.zh.md#git-命令日志)。
+`CliGitRunner` 在应用 `GitEnv` 之前清掉继承来的仓库、索引、对象库、发现边界、ref 命名空间、历史视图覆盖变量和注入的配置变量（`GIT_DIR`、`GIT_WORK_TREE`、`GIT_COMMON_DIR`、`GIT_INDEX_FILE`、`GIT_OBJECT_DIRECTORY`、`GIT_ALTERNATE_OBJECT_DIRECTORIES`、`GIT_CEILING_DIRECTORIES`、`GIT_NAMESPACE`、`GIT_SHALLOW_FILE`、`GIT_GRAFT_FILE`、`GIT_REPLACE_REF_BASE`、`GIT_NO_REPLACE_OBJECTS`、`GIT_CONFIG`、`GIT_CONFIG_PARAMETERS`、`GIT_CONFIG_COUNT`），因此宿主 shell 或 CI 的设置不能把命令带到别处；`clear_repository_overrides` 把同一份列表暴露给外部夹具 Git 命令，同时保留继承的 `PATH`、`HOME`，以及 `GIT_CONFIG_GLOBAL`、`GIT_CONFIG_SYSTEM` 等用户配置来源。只保证清理这份列表里的变量。`CliGitRunner` 运行系统的 `git`，测量耗时，报告可选的遥测，返回 `GitOutput { code, stdout, stderr, duration_ms }`。`run_bounded` 并发地读取 stdout 和 stderr，任一流超出预算就杀掉 Git（`GitExecError::OutputTooLarge`，diff 中映射为 `GitlancerError::DiffTooLarge`）。`run_within(command, limit)` 是按次选择开启的期限，目前只有工作树探测使用。`CliGitRunner` 在超过期限后杀掉 Git，返回带 `ErrorKind::TimedOut` 的 `OutputReadFailed`；期限也覆盖 Git 退出后孙进程仍占着输出管道时的等待，这样的孙进程会继续运行。它不限制回收操作系统暂时无法终止的已杀进程（不可中断的文件系统等待），也不限制调用方在命令前后做的事情，例如探测里对 `.git` 的 `stat` 检查。其他 runner 会把期限当作命令的 `time_limit` 收到，有执行预算的 runner 会遵守它。`with_stall_limit` 为进展不可见的命令增加无输出看门狗：如果 stdout 和 stderr 在给定时限内都没有产生任何字节，`CliGitRunner` 杀掉 Git 并返回带 `ErrorKind::TimedOut` 的 `OutputReadFailed`；每次读到数据都会刷新窗口。`CliGitRunner` 的所有运行路径都遵守该字段，其他 runner 忽略它。非零退出会保留退出码、参数和输出供诊断。`RecordingGitRunner` 不执行任何东西，用于测试命令构造。遥测通过 `gitlancer::logging::register` 选择开启，见[日志](../core/logging.zh.md#git-命令日志)。
 
 ## 解析
 

@@ -3,12 +3,14 @@
 use super::*;
 use crate::GitAccessConfig;
 use crate::git_server::{GitServerAccess, RetryPolicy};
+use crate::managed::{AsNode, AttemptLocks, DirectGit, ProcessConfig, Shutdown};
 use gitlancer::CliGitRunner;
 use ora_node_protocol::*;
 use ora_test_support::git_server::GitServer;
 use pretty_assertions::assert_eq;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const WORKSPACE: &str = "4c3b2a19-0f8e-4d7c-9b6a-5f4e3d2c1b0a";
 
@@ -79,9 +81,14 @@ fn setup() -> Setup {
 }
 
 impl Setup {
-    /// Pushes `job` and returns how it ended.
+    /// Pushes `job` with the production timing and returns how it ended.
     fn push(&self, job: &PushJob) -> Pushed {
-        push(&CliGitRunner, &self.access, job, &|| false)
+        self.push_with(job, PushTiming::DEFAULT)
+    }
+
+    /// Pushes `job` under `timing` and returns how it ended.
+    fn push_with(&self, job: &PushJob, timing: PushTiming) -> Pushed {
+        push(&CliGitRunner, &self.access, job, &|| false, timing)
     }
 
     /// The Git Server's value of `name`, if it exists.
@@ -216,6 +223,122 @@ fn refused_and_unreachable_pushes_fail_with_their_codes() {
             .count(),
         3
     );
+}
+
+/// A push whose Git Server stops answering makes no progress, so it ends within the progress
+/// window instead of the attempt limit; the existing retry then delivers the same commit.
+#[test]
+fn a_stalled_push_is_bounded_and_its_retry_delivers() {
+    let setup = setup();
+    let timing = PushTiming {
+        progress_timeout: Duration::from_millis(/*millis*/ 500),
+        ..PushTiming::DEFAULT
+    };
+    setup.server.hold_next(1);
+    let started = Instant::now();
+    let outcome = setup.push_with(&setup.job, timing);
+    assert_eq!(
+        outcome,
+        Pushed::Delivered {
+            workspace_head: Some(setup.final_commit.clone())
+        }
+    );
+    assert_eq!(setup.server.held().len(), 1);
+    assert!(started.elapsed() < Duration::from_secs(/*secs*/ 15));
+    assert_eq!(
+        setup.remote("refs/ora/deliveries/d-1"),
+        Some(setup.final_commit.as_str().to_owned())
+    );
+    assert_eq!(
+        setup.remote(setup.job.spec.workspace_ref.as_str()),
+        Some(setup.final_commit.as_str().to_owned())
+    );
+}
+
+/// A push stalled on every attempt is tried three times, each cut at the progress window, and
+/// ends as `push_failed` without creating the delivery ref.
+#[test]
+fn a_push_stalled_on_every_attempt_fails_as_push_failed() {
+    let setup = setup();
+    let timing = PushTiming {
+        progress_timeout: Duration::from_millis(/*millis*/ 300),
+        ..PushTiming::DEFAULT
+    };
+    setup.server.hold_next(usize::MAX);
+    let started = Instant::now();
+    let outcome = setup.push_with(&setup.job, timing);
+    assert_eq!(outcome, Pushed::Failed(RevisionFailureCode::PushFailed));
+    assert_eq!(setup.server.held().len(), 3);
+    assert!(started.elapsed() >= Duration::from_millis(/*millis*/ 600));
+    assert!(started.elapsed() < Duration::from_secs(/*secs*/ 20));
+    assert_eq!(setup.remote("refs/ora/deliveries/d-1"), None);
+}
+
+/// The production Node-identity runner ends a stalled push's whole Git process tree at the
+/// progress window, fails all three attempts as `push_failed`, and retires every attempt lock.
+#[test]
+fn the_node_runner_bounds_a_stalled_push_and_leaves_no_process_tree() {
+    let setup = setup();
+    let (runner, locks) = node_runner(&setup);
+    let timing = PushTiming {
+        progress_timeout: Duration::from_millis(/*millis*/ 300),
+        ..PushTiming::DEFAULT
+    };
+    setup.server.hold_next(usize::MAX);
+    let started = Instant::now();
+    let outcome = push(&runner, &setup.access, &setup.job, &|| false, timing);
+    assert_eq!(outcome, Pushed::Failed(RevisionFailureCode::PushFailed));
+    assert_eq!(setup.server.held().len(), 3);
+    assert!(started.elapsed() < Duration::from_secs(/*secs*/ 20));
+    assert_eq!(locks.entries().unwrap(), vec![]);
+    assert_eq!(setup.remote("refs/ora/deliveries/d-1"), None);
+}
+
+/// The production Node-identity runner retries a push whose first attempt stalled and delivers the
+/// same commit, leaving no attempt lock behind.
+#[test]
+fn the_node_runner_delivers_a_retry_after_a_stalled_attempt() {
+    let setup = setup();
+    let (runner, locks) = node_runner(&setup);
+    let timing = PushTiming {
+        progress_timeout: Duration::from_millis(/*millis*/ 500),
+        ..PushTiming::DEFAULT
+    };
+    setup.server.hold_next(1);
+    let started = Instant::now();
+    let outcome = push(&runner, &setup.access, &setup.job, &|| false, timing);
+    assert_eq!(
+        outcome,
+        Pushed::Delivered {
+            workspace_head: Some(setup.final_commit.clone())
+        }
+    );
+    assert_eq!(setup.server.held().len(), 1);
+    assert!(started.elapsed() < Duration::from_secs(/*secs*/ 15));
+    assert_eq!(locks.entries().unwrap(), vec![]);
+    assert_eq!(
+        setup.remote("refs/ora/deliveries/d-1"),
+        Some(setup.final_commit.as_str().to_owned())
+    );
+}
+
+/// The production Node-identity runner over this fixture's temporary lock directory.
+fn node_runner(setup: &Setup) -> (AsNode<DirectGit>, AttemptLocks) {
+    let locks = AttemptLocks::open(setup._directory.path()).unwrap();
+    let config = ProcessConfig {
+        workload_uid: None,
+        host_directory: None,
+        expected_uid: None,
+        reaper_program: None,
+        git_program: "/usr/bin/git".into(),
+        environment: BTreeMap::new(),
+        command_timeout_ms: 60_000,
+        network_timeout_ms: 600_000,
+        cleanup_timeout_ms: 3_000,
+        shutdown_grace_ms: 100,
+    };
+    let runner = DirectGit::new(config, Shutdown::default(), locks.clone()).unwrap();
+    (AsNode(runner), locks)
 }
 
 /// A Workspace branch that moved elsewhere, or that the final commit does not descend from, is

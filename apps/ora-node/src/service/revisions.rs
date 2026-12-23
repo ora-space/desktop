@@ -10,7 +10,7 @@ use super::agents::SessionHost;
 use crate::git_server::GitServerAccess;
 use crate::revision::{
     DELIVERY_ROOT, DeliveryGit, GrantStore, HttpUploader, ObjectUploader, Preparation, PushJob,
-    Pushed, RetryPolicy, SnapshotMode, UploadEnd, UploadJob, prepare, push, upload,
+    PushTiming, Pushed, RetryPolicy, SnapshotMode, UploadEnd, UploadJob, prepare, push, upload,
 };
 use crate::{ManagedNode, SessionHost as _, Shutdown};
 use gitlancer::GitRunner;
@@ -152,9 +152,13 @@ impl Revisions {
                             let (push_job, job) = *jobs;
                             // Pushing runs the Node's Git runner, which blocks on a runtime of its own,
                             // so it stays outside the upload runtime too.
-                            let pushed = push(&node_git, &access, &push_job, &|| {
-                                shutdown.requested() || *stopping.borrow()
-                            });
+                            let pushed = push(
+                                &node_git,
+                                &access,
+                                &push_job,
+                                &|| shutdown.requested() || *stopping.borrow(),
+                                PushTiming::DEFAULT,
+                            );
                             match pushed {
                                 Pushed::Interrupted => Finished::Interrupted(job.execution),
                                 Pushed::Failed(failure) => {
@@ -537,6 +541,7 @@ mod tests {
     use super::*;
     use ora_node_db::RestorePhase;
     use pretty_assertions::assert_eq;
+    use std::collections::BTreeMap;
 
     /// A completed pre-journal restore keeps ordinary worktree delivery; every incomplete state
     /// either stays on HEAD only or refuses delivery entirely.
@@ -563,5 +568,120 @@ mod tests {
         assert_eq!(restore_mode(true, Some(RestorePhase::LegacyUnknown)), None);
         assert_eq!(restore_mode(false, Some(RestorePhase::Restored)), None);
         assert_eq!(restore_mode(false, Some(RestorePhase::Pending)), None);
+    }
+
+    /// A push failure is persisted as the execution's terminal result and its single
+    /// `revision_result` event, so Cloud observes `push_failed`.
+    #[test]
+    fn a_push_failure_is_persisted_as_the_execution_record_and_terminal_event() {
+        ora_logging::initialize_test_clock();
+        ora_logging::with_trace_logging(|| {
+            let directory = tempfile::tempdir().unwrap();
+            let mut node = crate::Node::open(
+                crate::NodeConfig {
+                    session_stop: Default::default(),
+                    home_directory: directory.path().join("node"),
+                    identity: ora_node_db::NodeIdentity::Require(NodeId::new("test-node")),
+                    repositories: Vec::new(),
+                },
+                crate::ProcessConfig {
+                    workload_uid: None,
+                    host_directory: None,
+                    expected_uid: None,
+                    reaper_program: None,
+                    git_program: "/usr/bin/git".into(),
+                    environment: BTreeMap::new(),
+                    command_timeout_ms: 60_000,
+                    network_timeout_ms: 600_000,
+                    cleanup_timeout_ms: 3_000,
+                    shutdown_grace_ms: 100,
+                },
+                Shutdown::default(),
+            )
+            .unwrap();
+            let command = DeliverRevisionMessage {
+                protocol_version: CURRENT_PROTOCOL_VERSION,
+                operation_id: OperationId::new("deliver-op"),
+                execution_id: ExecutionId::new("deliver-execution"),
+                payload: DeliverRevision {
+                    spec: DeliverRevisionSpec {
+                        node_id: NodeId::new("test-node"),
+                        session_execution_id: ExecutionId::new("session"),
+                        checkout_execution_id: ExecutionId::new("clone"),
+                        base_commit: CommitId::new("0123456789abcdef0123456789abcdef01234567"),
+                        revision_ref: RevisionRef::new("refs/ora/revisions/run-1"),
+                        history_key: ObjectKey::new("runs/1/history.jsonl"),
+                        prior_revision: None,
+                        git_repository_url: GitRepositoryUrl::parse(
+                            "https://git.example.test/t/p.git",
+                        )
+                        .unwrap(),
+                        delivery_ref: DeliveryRef::parse("refs/ora/deliveries/work-1").unwrap(),
+                        workspace_ref: WorkspaceRef::parse(
+                            "refs/heads/workspaces/4c3b2a19-0f8e-4d7c-9b6a-5f4e3d2c1b0a/main",
+                        )
+                        .unwrap(),
+                    },
+                },
+            };
+            node.database.accept_delivery(&command).unwrap();
+            let job = UploadJob {
+                operation: command.operation_id.clone(),
+                execution: command.execution_id.clone(),
+                node_id: NodeId::new("test-node"),
+                directory: directory.path().join("frozen"),
+                outcome: FrozenOutcome::Delivered(RevisionDelivered {
+                    node: node.identity().clone(),
+                    final_commit: CommitId::new("89abcdef0123456789abcdef0123456789abcdef"),
+                    base_commit: command.payload.spec.base_commit.clone(),
+                    revision_ref: command.payload.spec.revision_ref.clone(),
+                    history: StoredObject {
+                        key: command.payload.spec.history_key.clone(),
+                        size: 0,
+                        sha256: Sha256Digest::new(
+                            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                        ),
+                    },
+                }),
+            };
+            let (stop, _stopping) = tokio::sync::watch::channel(false);
+            let (_steps, results) = mpsc::channel();
+            let revisions = Revisions {
+                steps: None,
+                results,
+                stop,
+                thread: None,
+                in_flight: None,
+                root: directory.path().join("deliveries"),
+            };
+            revisions
+                .settle(
+                    &mut node,
+                    Finished::PushFailed(Box::new(job), RevisionFailureCode::PushFailed),
+                )
+                .unwrap();
+            let failed = RevisionExecutionResult::RevisionFailed(RevisionFailed {
+                node: node.identity().clone(),
+                failure: RevisionFailureCode::PushFailed,
+            });
+            assert_eq!(
+                node.database
+                    .execution_state(&command.operation_id, &command.execution_id)
+                    .unwrap(),
+                ExecutionState::Completed(ExecutionResult::Revision(Box::new(failed.clone())))
+            );
+            assert_eq!(
+                node.pending_events().unwrap(),
+                vec![NodeToControllerMessage::RevisionResult(
+                    RevisionResultMessage {
+                        protocol_version: CURRENT_PROTOCOL_VERSION,
+                        operation_id: command.operation_id.clone(),
+                        execution_id: command.execution_id.clone(),
+                        sequence: Sequence::new(/*value*/ 1),
+                        payload: failed,
+                    }
+                )]
+            );
+        });
     }
 }
