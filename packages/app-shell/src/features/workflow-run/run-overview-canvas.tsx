@@ -1,3 +1,5 @@
+import { StageProvider } from "../workflow-editor/workflow-stage-navigation";
+import { RunStageNavigation } from "./run-stage-navigation";
 import {
   type MutableRefObject,
   type RefObject,
@@ -37,7 +39,11 @@ import {
   RunOverviewStatusProvider,
 } from "./run-overview-node";
 import { RunOverviewEdge } from "./run-overview-edge";
-import type { GraphWorkflowRun, WorkflowArtifact } from "@ora/workflow-runtime";
+import type {
+  GraphWorkflowRun,
+  WorkflowArtifact,
+  NodeRunRound,
+} from "@ora/workflow-runtime";
 import "@xyflow/react/dist/style.css";
 
 const NODE_TYPE = "workflow" as const;
@@ -64,7 +70,7 @@ const DEFAULT_EDGE_OPTIONS = {
 interface RunOverviewCanvasProps {
   run: GraphWorkflowRun;
   focusedNodeId: string | null;
-  onFocusNode: (nodeId: string) => void;
+  onFocusNode: (nodeId: string, round?: NodeRunRound) => void;
   /** Used for a soft per-node artifact affordance (count only). */
   artifacts?: WorkflowArtifact[];
   /**
@@ -301,60 +307,67 @@ export function RunOverviewCanvas({
       aria-label={t("workflowRun.overview.label")}
     >
       <ReactFlowProvider>
-        <RunOverviewStatusProvider
-          states={nodeStates}
-          focusedNodeId={overviewFocusedId}
-          activeNodeIds={focus.activeIds}
-          artifactCountByNode={artifactCountByNode}
+        <StageProvider
+          key={run.snapshotId ?? run.id}
+          raw={snapshot.stageLayout}
+          nodes={snapshot.nodes}
         >
-          <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            edgeTypes={edgeTypes}
-            defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
-            nodesDraggable={false}
-            nodesConnectable={false}
-            elementsSelectable
-            edgesReconnectable={false}
-            panOnScroll={false}
-            zoomOnScroll
-            zoomOnPinch
-            panOnDrag
-            minZoom={MIN_WORKFLOW_ZOOM}
-            maxZoom={MAX_WORKFLOW_ZOOM}
-            proOptions={{ hideAttribution: true }}
-            onMoveEnd={(event) => {
-              // Programmatic fitView reports a null event; user gestures do not.
-              if (event !== null) {
-                userAdjustedRef.current = true;
-              }
-            }}
-            onNodeClick={(_event, node) => {
-              onFocusNode(node.id);
-            }}
-            className="h-full w-full"
+          <RunOverviewStatusProvider
+            states={nodeStates}
+            focusedNodeId={overviewFocusedId}
+            activeNodeIds={focus.activeIds}
+            artifactCountByNode={artifactCountByNode}
           >
-            <OverviewViewportController
-              containerRef={containerRef}
-              snapshotId={snapshot.id}
-              fitRequestKey={fitRequestKey}
-              userAdjustedRef={userAdjustedRef}
-            />
-            <RunOverviewViewportControls
-              onFit={() => {
-                userAdjustedRef.current = false;
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
+              nodesDraggable={false}
+              nodesConnectable={false}
+              elementsSelectable
+              edgesReconnectable={false}
+              panOnScroll={false}
+              zoomOnScroll
+              zoomOnPinch
+              panOnDrag
+              minZoom={MIN_WORKFLOW_ZOOM}
+              maxZoom={MAX_WORKFLOW_ZOOM}
+              proOptions={{ hideAttribution: true }}
+              onMoveEnd={(event) => {
+                // Programmatic fitView reports a null event; user gestures do not.
+                if (event !== null) {
+                  userAdjustedRef.current = true;
+                }
               }}
-            />
-            <Background
-              id="run-overview-dots"
-              variant={BackgroundVariant.Dots}
-              gap={22}
-              size={1.1}
-              color="color-mix(in oklch, var(--foreground) 12%, transparent)"
-            />
-          </ReactFlow>
-        </RunOverviewStatusProvider>
+              onNodeClick={(_event, node) => {
+                onFocusNode(node.id);
+              }}
+              className="h-full w-full"
+            >
+              <OverviewViewportController
+                containerRef={containerRef}
+                snapshotId={snapshot.id}
+                fitRequestKey={fitRequestKey}
+                userAdjustedRef={userAdjustedRef}
+              />
+              <RunOverviewViewportControls
+                onFit={() => {
+                  userAdjustedRef.current = false;
+                }}
+              />
+              <Background
+                id="run-overview-dots"
+                variant={BackgroundVariant.Dots}
+                gap={22}
+                size={1.1}
+                color="color-mix(in oklch, var(--foreground) 12%, transparent)"
+              />
+            </ReactFlow>
+          </RunOverviewStatusProvider>
+          <RunStageNavigation run={run} onFocus={onFocusNode} />
+        </StageProvider>
       </ReactFlowProvider>
       <p className="pointer-events-none absolute bottom-3 left-3 rounded-md border border-border/70 bg-background/85 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur-sm">
         {t("workflowRun.overview.hint")}

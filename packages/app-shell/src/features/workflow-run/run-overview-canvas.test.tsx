@@ -76,6 +76,52 @@ const run: GraphWorkflowRun = {
 };
 
 describe("run overview canvas", () => {
+  it("opens the selected item from a frozen stage without switching to the latest item", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    const onFocusNode = vi.fn();
+    const staged: GraphWorkflowRun = {
+      ...run,
+      definitionSnapshot: {
+        ...run.definitionSnapshot,
+        stageLayout: {
+          stages: [{ id: "s", name: "Review", color: "teal" }],
+          byNode: { "body-a": "s" },
+        },
+      },
+      nodeStates: {
+        ...run.nodeStates,
+        iter: { status: "running", nodeRunId: "owner" },
+      },
+      roundStates: {
+        "body-a": [
+          { iteration: 1, status: "failed" },
+          { iteration: 2, status: "running" },
+        ],
+      },
+    };
+    render(
+      <AppI18nProvider>
+        <RunOverviewCanvas
+          run={staged}
+          focusedNodeId={null}
+          onFocusNode={onFocusNode}
+        />
+      </AppI18nProvider>,
+    );
+    const nav = await screen.findByRole("navigation", {
+      name: "Stage navigation",
+    });
+    await user.click(within(nav).getByTitle("Review"));
+    await user.click(
+      within(nav).getAllByRole("button", { name: /Agent A/ })[0],
+    );
+    expect(onFocusNode).toHaveBeenCalledWith("body-a", {
+      kind: "iteration",
+      iteration: 1,
+    });
+  });
+
   it.each(["loop", "iteration"])(
     "keeps recovered %s children distinct and detached nodes selectable",
     async (kind) => {

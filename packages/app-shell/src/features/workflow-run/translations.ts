@@ -1,6 +1,14 @@
 // Pure translation data: safe to compose without importing feature implementation.
 export const workflowRunTranslations = {
   "zh-CN": {
+    "workflowRun.stage.empty": "无节点",
+    "workflowRun.stage.skipped": "已跳过",
+    "workflowRun.stage.unknown": "尚未确定",
+    "workflowRun.stage.settled": "已结算",
+    "workflowRun.stage.item": "项",
+    "workflowRun.stage.round": "轮",
+    "workflowRun.stage.root": "主图",
+    "workflowRun.stage.unstarted": "未开始",
     "workflowRun.loopExit.completed": "通过退出节点结束循环",
     "workflowRun.loopView.result": "循环结果",
     "workflowRun.loopView.overview": "本轮概览",
@@ -850,6 +858,14 @@ export const workflowRunTranslations = {
     "workflowRun.retry.kindNotRetried": "这类失败不会自动重试",
   },
   "en-US": {
+    "workflowRun.stage.empty": "No nodes",
+    "workflowRun.stage.skipped": "Skipped",
+    "workflowRun.stage.unknown": "Undetermined",
+    "workflowRun.stage.settled": "Settled",
+    "workflowRun.stage.item": "Item",
+    "workflowRun.stage.round": "Round",
+    "workflowRun.stage.root": "Root",
+    "workflowRun.stage.unstarted": "Not started",
     "workflowRun.loopExit.completed": "Loop ended through an exit node",
     "workflowRun.loopView.result": "Loop results",
     "workflowRun.loopView.overview": "Round overview",

@@ -1,3 +1,4 @@
+import { StageProvider } from "../workflow-editor/workflow-stage-navigation";
 import { isTerminalRunStatus, memberLoopId } from "@ora/workflow-runtime";
 import {
   useEffect,
@@ -993,102 +994,110 @@ export function RunTheater({
                 ),
               }}
             >
-              <RunActInspector
-                archived={archived}
-                onDebugSessionChange={setDebugSessionOpen}
-                runId={run.id}
-                pendingPosition={
-                  primaryDisplayState?.nodeRunId
-                    ? undefined
-                    : pendingDebugPosition(
-                        run,
-                        primaryNode,
-                        primaryLoopRound,
-                        effectiveRegionRound,
-                      )
-                }
-                roundStates={run.roundStates}
-                selectedRound={effectiveRegionRound}
-                onRoundChange={setSelectedRound}
-                showRoundSelector={primaryNode?.parentId === undefined}
-                nodeId={primaryId}
-                data={primaryNode?.data ?? null}
-                state={primaryDisplayState ?? null}
-                artifacts={primaryArtifacts}
-                revealedArtifactId={revealedArtifactId}
-                runStatus={run.status}
-                runSnapshotId={run.snapshotId}
-                loopRounds={
-                  primaryNode?.data.kind === "loop"
-                    ? (run.rounds ?? []).filter(
-                        (round) => round.parentLoopNodeId === primaryNode.id,
-                      )
-                    : undefined
-                }
-                loopChildTitles={
-                  primaryNode?.data.kind === "loop"
-                    ? Object.fromEntries(
-                        run.definitionSnapshot.nodes
-                          .filter(
-                            (node) => node.data.containerId === primaryNode.id,
-                          )
-                          .map((node) => [node.id, node.data.title]),
-                      )
-                    : undefined
-                }
-                selectedLoopRoundId={
-                  primaryNode?.data.kind === "loop"
-                    ? (primaryLoopRound?.id ?? null)
-                    : undefined
-                }
-                onSelectedLoopRoundChange={
-                  primaryNode?.data.kind === "loop"
-                    ? selectLoopRound
-                    : undefined
-                }
-                editable={isEditableStart}
-                onPatchNode={
-                  isEditableStart
-                    ? (patch) => {
-                        // The start node's input is the run's kickoff input; the backend has no
-                        // way to edit other nodes of the frozen snapshot, so description patches are
-                        // intentionally ignored. Edits stay in a local draft until save.
-                        if (patch.input != null) {
-                          setInstructionDraft(patch.input);
+              <StageProvider
+                raw={run.definitionSnapshot.stageLayout}
+                nodes={run.definitionSnapshot.nodes}
+              >
+                <RunActInspector
+                  archived={archived}
+                  onDebugSessionChange={setDebugSessionOpen}
+                  runId={run.id}
+                  pendingPosition={
+                    primaryDisplayState?.nodeRunId
+                      ? undefined
+                      : pendingDebugPosition(
+                          run,
+                          primaryNode,
+                          primaryLoopRound,
+                          effectiveRegionRound,
+                        )
+                  }
+                  roundStates={run.roundStates}
+                  selectedRound={effectiveRegionRound}
+                  onRoundChange={setSelectedRound}
+                  showRoundSelector={primaryNode?.parentId === undefined}
+                  nodeId={primaryId}
+                  data={primaryNode?.data ?? null}
+                  state={primaryDisplayState ?? null}
+                  artifacts={primaryArtifacts}
+                  revealedArtifactId={revealedArtifactId}
+                  runStatus={run.status}
+                  runSnapshotId={run.snapshotId}
+                  loopRounds={
+                    primaryNode?.data.kind === "loop"
+                      ? (run.rounds ?? []).filter(
+                          (round) => round.parentLoopNodeId === primaryNode.id,
+                        )
+                      : undefined
+                  }
+                  loopChildTitles={
+                    primaryNode?.data.kind === "loop"
+                      ? Object.fromEntries(
+                          run.definitionSnapshot.nodes
+                            .filter(
+                              (node) =>
+                                node.data.containerId === primaryNode.id,
+                            )
+                            .map((node) => [node.id, node.data.title]),
+                        )
+                      : undefined
+                  }
+                  selectedLoopRoundId={
+                    primaryNode?.data.kind === "loop"
+                      ? (primaryLoopRound?.id ?? null)
+                      : undefined
+                  }
+                  onSelectedLoopRoundChange={
+                    primaryNode?.data.kind === "loop"
+                      ? selectLoopRound
+                      : undefined
+                  }
+                  editable={isEditableStart}
+                  onPatchNode={
+                    isEditableStart
+                      ? (patch) => {
+                          // The start node's input is the run's kickoff input; the backend has no
+                          // way to edit other nodes of the frozen snapshot, so description patches are
+                          // intentionally ignored. Edits stay in a local draft until save.
+                          if (patch.input != null) {
+                            setInstructionDraft(patch.input);
+                          }
                         }
-                      }
-                    : undefined
-                }
-                instructionDraft={isEditableStart ? instructionDraft : null}
-                variableDraft={isEditableStart ? variableDraft : null}
-                onInstructionDraftChange={
-                  isEditableStart ? setInstructionDraft : undefined
-                }
-                onVariableDraftChange={
-                  isEditableStart
-                    ? (name, value) =>
-                        setVariableDraft((current) => ({
-                          ...(current ?? {}),
-                          [name]: value,
-                        }))
-                    : undefined
-                }
-                onSaveInstruction={
-                  isEditableStart ? saveInstructionDraft : undefined
-                }
-                onDiscardInstructionDraft={
-                  isEditableStart
-                    ? () => {
-                        setInstructionDraft(null);
-                        setVariableDraft(null);
-                      }
-                    : undefined
-                }
-                instructionSavePending={
-                  isEditableStart ? updateInput.isPending : false
-                }
-                onClose={primaryNode === undefined ? closeInspector : undefined}
-              />
+                      : undefined
+                  }
+                  instructionDraft={isEditableStart ? instructionDraft : null}
+                  variableDraft={isEditableStart ? variableDraft : null}
+                  onInstructionDraftChange={
+                    isEditableStart ? setInstructionDraft : undefined
+                  }
+                  onVariableDraftChange={
+                    isEditableStart
+                      ? (name, value) =>
+                          setVariableDraft((current) => ({
+                            ...(current ?? {}),
+                            [name]: value,
+                          }))
+                      : undefined
+                  }
+                  onSaveInstruction={
+                    isEditableStart ? saveInstructionDraft : undefined
+                  }
+                  onDiscardInstructionDraft={
+                    isEditableStart
+                      ? () => {
+                          setInstructionDraft(null);
+                          setVariableDraft(null);
+                        }
+                      : undefined
+                  }
+                  instructionSavePending={
+                    isEditableStart ? updateInput.isPending : false
+                  }
+                  onClose={
+                    primaryNode === undefined ? closeInspector : undefined
+                  }
+                />
+              </StageProvider>
             </div>
           </aside>
         </div>
