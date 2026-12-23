@@ -34,7 +34,7 @@ use ora_remote_protocol::RemotePath;
 use ora_remote_tools::{
     CallRefusal, CallReport, CallSubject, InstructionsProblem, NewsItem, NewsTopic, Occasion, Owed,
     SERVER_NAME, Servers, SessionSpec, SkillPackage, SkillProblem, Skills, Standing, Tool,
-    ToolServer,
+    ToolServer, upload,
 };
 use tokio::sync::OnceCell;
 
@@ -155,12 +155,10 @@ impl Skills for SavedServers {
 
     async fn deliver(
         &self,
-        _link: &HelperLink,
-        _package: &SkillPackage,
+        link: &HelperLink,
+        package: &SkillPackage,
     ) -> Result<RemotePath, CallError> {
-        Err(CallError::UnreadableReply(
-            "this version of Ora cannot upload skills yet".to_owned(),
-        ))
+        upload(link, package).await
     }
 }
 

@@ -15,3 +15,4 @@ mod protocol;
 mod reports;
 mod shelf;
 mod skills;
+mod uploads;

@@ -36,7 +36,7 @@ pub use server::ToolServer;
 pub use sessions::{Endpoint, SessionSpec};
 pub use skills::{
     DirectoryError, SkillDirectory, SkillLoad, SkillLoadState, SkillPackage, SkillProblem, Skills,
-    Unsuited,
+    Unsuited, upload,
 };
 pub use standing::{ServerState, Standing};
 

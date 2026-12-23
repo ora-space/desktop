@@ -1,11 +1,12 @@
-//! The skills of this computer, with uploads that end when the test says so.
+//! The skills of this computer. Their uploads end when the test says so, or are real ones.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use ora_remote::{CallError, HelperLink};
 use ora_remote_protocol::RemotePath;
-use ora_remote_tools::{SkillDirectory, SkillPackage, SkillProblem, Skills};
+use ora_remote_tools::{SkillDirectory, SkillPackage, SkillProblem, Skills, upload};
 use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
 
@@ -18,6 +19,7 @@ type Read = Result<SkillPackage, SkillProblem>;
 
 pub struct Shelf {
     skills: Mutex<HashMap<String, Read>>,
+    uploads_for_real: AtomicBool,
     begin: mpsc::UnboundedSender<Upload>,
     begun: tokio::sync::Mutex<mpsc::UnboundedReceiver<Upload>>,
 }
@@ -40,6 +42,7 @@ impl Default for Shelf {
         let (begin, begun) = mpsc::unbounded_channel();
         Self {
             skills: Mutex::default(),
+            uploads_for_real: AtomicBool::default(),
             begin,
             begun: tokio::sync::Mutex::new(begun),
         }
@@ -52,6 +55,10 @@ impl Shelf {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id.to_owned(), read);
+    }
+
+    pub fn upload_for_real(&self) {
+        self.uploads_for_real.store(true, Ordering::Relaxed);
     }
 
     /// Installs a skill that has only instructions.
@@ -87,7 +94,10 @@ impl Skills for OneServer {
             .unwrap_or(Err(SkillProblem::Removed))
     }
 
-    async fn deliver(&self, _link: &HelperLink, _package: &SkillPackage) -> Delivered {
+    async fn deliver(&self, link: &HelperLink, package: &SkillPackage) -> Delivered {
+        if self.shelf.uploads_for_real.load(Ordering::Relaxed) {
+            return upload(link, package).await;
+        }
         let (end, ended) = oneshot::channel();
         let _ = self.shelf.begin.send(Upload { end });
         ended.await.unwrap_or(Err(CallError::Lost))
