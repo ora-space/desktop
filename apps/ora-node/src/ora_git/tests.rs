@@ -819,6 +819,8 @@ async fn close_ends_a_stalled_reply_after_its_deadline() {
     fixture.block_list_replies();
     let socket = fixture.service.open(fixture.session.clone()).unwrap();
     let path = socket.path().to_owned();
+    let replies = Arc::clone(&socket.replies);
+    let slot = Arc::clone(&socket.slot);
     let mut stalled = UnixStream::connect(&path).await.unwrap();
     stalled.write_all(b"{\"verb\":\"list\"}\n").await.unwrap();
     tokio::time::timeout(Duration::from_secs(/*secs*/ 30), async {
@@ -854,6 +856,18 @@ async fn close_ends_a_stalled_reply_after_its_deadline() {
     assert!(
         ended.expect("the stalled connection stayed open after close"),
         "the stalled connection stayed open after close"
+    );
+    // The aborted connection task returned its reply permit, and `close` released its slot.
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
+        while replies.available_permits() != MAX_PENDING_REPLIES {
+            tokio::time::sleep(Duration::from_millis(/*millis*/ 20)).await;
+        }
+    })
+    .await
+    .expect("close left a reply permit held");
+    assert_eq!(
+        (replies.available_permits(), slot.available_permits()),
+        (MAX_PENDING_REPLIES, 1)
     );
 }
 
