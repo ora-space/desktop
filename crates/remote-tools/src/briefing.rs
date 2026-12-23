@@ -33,7 +33,9 @@ pub(crate) fn briefing(
          A command that takes longer than about 45 seconds returns an operation id and goes on. \
          Its result is sent to you after your turn has ended, so end the turn when you could only \
          wait.\n\n\
-         Before you work on a subdirectory with {exec}, look for an AGENTS.md there and follow it.",
+         The project's own instructions in AGENTS.md files come with this message or with the first \
+         file you read or change in a directory. {exec} does not bring them: before you work on a \
+         subdirectory with it, look for an AGENTS.md there and follow it.",
         wording::SAME_PATH
     );
     if let Some(note) = cleanup.and_then(wording::cleanup) {

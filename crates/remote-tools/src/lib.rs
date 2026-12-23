@@ -11,6 +11,7 @@ mod briefing;
 mod call;
 mod catalog;
 mod changing;
+mod instructions;
 mod looking;
 mod news;
 mod output;

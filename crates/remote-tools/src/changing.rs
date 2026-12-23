@@ -1,6 +1,7 @@
 //! Edits and writes. Each is recorded before it is sent and sent only once.
 
 use ora_remote_operations::{EditRequest, Operation, OutputWanted, Refusal, WriteRequest};
+use ora_remote_protocol::RemotePath;
 
 use crate::arguments::{Edit, Write};
 use crate::call::{Answer, Call, Step};
@@ -14,8 +15,9 @@ impl<S: Servers> Call<S> {
             old_text: arguments.old_text,
             new_text: arguments.new_text,
         };
+        let path = request.path.clone();
         let begun = self.operations.edit(&self.desk.owner(), request).await;
-        self.settle(self.begun(begun).await?).await
+        self.settle(&path, self.begun(begun).await?).await
     }
 
     pub(crate) async fn write(&self, arguments: Write) -> Step<Answer> {
@@ -24,8 +26,9 @@ impl<S: Servers> Call<S> {
             project: self.desk.spec.project.clone(),
             content: arguments.content,
         };
+        let path = request.path.clone();
         let begun = self.operations.write(&self.desk.owner(), request).await;
-        self.settle(self.begun(begun).await?).await
+        self.settle(&path, self.begun(begun).await?).await
     }
 
     /// The recorded operation, or the reason why there is none.
@@ -39,7 +42,7 @@ impl<S: Servers> Call<S> {
         }
     }
 
-    async fn settle(&self, operation: Operation) -> Step<Answer> {
+    async fn settle(&self, path: &RemotePath, operation: Operation) -> Step<Answer> {
         let progress = self
             .operations
             .wait(
@@ -52,6 +55,10 @@ impl<S: Servers> Call<S> {
             .map_err(|error| wording::storage(&error))?;
         let operation = progress.map_or(operation, |progress| progress.operation);
         self.reporter.know(&operation);
-        Ok(wording::operation(&operation, "", &self.place().await))
+        let answer = wording::operation(&operation, "", &self.place().await);
+        if answer.is_error {
+            return Ok(answer);
+        }
+        Ok(self.instruct(path, answer).await)
     }
 }

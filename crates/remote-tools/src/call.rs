@@ -12,6 +12,7 @@ use tokio::time::Instant;
 use crate::Servers;
 use crate::arguments::parse;
 use crate::catalog::Tool;
+use crate::instructions::{Found, Instructions, Room};
 use crate::report::{CallRefusal, Reporter};
 use crate::sessions::Desk;
 use crate::wording::{self, Place};
@@ -38,6 +39,8 @@ pub(crate) struct Answer {
     pub(crate) refusal: Option<CallRefusal>,
     /// See [`CallEnd::resumes`](crate::CallEnd::resumes).
     pub(crate) resumes: Option<u64>,
+    /// Files with instructions of the project that come with this text.
+    pub(crate) instructions: Vec<RemotePath>,
     /// What the user sees of the result, if not the text for the agent.
     pub(crate) shown: Option<String>,
 }
@@ -50,6 +53,7 @@ impl Answer {
             tells: Vec::new(),
             refusal: None,
             resumes: None,
+            instructions: Vec::new(),
             shown: None,
         }
     }
@@ -61,6 +65,7 @@ impl Answer {
             tells: Vec::new(),
             refusal: None,
             resumes: None,
+            instructions: Vec::new(),
             shown: None,
         }
     }
@@ -72,6 +77,23 @@ impl Answer {
 
     pub(crate) fn refused(mut self, refusal: CallRefusal) -> Self {
         self.refusal = Some(refusal);
+        self
+    }
+
+    /// Adds the project's instructions for a file that was read or changed.
+    pub(crate) fn instructing(mut self, found: Found) -> Self {
+        if !found.text.is_empty() {
+            // The user looks at the file, not at what the agent is told besides.
+            self.shown.get_or_insert_with(|| self.text.clone());
+            // The text may be a file, of which every character counts.
+            let gap = if self.text.ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            self.text = format!("{}{gap}{}", self.text, found.text);
+        }
+        self.instructions.extend(found.files);
         self
     }
 
@@ -96,6 +118,7 @@ pub(crate) struct Call<S> {
     pub(crate) desk: Arc<Desk>,
     pub(crate) deadline: Instant,
     pub(crate) reporter: Reporter,
+    instructions: Arc<Instructions>,
 }
 
 impl<S: Servers> Call<S> {
@@ -108,6 +131,7 @@ impl<S: Servers> Call<S> {
         Self {
             servers,
             operations,
+            instructions: desk.instructions(),
             desk,
             deadline: Instant::now() + CALL_LIMIT,
             reporter,
@@ -184,6 +208,20 @@ impl<S: Servers> Call<S> {
             None | Some(".") => Ok(self.desk.spec.project.clone()),
             Some(path) => self.path(path),
         }
+    }
+
+    /// Adds the project's instructions that apply to a file the agent has just read or changed,
+    /// unless it knows them. For a file it creates without looking around, they come after the
+    /// fact.
+    pub(crate) async fn instruct(&self, file: &RemotePath, answer: Answer) -> Answer {
+        let spec = &self.desk.spec;
+        let link = self.servers.link(&spec.connection);
+        let room = Room::beside(&answer.text);
+        let found = self
+            .instructions
+            .look(link.as_ref(), &spec.project, Some(file), room)
+            .await;
+        answer.instructing(found)
     }
 
     pub(crate) fn left(&self) -> Duration {

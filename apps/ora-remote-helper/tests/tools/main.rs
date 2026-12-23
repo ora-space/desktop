@@ -8,6 +8,7 @@ mod files;
 #[path = "../operations/harness.rs"]
 #[allow(dead_code, reason = "shared with the tests of the operations")]
 mod harness;
+mod instructions;
 mod news;
 mod offline;
 mod protocol;

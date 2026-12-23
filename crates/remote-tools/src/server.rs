@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 use crate::briefing::briefing;
 use crate::call::{Answer, Call};
 use crate::catalog::{SERVER_NAME, Tool};
+use crate::instructions::Room;
 use crate::news::{News, Occasion, Owed};
 use crate::report::{Reporter, Reports};
 use crate::sessions::{Desk, Endpoint, SessionSpec, Sessions};
@@ -87,6 +88,11 @@ impl<S: Servers> ToolServer<S> {
         Some(desk.spec.connection.clone())
     }
 
+    /// Why the agent may lack instructions of the project, for the user.
+    pub fn instructions_problem(&self, session: &SessionId) -> Option<String> {
+        self.host.sessions.of(session)?.instructions().problem()
+    }
+
     /// Ends the session's access.
     pub fn close(&self, session: &SessionId) {
         self.host.sessions.close(session);
@@ -107,8 +113,18 @@ impl<S: Servers> ToolServer<S> {
         } = &desk.spec;
         let server = self.host.servers.name(connection).await;
         let link = self.host.servers.link(connection);
-        let cleanup = link.map(|link| link.ready().server.logout_cleanup);
-        Some(briefing(&server, project, cleanup))
+        let cleanup = link.as_ref();
+        let cleanup = cleanup.map(|link| link.ready().server.logout_cleanup);
+        let found = desk
+            .begin_instructions()
+            .look(link.as_ref(), project, /*file*/ None, Room::MESSAGE)
+            .await;
+        let mut text = briefing(&server, project, cleanup);
+        if !found.text.is_empty() {
+            text.push_str("\n\n");
+            text.push_str(&found.text);
+        }
+        Some(text)
     }
 
     /// What the next message has to tell the session's agent. `None` if there is nothing. See
@@ -231,6 +247,7 @@ impl<S: Servers> Host<S> {
         let tool = tool.ok_or((INVALID_PARAMS, "there is no such tool"))?;
         let server = self.servers.name(&desk.spec.connection).await;
         let project = &desk.spec.project;
+        let instructions = desk.instructions();
         let reporter = Reporter::begin(desk.reports(), tool, server, project, &params);
         let arguments = params["arguments"].take();
         let call = Call::new(
@@ -247,7 +264,9 @@ impl<S: Servers> Host<S> {
         });
         // It has to be on record before the agent can act on the answer: an unknown outcome it
         // was not told of blocks its next write.
-        if !answer.tells.is_empty() && !desk.was_given_up(&id.to_string()) {
+        if desk.was_given_up(&id.to_string()) {
+            instructions.forget(&answer.instructions).await;
+        } else if !answer.tells.is_empty() {
             let told = self
                 .operations
                 .mark_told(&desk.spec.session, &answer.tells)

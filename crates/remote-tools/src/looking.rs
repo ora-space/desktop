@@ -47,7 +47,8 @@ impl<S: Servers> Call<S> {
                 Err(_) => return Err(too_slow()),
             }
         };
-        Ok(Answer::done(describe(&slice)).showing(beginning(&slice.text)))
+        let answer = Answer::done(describe(&slice)).showing(beginning(&slice.text));
+        Ok(self.instruct(&request.path, answer).await)
     }
 
     pub(crate) async fn search(&self, arguments: Search) -> Step<Answer> {

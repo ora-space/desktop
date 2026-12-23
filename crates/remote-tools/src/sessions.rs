@@ -10,6 +10,7 @@ use ora_remote_protocol::RemotePath;
 use ora_utils::hash::sha256_hex;
 use uuid::Uuid;
 
+use crate::instructions::Instructions;
 use crate::report::Reports;
 use crate::server::lock;
 
@@ -43,6 +44,7 @@ impl fmt::Debug for Endpoint {
 pub(crate) struct Desk {
     pub(crate) spec: SessionSpec,
     turn: Mutex<Turn>,
+    instructions: Mutex<Arc<Instructions>>,
     /// Calls that were given up by the agent while they were being answered.
     given_up: Mutex<HashSet<String>>,
 }
@@ -61,6 +63,7 @@ impl Desk {
                 name: Uuid::new_v4().to_string(),
                 reports: None,
             }),
+            instructions: Mutex::default(),
             given_up: Mutex::default(),
         }
     }
@@ -86,6 +89,18 @@ impl Desk {
         };
         // Request ids start over with the next agent process, so old ones must not linger.
         lock(&self.given_up).clear();
+    }
+
+    /// What the agent knows of the project's instructions in its present context. A call keeps to
+    /// the one it began with.
+    pub(crate) fn instructions(&self) -> Arc<Instructions> {
+        Arc::clone(&lock(&self.instructions))
+    }
+
+    /// For an agent that knows nothing yet.
+    pub(crate) fn begin_instructions(&self) -> Arc<Instructions> {
+        *lock(&self.instructions) = Arc::default();
+        self.instructions()
     }
 
     pub(crate) fn give_up(&self, request: String) {
