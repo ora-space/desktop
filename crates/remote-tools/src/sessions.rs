@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use ora_domain::{RemoteConnectionId, SessionId};
 use ora_remote_operations::Owner;
-use ora_remote_protocol::RemotePath;
+use ora_remote_protocol::{OperationId, RemotePath};
 use ora_utils::hash::sha256_hex;
 use uuid::Uuid;
 
@@ -48,6 +48,8 @@ pub(crate) struct Desk {
     instructions: Mutex<Arc<Instructions>>,
     /// Calls that were given up by the agent while they were being answered.
     given_up: Mutex<HashSet<String>>,
+    /// See [`ToolServer::handed_over`](crate::ToolServer::handed_over).
+    handed_over: Mutex<HashSet<OperationId>>,
     /// The present agent has connected to the tools.
     is_reached: AtomicBool,
     /// It had not when its latest turn was over.
@@ -70,6 +72,7 @@ impl Desk {
             }),
             instructions: Mutex::default(),
             given_up: Mutex::default(),
+            handed_over: Mutex::default(),
             is_reached: AtomicBool::new(false),
             is_missed: AtomicBool::new(false),
         }
@@ -125,6 +128,15 @@ impl Desk {
     pub(crate) fn begin_instructions(&self) -> Arc<Instructions> {
         *lock(&self.instructions) = Arc::default();
         self.instructions()
+    }
+
+    /// The agent has got the number of a command and no longer waits for it.
+    pub(crate) fn hand_over(&self, operation: OperationId) {
+        lock(&self.handed_over).insert(operation);
+    }
+
+    pub(crate) fn handed_over(&self) -> HashSet<OperationId> {
+        lock(&self.handed_over).clone()
     }
 
     pub(crate) fn give_up(&self, request: String) {

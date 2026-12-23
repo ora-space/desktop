@@ -88,7 +88,10 @@ function ended(at: number): LoadSessionEvent {
 }
 
 /** Opens the session of a project on a server that has one recorded turn with a running command. */
-async function openSession(overrides: TestHandlers = {}) {
+async function openSession(
+  overrides: TestHandlers = {},
+  resolveWorkspaceCwd?: (workspaceId: string) => Promise<string>,
+) {
   const state = {
     ...createWorkspaceMemory(),
     ...createSessionMemory(),
@@ -147,6 +150,14 @@ async function openSession(overrides: TestHandlers = {}) {
     ...overrides,
   });
   const chatStore = createChatStore(client.session);
+  const stub = createStubPlatform();
+  const platform = {
+    ...stub,
+    locationActions: {
+      ...stub.locationActions,
+      ...(resolveWorkspaceCwd && { resolveWorkspaceCwd }),
+    },
+  };
   const queryClient = createTestQueryClient();
   const Wrapper = createHookWrapper(client, queryClient, chatStore);
   useWorkspaceSelectionStore
@@ -155,7 +166,7 @@ async function openSession(overrides: TestHandlers = {}) {
   const { container } = render(
     <Wrapper>
       <AppI18nProvider>
-        <PlatformProvider adapter={createStubPlatform()}>
+        <PlatformProvider adapter={platform}>
           <TooltipProvider>
             <WorkspaceView userName="Eric" />
           </TooltipProvider>
@@ -250,7 +261,10 @@ it("says what does not work on a server that is connected", async () => {
   session.memory.answer = {
     ...session.memory.answer,
     checkProblem: "disk error",
-    instructionsProblem: "permission denied",
+    instructionsProblem: {
+      kind: "permissionDenied",
+      path: "/srv/app/AGENTS.md",
+    },
     toolsMissed: true,
   };
   await session.announce();
@@ -259,7 +273,7 @@ it("says what does not work on a server that is connected", async () => {
   );
   expect(
     screen.getByText(/读不到“server-b”上项目的 AGENTS.md/),
-  ).toHaveTextContent("permission denied");
+  ).toHaveTextContent("没有权限读取 /srv/app/AGENTS.md");
   expect(screen.getByText(/Agent 没有连上 Ora 的工具/)).toHaveTextContent(
     "server-b",
   );
@@ -421,6 +435,50 @@ it("lets the user end what a command left behind, one uncertain process at a tim
   );
 });
 
+it("counts a command that the lost connection took from the agent, and confirms neither it nor its card", async () => {
+  const session = await openSession();
+  const command = serverCommand({
+    subject: {
+      kind: "command",
+      command: "make test",
+      directory: "/srv/app",
+      background: false,
+    },
+    createdAt: Date.now(),
+  });
+  session.memory.answer = { ...session.memory.answer, operations: [command] };
+  await session.announce();
+  const card = () => screen.getByText("make test").closest("button, div");
+  await waitFor(() => expect(screen.queryByLabelText(/仍在运行/)).toBeNull());
+  expect(screen.queryByText(/状态未确认/)).toBeNull();
+
+  session.memory.answer = {
+    ...session.memory.answer,
+    handedOver: [command.id],
+  };
+  session.remote.connections = [
+    serverConnection({ state: { kind: "disconnected" } }),
+  ];
+  await session.announce();
+  expect(await screen.findByLabelText("1 个仍在运行")).toBeVisible();
+  expect(screen.getByRole("button", { name: /后台任务/ })).toHaveTextContent(
+    "状态未确认",
+  );
+  expect(card()).toHaveTextContent("状态未确认");
+
+  session.remote.connections = [serverConnection()];
+  await session.announce();
+  await waitFor(() => expect(screen.queryByText(/状态未确认/)).toBeNull());
+  expect(screen.getByLabelText("1 个仍在运行")).toBeVisible();
+});
+
+it("never asks this computer for the directory of a project on a server", async () => {
+  const resolve = vi.fn(async () => "/ws/project");
+  const session = await openSession({}, resolve);
+  await session.announce();
+  expect(resolve).not.toHaveBeenCalled();
+});
+
 it("keeps the list while the server is away, and stops a command later", async () => {
   const user = userEvent.setup();
   const session = await openSession();
@@ -432,6 +490,7 @@ it("keeps the list while the server is away, and stops a command later", async (
   await user.click(await screen.findByRole("button", { name: /后台任务/ }));
   const panel = await screen.findByRole("region", { name: "后台任务" });
   expect(within(panel).getByText(/下面是断开前的状态/)).toBeVisible();
+  expect(within(panel).getByText(/^仍在运行 · .*状态未确认/)).toBeVisible();
   expect(screen.getByLabelText("1 个仍在运行")).toBeVisible();
 
   await user.click(within(panel).getByRole("button", { name: "停止" }));

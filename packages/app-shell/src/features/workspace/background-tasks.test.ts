@@ -18,6 +18,7 @@ it("lists what outlived its call, the running ones first", () => {
     endedCommand({ id: "ended", createdAt: 1000 }),
     serverCommand({ id: "running", createdAt: 2000 }),
     serverCommand({ id: "short", subject: FOREGROUND, createdAt: at - 5000 }),
+    serverCommand({ id: "early", subject: FOREGROUND, createdAt: at - 4000 }),
     serverCommand({ id: "long", subject: FOREGROUND, createdAt: at - 45_000 }),
     endedCommand({ id: "over", subject: FOREGROUND, createdAt: 1000 }),
     endedCommand({
@@ -34,8 +35,9 @@ it("lists what outlived its call, the running ones first", () => {
     }),
     serverCommand({ id: "edit", subject: { kind: "edit", path: "/a" } }),
   ];
-  const { running, ended } = backgroundTasks(operations, at);
+  const { running, ended } = backgroundTasks(operations, ["early"], at);
   expect(running.map((task) => task.id)).toEqual([
+    "early",
     "long",
     "running",
     "left-something",

@@ -2,10 +2,12 @@
 
 use ora_contracts::{
     AppEvent, ContinueRemoteSessionRequest, ContinueRemoteSessionResponse,
-    ListRemoteOperationsRequest, ListRemoteOperationsResponse,
+    ListRemoteOperationsRequest, ListRemoteOperationsResponse, RemoteInstructionsProblem,
 };
 use ora_domain::{RemoteConnectionId, SessionId};
 use ora_remote_operations::{Availability, OperationEvent};
+use ora_remote_protocol::ErrorCode;
+use ora_remote_tools::InstructionsProblem;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::follow_up::Usable;
@@ -114,11 +116,12 @@ impl RemoteAgents {
             .list(&session)
             .await
             .map_err(|error| BackendError::internal("remote operations are unreadable", error))?;
-        let served = || self.0.server.get()?.connection(&session);
+        let server = self.0.server.get();
+        let served = || server?.connection(&session);
         let connection = operations
             .first()
             .map(|operation| operation.connection.clone());
-        let (server, check_problem) = match connection.or_else(served) {
+        let (saved, check_problem) = match connection.or_else(served) {
             Some(id) => {
                 let problem = match connections.operations().availability(&id) {
                     Availability::CheckFailing(problem) => Some(problem),
@@ -130,25 +133,23 @@ impl RemoteAgents {
             }
             None => (None, None),
         };
-        let server = server.map(|connection| connection.name);
+        let handed_over = server.map(|server| server.handed_over(&session));
+        let handed_over = handed_over.unwrap_or_default();
+        let mut handed_over: Vec<_> = handed_over.iter().map(ToString::to_string).collect();
+        handed_over.sort_unstable();
         Ok(ListRemoteOperationsResponse {
-            server,
+            server: saved.map(|connection| connection.name),
             untold_unknown: operations
                 .iter()
                 .filter(|operation| operation.is_unknown() && !operation.told)
                 .map(|operation| operation.id.to_string())
                 .collect(),
             check_problem,
-            instructions_problem: self
-                .0
-                .server
-                .get()
-                .and_then(|server| server.instructions_problem(&session)),
-            tools_missed: self
-                .0
-                .server
-                .get()
-                .is_some_and(|server| server.is_missed(&session)),
+            instructions_problem: server
+                .and_then(|server| server.instructions_problem(&session))
+                .map(problem_view),
+            tools_missed: server.is_some_and(|server| server.is_missed(&session)),
+            handed_over,
             waits_for_user: follow_ups.waits_for_user(&session, &operations).await,
             operations: operations.iter().map(operation_view).collect(),
         })
@@ -163,6 +164,25 @@ impl RemoteAgents {
         let session = SessionId::new(&request.session_id);
         follow_ups.go_on(&session).await?;
         Ok(ContinueRemoteSessionResponse {})
+    }
+}
+
+fn problem_view(problem: InstructionsProblem) -> RemoteInstructionsProblem {
+    match problem {
+        InstructionsProblem::Unreachable => RemoteInstructionsProblem::Unreachable,
+        InstructionsProblem::ConnectionLost => RemoteInstructionsProblem::ConnectionLost,
+        InstructionsProblem::TimedOut => RemoteInstructionsProblem::TimedOut,
+        InstructionsProblem::File { file, error } => {
+            let path = file.as_str().to_owned();
+            match error.code {
+                ErrorCode::PermissionDenied => RemoteInstructionsProblem::PermissionDenied { path },
+                ErrorCode::NotText => RemoteInstructionsProblem::NotText { path },
+                _ => RemoteInstructionsProblem::Failed {
+                    detail: format!("{path}: {}", error.message),
+                },
+            }
+        }
+        InstructionsProblem::Failed(detail) => RemoteInstructionsProblem::Failed { detail },
     }
 }
 

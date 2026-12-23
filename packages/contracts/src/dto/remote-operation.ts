@@ -27,7 +27,7 @@ export type ListRemoteOperationsResponse = {
    * Why the project's instructions for agents could not be read. Ora tries again with the next
    * file the agent reads or changes.
    */
-  instructionsProblem: string | null;
+  instructionsProblem: RemoteInstructionsProblem | null;
   /**
    * The agent has done a turn without ever connecting to the tools for the server. It cannot do
    * anything there.
@@ -37,6 +37,11 @@ export type ListRemoteOperationsResponse = {
    * Everything the session's agent has started, the oldest first.
    */
   operations: Array<RemoteOperation>;
+  /**
+   * Commands whose call was answered before they had ended, so that the agent went on without
+   * them. This is not kept when Ora ends.
+   */
+  handedOver: Array<string>;
   /**
    * The agent has results to get but does not go on until the user writes or says so.
    */
@@ -92,6 +97,17 @@ export type RemoteCommandEnd = { "kind": "code"; "value": number } | {
   "kind": "signal";
   "value": number;
 };
+
+/**
+ * Why the project's instructions for agents could not be read.
+ */
+export type RemoteInstructionsProblem =
+  | { "kind": "unreachable" }
+  | { "kind": "connectionLost" }
+  | { "kind": "timedOut" }
+  | { "kind": "permissionDenied"; path: string }
+  | { "kind": "notText"; path: string }
+  | { "kind": "failed"; detail: string };
 
 /**
  * A call that was not carried out.

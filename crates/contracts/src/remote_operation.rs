@@ -250,6 +250,30 @@ pub struct ListRemoteOperationsRequest {
     pub session_id: String,
 }
 
+/// Why the project's instructions for agents could not be read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "remote-operation.ts")]
+pub enum RemoteInstructionsProblem {
+    Unreachable,
+    ConnectionLost,
+    TimedOut,
+    PermissionDenied {
+        path: String,
+    },
+    NotText {
+        path: String,
+    },
+    /// Anything else, in the words of the server.
+    Failed {
+        detail: String,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "remote-operation.ts")]
@@ -263,12 +287,15 @@ pub struct ListRemoteOperationsResponse {
     pub check_problem: Option<String>,
     /// Why the project's instructions for agents could not be read. Ora tries again with the next
     /// file the agent reads or changes.
-    pub instructions_problem: Option<String>,
+    pub instructions_problem: Option<RemoteInstructionsProblem>,
     /// The agent has done a turn without ever connecting to the tools for the server. It cannot do
     /// anything there.
     pub tools_missed: bool,
     /// Everything the session's agent has started, the oldest first.
     pub operations: Vec<RemoteOperation>,
+    /// Commands whose call was answered before they had ended, so that the agent went on without
+    /// them. This is not kept when Ora ends.
+    pub handed_over: Vec<String>,
     /// The agent has results to get but does not go on until the user writes or says so.
     pub waits_for_user: bool,
 }
@@ -408,6 +435,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RemoteNewsTopic::export(config)?;
     RemoteMissedCall::export(config)?;
     ListRemoteOperationsRequest::export(config)?;
+    RemoteInstructionsProblem::export(config)?;
     ListRemoteOperationsResponse::export(config)?;
     ContinueRemoteSessionRequest::export(config)?;
     ContinueRemoteSessionResponse::export(config)?;

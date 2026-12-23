@@ -77,6 +77,9 @@ impl<S: Servers> Call<S> {
             .map_err(|error| wording::storage(&error))?
             .ok_or_else(|| wording::no_operation(id))?;
         self.reporter.know(&operation);
+        if operation.outcome().is_none() {
+            self.desk.hand_over(operation.id.clone());
+        }
         let shown = match &output {
             Output::Kept { stdout, stderr } => printed(stdout, stderr),
             Output::None | Output::Removed | Output::Unreachable(_) | Output::Failed(_) => {

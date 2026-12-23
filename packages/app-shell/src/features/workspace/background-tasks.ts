@@ -1,9 +1,14 @@
 import { createContext, useEffect, useState } from "react";
-import type { RemoteOperation } from "@ora/contracts";
+import type {
+  ListRemoteOperationsResponse,
+  RemoteOperation,
+} from "@ora/contracts";
+import type { RemoteWorkspace } from "../../state/hooks/use-remote-workspace";
 
 /**
- * How long a foreground command runs before the agent gets its number and goes on without it. Until
- * then it is part of the agent's turn and not in the background.
+ * How long a foreground command runs at most before the agent gets its number and goes on without
+ * it. Until then it is part of the agent's turn and not in the background. The host says which
+ * commands were handed over earlier, but no longer knows after a restart.
  */
 const FOREGROUND_LIMIT_MS = 45_000;
 
@@ -27,11 +32,13 @@ export interface BackgroundTasks {
 /** Picks the commands of a session that outlived the call which started them. */
 export function backgroundTasks(
   operations: RemoteOperation[],
+  handedOver: string[],
   now: number,
 ): BackgroundTasks {
   const tasks = operations.filter(({ subject, ...operation }) => {
     if (subject.kind !== "command") return false;
     if (subject.background || leftSomething(operation)) return true;
+    if (handedOver.includes(operation.id)) return true;
     const end = operation.finishedAt ?? now;
     return end - operation.createdAt >= FOREGROUND_LIMIT_MS;
   });
@@ -49,10 +56,13 @@ function leftSomething(
 }
 
 /** The background tasks as time goes by: a command that runs for long becomes one. */
-export function useBackgroundTasks(operations: RemoteOperation[]): {
+export function useBackgroundTasks(
+  work: ListRemoteOperationsResponse | undefined,
+): {
   tasks: BackgroundTasks;
   now: number;
 } {
+  const operations = work?.operations ?? [];
   const [now, setNow] = useState(() => Date.now());
   const isTicking = operations.some((operation) => operation.mayRun);
   useEffect(() => {
@@ -60,7 +70,23 @@ export function useBackgroundTasks(operations: RemoteOperation[]): {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [isTicking]);
-  return { tasks: backgroundTasks(operations, now), now };
+  return {
+    tasks: backgroundTasks(operations, work?.handedOver ?? [], now),
+    now,
+  };
+}
+
+/**
+ * Whether what is known about running commands may be out of date, because the server cannot be asked
+ * or Ora has not found out yet what became of them.
+ */
+export function isUnconfirmed(
+  { connection, isConnected }: RemoteWorkspace,
+  work: ListRemoteOperationsResponse | undefined,
+): boolean {
+  return (
+    (connection !== undefined && !isConnected) || work?.checkProblem != null
+  );
 }
 
 /** A duration for a list: `45s`, `3m 05s`, `2h 10m`. */

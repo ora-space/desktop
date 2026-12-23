@@ -1,6 +1,7 @@
 //! The MCP endpoint on the loopback interface: streamable HTTP without sessions of its own, one
 //! JSON answer per request.
 
+use std::collections::HashSet;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -13,6 +14,7 @@ use axum::{Json, Router};
 use ora_domain::{RemoteConnectionId, SessionId};
 use ora_logging::ora_warn;
 use ora_remote_operations::RemoteOperations;
+use ora_remote_protocol::OperationId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -22,7 +24,7 @@ use tokio::time::Instant;
 use crate::briefing::briefing;
 use crate::call::{Answer, Call};
 use crate::catalog::{SERVER_NAME, Tool};
-use crate::instructions::{LOOK_TIME, Room};
+use crate::instructions::{InstructionsProblem, LOOK_TIME, Room};
 use crate::news::{News, Occasion, Owed};
 use crate::report::{Reporter, Reports};
 use crate::sessions::{Desk, Endpoint, SessionSpec, Sessions};
@@ -109,6 +111,13 @@ impl<S: Servers> ToolServer<S> {
         desk.is_some_and(|desk| desk.is_missed())
     }
 
+    /// Commands of the session whose call was answered before they had ended, so that the agent
+    /// went on without them. Only those since Ora was started.
+    pub fn handed_over(&self, session: &SessionId) -> HashSet<OperationId> {
+        let desk = self.host.sessions.of(session);
+        desk.map(|desk| desk.handed_over()).unwrap_or_default()
+    }
+
     /// The connection a session works over, if it is served.
     pub fn connection(&self, session: &SessionId) -> Option<RemoteConnectionId> {
         let desk = self.host.sessions.of(session)?;
@@ -116,7 +125,7 @@ impl<S: Servers> ToolServer<S> {
     }
 
     /// Why the agent may lack instructions of the project, for the user.
-    pub fn instructions_problem(&self, session: &SessionId) -> Option<String> {
+    pub fn instructions_problem(&self, session: &SessionId) -> Option<InstructionsProblem> {
         self.host.sessions.of(session)?.instructions().problem()
     }
 

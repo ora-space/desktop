@@ -1,6 +1,7 @@
 //! The project's own instructions for agents: when they are sent, and what happens if they cannot
 //! be read.
 
+use ora_remote_tools::InstructionsProblem;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
@@ -170,8 +171,8 @@ async fn what_could_not_be_read_follows_with_the_next_file() -> TestResult {
         "{first}"
     );
     assert_eq!(
-        agent.server.instructions_problem(&session()).as_deref(),
-        Some("the server cannot be reached")
+        agent.server.instructions_problem(&session()),
+        Some(InstructionsProblem::Unreachable)
     );
 
     world.connect().await?;

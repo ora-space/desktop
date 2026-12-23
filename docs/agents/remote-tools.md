@@ -68,7 +68,7 @@ Agents look for instruction files on this computer only, so Ora reads `AGENTS.md
 - Looking for them never makes a call take longer than it may. What does not arrive in time follows with the next file.
 - Each is sent once per context, and again when it has changed, which is judged by size and time of modification.
 - Only files that really lie within the project are used. A long one is cut, and the text says so. Commands bring none; the introduction asks the Agent to look for `AGENTS.md` first.
-- A file that cannot be read is not taken for one that is missing: the Agent and the user are told why, and Ora tries again with the next file.
+- A file that cannot be read is not taken for one that is missing: the Agent and the user are told why, each in their own words, and Ora tries again with the next file.
 
 ## Cards in the chat
 
@@ -124,10 +124,11 @@ A turn of a server project has to be stopped with `cancelSessionPrompt`. Only cl
 
 A project on a server has a "Background tasks" button above the input box. It shows how many still run, and no number if none does. It opens a list in the side panel with the commands of the session:
 
-- Commands started in the background, foreground commands that ran for more than 45 seconds, and commands that left processes behind.
+- Commands started in the background, foreground commands the agent went on without, and commands that left processes behind. The agent goes on without a command after 45 seconds, or at once if the connection is lost.
 - One that has ended or whose outcome is unknown still counts, and can be stopped, while processes of it may run. Ended ones come last and do not count.
 - Choosing a command shows the end of its output below, read again every 2 seconds while it runs. Ora does not store output for this; without a connection it says that there is none to show.
 - Until the server confirms the end, a stopped command shows "Waiting to stop" and still counts. It can be stopped without a connection too: the wish is stored and carried out once the server is back.
+- While the server cannot be asked, or earlier operations are still unclear, list and count stay as they were. The button, the list and the cards in the chat then say "Not confirmed" next to what ran at last.
 - Processes that may not belong to the command do not end with it. The user picks them one by one.
 
 The list and the cards in the chat come from the same record of operations.

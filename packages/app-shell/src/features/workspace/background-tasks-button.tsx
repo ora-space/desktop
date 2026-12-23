@@ -1,19 +1,21 @@
 import { useContext } from "react";
 import { useTranslation } from "react-i18next";
 import { IconTerminal2 } from "@tabler/icons-react";
-import type { RemoteOperation } from "@ora/contracts";
+import type { ListRemoteOperationsResponse } from "@ora/contracts";
 import { Button } from "@ora/ui";
+import { OperationsUnconfirmed } from "../chat/operation-notes";
 import { BackgroundTasksContext, useBackgroundTasks } from "./background-tasks";
 
 /** Opens the list of background tasks and tells how many still run while it is closed. */
 export function BackgroundTasksButton({
-  operations,
+  work,
 }: {
-  operations: RemoteOperation[];
+  work: ListRemoteOperationsResponse | undefined;
 }) {
   const { t } = useTranslation();
   const panel = useContext(BackgroundTasksContext);
-  const { tasks } = useBackgroundTasks(operations);
+  const isUnconfirmed = useContext(OperationsUnconfirmed);
+  const { tasks } = useBackgroundTasks(work);
   if (panel === null) return null;
   const count = tasks.running.length;
   return (
@@ -35,6 +37,7 @@ export function BackgroundTasksButton({
           {count}
         </span>
       )}
+      {count > 0 && isUnconfirmed && t("chat.remoteCall.unconfirmed")}
     </Button>
   );
 }

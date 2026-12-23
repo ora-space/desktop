@@ -2,6 +2,7 @@ import type * as acp from "@agentclientprotocol/sdk";
 import type { ChatTurn } from "@ora/chat";
 import type {
   Agent,
+  RemoteInstructionsProblem,
   RemoteOperation,
   Session,
   SessionHistoryNotice,
@@ -28,7 +29,8 @@ import {
 } from "../chat/session-usage-surface";
 import { withLatestOperations } from "../chat/latest-operations";
 import { useDiscoveredCommands } from "../chat/use-discovered-commands";
-import { BackgroundTasksContext } from "./background-tasks";
+import { OperationsUnconfirmed } from "../chat/operation-notes";
+import { BackgroundTasksContext, isUnconfirmed } from "./background-tasks";
 import { BackgroundTasksButton } from "./background-tasks-button";
 import { UnknownOutcomes } from "../chat/unknown-outcomes";
 import {
@@ -199,7 +201,7 @@ export function WorkspaceChatPane({
     remoteWork?.instructionsProblem &&
       t("chat.remoteInstructions.failing", {
         server: serverName,
-        problem: remoteWork.instructionsProblem,
+        problem: describeInstructionsProblem(remoteWork.instructionsProblem, t),
       }),
   ].filter((text) => typeof text === "string");
   const waitsForUser = remoteWork?.waitsForUser === true && !isResponding;
@@ -240,7 +242,7 @@ export function WorkspaceChatPane({
     directoryMissing: missingDirectory !== null,
   });
 
-  return (
+  const chat = (
     <ChatView
       allowDocuments
       sessionId={sessionId ?? undefined}
@@ -280,7 +282,7 @@ export function WorkspaceChatPane({
             ))}
             {waitsForUser && <RemoteResultsNotice sessionId={sessionId} />}
             <div className="flex justify-end">
-              <BackgroundTasksButton operations={remoteOperations} />
+              <BackgroundTasksButton work={remoteWork} />
             </div>
           </div>
         ) : undefined
@@ -312,4 +314,20 @@ export function WorkspaceChatPane({
       onRespondToPermission={onRespondToPermission}
     />
   );
+  return (
+    <OperationsUnconfirmed.Provider
+      value={remote !== null && isUnconfirmed(remote, remoteWork)}
+    >
+      {chat}
+    </OperationsUnconfirmed.Provider>
+  );
+}
+
+/** Says why the project's instructions were not read, in the user's language. */
+function describeInstructionsProblem(
+  problem: RemoteInstructionsProblem,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
+  const { kind, ...details } = problem;
+  return t(`chat.remoteInstructions.problem.${kind}`, details);
 }

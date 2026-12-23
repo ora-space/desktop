@@ -29,10 +29,11 @@ use ora_db::RepositoryPool;
 use ora_domain::{RemoteConnectionId, RemoteMissedCall, SessionId, WorkspaceId};
 use ora_logging::ora_warn;
 use ora_remote::{ConnectionStatus, HelperLink};
+use ora_remote_operations::Operation;
 use ora_remote_protocol::RemotePath;
 use ora_remote_tools::{
-    CallRefusal, CallReport, CallSubject, NewsItem, NewsTopic, Occasion, Owed, SERVER_NAME,
-    Servers, SessionSpec, Standing, Tool, ToolServer,
+    CallRefusal, CallReport, CallSubject, InstructionsProblem, NewsItem, NewsTopic, Occasion, Owed,
+    SERVER_NAME, Servers, SessionSpec, Standing, Tool, ToolServer,
 };
 use tokio::sync::OnceCell;
 
@@ -219,7 +220,7 @@ impl RemoteAgents {
     fn note_instructions(
         &self,
         session: &SessionId,
-        known: &Mutex<Option<String>>,
+        known: &Mutex<Option<InstructionsProblem>>,
         report: &CallReport,
     ) {
         let (Some(server), Some(_)) = (self.0.server.get(), &report.end) else {
@@ -229,6 +230,17 @@ impl RemoteAgents {
         let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
         if *known != problem {
             *known = problem;
+            self.tell_changed(session);
+        }
+    }
+
+    /// Tells the frontend when the agent goes on without a command. Nothing changes on record then.
+    fn note_handed_over(&self, session: &SessionId, report: &CallReport) {
+        let is_running = |operation: &Operation| operation.outcome().is_none();
+        if report.tool == Tool::Exec
+            && report.end.is_some()
+            && report.operation.as_ref().is_some_and(is_running)
+        {
             self.tell_changed(session);
         }
     }
@@ -338,6 +350,7 @@ impl HostTools for RemoteAgents {
             cards.show(&report);
             this.note(&of, &connection, &report);
             this.note_instructions(&of, &problem, &report);
+            this.note_handed_over(&of, &report);
         });
         if !server.begin_turn(session, turn.to_owned(), reports) {
             return None;

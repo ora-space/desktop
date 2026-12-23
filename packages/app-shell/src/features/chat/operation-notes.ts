@@ -7,6 +7,9 @@ export const OperationNavigation = createContext<
   ((operationId: string) => void) | null
 >(null);
 
+/** True while nobody can tell whether the commands that ran at last still do. */
+export const OperationsUnconfirmed = createContext(false);
+
 /** What is worth saying about an operation next to how far it got. */
 export function useOperationNotes(operation: RemoteOperation | null): string[] {
   const { t } = useTranslation();

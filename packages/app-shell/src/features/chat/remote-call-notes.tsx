@@ -1,9 +1,9 @@
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { IconDeviceLaptop, IconServer } from "@tabler/icons-react";
 import type { ChatToolCall } from "@ora/chat";
 import type { RemoteCall } from "@ora/contracts";
-import { useOperationNotes } from "./operation-notes";
+import { OperationsUnconfirmed, useOperationNotes } from "./operation-notes";
 import { isLocalCall, remoteCall } from "./remote-call";
 
 const NOTE_CLASS =
@@ -68,7 +68,10 @@ export function CallStatus({
 function useOutcomeNotes(call: RemoteCall | undefined): string[] {
   const { t } = useTranslation();
   const notes = useOperationNotes(call?.operation ?? null);
-  return call == null || call.refusal === null
-    ? notes
-    : [t(`chat.remoteCall.refusal.${call.refusal}`)];
+  const isUnconfirmed = useContext(OperationsUnconfirmed);
+  if (call != null && call.refusal !== null)
+    return [t(`chat.remoteCall.refusal.${call.refusal}`)];
+  return isUnconfirmed && call?.operation?.mayRun
+    ? [...notes, t("chat.remoteCall.unconfirmed")]
+    : notes;
 }

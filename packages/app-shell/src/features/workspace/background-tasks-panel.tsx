@@ -16,7 +16,11 @@ import {
 import type { RemoteWorkspace } from "../../state/hooks/use-remote-workspace";
 import { useOperationNotes } from "../chat/operation-notes";
 import { ConnectionStateLabel } from "../remote-connection/connection-text";
-import { formatDuration, useBackgroundTasks } from "./background-tasks";
+import {
+  formatDuration,
+  isUnconfirmed,
+  useBackgroundTasks,
+} from "./background-tasks";
 
 /** The commands a session runs on its server, with the output of the one that is chosen. */
 export function BackgroundTasksPanel({
@@ -33,10 +37,11 @@ export function BackgroundTasksPanel({
 }) {
   const { t } = useTranslation();
   const operations = useRemoteOperations(sessionId);
-  const { tasks, now } = useBackgroundTasks(operations.data?.operations ?? []);
+  const { tasks, now } = useBackgroundTasks(operations.data);
   const [chosen, setChosen] = useState<string | null>(null);
   const all = [...tasks.running, ...tasks.ended];
   const shown = all.find((task) => task.id === chosen);
+  const unconfirmed = isUnconfirmed(remote, operations.data);
   const server = operations.data?.server ?? remote.connection?.name ?? "";
   return (
     <section
@@ -69,6 +74,7 @@ export function BackgroundTasksPanel({
               now={now}
               isChosen={task.id === chosen}
               isConnected={remote.isConnected}
+              isUnconfirmed={unconfirmed}
               onChoose={() =>
                 setChosen((id) => (id === task.id ? null : task.id))
               }
@@ -95,6 +101,7 @@ function Task({
   now,
   isChosen,
   isConnected,
+  isUnconfirmed,
   onChoose,
   onLocate,
 }: {
@@ -103,6 +110,7 @@ function Task({
   now: number;
   isChosen: boolean;
   isConnected: boolean;
+  isUnconfirmed: boolean;
   onChoose: () => void;
   onLocate: () => void;
 }) {
@@ -142,6 +150,9 @@ function Task({
                 ? t("backgroundTasks.stopping")
                 : t(`chat.hostNotes.state.${task.state.kind}`),
               ...notes,
+              ...(isUnconfirmed && task.mayRun
+                ? [t("chat.remoteCall.unconfirmed")]
+                : []),
               server,
               formatDuration((task.finishedAt ?? now) - task.createdAt),
             ].join(" · ")}

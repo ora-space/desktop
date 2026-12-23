@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use ora_remote::{CallError, HelperLink};
 use ora_remote_protocol::{
-    ErrorCode, FileStatus, Method, NodeKind, ReadFile, ReadFrom, RemotePath, StatPaths,
+    ErrorCode, FileStatus, Method, NodeKind, ReadFile, ReadFrom, RemoteError, RemotePath, StatPaths,
 };
+use thiserror::Error;
 use tokio::time::Instant;
 
 use crate::output::{READ_LINES, TEXT_BYTES};
@@ -26,6 +27,26 @@ pub(crate) const LOOK_TIME: Duration = Duration::from_secs(10);
 const LEAST_BYTES: usize = 1024;
 const HEADING: &str = "Instructions of the project for agents, from its server. Follow them. \
      Where they differ, those closest to a file count for it.\n";
+
+/// Why instructions could not be read. The agent gets this text; for the user it is worded by the
+/// frontend.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum InstructionsProblem {
+    #[error("the server cannot be reached")]
+    Unreachable,
+    #[error("the connection was lost")]
+    ConnectionLost,
+    #[error("the server took too long to answer")]
+    TimedOut,
+    #[error("{file}: {}", error.message)]
+    File {
+        file: RemotePath,
+        error: RemoteError,
+    },
+    /// The server did not look for them, or its answer makes no sense.
+    #[error("{0}")]
+    Failed(String),
+}
 
 /// How much one message or answer can take.
 #[derive(Debug, Clone, Copy)]
@@ -73,7 +94,7 @@ pub(crate) struct Instructions {
     /// same text.
     known: Mutex<HashMap<RemotePath, Version>>,
     /// Why some of it could not be read at the last attempt.
-    problem: Mutex<Option<String>>,
+    problem: Mutex<Option<InstructionsProblem>>,
 }
 
 /// Instructions the agent did not know yet.
@@ -86,7 +107,7 @@ pub(crate) struct Found {
 }
 
 impl Instructions {
-    pub(crate) fn problem(&self) -> Option<String> {
+    pub(crate) fn problem(&self) -> Option<InstructionsProblem> {
         lock(&self.problem).clone()
     }
 
@@ -116,7 +137,7 @@ impl Instructions {
             paths: places.clone(),
             within: Some(project.clone()),
         };
-        let statuses = match ask(link, &request, deadline).await {
+        let statuses = match ask(link, &request, /*file*/ None, deadline).await {
             Ok(reply) => reply.statuses,
             Err(why) => {
                 problem = Some(why);
@@ -132,7 +153,7 @@ impl Instructions {
                 FileStatus::Found(_) => continue,
                 FileStatus::Failed(error) if is_absent(error.code) => continue,
                 FileStatus::Failed(error) => {
-                    problem = Some(format!("{place}: {}", error.message));
+                    problem = Some(InstructionsProblem::File { file: place, error });
                     continue;
                 }
             };
@@ -154,11 +175,11 @@ impl Instructions {
                     max_lines: u32::try_from(room.lines).unwrap_or(READ_LINES),
                     max_bytes: u32::try_from(room.bytes).unwrap_or(TEXT_BYTES),
                 };
-                let slice = match ask(link, &request, deadline).await {
+                let slice = match ask(link, &request, Some(&place), deadline).await {
                     Ok(slice) => slice,
                     Err(why) => {
                         self.forget(std::slice::from_ref(&place));
-                        problem = Some(format!("{place}: {why}"));
+                        problem = Some(why);
                         continue;
                     }
                 };
@@ -219,20 +240,28 @@ fn is_absent(code: ErrorCode) -> bool {
     )
 }
 
+/// `file` is what the question is about, unless it is about several.
 async fn ask<M: Method>(
     link: Option<&HelperLink>,
     question: &M,
+    file: Option<&RemotePath>,
     deadline: Instant,
-) -> Result<M::Reply, String> {
-    let link = link.ok_or_else(|| "the server cannot be reached".to_owned())?;
+) -> Result<M::Reply, InstructionsProblem> {
+    let link = link.ok_or(InstructionsProblem::Unreachable)?;
     match tokio::time::timeout_at(deadline, link.call(question)).await {
         Ok(Ok(reply)) => Ok(reply),
-        Ok(Err(CallError::Remote(error))) => Err(error.message),
+        Ok(Err(CallError::Remote(error))) => Err(match file {
+            Some(file) => InstructionsProblem::File {
+                file: file.clone(),
+                error,
+            },
+            None => InstructionsProblem::Failed(error.message),
+        }),
         Ok(Err(CallError::NotSent(_) | CallError::Lost)) => {
-            Err("the connection was lost".to_owned())
+            Err(InstructionsProblem::ConnectionLost)
         }
-        Ok(Err(CallError::UnreadableReply(detail))) => Err(detail),
-        Err(_) => Err("the server took too long to answer".to_owned()),
+        Ok(Err(CallError::UnreadableReply(detail))) => Err(InstructionsProblem::Failed(detail)),
+        Err(_) => Err(InstructionsProblem::TimedOut),
     }
 }
 

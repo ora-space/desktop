@@ -28,6 +28,7 @@ use ora_domain::RemoteConnectionId;
 use ora_remote::HelperLink;
 
 pub use catalog::{SERVER_NAME, Tool};
+pub use instructions::InstructionsProblem;
 pub use news::{MissedCall, News, NewsItem, NewsTopic, Occasion, Owed};
 pub use report::{CallEnd, CallId, CallRefusal, CallReport, CallSubject, Reports};
 pub use server::ToolServer;

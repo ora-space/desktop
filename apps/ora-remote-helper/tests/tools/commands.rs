@@ -1,6 +1,7 @@
 //! Running commands, waiting for them and stopping them.
 
 use ora_remote::{ConnectionState, ConnectionStatus, LoginDemand};
+use ora_remote_operations::{Operation, OperationState};
 use ora_remote_protocol::OperationId;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -132,6 +133,49 @@ async fn processes_left_behind_are_listed() -> TestResult {
         .call("remote_stop", json!({ "operation": id }))
         .await?;
     assert!(!text.contains("sleep 601"), "{text}");
+    Ok(())
+}
+
+/// The agent goes on without a command as soon as it has the number, however early that is.
+#[tokio::test]
+async fn a_command_is_handed_over_when_its_call_ends_first() -> TestResult {
+    let mut world = World::connected().await?;
+    let agent = Agent::of(&world).await?;
+    agent.exec("echo quick").await?;
+    assert!(agent.server.handed_over(&session()).is_empty());
+    let run = async {
+        Ok(agent
+            .call("remote_exec", json!({ "command": "sleep 600" }))
+            .await?
+            .0)
+    };
+    let leave = async {
+        let is_started = |operation: &Operation| operation.state == OperationState::Started;
+        while !world
+            .operations
+            .list(&session())
+            .await?
+            .iter()
+            .any(is_started)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(agent.server.handed_over(&session()).is_empty());
+        world.go_offline().await
+    };
+    let (text, ()) = tokio::try_join!(run, leave)?;
+    let id = operation(&text)?;
+    let number = OperationId::new(&id)?;
+    assert_eq!(
+        agent.server.handed_over(&session()),
+        [number.clone()].into()
+    );
+
+    world.connect().await?;
+    agent
+        .call("remote_stop", json!({ "operation": id }))
+        .await?;
+    assert_eq!(agent.server.handed_over(&session()), [number].into());
     Ok(())
 }
 

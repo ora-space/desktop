@@ -89,6 +89,7 @@ export const chatTranslations = {
     "chat.remoteCall.leftProcesses_one": "留下 {{count}} 个仍在运行的进程",
     "chat.remoteCall.leftProcesses_other": "留下 {{count}} 个仍在运行的进程",
     "chat.remoteCall.mayRun": "可能仍在运行",
+    "chat.remoteCall.unconfirmed": "状态未确认",
     "chat.remoteCall.stopped.requested": "已按要求停止",
     "chat.remoteCall.stopped.timedOut": "超时，已停止",
     "chat.remoteCall.stopped.connectionUnused": "太久没有连接，已停止",
@@ -124,6 +125,12 @@ export const chatTranslations = {
       "Agent 没有连上 Ora 的工具，不能读写“{{server}}”上的文件，也不能在那里运行命令。请停止会话后重新发消息；如果仍然这样，检查代理设置是否拦截了对本机 127.0.0.1 的访问。",
     "chat.remoteInstructions.failing":
       "读不到“{{server}}”上项目的 AGENTS.md：{{problem}}。Agent 暂时不知道其中的规则，下次读取或修改文件时 Ora 会再试。",
+    "chat.remoteInstructions.problem.unreachable": "现在连不上服务器",
+    "chat.remoteInstructions.problem.connectionLost": "读取时连接断开了",
+    "chat.remoteInstructions.problem.timedOut": "服务器太久没有回应",
+    "chat.remoteInstructions.problem.permissionDenied": "没有权限读取 {{path}}",
+    "chat.remoteInstructions.problem.notText": "{{path}} 不是 UTF-8 文本",
+    "chat.remoteInstructions.problem.failed": "服务器报告了错误（{{detail}}）",
     "chat.unknownOutcomes.title_one":
       "“{{server}}”上有 {{count}} 个操作结果未知",
     "chat.unknownOutcomes.title_other":
@@ -660,6 +667,7 @@ export const chatTranslations = {
     "chat.remoteCall.leftProcesses_one": "Left {{count}} process running",
     "chat.remoteCall.leftProcesses_other": "Left {{count}} processes running",
     "chat.remoteCall.mayRun": "May still be running",
+    "chat.remoteCall.unconfirmed": "Not confirmed",
     "chat.remoteCall.stopped.requested": "Stopped as asked",
     "chat.remoteCall.stopped.timedOut": "Stopped at its timeout",
     "chat.remoteCall.stopped.connectionUnused":
@@ -702,6 +710,17 @@ export const chatTranslations = {
       'The agent has not connected to Ora\'s tools, so it cannot read or change files on "{{server}}" or run commands there. Stop the session and send your message again. If this stays, check whether a proxy setting catches requests to 127.0.0.1 on this computer.',
     "chat.remoteInstructions.failing":
       'The project\'s AGENTS.md on "{{server}}" could not be read: {{problem}}. The agent does not know its rules for now. Ora tries again when the agent next reads or changes a file.',
+    "chat.remoteInstructions.problem.unreachable":
+      "the server cannot be reached now",
+    "chat.remoteInstructions.problem.connectionLost":
+      "the connection was lost while reading",
+    "chat.remoteInstructions.problem.timedOut":
+      "the server took too long to answer",
+    "chat.remoteInstructions.problem.permissionDenied":
+      "no permission to read {{path}}",
+    "chat.remoteInstructions.problem.notText": "{{path}} is not UTF-8 text",
+    "chat.remoteInstructions.problem.failed":
+      "the server reported an error ({{detail}})",
     "chat.unknownOutcomes.title_one":
       'The outcome of {{count}} operation on "{{server}}" is unknown',
     "chat.unknownOutcomes.title_other":
