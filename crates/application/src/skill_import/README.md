@@ -14,8 +14,9 @@ from one folder tree or one supported archive (`.zip`, `.skill`, `.tar.gz`, `.tg
   An existing row whose package is missing is `ready`: importing the same name restores that
   row instead of asking for a conflict decision. When an existing same-name package cannot be read,
   that candidate is `unreadable` with the `existing_package_unreadable` reason while the other
-  candidates still preview. A leftover package with no catalog row is replaced through a journaled
-  swap: the user is claiming that name, and a failed persist restores the original leftover.
+  candidates still preview; it stays `unreadable` even when the name also matches installed
+  plugins. A leftover package with no catalog row is replaced through a journaled swap: the user
+  is claiming that name, and a failed persist restores the original leftover.
 - Commit (`commit`) validates that every conflict candidate has a decision, freezes the decisions,
   and starts a detached background task that processes candidates in stable source-path order.
   Each skill is staged under the formal skills root and promoted atomically with its database

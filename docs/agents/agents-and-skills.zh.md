@@ -33,7 +33,7 @@ SQLite 与文件系统之间的原子性来自日志和启动恢复，而不是�
 Skill 导入是一个两阶段会话，来源是一个文件夹树或一个归档（`.zip`、`.skill`、`.tar.gz`、`.tgz`）：
 
 1. `prepareSkillImport` 接收系统选择器选中的本地路径（由 Desktop 读取文件，所以最多 200 MiB 的内容从不经过 IPC），在操作系统临时目录中物化一个经过校验的快照，找出互不重叠的 `SKILL.md` 边界并解析每个 manifest。它从不改动正式存储。
-2. `getSkillImport` 预览每个候选：`ready`、`conflict`（与可用的本地 Skill 同名，提供 `skip` 或 `overwrite`）、`plugin_conflict`（仅与已安装插件同名，提供 `skip`、`import_local` 或 `rename`）、`invalid`，或 `unreadable`（同名包无法读取，附上原因，其余候选照常预览）。预检逐个返回同名插件的目录内容摘要匹配结果，推荐跳过插件同名项；同时与本地和插件同名的候选仅属于本地冲突区。
+2. `getSkillImport` 预览每个候选：`ready`、`conflict`（与可用的本地 Skill 同名，提供 `skip` 或 `overwrite`）、`plugin_conflict`（仅与已安装插件同名，提供 `skip`、`import_local` 或 `rename`）、`invalid`，或 `unreadable`（同名包无法读取，附上原因，其余候选照常预览）。预检逐个返回同名插件的目录内容摘要匹配结果，推荐跳过插件同名项；同时与本地和插件同名的候选仅属于本地冲突区。同名本地包不可读的候选即使同时与已安装插件同名，也保持 `unreadable`；预览只列出这些插件名，不推荐跳过。
 3. `commitSkillImport` 要求每个冲突都有所属分区的决定，冻结这些决定后按稳定的路径顺序在后台导入。仅插件同名项的插件集合或摘要发生变化、原 `ready` 项出现同名插件，或重命名目标被占用时，该候选返回 `staleconflict`。`ready` 和重命名导入还会在本地目录写入的同一数据库写操作中校验插件名称占用，若此前检查后插件抢占名称则回滚已提升的文件。重命名会同步更新落盘的 `SKILL.md` 名称。每个 Skill 与它的行一起原子地提升，一个失败从不回滚其他 Skill；`unreadable` 候选以失败结束且不改动它的包。已接受的提交不能取消；用相同的决定重试会回放已存的结果。
 4. `cancelSkillImport` 结束尚未提交的会话。
 

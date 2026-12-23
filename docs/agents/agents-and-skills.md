@@ -100,6 +100,9 @@ Skill import is a two-phase session over one folder tree or one archive (`.zip`,
    package could not be read; the candidate carries a reason while the rest still preview). The
    preview reports the content digest comparison for each same-name plugin and recommends skipping
    plugin-only conflicts. Candidates matching both sources belong to the local conflict section.
+   A candidate whose same-name local package is unreadable stays `unreadable` even when the name
+   also matches installed plugins; the preview lists those plugin names without recommending a
+   skip.
 3. `commitSkillImport` requires a decision for every conflict in its own section, freezes the
    decisions and imports in the background in stable path order. Plugin-set or digest drift for
    plugin-only conflicts, newly installed same-name plugins for ready candidates, and occupied
