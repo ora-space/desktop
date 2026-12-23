@@ -487,8 +487,18 @@ fn commit_progress_skips_invalid_and_unreadable_candidates_in_mixed_batch() {
         "not valid front matter",
     )
     .unwrap();
-    write_manifest(&source, "conflict/SKILL.md", "conflict", "Imported conflict");
-    write_manifest(&source, "unreadable/SKILL.md", "unreadable", "Imported unreadable");
+    write_manifest(
+        &source,
+        "conflict/SKILL.md",
+        "conflict",
+        "Imported conflict",
+    );
+    write_manifest(
+        &source,
+        "unreadable/SKILL.md",
+        "unreadable",
+        "Imported unreadable",
+    );
     let storage = FilesystemSkillStorage::new(temp.path().join("atoms").join("skills"));
     storage.make_unreadable("unreadable");
     let publisher = RecordingProgressPublisher::default();
@@ -2411,6 +2421,87 @@ fn local_conflict_remains_in_local_partition_even_when_plugin_has_same_name() {
             .results[0]
             .status,
         ora_contracts::SkillImportResultStatus::Overwritten
+    );
+}
+
+#[test]
+fn unreadable_local_package_stays_unreadable_when_plugin_has_same_name() {
+    use ora_contracts::{SkillImportCandidateStatus, SkillImportResultStatus};
+
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    repository.push_skill("skill-1", "review", "Existing review", 100, 100);
+    seed_formal_skill(&temp, "review", "Existing review");
+    let plugin_root = seed_plugin_skill(&repository, &temp, "review", "review", "Plugin review");
+    let formal = temp.path().join("atoms").join("skills").join("review");
+    fs::write(formal.join("keep.txt"), "still here").unwrap();
+    let storage = FilesystemSkillStorage::new(temp.path().join("atoms").join("skills"));
+    storage.make_unreadable("review");
+    let source = temp.path().join("source");
+    write_manifest(&source, "alpha/SKILL.md", "alpha", "Alpha");
+    write_manifest(&source, "review/SKILL.md", "review", "Imported review");
+    let (service, _) =
+        test_service_with_storage(repository.clone(), &temp, storage, Duration::from_secs(30));
+
+    let prepared = prepare_folder(&service, &source);
+    let review = prepared
+        .candidates
+        .iter()
+        .find(|candidate| candidate.name == "review")
+        .unwrap();
+    assert_eq!(review.status, SkillImportCandidateStatus::Unreadable);
+    assert_eq!(
+        review.error_code.as_deref(),
+        Some("existing_package_unreadable")
+    );
+    assert!(review.existing_skill.is_none());
+    assert_eq!(review.plugin_matches.len(), 1);
+
+    // Plugin drift after preview must not reclassify the unreadable local candidate.
+    write_manifest(&plugin_root, "SKILL.md", "review", "Changed plugin");
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: prepared.session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &prepared.session_id);
+    assert_eq!(completed.progress.total, 1);
+    assert_eq!(completed.progress.processed, 1);
+    let result_by_name = |name: &str| {
+        completed
+            .progress
+            .results
+            .iter()
+            .find(|result| result.name == name)
+            .unwrap()
+    };
+    let review_result = result_by_name("review");
+    assert_eq!(review_result.status, SkillImportResultStatus::Failed);
+    assert_eq!(
+        review_result.error_code.as_deref(),
+        Some("existing_package_unreadable")
+    );
+    assert_eq!(
+        result_by_name("alpha").status,
+        SkillImportResultStatus::Imported
+    );
+    assert_eq!(
+        repository
+            .find_skill_by_name(&Namespace::local(), "review")
+            .unwrap()
+            .unwrap()
+            .description,
+        "Existing review"
+    );
+    assert!(
+        fs::read_to_string(formal.join("SKILL.md"))
+            .unwrap()
+            .contains("Existing review")
+    );
+    assert_eq!(
+        fs::read_to_string(formal.join("keep.txt")).unwrap(),
+        "still here"
     );
 }
 
