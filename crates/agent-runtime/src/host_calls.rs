@@ -23,23 +23,28 @@ pub struct HostCall {
     pub named_by_agent: bool,
     pub fields: ToolCallUpdateFields,
     pub meta: Meta,
+    /// The call is not over, and its end will be told even if that comes after the turn.
+    pub outlives_turn: bool,
 }
 
-/// Where the host puts what it learns about the calls of one turn. Anything that arrives after the
-/// turn is dropped.
+/// Where the host puts what it learns about the calls of one turn, also after that turn. What comes
+/// late is only recorded, and only for a call that was said to outlive its turn.
 #[derive(Debug, Clone)]
-pub struct HostCallSink(mpsc::UnboundedSender<HostCall>);
+pub struct HostCallSink {
+    turn: u64,
+    calls: mpsc::UnboundedSender<(u64, HostCall)>,
+}
 
 impl HostCallSink {
-    /// The sink of one turn and what comes out of it.
-    pub fn open() -> (Self, mpsc::UnboundedReceiver<HostCall>) {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        (Self(sender), receiver)
+    /// The sink of a first turn and what comes out of it, each with the number of its turn.
+    pub fn open() -> (Self, mpsc::UnboundedReceiver<(u64, HostCall)>) {
+        let (calls, incoming) = mpsc::unbounded_channel();
+        (Self { turn: 1, calls }, incoming)
     }
 
     /// Shows the call, or what has changed about it.
     pub fn show(&self, call: HostCall) {
-        let _ = self.0.send(call);
+        let _ = self.calls.send((self.turn, call));
     }
 }
 
@@ -51,12 +56,31 @@ pub struct HostToolNames {
     pub other_tool_key: &'static str,
 }
 
+/// A fact and what to do with it.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Arrival {
+    /// To be shown in the running turn.
+    Current(HostCall),
+    /// Its turn is over.
+    Late(HostCall),
+}
+
+impl Arrival {
+    pub(crate) fn into_call(self) -> HostCall {
+        match self {
+            Self::Current(call) | Self::Late(call) => call,
+        }
+    }
+}
+
 /// The calls of one session, merged from both sides.
-#[derive(Default)]
 pub(crate) struct HostCalls {
     /// `None` in a session without tools of the host: its messages are left alone.
     names: Option<HostToolNames>,
-    incoming: Option<mpsc::UnboundedReceiver<HostCall>>,
+    /// The sink of the latest turn. It also keeps the channel open.
+    sink: HostCallSink,
+    incoming: mpsc::UnboundedReceiver<(u64, HostCall)>,
+    is_in_turn: bool,
     /// Calls of this turn whose facts come from the host.
     owned: HashSet<ToolCallId>,
     /// What this turn's messages of the agent said about each call.
@@ -73,15 +97,35 @@ struct Reported {
     is_marked: bool,
 }
 
+impl Default for HostCalls {
+    fn default() -> Self {
+        let (sink, incoming) = HostCallSink::open();
+        Self {
+            names: None,
+            sink,
+            incoming,
+            is_in_turn: false,
+            owned: HashSet::new(),
+            reported: HashMap::new(),
+            ambiguous: false,
+        }
+    }
+}
+
 impl HostCalls {
     /// Opens the way for the calls of a new turn and settles what the last one left open.
     pub(crate) fn begin_turn(&mut self) -> HostCallSink {
         self.ambiguous |= self.owned.iter().any(|id| !self.reported.contains_key(id));
         self.owned.clear();
         self.reported.clear();
-        let (sink, incoming) = HostCallSink::open();
-        self.incoming = Some(incoming);
-        sink
+        self.sink.turn += 1;
+        self.is_in_turn = true;
+        self.sink.clone()
+    }
+
+    /// Whatever arrives from now on is late.
+    pub(crate) fn end_turn(&mut self) {
+        self.is_in_turn = false;
     }
 
     pub(crate) fn serve(&mut self, names: Option<HostToolNames>) {
@@ -89,20 +133,26 @@ impl HostCalls {
     }
 
     /// The next fact. Never returns when there is nobody who could send one.
-    pub(crate) async fn next(&mut self) -> HostCall {
-        if let Some(incoming) = &mut self.incoming
-            && let Some(call) = incoming.recv().await
-        {
-            return call;
+    pub(crate) async fn next(&mut self) -> Arrival {
+        match self.incoming.recv().await {
+            Some((turn, call)) => self.sort(turn, call),
+            // The channel stays open as long as its own sink is here.
+            None => std::future::pending().await,
         }
-        // Without this the closed channel would be ready for ever.
-        self.incoming = None;
-        std::future::pending().await
     }
 
     /// A fact that has already arrived.
-    pub(crate) fn ready(&mut self) -> Option<HostCall> {
-        self.incoming.as_mut()?.try_recv().ok()
+    pub(crate) fn ready(&mut self) -> Option<Arrival> {
+        let (turn, call) = self.incoming.try_recv().ok()?;
+        Some(self.sort(turn, call))
+    }
+
+    fn sort(&self, turn: u64, call: HostCall) -> Arrival {
+        if self.is_in_turn && turn == self.sink.turn {
+            Arrival::Current(call)
+        } else {
+            Arrival::Late(call)
+        }
     }
 
     /// Turns a fact into the update of the one card this call has.
@@ -112,6 +162,7 @@ impl HostCalls {
             named_by_agent,
             fields,
             meta,
+            outlives_turn: _,
         } = call;
         self.ambiguous |= !named_by_agent;
         if self.owned.insert(id.clone()) && !self.reported.contains_key(&id) {

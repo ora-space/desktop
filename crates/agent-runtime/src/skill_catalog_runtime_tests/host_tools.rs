@@ -19,6 +19,8 @@ struct RecordingTools {
     notes: Arc<Mutex<Vec<String>>>,
     /// Reported as soon as the next turn begins, before the agent says anything.
     calls: Arc<Mutex<Vec<HostCall>>>,
+    /// Where the calls of the latest turn are reported.
+    sink: Arc<Mutex<Option<HostCallSink>>>,
     /// Told with every message as long as there are any.
     news: Arc<Mutex<Vec<String>>>,
 }
@@ -81,6 +83,7 @@ impl HostTools for RecordingTools {
         for call in self.calls.lock().unwrap().drain(..) {
             sink.show(call);
         }
+        *self.sink.lock().unwrap() = Some(sink);
         Some(HostToolNames {
             names: &["host_read"],
             other_tool_key: "host/other",
@@ -331,6 +334,7 @@ async fn the_facts_of_the_host_replace_the_words_of_the_agent() {
             .title("/srv/a.txt".to_owned())
             .status(ToolCallStatus::Completed),
         meta: serde_json::from_value(json!({ "host/call": 1 })).unwrap(),
+        outlives_turn: false,
     });
     let words = |id: &str, title: &str| {
         [
@@ -372,6 +376,61 @@ async fn the_facts_of_the_host_replace_the_words_of_the_agent() {
         [json!("glob"), json!({ "host/other": true })]
     );
     assert!(!history.contains("output of call-1"));
+    running.scheduler.shutdown().await;
+}
+
+/// A call may go on after its turn. The conversation gets its end, whenever that comes, while
+/// another call without an end counts as done.
+#[tokio::test]
+async fn a_call_that_outlives_its_turn_is_recorded_to_its_end() {
+    let running = Running::start(MockAgentAttach::default()).await;
+    let session = running.session().await.unwrap();
+    let call = |id: &str, status, outlives_turn| HostCall {
+        id: id.to_owned().into(),
+        named_by_agent: true,
+        fields: ToolCallUpdateFields::new()
+            .title(id.to_owned())
+            .status(status),
+        meta: serde_json::from_value(json!({ "host/call": status })).unwrap(),
+        outlives_turn,
+    };
+    running.tools.calls.lock().unwrap().extend([
+        call("early", ToolCallStatus::InProgress, true),
+        call("later", ToolCallStatus::InProgress, true),
+        call("other", ToolCallStatus::InProgress, false),
+    ]);
+    send_prompt(&running.manager, &session, "go").await;
+    let sessions = running.directory.path().join("sessions");
+    let path = ora_history::history_path(&sessions, &session).unwrap();
+    // The last line about a call is what is known of it.
+    let states = || -> Vec<Value> {
+        let history = std::fs::read_to_string(&path).unwrap();
+        ["early", "later", "other"]
+            .iter()
+            .map(|id| {
+                let line = history
+                    .lines()
+                    .rfind(|line| line.contains(&format!("\"toolCallId\":\"{id}\"")));
+                find_card(&serde_json::from_str(line.unwrap()).unwrap()).unwrap()["status"].clone()
+            })
+            .collect()
+    };
+    assert_eq!(states(), ["in_progress", "in_progress", "completed"]);
+
+    let sink = running.tools.sink.lock().unwrap().clone().unwrap();
+    sink.show(call("early", ToolCallStatus::Completed, false));
+    sink.show(call("other", ToolCallStatus::Failed, false));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while states()[0] != "completed" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    send_prompt(&running.manager, &session, "and now").await;
+    sink.show(call("later", ToolCallStatus::Failed, false));
+    send_prompt(&running.manager, &session, "bye").await;
+    assert_eq!(states(), ["completed", "failed", "completed"]);
     running.scheduler.shutdown().await;
 }
 

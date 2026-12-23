@@ -4,7 +4,7 @@ use agent_client_protocol_schema::v1::{
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
-use super::{HostCall, HostCalls, HostToolNames};
+use super::{Arrival, HostCall, HostCalls, HostToolNames};
 
 const NAMES: HostToolNames = HostToolNames {
     names: &["remote_read"],
@@ -31,6 +31,7 @@ fn fact(id: &str, named_by_agent: bool, title: &str) -> HostCall {
             .title(title.to_owned())
             .status(ToolCallStatus::Completed),
         meta: meta(json!({ "host/call": title })),
+        outlives_turn: false,
     }
 }
 
@@ -177,16 +178,22 @@ fn other_sessions_are_left_alone() {
     }
 }
 
-/// Late facts belong to a turn that is over.
+/// Late facts belong to a turn that is over, whether or not another one has begun.
 #[tokio::test]
-async fn facts_after_the_turn_are_dropped() {
+async fn facts_after_their_turn_are_told_apart() {
     let mut calls = session();
+    let current = |title: &str| Arrival::Current(fact("call-1", true, title));
+    let late = |title: &str| Arrival::Late(fact("call-1", true, title));
     let first = calls.begin_turn();
-    first.show(fact("call-1", true, "a.txt"));
-    assert_eq!(calls.next().await, fact("call-1", true, "a.txt"));
+    first.show(fact("call-1", true, "in time"));
+    assert_eq!(calls.next().await, current("in time"));
+    calls.end_turn();
+    first.show(fact("call-1", true, "between turns"));
+    assert_eq!(calls.next().await, late("between turns"));
     let second = calls.begin_turn();
-    first.show(fact("call-1", true, "late"));
+    first.show(fact("call-1", true, "in the next turn"));
+    second.show(fact("call-1", true, "of the next turn"));
+    assert_eq!(calls.ready(), Some(late("in the next turn")));
+    assert_eq!(calls.ready(), Some(current("of the next turn")));
     assert_eq!(calls.ready(), None);
-    second.show(fact("call-2", true, "b.txt"));
-    assert_eq!(calls.ready(), Some(fact("call-2", true, "b.txt")));
 }

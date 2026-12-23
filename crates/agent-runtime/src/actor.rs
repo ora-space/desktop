@@ -79,9 +79,20 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             }
                             continue;
                         }
+                        arrival = self.host_tools.calls.next() => {
+                            self.record_late_call(arrival.into_call());
+                            continue;
+                        }
                     }
                 }
-                None => self.commands.recv().await,
+                None => tokio::select! {
+                    biased;
+                    command = self.commands.recv() => command,
+                    arrival = self.host_tools.calls.next() => {
+                        self.record_late_call(arrival.into_call());
+                        continue;
+                    }
+                },
             };
             let Some(command) = command else {
                 // The manager dropped this actor, which it only does when it is

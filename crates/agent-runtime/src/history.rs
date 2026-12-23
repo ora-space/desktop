@@ -3,6 +3,8 @@ use agent_client_protocol_schema::v1::ContentBlock;
 use agent_client_protocol_schema::v1::MessageId;
 use agent_client_protocol_schema::v1::SessionUpdate;
 use agent_client_protocol_schema::v1::StopReason;
+use agent_client_protocol_schema::v1::ToolCallId;
+use agent_client_protocol_schema::v1::ToolCallUpdate;
 use ora_domain::{AgentRef, HistoryState, Session, SessionId};
 use ora_history::{
     AgentSwitch, AssembledRecord, HistoryAssembler, HistoryClock, HistoryError, HistoryRecord,
@@ -185,12 +187,21 @@ impl<E: RuntimeEvents, C: HistoryClock> SessionRecorder<E, C> {
         outcome
     }
 
+    /// Keeps a call open whose end may come after its turn.
+    pub(super) fn outlive_turn(&mut self, tool_call_id: &ToolCallId) {
+        self.assembler.outlive_turn(tool_call_id);
+    }
+
+    /// Records what became known about a call after its turn.
+    pub(super) fn record_late_update(&mut self, update: &ToolCallUpdate) -> RecordOutcome {
+        let records = self.assembler.push_late_update(update);
+        self.append(&records)
+    }
+
     /// Freezes open tool timing before the ordinary turn-boundary flush.
     pub(super) fn finish_tool_timings(
         &mut self,
-        timings: impl IntoIterator<
-            Item = (agent_client_protocol_schema::v1::ToolCallId, ToolCallTiming),
-        >,
+        timings: impl IntoIterator<Item = (ToolCallId, ToolCallTiming)>,
     ) {
         for (tool_call_id, timing) in timings {
             self.assembler.update_tool_timing(&tool_call_id, timing);

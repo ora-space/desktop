@@ -1,7 +1,8 @@
 //! Admits a load of the session whose prompt is running.
 
 use super::*;
-use crate::host_calls::HostCall;
+use crate::host_calls::{Arrival, HostCall};
+use agent_client_protocol_schema::v1::ToolCallUpdate;
 
 /// Publish the live view only after the unmodified provider update has been recorded.
 /// A disconnected owner ends the turn, even if other views are still following.
@@ -29,14 +30,24 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// whatever else has arrived. An owner that is gone is noticed with the agent's next update.
     pub(super) fn show_host_calls(
         &mut self,
-        first: Option<HostCall>,
+        first: Option<Arrival>,
         channel: &SessionChannel,
         followers: &mut SessionFollowers,
         events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
         tool_timings: &mut ToolTimings,
     ) {
         let mut next = first.or_else(|| self.host_tools.calls.ready());
-        while let Some(call) = next {
+        while let Some(arrival) = next {
+            next = self.host_tools.calls.ready();
+            let call = match arrival {
+                Arrival::Current(call) => call,
+                Arrival::Late(call) => {
+                    self.record_late_call(call);
+                    continue;
+                }
+            };
+            let id = call.id.clone();
+            let outlives_turn = call.outlives_turn;
             let update = self.host_tools.calls.show(call);
             let timing = tool_timings.observe(&update);
             let outcome = match &timing {
@@ -44,9 +55,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 None => self.recorder.record_update(&update),
             };
             self.settle_record(outcome);
+            if outlives_turn {
+                self.recorder.outlive_turn(&id);
+            }
             forward_update(channel, followers, events, update, timing);
-            next = self.host_tools.calls.ready();
         }
+    }
+
+    /// Records what became known about a call after its turn. The host tells its clients itself,
+    /// since no stream shows that turn any more.
+    pub(crate) fn record_late_call(&mut self, call: HostCall) {
+        let update = ToolCallUpdate::new(call.id, call.fields).meta(call.meta);
+        let outcome = self.recorder.record_late_update(&update);
+        self.settle_record(outcome);
     }
 
     /// Extends the running prompt to one more view of its session.
