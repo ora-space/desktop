@@ -257,3 +257,25 @@ fn a_reused_process_number_is_not_killed() -> TestResult {
     innocent.wait()?;
     Ok(())
 }
+
+/// Asking again on the same stream must not mistake this helper for the previous one.
+#[test]
+fn a_helper_that_waited_in_vain_can_be_asked_again() -> TestResult {
+    let account = Account::new()?;
+    let previous = account.connect()?;
+    // The next helper does not know the previous one, and so cannot end it.
+    fs::remove_file(account.record("connection")?.join("helper.json"))?;
+    let next = account.spawn(&[(LIMITS, r#"{"takeover_ms": 200}"#)])?;
+    for _ in 0..2 {
+        assert_eq!(
+            next.call(&hello("connection", 0)?)?,
+            HelloReply::TakeoverBusy
+        );
+    }
+    previous.disconnect()?;
+    match next.call(&hello("connection", 0)?)? {
+        HelloReply::Ready(ready) => assert_eq!(ready.epoch, Epoch::new(4)),
+        other => return Err(format!("not ready: {other:?}").into()),
+    }
+    Ok(())
+}

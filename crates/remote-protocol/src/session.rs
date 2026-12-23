@@ -49,7 +49,8 @@ pub enum HelloReply {
     Ready(Box<Ready>),
     /// The two sides have no version in common. Nothing was touched on the server.
     Incompatible { supported: ProtocolRange },
-    /// The previous helper did not let go in time. This passes; Ora may connect again.
+    /// The previous helper did not let go in time. This passes; Ora may send [`Hello`] again on
+    /// this stream, or connect again.
     TakeoverBusy,
 }
 

@@ -104,6 +104,8 @@ pub fn take_over(
     let previous: Option<Holder> = read_json(&directory.join(HOLDER)).unwrap_or_default();
     if let Some(previous) = previous
         && previous.boot == holder.boot
+        // An earlier attempt on the same stream came this far.
+        && previous.process != holder.process
     {
         signal(previous.process, Signal::KILL).map_err(failed)?;
     }
