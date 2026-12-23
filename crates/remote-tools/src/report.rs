@@ -12,8 +12,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::call::Answer;
-use crate::catalog::Tool;
+use crate::catalog::{SKILL_ID_ARGUMENT, Tool};
 use crate::server::lock;
+use crate::skills::{SkillLoad, SkillLoadState};
 
 /// Where agents put the number of their tool call in the request's `_meta`. This is the only thing
 /// here that depends on the agent; one that sends none is served all the same.
@@ -29,6 +30,8 @@ pub struct CallReport {
     pub subject: CallSubject,
     /// The write or command the call has begun, or the earlier one it asked about.
     pub operation: Option<Operation>,
+    /// How far the loading of a skill got, for the tool that does it.
+    pub skill: Option<SkillLoad>,
     /// `None` while the call is going on.
     pub end: Option<CallEnd>,
 }
@@ -48,6 +51,7 @@ pub enum CallSubject {
     Search { pattern: String, path: String },
     Command { command: String, directory: String },
     Operation { id: String },
+    Skill { id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +108,10 @@ impl Reporter {
                 server,
                 subject: CallSubject::of(tool, project, &request["arguments"]),
                 operation: None,
+                skill: (tool == Tool::LoadSkill).then_some(SkillLoad {
+                    name: None,
+                    state: SkillLoadState::Loading,
+                }),
                 end: None,
             }),
             reports,
@@ -123,6 +131,10 @@ impl Reporter {
         lock(&self.report).operation = Some(operation.clone());
     }
 
+    pub(crate) fn know_skill(&self, skill: SkillLoad) {
+        lock(&self.report).skill = Some(skill);
+    }
+
     pub(crate) fn end(&self, answer: &Answer) {
         lock(&self.report).end = Some(CallEnd {
             is_error: answer.is_error,
@@ -133,7 +145,7 @@ impl Reporter {
         self.send();
     }
 
-    fn send(&self) {
+    pub(crate) fn send(&self) {
         if let Some(reports) = &self.reports {
             reports(lock(&self.report).clone());
         }
@@ -141,6 +153,20 @@ impl Reporter {
 }
 
 impl CallReport {
+    /// What the call was about, on one line. The user knows a skill by its name, the agent needs
+    /// its id.
+    pub fn summary(&self) -> String {
+        match (&self.subject, &self.skill) {
+            (
+                CallSubject::Skill { id },
+                Some(SkillLoad {
+                    name: Some(name), ..
+                }),
+            ) => format!("{name} ({SKILL_ID_ARGUMENT}: {id})"),
+            (subject, _) => subject.summary(),
+        }
+    }
+
     /// The same for every call of this tool about the same thing. Whoever repeats a call may well
     /// word it differently.
     pub fn key(&self) -> String {
@@ -148,7 +174,7 @@ impl CallReport {
             CallSubject::File { path } => [path, ""],
             CallSubject::Search { pattern, path } => [pattern, path.as_str()],
             CallSubject::Command { command, directory } => [command, directory.as_str()],
-            CallSubject::Operation { id } => [id, ""],
+            CallSubject::Operation { id } | CallSubject::Skill { id } => [id, ""],
         };
         sha256_hex(json!([self.tool.name(), parts]).to_string().as_bytes())
     }
@@ -168,13 +194,12 @@ impl CallId {
 }
 
 impl CallSubject {
-    /// What the call was about, on one line.
-    pub fn summary(&self) -> String {
+    fn summary(&self) -> String {
         match self {
             Self::File { path } => path.clone(),
             Self::Search { pattern, path } => format!("{} in {path}", first_line(pattern)),
             Self::Command { command, .. } => first_line(command),
-            Self::Operation { id } => id.clone(),
+            Self::Operation { id } | Self::Skill { id } => id.clone(),
         }
     }
 
@@ -199,6 +224,9 @@ impl CallSubject {
             },
             Tool::Wait | Tool::Stop => Self::Operation {
                 id: text("operation"),
+            },
+            Tool::LoadSkill => Self::Skill {
+                id: text(SKILL_ID_ARGUMENT),
             },
         }
     }
