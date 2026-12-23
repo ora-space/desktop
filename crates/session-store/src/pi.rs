@@ -20,6 +20,7 @@ use serde_json::Value;
 pub(super) use self::transcript::read_transcript;
 #[cfg(test)]
 pub(super) use self::transcript::read_transcript_with_hook;
+pub(crate) use self::transcript::{collect_transcript_session, parse_collected_transcript};
 use crate::fs_util::{is_real_dir, is_real_file};
 use crate::json::{CompleteLine, JsonlFile, parse_line};
 use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};

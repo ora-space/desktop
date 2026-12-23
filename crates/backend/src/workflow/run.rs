@@ -71,6 +71,8 @@ mod run_end_tests;
 mod scoped_ledger_round_tests;
 #[cfg(test)]
 mod scoped_recovery_cancel_tests;
+#[cfg(test)]
+mod scoped_verdict_gates_tests;
 pub(crate) mod script;
 #[cfg(test)]
 mod script_confirmation_tests;

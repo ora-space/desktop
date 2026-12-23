@@ -899,7 +899,7 @@ describe("native sessions formatting and layout", () => {
     expect(resumeSpy).not.toHaveBeenCalled();
     expect(
       screen.getByText(
-        /ownership is unverified and no resume command is offered/i,
+        /ownership could not be verified, so no resume command is offered/i,
       ),
     ).toBeInTheDocument();
   });
@@ -1882,7 +1882,7 @@ describe("native sessions formatting and layout", () => {
     ).toBeNull();
     expect(
       screen.queryByText(
-        /ownership is unverified and no resume command is offered/i,
+        /ownership could not be verified, so no resume command is offered/i,
       ),
     ).toBeNull();
     expect(screen.queryByText("Ora session")).toBeNull();

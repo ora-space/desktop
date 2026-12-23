@@ -8,9 +8,11 @@ use serde_json::Value;
 use super::find_session_file;
 use crate::json::{CompleteLine, JsonlFile, parse_line};
 use crate::timestamp::normalize_utc_rfc3339;
+use crate::transcript_budget::{SourceCandidate, TranscriptLimits};
+use crate::transcript_page::build_transcript_page;
 use crate::{
-    HARNESS_PI, MAX_TRANSCRIPT_FILE_BYTES, NativePart, NativeTranscript, NativeTranscriptEntry,
-    NativeUsage, ParsedTranscript, SessionStoreError, TranscriptRead,
+    HARNESS_PI, NativePart, NativeTranscriptEntry, NativeUsage, ParsedTranscript,
+    SessionStoreError, TranscriptRead,
 };
 
 /// One parsed tree node kept while reconstructing the active branch of a Pi session.
@@ -50,6 +52,46 @@ pub(crate) fn read_transcript_with_hook(
     )
 }
 
+/// Pre-read identity of one Pi session file (Pi sessions are always single-file).
+pub(crate) struct CollectedTranscript {
+    pub(crate) candidate: SourceCandidate,
+}
+
+/// Parsed result of one Pi session read plus the generation and source-byte charge.
+pub(crate) struct ParsedSession {
+    pub(crate) parsed: ParsedTranscript,
+    pub(crate) generation: String,
+    pub(crate) charge_bytes: u64,
+}
+
+/// Collects the Pi session file path and its `(path, len, mtime)` stamp before parsing.
+pub(crate) fn collect_transcript_session(
+    root: &Path,
+    native_session_id: &str,
+) -> Result<CollectedTranscript, SessionStoreError> {
+    let path = find_session_file(root, native_session_id)?;
+    Ok(CollectedTranscript {
+        candidate: SourceCandidate::from_path(&path)?,
+    })
+}
+
+/// Parses a pre-collected Pi session under the per-file tail-window limit and builds the
+/// generation token from the pre-read file stamp plus the active leaf id from this parse.
+pub(crate) fn parse_collected_transcript(
+    collected: &CollectedTranscript,
+    limits: TranscriptLimits,
+) -> Result<ParsedSession, SessionStoreError> {
+    let (parsed, leaf_id) =
+        parse_transcript_with_budget(&collected.candidate.path, limits.max_file_bytes, || {})?;
+    let generation = format!("pi:{}:{leaf_id}", collected.candidate.stamp());
+    let charge_bytes = collected.candidate.len.min(limits.max_file_bytes);
+    Ok(ParsedSession {
+        parsed,
+        generation,
+        charge_bytes,
+    })
+}
+
 /// Reads one transcript page with a hook between the generation stamp and parsing.
 fn read_transcript_inner(
     root: &Path,
@@ -58,36 +100,19 @@ fn read_transcript_inner(
     max_entries: usize,
     between_stamp_and_parse: impl FnOnce(),
 ) -> Result<TranscriptRead, SessionStoreError> {
-    let path = find_session_file(root, native_session_id)?;
-    // Stamp before parsing so a write landing during the read still changes the token the next
-    // page compares against (circus#1925); the active leaf id names the branch actually read.
-    let stamp = crate::file_stamp(&path)?;
+    let collected = collect_transcript_session(root, native_session_id)?;
     between_stamp_and_parse();
-    let (parsed, leaf_id) = parse_transcript(&path)?;
-    let generation = format!("pi:{stamp}:{leaf_id}");
-    let total = parsed.entries.len();
-    let start = offset_entries.min(total);
-    let end = start.saturating_add(max_entries).min(total);
-    let has_more = end < total;
-    Ok(TranscriptRead {
-        transcript: NativeTranscript {
-            harness: HARNESS_PI.to_owned(),
-            native_session_id: native_session_id.to_owned(),
-            entries: parsed.entries[start..end].to_vec(),
-            usage: parsed.usage,
-            skipped_entries: parsed.skipped_entries,
-            truncated: parsed.truncated,
-        },
-        has_more,
-        next_offset: has_more.then_some(end),
+    let parsed = parse_collected_transcript(&collected, TranscriptLimits::PRODUCTION)?;
+    let generation = parsed.generation;
+    Ok(build_transcript_page(
+        HARNESS_PI,
+        native_session_id,
+        &parsed.parsed,
+        &HashMap::new(),
         generation,
-    })
-}
-
-/// Parses one Pi session file's active branch within its own transcript byte cap, returning the
-/// parsed transcript and the active leaf id naming the branch that was read.
-fn parse_transcript(path: &Path) -> Result<(ParsedTranscript, String), SessionStoreError> {
-    parse_transcript_with_budget(path, MAX_TRANSCRIPT_FILE_BYTES, || {})
+        offset_entries,
+        max_entries,
+    ))
 }
 
 /// Parses one Pi transcript within `byte_budget`, with a hook between opening the tail window
@@ -114,7 +139,7 @@ fn parse_transcript_with_budget(
 
     loop {
         if remaining == 0 {
-            budget_stopped = true;
+            budget_stopped = file.has_unread_bytes(path)?;
             break;
         }
         let (read, line) = match file.read_complete_line_bounded(path, &mut buffer, remaining)? {

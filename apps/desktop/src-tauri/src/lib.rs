@@ -164,6 +164,7 @@ pub fn run() {
                 }
                 tauri::RunEvent::Exit => {
                     if let Some(state) = handle.try_state::<DesktopState>() {
+                        state.backend.native_sessions().shutdown();
                         state.streams.shutdown();
                     }
                 }
