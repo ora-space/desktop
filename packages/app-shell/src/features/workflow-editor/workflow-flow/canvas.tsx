@@ -1160,7 +1160,9 @@ function WorkflowCanvasInner({
 
         {/* Version state remains top-right while viewport controls stay independently bottom-right. */}
         <div className="pointer-events-none absolute inset-x-2 top-2 z-40 flex items-center gap-2">
-          <StageNavigation />
+          <div className="mt-12 min-w-0">
+            <StageNavigation />
+          </div>
           {inspectorCollapsed && inspectorAvailable && (
             <div className="pointer-events-auto">
               <WorkflowCanvasInspectorRestore

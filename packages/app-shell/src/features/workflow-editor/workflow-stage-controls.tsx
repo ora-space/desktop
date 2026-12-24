@@ -188,7 +188,12 @@ export function StageControls() {
           )}
           {target &&
             stages.some((s) => s !== target && s.color === target.color) && (
-              <p role="status" className="text-muted-foreground">{t("settings.workflow.stageReuse")}</p>
+              <p
+                role="status"
+                className="rounded bg-yellow-50 px-2 py-1 font-semibold text-yellow-700 dark:bg-yellow-950/40 dark:text-yellow-300"
+              >
+                {t("settings.workflow.stageReuse")}
+              </p>
             )}
           {stages.map((s, i) => (
             <div key={s.id} className="flex items-center gap-1">
@@ -242,4 +247,3 @@ export function StageControls() {
     </div>
   );
 }
-

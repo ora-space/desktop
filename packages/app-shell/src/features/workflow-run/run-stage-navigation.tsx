@@ -15,7 +15,7 @@ export function RunStageNavigation({
   const { t } = useTranslation();
   const groups = useMemo(() => stageProgress(run), [run]);
   return (
-    <div className="pointer-events-none absolute inset-x-3 top-2 z-20 flex">
+    <div className="pointer-events-none absolute inset-x-3 top-14 z-20 flex">
       <StageNavigation
         summary={(id, expanded) =>
           groups.get(id)?.map((g) => {
