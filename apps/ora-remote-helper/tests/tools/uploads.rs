@@ -2,11 +2,14 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::future::{Future as _, poll_fn};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::time::{Duration, SystemTime};
 
-use ora_remote_tools::SkillDirectory;
+use ora_remote::ConnectionState;
+use ora_remote_tools::{SkillDirectory, upload};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -134,6 +137,32 @@ async fn many_and_large_files_arrive_unchanged() -> TestResult {
     for (path, content) in files {
         assert!(fs::read(directory.join(path))? == content, "{path}");
     }
+    Ok(())
+}
+
+/// The server takes the pieces of a file only in their order. Asking in order is not enough for
+/// that: Tokio pauses what a busy task waits for and wakes it in reverse.
+#[tokio::test]
+async fn the_pieces_of_a_file_never_overtake_each_other() -> TestResult {
+    let world = World::connected().await?;
+    let ConnectionState::Connected(link) = world.status().borrow().state.clone() else {
+        return Err("not connected".into());
+    };
+    let directory = TempDir::new()?;
+    for name in ["SKILL.md", "a", "b"] {
+        fs::write(directory.path().join(name), vec![1; 900_000])?;
+    }
+    let package = SkillDirectory::examine(directory.path())?.read("notes".to_owned())?;
+    let mut upload = pin!(upload(&link, &package));
+    let copy = poll_fn(|context| {
+        // Leaves the upload a few of the 128 steps a task may take at a time.
+        for _ in 0..120 {
+            let _ = pin!(tokio::task::consume_budget()).poll(context);
+        }
+        upload.as_mut().poll(context)
+    });
+    let copy = tokio::time::timeout(PATIENCE, copy).await??;
+    assert_eq!(names(copy.as_str().as_ref())?.len(), 3);
     Ok(())
 }
 
