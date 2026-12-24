@@ -242,7 +242,7 @@ function requireNotesOf(notes: ReleaseNote[], version: string): void {
 }
 
 /** Orders stable versions by their numbers, since text order would put 0.10.0 before 0.9.0. */
-function compareStableVersions(left: string, right: string): number {
+export function compareStableVersions(left: string, right: string): number {
   const rightParts = right.split(".").map(Number);
   for (const [index, part] of left.split(".").map(Number).entries()) {
     const difference = part - (rightParts[index] ?? 0);
@@ -277,7 +277,9 @@ export async function requireReleaseNotes(
 }
 
 /** Rejects notes that differ from HEAD; other local edits stay allowed for patched distributions. */
-async function requireCommittedReleaseNotes(root: string): Promise<void> {
+export async function requireCommittedReleaseNotes(
+  root: string,
+): Promise<void> {
   const temporary = await mkdtemp(path.join(tmpdir(), "ora-release-notes-"));
   // Writes nothing to the checkout's Git directory and runs none of its hooks.
   const isolated = [

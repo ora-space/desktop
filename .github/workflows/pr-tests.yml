@@ -32,6 +32,7 @@ jobs:
       crates: ${{ steps.filter.outputs.crates }}
       tauri: ${{ steps.filter.outputs.tauri }}
       e2e: ${{ steps.filter.outputs.e2e }}
+      release-notes: ${{ steps.filter.outputs.release-notes }}
     steps:
       # On push to main every block runs regardless, so the filter only needs
       # to execute for pull_request events (where it diffs via the API and
@@ -88,6 +89,8 @@ jobs:
               - *shared
               - 'crates/**'
               - 'e2e/**'
+            release-notes:
+              - 'release-notes/**'
 
   toolchain:
     runs-on: ubuntu-latest
@@ -101,6 +104,24 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustc --version
       - run: deno task check:toolchain
+
+  # The format of the notes is covered by the frontend block; this compares the
+  # coverage list of an upcoming version with the history of main.
+  release-notes:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.release-notes == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version-file: .deno-version
+      # HEAD is the merge with the base, so the branch itself is named explicitly.
+      - run: deno run -A scripts/release.ts check-pr origin/main "$BRANCH_HEAD"
+        env:
+          BRANCH_HEAD: ${{ github.event.pull_request.head.sha }}
 
   frontend:
     needs: changes
@@ -193,7 +214,7 @@ jobs:
       - run: task test:crates
       - name: Verify real script interpreters with the Desktop host reaper
         env:
-          CARGO_INCREMENTAL: '0'
+          CARGO_INCREMENTAL: "0"
         run: |
           cargo build --locked -p ora-reaper
           reaper="$PWD/target/debug/ora-reaper"
@@ -204,7 +225,7 @@ jobs:
       - name: Verify recovery with Ubuntu 22.04 Git 2.34.1
         if: runner.os == 'Linux'
         env:
-          CARGO_INCREMENTAL: '0'
+          CARGO_INCREMENTAL: "0"
         run: |
           # Extract a pinned distribution Git into a temporary directory. The system Git and
           # modern-Git test run remain unchanged; only the focused recovery tests use it.
@@ -368,7 +389,18 @@ jobs:
   # propagate. Without this, a required-but-path-skipped job would leave the
   # PR pending forever.
   ci-ok:
-    needs: [changes, toolchain, frontend, crates, tauri, e2e, windows-tauri, windows-proxy-407]
+    needs:
+      [
+        changes,
+        toolchain,
+        release-notes,
+        frontend,
+        crates,
+        tauri,
+        e2e,
+        windows-tauri,
+        windows-proxy-407,
+      ]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -377,6 +409,7 @@ jobs:
           RESULTS: >-
             changes=${{ needs.changes.result }}
             toolchain=${{ needs.toolchain.result }}
+            release-notes=${{ needs.release-notes.result }}
             windows-tauri=${{ needs.windows-tauri.result }}
             frontend=${{ needs.frontend.result }}
             crates=${{ needs.crates.result }}

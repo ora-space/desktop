@@ -35,7 +35,7 @@ Before you prepare, package or publish a Desktop version, read and follow
 [the release guide](docs/development/releasing.zh.md). These rules always apply:
 
 - Write `release-notes/<version>.json` from every first-parent commit since the previous stable tag, not
-  only the latest ones, and account for each commit.
+  only the latest ones, and account for each commit in `release-notes/coverage/<version>.json`.
 - Merge the notes into `main` through a reviewed pull request before tagging. Never commit them only on a
   local branch or a tag to get past the packaging check.
 - Tag only a commit on `main` that contains the merged notes and has no unchecked change before it.
@@ -43,7 +43,8 @@ Before you prepare, package or publish a Desktop version, read and follow
   request to build or package a version is not approval.
 - Leave publishing the draft Release to the person releasing: give them the link, the results and anything not
   tested.
-- Fill in the Release text from the notes before publishing; the workflow leaves it empty.
+- CI checks these rules on the notes pull request and again before a release builds. When a check fails, fix
+  what it reports; never weaken or bypass it, and never write an `omit` reason just to pass.
 
 # Rust/crates
 

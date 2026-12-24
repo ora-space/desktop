@@ -18,14 +18,16 @@ stable tag to the commit you plan to release:
 
 ```sh
 git fetch upstream main --tags
-git log --first-parent --oneline v<previous>..upstream/main
+deno run -A scripts/release.ts pending <version> upstream/main
 ```
 
-Each line is one change that entered `main`, usually a pull request. A commit without a pull request counts
-too.
+Each line is one change that entered `main` and is not accounted for yet, usually a pull request. A commit
+without a pull request counts too. The command uses the same rules as CI, so commits that only change
+`release-notes/` are not listed.
 
 Check that `release-notes/` on `main` has the notes of every earlier stable version from v0.3.0 on. The app and the
-update manifest only show the files in the released commit, so add a missing one before you continue.
+update manifest only show the files in the released commit, so add a missing one before you continue. From
+v0.7.0 on, a missing one also stops the release.
 
 ## 2. Write the notes
 
@@ -39,8 +41,9 @@ packaging check.
 - Use `important` for anything a user must know before updating, such as lost data, a blocked downgrade or
   a step they have to take. Look at the database migrations in the range for this.
 
-Put the list of commits and decisions where the release is tracked, and link it from the pull request. It
-does not go into the notes file or the repository.
+Record each decision in `release-notes/coverage/<version>.json`, the
+[coverage list](release-notes.md#coverage-list), and set its `through` to the last commit you went through.
+Run the command of step 1 again: it must list nothing.
 
 ## 3. Merge the notes into `main`
 
@@ -49,24 +52,26 @@ confirms them before the pull request is opened, as the
 [release notes decision](https://github.com/ora-space/specs/blob/main/decisions/desktop/release-notes/0-release-notes-in-main-bundled-at-packaging.md)
 requires (D2). If you are an agent, show that person the draft and the list, and wait for their confirmation.
 
-Then open a pull request with `release-notes/<version>.json` and have another person review it against the
-list.
+Then merge the latest `main` into the branch, account for what it brings, and open a pull request with both
+files. CI fails while a commit that the branch contains is unaccounted for. Another person reviews the notes
+against the list, because CI cannot judge whether a reason or a text is right.
 Do not commit the notes only on a local branch or a tag: the next version would then miss them.
 
 ## 4. Choose the commit to tag
 
-After the notes are merged, list what entered `main` since you checked the range. If a user can notice any
-of it, update the notes with another pull request first. Tag a commit that is on `main`, contains the merged
-notes, and has no unchecked change before it:
+Check out the commit you want to tag and run the check that CI runs before a release:
 
 ```sh
-git fetch upstream main
-git rev-list --first-parent upstream/main | grep -Fx <full commit SHA>
-git show <full commit SHA>:release-notes/<version>.json
+git fetch upstream main --tags
+git switch --detach <full commit SHA>
+deno run -A scripts/release.ts check-release v<version> upstream/main
 ```
 
-All three commands must succeed. The first-parent check matters: a commit from a merged pull request branch
-is also an ancestor of `main`, but it is not a state `main` was ever in. Changes merged after that commit belong to the next version.
+It fails when the commit is not a first-parent commit of `main`, when notes are missing, or when a commit
+merged after the notes is unaccounted for. In the last case, add it to the list, and to the notes if a user
+can notice it, with another pull request, then use the commit that merges it. A commit from a merged pull
+request branch is also an ancestor of `main`, but it is not a state `main` was ever in. Changes merged after
+the commit you tag belong to the next version.
 
 ## 5. Push the tag
 
@@ -78,8 +83,11 @@ git tag -a v<version> <commit> -m "Ora Desktop <version>"
 git push upstream v<version>
 ```
 
-The tag starts the `desktop-build` workflow, which builds Windows and Linux and creates a draft Release. If
-the build fails, fix the cause; do not work around a failed notes check. Never move or reuse the tag of a
+The tag starts the `desktop-build` workflow. It repeats the check of step 4 and builds nothing if that fails;
+otherwise it builds Windows and Linux and creates a draft Release. Fix the cause of a failure; do not work
+around a failed check. Running the workflow by hand with `release` checked needs the same approval: it creates
+the tag at the built commit when the tag does not exist yet. If you give up on a version that was never published, delete its tag, or the next
+release will require its notes. Never move or reuse the tag of a
 published version.
 
 ## 6. Check the draft
@@ -93,9 +101,10 @@ published version.
   data, and check each package on its own: the Windows installer, the AppImage and the `.deb`. Say plainly
   which packages you did not test. Automatic updates cannot be tested yet, because
   the app does not see a draft.
-
-The workflow leaves the Release text empty. Fill it with the Chinese and English notes from
-`release-notes/<version>.json`.
+- The Release text shows the Chinese and English notes. The workflow writes it from
+  `release-notes/<version>.json` when it creates the draft; correct a mistake there, not in the draft. A rerun
+  replaces the packages but never the text, and refuses a draft of another commit. Check that the tag points at the commit you want
+  before you delete that draft.
 
 ## 7. Publish
 
