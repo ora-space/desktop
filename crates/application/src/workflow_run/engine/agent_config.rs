@@ -256,13 +256,21 @@ struct WireAgentSkill {
     enabled: Option<bool>,
 }
 
+/// Identifies where an Agent node sits in the workflow graph for schema-version gating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AgentConfigScope {
+    Root,
+    Iteration,
+    Loop,
+}
+
 impl WireAgentConfig {
     /// Decodes the executable agent contract while rejecting invalid execution policies.
     pub(super) fn into_model(
         self,
         node_id: &str,
         is_agent: bool,
-        in_container: bool,
+        scope: AgentConfigScope,
     ) -> Result<AgentConfig, GraphError> {
         let schema_version = parse_schema_version(node_id, self.schema_version.as_ref())?;
         let handoff = match self.handoff {
@@ -315,15 +323,25 @@ impl WireAgentConfig {
                 ),
             });
         }
+        if scope == AgentConfigScope::Iteration
+            && self.interactive == Some(true)
+            && schema_version.unwrap_or_default() < 9
+        {
+            return Err(GraphError::InvalidNode {
+                reason: format!(
+                    "node {node_id} interactive Agent inside foreach requires agentConfig.schemaVersion 9"
+                ),
+            });
+        }
         let failure_block_criteria = self
             .failure_block
             .map(|value| {
-                if in_container && self.interactive == Some(true) {
-                    return Err(GraphError::InvalidNode {
-                        reason: format!("node {node_id} interactive failureBlock is only supported outside containers"),
-                    });
-                }
-                let required_version = if in_container { 8 } else if self.interactive == Some(true) { 7 } else { 5 };
+                let required_version = match (scope, self.interactive == Some(true)) {
+                    (AgentConfigScope::Root, false) => 5,
+                    (AgentConfigScope::Root, true) => 7,
+                    (AgentConfigScope::Iteration | AgentConfigScope::Loop, false) => 8,
+                    (AgentConfigScope::Iteration | AgentConfigScope::Loop, true) => 9,
+                };
                 if schema_version.unwrap_or_default() < required_version {
                     return Err(GraphError::InvalidNode {
                         reason: format!(
@@ -331,9 +349,13 @@ impl WireAgentConfig {
                         ),
                     });
                 }
-                if self.interactive == Some(true) && self.completion_signal.as_deref() != Some("agent") {
+                if self.interactive == Some(true)
+                    && self.completion_signal.as_deref() != Some("agent")
+                {
                     return Err(GraphError::InvalidNode {
-                        reason: format!("node {node_id} failureBlock on an interactive Agent requires completionSignal agent"),
+                        reason: format!(
+                            "node {node_id} failureBlock on an interactive Agent requires completionSignal agent"
+                        ),
                     });
                 }
                 parse_failure_block(node_id, value)
@@ -432,7 +454,7 @@ where
 
 /// Validates the optional `agentConfig.schemaVersion` against the versions this Desktop reads.
 ///
-/// A missing version stays the legacy shape. Versions below 3 or above 6 are refused instead of
+/// A missing version stays the legacy shape. Versions below 3 or above 9 are refused instead of
 /// being treated as the nearest known shape: a declaration must never run under semantics it was
 /// not written for.
 fn parse_schema_version(
@@ -447,13 +469,13 @@ fn parse_schema_version(
     })?;
     let version = u32::try_from(version).map_err(|_| GraphError::InvalidNode {
         reason: format!(
-            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 8"
+            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 9"
         ),
     })?;
-    if !(3..=8).contains(&version) {
+    if !(3..=9).contains(&version) {
         return Err(GraphError::InvalidNode {
             reason: format!(
-                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 8"
+                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 9"
             ),
         });
     }
@@ -880,7 +902,7 @@ mod tests {
             json!(0),
             json!(1),
             json!(2),
-            json!(9),
+            json!(10),
             json!(99),
             json!("3"),
         ] {
@@ -895,6 +917,7 @@ mod tests {
         assert!(parse_config(json!({ "schemaVersion": 4 })).is_ok());
         assert!(parse_config(json!({ "schemaVersion": 6 })).is_ok());
         assert!(parse_config(json!({ "schemaVersion": 8 })).is_ok());
+        assert!(parse_config(json!({ "schemaVersion": 9 })).is_ok());
         assert!(parse_config(json!({})).is_ok());
     }
 
@@ -1041,7 +1064,8 @@ mod tests {
             );
         }
         assert!(parse_config(json!({ "schemaVersion": 8 })).is_ok());
-        assert!(parse_config(json!({ "schemaVersion": 9 })).is_err());
+        assert!(parse_config(json!({ "schemaVersion": 9 })).is_ok());
+        assert!(parse_config(json!({ "schemaVersion": 10 })).is_err());
     }
 
     /// Only handoff-enabled Agent nodes declare `{node}.handoff` with the 1500-character bound.

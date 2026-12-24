@@ -1,5 +1,4 @@
 use super::checkpoint::{fail_dispatched_node, record_pre_node_checkpoint};
-use super::completion_snapshot::StopCause;
 use super::handoff::HandoffAttempt;
 use super::interactive::{
     AgentSignalStore, InteractiveVerdictPark, TaskVerdictAttempt, task_verdict_snapshot,

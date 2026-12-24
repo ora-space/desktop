@@ -214,37 +214,3 @@ fn assistant_text(update: &SessionUpdate) -> Option<&str> {
     };
     Some(&text.text)
 }
-
-impl CompletionSnapshot {
-    /// Carries the retry guard from live history through settlement of a previously stored snapshot.
-    pub(crate) fn empty_retry_blocker(&self) -> Option<CompletionBlocker> {
-        self.blockers
-            .iter()
-            .find(|blocker| blocker.params["reason"] == RETRY_NO_RESULT)
-            .cloned()
-    }
-
-    /// Rechecks current output requirements alongside the persisted park decision.
-    pub(crate) fn live_output_blockers(
-        &self,
-        retry_blocker: Option<CompletionBlocker>,
-        output_contract: Option<&AgentOutputContract>,
-        raw_output: Option<&str>,
-    ) -> Vec<CompletionBlocker> {
-        let mut effective_blockers = self.blockers.clone();
-        if let Some(blocker) = retry_blocker
-            && !effective_blockers.contains(&blocker)
-        {
-            effective_blockers.push(blocker);
-        }
-        if self.turn_key.is_some()
-            && let Some(blocker) = output_contract_blocker(output_contract, raw_output)
-            && !effective_blockers
-                .iter()
-                .any(|existing| existing.kind == blocker.kind)
-        {
-            effective_blockers.push(blocker);
-        }
-        effective_blockers
-    }
-}

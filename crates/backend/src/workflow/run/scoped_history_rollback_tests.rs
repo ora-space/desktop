@@ -3,22 +3,35 @@
 //! Git rollback & overlap/debug guards (V28).
 
 use super::checkpoint::take_checkpoint;
-use super::last_failure::previous_handoff_for_dispatch;
+use super::debug::strategy;
+use super::last_failure::{previous_failure_for_injection, previous_handoff_for_dispatch};
+use super::prompt::{
+    WorkflowPromptRequest, assemble_workflow_prompt, render_handoff_retry_injection,
+};
 use super::retry_tests::{Harness, agent, graph, retry};
 use super::rollback::{apply_rollback, plan_rollback};
-use super::test_fixture::init_git_workspace;
+use super::test_fixture::{init_git_workspace, seeded_workflow};
+use crate::Backend;
+use crate::test_backend::backend_paths;
+use agent_client_protocol_schema::v1::ContentBlock;
 use ora_application::{
     FileChange, HandoffRecord, HandoffSections, HandoffStatus, HandoffStorage, NodeFailure,
-    NodeFailureKind, ResumeWorkflowRunResult, WorkflowRunEngineRepository,
-    retry_chain_from_payload,
+    NodeFailureKind, ResumeWorkflowRunResult, WorkflowGraph, WorkflowRunEngineRepository,
+    WorkflowRunPayload, retry_chain_from_payload,
 };
-use ora_contracts::ResumeRollbackMode;
+use ora_contracts::{
+    CreateWorkflowRunRequest, GetWorkflowDebugContextRequest, PreviewWorkflowDebugRequest,
+    ResumeRollbackMode, ResumeWorkflowRunRequest, StartWorkflowRunRequest, WorkflowDebugSelection,
+    WorkflowRunLocale,
+};
+use ora_db::workflow_debug::WorkflowDebugStore;
 use ora_domain::{WorkflowNodeRun, WorkflowNodeRunId, WorkflowRunStatus};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tempfile::TempDir;
 
 const PRE_ROLLBACK_NOW: i64 = 99_000;
 
@@ -103,8 +116,70 @@ fn submitted_handoff(attempt: u32, dead_end: &str, assumption: &str) -> HandoffR
     }
 }
 
-fn scoped_graph(is_while: bool, with_sibling: bool, with_handoff: bool) -> String {
-    let mut worker = agent("worker", retry(false, 0, 0));
+/// Assembles the exact prompt `executor/agent_node.rs` builds for the live `Running` row of
+/// `node_id`, combining both `previous_failure` and `retry_handoff` from production lookup.
+fn assembled_prompt_for(h: &Harness, node_id: &str) -> String {
+    let live = h.running(node_id);
+    let context = h
+        .repository()
+        .find_execution_context(&h.run_id)
+        .unwrap()
+        .unwrap();
+    let run_payload: WorkflowRunPayload =
+        serde_json::from_str(context.run.payload.as_deref().unwrap()).unwrap();
+    let previous = h
+        .repository()
+        .find_last_failed_attempt(&h.run_id, node_id, live.iteration, &live.scope_id)
+        .unwrap();
+    let graph = WorkflowGraph::parse(&context.graph_json).unwrap();
+    let node = graph.execution_node(node_id).unwrap().clone();
+    let handoff_enabled = node.agent_config.as_ref().is_some_and(|c| c.handoff);
+    let previous_failure =
+        previous_failure_for_injection(run_payload.inject_last_failure, previous.as_ref());
+    let previous_handoff = previous_handoff_for_dispatch(
+        handoff_enabled,
+        run_payload.inject_last_failure,
+        previous.as_ref(),
+    );
+    let retry_handoff = previous_handoff
+        .as_ref()
+        .map(|handoff| render_handoff_retry_injection(handoff, &node, run_payload.locale));
+    assemble_workflow_prompt(WorkflowPromptRequest {
+        node: &node,
+        graph: None,
+        worktree_root: h.temp.path(),
+        role_content: None,
+        graph_json: &context.graph_json,
+        run_input: None,
+        node_runs: &[],
+        node_run_history: &[],
+        required_skills: &[],
+        locale: run_payload.locale,
+        previous_failure: previous_failure.as_ref(),
+        retry_handoff: retry_handoff.as_deref(),
+    })
+    .into_iter()
+    .filter_map(|block| match block {
+        ContentBlock::Text(text) => Some(text.text),
+        _ => None,
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+fn scoped_graph(
+    is_while: bool,
+    error_strategy: &str,
+    with_sibling: bool,
+    with_handoff: bool,
+    auto_retry: bool,
+) -> String {
+    let worker_retry = if auto_retry {
+        retry(true, 1, 5)
+    } else {
+        retry(false, 0, 0)
+    };
+    let mut worker = agent("worker", worker_retry);
     worker["parentId"] = json!("container");
     worker["data"]["agentConfig"]["schemaVersion"] = json!(8);
     worker["data"]["agentConfig"]["failureBlock"] = json!({"criteria": "checks pass"});
@@ -145,7 +220,7 @@ fn scoped_graph(is_while: bool, with_sibling: bool, with_handoff: bool) -> Strin
             json!({"id": "container", "data": {"kind": "iteration", "iterationConfig": {
                 "iteratorSelector": ["start", "items"],
                 "collectSelector": ["worker", "output"],
-                "errorStrategy": "fail",
+                "errorStrategy": error_strategy,
                 "maxIterations": 10
             }}}),
         );
@@ -166,8 +241,20 @@ fn scoped_graph(is_while: bool, with_sibling: bool, with_handoff: bool) -> Strin
     doc.to_string()
 }
 
-fn start_scoped(is_while: bool, with_sibling: bool, with_handoff: bool) -> Harness {
-    let raw = scoped_graph(is_while, with_sibling, with_handoff);
+fn start_scoped(
+    is_while: bool,
+    error_strategy: &str,
+    with_sibling: bool,
+    with_handoff: bool,
+    auto_retry: bool,
+) -> Harness {
+    let raw = scoped_graph(
+        is_while,
+        error_strategy,
+        with_sibling,
+        with_handoff,
+        auto_retry,
+    );
     if is_while {
         return Harness::start(&raw);
     }
@@ -185,12 +272,13 @@ fn start_scoped(is_while: bool, with_sibling: bool, with_handoff: bool) -> Harne
 }
 
 /// V26: scoped `handoff` and failure history stay strictly isolated across foreach items and
-/// while rounds, while manual retry at the same position and ordinary resume of an unsettled
-/// position inject the exact predecessor's handoff.
+/// while rounds, manual retry and ordinary resume of an unsettled position inject the exact
+/// predecessor's failure/handoff into the assembled prompt, and `continue` mode's settled item 0
+/// failure never leaks into item 1 or resumed item 0 (`resumePredecessorIndex`).
 #[test]
 fn scoped_handoff_and_failure_history_isolate_across_positions_and_link_on_resume() {
     for is_while in [false, true] {
-        let h = start_scoped(is_while, false, true);
+        let h = start_scoped(is_while, "fail", false, true, false);
         let repo = h.repository();
 
         // Item 0 / Round 1: park with a submitted handoff, then retry manually at the same position.
@@ -222,13 +310,10 @@ fn scoped_handoff_and_failure_history_isolate_across_positions_and_link_on_resum
             )
             .unwrap()
             .expect("manual retry created at pos 0");
-        let prev_0 = repo
-            .find_last_failed_attempt(&h.run_id, "worker", retry_0.iteration, &retry_0.scope_id)
-            .unwrap();
-        let injected_0 = previous_handoff_for_dispatch(true, true, prev_0.as_ref())
-            .expect("same-position manual retry must receive pos0 handoff");
-        assert_eq!(injected_0.sections.dead_ends, "pos0-dead-end");
-        assert_eq!(injected_0.sections.assumptions, "pos0-assumption");
+        let prompt_0 = assembled_prompt_for(&h, "worker");
+        assert!(prompt_0.contains("pos0-dead-end"));
+        assert!(prompt_0.contains("pos0-assumption"));
+        assert!(prompt_0.contains("pos0 unmet"));
 
         // Complete item 0 / round 1 -> item 1 / round 2 starts with clean history (no cross-leak).
         h.engine
@@ -242,14 +327,10 @@ fn scoped_handoff_and_failure_history_isolate_across_positions_and_link_on_resum
         } else {
             assert_eq!(second.iteration, Some(1));
         }
-        let prev_1_initial = repo
-            .find_last_failed_attempt(&h.run_id, "worker", second.iteration, &second.scope_id)
-            .unwrap();
-        assert!(
-            prev_1_initial.is_none(),
-            "settled item 0 / round 1 failure must not leak into item 1 / round 2"
-        );
-        assert!(previous_handoff_for_dispatch(true, true, prev_1_initial.as_ref()).is_none());
+        let prompt_1 = assembled_prompt_for(&h, "worker");
+        assert!(!prompt_1.contains("pos0-dead-end"));
+        assert!(!prompt_1.contains("pos0 unmet"));
+        assert!(!prompt_1.contains("Previous attempt"));
 
         // Fail item 1 / round 2 with a distinct handoff, then resume_from_failure.
         let handoff_1 = submitted_handoff(1, "pos1-dead-end", "pos1-assumption");
@@ -267,64 +348,151 @@ fn scoped_handoff_and_failure_history_isolate_across_positions_and_link_on_resum
             ResumeWorkflowRunResult::Resumed
         );
         let resumed = h.running("worker");
-        let prev_after_resume = repo
-            .find_last_failed_attempt(&h.run_id, "worker", resumed.iteration, &resumed.scope_id)
-            .unwrap();
+        let prompt_resumed = assembled_prompt_for(&h, "worker");
         if is_while {
-            // While ordinary resume restarts from round 1; round 1 succeeded in the prior owner,
-            // so round 2's failure/handoff must NOT leak into resumed round 1.
-            assert!(
-                prev_after_resume.is_none(),
-                "while round 2 failure/handoff must not leak into resumed round 1"
-            );
-            assert!(
-                previous_handoff_for_dispatch(true, true, prev_after_resume.as_ref()).is_none()
-            );
+            // While ordinary resume restarts from round 1; round 2's failure/handoff must NOT leak.
+            assert!(!prompt_resumed.contains("pos1-dead-end"));
+            assert!(!prompt_resumed.contains("pos0-dead-end"));
+            assert!(!prompt_resumed.contains("Previous attempt"));
         } else {
-            // Foreach ordinary resume restarts the container from item 0 (which succeeded in the
-            // prior owner, so item 0 gets NO failure/handoff), then item 1 (the unsettled failed
-            // item in the prior owner) links to item 1's handoff (`pos1-dead-end`), not item 0's.
+            // Foreach ordinary resume restarts from item 0 (no old failure), then unsettled item 1
+            // receives item 1's failure and handoff (`pos1-dead-end`), never item 0's.
             assert_eq!(resumed.iteration, Some(0));
-            assert!(
-                prev_after_resume.is_none(),
-                "resumed foreach item 0 succeeded previously and must not receive old failures"
-            );
-            assert!(
-                previous_handoff_for_dispatch(true, true, prev_after_resume.as_ref()).is_none()
-            );
+            assert!(!prompt_resumed.contains("pos0-dead-end"));
+            assert!(!prompt_resumed.contains("pos1-dead-end"));
+            assert!(!prompt_resumed.contains("Previous attempt"));
             h.complete(&resumed.id, "r1-resumed", 150);
             let resumed_1 = h.running("worker");
             assert_eq!(resumed_1.iteration, Some(1));
-            let prev_resumed_1 = repo
-                .find_last_failed_attempt(
-                    &h.run_id,
-                    "worker",
-                    resumed_1.iteration,
-                    &resumed_1.scope_id,
-                )
-                .unwrap();
-            let injected_resume =
-                previous_handoff_for_dispatch(true, true, prev_resumed_1.as_ref())
-                    .expect("foreach resumed item 1 must receive item 1 handoff");
-            assert_eq!(injected_resume.sections.dead_ends, "pos1-dead-end");
-            assert_ne!(injected_resume.sections.dead_ends, "pos0-dead-end");
+            let prompt_resumed_1 = assembled_prompt_for(&h, "worker");
+            assert!(prompt_resumed_1.contains("pos1-dead-end"));
+            assert!(prompt_resumed_1.contains("pos1-assumption"));
+            assert!(!prompt_resumed_1.contains("pos0-dead-end"));
         }
     }
+
+    // Foreach `continue` strategy: item 0 fails and settles WITHOUT an intervening success, so
+    // only the `iteration` and `resumePredecessorIndex` filters prevent item 0's failure from
+    // leaking into item 1 or into resumed item 0 after cancelling during item 1.
+    let h_cont = start_scoped(false, "continue", false, true, false);
+    let cont_repo = h_cont.repository();
+    let cont_0 = h_cont.running("worker");
+    cont_repo
+        .park_node_run(
+            &cont_0.id,
+            &json!({
+                "taskVerdict": {"status": "failed", "reason": "cont0 unmet"},
+                "blockedOutcome": {
+                    "output": "cand-cont0",
+                    "outputContractSatisfied": true,
+                    "stopReason": "end_turn",
+                    "fileChanges": []
+                },
+                "handoff": submitted_handoff(1, "cont0-dead-end", "cont0-assumption")
+            }),
+            100,
+        )
+        .unwrap();
+    let cont_retry = cont_repo
+        .retry_blocked_agent(
+            &h_cont.run_id,
+            &cont_0.id,
+            &WorkflowNodeRunId::new("cont-retry-0"),
+            None,
+            110,
+        )
+        .unwrap()
+        .expect("continue item 0 manual retry");
+    h_cont
+        .engine
+        .dispatch_blocked_retry(&h_cont.run_id, &cont_retry)
+        .unwrap();
+    h_cont.fail_with(
+        &cont_retry.id,
+        NodeFailure::new(NodeFailureKind::Session, "cont0-final-boom").with_handoff(Some(
+            submitted_handoff(2, "cont0-retry-dead-end", "cont0-retry-assumption"),
+        )),
+        120,
+    );
+
+    // Item 0 settled as failed under `continue`; item 1 starts and must NOT see item 0's failure.
+    let cont_1 = h_cont.running("worker");
+    assert_eq!(cont_1.iteration, Some(1));
+    assert!(
+        cont_repo
+            .find_last_failed_attempt(&h_cont.run_id, "worker", cont_1.iteration, &cont_1.scope_id)
+            .unwrap()
+            .is_none(),
+        "settled failed item 0 must not leak into item 1"
+    );
+    let cont_1_prompt = assembled_prompt_for(&h_cont, "worker");
+    assert!(!cont_1_prompt.contains("cont0-retry-dead-end"));
+    assert!(!cont_1_prompt.contains("cont0-final-boom"));
+    assert!(!cont_1_prompt.contains("Previous attempt"));
+
+    // Cancel while item 1 is running, then resume: resumed item 0 must NOT see settled item 0's failure.
+    h_cont.engine.cancel(&h_cont.run_id).unwrap();
+    assert_eq!(h_cont.run().status, WorkflowRunStatus::Cancelled);
+    h_cont.set_now(140);
+    assert_eq!(
+        h_cont.engine.resume_from_failure(&h_cont.run_id).unwrap(),
+        ResumeWorkflowRunResult::Resumed
+    );
+    let resumed_cont_0 = h_cont.running("worker");
+    assert_eq!(resumed_cont_0.iteration, Some(0));
+    assert!(
+        cont_repo
+            .find_last_failed_attempt(
+                &h_cont.run_id,
+                "worker",
+                resumed_cont_0.iteration,
+                &resumed_cont_0.scope_id,
+            )
+            .unwrap()
+            .is_none(),
+        "resumed item 0 must not inherit settled predecessor item 0 failure"
+    );
+    let resumed_cont_0_prompt = assembled_prompt_for(&h_cont, "worker");
+    assert!(!resumed_cont_0_prompt.contains("cont0-retry-dead-end"));
+    assert!(!resumed_cont_0_prompt.contains("cont0-final-boom"));
+    assert!(!resumed_cont_0_prompt.contains("Previous attempt"));
 }
 
-/// V27: manual `keep` retry preserves workspace edits, builds a shared `retry_chain` visible
-/// to both `resume` rollback planning and `workflow_debug_attempts`, and rolls back the union
-/// of files when a later technical failure occurs.
+/// V27: manual `keep` retry preserves workspace edits, builds a shared `retry_chain` consumed by
+/// both `WorkflowDebugStore` (edit context & preview evidence lookup across the retired attempt)
+/// and `plan_rollback` (baseline checkpoint + union of changed files), and rolls back both edits.
 #[test]
 fn scoped_keep_retry_preserves_files_and_shares_retry_chain_across_resume_and_debug() {
     for is_while in [false, true] {
-        let h = start_scoped(is_while, false, false);
+        let h = start_scoped(is_while, "fail", false, false, true);
         let root = seeded_workspace(&h);
         let repo = h.repository();
+        let debug_store = WorkflowDebugStore::new(h.pool.clone());
         let owner = h.running("container");
         let first = h.running("worker");
         let _owner_chk = record_checkpoint(&h, &root, &owner);
         let first_chk = record_checkpoint(&h, &root, &first);
+        // Record dispatch input only on `first` (retired by manual keep retry) so debug lookup on
+        // the downstream retry attempt can succeed ONLY by traversing `retry_chain` back to `first`.
+        let mut first_pool =
+            serde_json::from_str::<WorkflowRunPayload>(h.run().payload.as_deref().unwrap())
+                .unwrap()
+                .variable_pool;
+        first_pool.values = h
+            .dispatches()
+            .into_iter()
+            .find(|d| d.node_run_id == first.id.as_ref())
+            .expect("first dispatch recorded")
+            .pool_values;
+        assert!(
+            debug_store
+                .record_agent_dispatch(
+                    h.run_id.as_ref(),
+                    first.id.as_ref(),
+                    &json!({"variablePool": first_pool, "prompt": "first"}),
+                )
+                .unwrap()
+        );
 
         write_file(&root, "f1.txt", "candidate edit from first\n");
         repo.park_node_run(
@@ -354,43 +522,78 @@ fn scoped_keep_retry_preserves_files_and_shares_retry_chain_across_resume_and_de
             .unwrap()
             .expect("replacement attempt created");
         assert_eq!(read_file(&root, "f1.txt"), "candidate edit from first\n");
-        let chain = retry_chain_from_payload(replacement.payload.as_deref());
-        assert_eq!(chain, vec![first.id.to_string()]);
-        let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
-        let retired_raw: String = db
-            .query_row(
-                "SELECT payload FROM workflow_node_runs WHERE id = ?1",
-                [first.id.as_ref()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let retired_payload: Value = serde_json::from_str(&retired_raw).unwrap();
-        assert_eq!(retired_payload["checkpoint"], first_chk);
+        assert_eq!(
+            retry_chain_from_payload(replacement.payload.as_deref()),
+            vec![first.id.to_string()]
+        );
 
         h.engine
             .dispatch_blocked_retry(&h.run_id, &replacement)
             .unwrap();
         let _rep_chk = record_checkpoint(&h, &root, &replacement);
         write_file(&root, "f2.txt", "second edit from replacement\n");
+        // First technical failure schedules an auto-retry attempt (`third`) whose `retry_chain`
+        // extends `[first, replacement]` while `replacement` has no `dispatch_input`.
         h.fail_with(
             &replacement.id,
-            session_failure("later technical failure", "f2.txt"),
+            session_failure("first technical failure", "f2.txt"),
             120,
+        );
+        let third = h.running("worker");
+        assert_eq!(
+            retry_chain_from_payload(third.payload.as_deref()),
+            vec![first.id.to_string(), replacement.id.to_string()]
+        );
+
+        // Debug entrypoint (`edit_context` & `preview`) resolves `third` through `retry_chain`
+        // back to the retired blocked candidate `first`'s dispatch input.
+        let edit_ctx = debug_store
+            .edit_context(&GetWorkflowDebugContextRequest {
+                run_id: h.run_id.to_string(),
+                selection: WorkflowDebugSelection::NodeRunId(third.id.to_string()),
+            })
+            .expect("debug edit_context must resolve retired blocked candidate via retry_chain");
+        assert_eq!(edit_ctx.target.node_run_id, Some(third.id.to_string()));
+        assert_eq!(
+            edit_ctx.target.container_node_run_id.as_deref(),
+            Some(owner.id.as_ref())
+        );
+        let preview_req: PreviewWorkflowDebugRequest = serde_json::from_value(json!({
+            "runId": h.run_id.as_ref(),
+            "nodeRunId": third.id.as_ref(),
+            "baseRevision": edit_ctx.base_revision,
+            "patch": [{"op": "replace", "path": "/agentConfig/prompt", "value": "debug edited"}]
+        }))
+        .unwrap();
+        let preview = debug_store
+            .preview(&preview_req, strategy::plan)
+            .expect("debug preview must consume shared retry_chain evidence");
+        assert_eq!(preview.target.node_run_id, Some(third.id.to_string()));
+
+        // Exhaust auto-retry so the run fails, then verify `plan_rollback` consumes the same chain:
+        // baseline checkpoint equals `first_chk` and file changes union `[f1.txt, f2.txt]`.
+        h.wake(&third.id, 130);
+        let _third_chk = record_checkpoint(&h, &root, &third);
+        h.fail_with(
+            &third.id,
+            NodeFailure::new(NodeFailureKind::Session, "final technical failure"),
+            140,
         );
         assert_eq!(h.run().status, WorkflowRunStatus::Failed);
 
-        // Debug attempt provenance records the replacement under the same container owner.
-        let debug_container: String = db
-            .query_row(
-                "SELECT container_attempt FROM workflow_debug_attempts WHERE node_run_id = ?1",
-                [replacement.id.as_ref()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(debug_container, owner.id.as_ref());
-
-        // Resume rollback plan rewinds the composite region via checkpoint across both attempts' edits.
         let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
+        let rep_plan = plan
+            .failed
+            .iter()
+            .find(|entry| entry.node_run_id == third.id.as_ref())
+            .expect("final chain attempt present in rollback plan");
+        assert_eq!(rep_plan.checkpoint.as_deref(), Some(first_chk.as_str()));
+        let planned_paths: Vec<&str> = rep_plan
+            .node_file_changes
+            .iter()
+            .map(|change| change.path.as_str())
+            .collect();
+        assert_eq!(planned_paths, vec!["f1.txt", "f2.txt"]);
         assert!(plan.checkpoint_available);
         apply_rollback(
             &root,
@@ -411,7 +614,7 @@ fn scoped_keep_retry_preserves_files_and_shares_retry_chain_across_resume_and_de
 #[test]
 fn foreach_retired_candidate_rollback_handles_non_overlap_overlap_and_debug_guard() {
     // 1. Non-overlapping retired foreach candidate + replacement failure rolls back both files.
-    let h_ok = start_scoped(false, false, false);
+    let h_ok = start_scoped(false, "fail", false, false, false);
     let root_ok = seeded_workspace(&h_ok);
     let repo_ok = h_ok.repository();
     let owner_ok = h_ok.running("container");
@@ -465,7 +668,7 @@ fn foreach_retired_candidate_rollback_handles_non_overlap_overlap_and_debug_guar
     assert_eq!(read_file(&root_ok, "f2.txt"), "f2 orig\n");
 
     // 2. Overlapping independent outer sibling rejects container checkpoint rollback without overwriting f1.txt.
-    let h_ov = start_scoped(false, true, false);
+    let h_ov = start_scoped(false, "fail", true, false, false);
     let root_ov = seeded_workspace(&h_ov);
     let repo_ov = h_ov.repository();
     let owner_ov = h_ov.running("container");
@@ -515,12 +718,27 @@ fn foreach_retired_candidate_rollback_handles_non_overlap_overlap_and_debug_guar
     assert!(!plan_ov.node_files_available());
     assert!(!plan_ov.checkpoint_available);
     assert_eq!(
+        plan_ov.node_files_unavailable_reason,
+        Some("composite_region")
+    );
+    assert_eq!(
+        plan_ov.checkpoint_unavailable_reason,
+        Some("siblings_ran_after_checkpoint")
+    );
+    for mode in [
+        ResumeRollbackMode::Checkpoint,
+        ResumeRollbackMode::NodeFiles,
+    ] {
+        assert!(apply_rollback(&root_ov, &plan_ov, mode, &h_ov.run_id, PRE_ROLLBACK_NOW).is_err());
+    }
+    assert_eq!(
         read_file(&root_ov, "f1.txt"),
         "sibling and foreach candidate overlap\n"
     );
 
-    // 3. Active stopping debug fence blocks blocked-retry admission without mutating worktree.
-    let h_dbg = start_scoped(false, false, false);
+    // 3. Active stopping debug fence blocks both blocked-retry admission and rollback-resume
+    // without mutating worktree files.
+    let h_dbg = start_scoped(false, "fail", false, false, false);
     let root_dbg = seeded_workspace(&h_dbg);
     let repo_dbg = h_dbg.repository();
     let first_dbg = h_dbg.running("worker");
@@ -577,8 +795,170 @@ fn foreach_retired_candidate_rollback_handles_non_overlap_overlap_and_debug_guar
         )
         .expect_err("stopping debug operation must reject blocked retry");
     assert!(
-        matches!(dbg_err, ora_db::DatabaseError::WorkflowDebug(_)),
-        "expected WorkflowDebug error, got {dbg_err:?}"
+        matches!(
+            dbg_err,
+            ora_db::DatabaseError::WorkflowDebug(
+                ora_db::workflow_debug::DebugRejection::OperationActive
+            )
+        ),
+        "expected an active debug operation, got {dbg_err:?}"
     );
     assert_eq!(read_file(&root_dbg, "f1.txt"), "debug fenced candidate\n");
+}
+
+/// V28 (debug fence + rollback resume): a `stopping` debug operation refuses `resume_from_failure`
+/// with `Checkpoint` rollback on a failed `foreach` run with a retired blocked candidate and real
+/// Git checkpoint, leaving worktree edits untouched.
+#[tokio::test]
+async fn foreach_retired_candidate_rollback_resume_rejected_under_stopping_debug_fence() {
+    let temp = TempDir::new().unwrap();
+    let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+    let runs = backend.workflow_runs();
+    let pool = ora_db::DatabaseBootstrapper::new(crate::test_clock::TestClock)
+        .bootstrap_repository_pool(
+            &ora_db::DatabaseLocation::path(&temp.path().join("ora.sqlite3")),
+            &ora_db::default_migration_catalog().unwrap(),
+        )
+        .unwrap();
+    let raw = scoped_graph(false, "fail", false, false, false);
+    let seeded = seeded_workflow(&temp, &pool, &raw);
+    let root = init_git_workspace(&temp);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    write_file(&root, "f1.txt", "f1 orig\n");
+    git(&root, &["add", "f1.txt"]);
+    git(&root, &["commit", "-m", "seed f1"]);
+
+    let run_id = runs
+        .create(CreateWorkflowRunRequest {
+            workspace_id: seeded.workspace_id.clone(),
+            workflow_id: seeded.workflow_id.clone(),
+            locale: WorkflowRunLocale::EnUs,
+            snapshot_id: None,
+            kickoff_input: None,
+            name: None,
+            inject_last_failure: None,
+        })
+        .unwrap()
+        .run
+        .id;
+    let repo = ora_db::SqliteWorkflowRunEngineRepository::new(pool);
+    let domain_run_id = ora_domain::WorkflowRunId::new(&run_id);
+    repo.update_run_input(
+        &domain_run_id,
+        Some("kickoff".to_string()),
+        BTreeMap::from([("items".to_string(), json!(["i0"]))]),
+        35,
+    )
+    .unwrap();
+    runs.start(StartWorkflowRunRequest {
+        run_id: run_id.clone(),
+    })
+    .unwrap();
+    let rows = repo.list_node_runs(&domain_run_id).unwrap();
+    let owner = rows.iter().find(|r| r.node_id == "container").unwrap();
+    let first = rows.iter().find(|r| r.node_id == "worker").unwrap();
+    let owner_oid = take_checkpoint(&root, &domain_run_id, "container", &owner.id)
+        .commit_oid
+        .unwrap();
+    let first_oid = take_checkpoint(&root, &domain_run_id, "worker", &first.id)
+        .commit_oid
+        .unwrap();
+    repo.record_node_checkpoint(
+        &owner.id,
+        &seeded.snapshot_id,
+        Some(&owner_oid),
+        None,
+        PRE_ROLLBACK_NOW - 2,
+    )
+    .unwrap();
+    repo.record_node_checkpoint(
+        &first.id,
+        &seeded.snapshot_id,
+        Some(&first_oid),
+        None,
+        PRE_ROLLBACK_NOW - 1,
+    )
+    .unwrap();
+
+    write_file(&root, "f1.txt", "fenced retired candidate edit\n");
+    repo.park_node_run(
+        &first.id,
+        &json!({
+            "taskVerdict": {"status": "failed"},
+            "blockedOutcome": {
+                "output": "cand-fence",
+                "outputContractSatisfied": true,
+                "stopReason": "end_turn",
+                "fileChanges": changed("f1.txt")
+            }
+        }),
+        PRE_ROLLBACK_NOW,
+    )
+    .unwrap();
+    let rep = repo
+        .retry_blocked_agent(
+            &domain_run_id,
+            &first.id,
+            &WorkflowNodeRunId::new("foreach-v28-fence-rep"),
+            None,
+            PRE_ROLLBACK_NOW + 1,
+        )
+        .unwrap()
+        .unwrap();
+    let rep_oid = take_checkpoint(&root, &domain_run_id, "worker", &rep.id)
+        .commit_oid
+        .unwrap();
+    repo.record_node_checkpoint(
+        &rep.id,
+        &seeded.snapshot_id,
+        Some(&rep_oid),
+        None,
+        PRE_ROLLBACK_NOW + 1,
+    )
+    .unwrap();
+    repo.fail_node(
+        &rep.id,
+        session_failure("fenced boom", "f1.txt"),
+        ora_application::FailurePropagation::Run,
+        PRE_ROLLBACK_NOW + 2,
+    )
+    .unwrap();
+    assert_eq!(
+        repo.find_execution_context(&domain_run_id)
+            .unwrap()
+            .unwrap()
+            .run
+            .status,
+        WorkflowRunStatus::Failed
+    );
+
+    let db = rusqlite::Connection::open(temp.path().join("ora.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO workflow_debug_previews(id,run_id,snapshot_id,root_scope,node_type,read_nodes,read_facts,base_revision,patch,plan)
+         SELECT 'fence-prev',r.id,r.snapshot_id,root.scope_id,'agent','[]','[]',0,'[]','{}'
+         FROM workflow_runs r JOIN workflow_run_root_scopes root ON root.run_id=r.id WHERE r.id=?1",
+        [&run_id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO workflow_debug_operations(run_id,request_id,preview_id,state,prior_status)
+         VALUES(?1,'fence-req','fence-prev','stopping',1)",
+        [&run_id],
+    )
+    .unwrap();
+
+    let err = runs
+        .resume_from_failure(ResumeWorkflowRunRequest {
+            run_id: run_id.clone(),
+            rollback: Some(ResumeRollbackMode::Checkpoint),
+            rollback_confirmation: None,
+            snapshot_id: None,
+            script_confirmation_fingerprint: None,
+        })
+        .expect_err("stopping debug fence must refuse rollback-resume");
+    assert_eq!(err.public_error().code(), "workflow_debug_operation_active");
+    assert_eq!(
+        read_file(&root, "f1.txt"),
+        "fenced retired candidate edit\n"
+    );
 }

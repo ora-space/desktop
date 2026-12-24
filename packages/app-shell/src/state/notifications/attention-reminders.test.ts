@@ -1260,4 +1260,24 @@ describe("attention reminders", () => {
       null,
     ]);
   });
+
+  it("binds node_awaiting_input reminders to nodeRunId and falls back to overview when the attempt is retired", async () => {
+    const fact: AttentionFact = {
+      key: "node:nr-stale:turn1",
+      kind: "node_awaiting_input",
+      target: {
+        kind: "workflow_node",
+        runId: "run-1",
+        nodeId: "review",
+        nodeRunId: "nr-stale",
+      },
+    };
+    const reminder = (await remind(fact, handlers()))!;
+    expect(reminder.target).toBe("node:run-1:review:nr-stale");
+    await reminder.open(onlyClick);
+    expect(useRunNodeFocusStore.getState().request).toMatchObject({
+      runId: "run-1",
+      view: "overview",
+    });
+  });
 });

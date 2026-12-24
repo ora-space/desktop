@@ -226,7 +226,7 @@ fn a_failed_human_turn_restores_the_previous_snapshot_and_still_forces() {
         )
         .await
         .unwrap();
-        restore_human_turn(&transitions, &node_run_id)
+        restore_human_turn(&pool, &transitions, &node_run_id)
             .await
             .unwrap();
 

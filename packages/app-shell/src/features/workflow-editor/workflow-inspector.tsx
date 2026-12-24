@@ -292,7 +292,6 @@ function WorkflowNodeInspector({
                 onRetryCatalogs={onRetryAgentCatalogs}
                 executionNodes={executionNodes}
                 skillReplacement={skillReplacement}
-                iterationMember={node.parentId !== undefined}
                 failureBlockUnavailable={
                   node.parentId != null || node.data.containerId != null
                 }
@@ -493,7 +492,6 @@ function AgentConfigurationFields({
   catalogsLoading,
   catalogsError,
   onRetryCatalogs,
-  iterationMember,
   failureBlockUnavailable,
   executionNodes = [],
   skillReplacement,
@@ -514,7 +512,6 @@ function AgentConfigurationFields({
   onRetryCatalogs?: () => void;
   executionNodes?: Node<WorkflowNodeData, "workflow">[];
   skillReplacement?: WorkflowSkillReplacementActions;
-  iterationMember: boolean;
   failureBlockUnavailable: boolean;
   onChange: (config: WorkflowAgentConfig) => void;
 }) {
@@ -842,19 +839,14 @@ function AgentConfigurationFields({
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">
-              {t(
-                iterationMember
-                  ? "settings.workflow.iteration.interactiveUnavailable"
-                  : "settings.workflow.field.interactiveDescription",
-              )}
+              {t("settings.workflow.field.interactiveDescription")}
             </p>
             <Switch
               id="workflow-agent-interactive"
               className="shrink-0 data-checked:bg-blue-600 hover:data-checked:bg-blue-700"
               checked={config.interactive ?? false}
-              disabled={iterationMember}
               onCheckedChange={(interactive) => {
-                const next = {
+                const next: WorkflowAgentConfig = {
                   ...config,
                   interactive,
                   completionSignal: interactive
@@ -862,40 +854,35 @@ function AgentConfigurationFields({
                       ? ("agent" as const)
                       : (config.completionSignal ?? ("agent" as const))
                     : undefined,
-                  autoAcceptAgentCompletion: interactive
-                    ? config.autoAcceptAgentCompletion
-                    : undefined,
                 };
+                if (interactive && next.completionSignal === "agent") {
+                  if (config.autoAcceptAgentCompletion !== undefined) {
+                    next.autoAcceptAgentCompletion =
+                      config.autoAcceptAgentCompletion;
+                  }
+                } else {
+                  delete next.autoAcceptAgentCompletion;
+                }
+                if (!interactive) {
+                  delete next.completionSignal;
+                }
                 onChange({
                   ...next,
-                  schemaVersion: workflowAgentConfigVersion(next),
+                  schemaVersion: workflowAgentConfigVersion(
+                    next,
+                    failureBlockUnavailable,
+                  ),
                 });
               }}
             />
           </div>
-          {iterationMember && config.interactive === true && (
-            <div
-              role="alert"
-              className="rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive"
+          {failureBlockUnavailable && config.interactive === true && (
+            <p
+              role="status"
+              className="text-[11px] leading-relaxed text-muted-foreground"
             >
-              <p>{t("settings.workflow.iteration.interactiveRepairHint")}</p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="mt-2 h-7"
-                onClick={() =>
-                  onChange({
-                    ...config,
-                    interactive: false,
-                    completionSignal: undefined,
-                    autoAcceptAgentCompletion: undefined,
-                  })
-                }
-              >
-                {t("settings.workflow.iteration.disableInteractive")}
-              </Button>
-            </div>
+              {t("settings.workflow.field.scopedInteractiveNotice")}
+            </p>
           )}
         </div>
       </InspectorField>
@@ -904,10 +891,18 @@ function AgentConfigurationFields({
         inContainer={failureBlockUnavailable}
         onChange={onChange}
       />
-      <WorkflowAgentHandoffField config={config} onChange={onChange} />
+      <WorkflowAgentHandoffField
+        config={config}
+        inContainer={failureBlockUnavailable}
+        onChange={onChange}
+      />
       <WorkflowAgentInactivityField config={config} onChange={onChange} />
       {config.interactive === true && (
-        <WorkflowAgentCompletionField config={config} onChange={onChange} />
+        <WorkflowAgentCompletionField
+          config={config}
+          inContainer={failureBlockUnavailable}
+          onChange={onChange}
+        />
       )}
       <div className="min-w-0 space-y-1.5">
         <div className="flex items-center justify-between gap-3">
@@ -959,7 +954,11 @@ function AgentConfigurationFields({
         )}
       </div>
       {(config.interactive === true || config.completion !== undefined) && (
-        <WorkflowAgentCompletionFields config={config} onChange={onChange} />
+        <WorkflowAgentCompletionFields
+          config={config}
+          inContainer={failureBlockUnavailable}
+          onChange={onChange}
+        />
       )}
       {/* Interactive nodes wait for a person instead of rerunning, so the setting would be inert. */}
       {workflowAgentRetryApplies(config) && (

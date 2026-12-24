@@ -16,9 +16,11 @@ import { InspectorField } from "./workflow-node-details";
 /** Chooses how an interactive node decides its settled turn is complete. */
 export function WorkflowAgentCompletionField({
   config,
+  inContainer = false,
   onChange,
 }: {
   config: WorkflowAgentConfig;
+  inContainer?: boolean;
   onChange: (config: WorkflowAgentConfig) => void;
 }) {
   const { t } = useTranslation();
@@ -39,17 +41,20 @@ export function WorkflowAgentCompletionField({
               const next = { ...config, completionSignal: "agent" as const };
               onChange({
                 ...next,
-                schemaVersion: workflowAgentConfigVersion(next),
+                schemaVersion: workflowAgentConfigVersion(next, inContainer),
               });
-            } else if (completionSignal === "end_turn" && config.failureBlock == null) {
-              const next = {
+            } else if (
+              completionSignal === "end_turn" &&
+              config.failureBlock == null
+            ) {
+              const next: WorkflowAgentConfig = {
                 ...config,
                 completionSignal: "end_turn" as const,
-                autoAcceptAgentCompletion: false,
               };
+              delete next.autoAcceptAgentCompletion;
               onChange({
                 ...next,
-                schemaVersion: workflowAgentConfigVersion(next),
+                schemaVersion: workflowAgentConfigVersion(next, inContainer),
               });
             }
           }}
@@ -103,7 +108,7 @@ export function WorkflowAgentCompletionField({
               };
               onChange({
                 ...next,
-                schemaVersion: workflowAgentConfigVersion(next),
+                schemaVersion: workflowAgentConfigVersion(next, inContainer),
               });
             }}
           />

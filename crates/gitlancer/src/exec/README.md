@@ -15,7 +15,7 @@ This module is the process boundary for prepared Git CLI operations.
   variables are guaranteed to be cleared, while user configuration sources such as
   `GIT_CONFIG_GLOBAL` stay inherited. External Git fixtures share the same list.
 - `GitRunner::run_bounded` captures stdout and stderr concurrently and terminates the child when either stream exceeds its budget, so a large diff cannot grow process memory without limit.
-- `GitCommand::with_stall_limit` installs a no-output watchdog: when neither captured stream yields a byte for the limit, `CliGitRunner` kills Git and returns `OutputReadFailed` with `ErrorKind::TimedOut`, resetting the window on every chunk read. Runners without a watchdog ignore it.
+- `GitCommand::with_stall_limit` installs a no-output watchdog: when neither captured stream yields a byte for the limit, `CliGitRunner` kills Git and returns `OutputReadFailed` with `ErrorKind::TimedOut`, resetting the window on every chunk read, including the `stdout_sha256` digest path. Runners without a watchdog ignore it.
 - `RecordingGitRunner` provides a non-executing boundary for command-construction tests.
 
 A missing executable, spawn failure, non-zero exit, output-reader failure, or bounded-stream overflow is a `GitExecError`. Non-zero output retains exit code, arguments, stdout, and stderr for upper-layer diagnostics; task-diff adapters convert only the bounded overflow into `GitlancerError::DiffTooLarge`.

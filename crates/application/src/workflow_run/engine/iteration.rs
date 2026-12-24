@@ -275,12 +275,6 @@ fn validate_region(
             .find(|(id, _, _, _)| id == node_id)
             .map(|(_, _, kind, _)| *kind)
     };
-    let interactive = |node_id: &str| {
-        nodes
-            .iter()
-            .find(|(id, _, _, _)| id == node_id)
-            .is_some_and(|(_, _, _, interactive)| *interactive)
-    };
 
     // Rule 1: non-empty, and every member reachable from the owner's entry edges within the
     // region, so each round has a deterministic start set.
@@ -324,9 +318,7 @@ fn validate_region(
     }
 
     for member in &region.member_ids {
-        // Rules 2 and 3: region content constraints. v1 also excludes interactive agent nodes
-        // (ADR "iteration composite runtime" D5): an array of any length pausing on a human
-        // each round needs batch-review UX that ships with the while-Loop ADR instead.
+        // Rules 2 and 3: region content constraints.
         match kind_of(member) {
             Some(NodeType::Output) => {
                 return Err(invalid(
@@ -341,12 +333,6 @@ fn validate_region(
                 ));
             }
             _ => {}
-        }
-        if interactive(member) {
-            return Err(invalid(
-                member,
-                "iteration region must not contain an interactive node".into(),
-            ));
         }
         for edge in edges {
             if edge.source != member.as_str() {
@@ -542,21 +528,17 @@ mod tests {
         );
     }
 
-    /// An interactive agent inside the region is rejected (v1 exclusion, ADR D5).
+    /// An interactive agent inside the iteration region is allowed (gated by schemaVersion 9 in
+    /// `agent_config`).
     #[test]
-    fn rejects_interactive_nodes_inside_the_region() {
+    fn allows_interactive_nodes_inside_the_region() {
         let nodes = vec![
             node("iter", NodeType::Iteration, None),
             interactive_node("review", NodeType::Agent, Some("iter")),
         ];
         let edges = vec![edge("iter", "review")];
-        assert_eq!(
-            derive_regions(&nodes, &edges).unwrap_err(),
-            GraphError::InvalidRegion {
-                node_id: "review".to_string(),
-                reason: "iteration region must not contain an interactive node".to_string(),
-            }
-        );
+        let regions = derive_regions(&nodes, &edges).expect("interactive member allowed");
+        assert_eq!(regions["iter"].member_ids, vec!["review".to_string()]);
     }
 
     /// parentId pointing at a non-iteration node is a containment error, not a region.

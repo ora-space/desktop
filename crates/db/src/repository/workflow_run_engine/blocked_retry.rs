@@ -361,7 +361,8 @@ fn preserve_candidates(
     Ok(())
 }
 
-/// Retires only parked verdict attempts belonging to the same doomed iteration item.
+/// Retires all parked agent attempts (both automatic verdict blocks and interactive waits)
+/// belonging to the same doomed iteration item.
 pub(super) fn cancel_failed_iteration_candidates(
     tx: &Transaction<'_>,
     failed: &WorkflowNodeRun,
@@ -389,9 +390,6 @@ pub(super) fn cancel_failed_iteration_candidates(
         rows.collect::<Result<Vec<_>, _>>()?
     };
     for (id, payload) in rows {
-        if BlockedTaskVerdict::from_payload(payload.as_deref()).is_none() {
-            continue;
-        }
         preserve_candidate(tx, &id, payload.as_deref())?;
         tx.execute("UPDATE workflow_node_runs SET status=?2,error=COALESCE(error,?4),finished_at=?3,updated_at=?3 WHERE id=?1",params![id,WorkflowNodeStatus::Cancelled.database_value(),now,r#"{"reason":"sibling_failed"}"#])?;
     }

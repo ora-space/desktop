@@ -5,8 +5,9 @@
 //! the snapshot is derived before the gate is taken (ADR D3 steps 1 and 4).
 
 use super::super::completion_snapshot::{
-    CompletionMeta, CompletionPolicy, StopCause, TurnOrigin, derive_completion_snapshot,
-    exclude_non_sample_handoff, unknown_completion_snapshot, with_file_check_warning,
+    CompletionMeta, CompletionPolicy, CompletionSnapshotExt, StopCause, TurnOrigin,
+    derive_completion_snapshot, exclude_non_sample_handoff, unknown_completion_snapshot,
+    with_file_check_warning,
 };
 use super::super::interactive::{
     AgentSignalStore, InteractiveVerdictPark, completion_payload_with_task_verdict,

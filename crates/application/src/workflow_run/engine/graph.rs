@@ -418,11 +418,14 @@ impl WorkflowGraph {
                     agent_config: data
                         .agent_config
                         .map(|wire| {
-                            wire.into_model(
-                                &id,
-                                node_type == NodeType::Agent,
-                                in_loop || wire_node.parent_id.is_some(),
-                            )
+                            let scope = if in_loop {
+                                super::agent_config::AgentConfigScope::Loop
+                            } else if wire_node.parent_id.is_some() {
+                                super::agent_config::AgentConfigScope::Iteration
+                            } else {
+                                super::agent_config::AgentConfigScope::Root
+                            };
+                            wire.into_model(&id, node_type == NodeType::Agent, scope)
                         })
                         .transpose()?,
                     condition_config: match node_type {
