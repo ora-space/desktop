@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
+  cn,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -75,6 +76,7 @@ export function MachineMenu({ className }: { className: string }) {
     remote === null
       ? t("remoteProject.machine.local")
       : (remote.connection?.name ?? t("remoteProject.machine.server"));
+  const state = remote?.connection?.state;
   const open = (id: string) =>
     startSessionDraft({ projectId: id, taskId: null });
   const openLocal = () => {
@@ -97,7 +99,10 @@ export function MachineMenu({ className }: { className: string }) {
             title={
               remote === null
                 ? undefined
-                : t("remoteProject.mode.hint", { name })
+                : [
+                    ...(state ? [t(`remote.state.${state.kind}`)] : []),
+                    t("remoteProject.mode.hint", { name }),
+                  ].join("\n")
             }
           />
         }
@@ -108,6 +113,17 @@ export function MachineMenu({ className }: { className: string }) {
           <IconServer className="size-3.5" />
         )}
         <span className="max-w-40 truncate">{name}</span>
+        {/* Only whether work can start here; the title and the menu name the exact state. */}
+        {state && (
+          <span
+            aria-hidden="true"
+            data-connected={state.kind === "connected"}
+            className={cn(
+              "size-2 shrink-0 rounded-full",
+              state.kind === "connected" ? "bg-emerald-500" : "bg-destructive",
+            )}
+          />
+        )}
         <IconChevronDown
           className="size-3 opacity-50 transition-transform group-data-popup-open/context-trigger:rotate-180"
           aria-hidden="true"

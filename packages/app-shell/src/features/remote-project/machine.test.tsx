@@ -161,6 +161,39 @@ describe("MachineMenu", () => {
     );
   });
 
+  it("tells whether the server is connected, and nothing of the kind for this computer", async () => {
+    const state = createState();
+    state.remote.connections = [
+      serverConnection({ state: { kind: "disconnected" } }),
+    ];
+    useWorkspaceSelectionStore.getState().selectProject("there");
+    const user = renderWith(
+      state,
+      <>
+        <MachineBadge workspaceId="workspace-there" />
+        <MachineMenu className="" />
+      </>,
+    );
+    const menu = screen.getByRole("button", { name: "选择项目所在的机器" });
+    const dot = () => menu.querySelector("[data-connected]");
+    await waitFor(() =>
+      expect(dot()).toHaveAttribute("data-connected", "false"),
+    );
+    expect(menu).toHaveAccessibleDescription(/^未连接/);
+
+    await user.click(
+      await screen.findByRole("button", { name: "server-b 的连接操作" }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "连接" }));
+    await waitFor(() =>
+      expect(dot()).toHaveAttribute("data-connected", "true"),
+    );
+    expect(menu).toHaveAccessibleDescription(/^已连接/);
+
+    act(() => useWorkspaceSelectionStore.getState().selectProject("here"));
+    expect(dot()).toBeNull();
+  });
+
   it("leads to another directory of the server", async () => {
     const user = renderWith(createState(), <MachineMenu className="" />);
 
