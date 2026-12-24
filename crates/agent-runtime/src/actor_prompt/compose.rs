@@ -4,7 +4,7 @@ use super::follow::forward_update;
 use super::*;
 use crate::host_tools::HostNews;
 use crate::skill_catalog::{SkillCatalogInjection, insert_catalog_block};
-use agent_client_protocol_schema::v1::ContentChunk;
+use agent_client_protocol_schema::v1::{ContentChunk, MessageId};
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Adds what the agent has to know, in the order introduction, Skills, news, message.
@@ -67,12 +67,15 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     pub(super) fn show_news(
         &self,
         news: Option<&HostNews>,
+        message_id: &MessageId,
         channel: &SessionChannel,
         followers: &mut SessionFollowers,
         events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     ) {
         for block in news.iter().flat_map(|news| &news.recorded) {
-            let chunk = SessionUpdate::UserMessageChunk(ContentChunk::new(block.clone()));
+            let chunk = SessionUpdate::UserMessageChunk(
+                ContentChunk::new(block.clone()).message_id(message_id.clone()),
+            );
             forward_update(channel, followers, events, chunk, /*tool_timing*/ None);
         }
     }

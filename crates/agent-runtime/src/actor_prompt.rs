@@ -181,12 +181,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let stopped_recording = if attempt.skip_record {
             false
         } else {
-            let outcome = match record_prompt.message_id.clone() {
-                Some(message_id) => self
-                    .recorder
-                    .record_identified_prompt(&recorded, message_id),
-                None => self.recorder.record_prompt(&recorded),
-            };
+            let outcome = self
+                .recorder
+                .record_prompt(&recorded, &record_prompt.message_id);
             let stopped = matches!(outcome, RecordOutcome::JustFailed { .. });
             self.settle_record(outcome);
             stopped
@@ -207,7 +204,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             return;
         }
         if !attempt.skip_record {
-            self.show_news(news.as_ref(), &channel, &mut followers, &events);
+            self.show_news(
+                news.as_ref(),
+                &record_prompt.message_id,
+                &channel,
+                &mut followers,
+                &events,
+            );
         }
         let (blocks, catalog_commit) =
             self.complete_message(blocks, prefix_len, introduction, news.map(|news| news.text));

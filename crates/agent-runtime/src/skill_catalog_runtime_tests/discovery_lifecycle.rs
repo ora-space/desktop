@@ -158,6 +158,7 @@ async fn run_invalidation_during_a_turn_scenario() {
     let mut turn = running
         .manager
         .prompt_session(PromptSessionRequest {
+            message_id: None,
             session_id: session_id.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new("a long turn"))],
             record_prompt: None,

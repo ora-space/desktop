@@ -11,7 +11,7 @@ use crate::MemorySessionStore;
 use crate::host::SessionStore;
 use crate::test_host::{RecordedEvents, TestHost, test_runtime};
 use agent_client_protocol_schema::v1::{
-    ContentBlock, ContentChunk, SessionUpdate, StopReason, TextContent,
+    ContentBlock, ContentChunk, MessageId, SessionUpdate, StopReason, TextContent,
 };
 use ora_contracts::{LoadSessionEvent, LoadSessionRequest};
 use ora_domain::{
@@ -82,7 +82,10 @@ fn record_conversation(sessions_root: &Path, session: &Session) {
     )
     .expect("open recorder");
     recorder.record_meta(session, Path::new("/project"));
-    recorder.record_prompt(&[ContentBlock::Text(TextContent::new("hello"))]);
+    recorder.record_prompt(
+        &[ContentBlock::Text(TextContent::new("hello"))],
+        &MessageId::new("turn-1"),
+    );
     recorder.record_update(&SessionUpdate::AgentMessageChunk(ContentChunk::new(
         ContentBlock::Text(TextContent::new("hi")),
     )));
@@ -128,9 +131,10 @@ fn a_session_whose_agent_is_unreachable_still_serves_its_transcript() {
                     drain(stream).await,
                     vec![
                         LoadSessionEvent::SessionUpdate {
-                            update: SessionUpdate::UserMessageChunk(ContentChunk::new(
-                                ContentBlock::Text(TextContent::new("hello"))
-                            )),
+                            update: SessionUpdate::UserMessageChunk(
+                                ContentChunk::new(ContentBlock::Text(TextContent::new("hello")))
+                                    .message_id(MessageId::new("turn-1"))
+                            ),
                             recorded_at: Some(history_recorded_at()),
                             tool_timing: None,
                         },

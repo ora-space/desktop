@@ -23,7 +23,7 @@ import type {
   ChatTurn,
   SessionConversation,
 } from "./types.ts";
-import { hostNote, turnsAfter } from "./followed-turns.ts";
+import { hostNote, withRecorded } from "./followed-turns.ts";
 import { currentModel } from "./model-option.ts";
 import { observeDiagnostics, type RunDiagnostics } from "./diagnostics.ts";
 import {
@@ -579,7 +579,7 @@ export function createChatStore(
       loaded: SessionConversation,
     ): SessionConversation => ({
       ...withoutActiveTurnId(conversation),
-      turns: [...previous.turns, ...turnsAfter(previous.turns, loaded.turns)],
+      turns: withRecorded(previous.turns, loaded.turns),
       isResponding: loaded.isResponding,
       pendingPermissions: loaded.pendingPermissions,
       historyNotices: loaded.historyNotices,
@@ -994,11 +994,14 @@ export function createChatStore(
 
       const createdAt = now();
       const turnId = createId();
+      // Goes with the message into the record, so that the turn is recognized there.
+      const messageId = createId();
       const turn: ChatTurn = {
         id: turnId,
         userMessage: {
           kind: "message",
-          id: createId(),
+          id: messageId,
+          protocolMessageId: messageId,
           role: "user",
           content,
           ...(images.length === 0
@@ -1123,6 +1126,7 @@ export function createChatStore(
           {
             sessionId: key,
             prompt,
+            messageId,
             ...(recordPrompt === undefined ? {} : { recordPrompt }),
             ...(selectedSkills.length === 0 ? {} : { selectedSkills }),
             ...(model === undefined ? {} : { model }),
@@ -1565,22 +1569,10 @@ class HistoryBuilder {
 
   /** Produces a complete loaded conversation after the finite replay stream ends. */
   finish(): SessionConversation {
-    const turns = this.turns.map((turn) =>
-      turn.status === "streaming"
-        ? settleActiveToolCalls(
-            { ...turn, status: "completed" as const },
-            "cancelled",
-            this.now(),
-          )
-        : turn,
-    );
+    this.closeInterrupted();
+    const { turns } = this;
     return {
       ...this.snapshot(),
-      // A turn still streaming here never reached its boundary in the record,
-      // which is what an interrupted process leaves behind. Its tools close with
-      // it as interrupted too, so replay neither restores work that appears to
-      // still be running nor credits it with an outcome the record never held.
-      turns,
       usage: createReloadedSessionUsage(turns.length > 0),
       pendingPermissions: this.permissions,
       isLoaded: true,
@@ -1613,6 +1605,24 @@ class HistoryBuilder {
       sessionUpdatedAt: this.sessionUpdatedAt,
       usage: createReloadedSessionUsage(this.turns.length > 0),
     };
+  }
+
+  /**
+   * Closes a turn that never reached its boundary in the record, which is what an interrupted
+   * process leaves behind. Its tools close with it as interrupted too, so replay neither restores
+   * work that appears to still be running nor credits it with an outcome the record never held.
+   */
+  private closeInterrupted(): void {
+    const last = this.turns.at(-1);
+    this.hasOpenTurn = false;
+    if (last?.status !== "streaming") return;
+    this.replaceLast(
+      settleActiveToolCalls(
+        { ...last, status: "completed" },
+        "cancelled",
+        this.now(),
+      ),
+    );
   }
 
   private appendUserChunk(chunk: acp.ContentChunk, recordedAt?: number): void {
@@ -1652,6 +1662,7 @@ class HistoryBuilder {
       });
       return;
     }
+    this.closeInterrupted();
     const createdAt = this.timestamp(recordedAt);
     this.turns.push({
       id: this.createId(),

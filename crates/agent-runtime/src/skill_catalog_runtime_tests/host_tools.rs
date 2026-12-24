@@ -398,11 +398,66 @@ async fn news_are_sent_and_kept_apart_from_the_message() {
     let path = ora_history::history_path(&sessions, &session).unwrap();
     let history = std::fs::read_to_string(path).unwrap();
     assert_eq!(history.matches("host/news").count(), 6);
+    // Each turn has a number of its own, which the news share with the message they came with.
+    let numbers = user_message_numbers(&history);
+    let turns = numbers
+        .chunk_by(|one, other| one == other)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        turns.iter().map(|turn| turn.len()).collect::<Vec<_>>(),
+        [1, 3, 3, 2]
+    );
+    assert!(turns.iter().all(|turn| turn[0].is_some()));
     assert!(!history.contains(&together));
     let began: Vec<_> = running.tools.take();
     let by_host = began.iter().filter(|note| *note == "began: Host");
     assert_eq!(by_host.count(), 1);
     running.scheduler.shutdown().await;
+}
+
+/// Whoever sent a message recognizes it in the record.
+#[tokio::test]
+async fn a_message_is_recorded_under_the_number_it_was_sent_with() {
+    let running = Running::start(MockAgentAttach::default()).await;
+    let session = running.session().await.unwrap();
+    let mut turn = running
+        .manager
+        .prompt_session(PromptSessionRequest {
+            session_id: session.clone(),
+            prompt: vec![ContentBlock::Text(TextContent::new("first"))],
+            message_id: Some("mine".to_owned()),
+            record_prompt: None,
+            selected_skills: Vec::new(),
+            model: None,
+        })
+        .await
+        .unwrap();
+    while turn.recv().await.is_some() {}
+    let sessions = running.directory.path().join("sessions");
+    let path = ora_history::history_path(&sessions, &session).unwrap();
+    let history = std::fs::read_to_string(path).unwrap();
+    assert_eq!(user_message_numbers(&history), [Some("mine".to_owned())]);
+    running.scheduler.shutdown().await;
+}
+
+/// The number on every recorded block of a user turn.
+fn user_message_numbers(history: &str) -> Vec<Option<String>> {
+    fn find(value: &Value) -> Option<&Value> {
+        match value {
+            Value::Object(fields)
+                if fields.get("sessionUpdate") == Some(&json!("user_message_chunk")) =>
+            {
+                Some(value)
+            }
+            Value::Object(fields) => fields.values().find_map(find),
+            _ => None,
+        }
+    }
+    history
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter_map(|line| find(&line).map(|chunk| chunk["messageId"].as_str().map(str::to_owned)))
+        .collect()
 }
 
 /// A turn of the host without anything to tell would only confuse the agent.

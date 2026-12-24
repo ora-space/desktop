@@ -234,6 +234,7 @@ async fn collect_diagnosis_text(
 ) -> Result<String, BackendError> {
     let mut stream = agent_runtime
         .prompt_session(PromptSessionRequest {
+            message_id: None,
             session_id: session_id.to_string(),
             prompt: vec![ContentBlock::Text(TextContent::new(prompt))],
             record_prompt: None,

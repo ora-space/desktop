@@ -114,6 +114,7 @@ fn text(value: &str) -> ContentBlock {
 /// Builds a message that picked these catalog IDs, all named `review`.
 fn message(prompt: Vec<ContentBlock>, picked: &[&str]) -> PromptSessionRequest {
     PromptSessionRequest {
+        message_id: None,
         session_id: "session-1".to_string(),
         prompt,
         model: None,
@@ -278,6 +279,7 @@ fn leaves_messages_without_picks_alone() {
             assert_eq!(
                 sent,
                 PromptSessionRequest {
+                    message_id: None,
                     selected_skills: Vec::new(),
                     ..plain
                 }

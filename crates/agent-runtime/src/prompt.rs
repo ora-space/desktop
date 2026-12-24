@@ -14,23 +14,25 @@ pub type AttemptInstruction = Box<dyn Fn() -> ContentBlock + Send + Sync>;
 pub(crate) struct RecordedTurn {
     /// The blocks to record when they differ from the prompt the agent receives.
     pub(crate) blocks: Option<Vec<ContentBlock>>,
-    /// The host's identity for this user message, written as the ACP `messageId` of every
-    /// recorded user block so the file itself says which turn a message was.
-    pub(crate) message_id: Option<MessageId>,
+    /// The number of this turn, written as the ACP `messageId` of every recorded user block. The
+    /// record alone then says where a turn begins, also after one that Ora did not live to end, and
+    /// whoever sent the message recognizes it there.
+    pub(crate) message_id: MessageId,
     pub(crate) attempt_instruction: Option<AttemptInstruction>,
     pub(crate) reservation: Option<Arc<dyn crate::PromptReservation>>,
     pub(crate) origin: TurnOrigin,
 }
 
 impl RecordedTurn {
-    /// A turn whose message is recorded as it is sent, under the host's number if it has one.
+    /// A turn whose message is recorded under the sender's number, or a new one.
     fn of_message(
         message_id: Option<MessageId>,
         attempt_instruction: Option<AttemptInstruction>,
     ) -> Self {
         Self {
             blocks: None,
-            message_id,
+            message_id: message_id
+                .unwrap_or_else(|| MessageId::new(uuid::Uuid::new_v4().to_string())),
             attempt_instruction,
             reservation: None,
             origin: TurnOrigin::Message,
@@ -46,15 +48,21 @@ impl RecordedTurn {
     }
 }
 
+/// The number the sender gave its message.
+fn message_id(request: &PromptSessionRequest) -> Option<MessageId> {
+    request.message_id.as_deref().map(MessageId::new)
+}
+
 impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     /// Starts one structured ACP prompt stream after validating the public payload limit.
     pub async fn prompt_session(
         &self,
         request: PromptSessionRequest,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
+        let message_id = message_id(&request);
         self.send_prompt(
             request,
-            RecordedTurn::of_message(/*message_id*/ None, /*attempt_instruction*/ None),
+            RecordedTurn::of_message(message_id, /*attempt_instruction*/ None),
             PromptInactivityPolicy::Timeout,
             /*commit_admission*/ None,
             /*workflow_owner*/ None,
@@ -82,9 +90,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         inactivity_policy: PromptInactivityPolicy,
         instruction: Option<AttemptInstruction>,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
+        let message_id = message_id(&request);
         self.send_prompt(
             request,
-            RecordedTurn::of_message(/*message_id*/ None, instruction),
+            RecordedTurn::of_message(message_id, instruction),
             inactivity_policy,
             /*commit_admission*/ None,
             /*workflow_owner*/ None,
@@ -101,9 +110,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         instruction: Option<AttemptInstruction>,
         commit: impl FnOnce() -> Result<(), RuntimeError> + Send + Sync + 'static,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
+        let message_id = message_id(&request);
         self.send_prompt(
             request,
-            RecordedTurn::of_message(/*message_id*/ None, instruction),
+            RecordedTurn::of_message(message_id, instruction),
             inactivity_policy,
             Some(Box::new(commit)),
             Some(workflow_owner),
@@ -159,6 +169,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         commit: impl FnOnce() -> Result<(), RuntimeError> + Send + Sync + 'static,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         let request = PromptSessionRequest {
+            message_id: None,
             session_id: session_id.to_string(),
             prompt: Vec::new(),
             record_prompt: None,

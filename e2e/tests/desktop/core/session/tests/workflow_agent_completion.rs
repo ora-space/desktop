@@ -189,6 +189,7 @@ async fn say(backend: &Backend, session_id: &str, text: &str) -> TestResult {
     drain_prompt(backend.sessions().prompt(PromptSessionRequest {
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(text))],
+        message_id: None,
         record_prompt: None,
         selected_skills: Vec::new(),
         model: None,
