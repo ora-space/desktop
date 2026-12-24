@@ -84,7 +84,12 @@ pub struct RemoteSkillLoad {
 #[ts(export_to = "remote-operation.ts")]
 pub enum RemoteSkillState {
     /// Being uploaded, even if the call has returned.
-    Loading,
+    Loading {
+        /// Only while somebody can still see it move, so histories lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        progress: Option<RemoteUploadProgress>,
+    },
     Ready {
         /// Where the skill is on the server.
         directory: String,
@@ -101,6 +106,17 @@ pub enum RemoteSkillState {
     },
     /// The refusal of the call says why.
     NotLoaded,
+}
+
+/// How much of a skill's files the server has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "remote-operation.ts")]
+pub struct RemoteUploadProgress {
+    #[ts(type = "number")]
+    pub sent_bytes: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
 }
 
 /// Why a call was not executed at all.
@@ -484,6 +500,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RemoteCall::export(config)?;
     RemoteSkill::export(config)?;
     RemoteSkillLoad::export(config)?;
+    RemoteUploadProgress::export(config)?;
     RemoteSkillState::export(config)?;
     RemoteOperation::export(config)?;
     RemoteOperationSubject::export(config)?;

@@ -140,6 +140,13 @@ describe("cards of calls on a server", () => {
   it.each<[RemoteSkillState, string | null]>([
     [{ kind: "ready", directory: "/home/a/.ora-remote/skills/1" }, null],
     [{ kind: "loading" }, "正在上传到服务器"],
+    [
+      {
+        kind: "loading",
+        progress: { sentBytes: 1_468_006, totalBytes: 3_282_533 },
+      },
+      "正在上传到服务器 44%（1.4 / 3.1 MB）",
+    ],
     [{ kind: "removed" }, "没有加载：这个 Skill 已卸载"],
     [
       { kind: "notOffered", reason: "outside_link" },

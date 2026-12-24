@@ -35,9 +35,9 @@ use ora_remote_protocol::RemotePath;
 use ora_remote_tools::{
     CallRefusal, CallReport, CallSubject, InstructionsProblem, NewsItem, NewsTopic, Occasion, Owed,
     SERVER_NAME, Servers, SessionSpec, SkillPackage, SkillProblem, Skills, Standing, Tool,
-    ToolServer, upload,
+    ToolServer, UploadProgress, upload,
 };
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 
 use crate::agent_runtime::LateRuntimeHandle;
 use crate::app_event::AppEventPublisher;
@@ -160,8 +160,9 @@ impl Skills for SavedServers {
         &self,
         link: &HelperLink,
         package: &SkillPackage,
+        progress: &watch::Sender<Option<UploadProgress>>,
     ) -> Result<RemotePath, CallError> {
-        upload(link, package).await
+        upload(link, package, progress).await
     }
 }
 

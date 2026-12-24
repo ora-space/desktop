@@ -11,6 +11,7 @@ use std::future::Future;
 
 use ora_remote::{CallError, HelperLink};
 use ora_remote_protocol::RemotePath;
+use tokio::sync::watch;
 
 pub use package::{DirectoryError, SkillDirectory, SkillPackage, Unsuited};
 
@@ -23,11 +24,13 @@ pub trait Skills: Send + Sync + 'static {
     /// Reads the skill as it is now. Never returns another one with the same name.
     fn package(&self, id: &str) -> impl Future<Output = Result<SkillPackage, SkillProblem>> + Send;
 
-    /// Makes sure that the server has a complete copy, and returns its directory there.
+    /// Makes sure that the server has a complete copy, and returns its directory there. Tells
+    /// `progress` how far it is if something has to be sent.
     fn deliver(
         &self,
         link: &HelperLink,
         package: &SkillPackage,
+        progress: &watch::Sender<Option<UploadProgress>>,
     ) -> impl Future<Output = Result<RemotePath, CallError>> + Send;
 }
 
@@ -47,6 +50,13 @@ pub enum SkillProblem {
     },
 }
 
+/// Bytes of the skill's files, all of them and those the server has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadProgress {
+    pub sent: u64,
+    pub total: u64,
+}
+
 /// How far the loading of a skill got.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillLoad {
@@ -57,8 +67,9 @@ pub struct SkillLoad {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkillLoadState {
-    /// Also after the call was answered, as long as the upload goes on.
-    Loading,
+    /// Also after the call was answered, as long as the upload goes on. The progress is known once
+    /// files are being sent.
+    Loading(Option<UploadProgress>),
     Ready {
         directory: RemotePath,
     },

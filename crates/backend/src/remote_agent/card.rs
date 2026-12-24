@@ -10,11 +10,13 @@ use agent_client_protocol_schema::v1::{
 use ora_agent_runtime::{HostCall, HostCallSink};
 use ora_contracts::{
     REMOTE_CALL_META_KEY, RemoteCall, RemoteRefusal, RemoteSkill, RemoteSkillLoad,
-    RemoteSkillState, RemoteTool,
+    RemoteSkillState, RemoteTool, RemoteUploadProgress,
 };
 use ora_remote_operations::{Operation, OperationState, Outcome};
 use ora_remote_protocol::{EndStatus, OperationId, WriteReceipt};
-use ora_remote_tools::{CallId, CallRefusal, CallReport, CallSubject, SkillLoadState, Tool};
+use ora_remote_tools::{
+    CallId, CallRefusal, CallReport, CallSubject, SkillLoadState, Tool, UploadProgress,
+};
 
 use super::operation_view::operation_view;
 use crate::server_skills::exclusion;
@@ -42,7 +44,8 @@ impl TurnCards {
         }
     }
 
-    /// Returns what clients can ask for later if the call loads a skill.
+    /// Returns what clients can ask for later if the call loads a skill. How far an upload is only
+    /// matters while somebody looks, so it does not go to the card, which is kept.
     pub(super) fn show(&self, report: &CallReport) -> Option<RemoteSkillLoad> {
         let (id, named_by_agent) = match &report.id {
             CallId::Agent(id) => (id.clone(), true),
@@ -53,6 +56,12 @@ impl TurnCards {
             skill,
             refusal: refusal(report),
         });
+        if matches!(
+            report.skill.as_ref().map(|load| &load.state),
+            Some(SkillLoadState::Loading(Some(_)))
+        ) {
+            return load;
+        }
         let card = Card {
             id: ToolCallId::new(id),
             named_by_agent,
@@ -144,7 +153,7 @@ fn refusal(report: &CallReport) -> Option<RemoteRefusal> {
 /// The call may have returned already, but its upload goes on.
 fn is_loading(report: &CallReport) -> bool {
     let state = report.skill.as_ref().map(|load| &load.state);
-    matches!(state, Some(SkillLoadState::Loading))
+    matches!(state, Some(SkillLoadState::Loading(_)))
 }
 
 pub(super) fn remote_tool(tool: Tool) -> RemoteTool {
@@ -168,7 +177,12 @@ fn skill(report: &CallReport) -> Option<RemoteSkill> {
         id: id.clone(),
         name: load.name.clone(),
         state: match &load.state {
-            SkillLoadState::Loading => RemoteSkillState::Loading,
+            SkillLoadState::Loading(progress) => RemoteSkillState::Loading {
+                progress: progress.map(|UploadProgress { sent, total }| RemoteUploadProgress {
+                    sent_bytes: sent,
+                    total_bytes: total,
+                }),
+            },
             SkillLoadState::Ready { directory } => RemoteSkillState::Ready {
                 directory: directory.as_str().to_owned(),
             },

@@ -293,7 +293,13 @@ export type RemoteSkillLoad = {
  * How far the loading of a skill got.
  */
 export type RemoteSkillState =
-  | { "kind": "loading" }
+  | {
+    "kind": "loading";
+    /**
+     * Only while somebody can still see it move, so histories lack it.
+     */
+    progress?: RemoteUploadProgress;
+  }
   | {
     "kind": "ready";
     /**
@@ -354,6 +360,11 @@ export type RemoteTool =
   | "loadSkill";
 
 export type RemoteUnknownCause = "unproven" | "recordDamaged" | "recordsLost";
+
+/**
+ * How much of a skill's files the server has got.
+ */
+export type RemoteUploadProgress = { sentBytes: number; totalBytes: number };
 
 export type StopRemoteOperationRequest = {
   operationId: string;

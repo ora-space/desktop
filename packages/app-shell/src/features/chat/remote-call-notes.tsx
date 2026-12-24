@@ -3,7 +3,11 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { IconDeviceLaptop, IconServer } from "@tabler/icons-react";
 import type { ChatToolCall } from "@ora/chat";
-import type { RemoteCall, RemoteSkill } from "@ora/contracts";
+import type {
+  RemoteCall,
+  RemoteSkill,
+  RemoteUploadProgress,
+} from "@ora/contracts";
 import { OperationsUnconfirmed, useOperationNotes } from "./operation-notes";
 import { isLocalCall, remoteCall } from "./remote-call";
 
@@ -79,6 +83,21 @@ function useOutcomeNotes(call: RemoteCall | undefined): string[] {
     : notes;
 }
 
+/** 100 % is left to the end of the upload, since the server still checks the files. */
+function uploadProgress({ sentBytes, totalBytes }: RemoteUploadProgress) {
+  // A small skill would read "0.0 of 0.0".
+  const megabytes = (bytes: number) =>
+    Math.max(bytes === 0 ? 0 : 0.1, bytes / 1024 / 1024).toFixed(1);
+  return {
+    percent: Math.min(
+      99,
+      Math.floor((100 * sentBytes) / Math.max(1, totalBytes)),
+    ),
+    sent: megabytes(sentBytes),
+    total: megabytes(totalBytes),
+  };
+}
+
 /** What became of a skill that was to be used on the server. */
 function skillNotes(
   { state }: RemoteSkill,
@@ -88,6 +107,14 @@ function skillNotes(
   switch (state.kind) {
     case "ready":
       return [];
+    case "loading":
+      return [
+        state.progress === undefined
+          ? t("chat.remoteCall.skill.loading")
+          : t("chat.remoteCall.skill.loadingProgress", {
+              ...uploadProgress(state.progress),
+            }),
+      ];
     case "notOffered":
       return [
         t("chat.remoteCall.skill.notOffered", {

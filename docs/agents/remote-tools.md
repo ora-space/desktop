@@ -76,6 +76,8 @@ reads it.
 - An upload may outlast the turn that began it. `HostCall::outlives_turn` keeps such a call open, so
   that its end is still written to the history. A chat that is open gets the latest from `skillLoads`
   of `listRemoteOperations`. If Ora is closed meanwhile, the load is shown as not completed.
+- During an upload the card shows how much of the files the server has, at most twice a second. That
+  comes from `skillLoads` alone and is not written to the history.
 - A Skill picked from the `/` menu goes with the message as its id and the name of the tool, not as a
   path on this computer. The menu gives the reason for every Skill that cannot be used on a server and
   does not let it be picked. If a picked one can no longer be used, the message is not sent. The reasons

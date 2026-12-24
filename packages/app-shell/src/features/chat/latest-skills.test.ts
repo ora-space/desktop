@@ -61,6 +61,18 @@ describe("cards of skills whose upload outlasts the turn", () => {
     expect(withLatestSkills(running, [])).toEqual(running);
   });
 
+  it("move with the upload", () => {
+    const moving: RemoteSkillState = {
+      kind: "loading",
+      progress: { sentBytes: 1, totalBytes: 4 },
+    };
+    const [before, after] = [
+      [turn("streaming")],
+      withLatestSkills([turn("streaming")], [load(moving)]),
+    ];
+    expect(card(after)).toEqual({ ...card(before), state: moving });
+  });
+
   it("end as the upload did", () => {
     const ready: RemoteSkillState = { kind: "ready", directory: "/home/a/1" };
     expect(card(withLatestSkills([turn("completed")], [load(ready)]))).toEqual({

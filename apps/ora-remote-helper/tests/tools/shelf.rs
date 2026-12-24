@@ -6,9 +6,11 @@ use std::sync::{Mutex, PoisonError};
 
 use ora_remote::{CallError, HelperLink};
 use ora_remote_protocol::RemotePath;
-use ora_remote_tools::{SkillDirectory, SkillPackage, SkillProblem, Skills, upload};
+use ora_remote_tools::{
+    SkillDirectory, SkillPackage, SkillProblem, Skills, UploadProgress, upload,
+};
 use tempfile::TempDir;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::agent::OneServer;
 use crate::harness::{PATIENCE, TestResult};
@@ -27,9 +29,14 @@ pub struct Shelf {
 /// An upload that has begun.
 pub struct Upload {
     end: oneshot::Sender<Delivered>,
+    progress: watch::Sender<Option<UploadProgress>>,
 }
 
 impl Upload {
+    pub fn advance(&self, progress: UploadProgress) {
+        self.progress.send_replace(Some(progress));
+    }
+
     pub fn end(self, delivered: Delivered) -> TestResult {
         self.end
             .send(delivered)
@@ -94,12 +101,20 @@ impl Skills for OneServer {
             .unwrap_or(Err(SkillProblem::Removed))
     }
 
-    async fn deliver(&self, link: &HelperLink, package: &SkillPackage) -> Delivered {
+    async fn deliver(
+        &self,
+        link: &HelperLink,
+        package: &SkillPackage,
+        progress: &watch::Sender<Option<UploadProgress>>,
+    ) -> Delivered {
         if self.shelf.uploads_for_real.load(Ordering::Relaxed) {
-            return upload(link, package).await;
+            return upload(link, package, progress).await;
         }
         let (end, ended) = oneshot::channel();
-        let _ = self.shelf.begin.send(Upload { end });
+        let _ = self.shelf.begin.send(Upload {
+            end,
+            progress: progress.clone(),
+        });
         ended.await.unwrap_or(Err(CallError::Lost))
     }
 }

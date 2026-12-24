@@ -100,6 +100,8 @@ export const chatTranslations = {
     "chat.remoteCall.refusal.stopped": "未执行：这一轮已停止",
     "chat.remoteCall.refusal.rejected": "未执行",
     "chat.remoteCall.skill.loading": "正在上传到服务器",
+    "chat.remoteCall.skill.loadingProgress":
+      "正在上传到服务器 {{percent}}%（{{sent}} / {{total}} MB）",
     "chat.remoteCall.skill.removed": "没有加载：这个 Skill 已卸载",
     "chat.remoteCall.skill.notOffered": "没有加载：{{reason}}",
     "chat.remoteCall.skill.unreadable": "没有加载：读不了本机上的文件",
@@ -704,6 +706,8 @@ export const chatTranslations = {
     "chat.remoteCall.refusal.stopped": "Not executed: this turn was stopped",
     "chat.remoteCall.refusal.rejected": "Not executed",
     "chat.remoteCall.skill.loading": "Uploading to the server",
+    "chat.remoteCall.skill.loadingProgress":
+      "Uploading to the server {{percent}}% ({{sent}} of {{total}} MB)",
     "chat.remoteCall.skill.removed": "Not loaded: this skill was removed",
     "chat.remoteCall.skill.notOffered": "Not loaded: {{reason}}",
     "chat.remoteCall.skill.unreadable":

@@ -6,7 +6,9 @@ use ora_remote_protocol::{
     Bytes, CommitPackage, OpenPackage, OpenPackageReply, RemotePath, UploadChunk, UploadId,
 };
 
-use super::SkillPackage;
+use tokio::sync::watch;
+
+use super::{SkillPackage, UploadProgress};
 
 /// Small enough that other calls get their turn in between on a slow line.
 const CHUNK_BYTES: usize = 32 * 1024;
@@ -18,7 +20,11 @@ const FILES_IN_FLIGHT: usize = 32;
 ///
 /// An unmodified copy is used again, which also counts as a use of it. Repeating an interrupted
 /// upload is always safe: a copy becomes visible only when it is complete.
-pub async fn upload(link: &HelperLink, package: &SkillPackage) -> Result<RemotePath, CallError> {
+pub async fn upload(
+    link: &HelperLink,
+    package: &SkillPackage,
+    progress: &watch::Sender<Option<UploadProgress>>,
+) -> Result<RemotePath, CallError> {
     let open = OpenPackage {
         name: package.name.clone(),
         manifest: package.manifest().clone(),
@@ -27,9 +33,11 @@ pub async fn upload(link: &HelperLink, package: &SkillPackage) -> Result<RemoteP
         OpenPackageReply::Ready(ready) => return Ok(ready.directory),
         OpenPackageReply::Upload(upload) => upload,
     };
+    let total = package.contents().map(|content| content.len() as u64).sum();
+    progress.send_replace(Some(UploadProgress { sent: 0, total }));
     let files: Vec<_> = (0_u32..)
         .zip(package.contents())
-        .map(|(file, content)| send_file(link, &upload, file, content))
+        .map(|(file, content)| send_file(link, &upload, file, content, progress))
         .collect();
     stream::iter(files)
         .buffer_unordered(FILES_IN_FLIGHT)
@@ -47,6 +55,7 @@ async fn send_file(
     upload: &UploadId,
     file: u32,
     content: &[u8],
+    progress: &watch::Sender<Option<UploadProgress>>,
 ) -> Result<(), CallError> {
     for (offset, data) in (0_u64..)
         .step_by(CHUNK_BYTES)
@@ -59,6 +68,11 @@ async fn send_file(
             data: Bytes(data.to_vec()),
         };
         link.call(&chunk).await?;
+        progress.send_modify(|progress| {
+            if let Some(progress) = progress {
+                progress.sent += data.len() as u64;
+            }
+        });
     }
     Ok(())
 }

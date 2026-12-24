@@ -1,7 +1,9 @@
 //! Bringing a skill to the server and telling the agent where it is.
 
 use std::collections::HashMap;
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ora_domain::RemoteConnectionId;
 use ora_remote::{CallError, HelperLink};
@@ -9,7 +11,7 @@ use ora_remote_protocol::{RemotePath, Sha256Digest};
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::{SkillLoad, SkillLoadState, SkillPackage, SkillProblem, Skills};
+use super::{SkillLoad, SkillLoadState, SkillPackage, SkillProblem, Skills, UploadProgress};
 use crate::Servers;
 use crate::arguments::{LoadSkill, parse};
 use crate::call::{Answer, Call, Patience};
@@ -21,6 +23,9 @@ use crate::wording::{DO_NOT_RETRY, unreachable};
 
 type Delivered = Result<RemotePath, CallError>;
 
+/// Pause between two reports of how far an upload is. Each one makes clients ask for it.
+const PROGRESS_PAUSE: Duration = Duration::from_millis(500);
+
 /// What is on its way to servers. Calls that want the same content over the same stream share one
 /// upload, which goes on when none of them waits any more.
 #[derive(Default)]
@@ -28,8 +33,14 @@ pub(crate) struct Uploads(Mutex<HashMap<(RemoteConnectionId, Sha256Digest), Uplo
 
 struct Upload {
     link: HelperLink,
+    watched: Watched,
+}
+
+#[derive(Clone)]
+struct Watched {
     /// `None` until it is over.
     outcome: watch::Receiver<Option<Delivered>>,
+    progress: watch::Receiver<Option<UploadProgress>>,
 }
 
 impl Uploads {
@@ -39,29 +50,31 @@ impl Uploads {
         connection: &RemoteConnectionId,
         link: HelperLink,
         package: SkillPackage,
-    ) -> watch::Receiver<Option<Delivered>> {
+    ) -> Watched {
         let key = (connection.clone(), package.manifest().digest());
         let mut uploads = lock(&self.0);
         let running = uploads
             .get(&key)
             // The sender is gone if the upload failed inside Ora.
-            .filter(|upload| upload.link == link && upload.outcome.has_changed().is_ok());
+            .filter(|upload| upload.link == link && upload.watched.outcome.has_changed().is_ok());
         if let Some(upload) = running {
-            return upload.outcome.clone();
+            return upload.watched.clone();
         }
         let (sender, outcome) = watch::channel(None);
+        let (told, progress) = watch::channel(None);
+        let watched = Watched { outcome, progress };
         let upload = Upload {
             link: link.clone(),
-            outcome: outcome.clone(),
+            watched: watched.clone(),
         };
         uploads.insert(key.clone(), upload);
         let (this, skills) = (Arc::clone(self), Arc::clone(skills));
         tokio::spawn(async move {
-            let delivered = skills.deliver(&link, &package).await;
+            let delivered = skills.deliver(&link, &package, &told).await;
             lock(&this.0).retain(|other, upload| *other != key || upload.link != link);
             sender.send_replace(Some(delivered));
         });
-        outcome
+        watched
     }
 }
 
@@ -97,13 +110,13 @@ impl<S: Servers + Skills> Call<S> {
     }
 
     async fn bring(self, package: SkillPackage) -> Answer {
-        self.know(Some(&package.name), SkillLoadState::Loading);
+        self.know(Some(&package.name), SkillLoadState::Loading(None));
         self.reporter.send();
         let connection = &self.desk.spec.connection;
         // Loading changes nothing for the user, so it does not wait until earlier operations have
         // been looked up, and an upload that broke is simply made again.
         let mut patience = Patience::of(&self);
-        let outcome = loop {
+        let upload = loop {
             let link = match patience.link().await {
                 Ok(link) => link,
                 Err(unreachable) => {
@@ -112,17 +125,19 @@ impl<S: Servers + Skills> Call<S> {
                     return answer;
                 }
             };
-            let outcome = self
+            let upload = self
                 .uploads
                 .join(&self.servers, connection, link, package.clone());
-            match tokio::time::timeout_at(self.deadline, settled(outcome.clone())).await {
+            match tokio::time::timeout_at(self.deadline, self.follow(&package.name, upload.clone()))
+                .await
+            {
                 Ok(Err(CallError::NotSent(_) | CallError::Lost)) => {}
                 Ok(delivered) => {
                     let answer = self.conclude(&package, delivered).await;
                     self.reporter.end(&answer);
                     return answer;
                 }
-                Err(_) => break outcome,
+                Err(_) => break upload,
             }
         };
         let answer = Answer::done(format!(
@@ -133,11 +148,36 @@ impl<S: Servers + Skills> Call<S> {
             Tool::LoadSkill.name(),
         ));
         tokio::spawn(async move {
-            let delivered = settled(outcome).await;
+            let delivered = self.follow(&package.name, upload).await;
             let answer = self.conclude(&package, delivered).await;
             self.reporter.end(&answer);
         });
         answer
+    }
+
+    /// Waits for the end of an upload and reports now and then how far it is.
+    async fn follow(&self, name: &str, upload: Watched) -> Delivered {
+        let Watched {
+            outcome,
+            mut progress,
+        } = upload;
+        let mut over = pin!(settled(outcome));
+        progress.mark_changed();
+        loop {
+            tokio::select! {
+                biased;
+                delivered = &mut over => return delivered,
+                Ok(()) = progress.changed() => {}
+            }
+            let latest = *progress.borrow_and_update();
+            if latest.is_some() {
+                self.know(Some(name), SkillLoadState::Loading(latest));
+                self.reporter.send();
+                if let Ok(delivered) = tokio::time::timeout(PROGRESS_PAUSE, &mut over).await {
+                    return delivered;
+                }
+            }
+        }
     }
 
     fn know(&self, name: Option<&str>, state: SkillLoadState) {

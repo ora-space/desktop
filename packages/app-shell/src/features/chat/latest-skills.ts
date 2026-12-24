@@ -3,7 +3,7 @@ import type { RemoteCall, RemoteSkillLoad } from "@ora/contracts";
 import { REMOTE_CALL_KEY, remoteCall } from "./remote-call";
 
 /**
- * Brings the cards of skills up to date whose upload was not over when their turn ended.
+ * Brings the cards of skills up to date that are being uploaded, also after their turn has ended.
  *
  * The backend knows every upload since it started. One it does not know has ended together with an
  * earlier run of Ora. `loads` is undefined until the backend has answered.
@@ -22,7 +22,11 @@ export function withLatestSkills(
       if (call?.skill?.state.kind !== "loading") return item;
       const load = latest.get(item.id);
       if (load === undefined && turn.status === "streaming") return item;
-      if (load?.skill.state.kind === "loading") return item;
+      if (load?.skill.state.kind === "loading") {
+        if (load.skill.state.progress === undefined) return item;
+        isChanged = true;
+        return withCall(item, { ...call, skill: load.skill });
+      }
       isChanged = true;
       return withLoad(item, {
         ...call,
@@ -44,7 +48,7 @@ function withLoad(card: ChatToolCall, call: RemoteCall): ChatToolCall {
         ? state.detail
         : undefined;
   return {
-    ...card,
+    ...withCall(card, call),
     status: state?.kind === "ready" ? "completed" : "failed",
     // The end of the turn is not the end of the upload.
     durationMs: undefined,
@@ -52,9 +56,10 @@ function withLoad(card: ChatToolCall, call: RemoteCall): ChatToolCall {
       text === undefined
         ? []
         : [{ type: "content", content: { type: "text", text } }],
-    metadata: {
-      ...(card.metadata as Record<string, unknown>),
-      [REMOTE_CALL_KEY]: call,
-    },
   };
+}
+
+function withCall(card: ChatToolCall, call: RemoteCall): ChatToolCall {
+  const metadata = card.metadata as Record<string, unknown>;
+  return { ...card, metadata: { ...metadata, [REMOTE_CALL_KEY]: call } };
 }

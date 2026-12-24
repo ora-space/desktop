@@ -110,7 +110,7 @@ impl Reporter {
                 operation: None,
                 skill: (tool == Tool::LoadSkill).then_some(SkillLoad {
                     name: None,
-                    state: SkillLoadState::Loading,
+                    state: SkillLoadState::Loading(None),
                 }),
                 end: None,
             }),
