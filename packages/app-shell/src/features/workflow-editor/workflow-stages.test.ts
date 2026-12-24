@@ -33,8 +33,23 @@ describe("optional workflow stages", () => {
     const stages: Stage[] = [];
     for (let i = 0; i < 16; i++)
       stages.push({ ...stage, id: String(i), color: nextStageColor(stages) });
-    expect(new Set(stages.map((s) => s.color)).size).toBe(16);
+    expect(stages.slice(0, 8).map((s) => s.color)).toEqual([
+      "blue",
+      "orange",
+      "emerald",
+      "fuchsia",
+      "slate",
+      "red",
+      "cyan",
+      "lime",
+    ]);
+    expect(new Set(stages.map((s) => s.color))).toEqual(
+      new Set(Object.keys(stageColors)),
+    );
     expect(stageColor(nextStageColor(stages))).toBe(stageColors.blue);
+  });
+  it("skips the visible blue fallback for an imported unknown color", () => {
+    expect(nextStageColor([{ ...stage, color: "custom" }])).toBe("orange");
   });
   it("preserves unknown color keys, ignores dangling references and reports bad paths", () => {
     const raw = {

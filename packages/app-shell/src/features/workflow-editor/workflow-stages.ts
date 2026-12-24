@@ -31,9 +31,29 @@ export function stageColor(key: string) {
     ? stageColors[key as keyof typeof stageColors]
     : stageColors.blue;
 }
+// Spread early defaults across hues without reordering the manual picker.
+const automaticStageColors = [
+  "blue",
+  "orange",
+  "emerald",
+  "fuchsia",
+  "slate",
+  "red",
+  "cyan",
+  "lime",
+  "purple",
+  "amber",
+  "violet",
+  "teal",
+  "indigo",
+  "green",
+  "rose",
+  "sky",
+] as const satisfies readonly (keyof typeof stageColors)[];
+
 export function nextStageColor(stages: Stage[]) {
-  const used = new Set(stages.map((s) => s.color));
-  return Object.keys(stageColors).find((k) => !used.has(k)) ?? "blue";
+  const used = new Set(stages.map((s) => stageColor(s.color)));
+  return automaticStageColors.find((k) => !used.has(stageColors[k])) ?? "blue";
 }
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);

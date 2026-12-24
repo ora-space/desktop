@@ -1,7 +1,20 @@
+/* At the canvas minimum zoom (0.4), the inset stripe still spans 1.6px.
+   Keep the outer border and focus ring available for execution state. */
+[data-workflow-stage-surface="editor"],
+[data-workflow-stage-surface="run"] {
+  background-image: linear-gradient(
+    var(--workflow-stage-color),
+    var(--workflow-stage-color)
+  );
+  background-position: left 3px center;
+  background-size: 4px calc(100% - 20px);
+  background-repeat: no-repeat;
+}
+
 [data-workflow-stage-surface="editor"] {
   background-color: color-mix(
     in srgb,
-    var(--workflow-stage-color) 10%,
+    var(--workflow-stage-color) 15%,
     var(--card)
   ) !important;
 }
@@ -9,7 +22,7 @@
 [data-workflow-stage-surface="run"] {
   background-color: color-mix(
     in srgb,
-    var(--workflow-stage-color) 6%,
+    var(--workflow-stage-color) 12%,
     var(--card)
   ) !important;
 }
@@ -25,7 +38,7 @@
 .dark [data-workflow-stage-surface="editor"] {
   background-color: color-mix(
     in srgb,
-    var(--workflow-stage-color) 16%,
+    var(--workflow-stage-color) 20%,
     var(--card)
   ) !important;
 }
@@ -33,7 +46,7 @@
 .dark [data-workflow-stage-surface="run"] {
   background-color: color-mix(
     in srgb,
-    var(--workflow-stage-color) 10%,
+    var(--workflow-stage-color) 16%,
     var(--card)
   ) !important;
 }
@@ -49,6 +62,7 @@
 @media (prefers-contrast: more), (forced-colors: active) {
   [data-workflow-stage-surface],
   .dark [data-workflow-stage-surface] {
+    background-image: none;
     background-color: var(--card) !important;
   }
 }
