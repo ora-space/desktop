@@ -1,6 +1,12 @@
-import { useId, type ComponentProps } from "react";
+import {
+  useId,
+  useState,
+  type ComponentProps,
+  type KeyboardEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
-import { Input, RadioGroup, RadioGroupItem } from "@ora/ui";
+import { Button, Checkbox, Input, RadioGroup, RadioGroupItem } from "@ora/ui";
+import { IconEye, IconEyeOff } from "@tabler/icons-react";
 import { parsePort, type LoginDraft } from "./connection-model";
 
 /** One labeled text field with a hint or an error below it. */
@@ -46,20 +52,122 @@ export function TextField({
   );
 }
 
+/** A password or passphrase, hidden unless asked for, and whether to keep it. */
+export function SecretFields({
+  label,
+  value,
+  onChange,
+  remember,
+  onRememberChange,
+  disabled,
+  autoFocus,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  remember: boolean;
+  /** Absent where it cannot be kept. */
+  onRememberChange?: (remember: boolean) => void;
+  disabled: boolean;
+  autoFocus?: boolean;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  const [isShown, setIsShown] = useState(false);
+  return (
+    <div className="space-y-3">
+      <div className="space-y-1.5">
+        <label htmlFor={id} className="text-sm font-medium">
+          {label}
+        </label>
+        <div className="flex gap-2">
+          <Input
+            id={id}
+            autoFocus={autoFocus}
+            type={isShown ? "text" : "password"}
+            autoComplete="off"
+            spellCheck={false}
+            value={value}
+            disabled={disabled}
+            onChange={(event) => onChange(event.target.value)}
+          />
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label={t(
+              isShown ? "remote.prompt.hide" : "remote.prompt.show",
+            )}
+            onClick={() => setIsShown((shown) => !shown)}
+          >
+            {isShown ? <IconEyeOff /> : <IconEye />}
+          </Button>
+        </div>
+      </div>
+      {onRememberChange !== undefined && (
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox
+            checked={remember}
+            disabled={disabled}
+            onCheckedChange={(checked) => onRememberChange(checked === true)}
+            aria-label={t("remote.prompt.remember")}
+          />
+          {t("remote.prompt.remember")}
+        </label>
+      )}
+    </div>
+  );
+}
+
 const METHODS = ["automaticKey", "keyFile", "password"] as const;
 
-/** Chooses the one way to log in. The password itself is asked for by the login. */
+/** Chooses the one way to log in, with what it needs right below it. */
 export function LoginFields({
   draft,
   onChange,
   disabled,
+  hasSavedPassword = false,
 }: {
   draft: LoginDraft;
   onChange: (draft: LoginDraft) => void;
   disabled: boolean;
+  /** The login uses the remembered password and does not ask for one. */
+  hasSavedPassword?: boolean;
 }) {
   const { t } = useTranslation();
   const label = useId();
+  const needs = {
+    automaticKey: (
+      <p className="text-xs leading-5 text-muted-foreground">
+        {t("remote.login.automaticKeyHint")}
+      </p>
+    ),
+    keyFile: (
+      <TextField
+        label={t("remote.field.keyPath")}
+        placeholder="~/.ssh/id_ed25519"
+        value={draft.keyPath}
+        disabled={disabled}
+        onChange={(event) =>
+          onChange({ ...draft, keyPath: event.target.value })
+        }
+      />
+    ),
+    password: hasSavedPassword ? (
+      <p className="text-xs leading-5 text-muted-foreground">
+        {t("remote.credentialSaved")}
+      </p>
+    ) : (
+      <SecretFields
+        label={t("remote.prompt.password")}
+        value={draft.password}
+        disabled={disabled}
+        onChange={(password) => onChange({ ...draft, password })}
+        remember={draft.remember}
+        onRememberChange={(remember) => onChange({ ...draft, remember })}
+      />
+    ),
+  };
   return (
     <div className="space-y-3">
       <div className="space-y-2">
@@ -75,32 +183,24 @@ export function LoginFields({
           disabled={disabled}
         >
           {METHODS.map((method) => (
-            <label key={method} className="flex items-center gap-2 text-sm">
-              <RadioGroupItem
-                value={method}
-                aria-label={t(`remote.login.${method}`)}
-              />
-              {t(`remote.login.${method}`)}
-            </label>
+            <div key={method} className="space-y-2">
+              <label className="flex items-center gap-2 text-sm">
+                <RadioGroupItem
+                  value={method}
+                  aria-label={t(`remote.login.${method}`)}
+                />
+                {t(`remote.login.${method}`)}
+              </label>
+              {draft.kind === method && (
+                // In a text field these keys move the cursor, not the choice around it.
+                <div className="pb-1 pl-6" onKeyDown={keepCursorKeys}>
+                  {needs[method]}
+                </div>
+              )}
+            </div>
           ))}
         </RadioGroup>
-        {draft.kind === "automaticKey" && (
-          <p className="text-xs leading-5 text-muted-foreground">
-            {t("remote.login.automaticKeyHint")}
-          </p>
-        )}
       </div>
-      {draft.kind === "keyFile" && (
-        <TextField
-          label={t("remote.field.keyPath")}
-          placeholder="~/.ssh/id_ed25519"
-          value={draft.keyPath}
-          disabled={disabled}
-          onChange={(event) =>
-            onChange({ ...draft, keyPath: event.target.value })
-          }
-        />
-      )}
       <details>
         <summary className="cursor-pointer text-xs text-muted-foreground">
           {t("remote.advanced")}
@@ -119,6 +219,10 @@ export function LoginFields({
       </details>
     </div>
   );
+}
+
+function keepCursorKeys(event: KeyboardEvent) {
+  if (/^(Arrow|Home$|End$)/.test(event.key)) event.stopPropagation();
 }
 
 /** Host and port, side by side. */

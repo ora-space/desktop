@@ -21,12 +21,17 @@ export function stateFailure(state: RemoteConnectionState) {
 export interface LoginDraft {
   kind: RemoteLoginMethod["kind"];
   keyPath: string;
+  /** Not part of what is saved: it answers the login that follows. */
+  password: string;
+  remember: boolean;
   sshProgram: string;
 }
 
 export const NEW_LOGIN: LoginDraft = {
   kind: "automaticKey",
   keyPath: "",
+  password: "",
+  remember: false,
   sshProgram: "",
 };
 
@@ -37,6 +42,8 @@ export function draftOf(
   return {
     kind: login.kind,
     keyPath: login.kind === "keyFile" ? login.path : "",
+    password: "",
+    remember: false,
     sshProgram: sshProgram ?? "",
   };
 }
@@ -52,6 +59,14 @@ export function loginOf(draft: LoginDraft): {
         ? { kind: "keyFile", path: draft.keyPath.trim() }
         : { kind: draft.kind },
     sshProgram: draft.sshProgram.trim() === "" ? null : draft.sshProgram.trim(),
+  };
+}
+
+/** The password for the login that follows; empty where the method takes none. */
+export function passwordOf(draft: LoginDraft) {
+  return {
+    value: draft.kind === "password" ? draft.password : "",
+    remember: draft.remember,
   };
 }
 

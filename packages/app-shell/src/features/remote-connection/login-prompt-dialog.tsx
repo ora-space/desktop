@@ -1,17 +1,14 @@
-import { useId, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
-  Checkbox,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  Input,
 } from "@ora/ui";
-import { IconEye, IconEyeOff } from "@tabler/icons-react";
 import type {
   RemoteConnection,
   RemotePrompt,
@@ -23,10 +20,13 @@ import {
   useRemoteConnections,
 } from "../../state/hooks/use-remote-connections";
 import { connectionAddress } from "./connection-model";
+import { SecretFields } from "./form-fields";
+import { hasTypedPassword, takePassword } from "./typed-passwords";
 
 /**
  * Asks what a login the person started needs, on whatever page they are. Only such logins ask;
- * automatic ones end in "login required" instead. Several wait their turn.
+ * automatic ones end in "login required" instead. Several wait their turn. A password already
+ * typed into the form that started the login is not asked for again.
  */
 export function LoginPromptDialog() {
   const connections = useRemoteConnections();
@@ -36,7 +36,7 @@ export function LoginPromptDialog() {
   if (asking === undefined || asking.prompt === null) return null;
   // Keyed by question, so nothing typed for one is ever offered to the next.
   return (
-    <PromptDialog
+    <Question
       key={asking.prompt.id}
       connection={asking}
       prompt={asking.prompt}
@@ -44,26 +44,67 @@ export function LoginPromptDialog() {
   );
 }
 
-function PromptDialog({
-  connection,
-  prompt,
-}: {
+interface QuestionProps {
   connection: RemoteConnection;
   prompt: RemotePrompt;
-}) {
-  const { t } = useTranslation();
-  const field = useId();
-  const [value, setValue] = useState("");
-  const [isShown, setIsShown] = useState(false);
-  const [remember, setRemember] = useState(false);
-  const answer = useRemoteConnectionAction(
-    (client, given: RemotePromptAnswer) =>
-      client.answerPrompt({
-        connectionId: connection.id,
-        promptId: prompt.id,
-        answer: given,
-      }),
+}
+
+function Question({ connection, prompt }: QuestionProps) {
+  const [isTyped, setIsTyped] = useState(
+    () => prompt.kind.kind === "password" && hasTypedPassword(connection.id),
   );
+  return isTyped ? (
+    <TypedAnswer
+      connection={connection}
+      prompt={prompt}
+      onFailed={() => setIsTyped(false)}
+    />
+  ) : (
+    <PromptDialog connection={connection} prompt={prompt} />
+  );
+}
+
+/** Answers with the password from the form and shows nothing meanwhile. */
+function TypedAnswer({
+  connection,
+  prompt,
+  onFailed,
+}: QuestionProps & { onFailed: () => void }) {
+  const { mutate } = useAnswer(connection, prompt);
+  const answered = useRef(false);
+  useEffect(() => {
+    if (answered.current) return;
+    answered.current = true;
+    const password = takePassword(connection.id);
+    if (password === undefined) onFailed();
+    else
+      mutate(
+        {
+          kind: "text",
+          value: password.value,
+          remember: password.remember && prompt.canRemember,
+        },
+        { onError: onFailed },
+      );
+  }, [connection.id, mutate, onFailed, prompt.canRemember]);
+  return null;
+}
+
+function useAnswer(connection: RemoteConnection, prompt: RemotePrompt) {
+  return useRemoteConnectionAction((client, answer: RemotePromptAnswer) =>
+    client.answerPrompt({
+      connectionId: connection.id,
+      promptId: prompt.id,
+      answer,
+    }),
+  );
+}
+
+function PromptDialog({ connection, prompt }: QuestionProps) {
+  const { t } = useTranslation();
+  const [value, setValue] = useState("");
+  const [remember, setRemember] = useState(false);
+  const answer = useAnswer(connection, prompt);
   const isAnswered = answer.isPending || answer.isSuccess;
   const address = connectionAddress(connection);
   const { kind } = prompt;
@@ -121,47 +162,17 @@ function PromptDialog({
                 <p className="whitespace-pre-wrap break-words rounded-md bg-muted p-2 font-mono text-xs">
                   {prompt.text}
                 </p>
-                <div className="space-y-1.5">
-                  <label htmlFor={field} className="text-sm font-medium">
-                    {t(`remote.prompt.${kind.kind}`)}
-                  </label>
-                  <div className="flex gap-2">
-                    <Input
-                      id={field}
-                      autoFocus
-                      type={isShown ? "text" : "password"}
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={value}
-                      disabled={isAnswered}
-                      onChange={(event) => setValue(event.target.value)}
-                    />
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      aria-label={t(
-                        isShown ? "remote.prompt.hide" : "remote.prompt.show",
-                      )}
-                      onClick={() => setIsShown((shown) => !shown)}
-                    >
-                      {isShown ? <IconEyeOff /> : <IconEye />}
-                    </Button>
-                  </div>
-                </div>
-                {prompt.canRemember && (
-                  <label className="flex items-center gap-2 text-sm">
-                    <Checkbox
-                      checked={remember}
-                      disabled={isAnswered}
-                      onCheckedChange={(checked) =>
-                        setRemember(checked === true)
-                      }
-                      aria-label={t("remote.prompt.remember")}
-                    />
-                    {t("remote.prompt.remember")}
-                  </label>
-                )}
+                <SecretFields
+                  label={t(`remote.prompt.${kind.kind}`)}
+                  autoFocus
+                  value={value}
+                  onChange={setValue}
+                  remember={remember}
+                  onRememberChange={
+                    prompt.canRemember ? setRemember : undefined
+                  }
+                  disabled={isAnswered}
+                />
               </div>
             )}
             {answer.error !== null && (

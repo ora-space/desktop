@@ -33,6 +33,9 @@ interface (`SSH_CONNECTIONS_AVAILABLE`) until projects on a server can be opened
 - A password, or the passphrase of a chosen key file, is stored in the secure store only when the
   person asks for it and only after it worked. Once refused it is out of use for good, even when
   the store does not delete it; the next start tries again.
+- The password can be typed into the forms for adding a server and for changing its login. The
+  interface keeps it in memory only and answers the login that follows with it once, instead of
+  opening the dialog. It is never part of the connection's settings.
 
 ## States
 

@@ -21,10 +21,12 @@ import {
   isLoginComplete,
   loginOf,
   parsePort,
+  passwordOf,
 } from "./connection-model";
 import { AddressFields, LoginFields, TextField } from "./form-fields";
 import { localizeFormError } from "./invalid-request";
 import { TestReport } from "./test-report";
+import { offerPassword } from "./typed-passwords";
 
 /**
  * Adds a server. The test runs against a connection that already exists on the host, so a server
@@ -64,7 +66,12 @@ export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
       return null;
     }
     setDraftId(created.id);
-    return client.test({ id: created.id });
+    const withdraw = offerPassword(created.id, passwordOf(login));
+    try {
+      return await client.test({ id: created.id });
+    } finally {
+      withdraw();
+    }
   });
 
   const duplicate = connections.data?.find(

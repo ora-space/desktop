@@ -20,10 +20,15 @@ import {
   isLoginComplete,
   loginOf,
   parsePort,
+  passwordOf,
 } from "./connection-model";
 import { FailureText } from "./connection-text";
 import { AddressFields, LoginFields, TextField } from "./form-fields";
 import { localizeFormError } from "./invalid-request";
+import { offerPassword } from "./typed-passwords";
+
+/** Longer than a login takes to ask, which it does on its own after the change is saved. */
+const PASSWORD_OFFER_MS = 60_000;
 
 interface EditDialogProps {
   connection: RemoteConnection;
@@ -117,9 +122,20 @@ export function LoginDialog({ connection, onClose }: EditDialogProps) {
   const [draft, setDraft] = useState(() =>
     draftOf(connection.login, connection.sshProgram),
   );
-  const save = useRemoteConnectionAction((client) =>
-    client.setLogin({ id: connection.id, ...loginOf(draft) }),
-  );
+  const save = useRemoteConnectionAction(async (client) => {
+    const withdraw = offerPassword(connection.id, passwordOf(draft));
+    try {
+      const saved = await client.setLogin({
+        id: connection.id,
+        ...loginOf(draft),
+      });
+      setTimeout(withdraw, PASSWORD_OFFER_MS);
+      return saved;
+    } catch (error) {
+      withdraw();
+      throw error;
+    }
+  });
   return (
     <EditDialog
       title={t("remote.loginMethod.title")}
@@ -142,6 +158,9 @@ export function LoginDialog({ connection, onClose }: EditDialogProps) {
         draft={draft}
         onChange={setDraft}
         disabled={save.isPending}
+        hasSavedPassword={
+          connection.credentialSaved && connection.login.kind === "password"
+        }
       />
     </EditDialog>
   );

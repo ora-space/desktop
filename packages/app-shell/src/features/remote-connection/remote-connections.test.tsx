@@ -97,6 +97,8 @@ function createHost(initial: RemoteConnection[]) {
     calls: [] as string[],
     removesCredentials: true,
     answers: [] as AnswerRemotePromptRequest[],
+    /** What a test asks the person before it goes on. */
+    asks: null as ((id: string) => Promise<void>) | null,
   };
   let created = 0;
   const record = (name: string) => async (request: { id: string }) => {
@@ -113,6 +115,7 @@ function createHost(initial: RemoteConnection[]) {
     },
     testRemoteConnection: async ({ id }) => {
       host.calls.push(`test ${id}`);
+      if (host.asks !== null) await host.asks(id);
       return host.reports.shift() ?? reportOf(null);
     },
     deleteRemoteConnection: async ({ id }) => {
@@ -258,6 +261,104 @@ it("asks for a password without offering to keep it by default", async () => {
   await waitFor(() =>
     expect(queryClient.getMutationCache().getAll()).toEqual([]),
   );
+});
+
+const PASSWORD_PROMPT: RemotePrompt = {
+  id: "p1",
+  kind: { kind: "password" },
+  text: "bob@gpu.example's password: ",
+  canRemember: true,
+};
+
+/** Lets every test of a connection ask for its password and wait for the answer. */
+function askForPassword(
+  host: ReturnType<typeof createHost>["host"],
+  queryClient: QueryClient,
+) {
+  host.asks = async (id) => {
+    const answered = host.answers.length + 1;
+    host.connections = host.connections.map((connection) =>
+      connection.id === id
+        ? { ...connection, prompt: { ...PASSWORD_PROMPT, id: `ask-${id}` } }
+        : connection,
+    );
+    await queryClient.invalidateQueries({
+      queryKey: remoteConnectionKeys.list,
+    });
+    await vi.waitFor(() => expect(host.answers).toHaveLength(answered));
+  };
+}
+
+it("shows what the chosen login method needs right below it", async () => {
+  const { user } = await renderPage([]);
+  const dialog = await fillNewServer(user);
+  expect(within(dialog).queryByLabelText("私钥文件")).toBeNull();
+
+  await user.click(within(dialog).getByRole("radio", { name: /私钥文件/ }));
+  expect(
+    within(dialog).getByRole("textbox", { name: "私钥文件" }),
+  ).toBeVisible();
+
+  await user.click(within(dialog).getByRole("radio", { name: /^密码/ }));
+  expect(
+    within(dialog).queryByRole("textbox", { name: "私钥文件" }),
+  ).toBeNull();
+  const field = within(dialog).getByLabelText("密码", {
+    selector: "input[type=password]",
+  });
+  await user.type(field, "ab{ArrowLeft}c");
+  expect(field).toHaveValue("acb");
+  expect(within(dialog).getByRole("radio", { name: /^密码/ })).toBeChecked();
+});
+
+it("logs in with the password from the form without asking again", async () => {
+  const { host, queryClient, user } = await renderPage([]);
+  askForPassword(host, queryClient);
+  host.reports = [
+    reportOf({
+      step: "login",
+      reason: "passwordRejected",
+      detail: null,
+      temporary: false,
+    }),
+    reportOf(null),
+  ];
+  const dialog = await fillNewServer(user);
+  await user.click(within(dialog).getByRole("radio", { name: /^密码/ }));
+  const field = within(dialog).getByLabelText("密码", {
+    selector: "input[type=password]",
+  });
+  await user.type(field, "wrong");
+  await user.click(within(dialog).getByRole("checkbox"));
+  await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
+  await within(dialog).findByText(/密码不对/);
+
+  await user.clear(field);
+  await user.type(field, "right");
+  await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
+  await within(dialog).findByRole("button", { name: "保存" });
+
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(host.answers.map(({ answer }) => answer)).toEqual([
+    { kind: "text", value: "wrong", remember: true },
+    { kind: "text", value: "right", remember: true },
+  ]);
+});
+
+it("asks for the password when the form was left without one", async () => {
+  const { host, queryClient, user } = await renderPage([]);
+  askForPassword(host, queryClient);
+  const dialog = await fillNewServer(user);
+  await user.click(within(dialog).getByRole("radio", { name: /^密码/ }));
+  await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
+
+  const asking = await screen.findByRole("dialog", { name: /登录/ });
+  await user.type(within(asking).getByLabelText("密码"), "secret");
+  await user.click(within(asking).getByRole("button", { name: "继续" }));
+  await screen.findByRole("button", { name: "保存" });
+  expect(host.answers.map(({ answer }) => answer)).toEqual([
+    { kind: "text", value: "secret", remember: false },
+  ]);
 });
 
 it("shows the fingerprint and ends the login when it is not confirmed", async () => {
