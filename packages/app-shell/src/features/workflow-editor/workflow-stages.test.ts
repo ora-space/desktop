@@ -41,6 +41,15 @@ describe("optional workflow stages", () => {
       stages: [{ ...stage, color: "custom" }],
       byNode: { a: "s", b: "missing", gone: "s" },
     };
+    const history = captureWorkflowHistorySnapshot({
+      ...createMockWorkflow("en-US"),
+      stageLayout: raw,
+    });
+    expect(copyStages(raw, raw, nodes, new Map([["a", "c"]]))).toMatchObject({
+      byNode: { ...raw.byNode, c: "s" },
+    });
+    raw.byNode.gone = "other";
+    expect(history.stageLayout).toMatchObject({ byNode: { gone: "s" } });
     const parsed = readStages(raw, nodes);
     expect(parsed.layout.byNode).toEqual({ a: "s" });
     expect(parsed.layout.stages[0].color).toBe("custom");

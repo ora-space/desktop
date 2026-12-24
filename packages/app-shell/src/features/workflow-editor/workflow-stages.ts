@@ -115,7 +115,8 @@ export function copyStages(
     source,
     Array.from(idMap.keys(), (id) => ({ id })),
   );
-  const members = new Map(Object.entries(current.layout.byNode));
+  // Duplicate only valid assignments, retaining unrelated foreign references.
+  const members = new Map(Object.entries((raw as StageLayout).byNode));
   const valid = new Set(current.layout.stages.map((s) => s.id));
   for (const [id, stage] of Object.entries(copied.layout.byNode)) {
     const target = idMap.get(id);

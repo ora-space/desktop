@@ -1,6 +1,6 @@
 import { StageProvider } from "./workflow-stage-navigation";
 import { StageEditContext } from "./workflow-stage-context";
-import { readStages, copyStages } from "./workflow-stages";
+import { readStages, copyStages, type StageLayout } from "./workflow-stages";
 import {
   localSkillReferenceName,
   resolveWorkflowSkill,
@@ -1325,6 +1325,16 @@ function WorkflowEditorContent({
     if (current === null) {
       return;
     }
+    if (options.history?.event === "workflow.stages") {
+      const dangling = readStages(
+        current.stageLayout,
+        current.nodes,
+      ).warnings.filter((path) => path.startsWith("stageLayout.byNode."));
+      if (dangling.length)
+        toast.warning(
+          t("settings.workflow.stageClean") + " · " + dangling.join(", "),
+        );
+    }
     const before =
       options.history === undefined
         ? null
@@ -1377,16 +1387,8 @@ function WorkflowEditorContent({
       return "skipped";
     }
     const snapshot = workflowFromCanvasSnapshot(current, toObject());
-    const projection = readStages(snapshot.stageLayout, snapshot.nodes);
-    const dangling = projection.warnings.filter((path) =>
-      path.startsWith("stageLayout.byNode."),
-    );
-    if (!projection.invalid && dangling.length) {
-      toast.warning(
-        t("settings.workflow.stageClean") + " · " + dangling.join(", "),
-      );
-      snapshot.stageLayout = projection.layout;
-    }
+    // Autosave must preserve unknown and dangling stage references. They are
+    // cleaned only by an explicit node deletion or stage edit.
     // Avoid re-rendering from autosave when only live React Flow probes moved;
     // a needless setWorkflow mid-save bumps measurement and can stale-loop drafts.
     if (
@@ -3173,10 +3175,15 @@ function WorkflowEditorContent({
         );
         clearedCollectSelectorIterationIds =
           repaired.clearedCollectSelectorIterationIds;
-        const stages = readStages(current.stageLayout, repaired.graph.nodes);
-        return current.stageLayout && !stages.invalid
-          ? { ...repaired.graph, stageLayout: stages.layout }
-          : repaired.graph;
+        // Delete only assignments of nodes removed by this operation.
+        const raw = current.stageLayout;
+        if (!raw || readStages(raw, current.nodes).invalid)
+          return repaired.graph;
+        const layout = raw as StageLayout;
+        const byNode = { ...layout.byNode };
+        for (const node of current.nodes)
+          if (removedNodeIds.has(node.id)) delete byNode[node.id];
+        return { ...repaired.graph, stageLayout: { ...layout, byNode } };
       },
       { persist: persistable },
     );

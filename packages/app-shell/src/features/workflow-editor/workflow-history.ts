@@ -69,6 +69,7 @@ export function captureWorkflowHistorySnapshot(
   workflow: DemoWorkflow,
 ): WorkflowHistorySnapshot {
   const snapshot: WorkflowHistorySnapshot = {
+    // The entire snapshot is deep-cloned below, including foreign stage fields.
     stageLayout: workflow.stageLayout,
     name: workflow.name,
     description: workflow.description,

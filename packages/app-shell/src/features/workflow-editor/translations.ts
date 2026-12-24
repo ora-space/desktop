@@ -1,7 +1,7 @@
 // Pure translation data: safe to compose without importing feature implementation.
 export const workflowEditorTranslations = {
   "zh-CN": {
-    "settings.workflow.stageClean": "保存时清理无效的阶段归属",
+    "settings.workflow.stageClean": "本次阶段编辑已清理无效归属",
     "settings.workflow.stage": "所属阶段",
     "settings.workflow.stageNew": "新建阶段",
     "settings.workflow.stageNone": "未分组",
@@ -742,7 +742,7 @@ export const workflowEditorTranslations = {
   },
   "en-US": {
     "settings.workflow.stageClean":
-      "Removing dangling stage assignments on save",
+      "Removed dangling assignments during stage editing",
     "settings.workflow.stage": "Stage",
     "settings.workflow.stageNew": "New stage",
     "settings.workflow.stageNone": "Ungrouped",
