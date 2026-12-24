@@ -97,6 +97,7 @@
 - [测试](development/testing.zh.md)
 - [修改代码](development/changing-the-code.zh.md)
 - [更新日志](development/release-notes.zh.md)
+- [发布 Desktop](development/releasing.zh.md)
 
 ## 维护规则
 
