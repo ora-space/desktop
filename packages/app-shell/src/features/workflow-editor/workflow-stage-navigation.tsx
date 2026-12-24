@@ -94,7 +94,7 @@ export function StageNavigation({
   return (
     <nav
       aria-label={t("settings.workflow.stageNav")}
-      className="pointer-events-auto flex min-w-0 max-w-full items-center gap-1 overflow-x-auto rounded-lg border bg-background/95 p-1 text-xs shadow-sm"
+      className="pointer-events-auto flex min-w-0 max-w-[min(100%,56rem)] max-h-16 items-center gap-1 overflow-x-auto overflow-y-auto rounded-lg border bg-background/95 p-1 text-xs shadow-sm"
     >
       <button
         type="button"
