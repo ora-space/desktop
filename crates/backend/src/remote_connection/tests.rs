@@ -308,6 +308,53 @@ async fn drafts_of_an_earlier_run_are_removed() {
     assert_eq!(fixture.listed().await.1, vec![]);
 }
 
+/// Saving and leaving at the same moment: whichever comes first counts, also for what the person is
+/// told.
+#[tokio::test]
+async fn a_draft_is_either_saved_or_discarded() {
+    let fixture = Fixture::new();
+    let connections = &fixture.connections;
+    let repository = SqliteRemoteConnectionRepository::new(fixture.pool.clone());
+    let draft = || request("new.invalid", RemoteLoginMethod::Password);
+    let soon = std::time::Duration::from_millis(100);
+
+    // Discarding has seen the draft when it is saved.
+    let saved = connections.draft(draft()).await.expect("draft").id;
+    let id = RemoteConnectionId::new(&saved);
+    fixture.remember(&saved);
+    let other = connections.active(&id).editing.lock_owned().await;
+    let (discarded, ()) = tokio::join!(connections.discard_draft(&saved), async {
+        tokio::time::sleep(soon).await;
+        assert!(repository.keep(&id, 2).expect("keep"));
+        drop(other);
+    });
+    discarded.expect("nothing to do");
+    assert_eq!(fixture.listed().await.0.len(), 1);
+    assert!(fixture.is_saved(&saved).await && fixture.is_stored(&saved));
+
+    // Saving has seen the draft when it is discarded.
+    let discarded = connections.draft(draft()).await.expect("draft").id;
+    let id = RemoteConnectionId::new(&discarded);
+    let other = connections.active(&id).editing.lock_owned().await;
+    let (kept, ()) = tokio::join!(connections.keep_draft(&discarded), async {
+        tokio::time::sleep(soon).await;
+        repository.delete(&id, 2).expect("delete");
+        drop(other);
+    });
+    assert!(kept.is_err());
+    let (listed, drafts) = fixture.listed().await;
+    assert_eq!((listed.len(), drafts), (1, vec![]));
+
+    // Both for real, in either order.
+    for _ in 0..20 {
+        let id = connections.draft(draft()).await.expect("draft").id;
+        let (kept, discarded) =
+            tokio::join!(connections.keep_draft(&id), connections.discard_draft(&id));
+        discarded.expect("discard");
+        assert_eq!(kept.is_ok(), connections.get(&id).await.is_ok());
+    }
+}
+
 /// Nothing lets a project use a draft, but one that does keeps its connection and its password.
 #[tokio::test]
 async fn a_draft_in_use_is_not_discarded() {

@@ -66,16 +66,22 @@ impl RemoteConnections {
         Ok(self.view(connection))
     }
 
-    /// Makes the draft a saved connection, which stays logged in.
+    /// Makes the draft a saved connection, which stays logged in. Fails if it was discarded first.
     pub async fn keep_draft(
         &self,
         id: &str,
     ) -> Result<ora_contracts::RemoteConnection, BackendError> {
         let id = RemoteConnectionId::new(id);
         self.find_draft(&id).await?.ok_or_else(not_found)?;
+        let active = self.active(&id);
+        let _editing = active.editing.lock().await;
         let (target, now) = (id.clone(), self.0.clock.now_timestamp_millis());
-        self.read(move |repository| repository.keep(&target, now).map_err(storage_failed))
+        let was_draft = self
+            .read(move |repository| repository.keep(&target, now).map_err(storage_failed))
             .await?;
+        if !was_draft {
+            return Err(not_found());
+        }
         self.lock_drafts().remove(&id);
         self.0.events.try_publish(changed(&id));
         Ok(self.view(self.find(&id).await?))
@@ -101,6 +107,12 @@ impl RemoteConnections {
     }
 
     pub(super) async fn discard(&self, id: &RemoteConnectionId) -> Result<(), BackendError> {
+        if self.find_draft(id).await?.is_none() {
+            return Ok(());
+        }
+        let active = self.active(id);
+        // Until the draft is gone nobody can save it, and one that was saved first stays.
+        let _editing = active.editing.lock().await;
         let Some(draft) = self.find_draft(id).await? else {
             return Ok(());
         };
@@ -110,7 +122,7 @@ impl RemoteConnections {
             return Ok(());
         }
         self.leave_server(&draft).await;
-        self.remove(id.clone(), Vec::new()).await?;
+        self.remove_locked(&active, id.clone(), Vec::new()).await?;
         self.lock_drafts().remove(id);
         Ok(())
     }

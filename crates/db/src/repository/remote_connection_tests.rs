@@ -50,10 +50,18 @@ fn a_draft_becomes_a_saved_connection() {
     expected.is_draft = true;
     repository.insert(&expected).expect("insert");
     assert_eq!(repository.list().expect("list"), vec![expected.clone()]);
-    repository.keep(&expected.id, 2).expect("keep");
+    assert!(repository.keep(&expected.id, 2).expect("keep"));
     expected.is_draft = false;
     expected.audit_fields.updated_at = 2;
+    assert_eq!(repository.list().expect("list"), vec![expected.clone()]);
+    // Neither a saved connection nor a deleted draft can be kept.
+    assert!(!repository.keep(&expected.id, 3).expect("saved"));
     assert_eq!(repository.list().expect("list"), vec![expected]);
+    let mut deleted = connection("c2");
+    deleted.is_draft = true;
+    repository.insert(&deleted).expect("insert");
+    repository.delete(&deleted.id, 4).expect("delete");
+    assert!(!repository.keep(&deleted.id, 5).expect("deleted"));
 }
 
 /// Every change survives a round trip and leaves the other columns alone.

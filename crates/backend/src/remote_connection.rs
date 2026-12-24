@@ -84,7 +84,8 @@ struct Inner {
 struct Active {
     connection: Connection<Person>,
     person: Person,
-    /// Held while the stored login changes, so two changes never mix.
+    /// Held while the stored login changes, and while a draft is saved or discarded, so two changes
+    /// never mix.
     editing: Arc<AsyncMutex<()>>,
 }
 
@@ -239,7 +240,9 @@ impl RemoteConnections {
         request: ChangeRemoteAddressRequest,
     ) -> Result<ChangeRemoteAddressResponse, BackendError> {
         let id = RemoteConnectionId::new(request.id);
-        self.find(&id).await?;
+        // A draft is replaced instead. A question about its address would keep it from being
+        // discarded.
+        self.expect_saved(&id).await?;
         let address = SshAddress::new(request.host.trim(), request.port)
             .map_err(|error| invalid(error.to_string()))?;
         let active = self.active(&id);
@@ -400,10 +403,21 @@ impl RemoteConnections {
         may_run: Vec<String>,
     ) -> Result<DeleteRemoteConnectionResponse, BackendError> {
         let active = self.active(&id);
-        // Whatever needs the server has to happen before this point: from here on nobody can log
-        // in with the remembered credential any more.
+        // Ends a change that waits for the person.
         active.connection.disconnect().await;
         let _editing = active.editing.lock().await;
+        self.remove_locked(&active, id, may_run).await
+    }
+
+    /// Does the same for a caller that holds `editing`.
+    async fn remove_locked(
+        &self,
+        active: &Active,
+        id: RemoteConnectionId,
+        may_run: Vec<String>,
+    ) -> Result<DeleteRemoteConnectionResponse, BackendError> {
+        // Whatever needs the server has to happen before this point: from here on nobody can log
+        // in with the remembered credential any more.
         active.connection.disconnect().await;
         let (inner, target) = (Arc::clone(&self.0), id.clone());
         let deleted = spawn_repository_work(move || {
@@ -451,6 +465,11 @@ impl RemoteConnections {
             closing.spawn(async move {
                 if let Err(error) = connections.discard(&id).await {
                     ora_warn!(connection_id = %id, error = %error, "a server that was not added was not removed");
+                }
+                // Still there if it was saved in the meantime.
+                let saved = connections.lock_active().remove(&id);
+                if let Some(active) = saved {
+                    active.connection.disconnect().await;
                 }
             });
         }

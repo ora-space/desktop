@@ -94,9 +94,16 @@ impl SqliteRemoteConnectionRepository {
         })
     }
 
-    /// Makes a draft a saved connection.
-    pub fn keep(&self, id: &RemoteConnectionId, now: i64) -> Result<(), DatabaseError> {
-        self.update(id, now, "is_draft = ?3", params![false])
+    /// Makes a draft a saved connection, and tells whether there was one.
+    pub fn keep(&self, id: &RemoteConnectionId, now: i64) -> Result<bool, DatabaseError> {
+        self.pool.with_connection(|connection| {
+            let changed = connection.execute(
+                "UPDATE remote_connections SET is_draft = 0, updated_at = ?2
+                 WHERE id = ?1 AND is_draft = 1 AND is_deleted = 0",
+                params![id.as_ref(), now],
+            )?;
+            Ok(changed > 0)
+        })
     }
 
     /// Changes the shown name.
