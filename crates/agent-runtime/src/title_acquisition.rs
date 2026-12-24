@@ -54,10 +54,10 @@ impl TitleAcquisition {
 
     /// The title to use when the agent reports `title`, if any.
     ///
-    /// Many agents call a session by the beginning of its first message. Where that is something
-    /// Ora wrote, the user's own words take its place, unless the session has a title already.
+    /// Many agents call a session by the beginning of its first message. Where that has something
+    /// Ora wrote in it, the user's own words take its place, unless the session has a title already.
     pub(super) fn title_for<'a>(&self, title: &'a str, has_title: bool) -> Option<Cow<'a, str>> {
-        if !self.words.are_from_ora(title) {
+        if !self.words.include_ora(title) {
             Some(Cow::Borrowed(title))
         } else if has_title {
             None
@@ -163,27 +163,79 @@ impl TitleAcquisition {
 /// Longest title made of the user's words.
 const USER_TITLE_CHARS: usize = 80;
 
-/// The words of the messages of one session, with single spaces in between.
+/// Letters at the beginning of a text of Ora that tell it from everything else. The introduction of
+/// a server project has said "The project of this session" by then.
+const TELLING_CHARS: usize = 24;
+
+/// Letters at the beginning of a text of Ora that tell it at the very end of a title, where an
+/// agent has cut it.
+const ENDING_CHARS: usize = 12;
+
+/// The words of the messages of one session.
+///
+/// Agents join the parts of a message in their own ways and shorten what they take, so texts are
+/// compared without the space between words.
 #[derive(Default)]
 struct SentWords {
     ora: Vec<String>,
+    /// Whole messages, with the length of what the user wrote before the first text of Ora.
+    messages: Vec<(String, usize)>,
+    /// What the conversation shows, with single spaces between the words.
     user: Vec<String>,
 }
 
 impl SentWords {
     fn note(&mut self, sent: &[ContentBlock], written: &[ContentBlock], recorded: &[ContentBlock]) {
-        let own = sent.iter().filter(|block| !written.contains(block));
-        self.ora.extend(own.filter_map(words));
+        let (mut message, mut before_ora) = (String::new(), None);
+        for block in sent {
+            let Some(text) = words(block).map(|text| without_space(&text)) else {
+                continue;
+            };
+            if !written.contains(block) {
+                before_ora.get_or_insert(message.len());
+                self.ora.push(text.clone());
+            }
+            message.push_str(&text);
+        }
+        if let Some(before_ora) = before_ora {
+            self.messages.push((message, before_ora));
+        }
         self.user.extend(recorded.iter().filter_map(words));
     }
 
-    /// Whether a title is the beginning of a text of Ora, or begins with a whole one. Agents
-    /// shorten what they take and may mark it with dots.
-    fn are_from_ora(&self, title: &str) -> bool {
-        let title = single_spaced(title);
-        let title = title.trim_end_matches(['.', '…']).trim_end();
-        let begins = |text: &String| text.starts_with(title) || title.starts_with(text.as_str());
-        !title.is_empty() && self.ora.iter().any(begins) && !self.user.iter().any(begins)
+    /// Whether a title has something in it that Ora wrote: it is the beginning of a text of Ora,
+    /// begins with a whole one, goes on into one after the user's words, or has the beginning of
+    /// one anywhere. Agents may mark what they cut with dots.
+    fn include_ora(&self, title: &str) -> bool {
+        let title = without_space(title);
+        let title = title.trim_end_matches(['.', '…']);
+        if title.is_empty() {
+            return false;
+        }
+        let goes_on = self
+            .messages
+            .iter()
+            .any(|(message, before_ora)| title.len() > *before_ora && message.starts_with(title));
+        let is_in = |text: &String| {
+            text.starts_with(title)
+                || title.starts_with(text.as_str())
+                || text
+                    .char_indices()
+                    .nth(TELLING_CHARS)
+                    .is_some_and(|(end, _)| title.contains(&text[..end]))
+        };
+        // An agent may put something of its own between the user's words and Ora's, such as the
+        // name of a mentioned file, and stop soon after.
+        let ends_in = |text: &String| {
+            text.char_indices()
+                .skip(ENDING_CHARS)
+                .take_while(|(end, _)| *end <= title.len())
+                .any(|(end, _)| title.ends_with(&text[..end]))
+        };
+        // Somebody may have written the very same.
+        let is_of_user = |text: &String| without_space(text).contains(title);
+        (goes_on || self.ora.iter().any(|text| is_in(text) || ends_in(text)))
+            && !self.user.iter().any(is_of_user)
     }
 
     /// The beginning of the first message with words.
@@ -203,6 +255,10 @@ fn words(block: &ContentBlock) -> Option<String> {
         _ => None,
     }
     .filter(|text| !text.is_empty())
+}
+
+fn without_space(text: &str) -> String {
+    text.split_whitespace().collect()
 }
 
 fn single_spaced(text: &str) -> String {
@@ -246,6 +302,61 @@ mod tests {
         for own in ["Fix the build", "$review fix", "[skill 1: review] fix"] {
             assert_eq!(title(own, true), Some(own.to_owned()));
         }
+    }
+
+    /// In a server project the user's words come first, so an agent that takes the whole message
+    /// goes on into what Ora wrote, however it joins the two and wherever it stops.
+    #[test]
+    fn a_title_never_goes_on_into_what_ora_wrote() {
+        let mut acquisition = TitleAcquisition::awaiting_first_prompt(true);
+        let written = [text("fix  the build")];
+        let mut sent = written.to_vec();
+        sent.push(text(
+            "The project of this session\nis on the server \"b\". It is not on this computer.",
+        ));
+        sent.push(text("Skills of Ora that can be used on the server: review"));
+        acquisition.note_message(&sent, &written, &written);
+
+        let title =
+            |title: &str, has_title| acquisition.title_for(title, has_title).map(Cow::into_owned);
+        let of_user = Some("fix the build".to_owned());
+        for joined in [
+            "fix the build The project of this session is on the server…",
+            "fix the build\n\nThe project of this",
+            "fix the buildThe project of this session is on",
+            "fix the build Th...",
+            "Session: The project of this session is on the server",
+            "fix … Skills of Ora that can be used on the server",
+            "fix the build @main.rs The project of this",
+        ] {
+            assert_eq!(title(joined, false), of_user, "{joined}");
+            assert_eq!(title(joined, true), None, "{joined}");
+        }
+        for own in [
+            "fix the build",
+            "fix the…",
+            "Fix the project build",
+            "fix the build @main.rs The",
+        ] {
+            assert_eq!(title(own, true), Some(own.to_owned()), "{own}");
+        }
+    }
+
+    /// What the user wrote is theirs, also when it is what Ora writes.
+    #[test]
+    fn the_user_may_quote_ora() {
+        let mut acquisition = TitleAcquisition::awaiting_first_prompt(true);
+        let written = [text(
+            "Why \"The project of this session is on the server\"?",
+        )];
+        let mut sent = written.to_vec();
+        sent.push(text("The project of this session is on the server \"b\"."));
+        acquisition.note_message(&sent, &written, &written);
+        let own = "Why \"The project of this session is on…";
+        assert_eq!(
+            acquisition.title_for(own, /*has_title*/ false),
+            Some(Cow::Borrowed(own))
+        );
     }
 
     #[test]

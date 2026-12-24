@@ -238,9 +238,10 @@ an agent that advertises `session/list` is asked at three and ten seconds (each 
 the actor is idle, with a five-second timeout); otherwise the window closes at ten seconds. The last
 valid title that persists wins; duplicates write nothing. A user rename locks the window. Restored
 sessions do not reopen it. Many agents call a session by the beginning of its first message. When
-that is a text of Ora, such as the introduction or the Skill catalog, the beginning of the user's own
-words is used instead, or nothing if there is a title already; this applies to every agent. After a title-only write the actor publishes `SessionTitleUpdated`, a
-hint for clients to refetch.
+that includes a text of Ora, such as the introduction or the Skill catalog, at its start or after the
+user's words, the beginning of the user's own words is used instead, or nothing if there is a title
+already; this applies to every agent. After a title-only write the actor publishes
+`SessionTitleUpdated`, a hint for clients to refetch.
 
 ## Flow control
 

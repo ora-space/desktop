@@ -60,7 +60,7 @@ Ora 目前没有用户可配置的审批策略。活跃的 actor 立即答复每
 
 ### 首个标题
 
-新附着的会话有一个只存在于运行时的标题窗口。合法的 `session_info_update` 标题立即接受。第一个 prompt 以 `EndTurn`、`MaxTokens` 或 `MaxTurnRequests` 结束后，声明了 `session/list` 的 Agent 会在第三秒和第十秒被询问（只在 actor 空闲时发请求，超时五秒）；否则窗口在第十秒关闭。最后一个成功持久化的合法标题胜出，重复的标题不写入。用户改名会锁定窗口。恢复的会话不会重新打开窗口。许多 Agent 用第一条消息的开头当标题；如果那是 Ora 写的文字（如首条说明、Skill 清单），就改用用户自己文字的开头，已经有标题时则不改，这对所有 Agent 生效。只改标题的写入之后，actor 发布 `SessionTitleUpdated`，提示客户端重新拉取。
+新附着的会话有一个只存在于运行时的标题窗口。合法的 `session_info_update` 标题立即接受。第一个 prompt 以 `EndTurn`、`MaxTokens` 或 `MaxTurnRequests` 结束后，声明了 `session/list` 的 Agent 会在第三秒和第十秒被询问（只在 actor 空闲时发请求，超时五秒）；否则窗口在第十秒关闭。最后一个成功持久化的合法标题胜出，重复的标题不写入。用户改名会锁定窗口。恢复的会话不会重新打开窗口。许多 Agent 用第一条消息的开头当标题；如果其中有 Ora 写的文字（如首条说明、Skill 清单），不论在开头还是接在用户的话后面，就改用用户自己文字的开头，已经有标题时则不改，这对所有 Agent 生效。只改标题的写入之后，actor 发布 `SessionTitleUpdated`，提示客户端重新拉取。
 
 ## 流控
 
