@@ -18,44 +18,9 @@ use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
 use agent_client_protocol_schema::v1::{PromptRequest, PromptResponse, StopReason};
 use ora_history::TurnEndedBy;
 use ora_logging::{ora_debug, ora_warn};
-use stale_load::{describes_provider, stale_load_retry_allowed};
+use stale_load::{PromptAttempt, describes_provider, stale_load_retry_allowed};
 
-/// Whether one provider update is work the user would see or a tool already ran.
-///
-/// `Plan` is liveness activity, not output: it carries no assistant text and no tool side effect,
-/// so a failed prompt that only planned may still be retried safely.
-pub(crate) fn produced_output(update: &SessionUpdate) -> bool {
-    matches!(
-        update,
-        SessionUpdate::AgentMessageChunk(_)
-            | SessionUpdate::AgentThoughtChunk(_)
-            | SessionUpdate::ToolCall(_)
-            | SessionUpdate::ToolCallUpdate(_)
-    )
-}
-
-/// One attempt at a prompt, including the single rebuild retry after a stale `session/load`.
-struct PromptAttempt {
-    /// Prompt prepared for a rebuilt channel; `None` builds the ordinary prompt.
-    blocks: Option<AgentPrompt>,
-    /// The prompt was already recorded before the first attempt, so a retry must not repeat it.
-    skip_record: bool,
-    /// Only the attempt after a load may rebuild; the retry attempt may not recurse again.
-    allow_retry: bool,
-    /// Followers collected so far; the retry continues the same logical turn.
-    followers: Option<SessionFollowers>,
-}
-
-impl PromptAttempt {
-    fn initial() -> Self {
-        Self {
-            blocks: None,
-            skip_record: false,
-            allow_retry: true,
-            followers: None,
-        }
-    }
-}
+pub(crate) use stale_load::produced_output;
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Streams one prompt while routing only events that belong to this provider session.
@@ -68,8 +33,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         end_report: PromptEndReport,
         events: mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     ) {
+        let turn_id = uuid::Uuid::new_v4().to_string();
+        if events
+            .try_send(Ok(PromptSessionEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+            }))
+            .is_err()
+        {
+            end_report.record(PromptEndCause::StreamDropped);
+            return;
+        }
         self.run_prompt_attempt(
             operation_id,
+            turn_id,
             prompt,
             record_prompt,
             inactivity_policy,
@@ -85,6 +61,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     async fn run_prompt_attempt(
         &mut self,
         operation_id: u64,
+        turn_id: String,
         prompt: Vec<ContentBlock>,
         record_prompt: RecordedTurn,
         inactivity_policy: PromptInactivityPolicy,
@@ -398,6 +375,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     &mut channel,
                     pending,
                     operation_id,
+                    &turn_id,
                     &events,
                     &mut liveness,
                     &mut permissions.pending,
@@ -581,6 +559,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         Err(error) => {
                             self.handle_prompt_failure(
                                 operation_id,
+                                turn_id,
                                 original_prompt,
                                 record_prompt,
                                 inactivity_policy,
@@ -660,15 +639,21 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     });
                 }
                 ActiveInput::Command(command)
-                    if matches!(&command, RuntimeCommand::CancelActivePrompt)
-                        || matches!(
-                            &command,
-                            RuntimeCommand::Cancel {
-                                operation_id: cancelled, ..
-                            } if *cancelled == operation_id
-                        ) =>
+                    if matches!(
+                        &command,
+                        RuntimeCommand::CancelActivePrompt { target_turn_id }
+                            if target_turn_id
+                                .as_deref()
+                                .is_none_or(|target| target == turn_id)
+                    ) || matches!(
+                        &command,
+                        RuntimeCommand::Cancel {
+                            operation_id: cancelled,
+                            ..
+                        } if *cancelled == operation_id
+                    ) =>
                 {
-                    let notify_owner = matches!(command, RuntimeCommand::CancelActivePrompt);
+                    let notify_owner = matches!(command, RuntimeCommand::CancelActivePrompt { .. });
                     let completion = match command {
                         RuntimeCommand::Cancel { completion, .. } => completion,
                         _ => None,
@@ -722,6 +707,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }) => {
                     self.follow_prompt(
                         operation_id,
+                        &turn_id,
                         &channel,
                         &mut followers,
                         FollowerOutput {
@@ -746,7 +732,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         let _ = completion.send(self.cleanup_outcome(operation_id));
                     }
                 }
-                ActiveInput::Command(RuntimeCommand::CancelActivePrompt) => {}
+                ActiveInput::Command(RuntimeCommand::CancelActivePrompt { .. }) => {}
                 // A running prompt is not quiet; the question is only asked between turns.
                 ActiveInput::Command(RuntimeCommand::TakeIdleTurnTraffic { response }) => {
                     let _ = response.send(true);

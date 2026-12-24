@@ -531,7 +531,9 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if let Some(handle) = self.lookup_actor(&session.id)? {
             handle
                 .commands
-                .send(RuntimeCommand::CancelActivePrompt)
+                .send(RuntimeCommand::CancelActivePrompt {
+                    target_turn_id: request.turn_id,
+                })
                 .map_err(runtime_unavailable_with)?;
         }
         Ok(CancelSessionPromptResponse {})
@@ -552,7 +554,9 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             handle.turn_cancel.request(deadline);
             handle
                 .commands
-                .send(RuntimeCommand::CancelActivePrompt)
+                .send(RuntimeCommand::CancelActivePrompt {
+                    target_turn_id: None,
+                })
                 .map_err(runtime_unavailable_with)?;
         }
         Ok(())

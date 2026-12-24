@@ -440,6 +440,7 @@ fn options_pushed_during_a_title_poll_do_not_return_with_the_next_turn() {
         while let Some(event) = next.recv().await {
             match event.unwrap() {
                 PromptSessionEvent::SessionUpdate { update, .. } => told.extend(state(update)),
+                PromptSessionEvent::TurnStarted { .. } => {}
                 PromptSessionEvent::Completed { .. } => break,
                 unexpected => panic!("unexpected prompt event: {unexpected:?}"),
             }
@@ -512,6 +513,7 @@ fn an_answer_after_the_caller_timed_out_reaches_the_views_of_a_turn() {
         while let Some(event) = turn.recv().await {
             match event.unwrap() {
                 PromptSessionEvent::SessionUpdate { update, .. } => owned.extend(state(update)),
+                PromptSessionEvent::TurnStarted { .. } => {}
                 PromptSessionEvent::Completed { .. } => break,
                 unexpected => panic!("unexpected prompt event: {unexpected:?}"),
             }
@@ -935,8 +937,8 @@ fn a_change_in_flight_is_settled_when_its_session_goes() {
                     }
                 }
                 Released::EndUnread => {
-                    // The options the turn started with take the remaining place.
-                    let room = crate::CONTRACT_QUEUE_CAPACITY - 1;
+                    // The options and TurnStarted the turn starts with take the remaining places.
+                    let room = crate::CONTRACT_QUEUE_CAPACITY - 2;
                     for part in [room / 2, room - room / 2] {
                         for _ in 0..part {
                             routes.route_event(chunk()).unwrap();
@@ -1260,7 +1262,8 @@ fn a_change_in_flight_is_made_when_a_refused_turn_cannot_be_told() {
         let (mut turn, running) = driven.restored(model("b")).await;
         let (choice, _request) = driven.choose().await;
         let routes = driven.fixture.supervisor.routes.clone();
-        for _ in 1..crate::CONTRACT_QUEUE_CAPACITY {
+        // The options and TurnStarted take the first two slots of the bounded queue.
+        for _ in 2..crate::CONTRACT_QUEUE_CAPACITY {
             let _ = routes.route_event(chunk());
         }
         settled().await;
@@ -1326,6 +1329,7 @@ fn an_answer_its_caller_awaits_reaches_the_views_of_a_turn() {
         while let Some(event) = turn.recv().await {
             match event.unwrap() {
                 PromptSessionEvent::SessionUpdate { update, .. } => owned.extend(state(update)),
+                PromptSessionEvent::TurnStarted { .. } => {}
                 PromptSessionEvent::Completed { .. } => break,
                 unexpected => panic!("unexpected prompt event: {unexpected:?}"),
             }

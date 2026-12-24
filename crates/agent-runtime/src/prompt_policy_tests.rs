@@ -613,19 +613,30 @@ async fn fake_agent(
     exited.send_replace(true);
 }
 
-/// Takes the options every prompt stream of a session with a provider starts with.
-///
-/// These sessions are attached already, so the options come before anything the turn sends.
-async fn opened(
+/// Takes the setup options and turn identity every prompt stream of an attached session starts with.
+async fn opened_with_turn_id(
     mut stream: SessionEventStream<PromptSessionEvent>,
-) -> SessionEventStream<PromptSessionEvent> {
+) -> (SessionEventStream<PromptSessionEvent>, String) {
     match stream.recv().await {
         Some(Ok(PromptSessionEvent::SessionUpdate {
             update: SessionUpdate::ConfigOptionUpdate(_),
             ..
-        })) => stream,
+        })) => {}
         other => panic!("expected the session's options first, got {other:?}"),
     }
+    match stream.recv().await {
+        Some(Ok(PromptSessionEvent::TurnStarted { turn_id })) => (stream, turn_id),
+        other => panic!("expected TurnStarted after options, got {other:?}"),
+    }
+}
+
+/// Takes the options and turn identity every prompt stream of a session with a provider starts with.
+///
+/// These sessions are attached already, so the options come before anything the turn sends.
+async fn opened(
+    stream: SessionEventStream<PromptSessionEvent>,
+) -> SessionEventStream<PromptSessionEvent> {
+    opened_with_turn_id(stream).await.0
 }
 
 /// Builds the same public request ordinary chat and workflow execution admit.
@@ -763,11 +774,94 @@ fn the_prompt_reports_who_ended_the_turn() {
             .manager
             .cancel_session_prompt(CancelSessionPromptRequest {
                 session_id: "stopped".to_string(),
+                node_run_id: None,
+                turn_id: None,
             })
             .unwrap();
         assert_eq!(fixture.next_frame().await["method"], "session/cancel");
         assert_eq!(completion(&mut stopped).await, StopReason::Cancelled);
         assert_eq!(stopped.end_cause(), Some(PromptEndCause::UserStopped));
+
+        // A late stop naming an earlier turn must not cancel a later turn on the same session,
+        // while a stop naming the active turn (observed by both prompt owner and load follower)
+        // cancels it as UserStopped.
+        fixture.add_session("targeted");
+        let (mut first, first_turn_id) = opened_with_turn_id(
+            fixture
+                .manager
+                .prompt_session(prompt("targeted"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        fixture
+            .agent
+            .send(AgentInput::Finish(
+                "targeted".to_string(),
+                StopReason::EndTurn,
+            ))
+            .unwrap();
+        assert_eq!(completion(&mut first).await, StopReason::EndTurn);
+        drop(first);
+
+        let (mut second, second_turn_id) = opened_with_turn_id(
+            fixture
+                .manager
+                .prompt_session(prompt("targeted"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_ne!(first_turn_id, second_turn_id);
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+
+        let mut follower = fixture
+            .manager
+            .load_session(ora_contracts::LoadSessionRequest {
+                session_id: "targeted".to_string(),
+            })
+            .await
+            .unwrap();
+        let followed_turn_id = loop {
+            match follower.recv().await {
+                Some(Ok(ora_contracts::LoadSessionEvent::TurnStarted { turn_id })) => {
+                    break turn_id;
+                }
+                Some(Ok(_)) => continue,
+                other => panic!("expected TurnStarted on load follower, got {other:?}"),
+            }
+        };
+        assert_eq!(followed_turn_id, second_turn_id);
+
+        // Stale turn_id is ignored: no session/cancel is sent and the second turn keeps running.
+        fixture
+            .manager
+            .cancel_session_prompt(CancelSessionPromptRequest {
+                session_id: "targeted".to_string(),
+                node_run_id: None,
+                turn_id: Some(first_turn_id),
+            })
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            fixture.frames.try_recv().is_err(),
+            "stale turn_id cancel must not emit session/cancel"
+        );
+
+        // Matching turn_id cancels the active second turn as the user's stop.
+        fixture
+            .manager
+            .cancel_session_prompt(CancelSessionPromptRequest {
+                session_id: "targeted".to_string(),
+                node_run_id: None,
+                turn_id: Some(second_turn_id),
+            })
+            .unwrap();
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        assert_eq!(completion(&mut second).await, StopReason::Cancelled);
+        assert_eq!(second.end_cause(), Some(PromptEndCause::UserStopped));
+        drop(follower);
 
         // The turn's owner abandons the stream without answering it.
         fixture.add_session("dropped");

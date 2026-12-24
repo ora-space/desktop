@@ -4,6 +4,43 @@ use super::*;
 use crate::model_config::current_model;
 use agent_client_protocol_schema::v1::AvailableCommandsUpdate;
 
+/// Whether one provider update is work the user would see or a tool already ran.
+///
+/// `Plan` is liveness activity, not output: it carries no assistant text and no tool side effect,
+/// so a failed prompt that only planned may still be retried safely.
+pub(crate) fn produced_output(update: &SessionUpdate) -> bool {
+    matches!(
+        update,
+        SessionUpdate::AgentMessageChunk(_)
+            | SessionUpdate::AgentThoughtChunk(_)
+            | SessionUpdate::ToolCall(_)
+            | SessionUpdate::ToolCallUpdate(_)
+    )
+}
+
+/// One attempt at a prompt, including the single rebuild retry after a stale `session/load`.
+pub(super) struct PromptAttempt {
+    /// Prompt prepared for a rebuilt channel; `None` builds the ordinary prompt.
+    pub(super) blocks: Option<AgentPrompt>,
+    /// The prompt was already recorded before the first attempt, so a retry must not repeat it.
+    pub(super) skip_record: bool,
+    /// Only the attempt after a load may rebuild; the retry attempt may not recurse again.
+    pub(super) allow_retry: bool,
+    /// Followers collected so far; the retry continues the same logical turn.
+    pub(super) followers: Option<SessionFollowers>,
+}
+
+impl PromptAttempt {
+    pub(super) fn initial() -> Self {
+        Self {
+            blocks: None,
+            skip_record: false,
+            allow_retry: true,
+            followers: None,
+        }
+    }
+}
+
 /// The one retry after a load is allowed only before output and only once.
 pub(super) fn stale_load_retry_allowed(
     reusable: bool,

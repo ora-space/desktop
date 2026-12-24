@@ -104,6 +104,7 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
     channel: &mut SessionChannel,
     client: &AgentAcpClient,
     operation_id: u64,
+    turn_id: &str,
     events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     liveness: &mut PromptLiveness,
     saw_output: &mut bool,
@@ -118,7 +119,7 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
             biased;
             () = turn_cancel.requested() => return ResendSettle::Stopped(WaitStop::TurnCancel),
             command = actor.commands.recv_new() => {
-                match WaitStop::from_command(command, operation_id, &mut actor.commands) {
+                match WaitStop::from_command(command, operation_id, turn_id, &mut actor.commands) {
                     Some(stop) => return ResendSettle::Stopped(stop),
                     None => continue,
                 }

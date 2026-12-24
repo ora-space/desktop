@@ -455,7 +455,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         let _ = completion.send(self.cleanup_outcome(operation_id));
                     }
                 }
-                ActiveInput::Command(RuntimeCommand::CancelActivePrompt)
+                ActiveInput::Command(RuntimeCommand::CancelActivePrompt { .. })
                 | ActiveInput::Command(RuntimeCommand::TitlePoll { .. }) => {}
                 // A refresh owns the channel's events, so quiet cannot be shown from here.
                 ActiveInput::Command(RuntimeCommand::TakeIdleTurnTraffic { response }) => {

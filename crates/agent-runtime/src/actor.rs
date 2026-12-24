@@ -171,7 +171,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         session: contract_session(self.session.clone()),
                     }));
                 }
-                RuntimeCommand::CancelActivePrompt => {}
+                RuntimeCommand::CancelActivePrompt { .. } => {}
                 RuntimeCommand::ReadOptions { response } => {
                     let options = self
                         .channel

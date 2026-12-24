@@ -126,7 +126,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             // A prompt stream sends this after its Completed event is consumed;
                             // it is not a cancellation of the independent title fallback.
                         }
-                        RuntimeCommand::CancelActivePrompt => {}
+                        RuntimeCommand::CancelActivePrompt { .. } => {}
                         // The poll borrows the channel; the session still has its provider.
                         RuntimeCommand::ReadOptions { response } => {
                             let _ = response.send(Some(channel.view_options(&self.reported_config_options)));

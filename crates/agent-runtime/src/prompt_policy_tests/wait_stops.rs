@@ -140,6 +140,8 @@ fn cancel_session_prompt_during_the_watchdog_waits_ends_as_the_users_stop() {
                 .manager
                 .cancel_session_prompt(CancelSessionPromptRequest {
                     session_id: SESSION.to_string(),
+                    node_run_id: None,
+                    turn_id: None,
                 })
                 .unwrap();
             answer_the_cancel_after_the_command(&fixture, phase).await;
@@ -208,6 +210,8 @@ fn cancel_session_prompt_in_the_grace_is_the_users_stop_even_unanswered() {
             .manager
             .cancel_session_prompt(CancelSessionPromptRequest {
                 session_id: SESSION.to_string(),
+                node_run_id: None,
+                turn_id: None,
             })
             .unwrap();
         assert_eq!(completion(&mut stream).await, StopReason::Cancelled);
@@ -365,6 +369,8 @@ fn a_stop_while_the_resend_is_prepared_leaves_no_retry_behind() {
                 manager
                     .cancel_session_prompt(CancelSessionPromptRequest {
                         session_id: SESSION.to_string(),
+                        node_run_id: None,
+                        turn_id: None,
                     })
                     .unwrap();
             }
@@ -496,6 +502,8 @@ fn a_stop_while_the_retry_is_recorded_is_never_followed_by_a_resend() {
                 manager
                     .cancel_session_prompt(CancelSessionPromptRequest {
                         session_id: SESSION.to_string(),
+                        node_run_id: None,
+                        turn_id: None,
                     })
                     .unwrap();
             }

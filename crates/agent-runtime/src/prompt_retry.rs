@@ -62,6 +62,7 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
     channel: &mut SessionChannel,
     pending: ora_acp::PendingSessionRequest<PromptResponse>,
     operation_id: u64,
+    turn_id: &str,
     events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     liveness: &mut PromptLiveness,
     permissions: &mut HashMap<String, (RequestId, Vec<String>)>,
@@ -125,7 +126,7 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
                 biased;
                 () = turn_cancel.requested(), if listening => {}
                 command = commands.recv_new(), if listening => {
-                    stop = WaitStop::from_command(command, operation_id, &mut commands);
+                    stop = WaitStop::from_command(command, operation_id, turn_id, &mut commands);
                     // A cancel keeps the grace to learn whether the Agent stopped; a session that
                     // is going away does not wait for it.
                     if stop.as_ref().is_some_and(WaitStop::ends_the_session) {
@@ -193,6 +194,7 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
             channel,
             &client,
             operation_id,
+            turn_id,
             events,
             liveness,
             saw_output,
@@ -295,7 +297,7 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
     // A stop that arrived while the retry was being prepared still wins: the Agent confirmed the
     // stalled attempt cancelled, so nothing is resent and the session stays usable. Checked before
     // the retry is recorded or announced, so such a stop leaves no retry behind.
-    if let Some(stop) = stop_before_write(actor, &turn_cancel, operation_id) {
+    if let Some(stop) = stop_before_write(actor, &turn_cancel, operation_id, turn_id) {
         return StalledPrompt::Cancelled {
             stop,
             answer: answered_cancel(),
@@ -329,7 +331,7 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
     // Recording the retry writes history and calls the host, so a stop can still arrive in it.
     // Checking again keeps that stop from reaching the Agent as a re-send; the retry it already
     // announced stays on the record.
-    if let Some(stop) = stop_before_write(actor, &turn_cancel, operation_id) {
+    if let Some(stop) = stop_before_write(actor, &turn_cancel, operation_id, turn_id) {
         return StalledPrompt::Cancelled {
             stop,
             answer: answered_cancel(),
@@ -337,7 +339,7 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
     }
     if let Some(reservation) = reservation {
         loop {
-            if let Some(stop) = stop_before_write(actor, &turn_cancel, operation_id) {
+            if let Some(stop) = stop_before_write(actor, &turn_cancel, operation_id, turn_id) {
                 return StalledPrompt::Cancelled {
                     stop,
                     answer: answered_cancel(),
@@ -380,10 +382,11 @@ fn stop_before_write<H: AgentRuntimeHost>(
     actor: &mut RuntimeActor<H>,
     turn_cancel: &super::turn_cancel::TurnCancelState,
     operation_id: u64,
+    turn_id: &str,
 ) -> Option<WaitStop> {
     match turn_cancel.deadline() {
         Some(_) => Some(WaitStop::TurnCancel),
-        None => queued_stop(&mut actor.commands, operation_id),
+        None => queued_stop(&mut actor.commands, operation_id, turn_id),
     }
 }
 
