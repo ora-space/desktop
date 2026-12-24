@@ -5,7 +5,7 @@ use ora_agent_runtime::{HostCall, HostCallSink};
 use ora_contracts::{
     REMOTE_CALL_META_KEY, RemoteCall, RemoteCommandEnd, RemoteOperation, RemoteOperationState,
     RemoteOperationSubject, RemoteRefusal, RemoteSkill, RemoteSkillLoad, RemoteSkillState,
-    RemoteTool, ServerSkillExclusion,
+    RemoteTool, RemoteUploadProgress, ServerSkillExclusion,
 };
 use ora_domain::{RemoteConnectionId, RemoteOperationKind, SessionId};
 use ora_remote_operations::{Operation, OperationState, Outcome};
@@ -15,7 +15,7 @@ use ora_remote_protocol::{
 };
 use ora_remote_tools::{
     CallEnd, CallId, CallRefusal, CallReport, CallSubject, SkillLoad, SkillLoadState, Tool,
-    Unsuited,
+    Unsuited, UploadProgress,
 };
 use pretty_assertions::assert_eq;
 use uuid::Uuid;
@@ -273,7 +273,7 @@ fn a_skill_shows_its_place_and_not_its_text() {
     };
     let directory = path("/home/alice/.ora-remote/skills/1");
     let reports = [
-        load(SkillLoadState::Loading, None),
+        load(SkillLoadState::Loading(None), None),
         load(
             SkillLoadState::Ready {
                 directory: directory.clone(),
@@ -303,13 +303,13 @@ fn a_skill_shows_its_place_and_not_its_text() {
             name: Some("notes".to_owned()),
             state,
         };
-        let is_loading = skill.state == RemoteSkillState::Loading;
+        let is_loading = skill.state == RemoteSkillState::Loading { progress: None };
         (Some("notes".to_owned()), Some(content), skill, is_loading)
     };
     assert_eq!(
         shown,
         vec![
-            expected(Vec::new(), RemoteSkillState::Loading),
+            expected(Vec::new(), RemoteSkillState::Loading { progress: None }),
             expected(
                 text(directory.as_str()),
                 RemoteSkillState::Ready {
@@ -346,17 +346,25 @@ fn the_latest_about_a_load_can_be_asked_for() {
         resumes: None,
         text: String::new(),
     });
-    let (sink, _incoming) = HostCallSink::open();
+    let (sink, mut incoming) = HostCallSink::open();
     let cards = TurnCards::new(sink);
+    let progress = UploadProgress {
+        sent: 10,
+        total: 40,
+    };
     let session = SessionId::new("session");
     let loads = SkillLoads::default();
     for report in [
-        load("call-1", SkillLoadState::Loading, None),
-        load("call-2", SkillLoadState::Loading, None),
+        load("call-1", SkillLoadState::Loading(None), None),
+        load("call-2", SkillLoadState::Loading(None), None),
+        load("call-2", SkillLoadState::Loading(Some(progress)), None),
         load("call-1", SkillLoadState::NotLoaded, refused),
     ] {
         loads.record(&session, cards.show(&report).expect("a load"));
     }
+    // The history keeps the cards, and nobody wants to read there how an upload went on.
+    let shown = std::iter::from_fn(|| incoming.try_recv().ok()).count();
+    assert_eq!(shown, 3);
     let read = CallSubject::File {
         path: "/srv/app/a.txt".to_owned(),
     };
@@ -379,7 +387,16 @@ fn the_latest_about_a_load_can_be_asked_for() {
                 RemoteSkillState::NotLoaded,
                 Some(RemoteRefusal::Disconnected)
             ),
-            expected("call-2", RemoteSkillState::Loading, None),
+            expected(
+                "call-2",
+                RemoteSkillState::Loading {
+                    progress: Some(RemoteUploadProgress {
+                        sent_bytes: 10,
+                        total_bytes: 40,
+                    }),
+                },
+                None
+            ),
         ]
     );
     assert_eq!(loads.of(&SessionId::new("another")), Vec::new());

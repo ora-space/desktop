@@ -9,10 +9,11 @@ use std::pin::pin;
 use std::time::{Duration, SystemTime};
 
 use ora_remote::ConnectionState;
-use ora_remote_tools::{SkillDirectory, upload};
+use ora_remote_tools::{SkillDirectory, UploadProgress, upload};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::sync::watch;
 
 use crate::agent::Agent;
 use crate::harness::{PATIENCE, TestResult, World};
@@ -153,7 +154,8 @@ async fn the_pieces_of_a_file_never_overtake_each_other() -> TestResult {
         fs::write(directory.path().join(name), vec![1; 900_000])?;
     }
     let package = SkillDirectory::examine(directory.path())?.read("notes".to_owned())?;
-    let mut upload = pin!(upload(&link, &package));
+    let (told, progress) = watch::channel(None);
+    let mut upload = pin!(upload(&link, &package, &told));
     let copy = poll_fn(|context| {
         // Leaves the upload a few of the 128 steps a task may take at a time.
         for _ in 0..120 {
@@ -163,6 +165,11 @@ async fn the_pieces_of_a_file_never_overtake_each_other() -> TestResult {
     });
     let copy = tokio::time::timeout(PATIENCE, copy).await??;
     assert_eq!(names(copy.as_str().as_ref())?.len(), 3);
+    let whole = UploadProgress {
+        sent: 2_700_000,
+        total: 2_700_000,
+    };
+    assert_eq!(*progress.borrow(), Some(whole));
     Ok(())
 }
 

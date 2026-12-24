@@ -6,6 +6,7 @@ use ora_remote::{CallError, ConnectionState, ConnectionStatus};
 use ora_remote_protocol::{ErrorCode, RemoteError, RemotePath};
 use ora_remote_tools::{
     CallRefusal, CallReport, CallSubject, SkillLoad, SkillLoadState, SkillProblem, Tool, Unsuited,
+    UploadProgress,
 };
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -89,8 +90,12 @@ async fn a_loaded_skill_comes_with_its_text_and_its_place_on_the_server() -> Tes
     assert_eq!(
         states(&reports),
         [
-            (load(None, SkillLoadState::Loading), None, None),
-            (load(Some("notes"), SkillLoadState::Loading), None, None),
+            (load(None, SkillLoadState::Loading(None)), None, None),
+            (
+                load(Some("notes"), SkillLoadState::Loading(None)),
+                None,
+                None
+            ),
             (load(Some("notes"), ready), Some(false), None),
         ]
     );
@@ -254,6 +259,36 @@ async fn a_skill_is_loaded_while_earlier_operations_are_looked_up() -> TestResul
     world.listen_again()
 }
 
+/// The user sees an upload move, on the card of every call that waits for it.
+#[tokio::test]
+async fn an_upload_tells_how_far_it_is() -> TestResult {
+    let world = World::connected().await?;
+    let agent = Agent::of(&world).await?;
+    agent.shelf.install("id-1", "notes", "text")?;
+    let progress = |sent| {
+        let progress = UploadProgress { sent, total: 100 };
+        load(Some("notes"), SkillLoadState::Loading(Some(progress)))
+    };
+    let watching = async {
+        let upload = agent.shelf.upload().await?;
+        for sent in [10, 60] {
+            upload.advance(UploadProgress { sent, total: 100 });
+            while states(&agent.reports()).last() != Some(&(progress(sent), None, None)) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        upload.end(Ok(directory()?))
+    };
+    let (said, watched) = tokio::join!(
+        agent.call(LOAD, skill("id-1")),
+        tokio::time::timeout(PATIENCE, watching)
+    );
+    watched??;
+    let (said, is_error) = said?;
+    assert!(!is_error && said.contains("is ready"), "{said}");
+    Ok(())
+}
+
 /// The answer comes in time, the upload goes on, and each call keeps a card of its own.
 #[tokio::test]
 async fn a_long_upload_goes_on_and_every_card_is_brought_to_an_end() -> TestResult {
@@ -266,7 +301,11 @@ async fn a_long_upload_goes_on_and_every_card_is_brought_to_an_end() -> TestResu
         !is_error && said.contains("is still being uploaded") && said.contains("not a failure"),
         "{said}"
     );
-    let loading = (load(Some("notes"), SkillLoadState::Loading), None, None);
+    let loading = (
+        load(Some("notes"), SkillLoadState::Loading(None)),
+        None,
+        None,
+    );
     assert_eq!(states(&agent.reports()).last(), Some(&loading));
 
     let again = async {
