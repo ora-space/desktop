@@ -104,6 +104,11 @@ impl RemoteConnections {
         let Some(draft) = self.find_draft(id).await? else {
             return Ok(());
         };
+        // Nothing may use a draft. Should it happen all the same, the server keeps what is needed.
+        if !self.dependents(id.as_ref()).await?.is_empty() {
+            ora_warn!(connection_id = %id, "a server that was not added is in use and stays");
+            return Ok(());
+        }
         self.leave_server(&draft).await;
         self.remove(id.clone(), Vec::new()).await?;
         self.lock_drafts().remove(id);

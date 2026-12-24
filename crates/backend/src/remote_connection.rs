@@ -489,6 +489,14 @@ impl RemoteConnections {
             .ok_or_else(not_found)
     }
 
+    /// Looks the connection up and refuses one that is only being added: nothing may depend on it.
+    pub(crate) async fn expect_saved(&self, id: &RemoteConnectionId) -> Result<(), BackendError> {
+        if self.find(id).await?.is_draft {
+            return Err(invalid("the SSH connection is not saved yet"));
+        }
+        Ok(())
+    }
+
     async fn read<T: Send + 'static>(
         &self,
         work: impl FnOnce(&SqliteRemoteConnectionRepository) -> Result<T, BackendError> + Send + 'static,

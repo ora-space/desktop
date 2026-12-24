@@ -55,12 +55,13 @@ impl RemoteProjects {
     }
 
     /// Confirms the directory on the server, then stores the project. Nothing is stored for a
-    /// directory that could not be confirmed.
+    /// directory that could not be confirmed, or on a server that is only being added.
     pub async fn create(
         &self,
         request: CreateRemoteProjectRequest,
     ) -> Result<CreateProjectResponse, BackendError> {
         let connection_id = RemoteConnectionId::new(request.connection_id);
+        self.connections.expect_saved(&connection_id).await?;
         let directory = self
             .executor
             .resolve_directory(&connection_id, request.path.trim())

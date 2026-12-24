@@ -115,6 +115,19 @@ impl Fixture {
             .expect("state");
     }
 
+    /// Stores a project whose files are on the server.
+    fn use_in_project(&self, id: &str) {
+        SqliteProjectRepository::new(self.pool.clone())
+            .create_project(
+                Project::new(ProjectId::new("p"), "App", AuditFields::new(1, 1, false)),
+                WorkspaceLocation::Ssh {
+                    connection_id: RemoteConnectionId::new(id),
+                    path: ora_domain::RemotePath::parse("/srv/app").expect("server path"),
+                },
+            )
+            .expect("project");
+    }
+
     fn is_stored(&self, id: &str) -> bool {
         self.store.entries.lock().expect("entries").contains_key(id)
     }
@@ -295,6 +308,27 @@ async fn drafts_of_an_earlier_run_are_removed() {
     assert_eq!(fixture.listed().await.1, vec![]);
 }
 
+/// Nothing lets a project use a draft, but one that does keeps its connection and its password.
+#[tokio::test]
+async fn a_draft_in_use_is_not_discarded() {
+    let fixture = Fixture::new();
+    let draft = fixture
+        .connections
+        .draft(request("new.invalid", RemoteLoginMethod::Password))
+        .await
+        .expect("draft");
+    fixture.remember(&draft.id);
+    fixture.use_in_project(&draft.id);
+    fixture
+        .connections
+        .discard_draft(&draft.id)
+        .await
+        .expect("nothing to do");
+    let (_, drafts) = fixture.listed().await;
+    assert_eq!(drafts.len(), 1);
+    assert!(fixture.is_stored(&draft.id) && fixture.is_saved(&draft.id).await);
+}
+
 /// Trouble with the stored connections must not keep Ora from starting.
 #[tokio::test]
 async fn opening_does_not_touch_what_is_stored() {
@@ -404,15 +438,7 @@ async fn connection_in_use_is_not_deleted() {
     let fixture = Fixture::new();
     let id = fixture.create().await;
     fixture.remember(&id);
-    SqliteProjectRepository::new(fixture.pool.clone())
-        .create_project(
-            Project::new(ProjectId::new("p"), "App", AuditFields::new(1, 1, false)),
-            WorkspaceLocation::Ssh {
-                connection_id: RemoteConnectionId::new(id.clone()),
-                path: ora_domain::RemotePath::parse("/srv/app").expect("server path"),
-            },
-        )
-        .expect("project");
+    fixture.use_in_project(&id);
     let dependents = vec![RemoteConnectionDependent::Project {
         id: "p".to_owned(),
         name: "App".to_owned(),
