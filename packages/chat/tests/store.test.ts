@@ -2923,3 +2923,73 @@ test("describes a failed prompt through the host's error describer", async () =>
   const conversation = store.getState().conversations["ora-1"]!;
   assert.equal(conversation.error, "The project folder can't be accessed.");
 });
+
+test("tracks activeTurnId across live prompt and load follow streams and clears it on settlement", async () => {
+  let releasePrompt!: () => void;
+  let releaseLoad!: () => void;
+  let notifyLoadReady!: () => void;
+  let notifyPromptReady!: () => void;
+  const promptDone = new Promise<void>((resolve) => {
+    releasePrompt = resolve;
+  });
+  const loadDone = new Promise<void>((resolve) => {
+    releaseLoad = resolve;
+  });
+  const loadReady = new Promise<void>((resolve) => {
+    notifyLoadReady = resolve;
+  });
+  const promptReady = new Promise<void>((resolve) => {
+    notifyPromptReady = resolve;
+  });
+  const client: ChatSessionClient = {
+    load: async function* () {
+      yield { type: "turn_started", turnId: "turn-load-1" };
+      yield {
+        type: "session_update",
+        update: {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "auto" },
+        },
+      };
+      notifyLoadReady();
+      await loadDone;
+      yield { type: "turn_ended", stopReason: "end_turn" };
+      yield { type: "completed" };
+    },
+    prompt: async function* () {
+      yield { type: "turn_started", turnId: "turn-prompt-2" };
+      notifyPromptReady();
+      await promptDone;
+      yield { type: "completed", stopReason: "end_turn" };
+    },
+    respondToPermission: async () => ({}),
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  };
+  const store = createChatStore(client, {
+    createId: () => "local-1",
+    now: () => 42,
+  });
+
+  const loading = store.getState().loadSession("ora-1");
+  await loadReady;
+  assert.equal(
+    store.getState().conversations["ora-1"]?.activeTurnId,
+    "turn-load-1",
+  );
+  releaseLoad();
+  await loading;
+  assert.equal(store.getState().conversations["ora-1"]?.activeTurnId, undefined);
+
+  const sending = store
+    .getState()
+    .sendMessage({ oraSessionId: "ora-1", text: "follow up" });
+  await promptReady;
+  assert.equal(
+    store.getState().conversations["ora-1"]?.activeTurnId,
+    "turn-prompt-2",
+  );
+  releasePrompt();
+  await sending;
+  assert.equal(store.getState().conversations["ora-1"]?.activeTurnId, undefined);
+});

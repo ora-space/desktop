@@ -204,6 +204,8 @@ export interface SessionConversation {
   isLoaded: boolean;
   isLoading: boolean;
   isResponding: boolean;
+  /** Runtime-assigned identity of the currently streaming physical prompt turn, if any. */
+  activeTurnId?: string;
   pendingPermissions: SessionPermissionRequest[];
   /** Volatile agent telemetry; intentionally absent from Ora's session history. */
   usage: SessionUsage;

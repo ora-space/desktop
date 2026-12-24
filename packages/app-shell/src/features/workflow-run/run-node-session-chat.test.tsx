@@ -642,7 +642,7 @@ describe("RunNodeSessionChat", () => {
   });
 
   it("cancels the session's active prompt instead of aborting its load stream", async () => {
-    const { client } = renderDock("running", true, [
+    const { client, chatStore } = renderDock("running", true, [
       {
         id: "turn-1",
         userMessage: {
@@ -667,11 +667,28 @@ describe("RunNodeSessionChat", () => {
         createdAt: 1,
       },
     ]);
+    act(() => {
+      chatStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          [sessionId]: {
+            ...state.conversations[sessionId]!,
+            activeTurnId: "turn-live-42",
+          },
+        },
+      }));
+    });
     const cancelSpy = vi.spyOn(client.session, "cancelPrompt");
 
     await userEvent.click(screen.getByRole("button", { name: /停止|stop/i }));
 
-    await waitFor(() => expect(cancelSpy).toHaveBeenCalledWith({ sessionId }));
+    await waitFor(() =>
+      expect(cancelSpy).toHaveBeenCalledWith({
+        sessionId,
+        nodeRunId: "shown-attempt",
+        turnId: "turn-live-42",
+      }),
+    );
   });
 
   it("keeps the card fixed while the ordinary message list owns scrolling", () => {
