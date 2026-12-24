@@ -141,9 +141,11 @@ function Task({
           onClick={onChoose}
           className="min-w-0 flex-1 text-left"
         >
-          <span className="line-clamp-2 break-all font-mono">{name}</span>
+          <span className="line-clamp-2 break-all font-mono" title={name}>
+            {name}
+          </span>
           <span
-            className={`mt-1 block ${task.state.kind === "unknown" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}
+            className={`mt-1 block break-words ${task.state.kind === "unknown" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}
           >
             {[
               isStopping
@@ -197,7 +199,10 @@ function Task({
               key={`${process.pid}-${process.startTicks}`}
               className="flex items-center gap-2"
             >
-              <span className="min-w-0 flex-1 truncate font-mono">
+              <span
+                className="min-w-0 flex-1 truncate font-mono"
+                title={process.commandLine}
+              >
                 {process.pid} {process.commandLine}
               </span>
               <Button

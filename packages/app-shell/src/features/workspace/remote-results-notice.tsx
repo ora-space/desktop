@@ -9,7 +9,7 @@ export function RemoteProblemNotice({ text }: { text: string }) {
     <p
       role="status"
       data-remote-problem
-      className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+      className="break-words rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
     >
       {text}
     </p>

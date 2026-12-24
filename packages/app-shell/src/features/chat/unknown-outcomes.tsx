@@ -27,7 +27,12 @@ export function UnknownOutcomes({
     >
       <p className="flex items-center gap-2 font-medium text-amber-800 dark:text-amber-300">
         <IconAlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-        {t("chat.unknownOutcomes.title", { server, count: operations.length })}
+        <span className="min-w-0 break-words">
+          {t("chat.unknownOutcomes.title", {
+            server,
+            count: operations.length,
+          })}
+        </span>
       </p>
       <ul className="flex flex-col gap-1">
         {operations.map((operation) => (
@@ -53,14 +58,14 @@ function UnknownOutcome({ operation }: { operation: RemoteOperation }) {
     <li className="flex min-w-0 items-center gap-2">
       <button
         type="button"
-        title={t("chat.hostNotes.navigate")}
+        title={`${name}\n${t("chat.hostNotes.navigate")}`}
         disabled={navigate === null}
         onClick={() => navigate?.(operation.id)}
         className="min-w-0 truncate text-left font-mono enabled:hover:underline"
       >
         {name}
       </button>
-      <span className="min-w-0 flex-1 truncate text-muted-foreground">
+      <span className="mr-auto max-w-2/3 shrink-0 truncate text-muted-foreground">
         {[...cause, ...notes].join(" · ")}
       </span>
     </li>

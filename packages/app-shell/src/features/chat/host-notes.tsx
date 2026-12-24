@@ -105,11 +105,13 @@ function OperationSummary({
   return (
     <>
       {onNavigate === null ? (
-        <span className={className}>{name}</span>
+        <span className={className} title={name}>
+          {name}
+        </span>
       ) : (
         <button
           type="button"
-          title={t("chat.hostNotes.navigate")}
+          title={`${name}\n${t("chat.hostNotes.navigate")}`}
           onClick={onNavigate}
           className={`${className} hover:underline`}
         >
@@ -117,7 +119,7 @@ function OperationSummary({
         </button>
       )}
       <span
-        className={`min-w-0 flex-1 truncate ${state.kind === "unknown" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}
+        className={`mr-auto max-w-2/3 shrink-0 truncate ${state.kind === "unknown" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}
       >
         {[t(`chat.hostNotes.state.${state.kind}`), ...notes].join(" · ")}
       </span>
