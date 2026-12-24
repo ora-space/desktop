@@ -560,3 +560,55 @@ fn a_refused_workspace_fast_forward_never_fails_the_delivery() {
         Some(setup.final_commit.as_str().to_owned())
     );
 }
+
+/// The ref lookup after a stale Workspace fast-forward reuses the push progress window, so a
+/// silent Git Server answer is bounded instead of running to the attempt limit.
+#[test]
+fn a_stale_fast_forward_ref_lookup_is_bounded_by_the_progress_window() {
+    let setup = setup();
+    let branch = setup.job.spec.workspace_ref.as_str().to_owned();
+    // Another push moved the branch, so the fast-forward's declared absence is stale.
+    let other = setup.job.checkout.join("other");
+    std::fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    git(&other, &["commit", "--allow-empty", "-qm", "elsewhere"]);
+    git(
+        &setup.repository,
+        &[
+            "fetch",
+            "-q",
+            other.to_str().unwrap(),
+            &format!("HEAD:{branch}"),
+        ],
+    );
+    let elsewhere = setup.remote(&branch);
+    setup.server.hold_next_matching(usize::MAX, |request| {
+        request.method == "GET"
+            && request.path.ends_with("/info/refs")
+            && request.query.contains("service=git-upload-pack")
+    });
+    let timing = PushTiming {
+        progress_timeout: Duration::from_millis(/*millis*/ 300),
+        ..PushTiming::DEFAULT
+    };
+    let started = Instant::now();
+    let outcome = setup.push_with(&setup.job, timing);
+    let held = setup.server.held();
+    assert_eq!(
+        outcome,
+        Pushed::Delivered {
+            workspace_head: None
+        }
+    );
+    assert_eq!(held.len(), 3);
+    assert!(
+        held.iter()
+            .all(|request| request.query.contains("service=git-upload-pack"))
+    );
+    assert!(started.elapsed() < Duration::from_secs(/*secs*/ 20));
+    assert_eq!(setup.remote(&branch), elsewhere);
+    assert_eq!(
+        setup.remote("refs/ora/deliveries/d-1"),
+        Some(setup.final_commit.as_str().to_owned())
+    );
+}
