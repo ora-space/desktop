@@ -242,7 +242,7 @@ function requireNotesOf(notes: ReleaseNote[], version: string): void {
 }
 
 /** Orders stable versions by their numbers, since text order would put 0.10.0 before 0.9.0. */
-function compareStableVersions(left: string, right: string): number {
+export function compareStableVersions(left: string, right: string): number {
   const rightParts = right.split(".").map(Number);
   for (const [index, part] of left.split(".").map(Number).entries()) {
     const difference = part - (rightParts[index] ?? 0);
