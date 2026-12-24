@@ -10,9 +10,9 @@ use super::SkillPackage;
 
 /// Small enough that other calls get their turn in between on a slow line.
 const CHUNK_BYTES: usize = 32 * 1024;
-/// Pieces on their way at the same time, so that a skill of many small files does not take one
-/// round trip for each.
-const CHUNKS_IN_FLIGHT: usize = 32;
+/// Files on their way at the same time, so that a skill of many small files does not take one round
+/// trip for each.
+const FILES_IN_FLIGHT: usize = 32;
 
 /// Makes sure that the server has a complete copy of the skill, and returns its directory there.
 ///
@@ -27,29 +27,38 @@ pub async fn upload(link: &HelperLink, package: &SkillPackage) -> Result<RemoteP
         OpenPackageReply::Ready(ready) => return Ok(ready.directory),
         OpenPackageReply::Upload(upload) => upload,
     };
-    // The requests leave in the order of the stream, as the server needs the pieces of a file.
-    stream::iter(chunks(&upload, package.contents()))
-        .map(|chunk| async move { link.call(&chunk).await })
-        .buffered(CHUNKS_IN_FLIGHT)
-        .try_for_each(|_| async { Ok(()) })
+    let files: Vec<_> = (0_u32..)
+        .zip(package.contents())
+        .map(|(file, content)| send_file(link, &upload, file, content))
+        .collect();
+    stream::iter(files)
+        .buffer_unordered(FILES_IN_FLIGHT)
+        .try_for_each(|()| async { Ok(()) })
         .await?;
     Ok(link.call(&CommitPackage { upload }).await?.directory)
 }
 
-/// The pieces of all files. Empty files have none.
-fn chunks<'a>(
-    upload: &'a UploadId,
-    contents: impl Iterator<Item = &'a [u8]>,
-) -> impl Iterator<Item = UploadChunk> {
-    (0_u32..).zip(contents).flat_map(move |(file, content)| {
-        (0_u64..)
-            .step_by(CHUNK_BYTES)
-            .zip(content.chunks(CHUNK_BYTES))
-            .map(move |(offset, data)| UploadChunk {
-                upload: upload.clone(),
-                file,
-                offset,
-                data: Bytes(data.to_vec()),
-            })
-    })
+/// Sends the pieces of one file; an empty file has none.
+///
+/// The server takes them only in order, and requests that wait for the line at the same time may
+/// leave in another one. So each piece waits for the answer to the one before.
+async fn send_file(
+    link: &HelperLink,
+    upload: &UploadId,
+    file: u32,
+    content: &[u8],
+) -> Result<(), CallError> {
+    for (offset, data) in (0_u64..)
+        .step_by(CHUNK_BYTES)
+        .zip(content.chunks(CHUNK_BYTES))
+    {
+        let chunk = UploadChunk {
+            upload: upload.clone(),
+            file,
+            offset,
+            data: Bytes(data.to_vec()),
+        };
+        link.call(&chunk).await?;
+    }
+    Ok(())
 }
