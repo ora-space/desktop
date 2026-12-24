@@ -101,7 +101,8 @@ published version.
   which packages you did not test. Automatic updates cannot be tested yet, because
   the app does not see a draft.
 - The Release text shows the Chinese and English notes. The workflow writes it from
-  `release-notes/<version>.json`; correct a mistake there, not in the draft.
+  `release-notes/<version>.json` when it creates the draft; correct a mistake there, not in the draft. A rerun
+  replaces the packages but never the text, so delete the old draft first when the notes have changed.
 
 ## 7. Publish
 

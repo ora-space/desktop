@@ -1,4 +1,5 @@
 // Decides whether a stable version may be released, and whether a pull request accounts for its commits.
+import { releaseBodyOf } from "./release-body.ts";
 import {
   needsCoverage,
   readReleaseCoverage,
@@ -42,23 +43,56 @@ function requireNone(title: string, problems: string[]): void {
   }
 }
 
-/** Compares a list with the commits between the previous version and the end that it states. */
-function coverageProblems(
-  list: ReleaseCoverage,
-  range: MainlineCommit[],
-): string[] {
+/** What a list leaves open in a range of main; the release check and the local command both use it. */
+interface OpenCommits {
+  /** Commits up to through that the list does not name. */
+  unaccounted: MainlineCommit[];
+  /** Commits after through, which count as unreviewed even when the list names them. */
+  afterThrough: MainlineCommit[];
+  /** Listed commits that do not belong to the reviewed range. */
+  unexpected: string[];
+}
+
+/** Compares a list with the commits that main gained between the previous version and an end. */
+async function openCommits(
+  history: ReleaseHistory,
+  previousTag: string,
+  list: ReleaseCoverage | undefined,
+  end: string,
+): Promise<OpenCommits> {
+  const range = await history.commitsAfter(previousTag, end);
+  if (list === undefined) {
+    return {
+      unaccounted: range.filter(({ notesOnly }) => !notesOnly),
+      afterThrough: [],
+      unexpected: [],
+    };
+  }
+  const reviewed = await history.commitsAfter(previousTag, list.through);
+  const expected = new Set(reviewed.map(({ commit }) => commit));
   const listed = new Set(list.commits.map(({ commit }) => commit));
-  const expected = new Set(range.map(({ commit }) => commit));
+  const open = range.filter(
+    ({ commit, notesOnly }) =>
+      !notesOnly && !(expected.has(commit) && listed.has(commit)),
+  );
+  return {
+    unaccounted: open.filter(({ commit }) => expected.has(commit)),
+    afterThrough: open.filter(({ commit }) => !expected.has(commit)),
+    unexpected: [...listed].filter((commit) => !expected.has(commit)),
+  };
+}
+
+/** Words the differences so that each names its commit. */
+function coverageProblems(open: OpenCommits): string[] {
   return [
-    ...range
-      .filter(({ commit, notesOnly }) => !notesOnly && !listed.has(commit))
-      .map((commit) => `unaccounted: ${describe(commit)}`),
-    ...[...listed]
-      .filter((commit) => !expected.has(commit))
-      .map(
-        (commit) =>
-          `not a commit of main between the previous version and through: ${commit}`,
-      ),
+    ...open.unaccounted.map((commit) => `unaccounted: ${describe(commit)}`),
+    ...open.afterThrough.map(
+      (commit) => `merged after through: ${describe(commit)}`,
+    ),
+    ...open.unexpected.map(
+      (commit) =>
+        `not a commit of main between the previous version and through: ${commit}`,
+    ),
   ];
 }
 
@@ -122,6 +156,8 @@ export async function checkRelease(
       )
       .map((missing) => `missing ${RELEASE_NOTES_DIRECTORY}/${missing}.json`),
   );
+  // Throws when GitHub could not show the whole text, before anything is built for it.
+  releaseBodyOf(notes, version);
   if (!needsCoverage(version)) return version;
 
   const list = requireList(await readReleaseCoverage(root, notes), version);
@@ -132,15 +168,10 @@ export async function checkRelease(
     );
   }
   const previous = `refs/tags/v${previousStable(versions, version)}`;
-  const reviewed = await history.commitsAfter(previous, list.through);
-  const released = await history.commitsAfter(previous, head);
-  requireNone(`The release notes of ${version} do not cover this commit:`, [
-    ...coverageProblems(list, reviewed),
-    ...released
-      .slice(reviewed.length)
-      .filter(({ notesOnly }) => !notesOnly)
-      .map((commit) => `merged after through: ${describe(commit)}`),
-  ]);
+  requireNone(
+    `The release notes of ${version} do not cover this commit:`,
+    coverageProblems(await openCommits(history, previous, list, head)),
+  );
   return version;
 }
 
@@ -174,6 +205,7 @@ export async function checkPullRequest(
     const list = requireList(lists, version);
     // Correcting released notes must not reopen the range that was reviewed for the release.
     if (versions.includes(version)) continue;
+    releaseBodyOf(notes, version);
 
     const mainline = await history.mainline(main);
     const end = mainline.indexOf(list.through);
@@ -191,8 +223,7 @@ export async function checkPullRequest(
     requireNone(
       `${RELEASE_COVERAGE_DIRECTORY}/${version}.json is incomplete:`,
       coverageProblems(
-        list,
-        await history.commitsAfter(previous, list.through),
+        await openCommits(history, previous, list, list.through),
       ),
     );
     checked.push(version);
@@ -212,11 +243,21 @@ export async function pendingCommits(
   const history = new ReleaseHistory(root);
   await history.requireFullHistory();
   const lists = await readReleaseCoverage(root, await readReleaseNotes(root));
-  const listed = new Set(
-    lists.get(version)?.commits.map(({ commit }) => commit),
-  );
+  const list = lists.get(version);
+  if (
+    list !== undefined &&
+    !(await history.mainline(main)).includes(list.through)
+  ) {
+    throw new Error(
+      `through (${list.through}) is not a first-parent commit of main`,
+    );
+  }
   const previous = previousStable(await history.stableVersions(), version);
-  return (await history.commitsAfter(`refs/tags/v${previous}`, main)).filter(
-    ({ commit, notesOnly }) => !notesOnly && !listed.has(commit),
+  const { unaccounted, afterThrough } = await openCommits(
+    history,
+    `refs/tags/v${previous}`,
+    list,
+    main,
   );
+  return [...unaccounted, ...afterThrough];
 }

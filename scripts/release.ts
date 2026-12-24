@@ -1,26 +1,24 @@
 // Command line of the release checks; see docs/development/releasing.md.
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { releaseBody } from "./release-body.ts";
 import {
   checkPullRequest,
   checkRelease,
   pendingCommits,
 } from "./release-checks.ts";
-import { stableVersionOfTag } from "./release-history.ts";
-import { readReleaseNotes } from "./release-notes.ts";
+import { saveDraft } from "./release-draft.ts";
 
 const usage = `Usage:
   release.ts pending <version> <main>     list commits that the notes do not account for yet
   release.ts check-pr <main> <branch>     check the versions whose notes a branch changes
   release.ts check-release <tag> <main>   check that the checked-out commit may be released
-  release.ts body <tag>                   print the GitHub Release text; nothing for a prerelease`;
+  release.ts draft <tag> <commit> <dir>   save the packages in a draft GitHub Release (CI only)`;
 
 /** Runs one command against the repository that contains this script. */
 async function main([command, ...args]: string[]): Promise<void> {
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const [first, second] = args;
-  const expected = command === "body" ? 1 : 2;
+  const [first, second, third] = args;
+  const expected = command === "draft" ? 3 : 2;
   if (args.length !== expected || args.some((value) => value === "")) {
     throw new Error(usage);
   }
@@ -53,14 +51,8 @@ async function main([command, ...args]: string[]): Promise<void> {
       );
       return;
     }
-    case "body": {
-      const version = stableVersionOfTag(first);
-      if (version === undefined) return;
-      const note = (await readReleaseNotes(root)).find(
-        (candidate) => candidate.version === version,
-      );
-      if (note === undefined) throw new Error(`${version} has no notes`);
-      process.stdout.write(releaseBody(note));
+    case "draft": {
+      await saveDraft({ root, tag: first, commit: second, directory: third });
       return;
     }
     default:

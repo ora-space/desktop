@@ -24,6 +24,9 @@ const sections = [
   },
 ] as const;
 
+/** GitHub rejects a longer text, and tools that shorten it would drop entries without a word. */
+export const MAX_RELEASE_BODY_LENGTH = 125_000;
+
 // GitHub links mentions, references, addresses, checkboxes and commits after it has rendered Markdown, so escapes and
 // comments do not stop it. An empty element splits the text it looks at and displays as nothing.
 const split = "<span></span>";
@@ -65,4 +68,17 @@ export function releaseBody(note: ReleaseNote): string {
     ])
     .join("\n\n")
     .concat("\n");
+}
+
+/** Returns the text of one version, or throws when there is none that GitHub can show completely. */
+export function releaseBodyOf(notes: ReleaseNote[], version: string): string {
+  const note = notes.find((candidate) => candidate.version === version);
+  if (note === undefined) throw new Error(`${version} has no release notes`);
+  const body = releaseBody(note);
+  if (body.length > MAX_RELEASE_BODY_LENGTH) {
+    throw new Error(
+      `The Release text of ${version} has ${body.length} characters after escaping, but GitHub accepts ${MAX_RELEASE_BODY_LENGTH}; shorten its notes`,
+    );
+  }
+  return body;
 }

@@ -74,7 +74,8 @@ tag 会触发 `desktop-build` 工作流。它先重复第 4 步的检查，不�
 - `latest.json` 里有新版本号和两个平台，`ora_release_notes` 包含本版，版本数量上限见[更新日志](release-notes.zh.md)。
 - 签名能用 `apps/desktop/src-tauri/tauri.conf.json` 里的公钥验证。
 - 用草稿里的安装包覆盖安装上一版，新版能带着原有数据启动。请使用测试数据，并按包分别检查：Windows 安装包、AppImage 和 `.deb`。没有测试的包要如实说明。应用看不到草稿，所以这一步还不能测试自动更新。
-- Release 正文显示了中英文日志。它由工作流从 `release-notes/<版本>.json` 生成，有错要改日志文件，不要只改草稿。
+- Release 正文显示了中英文日志。工作流新建草稿时从 `release-notes/<版本>.json` 生成它，有错要改日志文件，不要只改草稿。
+  重跑只替换安装包，不改正文，所以日志改过之后要先删掉旧草稿。
 
 ## 7. 公开
 

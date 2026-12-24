@@ -232,6 +232,49 @@ Deno.test(
   },
 );
 
+Deno.test("a commit listed after through is open everywhere", async () => {
+  await withHistory(async (repository, { merge, squash, push }) => {
+    const list = coverage(squash, [merge, squash, push].map(omitted));
+    await repository.commit("notes", {
+      ...noteFile("0.10.0"),
+      ...listFile(list),
+    });
+    const pending = await pendingCommits(repository.root, "0.10.0", "main");
+    assert.deepEqual(
+      pending.map(({ commit }) => commit),
+      [push],
+    );
+    await mergeNotes(repository);
+    await assert.rejects(
+      release(repository),
+      new RegExp(`merged after through: ${push}`),
+    );
+  });
+});
+
+Deno.test(
+  "notes whose Release text would be cut fail both checks",
+  async () => {
+    await withHistory(async (repository, { merge, squash, push }) => {
+      const entry = {
+        category: "fix",
+        "zh-CN": "@".repeat(500),
+        "en-US": "@".repeat(500),
+      };
+      await repository.commit("notes", {
+        "release-notes/0.10.0.json": {
+          ...releaseNote("0.10.0"),
+          entries: Array.from({ length: 50 }, () => entry),
+        },
+        ...listFile(coverage(push, [merge, squash, push].map(omitted))),
+      });
+      await assert.rejects(checkBranch(repository), /shorten its notes/);
+      await mergeNotes(repository);
+      await assert.rejects(release(repository), /shorten its notes/);
+    });
+  },
+);
+
 Deno.test("only commits that change nothing but notes are exempt", async () => {
   await withHistory(async (repository) => {
     await repository.git("switch", "--quiet", "main");

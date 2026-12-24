@@ -88,6 +88,9 @@ Packaging without `--tag` skips these checks.
   and builds that publish nothing skip this check. A release accepts only tags such as `v0.10.0` and
   `v0.10.0-rc.1`.
 
+Both also refuse notes whose Release text would exceed the 125,000 characters that GitHub accepts. Before the
+packages are saved in the draft, the tag is compared with the built commit once more.
+
 ## Display
 
 The Desktop frontend build injects every notes file of its checkout; the app reads no files and no

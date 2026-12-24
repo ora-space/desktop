@@ -39,7 +39,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-build-${{ github.ref }}
+  # Runs that release the same tag wait for each other, whether the tag was
+  # pushed or named by a manual run.
+  group: desktop-build-${{ inputs.release && format('refs/tags/{0}', inputs.tag) || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -191,32 +193,9 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: deno run -A scripts/create-desktop-update-manifest.ts bundles
-      # An empty file keeps the text that a Release already has. Prereleases get
-      # one, and so does a rerun after publishing, which must not undo later edits.
-      # This endpoint does not return drafts, whose text a rerun does update.
-      - name: Write the Release text from the notes
-        shell: bash
+      # Draft on purpose: releases get a manual check before publish.
+      - name: Save the packages in a draft Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          body="$RUNNER_TEMP/release-body.md"
-          if result=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --silent 2>&1); then
-            echo "$RELEASE_TAG is already published; its text stays as it is"
-            : > "$body"
-          elif [[ "$result" == *"HTTP 404"* ]]; then
-            deno run -A scripts/release.ts body "$RELEASE_TAG" > "$body"
-          else
-            echo "::error::Cannot tell whether $RELEASE_TAG is published: $result"
-            exit 1
-          fi
-      # Draft on purpose: releases get a manual check before publish.
-      - uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          # A tag that does not exist yet is created on publishing; without this
-          # it would land on whatever main is by then, not on the built commit.
-          target_commitish: ${{ github.sha }}
-          body_path: ${{ runner.temp }}/release-body.md
-          draft: true
-          files: bundles/**
+        run: deno run -A scripts/release.ts draft "$RELEASE_TAG" "$GITHUB_SHA" bundles

@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { escapeForGitHub, releaseBody } from "./release-body.ts";
+import {
+  escapeForGitHub,
+  MAX_RELEASE_BODY_LENGTH,
+  releaseBody,
+  releaseBodyOf,
+} from "./release-body.ts";
 import type { ReleaseNote } from "./release-notes.ts";
 
 Deno.test("the Release text lists every entry by language and category", () => {
@@ -51,6 +56,27 @@ Deno.test("the Release text lists every entry by language and category", () => {
 - one English
 - three English
 `,
+  );
+});
+
+Deno.test("a text that GitHub cannot show completely is refused", () => {
+  const noteWith = (text: string) =>
+    ({
+      schema: 1,
+      version: "0.10.0",
+      date: "2026-12-24",
+      entries: Array.from({ length: 50 }, () => ({
+        category: "fix",
+        "zh-CN": text,
+        "en-US": text,
+      })),
+    }) as ReleaseNote;
+  // The largest valid notes fit as ordinary text, and exceed the limit when every character is escaped.
+  const body = releaseBodyOf([noteWith("字".repeat(500))], "0.10.0");
+  assert.ok(body.length <= MAX_RELEASE_BODY_LENGTH);
+  assert.throws(
+    () => releaseBodyOf([noteWith("@".repeat(500))], "0.10.0"),
+    /shorten its notes/,
   );
 });
 
