@@ -868,6 +868,49 @@ async fn pending_replies_are_bounded_and_recover_after_they_drain() {
         .unwrap();
 }
 
+/// A client that disconnects before receiving its reply returns the reply permit that reply was
+/// holding: a full session accepts a new request again and runs its Git instead of answering
+/// `overloaded`.
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnecting_before_a_reply_frees_the_pending_reply_permit() {
+    let mut fixture = Fixture::new();
+    fixture.block_list_replies();
+    let socket = fixture.service.open(fixture.session.clone()).unwrap();
+    let path = socket.path().to_owned();
+    let mut stalled = stall_replies(&socket).await;
+    assert_eq!(socket.replies.available_permits(), 0);
+    let served = fixture.server.served().len();
+    let Reply::Failed { code, .. } = request(&path, b"{\"verb\":\"list\"}\n").await else {
+        panic!("a request beyond the reply capacity was accepted")
+    };
+    assert_eq!(
+        (code, fixture.server.served().len()),
+        (ErrorCode::Overloaded, served)
+    );
+    // Close one stalled client without reading its reply, so the server's reply write fails and
+    // the connection task returns its reply permit without `close` or the client draining it.
+    drop(stalled.pop());
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
+        while socket.replies.available_permits() == 0 {
+            tokio::time::sleep(Duration::from_millis(/*millis*/ 20)).await;
+        }
+    })
+    .await
+    .expect("disconnecting did not return the pending reply permit");
+    assert_eq!(socket.replies.available_permits(), 1);
+    // The returned permit lets the full session run a new request through the Git Server while
+    // the other three stalled replies still hold their permits.
+    let Reply::Done { output } = request(&path, b"{\"verb\":\"list\"}\n").await else {
+        panic!("the full session refused a request after a client disconnected")
+    };
+    assert!(output.len() >= BLOCKED_REPLY_TITLE_BYTES);
+    assert!(fixture.server.served().len() > served);
+    drop(stalled);
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 10), socket.close())
+        .await
+        .unwrap();
+}
+
 /// A client that stops reading holds an accepted reply only until `close`'s deadline: the
 /// stalled connection is closed and the socket removed instead of waiting for the client.
 #[tokio::test(flavor = "multi_thread")]
