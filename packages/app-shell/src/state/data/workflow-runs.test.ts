@@ -288,6 +288,43 @@ describe("buildDisplayRun iteration projection", () => {
 
     const missing = buildDisplayRun({ ...detail, variables: [] }, ITERATION_GRAPH);
     expect(missing.nodeStates.iter.totalItems).toBeUndefined();
+
+    // Non-array targets must not populate totalItems.
+    const nonArray = buildDisplayRun(
+      {
+        ...detail,
+        variables: [{ selector: ["start", "prs"], value: "not-an-array" }],
+      },
+      ITERATION_GRAPH,
+    );
+    expect(nonArray.nodeStates.iter.totalItems).toBeUndefined();
+
+    // Nested selector traversing an array or inherited prototype property must return undefined.
+    const arraySegmentGraph = ITERATION_GRAPH.replace(
+      '"iteratorSelector":["start","prs"]',
+      '"iteratorSelector":["start","payload","0"]',
+    );
+    const arraySegment = buildDisplayRun(
+      {
+        ...detail,
+        variables: [{ selector: ["start", "payload"], value: [["a", "b"]] }],
+      },
+      arraySegmentGraph,
+    );
+    expect(arraySegment.nodeStates.iter.totalItems).toBeUndefined();
+
+    const inheritedPayload = Object.create({ items: ["x", "y"] }) as Record<
+      string,
+      unknown
+    >;
+    const inheritedSegment = buildDisplayRun(
+      {
+        ...detail,
+        variables: [{ selector: ["start", "payload"], value: inheritedPayload }],
+      },
+      nestedGraph,
+    );
+    expect(inheritedSegment.nodeStates.iter.totalItems).toBeUndefined();
   });
 });
 

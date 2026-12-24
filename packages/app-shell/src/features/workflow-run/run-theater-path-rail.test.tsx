@@ -279,6 +279,140 @@ describe("RunTheaterPathRail", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows foreach totalItems in the top-level region chip and clamps below started rounds", () => {
+    const baseRun: GraphWorkflowRun = {
+      id: "run-iteration-total",
+      projectId: "project",
+      definitionId: "definition",
+      definitionSnapshot: {
+        id: "snapshot",
+        name: "Iteration total run",
+        description: "",
+        updatedAt: "2026-12-24T10:00:00+08:00",
+        viewport: { x: 0, y: 0, zoom: 1 },
+        nodes: [
+          {
+            id: "start",
+            type: "workflow",
+            position: { x: 0, y: 0 },
+            data: { kind: "start", title: "开始", description: "" },
+          },
+          {
+            id: "iter",
+            type: "workflow",
+            position: { x: 200, y: 0 },
+            data: { kind: "iteration", title: "逐项处理", description: "" },
+          },
+          {
+            id: "body-a",
+            type: "workflow",
+            parentId: "iter",
+            position: { x: 20, y: 20 },
+            data: { kind: "agent", title: "Agent 1", description: "" },
+          },
+          {
+            id: "body-b",
+            type: "workflow",
+            parentId: "iter",
+            position: { x: 20, y: 120 },
+            data: { kind: "agent", title: "Agent 2", description: "" },
+          },
+        ],
+        edges: [
+          { id: "s-i", source: "start", target: "iter" },
+          {
+            id: "i-a",
+            source: "iter",
+            sourceHandle: "iteration-entry",
+            target: "body-a",
+          },
+          {
+            id: "i-b",
+            source: "iter",
+            sourceHandle: "iteration-entry",
+            target: "body-b",
+          },
+        ],
+      },
+      name: "Iteration total run",
+      status: "running",
+      nodeStates: {
+        start: { status: "succeeded" },
+        iter: { status: "running", boundItemIndex: 0, totalItems: 5 },
+        "body-a": { status: "running", iteration: 0 },
+        "body-b": { status: "idle", iteration: 0 },
+      },
+      roundStates: {
+        "body-a": [{ status: "running", iteration: 0 }],
+      },
+      openHitls: [],
+      createdAt: "2026-12-24T10:00:00+08:00",
+      updatedAt: "2026-12-24T10:00:00+08:00",
+    };
+
+    const view = render(
+      <AppI18nProvider>
+        <RunTheaterPathRail
+          run={baseRun}
+          primaryId="body-a"
+          activeIds={["body-a"]}
+          openHitls={[]}
+          artifactCountByNode={{}}
+          showResultAct={false}
+          selectedRound={null}
+          pathRailRef={createRef()}
+          onFocusNode={vi.fn()}
+          onExpandHitl={vi.fn()}
+        />
+      </AppI18nProvider>,
+    );
+
+    const topLevelPath = screen.getByRole("list", {
+      name: "顶层执行路径",
+    });
+    const iterChip = within(topLevelPath)
+      .getAllByRole("button")
+      .find((button) => button.getAttribute("data-path-node") === "iter");
+    expect(iterChip).toBeDefined();
+    expect(within(iterChip!).getByText("2 成员 · 5 轮")).toBeInTheDocument();
+
+    // When started rounds exceed totalItems, keep started count as the floor.
+    const startedExceedsTotal: GraphWorkflowRun = {
+      ...baseRun,
+      nodeStates: {
+        ...baseRun.nodeStates,
+        iter: { status: "running", boundItemIndex: 2, totalItems: 1 },
+      },
+      roundStates: {
+        "body-a": [0, 1, 2].map((iteration) => ({
+          status: "succeeded" as const,
+          iteration,
+        })),
+      },
+    };
+    view.rerender(
+      <AppI18nProvider>
+        <RunTheaterPathRail
+          run={startedExceedsTotal}
+          primaryId="body-a"
+          activeIds={["body-a"]}
+          openHitls={[]}
+          artifactCountByNode={{}}
+          showResultAct={false}
+          selectedRound={1}
+          pathRailRef={createRef()}
+          onFocusNode={vi.fn()}
+          onExpandHitl={vi.fn()}
+        />
+      </AppI18nProvider>,
+    );
+
+    expect(within(iterChip!).getByText("2 成员 · 3 轮")).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "逐项处理，第 2/3 轮" }),
+    ).toBeInTheDocument();
+  });
+
   it("removes inactive branch nodes from the live path and progress total", () => {
     const definition = normalizeWorkflowDefinition(createMockWorkflow("zh-CN"));
     const inactiveIds = new Set(["quality", "tests", "review"]);
