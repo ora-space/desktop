@@ -257,6 +257,38 @@ describe("buildDisplayRun iteration projection", () => {
     expect(display.nodeStates.iter.boundItemIndex).toBe(0);
     expect(display.roundStates?.fix).toBeUndefined();
   });
+
+  it("projects totalItems on an iteration node from direct and nested iterator selectors", () => {
+    const direct = buildDisplayRun(
+      {
+        ...detail,
+        variables: [
+          { selector: ["start", "prs"], value: ["a", "b", "c", "d", "e"] },
+          { selector: ["iter", "index"], value: 0 },
+        ],
+      },
+      ITERATION_GRAPH,
+    );
+    expect(direct.nodeStates.iter.totalItems).toBe(5);
+
+    const nestedGraph = ITERATION_GRAPH.replace(
+      '"iteratorSelector":["start","prs"]',
+      '"iteratorSelector":["start","payload","items"]',
+    );
+    const nested = buildDisplayRun(
+      {
+        ...detail,
+        variables: [
+          { selector: ["start", "payload"], value: { items: ["x", "y", "z"] } },
+        ],
+      },
+      nestedGraph,
+    );
+    expect(nested.nodeStates.iter.totalItems).toBe(3);
+
+    const missing = buildDisplayRun({ ...detail, variables: [] }, ITERATION_GRAPH);
+    expect(missing.nodeStates.iter.totalItems).toBeUndefined();
+  });
 });
 
 describe("buildDisplayRun", () => {
