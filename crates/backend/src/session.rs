@@ -201,7 +201,8 @@ impl Sessions {
         &self,
         request: CancelSessionPromptRequest,
     ) -> Result<CancelSessionPromptResponse, BackendError> {
-        self.workflow_turns.admit_stop(&request.session_id)?;
+        self.workflow_turns
+            .admit_stop(&request.session_id, request.node_run_id.as_deref())?;
         Ok(self.agent_runtime.cancel_session_prompt(request)?)
     }
 
