@@ -43,10 +43,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Runs under the same condition as the release job, so nothing can be
-  # published unchecked. Builds that publish nothing skip it.
+  # The release job needs this one to succeed, so nothing can be published
+  # unchecked. Builds that publish nothing skip it.
   release-check:
-    if: inputs.release || startsWith(github.ref, 'refs/tags/v')
+    if: inputs.release || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-22.04
     steps:
       # The rules compare the whole history and every stable tag.
@@ -59,8 +59,15 @@ jobs:
       - name: Check that this commit may be released
         shell: bash
         env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: deno run -A scripts/release.ts check-release "$RELEASE_TAG" origin/main
+          # Only a pushed tag names the version by its ref. A manual run must name
+          # it, or the packages would keep the version of the source.
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          if [[ -z "$RELEASE_TAG" ]]; then
+            echo "::error::release=true requires the 'tag' input (e.g. v0.10.0)"
+            exit 1
+          fi
+          deno run -A scripts/release.ts check-release "$RELEASE_TAG" origin/main
 
   bundle:
     needs: release-check
@@ -184,12 +191,25 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: deno run -A scripts/create-desktop-update-manifest.ts bundles
-      # Prereleases get an empty file, which leaves the text empty as before.
+      # An empty file keeps the text that a Release already has. Prereleases get
+      # one, and so does a rerun after publishing, which must not undo later edits.
+      # This endpoint does not return drafts, whose text a rerun does update.
       - name: Write the Release text from the notes
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: deno run -A scripts/release.ts body "$RELEASE_TAG" > "$RUNNER_TEMP/release-body.md"
+        run: |
+          body="$RUNNER_TEMP/release-body.md"
+          if result=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --silent 2>&1); then
+            echo "$RELEASE_TAG is already published; its text stays as it is"
+            : > "$body"
+          elif [[ "$result" == *"HTTP 404"* ]]; then
+            deno run -A scripts/release.ts body "$RELEASE_TAG" > "$body"
+          else
+            echo "::error::Cannot tell whether $RELEASE_TAG is published: $result"
+            exit 1
+          fi
       # Draft on purpose: releases get a manual check before publish.
       - uses: softprops/action-gh-release@v3
         with:
