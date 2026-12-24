@@ -70,23 +70,21 @@ function TypedAnswer({
   prompt,
   onFailed,
 }: QuestionProps & { onFailed: () => void }) {
-  const { mutate } = useAnswer(connection, prompt);
+  const { mutateAsync } = useAnswer(connection, prompt);
   const answered = useRef(false);
   useEffect(() => {
     if (answered.current) return;
     answered.current = true;
     const password = takePassword(connection.id);
     if (password === undefined) onFailed();
+    // Not a callback of `mutate`: Strict Mode mounts twice, and the second mount never hears of it.
     else
-      mutate(
-        {
-          kind: "text",
-          value: password.value,
-          remember: password.remember && prompt.canRemember,
-        },
-        { onError: onFailed },
-      );
-  }, [connection.id, mutate, onFailed, prompt.canRemember]);
+      mutateAsync({
+        kind: "text",
+        value: password.value,
+        remember: password.remember && prompt.canRemember,
+      }).catch(onFailed);
+  }, [connection.id, mutateAsync, onFailed, prompt.canRemember]);
   return null;
 }
 

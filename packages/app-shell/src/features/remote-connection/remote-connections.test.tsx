@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -21,6 +22,7 @@ import {
   type TestHandlers,
 } from "../../test/contracts-transport";
 import { LoginPromptDialog } from "./login-prompt-dialog";
+import { offerPassword } from "./typed-passwords";
 import { RemoteConnectionSettings } from "./remote-connection-settings";
 
 void appI18n;
@@ -343,6 +345,32 @@ it("logs in with the password from the form without asking again", async () => {
     { kind: "text", value: "wrong", remember: true },
     { kind: "text", value: "right", remember: true },
   ]);
+});
+
+it("asks for the password when the one from the form could not be handed over", async () => {
+  const { host, client } = createHost([
+    connectionOf({ state: { kind: "awaitingInput" }, prompt: PASSWORD_PROMPT }),
+  ]);
+  const answerPrompt = vi
+    .spyOn(client.remoteConnection, "answerPrompt")
+    .mockRejectedValueOnce(new Error("lost"));
+  const withdraw = offerPassword("c1", { value: "secret", remember: false });
+  render(
+    <StrictMode>
+      <QueryClientProvider client={new QueryClient()}>
+        <ContractsClientContext.Provider value={client}>
+          <AppI18nProvider>
+            <LoginPromptDialog />
+          </AppI18nProvider>
+        </ContractsClientContext.Provider>
+      </QueryClientProvider>
+    </StrictMode>,
+  );
+
+  expect(await screen.findByRole("dialog", { name: /登录/ })).toBeVisible();
+  expect(answerPrompt).toHaveBeenCalledOnce();
+  expect(host.answers).toEqual([]);
+  withdraw();
 });
 
 it("asks for the password when the form was left without one", async () => {
