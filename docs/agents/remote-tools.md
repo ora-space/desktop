@@ -55,7 +55,9 @@ To add a tool, add it to `Tool` in `catalog.rs` with its description and argumen
 
 The first message of every new Agent context carries an introduction: where the project is, the exact
 names of the tools, and that a file with the same path on this computer is another file. A context is
-new after a start, a restart, a switch of Agents and a compaction. The introduction is not part of
+new after a start, a restart, a switch of Agents and a compaction. It comes after
+the words of the user, together with everything else Ora adds to that message, because agents call a
+session by the beginning of its first message. The introduction is not part of
 the recorded conversation, like the [Skill catalog](agents-and-skills.md). At the same moment Ora
 forgets which files the Agent had read, so they have to be read again before they are changed.
 

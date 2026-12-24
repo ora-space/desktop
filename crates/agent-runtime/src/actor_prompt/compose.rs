@@ -4,10 +4,14 @@ use super::follow::forward_update;
 use super::*;
 use crate::host_tools::HostNews;
 use crate::skill_catalog::{SkillCatalogInjection, insert_catalog_block};
-use agent_client_protocol_schema::v1::{ContentChunk, MessageId};
+use agent_client_protocol_schema::v1::{ContentChunk, MessageId, TextContent};
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
-    /// Adds what the agent has to know, in the order introduction, Skills, news, message.
+    /// Adds what the agent has to know, in the order introduction, Skills, news.
+    ///
+    /// It goes before the message, except in one that carries the introduction. There the words of
+    /// the user come first: agents call a session by the beginning of its first message, and list it
+    /// under that name in their own tools as well.
     ///
     /// The Skill catalog in it counts as announced only once the message was sent. It is `None`
     /// if the catalog could not be read.
@@ -18,8 +22,17 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         introduction: Option<String>,
         news: Option<String>,
     ) -> (Vec<ContentBlock>, Option<Option<SkillCatalogInjection>>) {
+        let end = blocks.len();
+        let add = |mut blocks: Vec<ContentBlock>, text: String| {
+            if introduction.is_some() {
+                blocks.insert(end, ContentBlock::Text(TextContent::new(text)));
+                blocks
+            } else {
+                insert_catalog_block(blocks, text, prefix_len)
+            }
+        };
         let blocks = match news {
-            Some(text) => insert_catalog_block(blocks, text, prefix_len),
+            Some(text) => add(blocks, text),
             None => blocks,
         };
         let (blocks, catalog_commit) = match self
@@ -37,11 +50,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     prefix_len,
                 );
                 let blocks = match &skill_injection {
-                    Some(injection) => crate::skill_catalog::insert_catalog_block(
-                        blocks,
-                        injection.block_text.clone(),
-                        prefix_len,
-                    ),
+                    Some(injection) => add(blocks, injection.block_text.clone()),
                     None => blocks,
                 };
                 (blocks, Some(skill_injection))
@@ -56,8 +65,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 (blocks, None)
             }
         };
-        let blocks = match introduction {
-            Some(text) => insert_catalog_block(blocks, text, prefix_len),
+        let blocks = match introduction.clone() {
+            Some(text) => add(blocks, text),
             None => blocks,
         };
         (blocks, catalog_commit)

@@ -237,7 +237,9 @@ accepted immediately. After the first prompt ends with `EndTurn`, `MaxTokens` or
 an agent that advertises `session/list` is asked at three and ten seconds (each request only while
 the actor is idle, with a five-second timeout); otherwise the window closes at ten seconds. The last
 valid title that persists wins; duplicates write nothing. A user rename locks the window. Restored
-sessions do not reopen it. After a title-only write the actor publishes `SessionTitleUpdated`, a
+sessions do not reopen it. Many agents call a session by the beginning of its first message. When
+that is a text of Ora, such as the introduction or the Skill catalog, the beginning of the user's own
+words is used instead, or nothing if there is a title already; this applies to every agent. After a title-only write the actor publishes `SessionTitleUpdated`, a
 hint for clients to refetch.
 
 ## Flow control
@@ -268,20 +270,20 @@ cancelled turn and keeps the actor reusable.
 
 ## Limits
 
-| Bound | Value |
-|---|---|
-| `initialize` | 15 s |
-| Plugin discovery | 60 s |
-| `session/new` / `session/load` inactivity | 30 s, or 120 s when MCP servers are delivered; rearmed by setup notifications |
-| Prompt inactivity windows | 45 s, then 60 s, 90 s and 120 s for up to three retries; paused by running tools, pending `execute` tools and permission waits; subagent frames renew open CodeAgent delegations |
-| Pending-tool inactivity window | 10 min while a parent tool of another kind than `execute` or `think` is pending; the same on every retry |
-| Cancellation settlement grace | 5 s |
-| Wait before a re-send | 2 s after the Agent answers the watchdog's cancel |
-| Connection retry backoff | 250 ms doubling to 30 s |
-| Restart circuit | Opens after more than 3 failures in 1 minute |
-| Session queue depth | 256 items |
-| Structured prompt size | 16 MiB of serialized JSON |
-| Handoff transcript size | Unbounded |
+| Bound                                     | Value                                                                                                                                                                            |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                              | 15 s                                                                                                                                                                             |
+| Plugin discovery                          | 60 s                                                                                                                                                                             |
+| `session/new` / `session/load` inactivity | 30 s, or 120 s when MCP servers are delivered; rearmed by setup notifications                                                                                                    |
+| Prompt inactivity windows                 | 45 s, then 60 s, 90 s and 120 s for up to three retries; paused by running tools, pending `execute` tools and permission waits; subagent frames renew open CodeAgent delegations |
+| Pending-tool inactivity window            | 10 min while a parent tool of another kind than `execute` or `think` is pending; the same on every retry                                                                         |
+| Cancellation settlement grace             | 5 s                                                                                                                                                                              |
+| Wait before a re-send                     | 2 s after the Agent answers the watchdog's cancel                                                                                                                                |
+| Connection retry backoff                  | 250 ms doubling to 30 s                                                                                                                                                          |
+| Restart circuit                           | Opens after more than 3 failures in 1 minute                                                                                                                                     |
+| Session queue depth                       | 256 items                                                                                                                                                                        |
+| Structured prompt size                    | 16 MiB of serialized JSON                                                                                                                                                        |
+| Handoff transcript size                   | Unbounded                                                                                                                                                                        |
 
 ### Setup inactivity
 

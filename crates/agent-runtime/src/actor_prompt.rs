@@ -219,6 +219,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         if let Some(instruction) = &record_prompt.attempt_instruction {
             request.prompt.push(instruction());
         }
+        self.title_acquisition.note_message(
+            &request.prompt,
+            &prompt,
+            record_prompt.blocks.as_ref().unwrap_or(&prompt),
+        );
         if let Some(reservation) = &record_prompt.reservation
             && let Err(error) = reservation.admit_provider_attempt()
         {

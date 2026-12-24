@@ -1,6 +1,7 @@
 //! What a session's agent gets from the host's own tools, and when the host hears about its turns.
 
 use super::*;
+use crate::host::SessionStore as _;
 use crate::{
     Delivery, HostCall, HostCallSink, HostNews, HostToolNames, HostTools, PromptEndCause,
     ServedTools, ToolAccess, TurnOrigin,
@@ -108,6 +109,7 @@ struct Running {
     manager: AgentRuntimeManager<ToolTestHost>,
     frames: Arc<Mutex<Vec<Value>>>,
     tools: RecordingTools,
+    store: MemorySessionStore,
     /// What the agent says during the next turn.
     updates: Arc<Mutex<Vec<Value>>>,
     scheduler: Scheduler,
@@ -133,11 +135,12 @@ impl Running {
             )
             .await;
         let tools = RecordingTools::default();
+        let store = MemorySessionStore::default();
         let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
         let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<ToolTestHost> {
             redactions: RedactionRegistry::default(),
             attach: Arc::new(attach),
-            store: MemorySessionStore::default(),
+            store: store.clone(),
             directory: FixedDir(directory.path().to_path_buf()),
             session_setup: ControllableMcpSetup::default(),
             host_tools: tools.clone(),
@@ -156,6 +159,7 @@ impl Running {
             manager,
             frames,
             tools,
+            store,
             updates,
             scheduler,
             directory,
@@ -208,9 +212,9 @@ async fn a_new_context_gets_the_tools_and_hears_about_them_once() {
     assert_eq!(
         prompts,
         [
-            vec![introduction.clone(), "first".to_owned()],
+            vec!["first".to_owned(), introduction.clone()],
             vec!["second".to_owned()],
-            vec![introduction.clone(), "after a restart".to_owned()],
+            vec!["after a restart".to_owned(), introduction.clone()],
         ]
     );
     let sessions = running.directory.path().join("sessions");
@@ -220,6 +224,28 @@ async fn a_new_context_gets_the_tools_and_hears_about_them_once() {
         history.contains("after a restart") && !history.contains(&introduction),
         "what only the agent is told stays out of the conversation"
     );
+    running.scheduler.shutdown().await;
+}
+
+/// An agent that calls the session by the beginning of the message does not show Ora's text there,
+/// and a title it makes up later still wins.
+#[tokio::test]
+async fn a_session_is_called_by_the_words_of_the_user() {
+    let running = Running::start(MockAgentAttach::default()).await;
+    let session = running.session().await.unwrap();
+    let mut titles = Vec::new();
+    for reported in ["The project is…", "Shop repair"] {
+        let title = json!({ "sessionUpdate": "session_info_update", "title": reported });
+        running.updates.lock().unwrap().push(title);
+        send_prompt(&running.manager, &session, "repair\nthe shop").await;
+        let stored = running
+            .store
+            .find_session(&SessionId::new(&session))
+            .unwrap()
+            .unwrap();
+        titles.push(stored.title.unwrap().as_str().to_owned());
+    }
+    assert_eq!(titles, ["repair the shop", "Shop repair"]);
     running.scheduler.shutdown().await;
 }
 

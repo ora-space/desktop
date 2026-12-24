@@ -387,7 +387,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         if !self.title_acquisition.accepts_title() {
             return;
         }
-        let title = match SessionTitle::parse(raw_title) {
+        let Some(title) = self
+            .title_acquisition
+            .title_for(raw_title, self.session.title.is_some())
+        else {
+            return;
+        };
+        let title = match SessionTitle::parse(title) {
             Ok(title) => title,
             Err(error) => {
                 ora_warn!(
