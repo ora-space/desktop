@@ -139,7 +139,7 @@ describe("choosing a directory", () => {
     await screen.findByText("site", {}, { timeout: 5_000 });
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
-    ).toEqual(["app用过", "site找到的项目"]);
+    ).toEqual(["app", "site"]);
     expect(screen.getByText(/可能没有列全/)).toBeInTheDocument();
   });
 
@@ -177,7 +177,7 @@ describe("choosing a directory", () => {
     await screen.findByText("site");
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
-    ).toEqual(["appblue找到的项目", "appgreen找到的项目", "site找到的项目"]);
+    ).toEqual(["appblue", "appgreen", "site"]);
   });
 
   it("completes a path level by level with Tab and creates the project there", async () => {

@@ -17,6 +17,7 @@ export interface DirectoryChoice {
   label: string;
   /** The directory above, only where another row has the same label. */
   parent: string | null;
+  /** Why it cannot be chosen. */
   note: string | null;
   isAccessible: boolean;
   /** The full path, which is what the field says after choosing it. */
@@ -55,29 +56,21 @@ export function useDirectoryChoices(
       const location = remoteLocation(workspace);
       return location?.connectionId === connection.id ? [location.path] : [];
     });
-    const others = (found.data?.paths ?? []).filter(
-      (path) => !used.includes(path),
-    );
-    const paths = [...new Set([...used, ...others])];
+    const paths = [...new Set([...used, ...(found.data?.paths ?? [])])];
     const isShared = (label: string) =>
       paths.filter((path) => projectNameFromPath(path) === label).length > 1;
-    const row = (path: string, note: string): DirectoryChoice => ({
+    const row = (path: string): DirectoryChoice => ({
       key: path,
       label: projectNameFromPath(path),
       parent: isShared(projectNameFromPath(path))
         ? projectNameFromPath(path.slice(0, path.lastIndexOf("/")) || "/")
         : null,
-      note,
+      note: null,
       isAccessible: true,
       input: path,
     });
-    return [
-      ...[...new Set(used)].map((path) =>
-        row(path, t("remoteProject.directory.used")),
-      ),
-      ...others.map((path) => row(path, t("remoteProject.directory.found"))),
-    ];
-  }, [connection.id, found.data, t, workspaces]);
+    return paths.map(row);
+  }, [connection.id, found.data, workspaces]);
 
   if (query.kind === "suggest") {
     const filter = query.filter.toLowerCase();
