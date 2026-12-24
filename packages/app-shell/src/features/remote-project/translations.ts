@@ -3,18 +3,7 @@ export const remoteProjectTranslations = {
   "zh-CN": {
     "errors.remote_connection_unavailable": "服务器没有连接，请先连接服务器。",
 
-    "remoteProject.mode.learnMore": "了解区别",
-    "remoteProject.mode.here": "Agent 在本机（当前方式）",
-    "remoteProject.mode.there": "Agent 在服务器（其他产品常见的方式）",
-    "remoteProject.mode.internet": "服务器需要联网吗",
-    "remoteProject.mode.internet.here": "不需要",
-    "remoteProject.mode.internet.there": "通常需要",
-    "remoteProject.mode.install": "服务器要安装和登录 Agent 吗",
-    "remoteProject.mode.install.here": "不用，使用电脑上已登录的 Agent",
-    "remoteProject.mode.install.there": "需要",
-    "remoteProject.mode.close": "关掉电脑或 Ora 后",
-    "remoteProject.mode.close.here": "Agent 停止；已经开始的命令继续运行",
-    "remoteProject.mode.close.there": "Agent 可能继续工作",
+    "remoteProject.mode.label": "Agent 在哪里运行",
     "remoteProject.mode.hint": "Agent 在本机，操作 {{name}}",
     "remoteProject.mode.landing":
       "Agent 在你的电脑上运行，正在操作 {{name}} 上的 {{path}}",
@@ -86,21 +75,7 @@ export const remoteProjectTranslations = {
     "errors.remote_connection_unavailable":
       "The server is not connected. Connect it first.",
 
-    "remoteProject.mode.learnMore": "What is different",
-    "remoteProject.mode.here": "Agent on this computer (this mode)",
-    "remoteProject.mode.there": "Agent on the server (common elsewhere)",
-    "remoteProject.mode.internet": "Does the server need internet access?",
-    "remoteProject.mode.internet.here": "No",
-    "remoteProject.mode.internet.there": "Usually",
-    "remoteProject.mode.install":
-      "Is an agent installed and logged in on the server?",
-    "remoteProject.mode.install.here":
-      "No, the agent already logged in on this computer is used",
-    "remoteProject.mode.install.there": "Yes",
-    "remoteProject.mode.close": "After closing Ora or this computer",
-    "remoteProject.mode.close.here":
-      "The agent stops; commands already started keep running",
-    "remoteProject.mode.close.there": "The agent may keep working",
+    "remoteProject.mode.label": "Where the agent runs",
     "remoteProject.mode.hint": "Agent on this computer, working on {{name}}",
     "remoteProject.mode.landing":
       "The agent runs on your computer and works in {{path}} on {{name}}",

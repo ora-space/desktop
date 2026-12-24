@@ -25,7 +25,7 @@ import {
   directoryQuery,
   parentInput,
 } from "./directory-input";
-import { TrustNotice } from "./mode-difference";
+import { TrustNotice } from "./title-notes";
 import { ServerStatus } from "./server-status";
 
 /** Long enough to skip the states between two keystrokes, short enough to feel immediate. */

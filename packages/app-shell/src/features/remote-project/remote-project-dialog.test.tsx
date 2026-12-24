@@ -91,6 +91,41 @@ beforeEach(() => {
   useWorkspaceSelectionStore.getState().clearSelection();
 });
 
+describe("the note on where the agent runs", () => {
+  const text = /Agent 在你的电脑上运行，通过 SSH/;
+  const note = () => screen.findByRole("button", { name: "Agent 在哪里运行" });
+
+  it("stays behind an icon while a server is added, which starts at the host", async () => {
+    const { user } = openDialog(createState(), {
+      kind: "remoteProject",
+      from: "addServer",
+    });
+    const icon = await note();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "主机" })).toHaveFocus(),
+    );
+    expect(screen.queryByText(text)).toBeNull();
+
+    await user.hover(icon);
+    expect(await screen.findByText(text)).toBeVisible();
+  });
+
+  it("stays behind an icon while a server is chosen, which starts at the first one", async () => {
+    const { user } = openDialog(createState(), {
+      kind: "remoteProject",
+      from: "chooseServer",
+    });
+    const icon = await note();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /server-b/ })).toHaveFocus(),
+    );
+    expect(screen.queryByText(text)).toBeNull();
+
+    await user.hover(icon);
+    expect(await screen.findByText(text)).toBeVisible();
+  });
+});
+
 describe("choosing a directory", () => {
   it("suggests directories used before, then the ones found, without repeating any", async () => {
     const state = createState();
@@ -217,15 +252,14 @@ describe("choosing the server", () => {
     await waitFor(() => expect(state.remote.calls).toContain("connect c1"));
   });
 
-  it("starts with adding one while there is none, and explains where the Agent runs", async () => {
+  it("starts with adding one while there is none", async () => {
     const state = createState();
     state.remote.connections = [];
     openDialog(state, { kind: "remoteProject", from: "chooseServer" });
 
     expect(
-      await screen.findByText(/服务器不需要联网，也不用安装 Agent/),
+      await screen.findByRole("heading", { name: /添加服务器/ }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Agent 在本机（当前方式）")).toBeInTheDocument();
   });
 
   /** Adds a server in the flow and stops at its directory step, before any project exists. */

@@ -232,12 +232,15 @@ export function AddressFields({
   onHostChange,
   onPortChange,
   disabled,
+  autoFocus,
 }: {
   host: string;
   port: string;
   onHostChange: (host: string) => void;
   onPortChange: (port: string) => void;
   disabled: boolean;
+  /** Starts in the host field, where the form comes after other things that take focus. */
+  autoFocus?: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -247,6 +250,7 @@ export function AddressFields({
         hint={t("remote.field.hostHint")}
         value={host}
         disabled={disabled}
+        autoFocus={autoFocus}
         onChange={(event) => onHostChange(event.target.value)}
       />
       <TextField

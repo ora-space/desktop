@@ -19,7 +19,7 @@ import { connectionAddress } from "../remote-connection/connection-model";
 import { ConnectionStateLabel } from "../remote-connection/connection-text";
 import { DirectoryDialog } from "./directory-dialog";
 import { LocationSwitch } from "./location-switch";
-import { ModeDifference } from "./mode-difference";
+import { AgentPlaceNote } from "./title-notes";
 
 type Step =
   | { kind: "chooseServer" }
@@ -75,7 +75,7 @@ export function RemoteProjectDialog({
     case "addServer":
       return (
         <ConnectionAddDialog
-          intro={<ModeDifference />}
+          titleNote={<AgentPlaceNote />}
           onClose={onClose}
           onAdded={(connectionId) =>
             setStep({ kind: "directory", connectionId, isNewServer: true })
@@ -146,15 +146,18 @@ function ServerDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{t("remoteProject.chooseServer.title")}</DialogTitle>
+          <DialogTitle className="flex items-center gap-1.5">
+            {t("remoteProject.chooseServer.title")}
+            <AgentPlaceNote />
+          </DialogTitle>
         </DialogHeader>
         <LocationSwitch location="server" />
-        <ModeDifference />
         <ul className="max-h-72 space-y-1 overflow-y-auto">
-          {connections.map((connection) => (
+          {connections.map((connection, index) => (
             <li key={connection.id}>
               <button
                 type="button"
+                autoFocus={index === 0}
                 className="flex w-full items-center gap-2.5 rounded-md border border-border px-3 py-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => onChoose(connection.id)}
               >
