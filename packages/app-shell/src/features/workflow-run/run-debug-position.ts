@@ -20,6 +20,23 @@ export function iterationItemIndices(
   return [...indices].sort((left, right) => left - right);
 }
 
+/** Returns the iteration's total input item count when known, never less than started rounds. */
+export function iterationTotalRounds(
+  run: GraphWorkflowRun,
+  owner: string,
+  startedCount: number,
+): number {
+  const totalItems = run.nodeStates[owner]?.totalItems;
+  if (
+    typeof totalItems === "number" &&
+    Number.isSafeInteger(totalItems) &&
+    totalItems >= 0
+  ) {
+    return Math.max(startedCount, totalItems);
+  }
+  return startedCount;
+}
+
 /** Names the visible position for the backend to check against its live scheduler projection. */
 export function pendingDebugPosition(
   run: GraphWorkflowRun,
