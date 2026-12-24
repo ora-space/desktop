@@ -381,6 +381,48 @@ describe("Skills in a project on a server", () => {
     ]);
   });
 
+  it("puts what is used on the server first and names both machines", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const mixed = buildComposerActions({
+      skills: [skill("review")],
+      commands: [{ name: "review", description: "The Agent's own" }],
+      roles: [],
+      plugins: [],
+      translatePluginSummary: (key) => key,
+      includeAttachments: false,
+      attachmentLabel: "",
+      attachmentDescription: "",
+    });
+    const menu = (tellsMachines: boolean) => (
+      <ComposerActionMenu
+        id="machines"
+        actions={mixed}
+        activeIndex={0}
+        expandedGroups={new Set()}
+        optionRefs={{ current: [] }}
+        tellsMachines={tellsMachines}
+        onActiveIndexChange={() => {}}
+        onToggleGroup={() => {}}
+        onSelect={() => {}}
+      />
+    );
+    const groups = () =>
+      screen
+        .getAllByRole("group")
+        .map((group) => [
+          document.getElementById(group.getAttribute("aria-labelledby")!)
+            ?.textContent,
+          group.querySelector('[role="option"]')?.getAttribute("aria-selected"),
+        ]);
+    const { rerender } = render(menu(true));
+    expect(groups()).toEqual([
+      ["Skills在服务器上使用", "true"],
+      ["Agent 命令Agent 自带，在本机使用", "false"],
+    ]);
+    rerender(menu(false));
+    expect(groups().map(([name]) => name)).toEqual(["Skills", "Agent 命令"]);
+  });
+
   it("says why one cannot be picked and does not pick it", async () => {
     await appI18n.changeLanguage("zh-CN");
     const onSelect = vi.fn();

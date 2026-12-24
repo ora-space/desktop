@@ -284,7 +284,7 @@ fn a_catalog_by_id_names_the_tool_and_holds_no_path() {
     assert_eq!(
         injection.block_text,
         "<available_skills>\n\
-Skills for this project, which is on a server, are listed below. When a task matches a skill's description, call the tool `load_it` with the skill's the_id first and follow the instructions it returns. Do not look for these skills with your local tools: a skill of the same name on this computer is another one.\n\
+Skills for this project, which is on a server, are listed below. When a task matches a skill's description, call the tool `load_it` with the skill's the_id first and follow the instructions it returns. Do not look for these skills with your local tools. If you have a skill of the same name yourself, use the one listed here: yours belongs to this computer, and its scripts would run there instead of on the server.\n\
 - notes\n  the_id: id-1\n\
 - notes: Release notes\n  the_id: id-2\n\
 </available_skills>"

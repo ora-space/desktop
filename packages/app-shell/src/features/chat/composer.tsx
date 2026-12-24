@@ -1278,6 +1278,7 @@ export function Composer({
           statusMessage={fileMentionActive ? fileMenuStatusMessage : undefined}
           notices={menuNotices}
           truncated={fileMentions.truncated}
+          tellsMachines={skillExclusions !== undefined}
           filesPalette={fileMentionActive}
           selectionLocked={fileMentionActive && fileMentions.selectionLocked}
           onActiveIndexChange={(index) => {
