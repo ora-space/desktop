@@ -6,7 +6,10 @@ How to publish a stable Desktop version. Follow the steps in order. The format o
 on them are in [Release notes](release-notes.md).
 
 Pushing the tag and publishing the Release each need explicit approval from a Desktop maintainer. A request
-to build, package or prepare a version is not that approval.
+to build, package or prepare a version is not that approval. The maintainers are the people listed for
+`desktop` in [MAINTAINERS.md](https://github.com/ora-space/circus/blob/main/MAINTAINERS.md) of
+`ora-space/circus`. If you are an agent working with one of them, their explicit answer in the conversation
+is enough; otherwise ask a maintainer where the release is tracked and wait for the reply.
 
 ## 1. Choose the range
 
@@ -51,11 +54,13 @@ of it, update the notes with another pull request first. Tag a commit that is on
 notes, and has no unchecked change before it:
 
 ```sh
-git merge-base --is-ancestor <commit> upstream/main
-git show <commit>:release-notes/<version>.json
+git fetch upstream main
+git rev-list --first-parent upstream/main | grep -Fx <full commit SHA>
+git show <full commit SHA>:release-notes/<version>.json
 ```
 
-Both commands must succeed. Changes merged after that commit belong to the next version.
+All three commands must succeed. The first-parent check matters: a commit from a merged pull request branch
+is also an ancestor of `main`, but it is not a state `main` was ever in. Changes merged after that commit belong to the next version.
 
 ## 5. Push the tag
 
@@ -75,11 +80,12 @@ published version.
 
 - The draft has six assets: the Windows installer and its `.sig`, the AppImage and its `.sig`, the `.deb`,
   and `latest.json`.
-- `latest.json` has the new version, both platforms, and in `ora_release_notes` the notes of this version
-  and the earlier ones.
+- `latest.json` has the new version and both platforms, and its `ora_release_notes` includes this version,
+  within the limit described in [Release notes](release-notes.md).
 - The signatures verify with the public key in `apps/desktop/src-tauri/tauri.conf.json`.
-- An installation of the previous version updates and starts with its existing data. Say plainly which
-  platforms you did not test.
+- The installer from the draft, installed over the previous version, starts with the existing data. Use test
+  data, and say plainly which platforms you did not test. Automatic updates cannot be tested yet, because
+  the app does not see a draft.
 
 The workflow leaves the Release text empty. Fill it with the Chinese and English notes from
 `release-notes/<version>.json`.
@@ -88,9 +94,20 @@ The workflow leaves the Release text empty. Fill it with the Chinese and English
 
 Report the results and anything not tested, and wait for approval before publishing the draft. Afterwards,
 check that `https://github.com/ora-space/desktop/releases/latest/download/latest.json` returns the new
-version and that the Release page shows the notes.
+version, that the Release page shows the notes, and that an installation of the previous version finds,
+downloads and installs the update.
 
 ## Local and custom packages
 
-Build a package that carries a released version from the tag of that version, so that its notes match the
-public package. If a version has no notes on `main` yet, go back to step 2 instead of adding a local file.
+Build a package that carries a stable version number from the tag of that version, and pass the same version,
+so that its code and notes match the public package. For example, after checking out `v0.7.0`:
+
+```sh
+task package:desktop -- --tag v0.7.0
+```
+
+Without `--tag`, the package keeps the version in the source and skips the notes checks.
+
+To try a package before the tag exists, build the candidate commit with a prerelease version such as
+`--tag v<version>-rc.1`. It uses the notes of the stable version, so they must be on `main` first. If they
+are not, go back to step 2 instead of adding a local file.

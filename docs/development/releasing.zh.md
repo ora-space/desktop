@@ -5,6 +5,8 @@
 发布 Desktop 正式版的步骤，按顺序执行。日志的格式和检查见[更新日志](release-notes.zh.md)。
 
 推送 tag 和公开 Release 这两步，都要先得到 Desktop 维护者的明确同意。让你构建、打包或准备某个版本，不等于同意发布。
+维护者是 `ora-space/circus` 的 [MAINTAINERS.md](https://github.com/ora-space/circus/blob/main/MAINTAINERS.md) 中 `desktop` 一行列出的人。
+如果你是 agent，正在和其中一位对话，对方在对话里明确同意即可；否则在跟踪这次发版的地方询问维护者，等对方回复。
 
 ## 1. 确定范围
 
@@ -39,11 +41,12 @@ git log --first-parent --oneline v<上一版>..upstream/main
 包含已合入的日志，并且它之前没有未核对的改动：
 
 ```sh
-git merge-base --is-ancestor <提交> upstream/main
-git show <提交>:release-notes/<版本>.json
+git fetch upstream main
+git rev-list --first-parent upstream/main | grep -Fx <完整提交 SHA>
+git show <完整提交 SHA>:release-notes/<版本>.json
 ```
 
-两条命令都必须成功。这个提交之后合入的改动归下个版本。
+三条命令都必须成功。必须按第一父链检查：已合并的 PR 分支上的提交也是 `main` 的祖先，但 `main` 从来没有处于那个状态。这个提交之后合入的改动归下个版本。
 
 ## 5. 推送 tag
 
@@ -60,17 +63,27 @@ tag 会触发 `desktop-build` 工作流，构建 Windows 和 Linux 安装包，�
 ## 6. 检查草稿
 
 - 草稿有六个文件：Windows 安装包及其 `.sig`、AppImage 及其 `.sig`、`.deb` 和 `latest.json`。
-- `latest.json` 里有新版本号和两个平台，`ora_release_notes` 里有本版和以前各版的日志。
+- `latest.json` 里有新版本号和两个平台，`ora_release_notes` 包含本版，版本数量上限见[更新日志](release-notes.zh.md)。
 - 签名能用 `apps/desktop/src-tauri/tauri.conf.json` 里的公钥验证。
-- 上一版的安装能更新到新版，并带着原有数据启动。没有测试的平台要如实说明。
+- 用草稿里的安装包覆盖安装上一版，新版能带着原有数据启动。请使用测试数据，没有测试的平台要如实说明。应用看不到草稿，所以这一步还不能测试自动更新。
 
 工作流不会填写 Release 正文。用 `release-notes/<版本>.json` 里的中英文日志填写。
 
 ## 7. 公开
 
 报告检查结果和没有测试的部分，等维护者同意后再公开草稿。公开后确认
-`https://github.com/ora-space/desktop/releases/latest/download/latest.json` 返回新版本，并且 Release 页面显示了日志。
+`https://github.com/ora-space/desktop/releases/latest/download/latest.json` 返回新版本，Release 页面显示了日志，
+并且上一版的安装能发现、下载并安装这次更新。
 
 ## 本地包和定制包
 
-带正式版本号的包要从该版本的 tag 构建，这样日志才和公开包一致。如果 `main` 上还没有这个版本的日志，回到第 2 步，不要在本地临时加一个文件。
+带正式版本号的包要从该版本的 tag 构建，并传入同一个版本号，这样代码和日志才与公开包一致。例如检出 `v0.7.0` 后运行：
+
+```sh
+task package:desktop -- --tag v0.7.0
+```
+
+不传 `--tag` 时，安装包沿用源码里的版本号，并跳过日志检查。
+
+tag 还没有推送、想先试用安装包时，在候选提交上用预发布版本号构建，例如 `--tag v<版本>-rc.1`。它使用正式版的日志，所以日志要先合入 `main`。
+还没有合入时，回到第 2 步，不要在本地临时加一个文件。
