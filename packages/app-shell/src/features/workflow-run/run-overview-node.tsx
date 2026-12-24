@@ -1,5 +1,7 @@
 import { useStageDimmed } from "../workflow-editor/workflow-stage-context";
 import { StageBadge } from "../workflow-editor/workflow-stage-navigation";
+import { stageColor } from "../workflow-editor/workflow-stages";
+import { useStageMap } from "../workflow-editor/workflow-stage-context";
 import {
   useWorkflowNodeUnused,
   WorkflowUnusedBadge,
@@ -85,6 +87,7 @@ export const RunOverviewNode = memo(function RunOverviewNode({
     i18n.resolvedLanguage === "en-US" ? ("en-US" as const) : ("zh-CN" as const);
   const state = states[id] ?? { status: "idle" as const };
   const unused = useWorkflowNodeUnused(id);
+  const stageMark = useStageMap()?.marks.get(id);
   const dimmed = useStageDimmed(id);
   const tone = runStatusTone(state.status);
   const kindLabel = createMockWorkflowNodeType(data.kind, locale).label;
@@ -117,6 +120,11 @@ export const RunOverviewNode = memo(function RunOverviewNode({
           artifactCount={artifactCount}
           startedLabel={startedLabel}
           finishedLabel={finishedLabel}
+          stageSurfaceColor={
+            !dimmed && !unused && stageMark
+              ? stageColor(stageMark.stage.color)
+              : undefined
+          }
         />
       </>
     );
@@ -167,6 +175,14 @@ export const RunOverviewNode = memo(function RunOverviewNode({
             state.status !== "retry_waiting" &&
             "ring-sky-500/20",
         )}
+        stageSurface={
+          !dimmed && !unused && stageMark
+            ? {
+                color: stageColor(stageMark.stage.color),
+                tone: data.kind === "loop" ? "container" : "run",
+              }
+            : undefined
+        }
         headerAccessory={
           <div className="flex shrink-0 items-center gap-1">
             {state.iteration !== undefined && (

@@ -1,0 +1,53 @@
+[data-workflow-stage-surface="editor"] {
+  background-color: color-mix(
+    in srgb,
+    var(--workflow-stage-color) 10%,
+    var(--card)
+  ) !important;
+}
+
+[data-workflow-stage-surface="run"] {
+  background-color: color-mix(
+    in srgb,
+    var(--workflow-stage-color) 6%,
+    var(--card)
+  ) !important;
+}
+
+[data-workflow-stage-surface="container"] {
+  background-color: color-mix(
+    in srgb,
+    var(--workflow-stage-color) 5%,
+    var(--card)
+  ) !important;
+}
+
+.dark [data-workflow-stage-surface="editor"] {
+  background-color: color-mix(
+    in srgb,
+    var(--workflow-stage-color) 16%,
+    var(--card)
+  ) !important;
+}
+
+.dark [data-workflow-stage-surface="run"] {
+  background-color: color-mix(
+    in srgb,
+    var(--workflow-stage-color) 10%,
+    var(--card)
+  ) !important;
+}
+
+.dark [data-workflow-stage-surface="container"] {
+  background-color: color-mix(
+    in srgb,
+    var(--workflow-stage-color) 8%,
+    var(--card)
+  ) !important;
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  [data-workflow-stage-surface] {
+    background-color: var(--card) !important;
+  }
+}

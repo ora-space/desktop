@@ -2,6 +2,7 @@ import type { CSSProperties, HTMLAttributes, ReactNode } from "react";
 import { cn } from "@ora/ui";
 import { WORKFLOW_NODE_WIDTH, type WorkflowNodeKind } from "@ora/workflow-mock";
 import { getNodeMetadata } from "./metadata";
+import "./stage-surface.css";
 
 /** Visual density shared by editor cards and run overlays. */
 export type WorkflowNodeCardDensity = "editor" | "run" | "stage" | "compact";
@@ -39,6 +40,11 @@ export interface WorkflowNodeCardShellProps extends Omit<
   detailsClassName?: string;
   targetHandle?: ReactNode;
   sourceHandle?: ReactNode;
+  /** Applies a low-intensity stage color while keeping status styling independent. */
+  stageSurface?: {
+    color: string;
+    tone: "editor" | "run" | "container";
+  };
 }
 
 const DENSITY: Record<
@@ -120,6 +126,7 @@ export function WorkflowNodeCardShell({
   detailsClassName,
   targetHandle,
   sourceHandle,
+  stageSurface,
   ...articleProps
 }: WorkflowNodeCardShellProps) {
   const metadata = getNodeMetadata(kind);
@@ -135,6 +142,7 @@ export function WorkflowNodeCardShell({
     <article
       {...articleProps}
       data-workflow-node-chrome={density}
+      data-workflow-stage-surface={stageSurface?.tone}
       className={cn(
         "group/workflow-node border bg-card shadow-sm outline-none transition-[border-color,box-shadow] duration-200",
         tokens.radius,
@@ -148,6 +156,9 @@ export function WorkflowNodeCardShell({
         className,
       )}
       style={{
+        ...(stageSurface
+          ? ({ "--workflow-stage-color": stageSurface.color } as CSSProperties)
+          : undefined),
         ...(resolvedWidth !== undefined ? { width: resolvedWidth } : undefined),
         ...style,
       }}
