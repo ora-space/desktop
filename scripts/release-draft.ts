@@ -133,16 +133,15 @@ export async function saveDraft({
     return;
   }
 
-  // Checked before each write, so that a refused rerun leaves the draft as it was.
-  await requireRemoteTagAt(run, tag, commit);
+  // Its text and packages belong to that commit, and a failed upload would leave a mix of both.
   if (existing.draft && existing.target !== commit) {
-    const release = `repos/{owner}/{repo}/releases/${existing.id}`;
-    const target = `target_commitish=${commit}`;
-    await run("gh", ["api", "--method", "PATCH", release, "-f", target]);
-    await requireRemoteTagAt(run, tag, commit);
+    throw new Error(
+      `The draft Release of ${tag} was created for ${existing.target}, but this run built ${commit}; delete the draft and run again`,
+    );
   }
+  await requireRemoteTagAt(run, tag, commit);
   await run("gh", ["release", "upload", tag, "--clobber", "--", ...files]);
   console.log(
-    `Replaced the packages of the existing Release of ${tag}. Its text was kept; delete a draft before a rerun to generate it again.`,
+    `Replaced the packages of the existing Release of ${tag}. Its text was kept.`,
   );
 }

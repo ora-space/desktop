@@ -90,12 +90,14 @@ Deno.test("a rerun never writes the text of an existing Release", async () => {
   }
 });
 
-Deno.test("a draft of another commit follows the new build", async () => {
-  const [patch, upload] = await save("v0.10.0", {
-    release: { draft: true, target: "main" },
-  });
-  assert.deepEqual(patch.args.slice(-2), ["-f", `target_commitish=${built}`]);
-  assert.equal(upload.args[1], "upload");
+Deno.test("a draft of another commit is left as it was", async () => {
+  // Even with the right tag: its text and packages still come from the other commit.
+  for (const remoteTag of [undefined, built]) {
+    await assert.rejects(
+      save("v0.10.0", { release: { draft: true, target: other }, remoteTag }),
+      /was created for b+, but this run built a+; delete the draft/,
+    );
+  }
 });
 
 Deno.test(
@@ -106,9 +108,12 @@ Deno.test(
       save("v0.10.0", { remoteTag: other }),
       /now points at b+, but the packages were built from a+/,
     );
-    for (const target of [built, "main"]) {
+    for (const draft of [true, false]) {
       await assert.rejects(
-        save("v0.10.0", { release: { draft: true, target }, remoteTag: other }),
+        save("v0.10.0", {
+          release: { draft, target: built },
+          remoteTag: other,
+        }),
         /now points at/,
       );
     }

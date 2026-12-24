@@ -102,7 +102,7 @@ published version.
   the app does not see a draft.
 - The Release text shows the Chinese and English notes. The workflow writes it from
   `release-notes/<version>.json` when it creates the draft; correct a mistake there, not in the draft. A rerun
-  replaces the packages but never the text, so delete the old draft first when the notes have changed.
+  replaces the packages but never the text, and refuses a draft of another commit; delete that draft first.
 
 ## 7. Publish
 
