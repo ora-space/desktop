@@ -5,13 +5,13 @@
   "entries": [
     {
       "category": "important",
-      "zh-CN": "如需退回 v0.8.0 或更早版本，请先在新版里处理好数据，否则旧版可能打不开数据库：用过「失败分支」的工作流版本、在运行中修改过脚本配置且仍可续跑的运行，都会阻止降级。工作流已删除、只保留了记录的运行也要先删除，因为旧版可能仍会尝试执行它们。最稳妥的做法是升级前退出 Ora 并备份数据目录。",
-      "en-US": "Before going back to v0.8.0 or earlier, prepare the data in the new version, or the older version may be unable to open the database. Workflow versions that use a failure branch, and resumable runs whose script settings were edited during the run, block the downgrade. Also delete runs kept after their workflow was deleted, because an older version may still try to execute them. The safest option is to quit Ora and back up the data directory before upgrading."
+      "zh-CN": "如需退回 v0.8.0 或更早版本，请先备份数据目录，再在新版里处理好以下内容，否则旧版可能打不开数据库：用过「失败分支」的工作流版本、还没有结束的脚本调试、运行中改过且仍然生效的脚本配置。工作流已删除、只保留了记录的运行也要删除，因为旧版可能仍会尝试执行它们。最稳妥的做法是升级前就退出 Ora 并备份数据目录。",
+      "en-US": "Before going back to v0.8.0 or earlier, back up the data directory, then resolve the following in the new version, or the older version may be unable to open the database: workflow versions that use a failure branch, unfinished script debugging, and script settings edited during a run that are still in effect. Also delete runs kept after their workflow was deleted, because an older version may try to execute them. It is safest to quit Ora and back up before upgrading."
     },
     {
       "category": "feature",
-      "zh-CN": "聊天或工作流停下来等你，或工作流运行成功、失败时，Ora 会提醒你：不在前台时弹出系统通知，在前台时显示应用内提示。在 Windows 上点击通知会直接打开对应的会话、运行或定时任务。可在「设置 → 通知」里分类关闭。",
-      "en-US": "Ora reminds you when a chat or workflow is waiting for you and when a workflow run succeeds or fails: a system notification when Ora is in the background, an in-app message when it is in front. On Windows, clicking the notification opens the session, run, or scheduled task. Each kind can be turned off in Settings → Notifications."
+      "zh-CN": "聊天或工作流停下来等你，或工作流运行成功、失败时，Ora 会提醒你：不在前台时弹出系统通知，在前台时显示应用内提示。在 Windows 上点击通知会直接打开对应的会话、运行或定时任务。聊天和工作流的提醒可在「设置 → 通知」里分类关闭，定时任务通知不受这些开关影响。",
+      "en-US": "Ora reminds you when a chat or workflow is waiting for you and when a workflow run succeeds or fails: a system notification when Ora is in the background, an in-app message when it is in front. On Windows, clicking the notification opens the session, run, or scheduled task. Chat and workflow reminders can be turned off by kind in Settings → Notifications; scheduled task notifications are not affected."
     },
     {
       "category": "feature",
@@ -20,8 +20,8 @@
     },
     {
       "category": "feature",
-      "zh-CN": "Agent 节点可以开启「任务未达标时阻塞工作流」并填写成功判定标准。Agent 判定未达标或没有给出判定时，工作流会停下来，你可以查看原因、补充说明后重试，或强制放行。自动节点在循环和迭代内外都可使用，交互式节点只能在循环和迭代之外使用；Agent 需要支持 HTTP MCP。",
-      "en-US": "Agent nodes can stop the workflow when the task does not meet success criteria you write. If the agent reports that they were not met, or reports nothing, you can see why, retry with more instructions, or continue anyway. Automatic nodes support this inside and outside loops and iterations, interactive nodes only outside them. The agent must support HTTP MCP."
+      "zh-CN": "Agent 节点可以开启「任务未达标时阻塞工作流」并填写成功判定标准。Agent 判定未达标或没有给出判定时，依赖它的后续步骤会暂停，你可以查看原因、补充说明后再试。自动节点的产出符合输出要求时可以强制放行，交互式节点可以确认「仍然完成」。自动节点在循环和迭代内外都可使用，交互式节点只能在其外使用；Agent 需要支持 HTTP MCP。",
+      "en-US": "Agent nodes can pause the steps that depend on them when the task does not meet success criteria you write, or when the agent gives no verdict. You can see why and try again with more instructions. An automatic node can be forced through if its output meets the output requirements; an interactive node can be completed anyway after you confirm. Automatic nodes support this inside and outside loops and iterations, interactive nodes only outside. The agent must support HTTP MCP."
     },
     {
       "category": "feature",
