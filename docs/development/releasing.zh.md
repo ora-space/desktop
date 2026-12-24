@@ -33,7 +33,10 @@ git log --first-parent --oneline v<上一版>..upstream/main
 
 ## 3. 把日志合入 `main`
 
-用 PR 提交 `release-notes/<版本>.json`，请另一个人对照清单 review。不要只把日志提交在本地分支或 tag 上，否则下个版本会缺这份日志。
+日志和清单可以由 AI 起草，但提 PR 之前，准备发版的人要先核对、修改并确认内容，这是[更新日志决策](https://github.com/ora-space/specs/blob/main/decisions/desktop/release-notes/0-release-notes-in-main-bundled-at-packaging.md)
+D2 的要求。如果你是 agent，请把草稿和清单给对方看，等对方确认。
+
+然后用 PR 提交 `release-notes/<版本>.json`，请另一个人对照清单 review。不要只把日志提交在本地分支或 tag 上，否则下个版本会缺这份日志。
 
 ## 4. 选定要打 tag 的提交
 
@@ -73,7 +76,7 @@ tag 会触发 `desktop-build` 工作流，构建 Windows 和 Linux 安装包，�
 
 报告检查结果和没有测试的部分，等维护者同意后再公开草稿。公开后确认
 `https://github.com/ora-space/desktop/releases/latest/download/latest.json` 返回新版本，Release 页面显示了日志，
-并且上一版的安装能发现、下载并安装这次更新。
+并且 Windows 安装版和 AppImage 的上一版能发现、下载并安装这次更新。`.deb` 需要手动更新，已由第 6 步覆盖。
 
 ## 本地包和定制包
 

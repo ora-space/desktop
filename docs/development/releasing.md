@@ -44,7 +44,13 @@ does not go into the notes file or the repository.
 
 ## 3. Merge the notes into `main`
 
-Open a pull request with `release-notes/<version>.json` and have another person review it against the list.
+An AI tool may draft the notes and the list, but the person preparing the release checks, corrects and
+confirms them before the pull request is opened, as the
+[release notes decision](https://github.com/ora-space/specs/blob/main/decisions/desktop/release-notes/0-release-notes-in-main-bundled-at-packaging.md)
+requires (D2). If you are an agent, show that person the draft and the list, and wait for their confirmation.
+
+Then open a pull request with `release-notes/<version>.json` and have another person review it against the
+list.
 Do not commit the notes only on a local branch or a tag: the next version would then miss them.
 
 ## 4. Choose the commit to tag
@@ -94,8 +100,9 @@ The workflow leaves the Release text empty. Fill it with the Chinese and English
 
 Report the results and anything not tested, and wait for approval before publishing the draft. Afterwards,
 check that `https://github.com/ora-space/desktop/releases/latest/download/latest.json` returns the new
-version, that the Release page shows the notes, and that an installation of the previous version finds,
-downloads and installs the update.
+version, that the Release page shows the notes, and that the previous version,
+installed on Windows or as an AppImage, finds, downloads and installs the update. A `.deb` installation is
+updated by hand, so step 6 already covers it.
 
 ## Local and custom packages
 
