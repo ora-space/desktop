@@ -329,7 +329,7 @@ fn render_full_catalog(access: SkillAccess, entries: &[SkillCatalogEntry]) -> St
         SkillAccess::Tool { name, argument } => {
             let _ = writeln!(
                 text,
-                "Skills for this project, which is on a server, are listed below. When a task matches a skill's description, call the tool `{name}` with the skill's {argument} first and follow the instructions it returns. Do not look for these skills with your local tools: a skill of the same name on this computer is another one."
+                "Skills for this project, which is on a server, are listed below. When a task matches a skill's description, call the tool `{name}` with the skill's {argument} first and follow the instructions it returns. Do not look for these skills with your local tools. If you have a skill of the same name yourself, use the one listed here: yours belongs to this computer, and its scripts would run there instead of on the server."
             );
         }
     }

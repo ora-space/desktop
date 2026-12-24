@@ -313,7 +313,9 @@ export const chatTranslations = {
     "chat.actionMenu.commandsPending":
       "执行一轮对话后，Agent 自带命令和 skill 才会显示",
     "chat.actionMenu.serverSkills":
-      "项目在服务器上，这里只有 Ora 里的 Skill。要用服务器上原有的 Skill，请先导入 Ora，或在消息里写明路径。Agent 自己加载的本机 Skill，脚本默认在本机运行。",
+      "服务器上原有的 Skill 不在这里，要用请先导入 Ora，或在消息里写明路径。",
+    "chat.actionMenu.runsOnServer": "在服务器上使用",
+    "chat.actionMenu.runsLocally": "Agent 自带，在本机使用",
     "chat.actionMenu.skillExcluded": "不能用于服务器：{{reason}}",
     "chat.actionMenu.showMore": "显示另外 {{count}} 项",
     "chat.actionMenu.showLess": "收起",
@@ -948,7 +950,9 @@ export const chatTranslations = {
     "chat.actionMenu.commandsPending":
       "The Agent's own commands and skills appear after one turn of conversation",
     "chat.actionMenu.serverSkills":
-      "The project is on a server, so only Ora's Skills are listed. To use a Skill of the server, import it into Ora or give its path in the message. Scripts of Skills the Agent loads from this computer by itself run on this computer by default.",
+      "Skills that are already on the server are not listed. To use one, import it into Ora or give its path in the message.",
+    "chat.actionMenu.runsOnServer": "Used on the server",
+    "chat.actionMenu.runsLocally": "The Agent's own, used on this computer",
     "chat.actionMenu.skillExcluded": "Not usable on a server: {{reason}}",
     "chat.actionMenu.showMore": "Show {{count}} more",
     "chat.actionMenu.showLess": "Show less",

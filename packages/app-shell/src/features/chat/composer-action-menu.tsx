@@ -6,12 +6,14 @@ import type {
 } from "react";
 import { useMemo, useRef } from "react";
 import {
+  IconDeviceLaptop,
   IconInfoCircle,
   IconLoader2,
   IconPhoto,
   IconPaperclip,
   IconPlug,
   IconRobot,
+  IconServer,
   IconSparkles,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
@@ -45,6 +47,8 @@ interface ComposerActionMenuProps {
   /** Explain what the list does not show; stay above the scrolling options. */
   notices?: readonly string[];
   truncated?: boolean;
+  /** The project is on a server: tells what is used there from what is used on this computer. */
+  tellsMachines?: boolean;
   /** Tighter @ file picker: shorter list, single-line rows, no group header. */
   filesPalette?: boolean;
   /** When true, file rows stay visible but cannot be committed (debounce / fetch). */
@@ -65,6 +69,7 @@ export function ComposerActionMenu({
   statusMessage,
   notices = [],
   truncated = false,
+  tellsMachines = false,
   filesPalette = false,
   selectionLocked = false,
 }: ComposerActionMenuProps) {
@@ -181,9 +186,10 @@ export function ComposerActionMenu({
               {!hideFilesHeader && (
                 <p
                   id={`${id}-${group}`}
-                  className="flex h-7 items-center px-2 text-[11px] font-medium text-muted-foreground"
+                  className="flex h-7 items-center gap-2 px-2 text-[11px] font-medium text-muted-foreground"
                 >
                   {t(`chat.actionMenu.${group}`)}
+                  {tellsMachines && <GroupMachine group={group} />}
                 </p>
               )}
               {visibleGroupActions.map((action) => {
@@ -258,6 +264,24 @@ export function ComposerActionMenu({
         )}
       </div>
     </div>
+  );
+}
+
+/** Where the entries of a group do their work, if they do any. */
+function GroupMachine({ group }: { group: ComposerActionGroup }) {
+  const { t } = useTranslation();
+  if (group !== "skills" && group !== "commands") return null;
+  const isOnServer = group === "skills";
+  const Icon = isOnServer ? IconServer : IconDeviceLaptop;
+  return (
+    <span className="ml-auto inline-flex items-center gap-1 font-normal">
+      <Icon className="size-3 shrink-0" aria-hidden="true" />
+      {t(
+        isOnServer
+          ? "chat.actionMenu.runsOnServer"
+          : "chat.actionMenu.runsLocally",
+      )}
+    </span>
   );
 }
 

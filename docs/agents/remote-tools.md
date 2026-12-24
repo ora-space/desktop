@@ -78,6 +78,9 @@ reads it.
   of `listRemoteOperations`. If Ora is closed meanwhile, the load is shown as not completed.
 - During an upload the card shows how much of the files the server has, at most twice a second. That
   comes from `skillLoads` alone and is not written to the history.
+- The `/` menu lists the Skills that are used on the server first, with the first one highlighted, and
+  marks the Agent's own commands and Skills as used on this computer. The catalog tells the Agent to
+  prefer the listed Skill to one of its own with the same name.
 - A Skill picked from the `/` menu goes with the message as its id and the name of the tool, not as a
   path on this computer. The menu gives the reason for every Skill that cannot be used on a server and
   does not let it be picked. If a picked one can no longer be used, the message is not sent. The reasons
