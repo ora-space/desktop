@@ -13,15 +13,24 @@ export const OperationsUnconfirmed = createContext(false);
 /** What is worth saying about an operation next to how far it got. */
 export function useOperationNotes(operation: RemoteOperation | null): string[] {
   const { t } = useTranslation();
+  const result = useOperationResult(operation);
+  return operation?.subject.kind === "command" && operation.subject.background
+    ? [t("chat.remoteCall.background"), ...result]
+    : result;
+}
+
+/** The same where it is already said that the command is in the background. */
+export function useOperationResult(
+  operation: RemoteOperation | null,
+): string[] {
+  const { t } = useTranslation();
   if (operation === null) return [];
   const notes: string[] = [];
-  const { state, subject } = operation;
+  const { state } = operation;
   const end = (value: RemoteCommandEnd) =>
     value.kind === "code"
       ? t("chat.remoteCall.exitCode", { code: value.value })
       : t("chat.remoteCall.signal", { signal: value.value });
-  if (subject.kind === "command" && subject.background)
-    notes.push(t("chat.remoteCall.background"));
   switch (state.kind) {
     case "sent":
     case "running":

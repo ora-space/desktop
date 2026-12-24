@@ -121,33 +121,43 @@ describe("what Ora told the agent", () => {
     return navigate;
   }
 
-  it("is closed at first, opens to the exact text and leads to the command", async () => {
+  it("opens to the exact text wherever it is clicked, and leads to the command", async () => {
     const navigate = show([note(endedCommand())]);
-    expect(screen.queryByText(/告诉了 Agent/)).toBeNull();
     expect(screen.queryByText("[Ora] about operation-1")).toBeNull();
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "make test" }));
-    expect(navigate).toHaveBeenCalledWith("operation-1");
-    await user.click(
-      screen.getByRole("button", { name: "显示发给 Agent 的内容" }),
-    );
+    await user.click(screen.getByText("make test"));
     expect(screen.getByText("[Ora] about operation-1")).toBeVisible();
+    expect(navigate).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "定位到这条命令" }));
+    expect(navigate).toHaveBeenCalledWith("operation-1");
+    await user.click(screen.getByText("收到消息：后台命令已结束"));
+    expect(screen.queryByText("[Ora] about operation-1")).toBeNull();
   });
 
-  it("has a title when there is more than one, and says how each one stood", () => {
+  it("puts messages that came together in one line, which opens to each of them", async () => {
     const failed = endedCommand({
       id: "operation-2",
       state: { kind: "exited", end: { kind: "code", value: 2 } },
     });
-    show([note(serverCommand()), note(failed)]);
-    expect(
-      screen.getByText("Ora 告诉了 Agent 服务器上的 2 件事"),
-    ).toBeVisible();
-    expect(screen.getByText("仍在运行 · 后台")).toBeVisible();
-    expect(screen.getByText("已结束 · 后台 · 退出码 2")).toBeVisible();
+    const lost = endedCommand({
+      id: "operation-3",
+      state: { kind: "unknown", cause: "recordDamaged" },
+    });
+    show([note(serverCommand()), note(failed), note(lost)]);
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(screen.getByText("1 项结果未知")).toBeVisible();
+    const user = userEvent.setup();
+    await user.click(screen.getByText("收到 3 条消息"));
+    expect(screen.getByText("后台命令仍在运行")).toBeVisible();
+    expect(screen.getByText("后台命令结果未知")).toBeVisible();
+    await user.click(screen.getByText("后台命令已结束 · 退出码 2"));
+    expect(screen.getByText("[Ora] about operation-2")).toBeVisible();
+    expect(screen.queryByText("[Ora] about operation-1")).toBeNull();
+    await user.click(screen.getByText("收到 3 条消息"));
+    expect(screen.queryByText("后台命令仍在运行")).toBeNull();
   });
 
-  it("tells of a server that can be used again and what was not done", () => {
+  it("tells of a server that can be used again and what was not done", async () => {
     const missed = (usable: boolean): ChatHostNote => ({
       text: "[Ora] about the server",
       metadata: {
@@ -161,10 +171,12 @@ describe("what Ora told the agent", () => {
         },
       },
     });
-    show([missed(true), missed(false)]);
+    show([missed(true)]);
     expect(
-      screen.getByText("服务器又可以用了 · 1 次调用没有执行"),
+      screen.getByText("收到消息：服务器又可以用了 · 1 次调用没有执行"),
     ).toBeVisible();
+    show([missed(true), missed(false)]);
+    await userEvent.setup().click(screen.getByText("收到 2 条消息"));
     expect(screen.getByText("服务器仍不可用 · 1 次调用没有执行")).toBeVisible();
   });
 });
