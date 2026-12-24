@@ -122,7 +122,8 @@ caller does around the command, such as the probe's `.git` `stat` checks. Other 
 limit as the command's `time_limit`, which budget-enforcing runners honor. `with_stall_limit` adds a
 no-output watchdog for commands whose progress is otherwise invisible: if neither captured stream
 yields a byte for the limit, `CliGitRunner` kills Git and returns `OutputReadFailed` with
-`ErrorKind::TimedOut`; every read chunk counts as progress and resets the window. `CliGitRunner`
+`ErrorKind::TimedOut`; every read chunk counts as progress and resets the window, including
+chunks hashed by `stdout_sha256`. `CliGitRunner`
 honors the field on every run path, while other runners ignore it. A non-zero exit keeps the code,
 arguments and output for diagnostics. `RecordingGitRunner` executes nothing and exists for command-construction tests.
 Telemetry is opt-in through `gitlancer::logging::register`, see

@@ -10,6 +10,8 @@ use ora_test_support::git_server::GitServer;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const WORKSPACE: &str = "4c3b2a19-0f8e-4d7c-9b6a-5f4e3d2c1b0a";
@@ -38,18 +40,7 @@ fn setup() -> Setup {
     let base = CommitId::new(git(&checkout, &["rev-parse", "HEAD"]));
     git(&checkout, &["commit", "--allow-empty", "-qm", "work"]);
     let final_commit = CommitId::new(git(&checkout, &["rev-parse", "HEAD"]));
-    let material = server.access();
-    let access = GitServerAccess::new(
-        GitAccessConfig {
-            ca_cert: material.ca_cert.clone(),
-            client_cert: material.client_cert.clone(),
-            client_key: material.client_key.clone(),
-        },
-        "/usr/bin:/bin".to_owned(),
-        RetryPolicy {
-            delays: [Duration::ZERO; 2],
-        },
-    );
+    let access = access(&server, [Duration::ZERO; 2]);
     let job = PushJob {
         execution: ExecutionId::new("delivery"),
         spec: DeliverRevisionSpec {
@@ -80,7 +71,26 @@ fn setup() -> Setup {
     }
 }
 
+/// Node-side access to `server` with the given pauses between retries.
+fn access(server: &GitServer, delays: [Duration; 2]) -> GitServerAccess {
+    let material = server.access();
+    GitServerAccess::new(
+        GitAccessConfig {
+            ca_cert: material.ca_cert.clone(),
+            client_cert: material.client_cert.clone(),
+            client_key: material.client_key.clone(),
+        },
+        "/usr/bin:/bin".to_owned(),
+        RetryPolicy { delays },
+    )
+}
+
 impl Setup {
+    /// The `https` URL of the fixture repository.
+    fn url(&self) -> String {
+        self.server.url("tenant/project.git")
+    }
+
     /// Pushes `job` with the production timing and returns how it ended.
     fn push(&self, job: &PushJob) -> Pushed {
         self.push_with(job, PushTiming::DEFAULT)
@@ -341,6 +351,182 @@ fn node_runner(setup: &Setup) -> (AsNode<DirectGit>, AttemptLocks) {
     (AsNode(runner), locks)
 }
 
+/// A push whose pack was sent but whose `POST git-receive-pack` is never answered is bounded at
+/// the progress window on every attempt; the production runner ends as `push_failed`, retires
+/// every attempt lock and leaves neither a Git process nor the delivery ref behind.
+#[test]
+fn the_node_runner_bounds_a_push_stalled_after_the_pack_is_sent() {
+    let setup = setup();
+    let (runner, locks) = node_runner(&setup);
+    let timing = PushTiming {
+        progress_timeout: Duration::from_millis(/*millis*/ 1000),
+        ..PushTiming::DEFAULT
+    };
+    setup.server.hold_next_matching(usize::MAX, |request| {
+        request.method == "POST" && request.path.ends_with("/git-receive-pack")
+    });
+    let started = Instant::now();
+    let outcome = push(&runner, &setup.access, &setup.job, &|| false, timing);
+    let held = setup.server.held();
+    assert_eq!(outcome, Pushed::Failed(RevisionFailureCode::PushFailed));
+    assert_eq!(held.len(), 3);
+    assert!(held.iter().all(|request| {
+        request.method == "POST" && request.path.ends_with("/git-receive-pack")
+    }));
+    assert!(started.elapsed() < Duration::from_secs(/*secs*/ 20));
+    assert_eq!(locks.entries().unwrap(), vec![]);
+    assert_eq!(setup.remote("refs/ora/deliveries/d-1"), None);
+    assert_eq!(git_processes_for(&setup.url()), Vec::<u32>::new());
+}
+
+/// A frozen `git-remote-https` helper stops a push from making progress; the production runner
+/// cuts each of the three attempts at the progress window, ends as `push_failed`, retires every
+/// attempt lock and leaves no stopped helper, Git process or delivery ref behind.
+#[test]
+fn the_node_runner_bounds_a_frozen_remote_helper_and_leaves_no_process_tree() {
+    let setup = setup();
+    let (runner, locks) = node_runner(&setup);
+    // The pauses let the watcher park the server again between attempts, before a retry's helper
+    // can complete its request.
+    let access = access(
+        &setup.server,
+        [
+            Duration::from_millis(/*millis*/ 100),
+            Duration::from_millis(/*millis*/ 100),
+        ],
+    );
+    let timing = PushTiming {
+        progress_timeout: Duration::from_millis(/*millis*/ 1000),
+        ..PushTiming::DEFAULT
+    };
+    let url = setup.url();
+    setup.server.pause(true);
+    let stop = Arc::new(AtomicBool::new(false));
+    let watcher = freeze_remote_helpers(url.clone(), setup.server.pause_flag(), Arc::clone(&stop));
+    let started = Instant::now();
+    let outcome = push(&runner, &access, &setup.job, &|| false, timing);
+    stop.store(true, Ordering::SeqCst);
+    let (frozen, still_suspended) = watcher.join().unwrap();
+    // Snapshot the process table and lock directory before this test cleans up anything the
+    // watcher still holds, so the assertions prove the production runner ended the helpers.
+    let live_helpers = remote_helper_pids(&url);
+    let live_processes = git_processes_for(&url);
+    let live_locks = locks.entries().unwrap();
+    for pid in &still_suspended {
+        // SAFETY: only reached when production cleanup regressed; ends a helper this test froze.
+        unsafe {
+            libc::kill(*pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+    assert_eq!(outcome, Pushed::Failed(RevisionFailureCode::PushFailed));
+    assert_eq!(frozen, 3);
+    assert!(started.elapsed() < Duration::from_secs(/*secs*/ 20));
+    assert_eq!(
+        (
+            still_suspended,
+            live_helpers,
+            live_processes,
+            live_locks,
+            setup.remote("refs/ora/deliveries/d-1")
+        ),
+        (vec![], vec![], vec![], vec![], None)
+    );
+}
+
+/// Suspends every live `git-remote-https` helper for `url` with `SIGSTOP`, keeping the Git Server
+/// paused whenever none is frozen so a retry's helper cannot finish its request before it is
+/// frozen. Returns how many helpers it suspended and those still suspended when `stop` was set,
+/// without ending them, so the caller can verify the production runner did.
+fn freeze_remote_helpers(
+    url: String,
+    pause: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<(usize, Vec<u32>)> {
+    std::thread::spawn(move || {
+        let mut suspended: Vec<u32> = Vec::new();
+        let mut frozen = 0_usize;
+        while !stop.load(Ordering::SeqCst) {
+            let helpers = remote_helper_pids(&url);
+            suspended.retain(|pid| helpers.contains(pid));
+            if helpers.is_empty() {
+                // Block the next attempt's HTTP exchange until its helper has been suspended.
+                pause.store(true, Ordering::SeqCst);
+            } else {
+                for pid in helpers {
+                    if !suspended.contains(&pid) {
+                        // SAFETY: `pid` is a live helper whose command line names this test's
+                        // unique server URL; SIGSTOP only suspends it.
+                        unsafe {
+                            libc::kill(pid as libc::pid_t, libc::SIGSTOP);
+                        }
+                        suspended.push(pid);
+                        frozen += 1;
+                    }
+                }
+                pause.store(false, Ordering::SeqCst);
+            }
+            std::thread::sleep(Duration::from_millis(/*millis*/ 5));
+        }
+        let helpers = remote_helper_pids(&url);
+        suspended.retain(|pid| helpers.contains(pid));
+        (frozen, suspended)
+    })
+}
+
+/// Live `git-remote-https` helper processes for `url`, found through `/proc` by the server's
+/// unique URL.
+fn remote_helper_pids(url: &str) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            let args = process_command_line(*pid);
+            args.first()
+                .is_some_and(|program| program.ends_with("git-remote-https"))
+                && args.iter().any(|arg| arg.contains(url))
+        })
+        .collect()
+}
+
+/// Git processes (the push and its helpers) whose command line references `url`.
+fn git_processes_for(url: &str) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pids: Vec<u32> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            let args = process_command_line(*pid);
+            args.iter().any(|arg| arg.contains(url))
+                && args.first().is_some_and(|program| {
+                    program
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|name| name.starts_with("git"))
+                })
+        })
+        .collect();
+    pids.sort_unstable();
+    pids
+}
+
+/// The command line of `pid`, empty when the process is gone or a zombie has no arguments.
+fn process_command_line(pid: u32) -> Vec<String> {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|cmdline| {
+            cmdline
+                .split(|byte| *byte == 0)
+                .filter(|part| !part.is_empty())
+                .map(|part| String::from_utf8_lossy(part).into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A Workspace branch that moved elsewhere, or that the final commit does not descend from, is
 /// left as it is while the delivery still succeeds.
 #[test]
@@ -385,6 +571,58 @@ fn a_refused_workspace_fast_forward_never_fails_the_delivery() {
     assert_eq!(setup.remote(&branch), elsewhere);
     assert_eq!(
         setup.remote("refs/ora/deliveries/rewritten"),
+        Some(setup.final_commit.as_str().to_owned())
+    );
+}
+
+/// The ref lookup after a stale Workspace fast-forward reuses the push progress window, so a
+/// silent Git Server answer is bounded instead of running to the attempt limit.
+#[test]
+fn a_stale_fast_forward_ref_lookup_is_bounded_by_the_progress_window() {
+    let setup = setup();
+    let branch = setup.job.spec.workspace_ref.as_str().to_owned();
+    // Another push moved the branch, so the fast-forward's declared absence is stale.
+    let other = setup.job.checkout.join("other");
+    std::fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    git(&other, &["commit", "--allow-empty", "-qm", "elsewhere"]);
+    git(
+        &setup.repository,
+        &[
+            "fetch",
+            "-q",
+            other.to_str().unwrap(),
+            &format!("HEAD:{branch}"),
+        ],
+    );
+    let elsewhere = setup.remote(&branch);
+    setup.server.hold_next_matching(usize::MAX, |request| {
+        request.method == "GET"
+            && request.path.ends_with("/info/refs")
+            && request.query.contains("service=git-upload-pack")
+    });
+    let timing = PushTiming {
+        progress_timeout: Duration::from_millis(/*millis*/ 500),
+        ..PushTiming::DEFAULT
+    };
+    let started = Instant::now();
+    let outcome = setup.push_with(&setup.job, timing);
+    let held = setup.server.held();
+    assert_eq!(
+        outcome,
+        Pushed::Delivered {
+            workspace_head: None
+        }
+    );
+    assert_eq!(held.len(), 3);
+    assert!(
+        held.iter()
+            .all(|request| request.query.contains("service=git-upload-pack"))
+    );
+    assert!(started.elapsed() < Duration::from_secs(/*secs*/ 20));
+    assert_eq!(setup.remote(&branch), elsewhere);
+    assert_eq!(
+        setup.remote("refs/ora/deliveries/d-1"),
         Some(setup.final_commit.as_str().to_owned())
     );
 }
