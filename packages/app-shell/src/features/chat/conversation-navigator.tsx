@@ -14,7 +14,7 @@ import { ConversationPreviewMarkdown } from "./conversation-preview-markdown";
 import type { ConversationAnchor } from "./conversation-navigation";
 
 export interface ConversationNavigationPresentation {
-  /** Positions the rail against either the browser viewport or its nearest relative container. */
+  /** Centers the rail in either the browser viewport or its nearest relative container. */
   placement?: "viewport" | "container";
   /** Minimum number of prompt/response anchors required before the rail appears. */
   minAnchors?: number;
@@ -275,169 +275,174 @@ export function ConversationNavigator({
 
   return (
     <>
-      <nav
-        aria-label={t("chat.historyNavigation")}
-        className={
-          placement === "container"
-            ? "group/history-nav pointer-events-none absolute right-0 top-1/2 z-20 -translate-y-1/2"
-            : "group/history-nav pointer-events-none fixed right-1.5 top-1/2 z-20 hidden -translate-y-1/2 sm:block"
-        }
-      >
-        <div className="pointer-events-auto relative flex w-7 flex-col items-center">
-          <Tooltip open={activeIndex === 0 && previousControlHovered}>
-            <TooltipTrigger
-              render={
-                <span
-                  className="mb-px inline-flex size-6"
-                  onMouseEnter={() => setPreviousControlHovered(true)}
-                  onMouseLeave={() => setPreviousControlHovered(false)}
-                />
-              }
-            >
-              <button
-                type="button"
-                aria-label={
-                  activeIndex === 0
-                    ? t("chat.firstMessageReached")
-                    : t("chat.previousMessage")
+      {/* Centered in the window but, without an own horizontal position, at the end of this line:
+          a panel beside the conversation must not lie under it. The line ends a little before the
+          edge unless that would push the rail over the text of a narrow conversation. */}
+      <div className="flex justify-end pr-[clamp(0px,calc((100%-800px)/2),6px)]">
+        <nav
+          aria-label={t("chat.historyNavigation")}
+          className={
+            placement === "container"
+              ? "group/history-nav pointer-events-none absolute right-0 top-1/2 z-20 -translate-y-1/2"
+              : "group/history-nav pointer-events-none fixed top-1/2 z-20 hidden -translate-y-1/2 sm:block"
+          }
+        >
+          <div className="pointer-events-auto relative flex w-7 flex-col items-center">
+            <Tooltip open={activeIndex === 0 && previousControlHovered}>
+              <TooltipTrigger
+                render={
+                  <span
+                    className="mb-px inline-flex size-6"
+                    onMouseEnter={() => setPreviousControlHovered(true)}
+                    onMouseLeave={() => setPreviousControlHovered(false)}
+                  />
                 }
-                disabled={activeIndex === 0}
-                onClick={() => navigateByAnchor(-1)}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] duration-150 group-hover/history-nav:opacity-100 group-focus-within/history-nav:opacity-100 hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:text-muted-foreground/35"
               >
-                <IconChevronUp className="size-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent
-              side="left"
-              className={NAVIGATION_OVERLAY_SURFACE_CLASS}
-            >
-              {t("chat.firstMessageReached")}
-            </TooltipContent>
-          </Tooltip>
+                <button
+                  type="button"
+                  aria-label={
+                    activeIndex === 0
+                      ? t("chat.firstMessageReached")
+                      : t("chat.previousMessage")
+                  }
+                  disabled={activeIndex === 0}
+                  onClick={() => navigateByAnchor(-1)}
+                  className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] duration-150 group-hover/history-nav:opacity-100 group-focus-within/history-nav:opacity-100 hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:text-muted-foreground/35"
+                >
+                  <IconChevronUp className="size-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent
+                side="left"
+                className={NAVIGATION_OVERLAY_SURFACE_CLASS}
+              >
+                {t("chat.firstMessageReached")}
+              </TooltipContent>
+            </Tooltip>
 
-          <div
-            ref={anchorListRef}
-            data-testid="conversation-anchor-list"
-            onMouseMove={(event) => {
-              pointerPositionRef.current = { y: event.clientY };
-            }}
-            onMouseLeave={() => {
-              pointerPositionRef.current = null;
-              setPreview(null);
-            }}
-            onScroll={syncPreviewWithPointer}
-            className="scrollbar-hide max-h-48 overflow-y-auto overscroll-contain py-px"
-          >
             <div
-              ref={anchorTrackRef}
-              data-testid="conversation-anchor-track"
-              className="flex flex-col items-end"
+              ref={anchorListRef}
+              data-testid="conversation-anchor-list"
+              onMouseMove={(event) => {
+                pointerPositionRef.current = { y: event.clientY };
+              }}
+              onMouseLeave={() => {
+                pointerPositionRef.current = null;
+                setPreview(null);
+              }}
+              onScroll={syncPreviewWithPointer}
+              className="scrollbar-hide max-h-48 overflow-y-auto overscroll-contain py-px"
             >
-              {anchors.map((anchor) => {
-                const active = anchor.id === activeAnchorId;
-                const previewed = anchor.id === previewAnchorId;
-                const baseWidth = ANCHOR_WIDTH[anchor.role];
-
-                return (
-                  <button
-                    key={anchor.id}
-                    type="button"
-                    aria-label={t("chat.jumpToAnchor", {
-                      label: anchor.label,
-                      message: anchor.summary,
-                    })}
-                    aria-current={active ? "location" : undefined}
-                    onMouseEnter={(event) => {
-                      pointerPositionRef.current = { y: event.clientY };
-                      showPreview(anchor.id, event.currentTarget);
-                    }}
-                    onFocus={(event) =>
-                      showPreview(anchor.id, event.currentTarget)
-                    }
-                    onBlur={() => setPreview(null)}
-                    onClick={() => onNavigate(anchor.id)}
-                    data-conversation-tick
-                    data-conversation-anchor-id={anchor.id}
-                    className="group/tick relative flex h-4 w-7 shrink-0 cursor-pointer items-center justify-end rounded-md pr-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-px origin-right rounded-full transition-[width,background-color,opacity] duration-200 ease-out motion-reduce:transition-none ${active ? "bg-foreground/85" : anchor.role === "user" ? "bg-muted-foreground/65" : "bg-muted-foreground/45 group-hover/tick:bg-foreground/70"}`}
-                      style={{
-                        width:
-                          active || previewed
-                            ? ANCHOR_WIDTH.emphasized
-                            : baseWidth,
-                        opacity:
-                          previewAnchorId === null || previewed ? 1 : 0.72,
-                      }}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <Tooltip open={isAtLastAnchor && nextControlHovered}>
-            <TooltipTrigger
-              render={
-                <span
-                  className="mt-px inline-flex size-6"
-                  onMouseEnter={() => setNextControlHovered(true)}
-                  onMouseLeave={() => setNextControlHovered(false)}
-                />
-              }
-            >
-              <button
-                type="button"
-                aria-label={
-                  isAtNavigationEnd
-                    ? t("chat.conversationBottomReached")
-                    : isAtLastAnchor
-                      ? t("chat.scrollToBottom")
-                      : t("chat.nextMessage")
-                }
-                disabled={isAtNavigationEnd}
-                onClick={() => navigateByAnchor(1)}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] duration-150 group-hover/history-nav:opacity-100 group-focus-within/history-nav:opacity-100 hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:text-muted-foreground/35"
+              <div
+                ref={anchorTrackRef}
+                data-testid="conversation-anchor-track"
+                className="flex flex-col items-end"
               >
-                <IconChevronDown className="size-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent
-              side="left"
-              className={NAVIGATION_OVERLAY_SURFACE_CLASS}
-            >
-              <span className="grid">
-                {/* Invisible copies keep the overlay's footprint stable while the
-                  visible label changes, so the positioner has nothing to reflow. */}
-                <span
-                  aria-hidden="true"
-                  className="invisible col-start-1 row-start-1"
+                {anchors.map((anchor) => {
+                  const active = anchor.id === activeAnchorId;
+                  const previewed = anchor.id === previewAnchorId;
+                  const baseWidth = ANCHOR_WIDTH[anchor.role];
+
+                  return (
+                    <button
+                      key={anchor.id}
+                      type="button"
+                      aria-label={t("chat.jumpToAnchor", {
+                        label: anchor.label,
+                        message: anchor.summary,
+                      })}
+                      aria-current={active ? "location" : undefined}
+                      onMouseEnter={(event) => {
+                        pointerPositionRef.current = { y: event.clientY };
+                        showPreview(anchor.id, event.currentTarget);
+                      }}
+                      onFocus={(event) =>
+                        showPreview(anchor.id, event.currentTarget)
+                      }
+                      onBlur={() => setPreview(null)}
+                      onClick={() => onNavigate(anchor.id)}
+                      data-conversation-tick
+                      data-conversation-anchor-id={anchor.id}
+                      className="group/tick relative flex h-4 w-7 shrink-0 cursor-pointer items-center justify-end rounded-md pr-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`h-px origin-right rounded-full transition-[width,background-color,opacity] duration-200 ease-out motion-reduce:transition-none ${active ? "bg-foreground/85" : anchor.role === "user" ? "bg-muted-foreground/65" : "bg-muted-foreground/45 group-hover/tick:bg-foreground/70"}`}
+                        style={{
+                          width:
+                            active || previewed
+                              ? ANCHOR_WIDTH.emphasized
+                              : baseWidth,
+                          opacity:
+                            previewAnchorId === null || previewed ? 1 : 0.72,
+                        }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <Tooltip open={isAtLastAnchor && nextControlHovered}>
+              <TooltipTrigger
+                render={
+                  <span
+                    className="mt-px inline-flex size-6"
+                    onMouseEnter={() => setNextControlHovered(true)}
+                    onMouseLeave={() => setNextControlHovered(false)}
+                  />
+                }
+              >
+                <button
+                  type="button"
+                  aria-label={
+                    isAtNavigationEnd
+                      ? t("chat.conversationBottomReached")
+                      : isAtLastAnchor
+                        ? t("chat.scrollToBottom")
+                        : t("chat.nextMessage")
+                  }
+                  disabled={isAtNavigationEnd}
+                  onClick={() => navigateByAnchor(1)}
+                  className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] duration-150 group-hover/history-nav:opacity-100 group-focus-within/history-nav:opacity-100 hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:text-muted-foreground/35"
                 >
-                  {t("chat.scrollToBottom")}
+                  <IconChevronDown className="size-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent
+                side="left"
+                className={NAVIGATION_OVERLAY_SURFACE_CLASS}
+              >
+                <span className="grid">
+                  {/* Invisible copies keep the overlay's footprint stable while the
+                    visible label changes, so the positioner has nothing to reflow. */}
+                  <span
+                    aria-hidden="true"
+                    className="invisible col-start-1 row-start-1"
+                  >
+                    {t("chat.scrollToBottom")}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="invisible col-start-1 row-start-1"
+                  >
+                    {t("chat.conversationBottomReached")}
+                  </span>
+                  <span
+                    key={isAtNavigationEnd ? "reached" : "action"}
+                    data-testid="conversation-navigation-end-hint"
+                    className="col-start-1 row-start-1 animate-in fade-in-0 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none"
+                  >
+                    {isAtNavigationEnd
+                      ? t("chat.conversationBottomReached")
+                      : t("chat.scrollToBottom")}
+                  </span>
                 </span>
-                <span
-                  aria-hidden="true"
-                  className="invisible col-start-1 row-start-1"
-                >
-                  {t("chat.conversationBottomReached")}
-                </span>
-                <span
-                  key={isAtNavigationEnd ? "reached" : "action"}
-                  data-testid="conversation-navigation-end-hint"
-                  className="col-start-1 row-start-1 animate-in fade-in-0 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none"
-                >
-                  {isAtNavigationEnd
-                    ? t("chat.conversationBottomReached")
-                    : t("chat.scrollToBottom")}
-                </span>
-              </span>
-            </TooltipContent>
-          </Tooltip>
-        </div>
-      </nav>
+              </TooltipContent>
+            </Tooltip>
+          </div>
+        </nav>
+      </div>
       {preview &&
         previewAnchor &&
         createPortal(
