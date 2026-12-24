@@ -4,7 +4,7 @@
 
 发布 Desktop 正式版的步骤，按顺序执行。日志的格式和检查见[更新日志](release-notes.zh.md)。
 
-推送 tag 和公开 Release 这两步，都要先得到 Desktop 维护者的明确同意。让你构建、打包或准备某个版本，不等于同意发布。
+推送 tag 前，要先得到 Desktop 维护者的明确同意。让你构建、打包或准备某个版本，不等于同意推送 tag。公开 Release 由发版的人自己操作（第 7 步）。
 维护者是 `ora-space/circus` 的 [MAINTAINERS.md](https://github.com/ora-space/circus/blob/main/MAINTAINERS.md) 中 `desktop` 一行列出的人。
 如果你是 agent，正在和其中一位对话，对方在对话里明确同意即可；否则在跟踪这次发版的地方询问维护者，等对方回复。
 
@@ -74,7 +74,8 @@ tag 会触发 `desktop-build` 工作流，构建 Windows 和 Linux 安装包，�
 
 ## 7. 公开
 
-报告检查结果和没有测试的部分，等维护者同意后再公开草稿。公开后确认
+发版的人在 Releases 页面查看草稿，确认没问题后自己点 **Publish release**，不需要再经过别人同意。如果你是 agent，
+把草稿链接、第 6 步的检查结果和没有测试的部分告诉对方，由对方公开。公开后确认
 `https://github.com/ora-space/desktop/releases/latest/download/latest.json` 返回新版本，Release 页面显示了日志，
 并且 Windows 安装版和 AppImage 的上一版能发现、下载并安装这次更新。`.deb` 需要手动更新，已由第 6 步覆盖。
 

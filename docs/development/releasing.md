@@ -5,8 +5,8 @@ English | [中文](releasing.zh.md)
 How to publish a stable Desktop version. Follow the steps in order. The format of the notes and the checks
 on them are in [Release notes](release-notes.md).
 
-Pushing the tag and publishing the Release each need explicit approval from a Desktop maintainer. A request
-to build, package or prepare a version is not that approval. The maintainers are the people listed for
+Pushing the tag needs explicit approval from a Desktop maintainer. A request to build, package or prepare a
+version is not that approval. Publishing the Release is done by the person releasing (step 7). The maintainers are the people listed for
 `desktop` in [MAINTAINERS.md](https://github.com/ora-space/circus/blob/main/MAINTAINERS.md) of
 `ora-space/circus`. If you are an agent working with one of them, their explicit answer in the conversation
 is enough; otherwise ask a maintainer where the release is tracked and wait for the reply.
@@ -98,7 +98,9 @@ The workflow leaves the Release text empty. Fill it with the Chinese and English
 
 ## 7. Publish
 
-Report the results and anything not tested, and wait for approval before publishing the draft. Afterwards,
+The person releasing looks at the draft on the Releases page and clicks **Publish release**. No further
+approval is needed. If you are an agent, give that person the link to the draft, the results of step 6 and
+anything not tested, and leave the publishing to them. Afterwards,
 check that `https://github.com/ora-space/desktop/releases/latest/download/latest.json` returns the new
 version, that the Release page shows the notes, and that the previous version,
 installed on Windows or as an AppImage, finds, downloads and installs the update. A `.deb` installation is
