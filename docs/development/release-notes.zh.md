@@ -4,6 +4,7 @@
 
 每个正式版本在本仓库有一份手写的 `release-notes/<版本>.json`，它是该版本日志的唯一来源。格式和检查归
 `scripts/release-notes.ts` 所有。
+发版步骤见[发布 Desktop](releasing.zh.md)。
 
 ## 写日志
 

@@ -4,6 +4,7 @@ English | [中文](release-notes.zh.md)
 
 Each stable version has one handwritten file, `release-notes/<version>.json`, in this repository. It is
 the only source of that version's notes. `scripts/release-notes.ts` owns the format and its checks.
+The steps of a release are in [Releasing Desktop](releasing.md).
 
 ## Writing notes
 

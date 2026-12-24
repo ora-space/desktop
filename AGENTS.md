@@ -29,6 +29,20 @@ Before adding or removing a feature, read and follow [the feature change guide](
   frontend test behavior. Cover relevant failure, cancellation, cleanup, and isolation outcomes;
   generated-artifact checks do not replace behavior or host-integration tests.
 
+## Releases
+
+Before you prepare, package or publish a Desktop version, read and follow
+[the release guide](docs/development/releasing.zh.md). These rules always apply:
+
+- Write `release-notes/<version>.json` from every first-parent commit since the previous stable tag, not
+  only the latest ones, and account for each commit.
+- Merge the notes into `main` through a reviewed pull request before tagging. Never commit them only on a
+  local branch or a tag to get past the packaging check.
+- Tag only a commit on `main` that contains the merged notes and has no unchecked change before it.
+- Get explicit approval from a Desktop maintainer before pushing the tag, and again before publishing the
+  Release. A request to build or package a version is not approval.
+- Fill in the Release text from the notes before publishing; the workflow leaves it empty.
+
 # Rust/crates
 
 1. **Code Documentation**: Unless it is a standard, self-explanatory method (e.g., `new()`), every function must include a comment above the signature describing its purpose. Provide inline comments for any complex logic, non-trivial algorithms, or specialized branching within function bodies. Write comments in English.
