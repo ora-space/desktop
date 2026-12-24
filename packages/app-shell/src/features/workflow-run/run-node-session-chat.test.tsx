@@ -1904,4 +1904,44 @@ describe("RunNodeSessionChat", () => {
     );
     expect(screen.queryByTestId("handoff-pending-warning")).toBeNull();
   });
+
+  it("shows task_verdict_failed blocker with continue as primary action and requires confirmation before force-completing", async () => {
+    const { client } = renderDock(
+      "task_blocked",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      blockedCompletion("task_verdict_failed", false),
+    );
+    const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
+
+    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+    expect(screen.getByTestId("continue-current-step")).toBeEnabled();
+
+    await userEvent.click(screen.getByTestId("force-complete-node"));
+    expect(completeSpy).not.toHaveBeenCalled();
+
+    const dialog = await screen.findByRole("alertdialog");
+    await userEvent.click(within(dialog).getByTestId("confirm-force-complete"));
+
+    await waitFor(() =>
+      expect(completeSpy).toHaveBeenCalledWith({
+        runId,
+        nodeId,
+        nodeRunId: "shown-attempt",
+        force: true,
+      }),
+    );
+  });
+
+  it("renders a read-only view without composer input or completion actions for historical terminal attempts", () => {
+    renderDock("succeeded", false, []);
+    const textbox = screen.getByRole("textbox");
+    expect(textbox).toHaveAttribute("aria-disabled", "true");
+    expect(textbox).toHaveAttribute("contenteditable", "false");
+    expect(screen.queryByTestId("complete-current-node")).toBeNull();
+    expect(screen.queryByTestId("force-complete-node")).toBeNull();
+  });
 });

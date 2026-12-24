@@ -54,4 +54,107 @@ describe("isDemoWorkflow scoped interactive agent rules", () => {
     };
     expect(isDemoWorkflow(workflow)).toBe(true);
   });
+
+  it("validates full-graph foreach and while interactive failureBlock combinations", () => {
+    const workflow = createMockWorkflow("en-US");
+    const start = workflow.nodes.find((node) => node.data.kind === "start")!;
+    const agent = workflow.nodes.find((node) => node.data.kind === "agent")!;
+
+    workflow.nodes = [
+      start,
+      {
+        id: "iter-1",
+        type: "workflow",
+        position: { x: 200, y: 0 },
+        data: { kind: "iteration", title: "For each", description: "" },
+      },
+      {
+        ...agent,
+        id: "iter-agent",
+        parentId: "iter-1",
+        data: {
+          ...agent.data,
+          containerId: undefined,
+          agentConfig: {
+            ...agent.data.agentConfig!,
+            schemaVersion: 9,
+            interactive: true,
+            completionSignal: "end_turn",
+            handoff: true,
+            completion: { files: [{ path: "reports/out.md", mustChange: true }] },
+          },
+        },
+      },
+    ];
+    workflow.edges = [
+      {
+        id: "e-start-iter",
+        type: "workflow",
+        source: start.id,
+        target: "iter-1",
+      },
+    ];
+    expect(isDemoWorkflow(workflow)).toBe(true);
+
+    const member = workflow.nodes.find((node) => node.id === "iter-agent")!;
+    // foreach interactive + failureBlock + handoff + completion.files with explicit agent signal is valid.
+    member.data.agentConfig = {
+      ...member.data.agentConfig!,
+      schemaVersion: 9,
+      interactive: true,
+      completionSignal: "agent",
+      handoff: true,
+      completion: { files: [{ path: "reports/out.md", mustChange: true }] },
+      failureBlock: { criteria: "All checks pass" },
+    };
+    expect(isDemoWorkflow(workflow)).toBe(true);
+
+    // foreach interactive + failureBlock with end_turn or missing completionSignal is rejected.
+    member.data.agentConfig = {
+      ...member.data.agentConfig!,
+      completionSignal: "end_turn",
+    };
+    expect(isDemoWorkflow(workflow)).toBe(false);
+
+    delete member.data.agentConfig.completionSignal;
+    expect(isDemoWorkflow(workflow)).toBe(false);
+
+    // foreach interactive + failureBlock at v8 is rejected.
+    member.data.agentConfig = {
+      ...member.data.agentConfig!,
+      schemaVersion: 8,
+      completionSignal: "agent",
+    };
+    expect(isDemoWorkflow(workflow)).toBe(false);
+
+    // Empty criteria or unknown failureBlock keys are rejected.
+    member.data.agentConfig = {
+      ...member.data.agentConfig!,
+      schemaVersion: 9,
+      completionSignal: "agent",
+      failureBlock: { criteria: "   " },
+    };
+    expect(isDemoWorkflow(workflow)).toBe(false);
+
+    member.data.agentConfig = {
+      ...member.data.agentConfig!,
+      failureBlock: {
+        criteria: "All checks pass",
+        extra: true,
+      } as unknown as { criteria: string },
+    };
+    expect(isDemoWorkflow(workflow)).toBe(false);
+
+    // while interactive + failureBlock with end_turn is also rejected.
+    member.parentId = "loop-1";
+    member.data.containerId = "loop-1";
+    member.data.agentConfig = {
+      ...member.data.agentConfig!,
+      schemaVersion: 9,
+      interactive: true,
+      completionSignal: "end_turn",
+      failureBlock: { criteria: "All checks pass" },
+    };
+    expect(isDemoWorkflow(workflow)).toBe(false);
+  });
 });

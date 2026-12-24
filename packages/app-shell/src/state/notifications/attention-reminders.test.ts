@@ -1280,4 +1280,111 @@ describe("attention reminders", () => {
       view: "overview",
     });
   });
+
+  it("binds node_parked_abnormally reminders to nodeRunId and falls back to overview when the attempt is stale", async () => {
+    const fact: AttentionFact = {
+      key: "node_parked_abnormally:nr-abnormal-stale:turn1",
+      kind: "node_parked_abnormally",
+      target: {
+        kind: "workflow_node",
+        runId: "run-1",
+        nodeId: "review",
+        nodeRunId: "nr-abnormal-stale",
+      },
+    };
+    const reminder = (await remind(fact, handlers()))!;
+    expect(reminder.target).toBe("node:run-1:review:nr-abnormal-stale");
+    await reminder.open(onlyClick);
+    expect(useRunNodeFocusStore.getState().request).toMatchObject({
+      runId: "run-1",
+      view: "overview",
+    });
+  });
+
+  it("deduplicates foreach cross-item reminders by nodeRunId and never jumps a stale item 0 reminder to item 1", async () => {
+    const base = iterationHandlers();
+    const crossItemHandlers: TestHandlers = {
+      ...base,
+      getWorkflowRun: async (request) => ({
+        ...(await base.getWorkflowRun!(request)),
+        nodes: [
+          {
+            ...row("nr-iter-item0", "iter:run-1:0", "fix", "agent"),
+            iterationIndex: 0,
+            status: "succeeded",
+          },
+          {
+            ...row("nr-iter-item1", "iter:run-1:1", "fix", "agent"),
+            iterationIndex: 1,
+            status: "pending",
+          },
+        ],
+      }),
+    };
+
+    const system: Array<{ target?: string }> = [];
+    const presenter = new ReminderPresenter(
+      {
+        system: async (notification) => {
+          system.push(notification as { target?: string });
+        },
+        inApp: () => undefined,
+        dismiss: () => undefined,
+        onSystemActivated: () => () => undefined,
+      },
+      { isFocused: async () => false, onFocusChanged: () => () => undefined },
+      false,
+    );
+    try {
+      const item0Reminder = (await remind(
+        {
+          ...nodeFact("node_awaiting_input", "fix"),
+          key: "node_awaiting_input:run-1:fix:nr-iter-item0",
+          target: {
+            kind: "workflow_node",
+            runId: "run-1",
+            nodeId: "fix",
+            nodeRunId: "nr-iter-item0",
+          },
+        },
+        crossItemHandlers,
+      ))!;
+      const item1Reminder = (await remind(
+        {
+          ...nodeFact("node_awaiting_input", "fix"),
+          key: "node_awaiting_input:run-1:fix:nr-iter-item1",
+          target: {
+            kind: "workflow_node",
+            runId: "run-1",
+            nodeId: "fix",
+            nodeRunId: "nr-iter-item1",
+          },
+        },
+        crossItemHandlers,
+      ))!;
+
+      await presenter.present(item0Reminder);
+      await presenter.present(item0Reminder);
+      await presenter.present(item1Reminder);
+      expect(system).toHaveLength(2);
+      expect(item0Reminder.target).toBe("node:run-1:fix:nr-iter-item0");
+      expect(item1Reminder.target).toBe("node:run-1:fix:nr-iter-item1");
+
+      // Opening stale item 0 reminder must NOT jump to active item 1 by nodeId.
+      await item0Reminder.open(onlyClick);
+      expect(useRunNodeFocusStore.getState().request).toMatchObject({
+        runId: "run-1",
+        view: "overview",
+      });
+
+      // Opening active item 1 reminder focuses node "fix".
+      await item1Reminder.open(onlyClick);
+      expect(useRunNodeFocusStore.getState().request).toMatchObject({
+        runId: "run-1",
+        nodeId: "fix",
+      });
+    } finally {
+      presenter.dispose();
+    }
+  });
 });
