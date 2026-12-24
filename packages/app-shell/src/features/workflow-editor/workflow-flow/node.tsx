@@ -1,6 +1,5 @@
 import { StageBadge } from "../workflow-stage-navigation";
-import { stageColor } from "../workflow-stages";
-import { useStageMap } from "../workflow-stage-context";
+import { useStageSurfaceColor } from "../workflow-stage-context";
 import { Fragment, memo, useEffect, useState } from "react";
 import {
   Handle,
@@ -60,7 +59,7 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
 }: NodeProps<Node<WorkflowNodeData, "workflow">>) {
   const { i18n, t } = useTranslation();
   const unused = useWorkflowNodeUnused(id);
-  const stageMark = useStageMap()?.marks.get(id);
+  const stageSurfaceColor = useStageSurfaceColor(id);
   const { deleteElements } = useReactFlow<Node<WorkflowNodeData, "workflow">>();
   const { connectionCandidateEndpoint, connectionCandidateNodeId } =
     useWorkflowConnectionState();
@@ -97,7 +96,7 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
           positionAbsoluteX={positionAbsoluteX}
           positionAbsoluteY={positionAbsoluteY}
           nodeKindLabel={nodeKindLabel}
-          stageSurfaceColor={stageMark && stageColor(stageMark.stage.color)}
+          stageSurfaceColor={stageSurfaceColor}
         />
       </>
     );
@@ -154,9 +153,9 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
             "border-ring/60 shadow-md ring-2 ring-ring/10",
         )}
         stageSurface={
-          stageMark
+          stageSurfaceColor
             ? {
-                color: stageColor(stageMark.stage.color),
+                color: stageSurfaceColor,
                 tone: data.kind === "loop" ? "container" : "editor",
               }
             : undefined

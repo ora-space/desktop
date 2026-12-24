@@ -155,7 +155,7 @@ function RunOverviewViewportControls({ onFit }: { onFit: () => void }) {
 
   return (
     <div
-      className="absolute left-3 top-2 z-10 flex h-8 items-center rounded-lg border border-border/80 bg-background/95 p-px shadow-sm backdrop-blur"
+      className="pointer-events-auto flex h-8 items-center rounded-lg border border-border/80 bg-background/95 p-px shadow-sm backdrop-blur"
       role="toolbar"
       aria-label={t("workflowRun.overview.zoomControls")}
     >
@@ -352,11 +352,6 @@ export function RunOverviewCanvas({
                 fitRequestKey={fitRequestKey}
                 userAdjustedRef={userAdjustedRef}
               />
-              <RunOverviewViewportControls
-                onFit={() => {
-                  userAdjustedRef.current = false;
-                }}
-              />
               <Background
                 id="run-overview-dots"
                 variant={BackgroundVariant.Dots}
@@ -366,7 +361,14 @@ export function RunOverviewCanvas({
               />
             </ReactFlow>
           </RunOverviewStatusProvider>
-          <RunStageNavigation run={run} onFocus={onFocusNode} />
+          <div className="pointer-events-none absolute inset-x-3 top-2 z-20 flex flex-col items-start gap-2">
+            <RunOverviewViewportControls
+              onFit={() => {
+                userAdjustedRef.current = false;
+              }}
+            />
+            <RunStageNavigation run={run} onFocus={onFocusNode} />
+          </div>
         </StageProvider>
       </ReactFlowProvider>
       <p className="pointer-events-none absolute bottom-3 left-3 rounded-md border border-border/70 bg-background/85 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur-sm">

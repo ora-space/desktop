@@ -76,6 +76,51 @@ const run: GraphWorkflowRun = {
 };
 
 describe("run overview canvas", () => {
+  it("tints grouped nodes and containers but excludes inactive and dimmed nodes", async () => {
+    const user = userEvent.setup();
+    const staged: GraphWorkflowRun = {
+      ...run,
+      definitionSnapshot: {
+        ...run.definitionSnapshot,
+        stageLayout: {
+          stages: [
+            { id: "s", name: "Review", color: "teal" },
+            { id: "t", name: "Release", color: "rose" },
+          ],
+          byNode: { iter: "s", "body-a": "s", "body-b": "t" },
+        },
+      },
+      nodeStates: {
+        ...run.nodeStates,
+        "body-b": { status: "inactive", iteration: 1 },
+      },
+    };
+    render(
+      <AppI18nProvider>
+        <RunOverviewCanvas
+          run={staged}
+          focusedNodeId={null}
+          onFocusNode={vi.fn()}
+        />
+      </AppI18nProvider>,
+    );
+    expect(
+      await screen.findByLabelText("Iteration: Succeeded"),
+    ).toHaveAttribute("data-workflow-stage-surface", "container");
+    expect(screen.getByLabelText("Agent A: Succeeded")).toHaveAttribute(
+      "data-workflow-stage-surface",
+      "run",
+    );
+    expect(screen.getByLabelText(/Agent B:/)).not.toHaveAttribute(
+      "data-workflow-stage-surface",
+    );
+    const nav = screen.getByRole("navigation", { name: "Stage navigation" });
+    await user.click(within(nav).getByTitle("Release"));
+    expect(screen.getByLabelText("Agent A: Succeeded")).not.toHaveAttribute(
+      "data-workflow-stage-surface",
+    );
+  });
+
   it("opens the selected item from a frozen stage without switching to the latest item", async () => {
     await appI18n.changeLanguage("en-US");
     const user = userEvent.setup();
@@ -112,9 +157,13 @@ describe("run overview canvas", () => {
     const nav = await screen.findByRole("navigation", {
       name: "Stage navigation",
     });
+    expect(screen.getByLabelText(/Agent B:/)).not.toHaveAttribute(
+      "data-workflow-stage-surface",
+    );
     await user.click(within(nav).getByTitle("Review"));
+    const popover = await screen.findByRole("dialog");
     await user.click(
-      within(nav).getAllByRole("button", { name: /Agent A/ })[0],
+      within(popover).getAllByRole("button", { name: /Agent A/ })[0],
     );
     expect(onFocusNode).toHaveBeenCalledWith("body-a", {
       kind: "iteration",
@@ -150,6 +199,10 @@ describe("run overview canvas", () => {
         definitionSnapshot: {
           ...run.definitionSnapshot,
           ...parseWorkflowGraph(graph),
+          stageLayout: {
+            stages: [{ id: "s", name: "Group", color: "amber" }],
+            byNode: { container: "s" },
+          },
         },
         nodeStates: {},
       };
@@ -164,6 +217,10 @@ describe("run overview canvas", () => {
             />
           </div>
         </AppI18nProvider>,
+      );
+      expect(await screen.findByLabelText(/^Container:/)).toHaveAttribute(
+        "data-workflow-stage-surface",
+        "container",
       );
       const cards = await Promise.all(
         ["First", "Second", "Third"].map((title) =>
@@ -246,7 +303,17 @@ describe("run overview canvas", () => {
 
   it("shows excluded nodes independently of pending runtime status", async () => {
     await appI18n.changeLanguage("en-US");
-    const unusedRun = { ...run, nodeStates: {} };
+    const unusedRun = {
+      ...run,
+      definitionSnapshot: {
+        ...run.definitionSnapshot,
+        stageLayout: {
+          stages: [{ id: "s", name: "Review", color: "red" }],
+          byNode: { iter: "s", "body-a": "s" },
+        },
+      },
+      nodeStates: {},
+    };
     render(
       <AppI18nProvider>
         <WorkflowMembershipProvider
@@ -262,6 +329,8 @@ describe("run overview canvas", () => {
         </WorkflowMembershipProvider>
       </AppI18nProvider>,
     );
+    await screen.findByTitle("Review");
+    expect(document.querySelector("[data-workflow-stage-surface]")).toBeNull();
     await waitFor(() =>
       expect(screen.getAllByText("Excluded from execution")).toHaveLength(3),
     );

@@ -2248,6 +2248,42 @@ describe("WorkflowEditor", () => {
     });
   });
 
+  it("preserves dangling assignments and foreign fields during ordinary autosave", async () => {
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const draft = state.workflows.find(
+      (w) => w.workflow.id === "code-review",
+    )!.draft;
+    const graph = JSON.parse(draft.graph);
+    const stageLayout = {
+      stages: [{ id: "s", name: "Test", color: "future-color" }],
+      byNode: { missingNode: "s", [graph.nodes[0].id]: "missingStage" },
+      extra: "KEEP-2449",
+    };
+    draft.graph = JSON.stringify({ ...graph, stageLayout });
+    const saved: string[] = [];
+    renderEditor(
+      undefined,
+      state,
+      (handlers) => {
+        const persist = handlers.updateDraft!;
+        handlers.updateDraft = (req, opts) => {
+          saved.push(req.graph);
+          return persist(req, opts);
+        };
+      },
+      false,
+    );
+    await screen.findByRole("navigation", { name: "阶段导航" });
+    fireEvent.change(screen.getByLabelText("工作流名称"), {
+      target: { value: "保留外来归属" },
+    });
+    await waitFor(() => expect(saved.length).toBeGreaterThan(0), {
+      timeout: 3000,
+    });
+    expect(JSON.parse(saved.at(-1)!).stageLayout).toEqual(stageLayout);
+  });
+
   it("keeps stages optional and restores the assignment after undoing the last deletion", async () => {
     const user = userEvent.setup();
     renderEditor();
@@ -2256,13 +2292,19 @@ describe("WorkflowEditor", () => {
     );
     const agent = await screen.findByLabelText("Agent节点: 理解改动");
     expect(screen.queryByRole("navigation", { name: "阶段导航" })).toBeNull();
+    expect(agent).not.toHaveAttribute("data-workflow-stage-surface");
     await user.click(agent.closest(".react-flow__node") ?? agent);
     await user.selectOptions(await screen.findByLabelText("所属阶段"), "new");
     await user.keyboard("设计");
+    await user.click(screen.getByRole("button", { name: "teal" }));
     expect(screen.getByLabelText("阶段名称")).toHaveValue("设计");
     await user.click(screen.getByRole("button", { name: "新建阶段" }));
     const nav = await screen.findByRole("navigation", { name: "阶段导航" });
     expect(within(nav).getByTitle("设计")).toBeInTheDocument();
+    expect(agent).toHaveAttribute("data-workflow-stage-surface", "editor");
+    expect(agent.style.getPropertyValue("--workflow-stage-color")).toBe(
+      "#0d9488",
+    );
     await user.click(screen.getByRole("button", { name: "管理阶段" }));
     await user.click(screen.getByRole("button", { name: "orange" }));
     expect(screen.getByRole("button", { name: "orange" })).toHaveAttribute(
@@ -2271,6 +2313,7 @@ describe("WorkflowEditor", () => {
     );
     await user.click(screen.getByRole("button", { name: "删除阶段 设计" }));
     expect(screen.queryByRole("navigation", { name: "阶段导航" })).toBeNull();
+    expect(agent).not.toHaveAttribute("data-workflow-stage-surface");
     await user.keyboard("{Control>}z{/Control}");
     expect(
       await screen.findByRole("navigation", { name: "阶段导航" }),

@@ -2,8 +2,8 @@
   "owner": "Workflow definition editing",
   "modules": {
     "./workflow-stage-context": {
-      "exports": ["useStageDimmed"],
-      "purpose": "The run overview dims nodes outside the selected stage without changing the execution graph."
+      "exports": ["useStageDimmed", "useStageSurfaceColor"],
+      "purpose": "The run overview dims nodes outside the selected stage and reuses the editor's stage surface color without changing the execution graph."
     },
     "./workflow-stage-navigation": {
       "exports": ["StageProvider", "StageNavigation", "StageBadge"],

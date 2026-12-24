@@ -28,6 +28,7 @@ export function StageControls() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<string>();
+  const [draftColor, setDraftColor] = useState<string>();
   if (!context) return null;
   const {
     projection: { layout, invalid, warnings },
@@ -49,10 +50,12 @@ export function StageControls() {
   );
   const current = stages.find((s) => s.id === byNode[ids[0]!]);
   const target = stages.find((s) => s.id === editing);
+  const selectedColor = target?.color ?? draftColor ?? nextStageColor(stages);
   const mixed = values.size > 1;
   function start(stage?: Stage) {
     setOpen(true);
     setEditing(stage?.id);
+    setDraftColor(undefined);
     setName(stage?.name ?? "");
   }
   function save() {
@@ -67,7 +70,7 @@ export function StageControls() {
       const stage = {
         id: crypto.randomUUID(),
         name: label,
-        color: nextStageColor(stages),
+        color: selectedColor,
       };
       change(
         assignStage({ ...layout, stages: [...stages, stage] }, ids, stage.id),
@@ -155,46 +158,42 @@ export function StageControls() {
                 : t("settings.workflow.stageNew")}
             </button>
           </div>
-          {target && (
-            <div className="grid grid-cols-8 gap-1">
-              {Object.entries(stageColors).map(([key, color]) => {
-                const reuse = stages.some(
-                  (s) => s !== target && s.color === key,
-                );
-                const label =
-                  key +
-                  (reuse ? " · " + t("settings.workflow.stageReuse") : "");
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    className="mx-auto size-5 rounded-full border border-background aria-pressed:ring-2 aria-pressed:ring-foreground"
-                    aria-pressed={key === target.color}
-                    title={label}
-                    aria-label={label}
-                    style={{ backgroundColor: color }}
-                    onClick={() =>
-                      change({
-                        ...layout,
-                        stages: stages.map((s) =>
-                          s === target ? { ...s, color: key } : s,
-                        ),
-                      })
-                    }
-                  />
-                );
-              })}
-            </div>
+          <div className="grid grid-cols-8 gap-1">
+            {Object.entries(stageColors).map(([key, color]) => {
+              const reuse = stages.some((s) => s !== target && s.color === key);
+              const label =
+                key + (reuse ? " · " + t("settings.workflow.stageReuse") : "");
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className="mx-auto size-5 rounded-full border border-background aria-pressed:ring-2 aria-pressed:ring-foreground"
+                  aria-pressed={key === selectedColor}
+                  title={label}
+                  aria-label={label}
+                  style={{ backgroundColor: color }}
+                  onClick={() =>
+                    !target
+                      ? setDraftColor(key)
+                      : change({
+                          ...layout,
+                          stages: stages.map((s) =>
+                            s === target ? { ...s, color: key } : s,
+                          ),
+                        })
+                  }
+                />
+              );
+            })}
+          </div>
+          {stages.some((s) => s !== target && s.color === selectedColor) && (
+            <p
+              role="status"
+              className="rounded bg-yellow-50 px-2 py-1 font-semibold text-yellow-700 dark:bg-yellow-950/40 dark:text-yellow-300"
+            >
+              {t("settings.workflow.stageReuse")}
+            </p>
           )}
-          {target &&
-            stages.some((s) => s !== target && s.color === target.color) && (
-              <p
-                role="status"
-                className="rounded bg-yellow-50 px-2 py-1 font-semibold text-yellow-700 dark:bg-yellow-950/40 dark:text-yellow-300"
-              >
-                {t("settings.workflow.stageReuse")}
-              </p>
-            )}
           {stages.map((s, i) => (
             <div key={s.id} className="flex items-center gap-1">
               <StageDot stage={s} />

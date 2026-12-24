@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useReactFlow } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
+import { Popover, PopoverContent, PopoverTrigger } from "@ora/ui";
 import { readStages, stageColor } from "./workflow-stages";
 import { StageDot } from "./workflow-stage-controls";
 
@@ -68,8 +69,10 @@ export function StageBadge({
 
 export function StageNavigation({
   summary,
+  details,
 }: {
-  summary?: (id: string, expanded: boolean) => ReactNode;
+  summary?: (id: string) => ReactNode;
+  details?: (id: string) => ReactNode;
 }) {
   const { t } = useTranslation();
   const { fitView } = useReactFlow();
@@ -78,7 +81,7 @@ export function StageNavigation({
   if (!ctx?.layout.stages.length) return null;
   const { layout, active, select } = ctx;
   function focus(id?: string) {
-    const next = id === active ? undefined : id;
+    const next = !details && id === active ? undefined : id;
     select(next);
     const nodes = Object.entries(layout.byNode)
       .filter(([, s]) => s === next)
@@ -94,13 +97,13 @@ export function StageNavigation({
   return (
     <nav
       aria-label={t("settings.workflow.stageNav")}
-      className="pointer-events-auto flex min-w-0 max-w-[min(100%,56rem)] max-h-16 items-center gap-1 overflow-x-auto overflow-y-auto rounded-lg border bg-background/95 p-1 text-xs shadow-sm"
+      className="pointer-events-auto flex min-w-0 max-w-[min(100%,56rem)] items-center gap-1 overflow-x-auto rounded-lg border bg-background/95 p-1 text-xs shadow-sm"
     >
       <button
         type="button"
         aria-expanded={!collapsed}
         aria-label={t("settings.workflow.stageNav")}
-        className="shrink-0 px-1"
+        className="shrink-0 whitespace-nowrap px-1"
         onClick={() => setCollapsed(!collapsed)}
       >
         {collapsed ? "▸" : "▾"} {t("settings.workflow.stageNav")}
@@ -115,8 +118,8 @@ export function StageNavigation({
           >
             {t("settings.workflow.stageAll")}
           </button>
-          {layout.stages.map((s, i) => (
-            <div key={s.id} className="flex shrink-0 items-center gap-1">
+          {layout.stages.map((s, i) => {
+            const stageButton = (
               <button
                 type="button"
                 title={s.name}
@@ -127,10 +130,28 @@ export function StageNavigation({
                 <StageDot stage={s} />
                 {i + 1}
                 <span className="truncate">{s.name}</span>
+                {summary?.(s.id)}
               </button>
-              {summary?.(s.id, active === s.id)}
-            </div>
-          ))}
+            );
+            return (
+              <div key={s.id} className="flex shrink-0 items-center gap-1">
+                {details ? (
+                  <Popover>
+                    <PopoverTrigger render={stageButton} />
+                    <PopoverContent
+                      aria-label={s.name}
+                      align="start"
+                      className="max-h-80 w-[min(30rem,calc(100vw-2rem))] overflow-auto p-2"
+                    >
+                      {details(s.id)}
+                    </PopoverContent>
+                  </Popover>
+                ) : (
+                  stageButton
+                )}
+              </div>
+            );
+          })}
         </>
       )}
     </nav>

@@ -17,8 +17,8 @@
 [data-workflow-stage-surface="container"] {
   background-color: color-mix(
     in srgb,
-    var(--workflow-stage-color) 5%,
-    var(--card)
+    var(--workflow-stage-color) 6%,
+    transparent
   ) !important;
 }
 
@@ -42,12 +42,13 @@
   background-color: color-mix(
     in srgb,
     var(--workflow-stage-color) 8%,
-    var(--card)
+    transparent
   ) !important;
 }
 
 @media (prefers-contrast: more), (forced-colors: active) {
-  [data-workflow-stage-surface] {
+  [data-workflow-stage-surface],
+  .dark [data-workflow-stage-surface] {
     background-color: var(--card) !important;
   }
 }
