@@ -64,7 +64,7 @@ Deno.test(
       "--draft",
     ]);
     assert.equal(create.args[create.args.indexOf("--target") + 1], built);
-    assert.match(create.args.at(-1) ?? "", /bundles\/nsis\/Ora\.exe$/);
+    assert.match(create.args.at(-1) ?? "", /bundles[\\/]nsis[\\/]Ora\.exe$/);
     assert.match(create.input ?? "", /Sample entry/);
 
     const [prerelease] = await save("v0.10.0-rc.1", {});
@@ -106,13 +106,12 @@ Deno.test(
       save("v0.10.0", { remoteTag: other }),
       /now points at b+, but the packages were built from a+/,
     );
-    await assert.rejects(
-      save("v0.10.0", {
-        release: { draft: true, target: built },
-        remoteTag: other,
-      }),
-      /now points at/,
-    );
+    for (const target of [built, "main"]) {
+      await assert.rejects(
+        save("v0.10.0", { release: { draft: true, target }, remoteTag: other }),
+        /now points at/,
+      );
+    }
   },
 );
 
