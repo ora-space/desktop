@@ -13,6 +13,7 @@ import { IconLoader2 } from "@tabler/icons-react";
 import type { TestRemoteConnectionResponse } from "@ora/contracts";
 import {
   useRemoteConnectionAction,
+  useRemoteConnectionDrafts,
   useRemoteConnections,
 } from "../../state/hooks/use-remote-connections";
 import {
@@ -29,8 +30,8 @@ import { TestReport } from "./test-report";
 import { offerPassword } from "./typed-passwords";
 
 /**
- * Adds a server. The test runs against a connection that already exists on the host, so a server
- * that passed stays logged in; leaving without saving removes that connection and its password.
+ * Adds a server. The test runs against a draft the host keeps, so a server that passed stays logged
+ * in once it is saved. Leaving without saving discards the draft; what that takes is up to the host.
  */
 export function ConnectionAddDialog({
   onClose,
@@ -45,6 +46,7 @@ export function ConnectionAddDialog({
 }) {
   const { t } = useTranslation();
   const connections = useRemoteConnections();
+  const drafts = useRemoteConnectionDrafts();
   const [name, setName] = useState("");
   const [host, setHost] = useState("");
   const [port, setPort] = useState("");
@@ -58,14 +60,15 @@ export function ConnectionAddDialog({
   // Set when the dialog is left, also while the host still works on the test.
   const left = useRef(false);
 
-  const remove = useRemoteConnectionAction((client, id: string) =>
-    client.delete({ id, cleanServer: false }),
+  const discard = useRemoteConnectionAction((client, id: string) =>
+    client.discardDraft({ id }),
+  );
+  const keep = useRemoteConnectionAction((client, id: string) =>
+    client.keepDraft({ id }),
   );
   const test = useRemoteConnectionAction(async (client) => {
-    if (draftId !== null)
-      await client.delete({ id: draftId, cleanServer: false });
-    setDraftId(null);
-    const created = await client.create({
+    const draft = await client.draft({
+      replaces: draftId,
       name: name.trim() === "" ? host.trim() : name.trim(),
       host: host.trim(),
       port: parsePort(port) ?? null,
@@ -73,13 +76,13 @@ export function ConnectionAddDialog({
       ...loginOf(login),
     });
     if (left.current) {
-      await client.delete({ id: created.id, cleanServer: false });
+      await client.discardDraft({ id: draft.id });
       return null;
     }
-    setDraftId(created.id);
-    const withdraw = offerPassword(created.id, passwordOf(login));
+    setDraftId(draft.id);
+    const withdraw = offerPassword(draft.id, passwordOf(login));
     try {
-      return await client.test({ id: created.id });
+      return await client.test({ id: draft.id });
     } finally {
       withdraw();
     }
@@ -87,7 +90,6 @@ export function ConnectionAddDialog({
 
   const duplicate = connections.data?.find(
     (connection) =>
-      connection.id !== draftId &&
       connection.user === user.trim() &&
       connection.host === host.trim() &&
       connection.port === parsePort(port),
@@ -108,14 +110,22 @@ export function ConnectionAddDialog({
   };
   const leave = () => {
     left.current = true;
-    if (draftId !== null) remove.mutate(draftId);
+    if (draftId !== null) discard.mutate(draftId);
     onClose();
   };
+  const onError = (cause: Error) => setError(localizeFormError(cause, t));
   const runTest = () => {
     edited();
-    test.mutate(undefined, {
-      onSuccess: setReport,
-      onError: (cause) => setError(localizeFormError(cause, t)),
+    test.mutate(undefined, { onSuccess: setReport, onError });
+  };
+  const save = () => {
+    if (draftId === null || keep.isPending) return;
+    keep.mutate(draftId, {
+      onSuccess: ({ id }) => {
+        if (onAdded === undefined) onClose();
+        else onAdded(id);
+      },
+      onError,
     });
   };
 
@@ -128,10 +138,8 @@ export function ConnectionAddDialog({
           onSubmit={(event) => {
             event.preventDefault();
             if (isTesting) return;
-            if (hasPassed) {
-              if (onAdded !== undefined && draftId !== null) onAdded(draftId);
-              else onClose();
-            } else if (canTest) runTest();
+            if (hasPassed) save();
+            else if (canTest) runTest();
           }}
         >
           <div className="max-h-[calc(min(44rem,100dvh-2rem)-4.5rem)] space-y-4 overflow-y-auto p-4">
@@ -200,7 +208,7 @@ export function ConnectionAddDialog({
             {(isTesting || report !== null) && (
               <TestReport
                 key={test.submittedAt}
-                connection={connections.data?.find(
+                connection={drafts.data?.find(
                   (connection) => connection.id === draftId,
                 )}
                 report={report}
@@ -212,7 +220,7 @@ export function ConnectionAddDialog({
               {t("common.cancel")}
             </Button>
             {hasPassed ? (
-              <Button type="submit">
+              <Button type="submit" disabled={keep.isPending}>
                 {onAdded === undefined
                   ? t("common.save")
                   : t("remote.add.next")}

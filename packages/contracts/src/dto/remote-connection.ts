@@ -27,19 +27,6 @@ export type ChangeRemoteAddressResponse = {
 } | { "kind": "kept"; failure: RemoteConnectionFailure };
 
 /**
- * Saves a connection without contacting the server. An unusable address, user name or key path is
- * rejected as an invalid request.
- */
-export type CreateRemoteConnectionRequest = {
-  name: string;
-  host: string;
-  port: number | null;
-  user: string;
-  login: RemoteLoginMethod;
-  sshProgram: string | null;
-};
-
-/**
  * Deletes one saved connection.
  */
 export type DeleteRemoteConnectionRequest = {
@@ -66,6 +53,24 @@ export type DeleteRemoteConnectionResponse =
   | { "kind": "inUse"; dependents: Array<RemoteConnectionDependent> };
 
 /**
+ * Starts to add a server without contacting it. An unusable address, user name or key path is
+ * rejected as an invalid request.
+ */
+export type DraftRemoteConnectionRequest = {
+  /**
+   * The draft this one takes the place of, which is discarded. The server does not have to be
+   * confirmed again if host and port stay the same.
+   */
+  replaces: string | null;
+  name: string;
+  host: string;
+  port: number | null;
+  user: string;
+  login: RemoteLoginMethod;
+  sshProgram: string | null;
+};
+
+/**
  * Whether the secure store removed a remembered secret. It is out of use either way.
  */
 export type ForgetRemoteCredentialResponse = { removed: boolean };
@@ -78,12 +83,17 @@ export type ListRemoteConnectionDependentsResponse = {
 };
 
 /**
- * Lists every saved connection in the order they were added.
+ * Lists the connections in the order they were added.
  */
 export type ListRemoteConnectionsRequest = Record<symbol, never>;
 
 export type ListRemoteConnectionsResponse = {
   connections: Array<RemoteConnection>;
+  /**
+   * Servers that are only being added. They can be tested and ask questions like the others,
+   * and are gone at the next start of Ora unless they were kept.
+   */
+  drafts: Array<RemoteConnection>;
 };
 
 /**

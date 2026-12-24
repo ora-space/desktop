@@ -2,6 +2,7 @@
 //! doing, and the rules for changing and deleting them.
 
 mod credential;
+mod draft;
 #[cfg(test)]
 pub(crate) mod fake_store;
 mod input;
@@ -13,22 +14,19 @@ mod records;
 mod tests;
 mod view;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ora_application::Clock as _;
 use ora_contracts::{
     AnswerRemotePromptRequest, AppEvent, ChangeRemoteAddressRequest, ChangeRemoteAddressResponse,
-    CreateRemoteConnectionRequest, DeleteRemoteConnectionRequest, DeleteRemoteConnectionResponse,
-    EmptyErrorParams, PublicError, RemoteConnectionDependent, RemotePromptAnswer,
+    DeleteRemoteConnectionRequest, DeleteRemoteConnectionResponse, EmptyErrorParams,
+    ListRemoteConnectionsResponse, PublicError, RemoteConnectionDependent, RemotePromptAnswer,
     SetRemoteLoginRequest, TestRemoteConnectionResponse,
 };
 use ora_db::{DeleteRemoteConnection, RepositoryPool, SqliteRemoteConnectionRepository};
-use ora_domain::{
-    AuditFields, RemoteAddress, RemoteConnection, RemoteConnectionId, RemoteCredential,
-    RemoteHostKey,
-};
+use ora_domain::{RemoteConnection, RemoteConnectionId, RemoteCredential};
 use ora_logging::ora_warn;
 use ora_remote::{
     Answer, ConnectFailure, Connection, ConnectionStatus, HelperLink, HelperPackages, LoginFailure,
@@ -37,7 +35,6 @@ use ora_remote::{
 use ora_remote_operations::RemoteOperations;
 use ora_remote_protocol::Ping;
 use tokio::sync::{Mutex as AsyncMutex, watch};
-use uuid::Uuid;
 
 pub use credential::{CredentialStore, CredentialStoreError};
 use input::{checked_name, checked_program, invalid, stored_login};
@@ -77,6 +74,8 @@ struct Inner {
     clock: SystemClock,
     events: AppEventPublisher,
     active: Mutex<HashMap<RemoteConnectionId, Active>>,
+    /// Made by this run and not decided on yet.
+    drafts: Mutex<HashSet<RemoteConnectionId>>,
     operations: RemoteOperations,
 }
 
@@ -138,6 +137,7 @@ impl RemoteConnections {
             clock: SystemClock,
             events,
             active: Mutex::default(),
+            drafts: Mutex::default(),
         }))
     }
 
@@ -146,8 +146,10 @@ impl RemoteConnections {
         &self.0.operations
     }
 
-    /// Removes secrets that were taken out of use but could not be removed at the time.
-    pub async fn remove_leftover_credentials(&self) -> Result<(), BackendError> {
+    /// Removes what an earlier run could not: servers that were only being added, and secrets that
+    /// were taken out of use.
+    pub async fn remove_leftovers(&self) -> Result<(), BackendError> {
+        self.remove_leftover_drafts().await?;
         let inner = Arc::clone(&self.0);
         spawn_repository_work(move || {
             let leftovers = inner.repository.leftover_credentials();
@@ -159,49 +161,24 @@ impl RemoteConnections {
         .await
     }
 
-    /// Lists every saved connection with its current state.
-    pub async fn list(&self) -> Result<Vec<ora_contracts::RemoteConnection>, BackendError> {
+    /// Lists every connection with its current state, and apart from them those being added.
+    pub async fn list(&self) -> Result<ListRemoteConnectionsResponse, BackendError> {
         let stored = self
             .read(|repository| repository.list().map_err(storage_failed))
             .await?;
-        Ok(stored
+        let (drafts, connections): (Vec<_>, Vec<_>) = stored
             .into_iter()
-            .map(|connection| self.view(connection))
-            .collect())
+            .partition(|connection| connection.is_draft);
+        let view = |stored: Vec<_>| stored.into_iter().map(|one| self.view(one)).collect();
+        Ok(ListRemoteConnectionsResponse {
+            connections: view(connections),
+            drafts: view(drafts),
+        })
     }
 
     /// Shows one connection.
     pub async fn get(&self, id: &str) -> Result<ora_contracts::RemoteConnection, BackendError> {
         Ok(self.view(self.find(&RemoteConnectionId::new(id)).await?))
-    }
-
-    /// Saves a connection without contacting the server.
-    pub async fn create(
-        &self,
-        request: CreateRemoteConnectionRequest,
-    ) -> Result<ora_contracts::RemoteConnection, BackendError> {
-        let now = self.0.clock.now_timestamp_millis();
-        let connection = RemoteConnection {
-            id: RemoteConnectionId::new(Uuid::new_v4().to_string()),
-            name: checked_name(&request.name)?,
-            address: RemoteAddress {
-                host: request.host.trim().to_owned(),
-                port: request.port,
-            },
-            user: request.user.trim().to_owned(),
-            login: stored_login(request.login),
-            ssh_program: checked_program(request.ssh_program),
-            host_key: RemoteHostKey::Unconfirmed,
-            credential: RemoteCredential::None,
-            known_epoch: 0,
-            audit_fields: AuditFields::new(now, now, false),
-        };
-        profile(&connection).map_err(|error| invalid(error.to_string()))?;
-        let stored = connection.clone();
-        self.read(move |repository| repository.insert(&stored).map_err(storage_failed))
-            .await?;
-        self.0.events.try_publish(changed(&connection.id));
-        Ok(self.view(connection))
     }
 
     /// Changes the shown name. The connection does not notice.
@@ -413,6 +390,15 @@ impl RemoteConnections {
         } else {
             may_run = leftovers::end(&self.0.operations, &id).await?;
         }
+        self.remove(id, may_run).await
+    }
+
+    /// Removes the connection and its credential from this computer.
+    async fn remove(
+        &self,
+        id: RemoteConnectionId,
+        may_run: Vec<String>,
+    ) -> Result<DeleteRemoteConnectionResponse, BackendError> {
         let active = self.active(&id);
         // Whatever needs the server has to happen before this point: from here on nobody can log
         // in with the remembered credential any more.
@@ -457,12 +443,22 @@ impl RemoteConnections {
 
     /// Ends every connection in an orderly way before Ora exits. Remote commands keep running.
     pub async fn shut_down(&self) {
+        let mut closing = tokio::task::JoinSet::new();
+        // Nobody can add them any more, and only now their server can still be reached.
+        let drafts = self.lock_drafts().clone();
+        for id in &drafts {
+            let (connections, id) = (self.clone(), id.clone());
+            closing.spawn(async move {
+                if let Err(error) = connections.discard(&id).await {
+                    ora_warn!(connection_id = %id, error = %error, "a server that was not added was not removed");
+                }
+            });
+        }
         let active: Vec<_> = self
             .lock_active()
-            .drain()
+            .extract_if(|id, _| !drafts.contains(id))
             .map(|(_, active)| active)
             .collect();
-        let mut closing = tokio::task::JoinSet::new();
         for active in active {
             closing.spawn(async move { active.connection.disconnect().await });
         }

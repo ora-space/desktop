@@ -1,19 +1,36 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ContractsClient } from "@ora/contracts";
+import type {
+  ContractsClient,
+  ListRemoteConnectionsResponse,
+} from "@ora/contracts";
 import { useContractsClient } from "../../contracts-client-context";
 import {
   invalidateRemoteConnections,
   remoteConnectionKeys,
 } from "../data/remote-connections";
 
-/** Reads the one list of saved SSH connections; the host announces every change to it. */
-export function useRemoteConnections(enabled = true) {
+/** Reads the one list of SSH connections; the host announces every change to it. */
+function useConnectionList<Shown>(
+  select: (listed: ListRemoteConnectionsResponse) => Shown,
+  enabled = true,
+) {
   const client = useContractsClient();
   return useQuery({
     queryKey: remoteConnectionKeys.list,
-    queryFn: async () => (await client.remoteConnection.list({})).connections,
+    queryFn: () => client.remoteConnection.list({}),
+    select,
     enabled,
   });
+}
+
+/** The servers that were added. */
+export function useRemoteConnections(enabled = true) {
+  return useConnectionList(({ connections }) => connections, enabled);
+}
+
+/** The servers that are only being added, which nothing but their dialog and logins may show. */
+export function useRemoteConnectionDrafts() {
+  return useConnectionList(({ drafts }) => drafts);
 }
 
 /** Reads which projects and sessions use a connection. */

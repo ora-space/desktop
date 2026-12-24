@@ -235,5 +235,6 @@ async fn a_connection_is_deleted_uncleaned_only_if_asked_to() {
             may_run: vec!["make".to_owned()],
         }
     );
-    assert_eq!(case.connections.list().await.expect("list"), Vec::new());
+    let left = case.connections.list().await.expect("list");
+    assert_eq!(left.connections, Vec::new());
 }

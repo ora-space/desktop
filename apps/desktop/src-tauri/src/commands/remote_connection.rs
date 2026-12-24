@@ -3,7 +3,7 @@
 use ora_backend::{BackendError, RemoteConnections};
 use ora_contracts::{
     AnswerRemotePromptRequest, ChangeRemoteAddressRequest, ChangeRemoteAddressResponse,
-    CreateRemoteConnectionRequest, DeleteRemoteConnectionRequest, DeleteRemoteConnectionResponse,
+    DeleteRemoteConnectionRequest, DeleteRemoteConnectionResponse, DraftRemoteConnectionRequest,
     ForgetRemoteCredentialResponse, ListRemoteConnectionDependentsResponse,
     ListRemoteConnectionsRequest, ListRemoteConnectionsResponse, RemoteConnection,
     RemoteConnectionAccepted, RemoteConnectionRequest, RenameRemoteConnectionRequest,
@@ -41,17 +41,31 @@ remote_command!(
     ListRemoteConnectionsRequest,
     ListRemoteConnectionsResponse,
     "Lists the saved connections with their state and open question.",
-    |connections, _request| Ok(ListRemoteConnectionsResponse {
-        connections: connections.list().await?,
-    })
+    |connections, _request| connections.list().await
 );
 
 remote_command!(
-    create_remote_connection,
-    CreateRemoteConnectionRequest,
+    draft_remote_connection,
+    DraftRemoteConnectionRequest,
     RemoteConnection,
-    "Saves a connection without contacting the server.",
-    |connections, request| connections.create(request).await
+    "Starts to add a server without contacting it.",
+    |connections, request| connections.draft(request).await
+);
+
+remote_command!(
+    keep_remote_connection_draft,
+    RemoteConnectionRequest,
+    RemoteConnection,
+    "Adds the server a draft stands for.",
+    |connections, request| connections.keep_draft(&request.id).await
+);
+
+remote_command!(
+    discard_remote_connection_draft,
+    RemoteConnectionRequest,
+    RemoteConnectionAccepted,
+    "Takes a draft away, also from its server.",
+    |connections, request| accepted(connections.discard_draft(&request.id).await)
 );
 
 remote_command!(

@@ -120,6 +120,8 @@ pub struct RemoteConnection {
     pub credential: RemoteCredential,
     /// The largest takeover number the server's helper reported.
     pub known_epoch: u64,
+    /// Only being added: its login is tested, but nobody has decided to keep it yet.
+    pub is_draft: bool,
     pub audit_fields: AuditFields,
 }
 

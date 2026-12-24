@@ -10,8 +10,18 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Unary {
-        operation: "createRemoteConnection",
-        handler: "commands::remote_connection::create_remote_connection",
+        operation: "draftRemoteConnection",
+        handler: "commands::remote_connection::draft_remote_connection",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "keepRemoteConnectionDraft",
+        handler: "commands::remote_connection::keep_remote_connection_draft",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "discardRemoteConnectionDraft",
+        handler: "commands::remote_connection::discard_remote_connection_draft",
         permission: Permission::MainWebview,
     },
     Binding::Unary {

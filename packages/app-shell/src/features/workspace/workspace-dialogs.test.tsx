@@ -126,7 +126,7 @@ describe("WorkspaceDialogs for a project on a server", () => {
     addServerProject(state, "p1", "/data/app");
     const client = createTestClient({
       ...createFixtureHandlers(state),
-      listRemoteConnections: async () => ({ connections: [] }),
+      listRemoteConnections: async () => ({ connections: [], drafts: [] }),
       deleteProject: async ({ projectId }) => ({
         projectId,
         keptAgentDirectory,

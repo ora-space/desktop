@@ -210,7 +210,7 @@ pub struct RemoteConnection {
     pub notice: Option<RemoteCredentialNotice>,
 }
 
-/// Lists every saved connection in the order they were added.
+/// Lists the connections in the order they were added.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "remote-connection.ts")]
@@ -221,14 +221,20 @@ pub struct ListRemoteConnectionsRequest {}
 #[ts(export_to = "remote-connection.ts")]
 pub struct ListRemoteConnectionsResponse {
     pub connections: Vec<RemoteConnection>,
+    /// Servers that are only being added. They can be tested and ask questions like the others,
+    /// and are gone at the next start of Ora unless they were kept.
+    pub drafts: Vec<RemoteConnection>,
 }
 
-/// Saves a connection without contacting the server. An unusable address, user name or key path is
+/// Starts to add a server without contacting it. An unusable address, user name or key path is
 /// rejected as an invalid request.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "remote-connection.ts")]
-pub struct CreateRemoteConnectionRequest {
+pub struct DraftRemoteConnectionRequest {
+    /// The draft this one takes the place of, which is discarded. The server does not have to be
+    /// confirmed again if host and port stay the same.
+    pub replaces: Option<String>,
     pub name: String,
     pub host: String,
     pub port: Option<u16>,
@@ -476,7 +482,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RemoteConnection::export(config)?;
     ListRemoteConnectionsRequest::export(config)?;
     ListRemoteConnectionsResponse::export(config)?;
-    CreateRemoteConnectionRequest::export(config)?;
+    DraftRemoteConnectionRequest::export(config)?;
     RenameRemoteConnectionRequest::export(config)?;
     SetRemoteLoginRequest::export(config)?;
     SetRemoteLoginResponse::export(config)?;

@@ -51,8 +51,8 @@ pub(crate) fn open(backend: &Backend, data_directory: &Path) -> RemoteConnection
     // The secure store may ask the person to unlock it, which must not hold up the start.
     let leftovers = connections.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = leftovers.remove_leftover_credentials().await {
-            ora_warn!(error = %error, "unused SSH credentials were not looked for");
+        if let Err(error) = leftovers.remove_leftovers().await {
+            ora_warn!(error = %error, "leftovers of SSH connections were not looked for");
         }
     });
     connections

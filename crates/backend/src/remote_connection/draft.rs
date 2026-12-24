@@ -1,0 +1,153 @@
+//! Servers that are only being added. A draft is a connection like the others, so its test is the
+//! real login and the connection stays up once it is kept. Until then nobody decided to have it:
+//! leaving it takes everything away again, on the server as well.
+
+use std::collections::HashSet;
+use std::sync::{MutexGuard, PoisonError};
+
+use ora_application::Clock as _;
+use ora_contracts::DraftRemoteConnectionRequest;
+use ora_domain::{
+    AuditFields, RemoteAddress, RemoteConnection, RemoteConnectionId, RemoteCredential,
+    RemoteHostKey,
+};
+use ora_logging::ora_warn;
+use ora_remote::ConnectionState;
+use uuid::Uuid;
+
+use super::input::{checked_name, checked_program, invalid, stored_login};
+use super::records::profile;
+use super::{CHECK_LIMIT, RemoteConnections, changed, not_found, storage_failed};
+use crate::BackendError;
+
+impl RemoteConnections {
+    /// Starts to add a server, or starts over with what the person changed.
+    ///
+    /// The draft it replaces is discarded instead of changed, so each draft stands for one account
+    /// and logs in from the beginning. Only the confirmed key is taken over, and only for the very
+    /// same address: at another one, another machine may answer.
+    pub async fn draft(
+        &self,
+        request: DraftRemoteConnectionRequest,
+    ) -> Result<ora_contracts::RemoteConnection, BackendError> {
+        let now = self.0.clock.now_timestamp_millis();
+        let mut connection = RemoteConnection {
+            id: RemoteConnectionId::new(Uuid::new_v4().to_string()),
+            name: checked_name(&request.name)?,
+            address: RemoteAddress {
+                host: request.host.trim().to_owned(),
+                port: request.port,
+            },
+            user: request.user.trim().to_owned(),
+            login: stored_login(request.login),
+            ssh_program: checked_program(request.ssh_program),
+            host_key: RemoteHostKey::Unconfirmed,
+            credential: RemoteCredential::None,
+            known_epoch: 0,
+            is_draft: true,
+            audit_fields: AuditFields::new(now, now, false),
+        };
+        profile(&connection).map_err(|error| invalid(error.to_string()))?;
+        if let Some(replaced) = request.replaces {
+            let replaced = RemoteConnectionId::new(replaced);
+            if let Some(previous) = self.find_draft(&replaced).await?
+                && previous.address == connection.address
+            {
+                connection.host_key = previous.host_key;
+            }
+            self.discard(&replaced).await?;
+        }
+        // Before it is stored, so that it is never taken for one of an earlier run.
+        self.lock_drafts().insert(connection.id.clone());
+        let stored = connection.clone();
+        self.read(move |repository| repository.insert(&stored).map_err(storage_failed))
+            .await?;
+        self.0.events.try_publish(changed(&connection.id));
+        Ok(self.view(connection))
+    }
+
+    /// Makes the draft a saved connection, which stays logged in.
+    pub async fn keep_draft(
+        &self,
+        id: &str,
+    ) -> Result<ora_contracts::RemoteConnection, BackendError> {
+        let id = RemoteConnectionId::new(id);
+        self.find_draft(&id).await?.ok_or_else(not_found)?;
+        let (target, now) = (id.clone(), self.0.clock.now_timestamp_millis());
+        self.read(move |repository| repository.keep(&target, now).map_err(storage_failed))
+            .await?;
+        self.lock_drafts().remove(&id);
+        self.0.events.try_publish(changed(&id));
+        Ok(self.view(self.find(&id).await?))
+    }
+
+    /// Takes a draft away, whatever it is doing. One that is gone or was kept is left alone.
+    pub async fn discard_draft(&self, id: &str) -> Result<(), BackendError> {
+        self.discard(&RemoteConnectionId::new(id)).await
+    }
+
+    /// Removes the drafts an earlier run of Ora left behind. What they left on a server stays
+    /// there, since only their login could reach it.
+    pub(super) async fn remove_leftover_drafts(&self) -> Result<(), BackendError> {
+        let stored = self
+            .read(|repository| repository.list().map_err(storage_failed))
+            .await?;
+        for draft in stored.into_iter().filter(|stored| stored.is_draft) {
+            if !self.lock_drafts().contains(&draft.id) {
+                self.remove(draft.id, Vec::new()).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn discard(&self, id: &RemoteConnectionId) -> Result<(), BackendError> {
+        let Some(draft) = self.find_draft(id).await? else {
+            return Ok(());
+        };
+        self.leave_server(&draft).await;
+        self.remove(id.clone(), Vec::new()).await?;
+        self.lock_drafts().remove(id);
+        Ok(())
+    }
+
+    /// Removes what the login left on the server, which is possible only while it is up.
+    async fn leave_server(&self, draft: &RemoteConnection) {
+        let cleaned = tokio::time::timeout(CHECK_LIMIT, async {
+            let mut status = self.active(&draft.id).connection.subscribe();
+            // The server is being written to, so its answer tells whether anything is there.
+            let _ = status
+                .wait_for(|status| !matches!(status.state, ConnectionState::Preparing))
+                .await;
+            if self.link(&draft.id).is_some() {
+                self.0
+                    .operations
+                    .remove_from_server(&draft.id)
+                    .await
+                    .is_ok()
+            } else {
+                // A number is known only after a login.
+                matches!(self.find(&draft.id).await, Ok(draft) if draft.known_epoch == 0)
+            }
+        })
+        .await;
+        if !matches!(cleaned, Ok(true)) {
+            ora_warn!(connection_id = %draft.id, "a server that was not added keeps a record of the test");
+        }
+    }
+
+    /// The drafts of this run.
+    pub(super) fn lock_drafts(&self) -> MutexGuard<'_, HashSet<RemoteConnectionId>> {
+        self.0.drafts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn find_draft(
+        &self,
+        id: &RemoteConnectionId,
+    ) -> Result<Option<RemoteConnection>, BackendError> {
+        let id = id.clone();
+        let found = self
+            .read(move |repository| repository.find(&id).map_err(storage_failed))
+            .await?;
+        Ok(found.filter(|connection| connection.is_draft))
+    }
+}

@@ -29,7 +29,7 @@ pub enum DeleteRemoteConnection {
 }
 
 const SELECT: &str = "SELECT id, name, host, port, user_name, login_method, key_path, ssh_program,
-        host_confirmed, host_key, credential_state, known_epoch, created_at, updated_at, is_deleted
+        host_confirmed, host_key, credential_state, known_epoch, is_draft, created_at, updated_at, is_deleted
      FROM remote_connections";
 
 impl SqliteRemoteConnectionRepository {
@@ -38,7 +38,7 @@ impl SqliteRemoteConnectionRepository {
         Self { pool }
     }
 
-    /// Lists every connection in the order they were added.
+    /// Lists every connection in the order they were added, drafts included.
     pub fn list(&self) -> Result<Vec<RemoteConnection>, DatabaseError> {
         self.pool.with_connection(|connection| {
             let mut statement = connection.prepare(&format!(
@@ -70,8 +70,8 @@ impl SqliteRemoteConnectionRepository {
             database.execute(
                 "INSERT INTO remote_connections (id, name, host, port, user_name, login_method,
                     key_path, ssh_program, host_confirmed, host_key, credential_state,
-                    known_epoch, created_at, updated_at, is_deleted)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0)",
+                    known_epoch, is_draft, created_at, updated_at, is_deleted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0)",
                 params![
                     connection.id.as_ref(),
                     connection.name,
@@ -85,12 +85,18 @@ impl SqliteRemoteConnectionRepository {
                     host_key,
                     connection.credential.database_value(),
                     connection.known_epoch as i64,
+                    connection.is_draft,
                     connection.audit_fields.created_at,
                     connection.audit_fields.updated_at,
                 ],
             )?;
             Ok(())
         })
+    }
+
+    /// Makes a draft a saved connection.
+    pub fn keep(&self, id: &RemoteConnectionId, now: i64) -> Result<(), DatabaseError> {
+        self.update(id, now, "is_draft = ?3", params![false])
     }
 
     /// Changes the shown name.
@@ -370,6 +376,7 @@ fn map_row(row: &Row<'_>) -> Result<RemoteConnection, DatabaseError> {
             &row.get::<_, String>("credential_state")?,
         )?,
         known_epoch: row.get::<_, i64>("known_epoch")?.unsigned_abs(),
+        is_draft: row.get("is_draft")?,
         audit_fields: AuditFields::new(
             row.get("created_at")?,
             row.get("updated_at")?,

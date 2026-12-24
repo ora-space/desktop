@@ -325,7 +325,8 @@ describe("choosing the server", () => {
       state,
       { kind: "remoteProject", from: "addServer" },
       {
-        createRemoteConnection: async () => {
+        draftRemoteConnection: async () => added,
+        keepRemoteConnectionDraft: async () => {
           state.remote.connections = [added];
           return added;
         },
@@ -356,6 +357,7 @@ describe("choosing the server", () => {
     await user.click(screen.getByRole("button", { name: "取消" }));
 
     await waitFor(() => expect(state.remote.connections).toEqual([]));
+    expect(state.remote.calls).toContain("delete new and clean");
     expect(onClose).toHaveBeenCalledOnce();
     expect(state.projects).toEqual([]);
   });

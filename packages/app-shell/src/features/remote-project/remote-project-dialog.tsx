@@ -52,9 +52,11 @@ export function RemoteProjectDialog({
         }
       : { kind: dialog.from },
   );
-  const remove = useRemoteConnectionAction((client, id: string) =>
-    client.delete({ id, cleanServer: false }),
-  );
+  // The server was only just added, so nothing of it should stay, there as well as here.
+  const remove = useRemoteConnectionAction(async (client, id: string) => {
+    const { kind } = await client.delete({ id, cleanServer: true });
+    if (kind === "notCleaned") await client.delete({ id, cleanServer: false });
+  });
 
   // With no server to choose from, the first step is adding one.
   if (step.kind === "chooseServer" && connections?.length === 0)

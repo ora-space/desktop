@@ -37,8 +37,23 @@ fn connection(id: &str) -> RemoteConnection {
         host_key: RemoteHostKey::Unconfirmed,
         credential: RemoteCredential::None,
         known_epoch: 0,
+        is_draft: false,
         audit_fields: AuditFields::new(1, 1, false),
     }
+}
+
+/// What is only being added is told apart until it is kept.
+#[test]
+fn a_draft_becomes_a_saved_connection() {
+    let repository = SqliteRemoteConnectionRepository::new(pool());
+    let mut expected = connection("c1");
+    expected.is_draft = true;
+    repository.insert(&expected).expect("insert");
+    assert_eq!(repository.list().expect("list"), vec![expected.clone()]);
+    repository.keep(&expected.id, 2).expect("keep");
+    expected.is_draft = false;
+    expected.audit_fields.updated_at = 2;
+    assert_eq!(repository.list().expect("list"), vec![expected]);
 }
 
 /// Every change survives a round trip and leaves the other columns alone.

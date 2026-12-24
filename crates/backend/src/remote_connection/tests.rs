@@ -4,17 +4,18 @@ use std::sync::atomic::Ordering;
 use ora_application::ProjectRepository as _;
 use ora_contracts::{
     AnswerRemotePromptRequest, AppEvent, ChangeRemoteAddressRequest, ChangeRemoteAddressResponse,
-    CreateRemoteConnectionRequest, DeleteRemoteConnectionRequest, DeleteRemoteConnectionResponse,
-    RemoteConnectionDependent, RemoteConnectionState, RemoteConnectionStep, RemoteFailureReason,
-    RemoteLoginMethod, RemotePromptAnswer, RemotePromptKind, RemoteTestOutcome,
-    SetRemoteLoginRequest,
+    DeleteRemoteConnectionRequest, DeleteRemoteConnectionResponse, DraftRemoteConnectionRequest,
+    ListRemoteConnectionsResponse, RemoteConnection, RemoteConnectionDependent,
+    RemoteConnectionState, RemoteConnectionStep, RemoteFailureReason, RemoteLoginMethod,
+    RemotePromptAnswer, RemotePromptKind, RemoteTestOutcome, SetRemoteLoginRequest,
 };
 use ora_db::{
     DatabaseBootstrapper, DatabaseLocation, RepositoryPool, SqliteProjectRepository,
     SqliteRemoteConnectionRepository, default_migration_catalog,
 };
 use ora_domain::{
-    AuditFields, Project, ProjectId, RemoteConnectionId, RemoteCredential, WorkspaceLocation,
+    AuditFields, Project, ProjectId, RemoteConnectionId, RemoteCredential, RemoteHostKey,
+    WorkspaceLocation,
 };
 use ora_remote::{
     Answer, Answers as _, AskpassProgram, ConnectionState, ConnectionStatus, HelperPackages,
@@ -70,11 +71,37 @@ impl Fixture {
     }
 
     async fn create(&self) -> String {
-        self.connections
-            .create(request("build.invalid", RemoteLoginMethod::Password))
+        let draft = self
+            .connections
+            .draft(request("build.invalid", RemoteLoginMethod::Password))
             .await
-            .expect("create")
-            .id
+            .expect("draft");
+        let kept = self.connections.keep_draft(&draft.id).await;
+        kept.expect("keep").id
+    }
+
+    /// Pretends that the person has confirmed whose server it is.
+    fn confirm(&self, id: &str) {
+        SqliteRemoteConnectionRepository::new(self.pool.clone())
+            .confirm_host_key(&RemoteConnectionId::new(id), "ssh-ed25519 AAAA", 1)
+            .expect("confirm");
+    }
+
+    fn host_key(&self, id: &str) -> RemoteHostKey {
+        SqliteRemoteConnectionRepository::new(self.pool.clone())
+            .find(&RemoteConnectionId::new(id))
+            .expect("read")
+            .expect("connection")
+            .host_key
+    }
+
+    /// The saved connections and those being added.
+    async fn listed(&self) -> (Vec<RemoteConnection>, Vec<RemoteConnection>) {
+        let ListRemoteConnectionsResponse {
+            connections,
+            drafts,
+        } = self.connections.list().await.expect("list");
+        (connections, drafts)
     }
 
     /// Pretends that a login has remembered its password.
@@ -98,8 +125,9 @@ impl Fixture {
     }
 }
 
-fn request(host: &str, login: RemoteLoginMethod) -> CreateRemoteConnectionRequest {
-    CreateRemoteConnectionRequest {
+fn request(host: &str, login: RemoteLoginMethod) -> DraftRemoteConnectionRequest {
+    DraftRemoteConnectionRequest {
+        replaces: None,
         name: " Build ".to_owned(),
         host: host.to_owned(),
         port: None,
@@ -116,17 +144,14 @@ async fn saves_only_what_a_login_could_use() {
     assert!(matches!(events.recv().await, Some(Ok(AppEvent::Ready))));
     let created = fixture
         .connections
-        .create(request("build.invalid", RemoteLoginMethod::AutomaticKey))
+        .draft(request("build.invalid", RemoteLoginMethod::AutomaticKey))
         .await
         .expect("create");
     assert_eq!(
         (created.name.as_str(), &created.ssh_program, &created.state),
         ("Build", &None, &RemoteConnectionState::Disconnected)
     );
-    assert_eq!(
-        fixture.connections.list().await.expect("list"),
-        vec![created.clone()]
-    );
+    assert_eq!(fixture.listed().await, (vec![], vec![created.clone()]));
     assert!(matches!(
         events.recv().await,
         Some(Ok(AppEvent::RemoteConnectionChanged { connection_id })) if connection_id == created.id
@@ -145,7 +170,7 @@ async fn saves_only_what_a_login_could_use() {
         assert!(
             fixture
                 .connections
-                .create(request(host, login))
+                .draft(request(host, login))
                 .await
                 .is_err()
         );
@@ -153,7 +178,7 @@ async fn saves_only_what_a_login_could_use() {
     // A home directory may be written the short way.
     let key = fixture
         .connections
-        .create(request(
+        .draft(request(
             "build",
             RemoteLoginMethod::KeyFile {
                 path: "~/.ssh/id".to_owned(),
@@ -165,6 +190,109 @@ async fn saves_only_what_a_login_could_use() {
         panic!("key file");
     };
     assert!(std::path::Path::new(&path).is_absolute(), "{path}");
+}
+
+/// A server is confirmed once per address: a corrected password or user name does not ask again,
+/// another host or port always does.
+#[tokio::test]
+async fn a_draft_takes_over_the_confirmed_server_only_for_the_same_address() {
+    let fixture = Fixture::new();
+    let first = fixture
+        .connections
+        .draft(request("build.invalid", RemoteLoginMethod::Password))
+        .await
+        .expect("draft");
+    fixture.confirm(&first.id);
+    let confirmed = fixture.host_key(&first.id);
+    let mut previous = first.id;
+    for (host, port, user, is_taken_over) in [
+        ("build.invalid", None, "alice", true),
+        ("build.invalid", None, "bob", true),
+        ("build.invalid", Some(22), "bob", false),
+        ("other.invalid", Some(22), "bob", false),
+    ] {
+        fixture.confirm(&previous);
+        fixture.remember(&previous);
+        let draft = fixture
+            .connections
+            .draft(DraftRemoteConnectionRequest {
+                replaces: Some(previous.clone()),
+                port,
+                user: user.to_owned(),
+                ..request(host, RemoteLoginMethod::Password)
+            })
+            .await
+            .expect("draft");
+        let expected = if is_taken_over {
+            confirmed.clone()
+        } else {
+            RemoteHostKey::Unconfirmed
+        };
+        assert_eq!(
+            fixture.host_key(&draft.id),
+            expected,
+            "{user}@{host}:{port:?}"
+        );
+        // Only the new one is left, without the password of the previous one.
+        assert!(!draft.credential_saved && !fixture.is_stored(&previous));
+        assert_eq!(fixture.listed().await, (vec![], vec![draft.clone()]));
+        previous = draft.id;
+    }
+}
+
+/// Input that is refused changes nothing, and a saved connection is no draft.
+#[tokio::test]
+async fn only_drafts_are_replaced_and_discarded() {
+    let fixture = Fixture::new();
+    let saved = fixture.create().await;
+    let connections = &fixture.connections;
+    let replacing = |id: &str, host: &str| DraftRemoteConnectionRequest {
+        replaces: Some(id.to_owned()),
+        ..request(host, RemoteLoginMethod::Password)
+    };
+    fixture.confirm(&saved);
+    connections.discard_draft(&saved).await.expect("no draft");
+    assert!(connections.keep_draft(&saved).await.is_err());
+    let draft = connections
+        .draft(replacing(&saved, "build.invalid"))
+        .await
+        .expect("draft");
+    assert_eq!(fixture.host_key(&draft.id), RemoteHostKey::Unconfirmed);
+    assert!(
+        connections
+            .draft(replacing(&draft.id, "a b"))
+            .await
+            .is_err()
+    );
+    let (listed, drafts) = fixture.listed().await;
+    assert_eq!((listed.len(), drafts), (1, vec![draft.clone()]));
+
+    connections.discard_draft(&draft.id).await.expect("discard");
+    connections.discard_draft(&draft.id).await.expect("again");
+    let (listed, drafts) = fixture.listed().await;
+    assert_eq!((listed.len(), drafts), (1, vec![]));
+}
+
+/// What was being added when Ora ended is gone at the next start; what is being added since stays.
+#[tokio::test]
+async fn drafts_of_an_earlier_run_are_removed() {
+    let fixture = Fixture::new();
+    let saved = fixture.create().await;
+    let draft = || request("new.invalid", RemoteLoginMethod::Password);
+    let left = fixture.connections.draft(draft()).await.expect("draft");
+    fixture.remember(&left.id);
+
+    let restarted = open(&fixture.pool, &fixture.store, &fixture.events);
+    let new = restarted.draft(draft()).await.expect("draft");
+    restarted.remove_leftovers().await.expect("clean up");
+    let (listed, drafts) = fixture.listed().await;
+    assert_eq!((listed[0].id.as_str(), listed.len()), (saved.as_str(), 1));
+    assert_eq!(drafts, vec![new]);
+    assert!(!fixture.is_stored(&left.id));
+
+    // An orderly end leaves none.
+    restarted.shut_down().await;
+    assert_eq!(fixture.listed().await.1, vec![]);
 }
 
 /// Trouble with the stored connections must not keep Ora from starting.
@@ -348,17 +476,14 @@ async fn deleting_leaves_no_secret_behind() {
             may_run: Vec::new(),
         }
     );
-    assert_eq!(fixture.connections.list().await.expect("list"), vec![]);
+    assert_eq!(fixture.listed().await, (vec![], vec![]));
     assert!(fixture.is_stored(&second));
     fixture
         .store
         .refuses_deletion
         .store(false, Ordering::Relaxed);
     let restarted = open(&fixture.pool, &fixture.store, &fixture.events);
-    restarted
-        .remove_leftover_credentials()
-        .await
-        .expect("clean up");
+    restarted.remove_leftovers().await.expect("clean up");
     assert!(!fixture.is_stored(&second));
 }
 

@@ -146,7 +146,7 @@ impl RemoteAgents {
             return;
         };
         let mut sessions = Vec::new();
-        for connection in all {
+        for connection in all.connections {
             let id = RemoteConnectionId::new(connection.id);
             match connections.operations().unfinished(&id).await {
                 Ok(running) => sessions.extend(running.into_iter().filter_map(|run| run.session)),

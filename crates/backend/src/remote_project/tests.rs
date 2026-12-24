@@ -11,7 +11,7 @@ use crate::workspace::{
 };
 use crate::{Backend, CredentialStore, CredentialStoreError};
 use ora_contracts::{
-    CreateRemoteConnectionRequest, CreateRemoteProjectRequest, DeleteProjectRequest,
+    CreateRemoteProjectRequest, DeleteProjectRequest, DraftRemoteConnectionRequest,
     EmptyErrorParams, ListProjectsRequest, ListWorkspaceDirectoryResponse, ListWorkspacesRequest,
     PublicError, RemoteLoginMethod, SearchWorkspaceResponse, WorkspaceDirectory, WorkspaceEntry,
     WorkspaceEntryKind, WorkspaceEntryProblem, WorkspaceSearchKind, WorkspaceSearchResult,
@@ -155,7 +155,8 @@ impl Fixture {
             timing: Timing::default(),
         });
         let connection_id = connections
-            .create(CreateRemoteConnectionRequest {
+            .draft(DraftRemoteConnectionRequest {
+                replaces: None,
                 name: "Build".to_owned(),
                 host: "build.invalid".to_owned(),
                 port: None,

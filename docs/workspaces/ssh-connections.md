@@ -65,6 +65,19 @@ goes on, because it may belong to a connection that is being restored.
 The backend publishes `AppEvent::RemoteConnectionChanged` whenever the state, the open question or
 the stored connection changes. The interface then reads the list again.
 
+## Adding a server
+
+The dialog tests a draft, a connection that is stored with `is_draft` and listed apart from the saved
+ones. The rules are in `remote_connection/draft.rs`:
+
+- Testing again replaces the draft, so every test logs in from the beginning. The confirmed host key
+  is taken over only while host and port stay the same; otherwise the fingerprint is asked for again.
+- "Save" keeps the draft, which stays logged in.
+- Leaving the dialog discards it together with its credential. If it is logged in, what the login left
+  on the server is removed first. Ora also does that when it exits.
+- Drafts left behind by a crash are removed at the next start. Their record on the server stays there,
+  because only their login could reach it.
+
 ## Changing and deleting
 
 - A new address is stored only after the server there showed the confirmed host key. Otherwise the

@@ -57,6 +57,7 @@ impl Fixture {
                 host_key: RemoteHostKey::Confirmed(KEY.to_owned()),
                 credential: RemoteCredential::None,
                 known_epoch: 0,
+                is_draft: false,
                 audit_fields: AuditFields::new(1, 1, false),
             })
             .expect("insert");

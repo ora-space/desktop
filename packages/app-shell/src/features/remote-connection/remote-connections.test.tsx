@@ -97,6 +97,7 @@ function connectionOf(changes: Partial<RemoteConnection>): RemoteConnection {
 function createHost(initial: RemoteConnection[]) {
   const host = {
     connections: initial,
+    drafts: [] as RemoteConnection[],
     dependents: [] as RemoteConnectionDependent[],
     reports: [] as TestRemoteConnectionResponse[],
     calls: [] as string[],
@@ -117,12 +118,29 @@ function createHost(initial: RemoteConnection[]) {
     return {};
   };
   const handlers: TestHandlers = {
-    listRemoteConnections: async () => ({ connections: host.connections }),
-    createRemoteConnection: async (request) => {
+    listRemoteConnections: async () => ({
+      connections: host.connections,
+      drafts: host.drafts,
+    }),
+    draftRemoteConnection: async ({ replaces, ...request }) => {
       created += 1;
-      const connection = connectionOf({ ...request, id: `new-${created}` });
-      host.connections = [...host.connections, connection];
-      return connection;
+      const draft = connectionOf({ ...request, id: `new-${created}` });
+      if (replaces !== null) host.calls.push(`replace ${replaces}`);
+      host.drafts = [draft];
+      return draft;
+    },
+    keepRemoteConnectionDraft: async ({ id }) => {
+      host.calls.push(`keep ${id}`);
+      const [draft] = host.drafts;
+      if (draft?.id !== id) throw new Error(`no draft ${id}`);
+      host.connections = [...host.connections, draft];
+      host.drafts = [];
+      return draft;
+    },
+    discardRemoteConnectionDraft: async ({ id }) => {
+      host.calls.push(`discard ${id}`);
+      host.drafts = host.drafts.filter((draft) => draft.id !== id);
+      return {};
     },
     testRemoteConnection: async ({ id }) => {
       host.calls.push(`test ${id}`);
@@ -164,11 +182,12 @@ function createHost(initial: RemoteConnection[]) {
     disconnectRemote: record("disconnect"),
     answerRemotePrompt: async (request) => {
       host.answers.push(request);
-      host.connections = host.connections.map((connection) =>
+      const answered = (connection: RemoteConnection) =>
         connection.id === request.connectionId
           ? { ...connection, prompt: null }
-          : connection,
-      );
+          : connection;
+      host.connections = host.connections.map(answered);
+      host.drafts = host.drafts.map(answered);
       return {};
     },
   };
@@ -223,7 +242,13 @@ it("saves a server only after its test passed", async () => {
   await user.click(within(dialog).getByRole("button", { name: "保存" }));
 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(host.calls).toEqual(["test new-1", "delete new-1", "test new-2"]);
+  // The host is told what is replaced, so it can clean up and knows the server already.
+  expect(host.calls).toEqual([
+    "test new-1",
+    "replace new-1",
+    "test new-2",
+    "keep new-2",
+  ]);
   expect(
     host.connections.map(({ id, name, port }) => ({ id, name, port })),
   ).toEqual([{ id: "new-2", name: "gpu.example", port: 2222 }]);
@@ -256,9 +281,12 @@ it("leaves nothing behind when a tested server is not saved", async () => {
   const dialog = await fillNewServer(user);
   await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
   await within(dialog).findByRole("button", { name: "保存" });
+  // It is no server of the list while it is only being added.
+  expect(screen.getByText("还没有添加服务器。")).toBeInTheDocument();
   await user.click(within(dialog).getByRole("button", { name: "取消" }));
-  await waitFor(() => expect(host.connections).toEqual([]));
-  await screen.findByText("还没有添加服务器。");
+  await waitFor(() => expect(host.drafts).toEqual([]));
+  expect(host.calls).toEqual(["test new-1", "discard new-1"]);
+  expect(host.connections).toEqual([]);
 });
 
 it("points to the connection that already exists", async () => {
@@ -317,11 +345,10 @@ function askForPassword(
 ) {
   host.asks = async (id) => {
     const answered = host.answers.length + 1;
-    host.connections = host.connections.map((connection) =>
-      connection.id === id
-        ? { ...connection, prompt: { ...PASSWORD_PROMPT, id: `ask-${id}` } }
-        : connection,
-    );
+    host.drafts = host.drafts.map((draft) => ({
+      ...draft,
+      prompt: { ...PASSWORD_PROMPT, id: `ask-${id}` },
+    }));
     await queryClient.invalidateQueries({
       queryKey: remoteConnectionKeys.list,
     });
