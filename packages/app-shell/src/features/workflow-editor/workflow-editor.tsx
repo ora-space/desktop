@@ -3181,8 +3181,9 @@ function WorkflowEditorContent({
           return repaired.graph;
         const layout = raw as StageLayout;
         const byNode = { ...layout.byNode };
+        const remaining = new Set(repaired.graph.nodes.map((node) => node.id));
         for (const node of current.nodes)
-          if (removedNodeIds.has(node.id)) delete byNode[node.id];
+          if (!remaining.has(node.id)) delete byNode[node.id];
         return { ...repaired.graph, stageLayout: { ...layout, byNode } };
       },
       { persist: persistable },
