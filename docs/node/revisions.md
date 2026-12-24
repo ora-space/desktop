@@ -90,8 +90,22 @@ Transient Git Server failures get three attempts with 5 and 30 second pauses; 40
 answers except 429, and refused ref updates are not retried and fail as `push_rejected`. Each push attempt may run 30 minutes, independent of `network_timeout_ms`, and
 aborts below 1 KiB/s for a minute. Pushes ask Git for progress and are also ended when Git emits
 none for a minute, matching `http.lowSpeedTime`, so a stalled helper pipe fails within that window
-instead of waiting for the attempt limit. Cloud verifies the delivery ref and the history outside
-its transaction before registering the Revision.
+instead of waiting for the attempt limit. The ref lookup after a stale Workspace fast-forward
+reuses the same window, so a silent answer there is bounded too. Cloud verifies the delivery ref
+and the history outside its transaction before registering the Revision.
+
+Known limit: Git can spend a long time compressing large files without printing progress. On a
+loaded machine, pushing two 400 MB files stayed silent for 57 seconds, close to the 60-second
+window; a false stall is retried, and the same compression stall usually repeats, ending the
+delivery as `push_failed`. Pushing with `core.bigFileThreshold=16m` was evaluated and not adopted:
+in local measurement it cut the longest silence when pushing two new 400 MB files from 19.2 s to
+9.0 s, but after appending 1 MiB to a 400 MB file it sent 401 MiB instead of the 1.02 MiB delta
+the default produced. The window therefore stays fixed at 60 seconds to match
+`http.lowSpeedTime`. The delivery ref push and the Workspace fast-forward each have their own
+30-minute attempt budget, so if both run to their limits in theory the whole delivery can take
+about 181 minutes, beyond Cloud's two-hour abandonment window; this is pre-existing behavior, and
+the fast-forward normally sends no objects because the delivery ref push already uploaded the
+commit.
 
 The terminal `revision_result` (sequence 1) is replayed until acknowledged; the frozen files are removed
 once it is durable and leftovers are swept at the next start. Shutdown, Controller disconnection and
