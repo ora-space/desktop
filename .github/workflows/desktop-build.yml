@@ -8,6 +8,9 @@
 #   `tag` to also create a draft GitHub Release.
 # - push of a `v*` tag: equivalent to release=true with the pushed tag.
 #
+# A stable release builds nothing unless scripts/release-checks.ts accepts the
+# commit; see docs/development/releasing.md.
+#
 # Bundle targets come from tauri.conf.json (`nsis`, `appimage`, `deb`); on
 # each OS the Tauri bundler only produces the targets valid for that platform.
 # Both platforms build the same commit in parallel and the
@@ -40,7 +43,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Runs under the same condition as the release job, so nothing can be
+  # published unchecked. Builds that publish nothing skip it.
+  release-check:
+    if: inputs.release || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    steps:
+      # The rules compare the whole history and every stable tag.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version-file: .deno-version
+      - name: Check that this commit may be released
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: deno run -A scripts/release.ts check-release "$RELEASE_TAG" origin/main
+
   bundle:
+    needs: release-check
+    # A skipped check belongs to a build that publishes nothing.
+    if: ${{ !cancelled() && (needs.release-check.result == 'success' || needs.release-check.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -125,8 +150,9 @@ jobs:
             target/release/bundle/deb/*.deb
 
   release:
-    needs: bundle
-    if: inputs.release || startsWith(github.ref, 'refs/tags/v')
+    needs: [release-check, bundle]
+    # The default success() also counts the skipped ancestors of other runs.
+    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.bundle.result == 'success' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -137,13 +163,6 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version-file: .deno-version
-      # Manual dispatch with release=true must name the tag explicitly; tag
-      # pushes carry it in the ref.
-      - name: Validate release tag input
-        if: github.event_name == 'workflow_dispatch' && inputs.tag == ''
-        run: |
-          echo "::error::release=true requires the 'tag' input (e.g. v0.1.0)"
-          exit 1
       - uses: actions/download-artifact@v7
         with:
           path: bundles
@@ -165,9 +184,19 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: deno run -A scripts/create-desktop-update-manifest.ts bundles
+      # Prereleases get an empty file, which leaves the text empty as before.
+      - name: Write the Release text from the notes
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: deno run -A scripts/release.ts body "$RELEASE_TAG" > "$RUNNER_TEMP/release-body.md"
       # Draft on purpose: releases get a manual check before publish.
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
+          # A tag that does not exist yet is created on publishing; without this
+          # it would land on whatever main is by then, not on the built commit.
+          target_commitish: ${{ github.sha }}
+          body_path: ${{ runner.temp }}/release-body.md
           draft: true
           files: bundles/**
