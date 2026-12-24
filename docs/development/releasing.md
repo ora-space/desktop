@@ -85,7 +85,8 @@ git push upstream v<version>
 
 The tag starts the `desktop-build` workflow. It repeats the check of step 4 and builds nothing if that fails;
 otherwise it builds Windows and Linux and creates a draft Release. Fix the cause of a failure; do not work
-around a failed check. If you give up on a version that was never published, delete its tag, or the next
+around a failed check. Running the workflow by hand with `release` checked needs the same approval: it creates
+the tag at the built commit when the tag does not exist yet. If you give up on a version that was never published, delete its tag, or the next
 release will require its notes. Never move or reuse the tag of a
 published version.
 
@@ -102,7 +103,8 @@ published version.
   the app does not see a draft.
 - The Release text shows the Chinese and English notes. The workflow writes it from
   `release-notes/<version>.json` when it creates the draft; correct a mistake there, not in the draft. A rerun
-  replaces the packages but never the text, and refuses a draft of another commit; delete that draft first.
+  replaces the packages but never the text, and refuses a draft of another commit. Check that the tag points at the commit you want
+  before you delete that draft.
 
 ## 7. Publish
 

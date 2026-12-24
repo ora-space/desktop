@@ -15,6 +15,7 @@ import {
   compareStableVersions,
   readReleaseNotes,
   RELEASE_NOTES_DIRECTORY,
+  requireCommittedReleaseNotes,
 } from "./release-notes.ts";
 
 /** The first version whose notes had to exist before its release. */
@@ -143,6 +144,8 @@ export async function checkRelease(
     );
   }
 
+  // The rules are about the commit, so files that only exist locally must not make it pass.
+  await requireCommittedReleaseNotes(root);
   const notes = await readReleaseNotes(root);
   const noted = new Set(notes.map((note) => note.version));
   requireNone(

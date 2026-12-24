@@ -27,24 +27,56 @@ function runIn(root: string): Run {
   };
 }
 
-/** Throws if the tag exists on the remote and does not point at the built commit. */
-export async function requireRemoteTagAt(
+/** Returns the commit that a tag points at on the remote, or undefined when there is no such tag. */
+export async function remoteTagCommit(
   run: Run,
   tag: string,
-  commit: string,
-): Promise<void> {
+): Promise<string | undefined> {
   const ref = `refs/tags/${tag}`;
   const refs = (await run("git", ["ls-remote", "origin", ref, `${ref}^{}`]))
     .split("\n")
     .filter(Boolean)
     .map((line) => line.split("\t"));
   // An annotated tag is listed twice; the peeled line names the commit.
-  const found = refs.find(([, name]) => name.endsWith("^{}")) ?? refs[0];
-  if (found !== undefined && found[0] !== commit) {
+  return (refs.find(([, name]) => name.endsWith("^{}")) ?? refs[0])?.[0];
+}
+
+/** Throws if a tag points at another commit than the one that was built. */
+function requireBuiltCommit(
+  tag: string,
+  tagged: string | undefined,
+  commit: string,
+): void {
+  if (tagged !== undefined && tagged !== commit) {
     throw new Error(
-      `${tag} now points at ${found[0]}, but the packages were built from ${commit}`,
+      `${tag} points at ${tagged}, but the packages were built from ${commit}`,
     );
   }
+}
+
+/**
+ * Makes sure that the tag exists and points at the built commit. GitHub would create a missing tag only on
+ * publishing, and until then anyone could push it elsewhere without the draft noticing. Creating a ref
+ * fails when it exists, so of two that race for the name only one wins.
+ */
+async function bindTag(run: Run, tag: string, commit: string): Promise<void> {
+  let tagged = await remoteTagCommit(run, tag);
+  if (tagged === undefined) {
+    const fields = ["-f", `ref=refs/tags/${tag}`, "-f", `sha=${commit}`];
+    try {
+      await run("gh", ["api", "repos/{owner}/{repo}/git/refs", ...fields]);
+      return;
+    } catch (cause) {
+      tagged = await remoteTagCommit(run, tag);
+      if (tagged === undefined) {
+        throw new Error(
+          `Could not create ${tag} at ${commit}; push the tag and run again`,
+          { cause },
+        );
+      }
+    }
+  }
+  requireBuiltCommit(tag, tagged, commit);
 }
 
 interface ExistingRelease {
@@ -110,17 +142,25 @@ export async function saveDraft({
   const version = stableVersionOfTag(tag);
   const files = await filesBelow(path.resolve(root, directory));
   if (files.length === 0) throw new Error(`${directory} has no packages`);
+  // Prereleases have no text of their own. Read before the first write, because it may be refused.
+  const body =
+    version === undefined
+      ? ""
+      : releaseBodyOf(await readReleaseNotes(root), version);
   const existing = await findRelease(run, tag);
 
+  // The text and packages of a draft belong to its commit, and a failed upload would leave a mix of both.
+  if (existing?.draft && existing.target !== commit) {
+    // Reported first, since deleting the draft would not help while the tag belongs to its commit.
+    requireBuiltCommit(tag, await remoteTagCommit(run, tag), commit);
+    throw new Error(
+      `The draft Release of ${tag} was created for ${existing.target}, but this run built ${commit}; delete the draft and run again`,
+    );
+  }
+  await bindTag(run, tag, commit);
+
   if (existing === undefined) {
-    // Prereleases have no text of their own.
-    const body =
-      version === undefined
-        ? ""
-        : releaseBodyOf(await readReleaseNotes(root), version);
-    // The build takes long enough for someone to push the tag at another commit.
-    await requireRemoteTagAt(run, tag, commit);
-    // Without a target, publishing would create a missing tag on whatever main is by then.
+    // The target is recorded so that a rerun can tell which commit the draft belongs to.
     const target = ["--target", commit];
     await run(
       "gh",
@@ -132,14 +172,6 @@ export async function saveDraft({
     console.log(`Created the draft Release of ${tag}`);
     return;
   }
-
-  // Its text and packages belong to that commit, and a failed upload would leave a mix of both.
-  if (existing.draft && existing.target !== commit) {
-    throw new Error(
-      `The draft Release of ${tag} was created for ${existing.target}, but this run built ${commit}; delete the draft and run again`,
-    );
-  }
-  await requireRemoteTagAt(run, tag, commit);
   await run("gh", ["release", "upload", tag, "--clobber", "--", ...files]);
   console.log(
     `Replaced the packages of the existing Release of ${tag}. Its text was kept.`,

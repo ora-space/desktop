@@ -89,7 +89,7 @@ Packaging without `--tag` skips these checks.
   `v0.10.0-rc.1`.
 
 Both also refuse notes whose Release text would exceed the 125,000 characters that GitHub accepts. Before the
-packages are saved in the draft, the tag is compared with the built commit once more.
+packages are saved in the draft, the tag must point at the built commit; a missing tag is created there.
 
 ## Display
 

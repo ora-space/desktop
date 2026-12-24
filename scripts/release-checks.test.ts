@@ -347,6 +347,20 @@ Deno.test(
   },
 );
 
+Deno.test("uncommitted notes do not make a release pass", async () => {
+  await withHistory(async (repository) => {
+    await repository.git("switch", "--quiet", "main");
+    await Deno.writeTextFile(
+      path.join(repository.root, "release-notes/0.10.0.json"),
+      JSON.stringify(releaseNote("0.10.0")),
+    );
+    await assert.rejects(
+      release(repository),
+      /differs from the checked-out commit/,
+    );
+  });
+});
+
 Deno.test(
   "a shallow clone is rejected instead of passing a short range",
   async () => {
