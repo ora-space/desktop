@@ -44,7 +44,9 @@ export const remoteConnectionTranslations = {
     "remote.state.reconnecting": "正在重连",
     "remote.state.loginRequired": "需要登录",
     "remote.state.failed": "连接失败",
-    "remote.temporary": "这是暂时的，可以稍后重试。",
+    "remote.next.reconnecting": "Ora 正在自动重连，不用操作。",
+    "remote.next.retry": "这是暂时的，可以点“重试”再连一次。",
+    "remote.next.later": "这是暂时的，可以稍后重试。",
 
     "remote.action.connect": "连接",
     "remote.action.login": "登录",
@@ -245,7 +247,10 @@ export const remoteConnectionTranslations = {
     "remote.state.reconnecting": "Reconnecting",
     "remote.state.loginRequired": "Login required",
     "remote.state.failed": "Connection failed",
-    "remote.temporary": "This is temporary. Try again later.",
+    "remote.next.reconnecting":
+      "Ora is reconnecting automatically. There is nothing to do.",
+    "remote.next.retry": "This is temporary. Choose Retry to connect again.",
+    "remote.next.later": "This is temporary. Try again later.",
 
     "remote.action.connect": "Connect",
     "remote.action.login": "Log in",

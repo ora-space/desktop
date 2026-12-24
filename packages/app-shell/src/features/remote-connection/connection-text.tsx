@@ -36,14 +36,39 @@ export function ConnectionStateLabel({
   );
 }
 
+/** What comes next, where the reason alone does not say it. */
+function nextStep(
+  { temporary }: RemoteConnectionFailure,
+  state: RemoteConnectionState | null,
+) {
+  switch (state?.kind) {
+    case "reconnecting":
+      return "remote.next.reconnecting";
+    case "loginRequired":
+      // Every reason that leads here asks for the login itself.
+      return null;
+    default:
+      if (!temporary) return null;
+      return state === null ? "remote.next.later" : "remote.next.retry";
+  }
+}
+
 /** What went wrong and what helps; the technical text stays folded away. */
-export function FailureText({ failure }: { failure: RemoteConnectionFailure }) {
+export function FailureText({
+  failure,
+  state,
+}: {
+  failure: RemoteConnectionFailure;
+  /** Where the failure left the connection; null for an attempt that only had to be tried. */
+  state: RemoteConnectionState | null;
+}) {
   const { t } = useTranslation();
+  const next = nextStep(failure, state);
   return (
     <div className="space-y-1 text-xs leading-5">
       <p className="text-destructive">
         {t(`remote.reason.${failure.reason}`)}
-        {failure.temporary && ` ${t("remote.temporary")}`}
+        {next !== null && ` ${t(next)}`}
       </p>
       {failure.detail !== null && (
         <details className="text-muted-foreground">

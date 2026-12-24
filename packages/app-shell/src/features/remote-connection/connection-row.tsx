@@ -158,7 +158,7 @@ export function ConnectionRow({
       </div>
       {/* The report names the same failure in its step. */}
       {failure !== null && report === null && !test.isPending && (
-        <FailureText failure={failure} />
+        <FailureText failure={failure} state={state} />
       )}
       {connection.notice !== null && (
         <p role="status" className="text-xs leading-5 text-muted-foreground">

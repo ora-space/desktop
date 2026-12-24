@@ -486,6 +486,40 @@ it("offers the step that fits each state", async () => {
   );
 });
 
+it("says what comes next according to the state of the connection", async () => {
+  const lost = { ...REFUSED, reason: "interrupted" } as const;
+  const rejected = {
+    ...lost,
+    reason: "passwordRejected",
+    temporary: false,
+  } as const;
+  await renderPage([
+    connectionOf({
+      id: "a",
+      name: "A",
+      state: { kind: "reconnecting", failure: lost },
+    }),
+    connectionOf({
+      id: "b",
+      name: "B",
+      state: { kind: "loginRequired", failure: rejected },
+    }),
+    connectionOf({
+      id: "c",
+      name: "C",
+      state: { kind: "failed", failure: lost },
+    }),
+  ]);
+  const texts = screen
+    .getAllByText(/连接中途断开了|密码不对/)
+    .map((text) => text.textContent);
+  expect(texts).toEqual([
+    "连接中途断开了。 Ora 正在自动重连，不用操作。",
+    "密码不对，请重新输入。",
+    "连接中途断开了。 这是暂时的，可以点“重试”再连一次。",
+  ]);
+});
+
 it("lists what uses a connection instead of deleting it", async () => {
   const { host, user } = await renderPage([connectionOf({})]);
   host.dependents = [

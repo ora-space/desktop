@@ -118,7 +118,15 @@ export function TestReport({
                   )}
                 </div>
                 {isDone && report.failure?.step === step && (
-                  <FailureText failure={report.failure} />
+                  <FailureText
+                    failure={report.failure}
+                    // Ora may go on by itself after the test of a saved connection.
+                    state={
+                      connection?.state.kind === "reconnecting"
+                        ? connection.state
+                        : null
+                    }
+                  />
                 )}
                 {isDone &&
                   step === "prepareHelper" &&

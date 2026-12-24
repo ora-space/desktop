@@ -227,7 +227,7 @@ export function AddressDialog({ connection, onClose }: EditDialogProps) {
               ? t("remote.address.kept")
               : t("remote.address.changedWithFailure")}
           </p>
-          <FailureText failure={result.failure} />
+          <FailureText failure={result.failure} state={null} />
         </div>
       )}
     </EditDialog>
