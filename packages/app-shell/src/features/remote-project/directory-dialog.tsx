@@ -141,7 +141,14 @@ export function DirectoryDialog({
   const submit = () => {
     if (!canCreate) return;
     create.mutate(
-      { name: projectNameFromPath(directory), connectionId, path: directory },
+      {
+        // The home directory is called by its real name.
+        name: projectNameFromPath(
+          directory === "~" && home !== null ? home : directory,
+        ),
+        connectionId,
+        path: directory,
+      },
       { onSuccess: onCreated },
     );
   };

@@ -199,6 +199,23 @@ describe("choosing a directory", () => {
     );
   });
 
+  it("uses the home directory itself once it is typed", async () => {
+    const state = createState();
+    const { user } = openDialog(state);
+    const use = await screen.findByRole("button", { name: "使用这个目录" });
+    expect(use).toBeDisabled();
+
+    await user.type(await field(), "~");
+    await screen.findByRole("option", { name: "code" });
+    await user.click(use);
+
+    await waitFor(() =>
+      expect(state.remote.created).toEqual([
+        { name: "alice", connectionId: "c1", path: "~" },
+      ]),
+    );
+  });
+
   it("marks a directory without permission and does not go into it", async () => {
     const { user } = openDialog(createState());
 

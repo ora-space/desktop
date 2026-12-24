@@ -8,7 +8,8 @@ export type DirectoryQuery =
 /** Reads the field. The last segment is still being typed, so it narrows its parent's listing. */
 export function directoryQuery(text: string): DirectoryQuery {
   const input = text.trimStart();
-  if (input === "~") return { kind: "list", path: "~", namePrefix: "" };
+  // Read like `chosenDirectory`, so that list and button agree on what the field names.
+  if (input.trim() === "~") return { kind: "list", path: "~", namePrefix: "" };
   const slash = input.lastIndexOf("/");
   if (slash === -1) return { kind: "suggest", filter: input.trim() };
   return {
@@ -36,10 +37,10 @@ export function parentInput(path: string, home: string | null): string | null {
   return slash === 0 ? "/" : `${absolute.slice(0, slash)}/`;
 }
 
-/** The directory the text names, or null while it does not name one. */
+/** The directory the text names, or null while it does not name one. A whole server is none. */
 export function chosenDirectory(text: string): string | null {
   const input = text.trim();
-  if (!input.startsWith("/") && !input.startsWith("~/")) return null;
+  if (!/^(\/|~\/|~$)/.test(input)) return null;
   const directory = input.replace(/\/+$/, "");
-  return directory === "" || directory === "~" ? null : directory;
+  return directory === "" ? null : directory;
 }

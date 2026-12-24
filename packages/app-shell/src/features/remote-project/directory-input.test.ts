@@ -11,6 +11,7 @@ describe("directoryQuery", () => {
     ["", { kind: "suggest", filter: "" }],
     ["  app ", { kind: "suggest", filter: "app" }],
     ["~", { kind: "list", path: "~", namePrefix: "" }],
+    [" ~ ", { kind: "list", path: "~", namePrefix: "" }],
     ["~/", { kind: "list", path: "~", namePrefix: "" }],
     ["~/co", { kind: "list", path: "~", namePrefix: "co" }],
     ["~/code/o", { kind: "list", path: "~/code", namePrefix: "o" }],
@@ -49,10 +50,11 @@ describe("chosenDirectory", () => {
     ["/data/app/", "/data/app"],
     [" /data/app ", "/data/app"],
     ["~/code", "~/code"],
-    // A whole machine or home directory is never what a project means.
+    ["~", "~"],
+    ["~/", "~"],
+    // A whole server is never what a project means.
     ["/", null],
-    ["~/", null],
-    ["~", null],
+    ["~other", null],
     ["app", null],
     ["C:\\app", null],
   ])("reads %j as %j", (text, expected) => {
