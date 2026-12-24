@@ -67,6 +67,8 @@ interface ChatViewProps {
   contextBar?: ReactNode;
   /** One line below the heading of an empty chat, about where the work happens. */
   landingHint?: string;
+  /** Shown right above the composer, at the end of the line that opens the session information. */
+  composerStatus?: ReactNode;
   /** Actions overlaid at the lower-right of the composer slot so the composer stays centered. */
   composerActions?: ReactNode;
   /**
@@ -140,6 +142,7 @@ export function ChatView({
   onRespondToPermission,
   contextBar,
   landingHint,
+  composerStatus,
   composerActions,
   trailing,
   transcriptFooter,
@@ -281,7 +284,14 @@ export function ChatView({
               {error}
             </p>
           )}
-          <SessionInformation key={sessionId ?? "new"} sessionId={sessionId} />
+          {/* Too narrow for both, the line wraps and the status keeps the place at the composer. */}
+          <div className="flex flex-wrap items-center">
+            <SessionInformation
+              key={sessionId ?? "new"}
+              sessionId={sessionId}
+            />
+            {composerStatus && <div className="ml-auto">{composerStatus}</div>}
+          </div>
           {pendingPermissions.map((request) => (
             <section
               key={request.permissionRequestId}

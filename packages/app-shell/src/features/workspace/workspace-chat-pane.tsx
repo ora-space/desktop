@@ -275,16 +275,18 @@ export function WorkspaceChatPane({
       }
       sendDisabledHint={sendDisabledHint}
       trailing={
-        sessionId !== null && remote !== null ? (
+        sessionId !== null && (problems.length > 0 || waitsForUser) ? (
           <div className="flex flex-col gap-1">
             {problems.map((text) => (
               <RemoteProblemNotice key={text} text={text} />
             ))}
             {waitsForUser && <RemoteResultsNotice sessionId={sessionId} />}
-            <div className="flex justify-end">
-              <BackgroundTasksButton work={remoteWork} />
-            </div>
           </div>
+        ) : undefined
+      }
+      composerStatus={
+        sessionId !== null && remote !== null ? (
+          <BackgroundTasksButton work={remoteWork} />
         ) : undefined
       }
       locatedOperation={tasksPanel?.located}

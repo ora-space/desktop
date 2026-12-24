@@ -416,6 +416,14 @@ it("lists what runs in the background, shows its output, its card, and stops it"
   expect(screen.queryByRole("region", { name: "后台任务" })).toBeNull();
 });
 
+it("keeps the button on the line right above the composer, and no room for notices without any", async () => {
+  await openSession();
+  const button = await screen.findByRole("button", { name: /后台任务/ });
+  const information = screen.getByRole("button", { name: "会话信息 / 诊断" });
+  expect(information.parentElement).toContainElement(button);
+  expect(document.querySelector('[data-slot="chat-trailing"]')).toBeNull();
+});
+
 it("lets the user end what a command left behind, one uncertain process at a time", async () => {
   const user = userEvent.setup();
   const session = await openSession();
