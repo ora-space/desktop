@@ -213,6 +213,28 @@ it("saves a server only after its test passed", async () => {
   ).toEqual([{ id: "new-2", name: "gpu.example", port: 2222 }]);
 });
 
+it("marks each step of a running test as soon as it is certain", async () => {
+  const { host, queryClient, user } = await renderPage([]);
+  askForPassword(host, queryClient);
+  const dialog = await fillNewServer(user);
+  const passed = () => within(dialog).queryAllByText("通过").length;
+  await user.click(within(dialog).getByRole("radio", { name: /^密码/ }));
+  await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
+
+  // Asked for the password: the configuration, the host and its fingerprint are behind it.
+  const asking = await screen.findByRole("dialog", { name: /登录/ });
+  await waitFor(() => expect(passed()).toBe(3));
+  await user.type(within(asking).getByLabelText("密码"), "secret");
+  expect(passed()).toBe(3);
+  await user.click(within(asking).getByRole("button", { name: "继续" }));
+
+  // The rest becomes known at once and still appears one by one.
+  await waitFor(() => expect(passed()).toBe(4), { interval: 10 });
+  await waitFor(() => expect(passed()).toBe(5), { interval: 10 });
+  await within(dialog).findByText(/测试通过/);
+  expect(passed()).toBe(6);
+});
+
 it("leaves nothing behind when a tested server is not saved", async () => {
   const { host, user } = await renderPage([]);
   const dialog = await fillNewServer(user);

@@ -180,7 +180,15 @@ export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
                 {error}
               </p>
             )}
-            {report !== null && <TestReport report={report} />}
+            {(isTesting || report !== null) && (
+              <TestReport
+                key={test.submittedAt}
+                connection={connections.data?.find(
+                  (connection) => connection.id === draftId,
+                )}
+                report={report}
+              />
+            )}
           </div>
           <DialogFooter className="mx-0 mb-0">
             <Button type="button" variant="outline" onClick={leave}>

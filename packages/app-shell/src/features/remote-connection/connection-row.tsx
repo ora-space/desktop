@@ -157,13 +157,21 @@ export function ConnectionRow({
         </DropdownMenu>
       </div>
       {/* The report names the same failure in its step. */}
-      {failure !== null && report === null && <FailureText failure={failure} />}
+      {failure !== null && report === null && !test.isPending && (
+        <FailureText failure={failure} />
+      )}
       {connection.notice !== null && (
         <p role="status" className="text-xs leading-5 text-muted-foreground">
           {t(`remote.notice.${connection.notice}`)}
         </p>
       )}
-      {report !== null && <TestReport report={report} />}
+      {(test.isPending || report !== null) && (
+        <TestReport
+          key={test.submittedAt}
+          connection={connection}
+          report={report}
+        />
+      )}
       <button
         type="button"
         aria-expanded={showsDetails}
