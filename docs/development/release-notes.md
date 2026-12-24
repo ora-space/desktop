@@ -33,6 +33,35 @@ commit.
 
 No other fields are accepted; notes do not list source pull requests or commit ranges.
 
+## Coverage list
+
+Each stable version after v0.9.0 also has `release-notes/coverage/<version>.json`. It says for every commit
+that entered `main` since the previous stable tag which entries describe it, or why users need not know.
+Reviewers and CI read it; the app, the update manifest and the Release text do not contain it.
+
+```json
+{
+  "schema": 1,
+  "version": "0.10.0",
+  "through": "<full SHA>",
+  "commits": [
+    { "commit": "<full SHA>", "pr": 1111, "entries": [2, 5] },
+    { "commit": "<full SHA>", "omit": "Tests only" }
+  ]
+}
+```
+
+| Field     | Rule                                                                                                                 |
+| --------- | -------------------------------------------------------------------------------------------------------------------- |
+| `through` | The last first-parent commit of `main` that was reviewed. It is not derived from the list, so a gap at the end shows |
+| `commit`  | The full SHA of a first-parent commit of `main`, listed once                                                         |
+| `pr`      | Optional, for readers only                                                                                           |
+| `entries` | The numbers of the entries that describe the commit, starting at 1; at least one                                     |
+| `omit`    | Why the notes do not mention the commit                                                                              |
+
+Every commit has either `entries` or `omit`. Commits that only change `release-notes/` need no line.
+Adding, removing or moving an entry changes the numbers, so update the list with it.
+
 ## Checks
 
 The tooling tests validate every notes file in the repository, including in pull requests that only change
@@ -47,6 +76,17 @@ The tooling tests validate every notes file in the repository, including in pull
   the sources are a Git checkout. Edits elsewhere do not matter.
 
 Packaging without `--tag` skips these checks.
+
+`scripts/release-checks.ts` adds two checks, which read only the local Git history:
+
+- **On a pull request** that changes the notes or the list of an upcoming version, the list must cover every
+  commit up to `through`, and `through` must not be older than the latest `main` that the branch contains.
+  Commits merged later do not fail the pull request. A version that already has a tag only needs a valid
+  list, and v0.9.0 and earlier need none.
+- **Before a stable release builds**, its commit must be a first-parent commit of `main` that the tag points
+  at, every stable tag from v0.7.0 on must have notes, and no commit may be unaccounted for. Prerelease tags
+  and builds that publish nothing skip this check. A release accepts only tags such as `v0.10.0` and
+  `v0.10.0-rc.1`.
 
 ## Display
 
