@@ -68,7 +68,7 @@ tag 会触发 `desktop-build` 工作流，构建 Windows 和 Linux 安装包，�
 - 草稿有六个文件：Windows 安装包及其 `.sig`、AppImage 及其 `.sig`、`.deb` 和 `latest.json`。
 - `latest.json` 里有新版本号和两个平台，`ora_release_notes` 包含本版，版本数量上限见[更新日志](release-notes.zh.md)。
 - 签名能用 `apps/desktop/src-tauri/tauri.conf.json` 里的公钥验证。
-- 用草稿里的安装包覆盖安装上一版，新版能带着原有数据启动。请使用测试数据，没有测试的平台要如实说明。应用看不到草稿，所以这一步还不能测试自动更新。
+- 用草稿里的安装包覆盖安装上一版，新版能带着原有数据启动。请使用测试数据，并按包分别检查：Windows 安装包、AppImage 和 `.deb`。没有测试的包要如实说明。应用看不到草稿，所以这一步还不能测试自动更新。
 
 工作流不会填写 Release 正文。用 `release-notes/<版本>.json` 里的中英文日志填写。
 
@@ -77,7 +77,7 @@ tag 会触发 `desktop-build` 工作流，构建 Windows 和 Linux 安装包，�
 发版的人在 Releases 页面查看草稿，确认没问题后自己点 **Publish release**，不需要再经过别人同意。如果你是 agent，
 把草稿链接、第 6 步的检查结果和没有测试的部分告诉对方，由对方公开。公开后确认
 `https://github.com/ora-space/desktop/releases/latest/download/latest.json` 返回新版本，Release 页面显示了日志，
-并且 Windows 安装版和 AppImage 的上一版能发现、下载并安装这次更新。`.deb` 需要手动更新，已由第 6 步覆盖。
+并且 Windows 安装版和 AppImage 的上一版能发现、下载并安装这次更新。`.deb` 需要手动更新，只在第 6 步测试。
 
 ## 本地包和定制包
 

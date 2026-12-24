@@ -90,7 +90,8 @@ published version.
   within the limit described in [Release notes](release-notes.md).
 - The signatures verify with the public key in `apps/desktop/src-tauri/tauri.conf.json`.
 - The installer from the draft, installed over the previous version, starts with the existing data. Use test
-  data, and say plainly which platforms you did not test. Automatic updates cannot be tested yet, because
+  data, and check each package on its own: the Windows installer, the AppImage and the `.deb`. Say plainly
+  which packages you did not test. Automatic updates cannot be tested yet, because
   the app does not see a draft.
 
 The workflow leaves the Release text empty. Fill it with the Chinese and English notes from
@@ -104,7 +105,7 @@ anything not tested, and leave the publishing to them. Afterwards,
 check that `https://github.com/ora-space/desktop/releases/latest/download/latest.json` returns the new
 version, that the Release page shows the notes, and that the previous version,
 installed on Windows or as an AppImage, finds, downloads and installs the update. A `.deb` installation is
-updated by hand, so step 6 already covers it.
+updated by hand, so its only test is the one in step 6.
 
 ## Local and custom packages
 
