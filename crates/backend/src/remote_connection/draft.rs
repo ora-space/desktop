@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::input::{checked_name, checked_program, invalid, stored_login};
 use super::records::profile;
-use super::{CHECK_LIMIT, RemoteConnections, changed, not_found, storage_failed};
+use super::{Active, CHECK_LIMIT, RemoteConnections, changed, not_found, storage_failed};
 use crate::BackendError;
 
 impl RemoteConnections {
@@ -113,42 +113,43 @@ impl RemoteConnections {
         let active = self.active(id);
         // Until the draft is gone nobody can save it, and one that was saved first stays.
         let _editing = active.editing.lock().await;
-        let Some(draft) = self.find_draft(id).await? else {
+        if self.find_draft(id).await?.is_none() {
             return Ok(());
-        };
+        }
         // Nothing may use a draft. Should it happen all the same, the server keeps what is needed.
         if !self.dependents(id.as_ref()).await?.is_empty() {
             ora_warn!(connection_id = %id, "a server that was not added is in use and stays");
             return Ok(());
         }
-        self.leave_server(&draft).await;
+        self.leave_server(&active, id).await;
         self.remove_locked(&active, id.clone(), Vec::new()).await?;
         self.lock_drafts().remove(id);
         Ok(())
     }
 
     /// Removes what the login left on the server, which is possible only while it is up.
-    async fn leave_server(&self, draft: &RemoteConnection) {
+    async fn leave_server(&self, active: &Active, id: &RemoteConnectionId) {
         let cleaned = tokio::time::timeout(CHECK_LIMIT, async {
-            let mut status = self.active(&draft.id).connection.subscribe();
+            let mut status = active.connection.subscribe();
             // The server is being written to, so its answer tells whether anything is there.
             let _ = status
                 .wait_for(|status| !matches!(status.state, ConnectionState::Preparing))
                 .await;
-            if self.link(&draft.id).is_some() {
-                self.0
-                    .operations
-                    .remove_from_server(&draft.id)
-                    .await
-                    .is_ok()
+            if active.connection.link().is_some() {
+                // Nothing is removed before the earlier operations of the login are looked up,
+                // which only begins once it is up.
+                self.0.operations.ready(id).await;
+                self.0.operations.remove_from_server(id).await.is_ok()
             } else {
-                // A number is known only after a login.
-                matches!(self.find(&draft.id).await, Ok(draft) if draft.known_epoch == 0)
+                // The login may be about to succeed, so it ends before anybody looks. A number is
+                // known only after one that did.
+                active.connection.disconnect().await;
+                matches!(self.find(id).await, Ok(draft) if draft.known_epoch == 0)
             }
         })
         .await;
         if !matches!(cleaned, Ok(true)) {
-            ora_warn!(connection_id = %draft.id, "a server that was not added keeps a record of the test");
+            ora_warn!(connection_id = %id, "a server that was not added keeps a record of the test");
         }
     }
 
