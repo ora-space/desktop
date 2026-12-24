@@ -359,7 +359,7 @@ fn the_node_runner_bounds_a_push_stalled_after_the_pack_is_sent() {
     let setup = setup();
     let (runner, locks) = node_runner(&setup);
     let timing = PushTiming {
-        progress_timeout: Duration::from_millis(/*millis*/ 300),
+        progress_timeout: Duration::from_millis(/*millis*/ 1000),
         ..PushTiming::DEFAULT
     };
     setup.server.hold_next_matching(usize::MAX, |request| {
@@ -406,23 +406,42 @@ fn the_node_runner_bounds_a_frozen_remote_helper_and_leaves_no_process_tree() {
     let started = Instant::now();
     let outcome = push(&runner, &access, &setup.job, &|| false, timing);
     stop.store(true, Ordering::SeqCst);
-    let frozen = watcher.join().unwrap();
+    let (frozen, still_suspended) = watcher.join().unwrap();
+    // Snapshot the process table and lock directory before this test cleans up anything the
+    // watcher still holds, so the assertions prove the production runner ended the helpers.
+    let live_helpers = remote_helper_pids(&url);
+    let live_processes = git_processes_for(&url);
+    let live_locks = locks.entries().unwrap();
+    for pid in &still_suspended {
+        // SAFETY: only reached when production cleanup regressed; ends a helper this test froze.
+        unsafe {
+            libc::kill(*pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
     assert_eq!(outcome, Pushed::Failed(RevisionFailureCode::PushFailed));
     assert_eq!(frozen, 3);
     assert!(started.elapsed() < Duration::from_secs(/*secs*/ 20));
-    assert_eq!(locks.entries().unwrap(), vec![]);
-    assert_eq!(setup.remote("refs/ora/deliveries/d-1"), None);
-    assert_eq!(git_processes_for(&url), Vec::<u32>::new());
+    assert_eq!(
+        (
+            still_suspended,
+            live_helpers,
+            live_processes,
+            live_locks,
+            setup.remote("refs/ora/deliveries/d-1")
+        ),
+        (vec![], vec![], vec![], vec![], None)
+    );
 }
 
 /// Suspends every live `git-remote-https` helper for `url` with `SIGSTOP`, keeping the Git Server
 /// paused whenever none is frozen so a retry's helper cannot finish its request before it is
-/// frozen. Returns the pids it suspended and ends any still alive once `stop` is set.
+/// frozen. Returns how many helpers it suspended and those still suspended when `stop` was set,
+/// without ending them, so the caller can verify the production runner did.
 fn freeze_remote_helpers(
     url: String,
     pause: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-) -> std::thread::JoinHandle<usize> {
+) -> std::thread::JoinHandle<(usize, Vec<u32>)> {
     std::thread::spawn(move || {
         let mut suspended: Vec<u32> = Vec::new();
         let mut frozen = 0_usize;
@@ -436,7 +455,7 @@ fn freeze_remote_helpers(
                 for pid in helpers {
                     if !suspended.contains(&pid) {
                         // SAFETY: `pid` is a live helper whose command line names this test's
-                        // unique server URL; SIGSTOP only suspends it until it is killed.
+                        // unique server URL; SIGSTOP only suspends it.
                         unsafe {
                             libc::kill(pid as libc::pid_t, libc::SIGSTOP);
                         }
@@ -448,14 +467,9 @@ fn freeze_remote_helpers(
             }
             std::thread::sleep(Duration::from_millis(/*millis*/ 5));
         }
-        for pid in suspended {
-            // SAFETY: the helper was suspended by this test and is still alive for its server;
-            // SIGKILL cleans it up if the push did not end it.
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGKILL);
-            }
-        }
-        frozen
+        let helpers = remote_helper_pids(&url);
+        suspended.retain(|pid| helpers.contains(pid));
+        (frozen, suspended)
     })
 }
 
@@ -588,7 +602,7 @@ fn a_stale_fast_forward_ref_lookup_is_bounded_by_the_progress_window() {
             && request.query.contains("service=git-upload-pack")
     });
     let timing = PushTiming {
-        progress_timeout: Duration::from_millis(/*millis*/ 300),
+        progress_timeout: Duration::from_millis(/*millis*/ 500),
         ..PushTiming::DEFAULT
     };
     let started = Instant::now();
