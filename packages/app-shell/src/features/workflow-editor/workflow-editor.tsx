@@ -16,7 +16,11 @@ import {
   type LocalSkillReplacement,
 } from "./workflow-skill-replacement";
 import type { WorkflowContainerInsertion } from "./workflow-container-insertion";
-import { insertOnCanvasEdge } from "./workflow-canvas-graph";
+import {
+  insertOnCanvasEdge,
+  nextNodeSequence,
+  occupiedNodeIds,
+} from "./workflow-canvas-graph";
 import { insertLoopMember } from "./workflow-loop-graph";
 import {
   excludedWorkflowNodeIds,
@@ -1618,11 +1622,7 @@ function WorkflowEditorContent({
       const targetStartId = workflowRootStartId(current.nodes);
       const created = materializeCopy(
         source,
-        [
-          ...current.nodes.map((node) => node.id),
-          ...(current.annotations ?? []).map((annotation) => annotation.id),
-          ...current.edges.map((edge) => edge.id),
-        ],
+        occupiedNodeIds(current),
         selectionPasteOffset(source, [
           ...current.nodes,
           ...(current.annotations ?? []),
@@ -2335,11 +2335,7 @@ function WorkflowEditorContent({
     ) {
       return;
     }
-    const { sequence } = uniqueGraphId(kind, [
-      ...currentWorkflow.nodes.map((node) => node.id),
-      ...(currentWorkflow.annotations ?? []).map((node) => node.id),
-      ...currentWorkflow.edges.map((edge) => edge.id),
-    ]);
+    const sequence = nextNodeSequence(kind, currentWorkflow);
     if (kind === "loop") {
       const group = createMockWorkflowLoopGroup({
         sequence,
@@ -2436,11 +2432,7 @@ function WorkflowEditorContent({
     ) {
       return;
     }
-    const { sequence } = uniqueGraphId(kind, [
-      ...currentWorkflow.nodes.map((node) => node.id),
-      ...(currentWorkflow.annotations ?? []).map((node) => node.id),
-      ...currentWorkflow.edges.map((edge) => edge.id),
-    ]);
+    const sequence = nextNodeSequence(kind, currentWorkflow);
     const node = {
       ...createMockWorkflowNode({
         kind,
@@ -2499,11 +2491,7 @@ function WorkflowEditorContent({
     if (currentWorkflow === null) {
       return;
     }
-    const { sequence } = uniqueGraphId(kind, [
-      ...currentWorkflow.nodes.map((node) => node.id),
-      ...(currentWorkflow.annotations ?? []).map((node) => node.id),
-      ...currentWorkflow.edges.map((edge) => edge.id),
-    ]);
+    const sequence = nextNodeSequence(kind, currentWorkflow);
     if (kind === "loop") {
       const group = createMockWorkflowLoopGroup({
         sequence,

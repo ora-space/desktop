@@ -58,6 +58,11 @@ export function nextStageColor(stages: Stage[]) {
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
+/** Reserve the original keys, including assignments omitted by readStages. */
+export function stageAssignmentKeys(raw: unknown): string[] {
+  return record(raw) && record(raw.byNode) ? Object.keys(raw.byNode) : [];
+}
+
 /** Invalid foreign layouts stay in the source, never replace them with the empty projection. */
 export function readStages(raw: unknown, nodes: readonly { id: string }[]) {
   const empty: StageLayout = { stages: [], byNode: {} };

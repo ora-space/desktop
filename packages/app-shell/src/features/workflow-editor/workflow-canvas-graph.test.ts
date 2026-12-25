@@ -5,9 +5,15 @@ import {
   type WorkflowNodeData,
 } from "@ora/workflow-mock";
 import {
+  nextNodeSequence,
+  occupiedNodeIds,
   canvasEdgeInsertPosition,
   insertOnCanvasEdge,
 } from "./workflow-canvas-graph";
+
+import { insertIterationMember } from "./workflow-iteration-graph";
+import { materializeCopy } from "./workflow-flow/duplicate-selection";
+import { copyStages, readStages, stageAssignmentKeys } from "./workflow-stages";
 
 function node(
   id: string,
@@ -21,6 +27,98 @@ function node(
     data: { kind, title: id, description: "" },
   };
 }
+
+describe("stage-safe node IDs", () => {
+  const stageLayout = {
+    stages: [{ id: "s", name: "Review", color: "blue" }],
+    byNode: { "agent-3": "s" },
+  };
+  const graph = {
+    nodes: [node("agent-1", "agent"), node("agent-2", "agent")],
+    edges: [],
+    stageLayout,
+  };
+  it("skips foreign assignments when adding a node without losing the warning", () => {
+    const sequence = nextNodeSequence("agent", graph);
+    expect(sequence).toBe(4);
+    const added = node("agent-" + sequence, "agent");
+    const result = readStages(stageLayout, [...graph.nodes, added]);
+    expect(result.layout.byNode).toEqual({});
+    expect(result.warnings).toEqual(["stageLayout.byNode.agent-3"]);
+  });
+  it("reserves the same assignment on an edge and at an iteration entry", () => {
+    const target = {
+      ...graph,
+      nodes: [...graph.nodes, node("iter", "iteration")],
+      edges: [{ id: "e", source: "agent-1", target: "agent-2" }],
+    };
+    const added = node("agent-" + nextNodeSequence("agent", target), "agent");
+    const split = insertOnCanvasEdge(target, "e", [added], added.id);
+    const nested = insertIterationMember(
+      target,
+      { type: "entry", iterationId: "iter" },
+      added,
+    );
+    expect(split.edges[0]?.target).toBe("agent-4");
+    expect(nested.nodes.find((n) => n.id === "agent-4")?.parentId).toBe("iter");
+    for (const result of [split, nested]) {
+      expect(result.stageLayout).toEqual(stageLayout);
+      expect(readStages(result.stageLayout, result.nodes).warnings).toEqual([
+        "stageLayout.byNode.agent-3",
+      ]);
+    }
+  });
+  it.each([true, false])(
+    "avoids dangling keys when pasting an ungrouped agent (same workflow: %s)",
+    (same) => {
+      const copied = materializeCopy(
+        { nodes: [graph.nodes[0]!], edges: [] },
+        occupiedNodeIds(graph),
+        { x: 10, y: 10 },
+        true,
+        same ? undefined : { targetStartId: undefined },
+      );
+      expect(copied.nodes.map((n) => n.id)).toEqual(["agent-4"]);
+      const raw = same
+        ? copyStages(stageLayout, stageLayout, graph.nodes, copied.idMap)
+        : stageLayout;
+      expect(raw).toEqual(stageLayout);
+      const result = readStages(raw, [...graph.nodes, ...copied.nodes]);
+      expect(result.layout.byNode).toEqual({});
+      expect(result.warnings).toEqual(["stageLayout.byNode.agent-3"]);
+    },
+  );
+  it("reserves parent and generated child IDs before constructing a container", () => {
+    const target = {
+      ...graph,
+      stageLayout: {
+        ...stageLayout,
+        byNode: {
+          "loop-1": "s",
+          "loop-2-start": "s",
+          "loop-3-agent": "s",
+          "iteration-1": "s",
+        },
+      },
+    };
+    const sequence = nextNodeSequence("loop", target);
+    const group = createMockWorkflowLoopGroup({
+      sequence,
+      position: { x: 0, y: 0 },
+      locale: "en-US",
+    });
+    expect(group.nodes.map((n) => n.id)).toEqual([
+      "loop-4",
+      "loop-4-start",
+      "loop-4-agent",
+    ]);
+    expect(nextNodeSequence("iteration", target)).toBe(2);
+  });
+  it("ignores malformed assignment containers", () => {
+    for (const raw of [null, undefined, {}, { byNode: [] }, { byNode: "bad" }])
+      expect(stageAssignmentKeys(raw)).toEqual([]);
+  });
+});
 
 describe("insertOnCanvasEdge", () => {
   it("splits a linear edge through the inserted node at the midpoint", () => {
