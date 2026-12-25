@@ -11,6 +11,7 @@ interface InlineMessageEditorProps {
   original: ChatMessage;
   initialText: string;
   initialImages: acp.ImageContent[];
+  hasUnrestorableFiles?: boolean;
   disabled?: boolean;
   error?: string | null;
   onCancel: () => void;
@@ -64,6 +65,7 @@ export function InlineMessageEditor({
   original,
   initialText,
   initialImages,
+  hasUnrestorableFiles = false,
   disabled = false,
   error = null,
   onCancel,
@@ -225,6 +227,14 @@ export function InlineMessageEditor({
           className="mt-1.5 text-xs text-amber-600 dark:text-amber-400"
         >
           {t("chat.branch.attachmentUnavailableHint")}
+        </p>
+      )}
+      {hasUnrestorableFiles && (
+        <p
+          role="status"
+          className="mt-1.5 text-xs text-amber-600 dark:text-amber-400"
+        >
+          {t("chat.branch.fileContentUnavailableHint")}
         </p>
       )}
       {(empty || unchanged || error || imageError) && (

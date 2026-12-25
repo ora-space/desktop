@@ -7,6 +7,7 @@ import {
   collapseOrphanRoots,
   groupSessionsForSidebar,
   groupSiblingsByForkPoint,
+  hasUnrestorableFileAttachments,
   inheritedTurnCount,
   isEditUnchanged,
 } from "./branch-helpers";
@@ -139,6 +140,35 @@ describe("branch helpers", () => {
     expect(buildPromptBlocks("  next  ", [])).toEqual([
       { type: "text", text: "next" },
     ]);
+  });
+
+  it("detects historical file summaries and non-image attachments that cannot be restored", () => {
+    const plain = {
+      kind: "message" as const,
+      id: "m1",
+      role: "user" as const,
+      content: "check this",
+      createdAt: 1,
+    };
+    expect(hasUnrestorableFileAttachments(plain)).toBe(false);
+    expect(
+      hasUnrestorableFileAttachments({
+        ...plain,
+        content: "check this\n\n📎 facts.md",
+      }),
+    ).toBe(true);
+    expect(
+      hasUnrestorableFileAttachments({
+        ...plain,
+        structuredContent: [
+          {
+            type: "resource_link" as const,
+            uri: "file:///tmp/facts.md",
+            name: "facts.md",
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 
   it("groups sidebar branches under their parent and keeps orphan branches visible", () => {

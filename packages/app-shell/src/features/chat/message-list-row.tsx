@@ -5,7 +5,10 @@ import { useTranslation } from "react-i18next";
 import { AgentActivityDots } from "../../components/agent-activity-dots";
 import { AnchorHighlight } from "./anchor-highlight";
 import { NonTextItemView } from "./activity-phase";
-import { extractUserImages } from "./branch-helpers";
+import {
+  extractUserImages,
+  hasUnrestorableFileAttachments,
+} from "./branch-helpers";
 import { InlineMessageEditor } from "./inline-message-editor";
 import {
   ChatLinkContext,
@@ -109,6 +112,9 @@ export const MessageListRowView = memo(function MessageListRowView({
                 initialImages={
                   editingInitialImages ?? extractUserImages(turn.userMessage)
                 }
+                hasUnrestorableFiles={hasUnrestorableFileAttachments(
+                  turn.userMessage,
+                )}
                 disabled={editingDisabled}
                 error={editingError}
                 onCancel={onCancelEdit}
@@ -120,7 +126,9 @@ export const MessageListRowView = memo(function MessageListRowView({
                 userName={userName}
                 availableCommands={availableCommands}
                 onEdit={
-                  onStartEdit && turn.userMessageSeq !== undefined
+                  onStartEdit &&
+                  (turn.userMessageSeq !== undefined ||
+                    turn.status !== "streaming")
                     ? () => onStartEdit(turn)
                     : undefined
                 }
@@ -214,7 +222,6 @@ export const MessageListRowView = memo(function MessageListRowView({
           <TurnDiffSummary turn={turn} />
           {onBranchAfterTurn &&
             turn.status === "completed" &&
-            turn.turnEndedSeq !== undefined &&
             !actionsDisabled && (
               <div className="pt-1">
                 <Button

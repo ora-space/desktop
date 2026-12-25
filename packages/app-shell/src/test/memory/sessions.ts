@@ -141,5 +141,13 @@ export function sessionHandlers(state: SessionMemoryState) {
       hasToolsAfterFork: false,
       requiresConfirmation: false,
     }),
+    discardUnacceptedBranch: async (req) => {
+      const index = state.sessions.findIndex(
+        (candidate) => candidate.id === req.sessionId,
+      );
+      if (index < 0) return { discarded: false };
+      state.sessions.splice(index, 1);
+      return { discarded: true };
+    },
   } satisfies TestHandlers;
 }

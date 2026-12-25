@@ -17,6 +17,17 @@ export function extractUserImages(message: ChatMessage): acp.ImageContent[] {
   return images;
 }
 
+/**
+ * Reports whether a historical user message referenced files whose contents were not stored in
+ * history (only a file summary or non-image attachment block remains).
+ */
+export function hasUnrestorableFileAttachments(message: ChatMessage): boolean {
+  if (/^\s*📎\s+/m.test(message.content)) return true;
+  return (message.structuredContent ?? []).some(
+    (block) => block.type !== "image",
+  );
+}
+
 /** Builds the ACP content blocks for an edited/resubmitted user message. */
 export function buildPromptBlocks(
   text: string,

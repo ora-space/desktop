@@ -366,7 +366,11 @@ export const chatTranslations = {
     "chat.branch.attachedImageUnavailable": "附件不可用",
     "chat.branch.attachmentUnavailableHint":
       "部分历史附件无法还原，已降级为占位说明。",
+    "chat.branch.fileContentUnavailableHint":
+      "原消息包含文件附件，历史中仅保存了文件摘要，无法还原文件正文；重发时仅保留摘要和占位说明。",
     "chat.branch.imageReadFailed": "读取图片失败。",
+    "chat.branch.editAnchorUnavailable": "历史中未找到这条消息，无法编辑。",
+    "chat.branch.branchAnchorUnavailable": "历史中未找到该轮结束位置，无法创建分支。",
     "chat.branch.skillReselectHint":
       "历史消息的 Skill 选择不会自动恢复，请重新选择。",
     "chat.branch.emptyEditHint": "消息不能为空。",
@@ -963,7 +967,13 @@ export const chatTranslations = {
     "chat.branch.attachedImageUnavailable": "Attachment unavailable",
     "chat.branch.attachmentUnavailableHint":
       "Some historical attachments could not be restored and are shown as placeholders.",
+    "chat.branch.fileContentUnavailableHint":
+      "This message referenced files whose contents are not stored in history; only the summary and placeholders are kept on resend.",
     "chat.branch.imageReadFailed": "Failed to read image.",
+    "chat.branch.editAnchorUnavailable":
+      "This message was not found in session history and cannot be edited.",
+    "chat.branch.branchAnchorUnavailable":
+      "This turn's end position was not found in session history and cannot be branched.",
     "chat.branch.skillReselectHint":
       "Skill selections from history are not restored; pick again if needed.",
     "chat.branch.emptyEditHint": "The message cannot be empty.",
