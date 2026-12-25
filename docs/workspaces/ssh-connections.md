@@ -57,6 +57,11 @@ came back by itself, even when a state was too short to be seen. Going back to t
 after a failed change counts as automatic. `RemoteConnections::status` follows a connection without
 starting anything.
 
+A test (`RemoteConnections::test`) waits at most 60 seconds for the login and then reports that the
+server does not answer. The time in which the person is being asked something does not count, and
+neither does the time after the login, where the helper may still be uploaded. The attempt itself
+goes on, because it may belong to a connection that is being restored.
+
 The backend publishes `AppEvent::RemoteConnectionChanged` whenever the state, the open question or
 the stored connection changes. The interface then reads the list again.
 

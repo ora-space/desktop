@@ -5,6 +5,7 @@ mod credential;
 #[cfg(test)]
 mod fake_store;
 mod input;
+mod patience;
 mod person;
 mod records;
 #[cfg(test)]
@@ -30,7 +31,7 @@ use ora_domain::{
 use ora_logging::ora_warn;
 use ora_remote::{
     Answer, ConnectFailure, Connection, ConnectionStatus, HelperLink, HelperPackages, LoginFailure,
-    LoginStep, Records as _, Secret, SshAddress, SshClient, Timing,
+    LoginStep, Records as _, Secret, SshAddress, SshClient, Timing, UnreachableReason,
 };
 use ora_remote_protocol::Ping;
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -48,6 +49,10 @@ use crate::{BackendError, ErrorClassification};
 
 /// How long a connection that is up may take to answer a test.
 const CHECK_LIMIT: Duration = Duration::from_secs(10);
+/// How long a test waits for a login before it reports that the server does not answer. Every
+/// part of a login has a shorter limit of its own, so this one ends only a test that none of them
+/// ended.
+const TEST_LIMIT: Duration = Duration::from_secs(60);
 
 /// What the host provides for SSH connections.
 pub struct RemoteConnectionSetup {
@@ -86,6 +91,18 @@ fn changed(id: &RemoteConnectionId) -> AppEvent {
     AppEvent::RemoteConnectionChanged {
         connection_id: id.as_ref().to_owned(),
     }
+}
+
+/// What a test reports when it stopped waiting for the login.
+fn took_too_long() -> ConnectFailure {
+    LoginFailure::Unreachable {
+        reason: UnreachableReason::TimedOut,
+        detail: format!(
+            "the test stopped waiting for the login after {} seconds",
+            TEST_LIMIT.as_secs()
+        ),
+    }
+    .into()
 }
 
 fn storage_failed(error: ora_db::DatabaseError) -> BackendError {
@@ -297,7 +314,12 @@ impl RemoteConnections {
         let id = RemoteConnectionId::new(id);
         self.find(&id).await?;
         let active = self.active(&id);
-        let mut result = active.connection.connect(active.person.clone()).await;
+        // The attempt goes on if the test stops waiting: it may belong to a connection that is
+        // being restored, and ending it would end that too.
+        let attempt = active.connection.connect(active.person.clone());
+        let mut result = patience::wait(TEST_LIMIT, active.connection.subscribe(), attempt)
+            .await
+            .unwrap_or_else(|| Err(took_too_long()));
         if let Ok(link) = &result {
             let answered = tokio::time::timeout(CHECK_LIMIT, link.call(&Ping {})).await;
             if !matches!(answered, Ok(Ok(_))) {
