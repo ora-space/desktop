@@ -235,9 +235,8 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   // chrome, while restarting Ora cannot reconstruct it from history.
   const sessionSetups = useSessionSetupStore((state) => state.setups);
   const upsertSessionSetup = useSessionSetupStore((state) => state.upsert);
-  const [editingMessage, setEditingMessage] = useState<EditingMessageState | null>(
-    null,
-  );
+  const [editingMessage, setEditingMessage] =
+    useState<EditingMessageState | null>(null);
   const [pendingBranchAction, setPendingBranchAction] =
     useState<PendingBranchAction | null>(null);
   const [branchWarningsBySession, setBranchWarningsBySession] = useState<
@@ -954,10 +953,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     }
   };
 
-  const handleSubmitEdit = async (
-    text: string,
-    images: acp.ImageContent[],
-  ) => {
+  const handleSubmitEdit = async (text: string, images: acp.ImageContent[]) => {
     if (!session || !editingMessage || branchBusy) return;
     if (editingMessage.sessionId !== session.id) return;
     const edit = {
@@ -1172,22 +1168,30 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
               });
             }}
             editingTurnId={
-              editingMessage && session && editingMessage.sessionId === session.id
+              editingMessage &&
+              session &&
+              editingMessage.sessionId === session.id
                 ? editingMessage.turnId
                 : null
             }
             editingInitialText={
-              editingMessage && session && editingMessage.sessionId === session.id
+              editingMessage &&
+              session &&
+              editingMessage.sessionId === session.id
                 ? editingMessage.text
                 : undefined
             }
             editingInitialImages={
-              editingMessage && session && editingMessage.sessionId === session.id
+              editingMessage &&
+              session &&
+              editingMessage.sessionId === session.id
                 ? editingMessage.images
                 : undefined
             }
             editingError={
-              editingMessage && session && editingMessage.sessionId === session.id
+              editingMessage &&
+              session &&
+              editingMessage.sessionId === session.id
                 ? editingMessage.error
                 : null
             }

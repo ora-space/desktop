@@ -23,7 +23,11 @@ function session(overrides: Partial<Session> & { id: string }): Session {
   };
 }
 
-function turn(id: string, userMessageSeq?: number, turnEndedSeq?: number): ChatTurn {
+function turn(
+  id: string,
+  userMessageSeq?: number,
+  turnEndedSeq?: number,
+): ChatTurn {
   return {
     id,
     userMessage: {
@@ -130,9 +134,7 @@ describe("branch helpers", () => {
         original,
       ),
     ).toBe(false);
-    expect(
-      isEditUnchanged("hello", [], original),
-    ).toBe(false);
+    expect(isEditUnchanged("hello", [], original)).toBe(false);
     expect(buildPromptBlocks("  ", [])).toEqual([]);
     expect(buildPromptBlocks("  next  ", [])).toEqual([
       { type: "text", text: "next" },
@@ -176,10 +178,7 @@ describe("branch helpers", () => {
     expect(groupSiblingsByForkPoint([child1, child2])).toHaveLength(1);
 
     const collapsed = collapseOrphanRoots([root, child1, child2]);
-    expect(collapsed.map((entry) => entry.session.id)).toEqual([
-      "root",
-      "c1",
-    ]);
+    expect(collapsed.map((entry) => entry.session.id)).toEqual(["root", "c1"]);
     expect(collapsed[1]?.orphanSiblings.map((s) => s.id)).toEqual(["c2"]);
   });
 });

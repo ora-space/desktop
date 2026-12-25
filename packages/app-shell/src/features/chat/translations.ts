@@ -381,11 +381,11 @@ export const chatTranslations = {
       "历史消息的 Skill 选择不会自动恢复，请按需重新选择。",
     "chat.branch.riskTitle": "确认创建分支",
     "chat.branch.riskDirtyDetail": "检测到当前工作区有未提交的改动。",
-    "chat.branch.riskToolsDetail":
-      "检测到分叉点之后的轮次执行过工具调用。",
+    "chat.branch.riskToolsDetail": "检测到分叉点之后的轮次执行过工具调用。",
     "chat.branch.riskDirtyAndToolsDetail":
       "检测到当前工作区有未提交改动，且分叉点之后的轮次执行过工具调用。",
-    "chat.branch.riskUnknownDetail": "无法确认当前工作区状态（检查超时或不可用）。",
+    "chat.branch.riskUnknownDetail":
+      "无法确认当前工作区状态（检查超时或不可用）。",
     "chat.branch.riskDefaultDetail": "当前工作区可能已与分叉点不同。",
     "chat.branch.riskNoRollbackNote":
       "创建分支不会回滚当前工作区文件，新分支将沿用当前文件状态继续，原会话历史不受影响。",

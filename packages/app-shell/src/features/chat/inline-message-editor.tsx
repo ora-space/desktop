@@ -228,10 +228,7 @@ export function InlineMessageEditor({
         </p>
       )}
       {(empty || unchanged || error || imageError) && (
-        <p
-          role="alert"
-          className="mt-1.5 text-xs text-destructive"
-        >
+        <p role="alert" className="mt-1.5 text-xs text-destructive">
           {error ??
             imageError ??
             (empty

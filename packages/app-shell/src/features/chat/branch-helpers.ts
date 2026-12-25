@@ -158,8 +158,7 @@ export function groupSessionsForSidebar(sessions: readonly Session[]): {
     childrenByParentId.set(parentId, list);
   }
   const roots = sessions.filter(
-    (session) =>
-      !session.parentSessionId || !ids.has(session.parentSessionId),
+    (session) => !session.parentSessionId || !ids.has(session.parentSessionId),
   );
   return { roots, childrenByParentId };
 }

@@ -2306,7 +2306,11 @@ export async function loadSessionConversation(
     } else if (event.type === "turn_started") {
       staged.setActiveTurnId(event.turnId);
     } else if (event.type === "turn_ended") {
-      staged.endTurn(event.stopReason, recordedAtMillis(event.recordedAt), event.seq);
+      staged.endTurn(
+        event.stopReason,
+        recordedAtMillis(event.recordedAt),
+        event.seq,
+      );
     } else if (event.type === "history_notice") {
       staged.addHistoryNotice(event.notice);
     } else {

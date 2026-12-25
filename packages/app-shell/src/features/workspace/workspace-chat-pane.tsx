@@ -248,7 +248,8 @@ export function WorkspaceChatPane({
           onStartEdit: onStartEdit && session ? onStartEdit : undefined,
           onCancelEdit,
           onSubmitEdit,
-          onBranchAfterTurn: onBranchAfterTurn && session ? onBranchAfterTurn : undefined,
+          onBranchAfterTurn:
+            onBranchAfterTurn && session ? onBranchAfterTurn : undefined,
         }
       : undefined;
 

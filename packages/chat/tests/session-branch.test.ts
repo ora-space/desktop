@@ -11,7 +11,9 @@ async function* events<Event>(items: Event[]): AsyncIterable<Event> {
   for (const item of items) yield item;
 }
 
-const baseClient = (overrides: Partial<ChatSessionClient>): ChatSessionClient => ({
+const baseClient = (
+  overrides: Partial<ChatSessionClient>,
+): ChatSessionClient => ({
   load: () => events<LoadSessionEvent>([{ type: "completed" }]),
   prompt: () => events<PromptSessionEvent>([]),
   respondToPermission: async () => ({}),

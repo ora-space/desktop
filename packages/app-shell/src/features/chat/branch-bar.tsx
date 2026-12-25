@@ -40,8 +40,7 @@ export function BranchBar({
 
   const switchSibling = (delta: number) => {
     if (siblings.length <= 1) return;
-    const next =
-      (currentIndex + delta + siblings.length) % siblings.length;
+    const next = (currentIndex + delta + siblings.length) % siblings.length;
     const target = siblings[next];
     if (target) onSelectSession(target.id);
   };

@@ -10,7 +10,15 @@
       "purpose": "Workspace composes chat-owned controls for branching from the active conversation."
     },
     "./branch-helpers": {
-      "exports": ["buildPromptBlocks", "collapseOrphanRoots", "extractUserImages", "groupSessionsForSidebar", "groupSiblingsByForkPoint", "inheritedTurnCount", "resolveForkAnchor"],
+      "exports": [
+        "buildPromptBlocks",
+        "collapseOrphanRoots",
+        "extractUserImages",
+        "groupSessionsForSidebar",
+        "groupSiblingsByForkPoint",
+        "inheritedTurnCount",
+        "resolveForkAnchor"
+      ],
       "purpose": "Workspace and sidebar reuse chat-owned branch grouping, divider, and prompt conversion helpers."
     },
     "./branch-risk-dialog": {
