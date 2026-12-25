@@ -1,5 +1,8 @@
 import { useState } from "react";
-import { iterationItemIndices } from "./run-debug-position";
+import {
+  iterationItemIndices,
+  iterationTotalRounds,
+} from "./run-debug-position";
 import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { cn, Popover, PopoverContent, PopoverTrigger } from "@ora/ui";
@@ -61,6 +64,7 @@ export function RunTheaterRegionNavigator({
   const hasMultipleAttempts =
     new Set(loopRounds.map((round) => round.parentLoopNodeRunId)).size > 1;
   const rounds = iterationItemIndices(run, region.nodeId, memberIds);
+  const totalRounds = iterationTotalRounds(run, region.nodeId, rounds.length);
   const effectiveRound =
     selectedRound !== null && rounds.includes(selectedRound)
       ? selectedRound
@@ -74,7 +78,7 @@ export function RunTheaterRegionNavigator({
       : t("workflowRun.theater.iterationNavigatorLabel", {
           name: regionTitle,
           round: effectiveRound + 1,
-          total: rounds.length,
+          total: totalRounds,
         });
   const waitingMembers = memberIds
     .map((nodeId) => {
@@ -136,10 +140,10 @@ export function RunTheaterRegionNavigator({
                     count: loopRounds.length,
                     max: regionNode?.data.loopConfig?.maxIterations ?? "—",
                   })
-                : rounds.length > 0
+                : totalRounds > 0
                   ? t("workflowRun.theater.iterationSummary", {
                       members: region.memberCount,
-                      rounds: rounds.length,
+                      rounds: totalRounds,
                     })
                   : t("workflowRun.theater.iterationMembers", {
                       members: region.memberCount,
@@ -201,7 +205,7 @@ export function RunTheaterRegionNavigator({
             {t("workflowRun.loopView.result")}
           </button>
         )}
-        {!isLoop && effectiveRound !== null && rounds.length > 1 && (
+        {!isLoop && effectiveRound !== null && totalRounds > 1 && (
           <div
             className="flex shrink-0 items-center gap-0.5"
             role="group"
@@ -231,7 +235,7 @@ export function RunTheaterRegionNavigator({
               >
                 {t("workflowRun.theater.roundPosition", {
                   round: effectiveRound + 1,
-                  total: rounds.length,
+                  total: totalRounds,
                 })}
               </PopoverTrigger>
               <PopoverContent align="end" className="w-40 p-1.5">

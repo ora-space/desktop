@@ -22,6 +22,7 @@ import {
 } from "./loop-round-state";
 import {
   iterationItemIndices,
+  iterationTotalRounds,
   pendingDebugPosition,
 } from "./run-debug-position";
 import { RunActInspector } from "./run-act-inspector";
@@ -847,7 +848,11 @@ export function RunTheater({
                         regionTitle={primaryRegionNode.data.title}
                         nodeTitle={primaryNode.data.title}
                         round={effectiveRegionRound}
-                        roundCount={regionRoundNumbers.length}
+                        roundCount={iterationTotalRounds(
+                          run,
+                          primaryRegion.nodeId,
+                          regionRoundNumbers.length,
+                        )}
                         phaseKind={primaryRegionPhase.kind}
                         peerIndex={primaryRegionPeerIndex}
                         peerCount={primaryRegionPhase.nodeIds.length}
