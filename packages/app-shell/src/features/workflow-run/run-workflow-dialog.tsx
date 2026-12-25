@@ -255,6 +255,7 @@ export function RunWorkflowDialog({
     snapshotId = ambiguityInspection?.snapshotId ?? null,
     signal?: AbortSignal,
     handleAmbiguity = true,
+    failingSkillId?: string,
   ): Promise<boolean> {
     if (workflow === null) return true;
     const inspection = await client.workflowRun.inspectSkillAmbiguities({
@@ -262,7 +263,11 @@ export function RunWorkflowDialog({
       snapshotId,
     });
     if (signal?.aborted) return true;
-    if ((inspection.staleLocalSkills ?? []).length > 0) {
+    const staleLocalSkills = inspection.staleLocalSkills ?? [];
+    const failedOnStaleLocalSkill =
+      failingSkillId === undefined ||
+      staleLocalSkills.some((group) => group.oldReference === failingSkillId);
+    if (staleLocalSkills.length > 0 && failedOnStaleLocalSkill) {
       if (canAutoRepairStaleLocalSkills(inspection)) {
         await autoRepairStaleLocalSkills(inspection, signal);
         return true;
@@ -329,11 +334,16 @@ export function RunWorkflowDialog({
         (cause.code === "workflow_skill_ambiguous" ||
           cause.code === "workflow_skill_not_found")
       ) {
+        const failingSkillId =
+          cause.payload.code === "workflow_skill_not_found"
+            ? cause.payload.params.skillId
+            : undefined;
         try {
           const handled = await inspectAndRecover(
             snapshotId ?? null,
             controller.signal,
             cause.code === "workflow_skill_ambiguous",
+            failingSkillId,
           );
           if (!handled) setError(resolveRunWorkflowError(cause, t));
           return;

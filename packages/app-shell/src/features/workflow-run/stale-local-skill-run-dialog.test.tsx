@@ -287,6 +287,38 @@ describe("RunWorkflowDialog stale local Skill recovery", () => {
     expect(inspect).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the original error when the failed Skill is not a stale local binding", async () => {
+    const user = userEvent.setup();
+    const createWorkflowRun = vi.fn(async () => {
+      throw new RemoteContractError(
+        {
+          requestId: "req-plugin-missing",
+          code: "workflow_skill_not_found",
+          params: {
+            nodeId: "agent-plugin",
+            nodeTitle: "插件节点",
+            skillId: "plugin:official/p:review",
+          },
+        },
+        "createWorkflowRun",
+      );
+    });
+    const rewrite = vi.fn();
+    renderRunDialog((handlers) => {
+      handlers.createWorkflowRun = createWorkflowRun;
+      handlers.inspectWorkflowSkillAmbiguities = async () =>
+        staleLocalSkillInspection();
+      handlers.rewriteWorkflowSkillReferences = rewrite;
+    });
+
+    await user.click(screen.getByRole("button", { name: "创建运行" }));
+    expect(
+      await screen.findByText(/plugin:official\/p:review/),
+    ).toBeInTheDocument();
+    expect(createWorkflowRun).toHaveBeenCalledTimes(1);
+    expect(rewrite).not.toHaveBeenCalled();
+  });
+
   it("explains a missing same-named local Skill without showing the stale UUID", async () => {
     const user = userEvent.setup();
     const createWorkflowRun = vi.fn(async () => {
