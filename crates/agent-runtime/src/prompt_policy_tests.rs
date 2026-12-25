@@ -614,7 +614,7 @@ async fn fake_agent(
 }
 
 /// Takes the setup options and turn identity every prompt stream of an attached session starts with.
-async fn opened_with_turn_id(
+pub(super) async fn opened_with_turn_id(
     mut stream: SessionEventStream<PromptSessionEvent>,
 ) -> (SessionEventStream<PromptSessionEvent>, String) {
     match stream.recv().await {

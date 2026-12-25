@@ -40,6 +40,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             }))
             .is_err()
         {
+            self.record_cleanup(operation_id, Err(runtime_unavailable()));
             end_report.record(PromptEndCause::StreamDropped);
             return;
         }
