@@ -1,9 +1,55 @@
+import {
+  IconAlertTriangle,
+  IconClockPause,
+  IconPlayerPlayFilled,
+  IconX,
+} from "@tabler/icons-react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { GraphWorkflowRun, NodeRunRound } from "@ora/workflow-runtime";
 import { StageNavigation } from "../workflow-editor/workflow-stage-navigation";
 import { runStatusTone } from "./run-status-style";
-import { stageProgress } from "./stage-progress";
+import { stageProgress, type ProgressGroup } from "./stage-progress";
+
+const signals = [
+  ["awaiting_input", IconClockPause],
+  ["task_blocked", IconAlertTriangle],
+  ["failed", IconX],
+  ["running", IconPlayerPlayFilled],
+] as const;
+
+function StageSummary({ groups }: { groups: ProgressGroup[] }) {
+  const { t } = useTranslation();
+  const statuses = new Set(
+    groups.flatMap((group) => group.members.map((member) => member.status)),
+  );
+  const first = groups[0];
+  return (
+    <>
+      {first?.ratio && (
+        <b className="shrink-0 tabular-nums">
+          {first.success}/{first.total}
+        </b>
+      )}
+      {signals.map(([status, Icon]) => {
+        if (!statuses.has(status)) return null;
+        const tone = runStatusTone(status);
+        const label = t(tone.labelKey);
+        return (
+          <span
+            key={status}
+            role="img"
+            aria-label={label}
+            title={label}
+            className={`inline-flex size-3.5 shrink-0 items-center justify-center rounded-[2px] border ${tone.badge}`}
+          >
+            <Icon aria-hidden size={11} stroke={2.5} />
+          </span>
+        );
+      })}
+    </>
+  );
+}
 
 export function RunStageNavigation({
   run,
@@ -14,16 +60,14 @@ export function RunStageNavigation({
 }) {
   const { t } = useTranslation();
   const groups = useMemo(() => stageProgress(run), [run]);
+  const focusableIds = useMemo(
+    () => new Set(run.definitionSnapshot.nodes.map((node) => node.id)),
+    [run.definitionSnapshot.nodes],
+  );
   return (
     <StageNavigation
-      summary={(id) => {
-        const group = groups.get(id)?.[0];
-        return group?.ratio ? (
-          <b className="shrink-0 tabular-nums">
-            {group.success}/{group.total}
-          </b>
-        ) : null;
-      }}
+      focusableIds={focusableIds}
+      summary={(id) => <StageSummary groups={groups.get(id) ?? []} />}
       details={(id) =>
         groups.get(id)?.map((g) => {
           const p = g.position;

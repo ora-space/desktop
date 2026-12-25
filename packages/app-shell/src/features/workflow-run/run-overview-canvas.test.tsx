@@ -15,6 +15,28 @@ import { executableRun } from "./executable-run";
 import { RunOverviewCanvas } from "./run-overview-canvas";
 import { WorkflowMembershipProvider } from "../workflow-node-chrome";
 
+const fits = vi.hoisted(() => vi.fn());
+vi.mock("@xyflow/react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@xyflow/react")>();
+  const { useMemo } = await import("react");
+  return {
+    ...actual,
+    useReactFlow: function useReactFlow() {
+      const flow = actual.useReactFlow();
+      return useMemo(
+        () => ({
+          ...flow,
+          fitView: (options: Parameters<typeof flow.fitView>[0]) => {
+            fits(options);
+            return flow.fitView(options);
+          },
+        }),
+        [flow],
+      );
+    },
+  };
+});
+
 const run: GraphWorkflowRun = {
   id: "run",
   projectId: "project",
@@ -143,6 +165,9 @@ describe("run overview canvas", () => {
         "body-a": [
           { iteration: 1, status: "failed" },
           { iteration: 2, status: "running" },
+          { iteration: 3, status: "awaiting_input" },
+          { iteration: 4, status: "task_blocked" },
+          { iteration: 5, status: "running" },
         ],
       },
     };
@@ -161,7 +186,20 @@ describe("run overview canvas", () => {
     expect(screen.getByLabelText(/Agent B:/)).not.toHaveAttribute(
       "data-workflow-stage-surface",
     );
-    await user.click(within(nav).getByTitle("Review"));
+    const review = within(nav).getByTitle("Review");
+    for (const status of [
+      "failed",
+      "running",
+      "awaiting_input",
+      "task_blocked",
+    ] as const) {
+      expect(
+        within(review).getByRole("img", {
+          name: appI18n.t(`workflowRun.status.${status}`),
+        }),
+      ).toBeVisible();
+    }
+    await user.click(review);
     const popover = await screen.findByRole("dialog");
     await user.click(
       within(popover).getAllByRole("button", { name: /Agent A/ })[0],
@@ -341,10 +379,24 @@ describe("run overview canvas", () => {
     expect(
       (await screen.findByText("Spare")).closest(".react-flow__node"),
     ).toBeInTheDocument();
+    fits.mockClear();
     await user.click(button);
+    await waitFor(() =>
+      expect(fits).toHaveBeenCalledWith(
+        expect.objectContaining({ nodes: [{ id: "iter" }] }),
+      ),
+    );
     const dialog = await screen.findByRole("dialog", { name: "Mixed" });
     expect(within(dialog).queryByText("Spare")).toBeNull();
     expect(within(dialog).getByText("Iteration")).toBeVisible();
+    await user.keyboard("{Escape}");
+    fits.mockClear();
+    await user.click(screen.getByRole("button", { name: "Show all" }));
+    await waitFor(() =>
+      expect(fits).toHaveBeenCalledWith(
+        expect.objectContaining({ nodes: undefined, duration: 200 }),
+      ),
+    );
   });
 
   it("shows excluded nodes independently of pending runtime status", async () => {
