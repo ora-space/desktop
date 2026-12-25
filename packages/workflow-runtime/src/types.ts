@@ -688,6 +688,8 @@ export interface GraphWorkflowNodeState {
   handoff?: WorkflowNodeHandoff;
   /** Index currently bound by a running foreach container, including before member dispatch. */
   boundItemIndex?: number;
+  /** Total input items resolved from an iteration node's iterator source, when known. */
+  totalItems?: number;
   /** Persisted attempt represented by this state, when backed by a real run. */
   nodeRunId?: string;
   /** The branch committed for this exact node execution, not a global latest decision. */

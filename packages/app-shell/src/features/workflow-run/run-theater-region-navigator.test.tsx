@@ -380,4 +380,40 @@ describe("RunTheaterRegionNavigator multi-waiting entries", () => {
     await user.click(within(container).getByRole("button", { name: /^第 1 轮 · / }));
     expect(onLoopRoundChange).toHaveBeenLastCalledWith("round-1");
   });
+
+  it("shows input total item count instead of started round count in foreach summary and round badge", () => {
+    const run = foreachMultiWaitingRun();
+    run.nodeStates.iter = { status: "running", totalItems: 5 };
+    const region: RunPathRegionStage = {
+      type: "region",
+      nodeId: "iter",
+      memberCount: 2,
+      phases: [
+        { id: "phase-1", kind: "parallel", nodeIds: ["worker-a", "worker-b"] },
+      ],
+    };
+
+    const { getByRole, getByText } = render(
+      <AppI18nProvider>
+        <RunTheaterRegionNavigator
+          run={run}
+          region={region}
+          primaryId="worker-a"
+          selectedRound={null}
+          artifactCountByNode={{}}
+          onFocusNode={vi.fn()}
+        />
+      </AppI18nProvider>,
+    );
+
+    expect(
+      getByRole("region", { name: "Batch，第 1/5 轮" }),
+    ).toBeInTheDocument();
+    expect(getByText("2 个成员 · 5 轮")).toBeInTheDocument();
+    expect(
+      getByRole("button", { name: "选择迭代轮次" }),
+    ).toHaveTextContent("第 1/5 轮");
+    expect(getByRole("button", { name: "上一轮" })).toBeDisabled();
+    expect(getByRole("button", { name: "下一轮" })).toBeDisabled();
+  });
 });
