@@ -105,7 +105,11 @@ import type { EditorWorkflowVariable } from "./workflow-variable-display";
 import { usePlatform } from "../../platform";
 import { useContractsClient } from "../../contracts-client-context";
 import { useAgents } from "../../state/hooks/use-agents";
-import { availableSkills, useSkills } from "../../state/hooks/use-skills";
+import {
+  availableSkills,
+  resolveLocalSkillNamesForExport,
+  useSkills,
+} from "../../state/hooks/use-skills";
 import { useProjects } from "../../state/hooks/use-projects";
 import { useWorkspaces } from "../../state/hooks/use-workspaces";
 import { useWorkflowAgentModels } from "../../state/hooks/use-workflow-agent-models";
@@ -1920,13 +1924,7 @@ function WorkflowEditorContent({
     if (replacements.length === 0) return true;
     const catalog = await skillsQuery.refetch();
     if (catalog.error !== null) throw catalog.error;
-    const localSkillNames =
-      catalog.data?.localSkillNamesForExport ??
-      Object.fromEntries(
-        (catalog.data?.skills ?? [])
-          .filter((skill) => skill.source.kind === "local")
-          .map((skill) => [skill.id, skill.name]),
-      );
+    const localSkillNames = resolveLocalSkillNamesForExport(catalog.data);
     return localSkillReplacementsStillValid(
       replacements,
       catalog.data?.skills ?? [],
