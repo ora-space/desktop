@@ -356,7 +356,14 @@ export function RunNodeSessionChat({
     }
   };
   const handleStop = () => {
-    void client.session.cancelPrompt({ sessionId }).catch(() => {});
+    const turnId = chatStore.getState().conversations[sessionId]?.activeTurnId;
+    void client.session
+      .cancelPrompt({
+        sessionId,
+        ...(interaction === undefined ? {} : { nodeRunId: interaction.nodeRunId }),
+        ...(turnId == null ? {} : { turnId }),
+      })
+      .catch(() => {});
   };
 
   /** Sends one human turn with a scoped instruction; the backend adds the step boundary. */

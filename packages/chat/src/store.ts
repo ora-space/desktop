@@ -193,6 +193,15 @@ export type ChatSessionClient = Pick<
   "getOptions" | "load" | "prompt" | "respondToPermission" | "setConfig"
 >;
 
+function withoutActiveTurnId(
+  conversation: SessionConversation,
+): SessionConversation {
+  if (conversation.activeTurnId === undefined) return conversation;
+  const copy = { ...conversation };
+  delete copy.activeTurnId;
+  return copy;
+}
+
 const EMPTY_CONVERSATION: SessionConversation = {
   configOptions: [],
   providerLost: false,
@@ -637,11 +646,22 @@ export function createChatStore(
         // Historical turns look open between their first chunk and turn_ended.
         // Always clear a previously published live flag when the turn settles;
         // otherwise the sidebar keeps the working icon until the whole load ends.
-        updateConversation(set, oraSessionId, (conversation) =>
-          conversation.isResponding
-            ? { ...conversation, isResponding: false }
-            : conversation,
-        );
+        updateConversation(set, oraSessionId, (conversation) => {
+          if (
+            !conversation.isResponding &&
+            conversation.activeTurnId === preview.activeTurnId
+          ) {
+            return conversation;
+          }
+          const rest = withoutActiveTurnId(conversation);
+          return {
+            ...rest,
+            isResponding: false,
+            ...(preview.activeTurnId === undefined
+              ? {}
+              : { activeTurnId: preview.activeTurnId }),
+          };
+        });
       };
 
       /** Matches live prompt rendering by limiting text-only replay updates to one per frame. */
@@ -656,7 +676,7 @@ export function createChatStore(
       operations.set(oraSessionId, controller);
       openOptionsStream(oraSessionId);
       updateConversation(set, oraSessionId, () => ({
-        ...previous,
+        ...withoutActiveTurnId(previous),
         turns: [],
         usage: reloadedUsage,
         ...(previous.diagnostics ? { diagnostics: undefined } : {}),
@@ -691,6 +711,8 @@ export function createChatStore(
             }
           } else if (event.type === "permission_request") {
             staged.addPermission(event);
+          } else if (event.type === "turn_started") {
+            staged.setActiveTurnId(event.turnId);
           } else if (event.type === "turn_ended") {
             // Preserve the final text batch while the turn is still live; ending it first would
             // make preview deliberately decline to publish a non-responding intermediate state.
@@ -742,7 +764,7 @@ export function createChatStore(
         }
         operations.delete(oraSessionId);
         updateConversation(set, oraSessionId, (conversation) => ({
-          ...conversation,
+          ...withoutActiveTurnId(conversation),
           isLoading: false,
         }));
         closeOptionsStream(oraSessionId);
@@ -926,7 +948,7 @@ export function createChatStore(
         createdAt,
       };
       updateConversation(set, key, (conversation) => ({
-        ...conversation,
+        ...withoutActiveTurnId(conversation),
         turns: [...conversation.turns, turn],
         // A prompt Ora is about to stream is a live attempt: an empty snapshot
         // lets the panel say "nothing observed yet" instead of borrowing the
@@ -1111,6 +1133,11 @@ export function createChatStore(
           } else if (event.type === "permission_request") {
             flushPendingTextChunk();
             appendPermission(set, key, event);
+          } else if (event.type === "turn_started") {
+            updateConversation(set, key, (conversation) => ({
+              ...conversation,
+              activeTurnId: event.turnId,
+            }));
           } else if (event.type === "retrying") {
             flushPendingTextChunk();
             // The stalled attempt was cancelled before the re-send, so tools it
@@ -1261,7 +1288,7 @@ export function createChatStore(
             : current,
         );
         updateConversation(set, key, (conversation) => ({
-          ...conversation,
+          ...withoutActiveTurnId(conversation),
           isResponding: false,
         }));
       }
@@ -1336,6 +1363,7 @@ class HistoryBuilder {
    * boundary is what tells them apart.
    */
   private hasOpenTurn = false;
+  private activeTurnId: string | undefined = undefined;
   private readonly recordedTurnStarts = new Map<string, number>();
 
   constructor(
@@ -1413,10 +1441,18 @@ class HistoryBuilder {
     this.historyNotices.push(notice);
   }
 
+  /** Records the runtime-assigned turn identity for the live prompt this load is following. */
+  setActiveTurnId(turnId: string): void {
+    this.activeTurnId = turnId;
+  }
+
   /** Settles the open turn with the outcome the record captured for it. */
   endTurn(stopReason: acp.StopReason, recordedAt?: number): void {
     const last = this.turns.at(-1);
     this.hasOpenTurn = false;
+    if (recordedAt === undefined) {
+      this.activeTurnId = undefined;
+    }
     if (last === undefined) return;
     const settled: ChatTurn = {
       ...last,
@@ -1473,6 +1509,9 @@ class HistoryBuilder {
       pendingPermissions: [...this.permissions],
       isLoading: true,
       isResponding: this.hasOpenTurn,
+      ...(this.activeTurnId === undefined
+        ? {}
+        : { activeTurnId: this.activeTurnId }),
     };
   }
 
@@ -2217,6 +2256,8 @@ export async function loadSessionConversation(
       }
     } else if (event.type === "permission_request") {
       staged.addPermission(event);
+    } else if (event.type === "turn_started") {
+      staged.setActiveTurnId(event.turnId);
     } else if (event.type === "turn_ended") {
       staged.endTurn(event.stopReason, recordedAtMillis(event.recordedAt));
     } else if (event.type === "history_notice") {

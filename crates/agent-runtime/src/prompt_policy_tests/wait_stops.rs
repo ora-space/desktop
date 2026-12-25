@@ -6,7 +6,7 @@
 use super::pending_tool_liveness::{
     SESSION, open_delegation, recorded_turn_end, send_update, started,
 };
-use super::{AgentInput, CancelReply, Fixture, completion, run_case, s1_subagent_frame};
+use super::{AgentInput, CancelReply, Fixture, completion, prompt, run_case, s1_subagent_frame};
 use crate::{PromptEndCause, SessionEventStream};
 use agent_client_protocol_schema::v1::{
     ContentBlock, ContentChunk, SessionNotification, SessionUpdate, StopReason, TextContent,
@@ -52,6 +52,34 @@ async fn stalled_in(
     )
     .await;
     stream
+}
+
+/// Like [`stalled_in`], retaining the runtime-assigned `turn_id` of the stalled turn.
+async fn stalled_in_with_turn_id(
+    fixture: &mut Fixture,
+    phase: WaitPhase,
+) -> (SessionEventStream<PromptSessionEvent>, String) {
+    if let WaitPhase::Grace = phase {
+        hold_the_cancel_answer(fixture).await;
+    }
+    fixture.add_session(SESSION);
+    let (mut stream, turn_id) = super::opened_with_turn_id(
+        fixture
+            .manager
+            .prompt_session(prompt(SESSION))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+    assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+    send_update(
+        fixture,
+        &mut stream,
+        SessionUpdate::UsageUpdate(UsageUpdate::new(1, 100)),
+    )
+    .await;
+    (stream, turn_id)
 }
 
 /// Makes the Agent hold its answer to the next `session/cancel` until the test sends one.
@@ -140,6 +168,83 @@ fn cancel_session_prompt_during_the_watchdog_waits_ends_as_the_users_stop() {
                 .manager
                 .cancel_session_prompt(CancelSessionPromptRequest {
                     session_id: SESSION.to_string(),
+                    node_run_id: None,
+                    turn_id: None,
+                })
+                .unwrap();
+            answer_the_cancel_after_the_command(&fixture, phase).await;
+            assert_eq!(
+                completion(&mut stream).await,
+                StopReason::Cancelled,
+                "{phase:?}"
+            );
+            assert_eq!(
+                stream.end_cause(),
+                Some(PromptEndCause::UserStopped),
+                "{phase:?}"
+            );
+            assert_stopped_at_once(asked, phase);
+            tokio::time::sleep(crate::limits::RESEND_SETTLE_WAIT).await;
+            assert_eq!(
+                frames_since_the_cancel(&mut fixture),
+                Vec::<Value>::new(),
+                "{phase:?}"
+            );
+            fixture.shutdown().await;
+        }
+    });
+}
+
+/// `cancelSessionPrompt` during either wait filters by the target turn id: a stale turn id is
+/// ignored and the watchdog still re-sends and settles normally, while the active turn id stops
+/// the turn as the user's stop without re-sending.
+#[test]
+fn cancel_session_prompt_during_the_watchdog_waits_filters_by_target_turn_id() {
+    run_case(async {
+        for phase in PHASES {
+            // Stale turn id is ignored during the wait; the prompt is still re-sent and settles.
+            let mut fixture = Fixture::new().await;
+            let (mut stream, _turn_id) = stalled_in_with_turn_id(&mut fixture, phase).await;
+            fixture
+                .manager
+                .cancel_session_prompt(CancelSessionPromptRequest {
+                    session_id: SESSION.to_string(),
+                    node_run_id: None,
+                    turn_id: Some("earlier-turn".to_string()),
+                })
+                .unwrap();
+            answer_the_cancel_after_the_command(&fixture, phase).await;
+            assert_eq!(
+                fixture.next_frame().await["method"],
+                "session/prompt",
+                "{phase:?}: stale turn id must not stop the resend"
+            );
+            fixture
+                .agent
+                .send(AgentInput::Finish(SESSION.to_string(), StopReason::EndTurn))
+                .unwrap();
+            assert_eq!(
+                completion(&mut stream).await,
+                StopReason::EndTurn,
+                "{phase:?}"
+            );
+            assert_eq!(
+                stream.end_cause(),
+                Some(PromptEndCause::Settled),
+                "{phase:?}"
+            );
+            fixture.shutdown().await;
+
+            // Matching turn id stops the turn during the wait without a re-send.
+            let mut fixture = Fixture::new().await;
+            let (mut stream, turn_id) = stalled_in_with_turn_id(&mut fixture, phase).await;
+            let asked = Instant::now();
+            fixture
+                .manager
+                .cancel_session_prompt(CancelSessionPromptRequest {
+                    session_id: SESSION.to_string(),
+                    node_run_id: None,
+                    turn_id: Some(turn_id),
                 })
                 .unwrap();
             answer_the_cancel_after_the_command(&fixture, phase).await;
@@ -208,6 +313,8 @@ fn cancel_session_prompt_in_the_grace_is_the_users_stop_even_unanswered() {
             .manager
             .cancel_session_prompt(CancelSessionPromptRequest {
                 session_id: SESSION.to_string(),
+                node_run_id: None,
+                turn_id: None,
             })
             .unwrap();
         assert_eq!(completion(&mut stream).await, StopReason::Cancelled);
@@ -365,6 +472,8 @@ fn a_stop_while_the_resend_is_prepared_leaves_no_retry_behind() {
                 manager
                     .cancel_session_prompt(CancelSessionPromptRequest {
                         session_id: SESSION.to_string(),
+                        node_run_id: None,
+                        turn_id: None,
                     })
                     .unwrap();
             }
@@ -496,6 +605,8 @@ fn a_stop_while_the_retry_is_recorded_is_never_followed_by_a_resend() {
                 manager
                     .cancel_session_prompt(CancelSessionPromptRequest {
                         session_id: SESSION.to_string(),
+                        node_run_id: None,
+                        turn_id: None,
                     })
                     .unwrap();
             }

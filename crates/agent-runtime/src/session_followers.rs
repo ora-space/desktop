@@ -47,9 +47,11 @@ impl SessionFollowers {
     /// The relay is the only writer to the contract sender: it streams the replay prefix (durable
     /// history up to `cutoff`, merged with `pending` by position) before draining live events, so
     /// a load hands off from disk to live without a gap, a duplicate, or an ordering violation.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn insert(
         &mut self,
         operation_id: u64,
+        active_turn_id: String,
         output: FollowerOutput,
         sessions_root: PathBuf,
         session_id: String,
@@ -74,6 +76,15 @@ impl SessionFollowers {
                     pending,
                 )
                 .await
+                {
+                    return;
+                }
+                if contract_sender
+                    .send(Ok(LoadSessionEvent::TurnStarted {
+                        turn_id: active_turn_id,
+                    }))
+                    .await
+                    .is_err()
                 {
                     return;
                 }
@@ -283,6 +294,7 @@ mod tests {
     ) {
         followers.insert(
             operation_id,
+            "turn-1".to_string(),
             super::FollowerOutput {
                 events: sender,
                 completion: tokio::sync::oneshot::channel().0,
@@ -302,6 +314,10 @@ mod tests {
         insert_idle(&mut followers, 1, sender);
         drop(followers);
 
+        let turn_started = receiver
+            .recv()
+            .await
+            .map(|result| result.map_err(|error| error.to_string()));
         let turn_ended = receiver
             .recv()
             .await
@@ -311,8 +327,11 @@ mod tests {
             .await
             .map(|result| result.map_err(|error| error.to_string()));
         assert_eq!(
-            [turn_ended, completed],
+            [turn_started, turn_ended, completed],
             [
+                Some(Ok(LoadSessionEvent::TurnStarted {
+                    turn_id: "turn-1".to_string(),
+                })),
                 Some(Ok(LoadSessionEvent::turn_ended(StopReason::Cancelled))),
                 Some(Ok(LoadSessionEvent::Completed)),
             ]
@@ -331,6 +350,12 @@ mod tests {
         drop(followers);
         drop(held);
         drop(queue);
+        assert_eq!(
+            receiver.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::TurnStarted {
+                turn_id: "turn-1".to_string(),
+            }
+        );
         assert_eq!(
             receiver.recv().await.unwrap().unwrap_err().to_string(),
             "session load follower fell behind the active prompt"
@@ -370,8 +395,15 @@ mod tests {
                     .recv()
                     .await
                     .map(|result| result.map_err(|error| error.to_string())),
+                receiver
+                    .recv()
+                    .await
+                    .map(|result| result.map_err(|error| error.to_string())),
             ],
             [
+                Some(Ok(LoadSessionEvent::TurnStarted {
+                    turn_id: "turn-1".to_string(),
+                })),
                 Some(Ok(LoadSessionEvent::session_update(update))),
                 Some(Ok(LoadSessionEvent::turn_ended(StopReason::EndTurn))),
                 Some(Ok(LoadSessionEvent::Completed)),

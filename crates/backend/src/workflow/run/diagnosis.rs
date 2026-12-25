@@ -248,8 +248,9 @@ async fn collect_diagnosis_text(
             PromptSessionEvent::SessionUpdate { update, .. } => {
                 accumulator.consume(&update);
             }
-            PromptSessionEvent::PermissionRequest(_) => {}
-            PromptSessionEvent::Retrying { .. } => {}
+            PromptSessionEvent::PermissionRequest(_)
+            | PromptSessionEvent::TurnStarted { .. }
+            | PromptSessionEvent::Retrying { .. } => {}
             PromptSessionEvent::Completed { .. } => {
                 completed = true;
                 break;
