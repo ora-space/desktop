@@ -2256,6 +2256,8 @@ export async function loadSessionConversation(
       }
     } else if (event.type === "permission_request") {
       staged.addPermission(event);
+    } else if (event.type === "turn_started") {
+      staged.setActiveTurnId(event.turnId);
     } else if (event.type === "turn_ended") {
       staged.endTurn(event.stopReason, recordedAtMillis(event.recordedAt));
     } else if (event.type === "history_notice") {

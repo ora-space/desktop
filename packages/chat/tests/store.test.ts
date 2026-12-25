@@ -10,6 +10,7 @@ import {
 } from "@ora/contracts";
 import {
   createChatStore,
+  loadSessionConversation,
   type ChatSessionClient,
   type ChatToolCall,
   type ChatTurn,
@@ -2943,7 +2944,6 @@ test("tracks activeTurnId across live prompt and load follow streams and clears 
   });
   const client: ChatSessionClient = {
     load: async function* () {
-      yield { type: "turn_started", turnId: "turn-load-1" };
       yield {
         type: "session_update",
         update: {
@@ -2951,6 +2951,7 @@ test("tracks activeTurnId across live prompt and load follow streams and clears 
           content: { type: "text", text: "auto" },
         },
       };
+      yield { type: "turn_started", turnId: "turn-load-1" };
       notifyLoadReady();
       await loadDone;
       yield { type: "turn_ended", stopReason: "end_turn" };
@@ -2992,4 +2993,22 @@ test("tracks activeTurnId across live prompt and load follow streams and clears 
   releasePrompt();
   await sending;
   assert.equal(store.getState().conversations["ora-1"]?.activeTurnId, undefined);
+});
+
+test("loadSessionConversation treats turn_started as a live boundary, not completion", async () => {
+  const truncatedClient: ChatSessionClient = {
+    load: async function* () {
+      yield { type: "turn_started", turnId: "turn-load-1" };
+    },
+    prompt: async function* () {
+      yield { type: "completed", stopReason: "end_turn" };
+    },
+    respondToPermission: async () => ({}),
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  };
+  await assert.rejects(
+    () => loadSessionConversation(truncatedClient, "ora-1"),
+    /agent session load ended before completion/,
+  );
 });
