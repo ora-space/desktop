@@ -8,6 +8,7 @@ import {
   type WorkflowAgentConfig,
   type WorkflowNodeData,
 } from "@ora/workflow-mock";
+import { serializeWorkflowGraph } from "@ora/workflow-runtime";
 import { appI18n } from "../../i18n/i18n-instance";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { WorkflowInspector } from "./workflow-inspector";
@@ -47,7 +48,15 @@ function Harness({ node }: { node: Node<WorkflowNodeData, "workflow"> }) {
         onCloseNode={() => undefined}
       />
       <pre data-testid="agent-config">
-        {JSON.stringify(current.data.agentConfig)}
+        {JSON.stringify(
+          JSON.parse(
+            serializeWorkflowGraph({
+              nodes: [current],
+              edges: [],
+              viewport: { x: 0, y: 0, zoom: 1 },
+            }),
+          ).nodes[0].data.agentConfig,
+        )}
       </pre>
     </AppI18nProvider>
   );
@@ -341,6 +350,173 @@ describe("Agent completion files", () => {
     expect(input).toHaveAttribute("aria-invalid", "false");
     expect(persistedConfig()).toMatchObject({
       completion: { files: [{ path: "reports/fixed.md" }] },
+    });
+  });
+
+  it("auto-switches completionSignal to agent when enabling failureBlock inside foreach and while and preserves handoff and files", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    const completion = { files: [{ path: "reports/summary.md", mustChange: true }] };
+
+    for (const scope of [
+      { parentId: "iter-1", containerId: undefined },
+      { parentId: "loop-1", containerId: "loop-1" },
+    ]) {
+      const base = agentNode({
+        interactive: true,
+        schemaVersion: 9,
+        completionSignal: "end_turn",
+        handoff: true,
+        completion,
+      });
+      const scopedNode: Node<WorkflowNodeData, "workflow"> = {
+        ...base,
+        parentId: scope.parentId,
+        data: {
+          ...base.data,
+          ...(scope.containerId ? { containerId: scope.containerId } : {}),
+        },
+      };
+
+      const { unmount } = render(<Harness node={scopedNode} />);
+      const gate = screen.getByRole("switch", {
+        name: "Block the workflow if the task fails its criteria",
+      });
+      await user.click(gate);
+      expect(persistedConfig()).toMatchObject({
+        schemaVersion: 9,
+        interactive: true,
+        completionSignal: "agent",
+        handoff: true,
+        completion,
+        failureBlock: { criteria: "" },
+      });
+      expect(
+        screen.getByText(
+          "Completion strategy changed to Agent completion signal.",
+        ),
+      ).toBeInTheDocument();
+
+      await user.type(screen.getByLabelText("Success criteria"), "Checks pass");
+      expect(persistedConfig()).toMatchObject({
+        schemaVersion: 9,
+        failureBlock: { criteria: "Checks pass" },
+      });
+
+      // Disabling failureBlock removes only failureBlock and keeps completionSignal: "agent".
+      await user.click(gate);
+      expect(persistedConfig()).not.toHaveProperty("failureBlock");
+      expect(persistedConfig()).toMatchObject({
+        schemaVersion: 9,
+        interactive: true,
+        completionSignal: "agent",
+        handoff: true,
+        completion,
+      });
+      unmount();
+    }
+  });
+
+  it("normalizes autoAcceptAgentCompletion inside a foreach region and removes it on end_turn or disabling interactive", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    render(
+      <Harness
+        node={{
+          ...agentNode({
+            interactive: true,
+            schemaVersion: 9,
+            completionSignal: "agent",
+          }),
+          parentId: "iter-1",
+        }}
+      />,
+    );
+
+    const autoAccept = document.getElementById(
+      "workflow-agent-auto-accept-completion",
+    ) as HTMLElement;
+    expect(autoAccept).not.toBeNull();
+    await user.click(autoAccept);
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 9,
+      interactive: true,
+      completionSignal: "agent",
+      autoAcceptAgentCompletion: true,
+    });
+
+    // Switching completionSignal back to end_turn must remove autoAcceptAgentCompletion.
+    const signalTrigger = document.getElementById(
+      "workflow-agent-completion-signal",
+    ) as HTMLElement;
+    await user.click(signalTrigger);
+    await user.click(await screen.findByRole("option", { name: /end/i }));
+    expect(persistedConfig().completionSignal).toBe("end_turn");
+    expect(persistedConfig()).not.toHaveProperty("autoAcceptAgentCompletion");
+
+    // Re-enable agent + autoAccept, then disable interactive mode: autoAccept must be stripped and schemaVersion downgraded.
+    await user.click(signalTrigger);
+    await user.click(await screen.findByRole("option", { name: /agent/i }));
+    await user.click(
+      document.getElementById("workflow-agent-auto-accept-completion") as HTMLElement,
+    );
+    expect(persistedConfig().autoAcceptAgentCompletion).toBe(true);
+
+    await user.click(screen.getByRole("switch", { name: "Interactive mode" }));
+    expect(persistedConfig().interactive).toBe(false);
+    expect(persistedConfig()).not.toHaveProperty("autoAcceptAgentCompletion");
+    expect(persistedConfig()).not.toHaveProperty("completionSignal");
+    expect(persistedConfig().schemaVersion).toBe(3);
+  });
+
+  it("downgrades schemaVersion to the minimum required capability version after disabling scoped interactive mode", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    const base = agentNode({
+      interactive: true,
+      schemaVersion: 9,
+      completionSignal: "agent",
+      completion: { files: [{ path: "out.md" }] },
+    });
+    const { unmount } = render(
+      <Harness node={{ ...base, parentId: "iter-1" }} />,
+    );
+
+    // Disabling interactive while completion.files remains downgrades v9 -> v4 (not v3).
+    await user.click(screen.getByRole("switch", { name: "Interactive mode" }));
+    expect(persistedConfig()).toMatchObject({
+      interactive: false,
+      schemaVersion: 4,
+      completion: { files: [{ path: "out.md" }] },
+    });
+    unmount();
+
+    // Legacy while interactive v8 upgrades to v9 on failureBlock, then falls back to v6 when handoff remains.
+    const legacyWhile = agentNode({
+      interactive: true,
+      schemaVersion: 8,
+      handoff: true,
+    });
+    render(
+      <Harness
+        node={{
+          ...legacyWhile,
+          parentId: "loop-1",
+          data: { ...legacyWhile.data, containerId: "loop-1" },
+        }}
+      />,
+    );
+    const gate = screen.getByRole("switch", {
+      name: "Block the workflow if the task fails its criteria",
+    });
+    await user.click(gate);
+    expect(persistedConfig().schemaVersion).toBe(9);
+    await user.click(gate);
+    await user.click(screen.getByRole("switch", { name: "Interactive mode" }));
+    expect(persistedConfig()).toMatchObject({
+      interactive: false,
+      handoff: true,
+      schemaVersion: 6,
     });
   });
 });

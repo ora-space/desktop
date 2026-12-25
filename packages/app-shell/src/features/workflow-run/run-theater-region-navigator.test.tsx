@@ -296,6 +296,91 @@ describe("RunTheaterRegionNavigator multi-waiting entries", () => {
     expect(onFocusNode).toHaveBeenNthCalledWith(2, "worker-a");
   });
 
+  it("shows while round/maxIterations progress and hides waiting entries when viewing a completed historical round", async () => {
+    const user = userEvent.setup();
+    const onLoopRoundChange = vi.fn();
+    const { run, round: activeRound } = whileMultiWaitingRun();
+    const loopNode = run.definitionSnapshot.nodes.find((n) => n.id === "loop")!;
+    loopNode.data = {
+      ...loopNode.data,
+      loopConfig: {
+        maxIterations: 5,
+        maxIterationsBehavior: "fail",
+        variables: [],
+        until: { logic: "and", conditions: [] },
+        outputs: [],
+      },
+    };
+    const historicalRound: GraphWorkflowRound = {
+      ...activeRound,
+      id: "round-0",
+      roundIndex: 0,
+      status: "succeeded",
+      nodeStates: {
+        "worker-a": { status: "succeeded", nodeRunId: "nr-loop-r0-a" },
+        "worker-b": { status: "succeeded", nodeRunId: "nr-loop-r0-b" },
+      },
+    };
+    const activeRound2: GraphWorkflowRound = {
+      ...activeRound,
+      id: "round-1",
+      roundIndex: 1,
+    };
+    run.rounds = [historicalRound, activeRound2];
+
+    const region: RunPathRegionStage = {
+      type: "region",
+      nodeId: "loop",
+      memberCount: 2,
+      phases: [
+        { id: "phase-1", kind: "parallel", nodeIds: ["worker-a", "worker-b"] },
+      ],
+    };
+
+    const { container, rerender } = render(
+      <AppI18nProvider>
+        <RunTheaterRegionNavigator
+          run={run}
+          region={region}
+          primaryId="worker-a"
+          selectedRound={null}
+          artifactCountByNode={{}}
+          onFocusNode={vi.fn()}
+          loopRound={activeRound2}
+          onLoopRoundChange={onLoopRoundChange}
+        />
+      </AppI18nProvider>,
+    );
+
+    // Progress summary displays current round count and maxIterations cap (2 / 5).
+    expect(within(container).getByText("已开始 2 轮 / 最大 5 轮")).toBeVisible();
+    expect(container.querySelector("[data-scoped-waiting-entries]")).not.toBeNull();
+
+    await user.click(within(container).getByRole("button", { name: /^第 0 轮 · / }));
+    expect(onLoopRoundChange).toHaveBeenLastCalledWith("round-0");
+
+    // Switching to historical round 0 hides interactive waiting entries (read-only historical view).
+    rerender(
+      <AppI18nProvider>
+        <RunTheaterRegionNavigator
+          run={run}
+          region={region}
+          primaryId="worker-a"
+          selectedRound={null}
+          artifactCountByNode={{}}
+          onFocusNode={vi.fn()}
+          loopRound={historicalRound}
+          onLoopRoundChange={onLoopRoundChange}
+        />
+      </AppI18nProvider>,
+    );
+    expect(container.querySelector("[data-scoped-waiting-entries]")).toBeNull();
+
+    // Clicking the active round's tab requests switching back to it.
+    await user.click(within(container).getByRole("button", { name: /^第 1 轮 · / }));
+    expect(onLoopRoundChange).toHaveBeenLastCalledWith("round-1");
+  });
+
   it("shows input total item count instead of started round count in foreach summary and round badge", () => {
     const run = foreachMultiWaitingRun();
     run.nodeStates.iter = { status: "running", totalItems: 5 };
