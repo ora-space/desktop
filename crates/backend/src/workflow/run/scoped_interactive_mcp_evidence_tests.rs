@@ -44,33 +44,50 @@ use std::time::Duration;
 const COMPLETION_TOOL: &str = "ora_complete_workflow_step";
 
 /// Posts one JSON-RPC request to the loopback `CompletionMcpServer` and returns `(status, json)`.
-fn post_mcp(url: &str, body: &Value) -> (u16, Value) {
+fn post_mcp_once(url: &str, body: &Value) -> std::io::Result<(u16, Value)> {
     let rest = url.strip_prefix("http://").expect("http url");
     let (addr, path) = rest.split_once('/').expect("host/path");
     let payload = body.to_string();
-    let mut stream = TcpStream::connect(addr).expect("connect loopback mcp");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    let mut stream = TcpStream::connect(addr)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     write!(
         stream,
         "POST /{path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
-    )
-    .unwrap();
+    )?;
     let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    let (head, body_text) = response.split_once("\r\n\r\n").expect("http framing");
+    stream.read_to_string(&mut response)?;
+    let (head, body_text) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| std::io::Error::other("http framing"))?;
     let status = head
         .lines()
         .next()
-        .unwrap()
+        .ok_or_else(|| std::io::Error::other("http status line"))?
         .split_whitespace()
         .nth(1)
-        .unwrap()
+        .ok_or_else(|| std::io::Error::other("http status code"))?
         .parse::<u16>()
-        .unwrap();
-    (status, serde_json::from_str(body_text).unwrap())
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
+    let parsed =
+        serde_json::from_str(body_text).map_err(|err| std::io::Error::other(err.to_string()))?;
+    Ok((status, parsed))
+}
+
+fn post_mcp(url: &str, body: &Value) -> (u16, Value) {
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match post_mcp_once(url, body) {
+            Ok(res) => return res,
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(20 * (attempt as u64 + 1)));
+                }
+            }
+        }
+    }
+    panic!("post_mcp failed after 3 attempts: {last_err:?}");
 }
 
 /// Reads the current persisted `WorkflowRun` row for a harness.
@@ -188,6 +205,8 @@ fn scoped_graph(
     if with_outer_peer {
         nodes.push(agent("outer_peer", retry(false, 0, 0)));
         edges.push(("start", "outer_peer"));
+        nodes.push(agent("outer_next", retry(false, 0, 0)));
+        edges.push(("outer_peer", "outer_next"));
     }
 
     if is_while {
@@ -214,6 +233,11 @@ fn scoped_graph(
             sibling["data"]["containerId"] = json!("container");
             nodes.push(sibling);
             edges.push(("entry", "sibling"));
+            let mut next = agent("sibling_next", retry(false, 0, 0));
+            next["parentId"] = json!("container");
+            next["data"]["containerId"] = json!("container");
+            nodes.push(next);
+            edges.push(("sibling", "sibling_next"));
         }
         nodes.push(worker);
         nodes.push(json!({"id": "out", "data": {"kind": "output", "outputs": [
@@ -236,6 +260,10 @@ fn scoped_graph(
             sibling["parentId"] = json!("container");
             nodes.push(sibling);
             edges.push(("container", "sibling"));
+            let mut next = agent("sibling_next", retry(false, 0, 0));
+            next["parentId"] = json!("container");
+            nodes.push(next);
+            edges.push(("sibling", "sibling_next"));
         }
         nodes.push(worker);
         nodes.push(json!({"id": "out", "data": {"kind": "output", "outputs": [
@@ -306,6 +334,22 @@ fn scoped_http_mcp_endpoints_isolate_rotate_and_reject_stale_tokens() {
         }),
     );
     assert_eq!(wrong_ep["error"]["code"], json!(-32602));
+    let (_, wrong_ep_verdict) = post_mcp(
+        &server.verdict_endpoint(),
+        &json!({
+            "jsonrpc": "2.0", "id": 101, "method": "tools/call",
+            "params": { "name": COMPLETION_TOOL, "arguments": { "attemptToken": sig_t1 } }
+        }),
+    );
+    assert_eq!(wrong_ep_verdict["error"]["code"], json!(-32602));
+    let (_, wrong_ep_handoff) = post_mcp(
+        &server.handoff_endpoint(),
+        &json!({
+            "jsonrpc": "2.0", "id": 102, "method": "tools/call",
+            "params": { "name": "ora_report_task_verdict", "arguments": { "attemptToken": verdict_t1, "passed": true, "reason": "ok" } }
+        }),
+    );
+    assert_eq!(wrong_ep_handoff["error"]["code"], json!(-32602));
 
     // Turn 1 valid calls over real loopback HTTP succeed on each dedicated endpoint.
     let (s1, r1) = post_mcp(
@@ -358,7 +402,7 @@ fn scoped_http_mcp_endpoints_isolate_rotate_and_reject_stale_tokens() {
     // Continuation turn 2 on the SAME `nodeRunId`: revoke turn-1 handles & signal, then issue fresh tokens.
     drop(verdict_h1);
     drop(handoff_h1);
-    store.revoke_node("nr-scoped-1");
+    store.revoke_attempt("nr-scoped-1", "turn-1");
     let sig_t2 = store.issue("nr-scoped-1", "turn-2");
     let verdict_h2 = store
         .task_verdicts
@@ -413,6 +457,24 @@ fn scoped_http_mcp_endpoints_isolate_rotate_and_reject_stale_tokens() {
         }),
     );
     assert_eq!(r2_handoff["result"]["isError"], json!(false));
+    // Resubmitting within the same turn replaces the earlier handoff.
+    let (_, resubmitted) = post_mcp(
+        &server.handoff_endpoint(),
+        &json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {
+                "name": HANDOFF_TOOL,
+                "arguments": {
+                    "attemptToken": handoff_t2,
+                    "decisions": "turn-2 resubmitted",
+                    "verified": "all checks verified",
+                    "deadEnds": "none",
+                    "assumptions": "none"
+                }
+            }
+        }),
+    );
+    assert_eq!(resubmitted["result"]["isError"], json!(false));
 
     // Late stale turn-1 calls on all three endpoints are rejected and never overwrite turn 2.
     let (_, stale_sig) = post_mcp(
@@ -423,6 +485,10 @@ fn scoped_http_mcp_endpoints_isolate_rotate_and_reject_stale_tokens() {
         }),
     );
     assert_eq!(stale_sig["result"]["isError"], json!(true));
+    assert_eq!(
+        stale_sig["result"]["content"][0]["text"],
+        json!("stale_attempt")
+    );
 
     let (_, stale_verdict) = post_mcp(
         &server.verdict_endpoint(),
@@ -440,6 +506,10 @@ fn scoped_http_mcp_endpoints_isolate_rotate_and_reject_stale_tokens() {
         }),
     );
     assert_eq!(stale_verdict["result"]["isError"], json!(true));
+    assert_eq!(
+        stale_verdict["result"]["content"][0]["text"],
+        json!("stale_attempt")
+    );
 
     let (_, stale_handoff) = post_mcp(
         &server.handoff_endpoint(),
@@ -458,6 +528,10 @@ fn scoped_http_mcp_endpoints_isolate_rotate_and_reject_stale_tokens() {
         }),
     );
     assert_eq!(stale_handoff["result"]["isError"], json!(true));
+    assert_eq!(
+        stale_handoff["result"]["content"][0]["text"],
+        json!("stale_attempt")
+    );
 
     // Turn 2's verdict and handoff remain intact.
     let final_verdict = verdict_h2.seal().expect("turn 2 verdict kept");
@@ -465,7 +539,7 @@ fn scoped_http_mcp_endpoints_isolate_rotate_and_reject_stale_tokens() {
     assert_eq!(final_verdict.reason, "all checks passed");
     let final_handoff = handoff_h2.seal().expect("turn 2 handoff kept");
     assert!(
-        final_handoff.text.contains("turn-2 final"),
+        final_handoff.text.contains("turn-2 resubmitted"),
         "expected turn-2 handoff text, got {}",
         final_handoff.text
     );
@@ -706,12 +780,13 @@ fn scoped_interactive_verdict_file_expiry_and_initial_confirmation_boundaries() 
     }
 }
 
-/// V11: when `autoAcceptAgentCompletion` is rejected on a scoped interactive park, a still-valid
-/// `Pending` park publishes one `AttentionRequired` (`NodeTaskBlocked`) carrying exact `nodeRunId`
-/// without leaking report text; once the park is invalidated by sibling failure, publishing the
-/// deferred attention is a silent no-op.
+/// V11: deferred attention (`ParkAttention::Defer`) for a rejected `task_verdict_failed` park
+/// publishes one identity-only `AttentionRequired` (`NodeTaskBlocked`) carrying exact `nodeRunId`
+/// without leaking report text on a valid `Pending` park, and publishing the deferred attention is
+/// a silent no-op once sibling failure cancels the park. `autoAcceptAgentCompletion` is not enabled
+/// in this fixture; the real auto-accept rejection callback remains an open gap for V11.
 #[test]
-fn scoped_auto_accept_rejection_announces_once_and_stays_silent_when_invalidated() {
+fn scoped_deferred_attention_announces_once_and_stays_silent_when_invalidated() {
     let raw = scoped_graph(false, None, None, false, true);
     let h = start_foreach(&raw, &["a"]);
     let worker = h.running("worker");
@@ -915,6 +990,16 @@ fn scoped_interactive_force_audits_blockers_preserves_raw_output_and_advances_do
                 Some(audit),
             )
             .unwrap();
+        let committed = repo.find_node_run_by_id(&worker.id).unwrap().unwrap();
+        let payload: Value = serde_json::from_str(committed.payload.as_deref().unwrap()).unwrap();
+        let persisted: Vec<&str> = payload["completion_forced"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|blocker| blocker["kind"].as_str())
+            .collect();
+        assert!(persisted.contains(&"structured_invalid"));
+        assert!(persisted.contains(&"task_verdict_failed"));
         let run = current_run(&h);
         assert_eq!(run.status, WorkflowRunStatus::Succeeded);
         if is_while {
@@ -986,6 +1071,14 @@ fn scoped_interactive_wave_boundaries_and_boot_recovery_preserve_independent_bra
             vec![],
         )
         .unwrap();
+    // Both successors became ready only after the park, so these rows prove new dispatches.
+    let next = [hw.running("outer_next"), hw.running("sibling_next")];
+    assert_eq!(next[1].scope_id, w_worker.scope_id);
+    for row in &next {
+        hw.complete(&row.id, "next-ok", 120);
+    }
+    // With no executing sibling left, a boot sweep must keep the loop round and its wait.
+    sweep_one_run(&repow, &hw.run_id, 200).unwrap();
     assert_eq!(current_run(&hw).status, WorkflowRunStatus::Running);
     assert_eq!(
         repow
@@ -997,24 +1090,37 @@ fn scoped_interactive_wave_boundaries_and_boot_recovery_preserve_independent_bra
     );
 
     // 2. foreach: outer_peer completes and boot sweep preserves item-0 Pending without advancing item 1.
-    let hf = start_foreach(&scoped_graph(false, None, None, true, false), &["a", "b"]);
+    let hf = start_foreach(&scoped_graph(false, None, None, true, true), &["a", "b"]);
     let repof = hf.repository();
     let f_worker = hf.running("worker");
     let f_outer = hf.running("outer_peer");
     bind_session(&hf, &f_worker.id, "sess-v21-foreach");
     repof.park_node_run(&f_worker.id, &snap, 110).unwrap();
-    hf.engine
-        .complete_node(
-            &hf.run_id,
-            &f_outer.id,
-            Some("outer-ok".into()),
-            None,
-            None,
-            vec![],
+    // Crash after both peers succeeded but before their successors were dispatched.
+    let db = rusqlite::Connection::open(hf.temp.path().join("repository.sqlite3")).unwrap();
+    for id in [&f_outer.id, &hf.running("sibling").id] {
+        db.execute(
+            "UPDATE workflow_node_runs SET status = 2, output = 'ok', finished_at = 115 WHERE id = ?1",
+            [id.as_ref()],
         )
         .unwrap();
+    }
 
     sweep_one_run(&repof, &hf.run_id, 200).unwrap();
+    let engine = Arc::new(ora_application::WorkflowRunEngine::new(
+        hf.repository(),
+        super::retry_tests::DispatchLog::default(),
+        ora_application::UuidWorkflowNodeRunIdGenerator::new(),
+        crate::clock::SystemClock,
+    ));
+    super::engine::reconcile_running_workflow_runs(
+        &engine,
+        &super::test_fixture::locks().0,
+        &hf.pool,
+    );
+    // The outer branch resumes, while the parked item holds back its own ready successor.
+    hf.running("outer_next");
+    assert!(hf.rows_of("sibling_next").is_empty());
     assert_eq!(current_run(&hf).status, WorkflowRunStatus::Running);
     assert_eq!(
         repof
