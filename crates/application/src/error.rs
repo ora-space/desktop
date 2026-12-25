@@ -253,6 +253,7 @@ pub enum ApplicationError {
         node_id: String,
         node_title: String,
         skill_id: String,
+        local_skill_name: Option<String>,
     },
     #[error("workflow skill reference for node {node_id} is ambiguous: {skill_ref}")]
     WorkflowSkillAmbiguous {
@@ -507,10 +508,12 @@ impl ApplicationError {
                 node_id,
                 node_title,
                 skill_id,
+                local_skill_name,
             } => Self::WorkflowSkillNotFound {
                 node_id,
                 node_title,
                 skill_id,
+                local_skill_name,
             },
             StartPrerequisitesError::WorkflowSkillAmbiguous {
                 node_id,
@@ -745,13 +748,20 @@ impl PartialEq for ApplicationError {
                     node_id: left_node,
                     node_title: left_title,
                     skill_id: left_skill,
+                    local_skill_name: left_local,
                 },
                 WorkflowSkillNotFound {
                     node_id: right_node,
                     node_title: right_title,
                     skill_id: right_skill,
+                    local_skill_name: right_local,
                 },
-            ) => left_node == right_node && left_title == right_title && left_skill == right_skill,
+            ) => {
+                left_node == right_node
+                    && left_title == right_title
+                    && left_skill == right_skill
+                    && left_local == right_local
+            }
             (
                 WorkflowSkillAmbiguous {
                     node_id: left_node,

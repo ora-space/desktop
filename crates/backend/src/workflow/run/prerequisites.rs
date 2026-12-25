@@ -160,6 +160,7 @@ fn resolve_graph_skill_bindings(
                     node_id: node.id.clone(),
                     node_title: node_display_name(node),
                     skill_id: skill.skill_id.clone(),
+                    local_skill_name: None,
                 });
             }
             let frozen_catalog_id = frozen_node_bindings.as_ref().and_then(|bindings| {
@@ -168,6 +169,7 @@ fn resolve_graph_skill_bindings(
                     .find(|binding| binding.skill_id == skill.skill_id)
                     .and_then(|binding| binding.catalog_skill_id.as_deref())
             });
+            let resolution_reference = frozen_catalog_id.unwrap_or(skill.skill_id.as_str());
             let resolved = match frozen_catalog_id {
                 Some(catalog_skill_id) => resolve_exact_catalog_skill_entry(
                     skills_root,
@@ -201,10 +203,14 @@ fn resolve_graph_skill_bindings(
                 }
             };
             let Some(resolved) = resolved else {
+                let local_skill_name =
+                    missing_local_skill_name(skill_repository, resolution_reference)
+                        .or_else(|| missing_local_skill_name(skill_repository, &skill.skill_id));
                 return Err(StartPrerequisitesError::WorkflowSkillNotFound {
                     node_id: node.id.clone(),
                     node_title: node_display_name(node),
                     skill_id: skill.skill_id.clone(),
+                    local_skill_name,
                 });
             };
             if let Some((existing_id, existing_name)) =
@@ -341,6 +347,27 @@ pub(super) fn resolve_graph_ref_skill_entry(
         Some(skill) => usable_entry(resolve_cataloged_skill(skills_root, skill.clone())),
         None => Ok(None),
     }
+}
+
+/// Names a missing or unavailable local Skill without exposing its raw catalog UUID.
+///
+/// `local:<name>` references already carry the display name; exact catalog IDs may belong to a
+/// retired or active local row whose package is gone.
+fn missing_local_skill_name(
+    skill_repository: &SqliteSkillRepository,
+    skill_ref: &str,
+) -> Option<String> {
+    if let Some(name) = skill_ref.strip_prefix("local:")
+        && !name.trim().is_empty()
+    {
+        return Some(name.to_string());
+    }
+    skill_repository
+        .find_skill_including_deleted(&SkillId::new(skill_ref))
+        .ok()
+        .flatten()
+        .filter(|skill| matches!(skill.origin, SkillOrigin::Local))
+        .map(|skill| skill.name)
 }
 
 /// Reads a resolved Skill as a workflow dependency, where an unreadable package blocks the run.

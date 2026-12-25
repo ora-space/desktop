@@ -195,8 +195,11 @@ fn rejects_missing_deleted_or_unusable_catalog_skills() {
     let initializer = SkillRoleWorkspaceInitializer::new(skills_root.clone(), pool.clone());
     assert!(matches!(
         initializer.resolve_graph(&graph),
-        Err(StartPrerequisitesError::WorkflowSkillNotFound { skill_id, .. })
-            if skill_id == "uuid-review"
+        Err(StartPrerequisitesError::WorkflowSkillNotFound {
+            skill_id,
+            local_skill_name,
+            ..
+        }) if skill_id == "uuid-review" && local_skill_name.as_deref() == Some("review")
     ));
 
     // Restoring SKILL.md succeeds; soft-deleting the row rejects again.
@@ -214,8 +217,50 @@ fn rejects_missing_deleted_or_unusable_catalog_skills() {
     );
     assert!(matches!(
         initializer.resolve_graph(&graph),
-        Err(StartPrerequisitesError::WorkflowSkillNotFound { skill_id, .. })
-            if skill_id == "uuid-review"
+        Err(StartPrerequisitesError::WorkflowSkillNotFound {
+            skill_id,
+            local_skill_name,
+            ..
+        }) if skill_id == "uuid-review" && local_skill_name.as_deref() == Some("review")
+    ));
+}
+
+/// A portable `local:<name>` reference that no active local row satisfies still names the local
+/// Skill in the error instead of only echoing the portable spelling.
+#[test]
+fn missing_local_reference_reports_the_local_skill_name() {
+    let temp = TempDir::new().unwrap();
+    let pool = test_pool(&temp);
+    let skills_root = temp.path().join("atoms").join("skills");
+    install_local_skill(&pool, &skills_root, "uuid-review", "review");
+    SqliteSkillRepository::new(pool.clone())
+        .soft_delete_skill(&SkillId::new("uuid-review"), 2)
+        .unwrap();
+    let graph = WorkflowGraph::parse(
+        r#"{
+            "nodes":[
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"agent","data":{"kind":"agent","agentConfig":{
+                    "executor":{"agentCli":"opencode","modelId":"m"},
+                    "prompt":"run",
+                    "skills":[{"skillId":"local:review","enabled":true}]
+                }}},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[
+                {"source":"start","target":"agent"},
+                {"source":"agent","target":"out"}
+            ]
+        }"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        SkillRoleWorkspaceInitializer::new(skills_root, pool).resolve_graph(&graph),
+        Err(StartPrerequisitesError::WorkflowSkillNotFound {
+            skill_id,
+            local_skill_name,
+            ..
+        }) if skill_id == "local:review" && local_skill_name.as_deref() == Some("review")
     ));
 }
 

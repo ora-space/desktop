@@ -183,6 +183,11 @@ pub struct WorkflowSkillNotFoundParams {
     /// Node label to show; equal to `node_id` when the node carries no title.
     pub node_title: String,
     pub skill_id: String,
+    /// Name of the local Skill this reference points at, including a retired local catalog ID,
+    /// so clients can label it without exposing the raw identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local_skill_name: Option<String>,
 }
 
 /// Names the workflow node, ambiguous bare Skill reference, and matching catalog candidates.
@@ -1082,6 +1087,7 @@ mod tests {
                 node_id: "review".to_string(),
                 node_title: "Review".to_string(),
                 skill_id: "code_review".to_string(),
+                local_skill_name: None,
             })),
             PublicError::WorkflowSkillAmbiguous(Box::new(WorkflowSkillAmbiguousParams {
                 node_id: "review".to_string(),
