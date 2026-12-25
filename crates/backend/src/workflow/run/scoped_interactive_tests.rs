@@ -289,6 +289,81 @@ fn foreach_interactive_position_guard_cancel_on_sibling_failure_and_stop_admissi
     );
 }
 
+/// V19 (#2497): an unparseable frozen graph fails the run closed during an online sibling
+/// failure, leaving no Running container or Pending interactive member behind.
+#[test]
+fn corrupt_frozen_graph_sibling_failure_fails_closed_online() {
+    let h = start_scoped_interactive(false, true, true);
+    let repo = h.repository();
+    let worker = h.running("worker");
+    let sibling = h.running("sibling");
+    let container = h.running("container");
+    bind_session(
+        &h,
+        &worker.id,
+        "sess-foreach-corrupt-online",
+        SessionHostCapabilities::WorkflowCompletion
+            .union(SessionHostCapabilities::WorkflowTaskVerdict),
+    );
+    repo.park_node_run(&worker.id, &interactive_park_snapshot(), 200)
+        .unwrap();
+    let snapshot_id = repo
+        .find_execution_context(&h.run_id)
+        .unwrap()
+        .unwrap()
+        .run
+        .snapshot_id
+        .to_string();
+    let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE workflow_snapshots SET graph = '{not-valid-json' WHERE id = ?1",
+        rusqlite::params![snapshot_id],
+    )
+    .unwrap();
+
+    h.engine
+        .fail_node(
+            &h.run_id,
+            &sibling.id,
+            NodeFailure::new(NodeFailureKind::Session, "boom"),
+        )
+        .unwrap();
+
+    assert_eq!(
+        repo.find_execution_context(&h.run_id)
+            .unwrap()
+            .unwrap()
+            .run
+            .status,
+        WorkflowRunStatus::Failed
+    );
+    let rows = repo.list_node_runs(&h.run_id).unwrap();
+    assert!(
+        !rows.iter().any(|row| matches!(
+            row.status,
+            WorkflowNodeStatus::Pending | WorkflowNodeStatus::Running
+        )),
+        "corrupt frozen graph online failure must leave no Running/Pending rows: {rows:?}"
+    );
+    assert_eq!(
+        repo.find_node_run_by_id(&container.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        WorkflowNodeStatus::Failed
+    );
+    let worker_after = repo.find_node_run_by_id(&worker.id).unwrap().unwrap();
+    assert_eq!(worker_after.status, WorkflowNodeStatus::Failed);
+    assert!(
+        worker_after
+            .payload
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .is_some_and(|payload| payload.get("completion").is_some()),
+        "parked interactive completion evidence must remain in payload"
+    );
+}
+
 /// V06, V20, V22, V23: while interactive Pending survives boot sweep when graph, position,
 /// session capabilities, and completion snapshot are all valid; missing capabilities or corrupt
 /// snapshot or interrupted Running sibling fail closed.
