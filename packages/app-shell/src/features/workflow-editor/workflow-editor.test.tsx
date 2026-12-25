@@ -5048,6 +5048,35 @@ describe("WorkflowEditor", () => {
           }),
         ]),
       );
+      const containerById = new Map(
+        saved.nodes.map(
+          (node: {
+            id: string;
+            parentId?: string;
+            data: { kind?: string; containerId?: string };
+          }) => [node.id, node.data.containerId ?? node.parentId ?? null],
+        ),
+      );
+      expect(
+        saved.nodes.filter(
+          (node: { data: { kind?: string; containerId?: string } }) =>
+            node.data.kind === "start" && node.data.containerId === "loop-1",
+        ),
+      ).toHaveLength(1);
+      for (const edge of saved.edges as Array<{
+        source: string;
+        target: string;
+      }>) {
+        const source = saved.nodes.find(
+          (node: { id: string }) => node.id === edge.source,
+        );
+        if (source?.data.kind === "iteration") {
+          continue;
+        }
+        expect(containerById.get(edge.source) ?? null).toBe(
+          containerById.get(edge.target) ?? null,
+        );
+      }
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     },
   );
