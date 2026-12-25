@@ -74,7 +74,7 @@ export function ServerStatus({
         >
           {t(`remoteProject.banner.${state.kind}`, { name })}
         </p>
-        {failure !== null && <FailureText failure={failure} />}
+        {failure !== null && <FailureText failure={failure} state={state} />}
         {detail !== undefined && (
           <p className="text-muted-foreground">{detail}</p>
         )}
