@@ -115,35 +115,39 @@ impl WorkflowRunRepository for SqliteWorkflowRunRepository {
             .map_err(workflow_run_repository_error_from_database)
     }
 
-    /// Loads a run, its direct workspace identity, its project, and node history.
+    /// Loads a run, its direct workspace identity, its project, and node history from one
+    /// consistent read snapshot.
     fn get_run_detail(
         &self,
         run_id: &WorkflowRunId,
     ) -> Result<Option<WorkflowRunDetail>, RepositoryError> {
         self.pool
-            .with_connection(|connection| {
-                let Some(run) = load_run(connection, run_id)? else {
+            .with_connection_mut(|connection| {
+                let transaction = Transaction::new(connection, TransactionBehavior::Deferred)?;
+                let Some(run) = load_run(&transaction, run_id)? else {
                     return Ok(None);
                 };
-                let project_id = connection.query_row(
+                let project_id = transaction.query_row(
                     "SELECT project_id FROM workspaces WHERE id = ?1",
                     params![run.workspace_id.as_ref()],
                     |row| row.get::<_, String>(0),
                 )?;
-                let nodes = list_node_runs(connection, run_id)?;
-                let iteration_total_items = iteration_totals::resolve(connection, &run, &nodes)?;
-                Ok(Some(WorkflowRunDetail {
-                    workflow_deleted: workflow_deleted(connection, run.id.as_ref())?,
-                    root_scope_id: super::workflow_scope::current_root_scope(connection, run_id)?,
+                let nodes = list_node_runs(&transaction, run_id)?;
+                let iteration_total_items = iteration_totals::resolve(&transaction, &run, &nodes)?;
+                let detail = WorkflowRunDetail {
+                    workflow_deleted: workflow_deleted(&transaction, run.id.as_ref())?,
+                    root_scope_id: super::workflow_scope::current_root_scope(&transaction, run_id)?,
                     name: run.name.clone(),
                     workspace_id: run.workspace_id.clone(),
                     project_id: ProjectId::new(project_id),
                     nodes,
                     iteration_total_items,
-                    scopes: super::workflow_scope::list_rounds(connection, run_id)?,
-                    failed_attempts: failed_attempts::list_failed_attempts(connection, run_id)?,
+                    scopes: super::workflow_scope::list_rounds(&transaction, run_id)?,
+                    failed_attempts: failed_attempts::list_failed_attempts(&transaction, run_id)?,
                     run,
-                }))
+                };
+                transaction.commit()?;
+                Ok(Some(detail))
             })
             .map_err(workflow_run_repository_error_from_database)
     }
