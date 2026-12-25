@@ -9,6 +9,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { Button, cn } from "@ora/ui";
 import { IconAlertTriangle, IconCheck, IconCopy } from "@tabler/icons-react";
+import { RunMarkdown } from "./run-markdown";
 import {
   TextEditContextMenu,
   selectElementContents,
@@ -167,6 +168,50 @@ export function RunTextBlock({
         {empty ? "—" : text}
       </RunSelectableText>
       {!showLabel && copy}
+    </div>
+  );
+}
+
+interface RunMarkdownBlockProps {
+  /** Field name: names the block and the copy action. */
+  label: string;
+  text: string;
+  labelClassName?: string;
+  className?: string;
+}
+
+/**
+ * Instruction-scale text rendered as Markdown, with the same label, copy and selection
+ * chrome as `RunTextBlock`. Unlike the plain block it never scrolls inside itself: the
+ * stage owns the scroll, so a long instruction reads as one continuous surface.
+ */
+export function RunMarkdownBlock({
+  label,
+  text,
+  labelClassName,
+  className,
+}: RunMarkdownBlockProps) {
+  const empty = text.trim() === "";
+
+  return (
+    <div className="group/run-text relative min-w-0">
+      <div className="flex min-h-6 items-center justify-between gap-2">
+        <p
+          className={cn(
+            "min-w-0 truncate text-[11px] text-muted-foreground",
+            labelClassName,
+          )}
+        >
+          {label}
+        </p>
+        {!empty && <RunCopyButton text={text} field={label} />}
+      </div>
+      <RunSelectableText
+        scrollLabel={label}
+        className={cn("break-words", className)}
+      >
+        {empty ? "—" : <RunMarkdown text={text} />}
+      </RunSelectableText>
     </div>
   );
 }
