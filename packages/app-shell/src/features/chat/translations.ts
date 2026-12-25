@@ -363,6 +363,9 @@ export const chatTranslations = {
     "chat.branch.addImage": "添加图片",
     "chat.branch.removeImage": "移除图片",
     "chat.branch.attachedImage": "内联图片",
+    "chat.branch.attachedImageUnavailable": "附件不可用",
+    "chat.branch.attachmentUnavailableHint":
+      "部分历史附件无法还原，已降级为占位说明。",
     "chat.branch.imageReadFailed": "读取图片失败。",
     "chat.branch.skillReselectHint":
       "历史消息的 Skill 选择不会自动恢复，请重新选择。",
@@ -957,6 +960,9 @@ export const chatTranslations = {
     "chat.branch.addImage": "Add image",
     "chat.branch.removeImage": "Remove image",
     "chat.branch.attachedImage": "Inline image",
+    "chat.branch.attachedImageUnavailable": "Attachment unavailable",
+    "chat.branch.attachmentUnavailableHint":
+      "Some historical attachments could not be restored and are shown as placeholders.",
     "chat.branch.imageReadFailed": "Failed to read image.",
     "chat.branch.skillReselectHint":
       "Skill selections from history are not restored; pick again if needed.",

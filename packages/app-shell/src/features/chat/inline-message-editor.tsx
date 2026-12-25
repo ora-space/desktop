@@ -22,6 +22,17 @@ interface EditableImage {
   content: acp.ImageContent;
 }
 
+/** Reports whether an inline historical image can still be rendered from base64 data. */
+function isUsableImage(image: acp.ImageContent): boolean {
+  const data = image.data.trim();
+  if (data === "" || !image.mimeType.startsWith("image/")) return false;
+  try {
+    return atob(data.replace(/\s+/g, "")).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Reads one browser image into the ACP base64 image block shape. */
 async function readImageFile(file: File): Promise<acp.ImageContent> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -70,6 +81,9 @@ export function InlineMessageEditor({
     () => images.map((image) => image.content),
     [images],
   );
+  const degradedImages = images.filter(
+    (image) => !isUsableImage(image.content),
+  ).length;
   const trimmed = text.trim();
   const empty = trimmed === "" && images.length === 0;
   const unchanged = isEditUnchanged(text, imageContents, original);
@@ -114,12 +128,20 @@ export function InlineMessageEditor({
               key={image.id}
               className="relative flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 p-1.5 text-xs"
             >
-              {image.content.mimeType.startsWith("image/") && (
+              {isUsableImage(image.content) ? (
                 <img
                   src={`data:${image.content.mimeType};base64,${image.content.data}`}
                   alt={image.content.uri ?? t("chat.branch.attachedImage")}
                   className="size-12 rounded object-cover"
                 />
+              ) : (
+                <div
+                  data-degraded-image
+                  className="flex size-12 items-center justify-center rounded bg-muted text-muted-foreground"
+                  title={t("chat.branch.attachedImageUnavailable")}
+                >
+                  <IconPhoto className="size-4" />
+                </div>
               )}
               <span className="max-w-24 truncate text-muted-foreground">
                 {image.content.uri ?? t("chat.branch.attachedImage")}
@@ -197,6 +219,14 @@ export function InlineMessageEditor({
         </div>
       </div>
 
+      {degradedImages > 0 && (
+        <p
+          role="status"
+          className="mt-1.5 text-xs text-amber-600 dark:text-amber-400"
+        >
+          {t("chat.branch.attachmentUnavailableHint")}
+        </p>
+      )}
       {(empty || unchanged || error || imageError) && (
         <p
           role="alert"
