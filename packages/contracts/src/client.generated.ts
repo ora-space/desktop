@@ -131,6 +131,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       cancelPrompt: (request, options) => executeOperation("cancelSessionPrompt", request, transport, options),
       checkBranchRisk: (request, options) => executeOperation("checkSessionBranchRisk", request, transport, options),
       delete: (request, options) => executeOperation("deleteSession", request, transport, options),
+      discardUnacceptedBranch: (request, options) => executeOperation("discardUnacceptedBranch", request, transport, options),
       get: (request, options) => executeOperation("getSession", request, transport, options),
       getOptions: (request, options) => executeOperation("getSessionOptions", request, transport, options),
       list: (request, options) => executeOperation("listSessions", request, transport, options),

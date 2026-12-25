@@ -49,6 +49,7 @@ commands.allow = [
     "delete_workspace_entry",
     "diagnose_workflow_node_failure",
     "digest_local_skills",
+    "discard_unaccepted_branch",
     "discover_agent",
     "download_plugin_log",
     "download_scheduled_run_artifact",

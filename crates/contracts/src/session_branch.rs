@@ -112,6 +112,23 @@ pub struct BranchSessionResponse {
     pub warnings: Vec<BranchSessionWarning>,
 }
 
+/// Requests cleanup of a newly created branch when its first prompt was never accepted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "session.ts")]
+pub struct DiscardUnacceptedBranchRequest {
+    pub session_id: String,
+}
+
+/// Reports whether the unaccepted branch was discarded; a kept accepted or indeterminate branch
+/// stays available for the user to decide.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "session.ts")]
+pub struct DiscardUnacceptedBranchResponse {
+    pub discarded: bool,
+}
+
 /// Exports every branch-related TypeScript binding into the shared session module.
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     SessionForkMode::export(config)?;
@@ -123,5 +140,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     BranchSessionRequest::export(config)?;
     BranchSessionWarning::export(config)?;
     BranchSessionResponse::export(config)?;
+    DiscardUnacceptedBranchRequest::export(config)?;
+    DiscardUnacceptedBranchResponse::export(config)?;
     Ok(())
 }

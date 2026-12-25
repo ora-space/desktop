@@ -137,6 +137,17 @@ export type DeleteSessionRequest = { sessionId: string };
 export type DeleteSessionResponse = { sessionId: string };
 
 /**
+ * Requests cleanup of a newly created branch when its first prompt was never accepted.
+ */
+export type DiscardUnacceptedBranchRequest = { sessionId: string };
+
+/**
+ * Reports whether the unaccepted branch was discarded; a kept accepted or indeterminate branch
+ * stays available for the user to decide.
+ */
+export type DiscardUnacceptedBranchResponse = { discarded: boolean };
+
+/**
  * Requests what one application-scoped agent offers in a workspace outside any session.
  */
 export type DiscoverAgentRequest = {

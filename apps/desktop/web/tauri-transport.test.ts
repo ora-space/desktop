@@ -326,6 +326,11 @@ describe("createTauriTransport", () => {
       "check_session_branch_risk",
       { sessionId: "s1", cutoffSeq: 4 },
     ],
+    [
+      "discardUnacceptedBranch",
+      "discard_unaccepted_branch",
+      { sessionId: "s1" },
+    ],
     ["prepareAgentImport", "prepare_agent_import", { content: "# Role" }],
     [
       "commitAgentImport",

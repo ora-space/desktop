@@ -141,4 +141,12 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_type: "CheckSessionBranchRiskResponse",
         response_mode: FrontendResponseMode::Unary,
     },
+    FrontendEndpoint {
+        operation_name: "discardUnacceptedBranch",
+        namespace: NAMESPACE,
+        member_name: "discardUnacceptedBranch",
+        request_type: "DiscardUnacceptedBranchRequest",
+        response_type: "DiscardUnacceptedBranchResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
 ];
