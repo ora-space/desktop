@@ -439,6 +439,15 @@ export function PluginsSettings({
     }
   };
 
+  // A withdrawn listing must not reopen its detail if a later sync restores it.
+  if (
+    readmePluginId !== null &&
+    available.data !== undefined &&
+    !availableById.has(readmePluginId)
+  ) {
+    setReadmePluginId(null);
+  }
+
   const detailPlugin =
     (detailPluginId === null ? undefined : availableById.get(detailPluginId)) ??
     (readmePluginId === null ? undefined : availableById.get(readmePluginId));
@@ -995,7 +1004,7 @@ function AvailablePluginCard({
             onSelect(plugin);
           }
         }}
-        className="group/listing flex cursor-pointer items-center gap-3 rounded-lg border border-border p-3 outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex cursor-pointer items-center gap-3 rounded-lg border border-border p-3 outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
       >
         <PluginLogo logo={plugin.logo} />
         <span className="min-w-0 flex-1">
@@ -1015,7 +1024,7 @@ function AvailablePluginCard({
               )}
             />
             {installed && plugin.updateStatus === "local_newer" && (
-              <span className="sr-only text-xs text-muted-foreground group-hover/listing:not-sr-only group-focus-visible/listing:not-sr-only">
+              <span className="text-xs text-muted-foreground">
                 {t("settings.plugins.localNewer", {
                   installed: installed.version,
                   market: plugin.version,

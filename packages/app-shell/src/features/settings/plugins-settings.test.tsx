@@ -1562,6 +1562,53 @@ it.each(["market", "manager", "detail"])(
   },
 );
 
+/** Replace the fixtures so stale query objects cannot observe a mutation by reference. */
+it("clears a stale update after rescanning installed plugins", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithWeather();
+  state.installedPlugins = [{ ...weatherInstalled(), version: "1.1.0" }];
+  state.availablePlugins[0]!.updateStatus = "update_available";
+  renderSettings(client);
+  await openManagePlugins(user);
+  const update = { name: /^(更新|Update)$/ };
+  expect(await screen.findByRole("button", update)).toBeEnabled();
+  state.installedPlugins = [weatherInstalled()];
+  state.availablePlugins = [
+    { ...state.availablePlugins[0]!, updateStatus: "up_to_date" },
+  ];
+  await user.click(
+    await screen.findByRole("button", {
+      name: /扫描已安装插件|Scan installed plugins/,
+    }),
+  );
+  await waitFor(() => expect(screen.queryByRole("button", update)).toBeNull());
+});
+
+it("does not reopen a removed marketplace detail when the listing returns", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithWeather();
+  const { queryClient } = renderSettings(client);
+  await user.click(await screen.findByText("Weather"));
+  expect(screen.queryByPlaceholderText(/搜索插件|Search plugins/)).toBeNull();
+  const listings = state.availablePlugins;
+  const refresh = async () => {
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: pluginKeys.availablePlugins,
+      });
+    });
+  };
+  state.availablePlugins = [];
+  await refresh();
+  expect(
+    await screen.findByPlaceholderText(/搜索插件|Search plugins/),
+  ).toBeVisible();
+  state.availablePlugins = listings;
+  await refresh();
+  expect(await screen.findByText("Weather plugin")).toBeVisible();
+  expect(screen.getByPlaceholderText(/搜索插件|Search plugins/)).toBeVisible();
+});
+
 /** Marketplace updates reuse the durable byte-progress presentation used by installs. */
 it("shows marketplace plugin update download progress", async () => {
   const user = userEvent.setup();
