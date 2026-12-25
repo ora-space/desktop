@@ -61,6 +61,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             tool_timings,
                             Some(TurnEndedBy::SessionEnd),
                             None,
+                            false,
                         );
                         followers.finish(StopReason::Cancelled);
                         return;
@@ -98,6 +99,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         tool_timings,
                         None,
                         turn_failure,
+                        saw_output,
                     );
                     followers.finish(StopReason::Cancelled);
                     self.load_restoration = LoadRestoration::NotRestored;
@@ -119,7 +121,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             failure
         };
         let turn_failure = failure.turn_failure().cloned();
-        self.end_timed_turn_with(StopReason::Cancelled, tool_timings, None, turn_failure);
+        self.end_timed_turn_with(
+            StopReason::Cancelled,
+            tool_timings,
+            None,
+            turn_failure,
+            saw_output,
+        );
         followers.finish(StopReason::Cancelled);
         self.load_restoration = LoadRestoration::NotRestored;
         let end = TurnChannelEnd::of(

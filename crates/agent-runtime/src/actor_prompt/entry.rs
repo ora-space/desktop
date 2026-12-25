@@ -15,6 +15,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         events: mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     ) {
         let turn_id = uuid::Uuid::new_v4().to_string();
+        self.branch_handoff_in_turn = false;
         if events
             .try_send(Ok(PromptSessionEvent::TurnStarted {
                 turn_id: turn_id.clone(),

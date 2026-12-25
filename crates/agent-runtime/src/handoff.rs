@@ -1,10 +1,11 @@
 use super::RuntimeActor;
 use crate::AgentRuntimeHost;
+use crate::host::SkillCatalogSource;
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
 use ora_history::{
     BRANCH_TRANSCRIPT_MAX_BYTES, BranchTranscriptError, HandoffReason,
     pending_handoff_reason_for_session, read_session_history, read_session_history_up_to,
-    render_branch_transcript, render_handoff,
+    render_branch_transcript_with, render_handoff,
 };
 use ora_logging::{ora_debug, ora_warn};
 
@@ -69,7 +70,14 @@ pub(super) fn rebuild_prompt<H: AgentRuntimeHost>(
         .unwrap_or(HandoffReason::SameAgentRebuild);
     let branch_handoff = reason == HandoffReason::Branch;
     let transcript = if branch_handoff {
-        match render_branch_transcript(&history, BRANCH_TRANSCRIPT_MAX_BYTES) {
+        let skill_entries = actor
+            .skill_catalog
+            .skill_catalog(&actor.session.workspace_id)
+            .map(|snapshot| snapshot.entries)
+            .unwrap_or_default();
+        match render_branch_transcript_with(&history, BRANCH_TRANSCRIPT_MAX_BYTES, |text| {
+            crate::skill_catalog::quote_skill_mentions(text, &skill_entries)
+        }) {
             Ok(rendered) => rendered.map(|transcript| transcript.text),
             Err(_) => return None,
         }
@@ -128,7 +136,14 @@ pub(super) fn prompt_for_agent<H: AgentRuntimeHost>(
     };
     let branch_handoff = reason == HandoffReason::Branch;
     let transcript = if branch_handoff {
-        match render_branch_transcript(&history, BRANCH_TRANSCRIPT_MAX_BYTES) {
+        let skill_entries = actor
+            .skill_catalog
+            .skill_catalog(&actor.session.workspace_id)
+            .map(|snapshot| snapshot.entries)
+            .unwrap_or_default();
+        match render_branch_transcript_with(&history, BRANCH_TRANSCRIPT_MAX_BYTES, |text| {
+            crate::skill_catalog::quote_skill_mentions(text, &skill_entries)
+        }) {
             Ok(rendered) => rendered.map(|transcript| transcript.text),
             Err(BranchTranscriptError::TooLarge { .. }) => {
                 return Err(crate::support::branch_transcript_too_large());

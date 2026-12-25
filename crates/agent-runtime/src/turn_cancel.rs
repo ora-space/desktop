@@ -118,8 +118,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         end_report.record(PromptEndCause::UserStopped);
         end_report.mark_unsent();
         end_report.mark_cancel_applied();
-        let turn_ended_seq =
-            self.end_turn_with(StopReason::Cancelled, Some(TurnEndedBy::CallerCancel), None);
+        let turn_ended_seq = self.end_turn_with(
+            StopReason::Cancelled,
+            Some(TurnEndedBy::CallerCancel),
+            None,
+            false,
+        );
         followers.finish(StopReason::Cancelled);
         let _ = events.try_send(Ok(PromptSessionEvent::Completed {
             stop_reason: StopReason::Cancelled,
@@ -175,7 +179,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 channel,
                 pending.finish(response),
                 operation_id,
-                stop_rest(events, end_report, followers, tool_timings),
+                stop_rest(events, end_report, followers, tool_timings, *saw_output),
             )
             .await;
             return;
@@ -269,7 +273,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             TurnEndedBy::SessionEnd
         };
         let turn_ended_seq =
-            self.end_timed_turn_with(stop_reason, tool_timings, Some(ended_by), None);
+            self.end_timed_turn_with(stop_reason, tool_timings, Some(ended_by), None, false);
         followers.finish(stop_reason);
         // A cancel the owner asked for by operation (`notify_owner` false) is told through its
         // `completion`, not the turn's stream, so its receiver counts as told.
@@ -325,6 +329,7 @@ pub(crate) struct PromptEnd<'a> {
     pub(crate) end_report: &'a PromptEndReport,
     pub(crate) followers: &'a mut SessionFollowers,
     pub(crate) tool_timings: &'a ToolTimings,
+    pub(crate) saw_output: bool,
 }
 
 /// Groups the state a prompt's own end reports into.
@@ -333,12 +338,14 @@ fn stop_rest<'a>(
     end_report: &'a PromptEndReport,
     followers: &'a mut SessionFollowers,
     tool_timings: &'a ToolTimings,
+    saw_output: bool,
 ) -> PromptEnd<'a> {
     PromptEnd {
         events,
         end_report,
         followers,
         tool_timings,
+        saw_output,
     }
 }
 
@@ -358,6 +365,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             end_report,
             followers,
             tool_timings,
+            saw_output,
         } = end;
         self.load_restoration = crate::attach::LoadRestoration::NotRestored;
         match answer {
@@ -371,6 +379,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         end_report,
                         followers,
                         tool_timings,
+                        saw_output,
                     },
                 )
                 .await;
@@ -389,7 +398,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     failure
                 };
                 let turn_failure = failure.turn_failure().cloned();
-                self.end_timed_turn_with(StopReason::Cancelled, tool_timings, None, turn_failure);
+                self.end_timed_turn_with(
+                    StopReason::Cancelled,
+                    tool_timings,
+                    None,
+                    turn_failure,
+                    saw_output,
+                );
                 followers.finish(StopReason::Cancelled);
                 let end = TurnChannelEnd::of(
                     SessionAfterTurn::after(reusable, session_invalid),

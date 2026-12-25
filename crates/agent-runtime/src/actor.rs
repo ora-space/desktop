@@ -190,6 +190,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         .map(|channel| channel.view_options(&self.reported_config_options));
                     let _ = response.send(crate::command::BranchActorState::Idle {
                         config_options: options,
+                        prompt_accepted: self.prompt_accepted,
                     });
                 }
                 RuntimeCommand::Cancel {
@@ -499,6 +500,8 @@ mod tests {
             sessions_root: temporary.path().join("sessions"),
             connections,
             handoff: HandoffDebt::Settled,
+            branch_handoff_in_turn: false,
+            prompt_accepted: false,
             rebuilt_binding: None,
             load_restoration: Default::default(),
             reported_config_options: Vec::new(),
@@ -587,6 +590,8 @@ mod tests {
             sessions_root: temporary.path().join("sessions"),
             connections,
             handoff: HandoffDebt::Settled,
+            branch_handoff_in_turn: false,
+            prompt_accepted: false,
             rebuilt_binding: None,
             load_restoration: Default::default(),
             reported_config_options: Vec::new(),
@@ -676,6 +681,8 @@ mod tests {
             sessions_root: temporary.path().join("sessions"),
             connections,
             handoff: HandoffDebt::Settled,
+            branch_handoff_in_turn: false,
+            prompt_accepted: false,
             rebuilt_binding: None,
             load_restoration: Default::default(),
             reported_config_options: Vec::new(),

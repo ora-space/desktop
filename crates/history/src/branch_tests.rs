@@ -1,7 +1,7 @@
 use crate::branch::{
     BRANCH_TRANSCRIPT_MAX_BYTES, BranchError, BranchForkKind, SourceRange, create_branch_snapshot,
-    has_tool_calls_after_seq, render_branch_transcript, resolve_origin_session,
-    user_message_blocks_at, validate_branch_anchor,
+    has_tool_calls_after_seq, render_branch_transcript, render_branch_transcript_with,
+    resolve_origin_session, user_message_blocks_at, validate_branch_anchor,
 };
 use crate::clock::FixedHistoryClock;
 use crate::handoff::{HandoffReason, pending_handoff_reason_for_session};
@@ -429,6 +429,30 @@ fn branch_transcript_converges_old_turns_with_explicit_range() {
     assert!(!only_latest.text.contains("## Turn 1\n"));
 
     assert!(render_branch_transcript(&history, 100).is_err());
+}
+
+#[test]
+fn branch_transcript_converges_using_rewritten_skill_mentions() {
+    let mut history = sample_history();
+    history.lines[1] = user_chunk(1, &format!("$review {}", "a".repeat(2000)));
+    history.lines[2] = assistant_chunk(2, &"b".repeat(2000));
+    let identity = render_branch_transcript(&history, BRANCH_TRANSCRIPT_MAX_BYTES)
+        .expect("fits")
+        .expect("transcript");
+    assert_eq!(identity.kept_turns, 2);
+
+    // Rewriting `$review` adds 7 bytes; using the un-rewritten byte count as the budget must
+    // converge older turns instead of rejecting after the send-side rewrite.
+    let rewritten = render_branch_transcript_with(&history, identity.text.len(), |text| {
+        text.replace("$review", "[skill: review]")
+    })
+    .expect("rewritten transcript fits within budget")
+    .expect("transcript");
+    assert!(rewritten.text.len() <= identity.text.len());
+    assert!(rewritten.text.contains("[skill: review]"));
+    assert_eq!(rewritten.kept_turns, 1);
+    assert_eq!(rewritten.summarized_turns, 1);
+    assert!(rewritten.text.contains("(summary)"));
 }
 
 #[test]

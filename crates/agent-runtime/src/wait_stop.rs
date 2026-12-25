@@ -156,6 +156,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             stop.tool_timings,
             Some(TurnEndedBy::CallerCancel),
             None,
+            false,
         );
         stop.followers.finish(StopReason::Cancelled);
         if answer.reusable {
@@ -199,6 +200,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             stop.tool_timings,
             Some(TurnEndedBy::SessionEnd),
             None,
+            false,
         );
         stop.followers.finish(StopReason::Cancelled);
         self.isolate_channel(channel).await;
@@ -224,6 +226,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             stop.tool_timings,
             Some(TurnEndedBy::SessionEnd),
             None,
+            false,
         );
         stop.followers.finish(StopReason::Cancelled);
         self.isolate_channel(channel).await;
@@ -245,6 +248,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             stop.tool_timings,
             None,
             Some(crate::turn_failure::internal_failure()),
+            *stop.saw_output,
         );
         stop.followers.finish(StopReason::Cancelled);
         self.cancel(stop.client, stop.permissions).await;

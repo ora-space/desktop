@@ -298,6 +298,16 @@ pub(crate) struct HandoffTurn {
 }
 
 impl HandoffTurn {
+    /// Applies `transform` to every visible user and assistant text block.
+    pub(crate) fn transform_text(&mut self, mut transform: impl FnMut(&str) -> String) {
+        for text in &mut self.user {
+            *text = transform(text);
+        }
+        for text in &mut self.assistant {
+            *text = transform(text);
+        }
+    }
+
     /// Reports whether this turn carries anything at all.
     pub(crate) fn is_empty(&self) -> bool {
         self.user.is_empty()

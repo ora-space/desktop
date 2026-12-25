@@ -281,4 +281,15 @@ impl Sessions {
             .check_session_branch_risk(request)
             .await?)
     }
+
+    /// Discards a newly created branch only when no prompt has been accepted yet.
+    pub async fn discard_unaccepted_branch(
+        &self,
+        request: DiscardUnacceptedBranchRequest,
+    ) -> Result<DiscardUnacceptedBranchResponse, BackendError> {
+        Ok(self
+            .agent_runtime
+            .discard_unaccepted_branch(request)
+            .await?)
+    }
 }

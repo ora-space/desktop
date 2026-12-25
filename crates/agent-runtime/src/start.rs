@@ -346,6 +346,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                     channel: Some(channel),
                     recorder: opened.recorder,
                     handoff: HandoffDebt::Settled,
+                    prompt_accepted: false,
                     title_acquisition,
                     live_mcp: LiveMcpState::Active(mcp_revision),
                     config_options: config_options.clone(),

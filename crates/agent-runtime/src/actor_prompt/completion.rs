@@ -18,6 +18,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             end_report,
             followers,
             tool_timings,
+            saw_output: _,
         } = end;
         self.record_cleanup(operation_id, Ok(()));
         // The provider answered: its stop reason now describes the turn, so the end cause is not

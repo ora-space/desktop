@@ -9,10 +9,11 @@ use ora_application::{
 };
 use ora_contracts::WorkflowRunLocale;
 use ora_domain::{
-    AgentRef, AuditFields, Namespace, PluginId, Project, ProjectId, Session, SessionId,
-    SessionStatus, Skill, SkillId, SkillOrigin, Workflow, WorkflowId, WorkflowNodeRunId,
-    WorkflowNodeStatus, WorkflowRun, WorkflowRunId, WorkflowRunStatus, WorkflowSnapshot,
-    WorkflowSnapshotId, Workspace, WorkspaceKind, WorkspaceLifecycle, WorkspaceLocation,
+    AgentRef, AuditFields, Namespace, PluginId, Project, ProjectId, Session, SessionForkKind,
+    SessionForkMode, SessionId, SessionLineage, SessionSourceRange, SessionStatus, Skill, SkillId,
+    SkillOrigin, Workflow, WorkflowId, WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRun,
+    WorkflowRunId, WorkflowRunStatus, WorkflowSnapshot, WorkflowSnapshotId, Workspace,
+    WorkspaceKind, WorkspaceLifecycle, WorkspaceLocation,
 };
 use ora_logging::with_trace_logging;
 use pretty_assertions::assert_eq;
@@ -298,6 +299,93 @@ fn session_round_trip_persists_workspace_and_mcp_selection() {
             .find_session(&SessionId::new("session-1"))
             .unwrap(),
         Some(session)
+    );
+}
+
+/// Verifies branch lineage columns and independent source ranges round-trip intact and survive
+/// deleting the source session.
+#[test]
+fn session_branch_lineage_and_source_ranges_round_trip() {
+    let (temp_dir, pool) = bootstrapped_pool();
+    let workspace_path = existing_workspace_path(&temp_dir);
+    let project_repository = SqliteProjectRepository::new(pool.clone());
+    let workspace_repository = SqliteWorkspaceRepository::new(pool.clone());
+    let session_repository = SqliteSessionRepository::new(pool);
+    project_repository
+        .create_project(
+            Project::new(
+                ProjectId::new("project-1"),
+                "Demo",
+                AuditFields::new(10, 10, false),
+            ),
+            WorkspaceLocation::local_filesystem(workspace_path.to_string_lossy()),
+        )
+        .unwrap();
+    let workspace = workspace_repository
+        .find_main_workspace(&ProjectId::new("project-1"))
+        .unwrap()
+        .unwrap();
+    let parent = Session::new(
+        SessionId::new("parent-session"),
+        workspace.id.clone(),
+        AgentRef::parse("ora-space.opencode").unwrap(),
+        "provider-parent",
+        SessionStatus::Running,
+        ora_domain::SessionMcpSelection::Automatic,
+        AuditFields::new(20, 20, false),
+    );
+    session_repository.create_session(parent.clone()).unwrap();
+    let lineage = SessionLineage {
+        root_session_id: parent.id.to_string(),
+        parent_session_id: parent.id.to_string(),
+        fork_from_seq: 4,
+        cutoff_seq: 4,
+        fork_mode: SessionForkMode::TranscriptRebuild,
+        fork_kind: SessionForkKind::Edit,
+        source_ranges: vec![
+            SessionSourceRange {
+                source_session_id: "root-session".to_string(),
+                start_seq: 1,
+                end_seq: 3,
+            },
+            SessionSourceRange {
+                source_session_id: parent.id.to_string(),
+                start_seq: 3,
+                end_seq: 5,
+            },
+        ],
+    };
+    let child = Session::new(
+        SessionId::new("child-session"),
+        workspace.id.clone(),
+        AgentRef::parse("ora-space.opencode").unwrap(),
+        "provider-child",
+        SessionStatus::Running,
+        ora_domain::SessionMcpSelection::Explicit(std::collections::BTreeSet::from([
+            PluginId::parse("official/github").unwrap(),
+        ])),
+        AuditFields::new(21, 21, false),
+    )
+    .with_lineage(lineage);
+    assert_eq!(
+        session_repository.create_session(child.clone()).unwrap(),
+        child
+    );
+    assert_eq!(
+        session_repository.find_session(&child.id).unwrap(),
+        Some(child.clone())
+    );
+    assert_eq!(
+        session_repository.list_standalone_sessions().unwrap(),
+        vec![parent.clone(), child.clone()]
+    );
+
+    session_repository
+        .soft_delete_session(&parent.id, 30)
+        .unwrap();
+    assert_eq!(
+        session_repository.find_session(&child.id).unwrap(),
+        Some(child)
     );
 }
 

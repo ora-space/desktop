@@ -514,9 +514,25 @@ pub fn render_branch_transcript(
     history: &SessionHistory,
     max_bytes: usize,
 ) -> Result<Option<BranchTranscript>, BranchTranscriptError> {
-    let turns = collect_turns(history);
+    render_branch_transcript_with(history, max_bytes, std::string::ToString::to_string)
+}
+
+/// Renders a branch handoff transcript after applying `transform` to each turn's visible text,
+/// so budget convergence accounts for pre-send rewrites such as quoting skill mentions.
+pub fn render_branch_transcript_with<F>(
+    history: &SessionHistory,
+    max_bytes: usize,
+    transform: F,
+) -> Result<Option<BranchTranscript>, BranchTranscriptError>
+where
+    F: Fn(&str) -> String,
+{
+    let mut turns = collect_turns(history);
     if turns.is_empty() && history.integrity == HistoryIntegrity::Complete {
         return Ok(None);
+    }
+    for turn in &mut turns {
+        turn.transform_text(&transform);
     }
     let total_turns = turns.len();
     let preamble = render_branch_preamble(history.integrity);

@@ -130,3 +130,10 @@ async_backend_command!(
     sessions.check_branch_risk,
     "Reports whether branching needs workspace non-rollback confirmation."
 );
+async_backend_command!(
+    discard_unaccepted_branch,
+    DiscardUnacceptedBranchRequest,
+    DiscardUnacceptedBranchResponse,
+    sessions.discard_unaccepted_branch,
+    "Discards a newly created branch only when no prompt was accepted."
+);

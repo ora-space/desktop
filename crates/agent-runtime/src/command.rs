@@ -30,6 +30,7 @@ pub(crate) enum BranchActorState {
     /// No prompt is running; branching is allowed and live options may be inherited.
     Idle {
         config_options: Option<Vec<SessionConfigOption>>,
+        prompt_accepted: bool,
     },
     /// A prompt or active turn currently holds the session.
     Busy,

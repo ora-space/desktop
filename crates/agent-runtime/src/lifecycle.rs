@@ -1,0 +1,70 @@
+//! Session stop and deletion lifecycle operations.
+
+use super::*;
+
+impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
+    /// Stops one logical session without terminating its shared CLI process.
+    pub async fn stop_session(
+        &self,
+        request: StopSessionRequest,
+    ) -> Result<StopSessionResponse, RuntimeError> {
+        let _lifecycle = self.inner.lifecycle.lock().await;
+        let session = self.find_session(&request.session_id)?;
+        let Some(handle) = self.lookup_actor(&session.id)? else {
+            return Ok(StopSessionResponse {
+                session: contract_session(session),
+            });
+        };
+        self.stop_actor(handle).await
+    }
+
+    /// Unloads one actor and removes only the Ora-owned session row.
+    pub async fn delete_session(
+        &self,
+        session_id: &str,
+    ) -> Result<DeleteSessionResponse, RuntimeError> {
+        let _lifecycle = self.inner.lifecycle.lock().await;
+        let session = self.find_session(session_id)?;
+        if let Some(handle) = self.lookup_actor(&session.id)? {
+            self.stop_actor(handle).await?;
+        }
+        let deleted = self
+            .inner
+            .store
+            .soft_delete_session(&session.id, self.inner.clock.now_timestamp_millis())
+            .map_err(|source| RuntimeError::internal("failed to delete agent session", source))?;
+        if !deleted {
+            return Err(session_not_found(session_id));
+        }
+        self.actors_write()?.remove(&session.id);
+        // Best effort, like every history removal: the row is already gone, and a file left
+        // behind is unreachable while failing here would leave the user unable to delete.
+        if let Err(error) =
+            ora_history::remove_session_history(&self.inner.sessions_root, session.id.as_ref())
+        {
+            ora_warn!(
+                session_id = %session.id,
+                error = %error,
+                "failed to remove session history file",
+            );
+        }
+        Ok(DeleteSessionResponse {
+            session_id: session.id.to_string(),
+        })
+    }
+
+    /// Waits for an actor to unload its provider session and persist the stopped state.
+    pub(super) async fn stop_actor(
+        &self,
+        handle: RuntimeActorHandle,
+    ) -> Result<StopSessionResponse, RuntimeError> {
+        let (response_sender, response) = oneshot::channel();
+        handle
+            .commands
+            .send(RuntimeCommand::Stop {
+                response: response_sender,
+            })
+            .map_err(runtime_unavailable_with)?;
+        response.await.map_err(runtime_unavailable_with)?
+    }
+}

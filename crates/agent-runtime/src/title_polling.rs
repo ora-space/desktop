@@ -135,6 +135,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             let options = channel.view_options(&self.reported_config_options);
                             let _ = response.send(crate::command::BranchActorState::Idle {
                                 config_options: Some(options),
+                                prompt_accepted: self.prompt_accepted,
                             });
                         }
                         RuntimeCommand::TakeIdleTurnTraffic { response } => {

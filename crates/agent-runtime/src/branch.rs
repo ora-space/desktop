@@ -24,8 +24,9 @@ use agent_client_protocol_schema::v1::{
     SessionNotification,
 };
 use ora_contracts::{
-    BranchSessionRequest, BranchSessionResponse, BranchSessionWarning, EmptyErrorParams,
-    PublicError, SessionForkKind as ContractForkKind,
+    BranchSessionRequest, BranchSessionResponse, BranchSessionWarning,
+    DiscardUnacceptedBranchRequest, DiscardUnacceptedBranchResponse, EmptyErrorParams, PublicError,
+    SessionForkKind as ContractForkKind,
 };
 use ora_domain::{
     AuditFields, Session, SessionForkKind, SessionForkMode, SessionHostCapabilities, SessionId,
@@ -36,7 +37,7 @@ use ora_history::{
     create_branch_snapshot_from_history, resolve_origin_session, user_message_blocks_at,
     user_message_start_seqs, validate_branch_anchor,
 };
-use ora_logging::ora_debug;
+use ora_logging::{ora_debug, ora_warn};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -305,6 +306,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 channel: Some(channel),
                 recorder,
                 handoff,
+                prompt_accepted: false,
                 title_acquisition,
                 live_mcp: LiveMcpState::Active(mcp_revision),
                 config_options: config_options.clone(),
@@ -334,6 +336,75 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             inherited_model,
             warnings,
         })
+    }
+
+    /// Discards a newly created branch only when no prompt was accepted yet.
+    ///
+    /// A busy actor, an actor that accepted a prompt, or persisted history with activity beyond
+    /// the inherited prefix leaves the branch in place so the user can decide what to do.
+    pub async fn discard_unaccepted_branch(
+        &self,
+        request: DiscardUnacceptedBranchRequest,
+    ) -> Result<DiscardUnacceptedBranchResponse, RuntimeError> {
+        let _lifecycle = self.inner.lifecycle.lock().await;
+        let session = self.find_session(&request.session_id)?;
+        if session.lineage.is_none() {
+            return Ok(DiscardUnacceptedBranchResponse { discarded: false });
+        }
+        let can_discard = match self.lookup_actor(&session.id)? {
+            Some(handle) => {
+                let (response, received) = oneshot::channel();
+                if handle
+                    .commands
+                    .send(RuntimeCommand::InspectBranchState { response })
+                    .is_err()
+                {
+                    false
+                } else {
+                    matches!(
+                        received.await.map_err(runtime_unavailable_with),
+                        Ok(BranchActorState::Idle {
+                            prompt_accepted: false,
+                            ..
+                        })
+                    )
+                }
+            }
+            None => match ora_history::read_session_history(
+                &self.inner.sessions_root,
+                session.id.as_ref(),
+            ) {
+                Ok(history) => !has_own_session_activity(&session, &history),
+                Err(_) => false,
+            },
+        };
+        if !can_discard {
+            return Ok(DiscardUnacceptedBranchResponse { discarded: false });
+        }
+        if let Some(handle) = self.lookup_actor(&session.id)? {
+            self.stop_actor(handle).await?;
+        }
+        let deleted = self
+            .inner
+            .store
+            .soft_delete_session(&session.id, self.inner.clock.now_timestamp_millis())
+            .map_err(|source| {
+                RuntimeError::internal("failed to discard unaccepted branch", source)
+            })?;
+        if !deleted {
+            return Ok(DiscardUnacceptedBranchResponse { discarded: false });
+        }
+        self.actors_write()?.remove(&session.id);
+        if let Err(error) =
+            ora_history::remove_session_history(&self.inner.sessions_root, session.id.as_ref())
+        {
+            ora_warn!(
+                session_id = %session.id,
+                error = %error,
+                "failed to remove discarded branch history file",
+            );
+        }
+        Ok(DiscardUnacceptedBranchResponse { discarded: true })
     }
 
     async fn create_branch_provider_session(
@@ -378,7 +449,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             return Ok(None);
         }
         match received.await.map_err(runtime_unavailable_with)? {
-            BranchActorState::Idle { config_options } => Ok(config_options),
+            BranchActorState::Idle { config_options, .. } => Ok(config_options),
             BranchActorState::Busy => Err(session_busy()),
         }
     }
@@ -394,6 +465,21 @@ fn read_parent_history(
             PublicError::SessionHistoryDegraded(EmptyErrorParams {}),
             format!("parent session history is unreadable: {error}"),
         )
+    })
+}
+
+/// Reports whether persisted history holds any record beyond a branch's inherited prefix.
+fn has_own_session_activity(session: &Session, history: &ora_history::SessionHistory) -> bool {
+    let prefix_end = session
+        .lineage
+        .as_ref()
+        .map_or(0, SessionLineage::prefix_end_seq);
+    history.lines.iter().any(|line| {
+        line.seq > prefix_end
+            && !matches!(
+                line.record,
+                ora_history::HistoryRecord::Meta(_) | ora_history::HistoryRecord::Gap { .. }
+            )
     })
 }
 

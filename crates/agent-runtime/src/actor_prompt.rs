@@ -66,7 +66,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     // A rebuild resend continues a recorded turn, which fails on Ora's side (D2).
                     if attempt.skip_record {
                         let failure = crate::turn_failure::internal_failure();
-                        self.end_turn_with(StopReason::Cancelled, None, Some(failure));
+                        self.end_turn_with(StopReason::Cancelled, None, Some(failure), false);
                     }
                     followers.finish(StopReason::Cancelled);
                     return;
@@ -77,7 +77,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     // The Agent was lost before the rebuild resend of a recorded turn (D2).
                     if attempt.skip_record {
                         let failure = crate::turn_failure::agent_unavailable_failure();
-                        self.end_turn_with(StopReason::Cancelled, None, Some(failure));
+                        self.end_turn_with(StopReason::Cancelled, None, Some(failure), false);
                     }
                     followers.finish(StopReason::Cancelled);
                     return;
@@ -109,7 +109,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 self.end_on_channel(channel, TurnChannelEnd::Untold).await;
                 // The host stopped reading the recorded turn's events (D1).
                 if attempt.skip_record {
-                    self.end_turn_with(StopReason::Cancelled, Some(TurnEndedBy::SessionEnd), None);
+                    self.end_turn_with(
+                        StopReason::Cancelled,
+                        Some(TurnEndedBy::SessionEnd),
+                        None,
+                        false,
+                    );
                 }
                 followers.finish(StopReason::Cancelled);
                 return;
@@ -227,7 +232,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             && let Err(error) = reservation.admit_provider_attempt()
         {
             end_report.record(PromptEndCause::Unknown);
-            self.end_turn_with(StopReason::Cancelled, None, error.turn_failure().cloned());
+            self.end_turn_with(
+                StopReason::Cancelled,
+                None,
+                error.turn_failure().cloned(),
+                false,
+            );
             let _ = events.try_send(Err(error));
             self.channel = Some(channel);
             followers.finish(StopReason::Cancelled);
@@ -243,6 +253,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         .await
         {
             Ok(pending) => {
+                self.prompt_accepted = true;
                 let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
                     turn_id: turn_id.clone(),
                     user_message_seq,
@@ -270,7 +281,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 end_report.record(PromptEndCause::Unknown);
                 // A transport failure while sending is the Agent's absence (D2/D7).
                 let error = map_prompt_error(error);
-                self.end_turn_with(StopReason::Cancelled, None, error.turn_failure().cloned());
+                self.end_turn_with(
+                    StopReason::Cancelled,
+                    None,
+                    error.turn_failure().cloned(),
+                    false,
+                );
                 let _ = events.try_send(Err(error));
                 self.isolate_channel(channel).await;
                 followers.finish(StopReason::Cancelled);
@@ -285,31 +301,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let windows = &PROMPT_INACTIVITY_WINDOWS;
         let mut liveness = PromptLiveness::for_policy(windows, inactivity_policy);
         if settles_handoff {
-            // Accepting the request is the last thing Ora can observe about delivery:
-            // past it the frame is on the agent's stdin and what the agent does with
-            // it is unobservable. Treating that as delivered keeps a connection lost
-            // mid-turn from re-injecting the whole conversation into a provider session
-            // that already holds it — the transcript's preamble, which tells its reader
-            // it is inheriting prior work from an earlier session, would be false if it
-            // did.
-            //
-            // It is also what earns a rebuilt binding its place in the row: the
-            // provider session is only worth pointing at once its first handoff-settling
-            // prompt has been accepted (even when history was empty and carried no
-            // transcript).
-            let debt = std::mem::replace(&mut self.handoff, HandoffDebt::Settled);
-            let record_delivery = match self.commit_rebuilt_binding() {
-                RebuiltBindingCommit::Committed => true,
-                RebuiltBindingCommit::NonePending => matches!(debt, HandoffDebt::Recorded(_)),
-                RebuiltBindingCommit::PersistFailed => false,
-            };
-            if record_delivery {
-                // Recording can itself fail, which degrades the session and leaves no
-                // delivery line behind. The next actor then reads the binding as still
-                // owing a handoff and sends it again, the harmless direction to be wrong in.
-                let outcome = self.recorder.record_handoff_delivered(agent_session_id);
-                self.settle_record(outcome);
-            }
+            self.settle_accepted_handoff(branch_handoff, agent_session_id);
         }
         let mut permissions = crate::prompt_permissions::PromptPermissions::default();
         let mut input_state = ActiveInputState::default();
@@ -440,6 +432,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             &tool_timings,
                             None,
                             turn_failure,
+                            saw_output,
                         );
                         followers.finish(StopReason::Cancelled);
                         let _ = events.try_send(Err(error));
@@ -485,6 +478,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             &tool_timings,
                             Some(TurnEndedBy::SessionEnd),
                             None,
+                            false,
                         );
                         followers.finish(StopReason::Cancelled);
                         self.accept_changes_on(&mut channel);
@@ -512,6 +506,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             &tool_timings,
                             None,
                             Some(crate::turn_failure::internal_failure()),
+                            saw_output,
                         );
                         followers.finish(StopReason::Cancelled);
                         self.cancel(&client, &permissions.pending).await;
@@ -553,6 +548,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                                     end_report: &end_report,
                                     followers: &mut followers,
                                     tool_timings: &tool_timings,
+                                    saw_output,
                                 },
                             )
                             .await;
@@ -599,6 +595,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         &tool_timings,
                         None,
                         error.turn_failure().cloned(),
+                        saw_output,
                     );
                     followers.finish(StopReason::Cancelled);
                     self.fail_prompt(&events, error);
@@ -786,6 +783,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     }
 }
 
+#[path = "actor_prompt/acceptance.rs"]
+mod acceptance;
 #[path = "actor_prompt/completion.rs"]
 mod completion;
 #[path = "actor_prompt/entry.rs"]
