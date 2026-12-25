@@ -668,6 +668,17 @@ describe("WorkflowEditor", () => {
     expect(member()).toBeNull();
     await user.click(button);
     await waitFor(() => expect(member()).toBeInTheDocument());
+    await user.click(screen.getByTitle("折叠迭代区域"));
+    await waitFor(() => expect(member()).toBeNull());
+    expect(button).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByTitle("展开迭代区域"));
+    await waitFor(() => expect(member()).toBeInTheDocument());
+    await user.click(screen.getByTitle("折叠迭代区域"));
+    await waitFor(() => expect(member()).toBeNull());
+    await user.click(button);
+    expect(member()).toBeNull();
+    await user.click(button);
+    await waitFor(() => expect(member()).toBeInTheDocument());
     await user.click(button);
     await waitFor(() => expect(member()).toBeNull());
     await user.click(button);

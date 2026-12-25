@@ -309,16 +309,42 @@ function WorkflowCanvasInner({
   } = useReactFlow<WorkflowCanvasNode, Edge>();
   const store = useStoreApi();
   const stages = useStageMap();
-  const temporarilyExpandedIterationIds = useMemo(() => {
-    if (!stages?.active) return externalExpansion;
+  const [manualFolds, setManualFolds] = useState<{
+    stage: string;
+    ids: ReadonlySet<string>;
+  } | null>(null);
+  if (manualFolds && manualFolds.stage !== stages?.active) {
+    setManualFolds(null);
+  }
+  const stageAncestors = useMemo(() => {
+    if (!stages?.active) return new Set<string>();
     const members = nodes
       .filter((node) => stages.marks.get(node.id)?.stage.id === stages.active)
       .map((node) => node.id);
-    const ancestors = collapsedIterationAncestorIds(members, nodes);
-    return ancestors.length
-      ? new Set([...(externalExpansion ?? []), ...ancestors])
-      : externalExpansion;
-  }, [nodes, stages, externalExpansion]);
+    return new Set(collapsedIterationAncestorIds(members, nodes));
+  }, [nodes, stages]);
+  const temporarilyExpandedIterationIds = useMemo(() => {
+    if (!stageAncestors.size) return externalExpansion;
+    const expanded = new Set(externalExpansion);
+    for (const id of stageAncestors) {
+      if (!manualFolds?.ids.has(id)) expanded.add(id);
+    }
+    return expanded;
+  }, [stageAncestors, manualFolds, externalExpansion]);
+
+  // Folding a temporary reveal must not flip the authored collapsed flag.
+  function toggleIteration(id: string) {
+    if (!stages?.active || !stageAncestors.has(id)) {
+      onToggleIterationCollapsed(id);
+      return;
+    }
+    // External focus can reveal the same container at the same time.
+    if (externalExpansion?.has(id)) onToggleIterationCollapsed(id);
+    const ids = new Set(manualFolds?.ids);
+    if (temporarilyExpandedIterationIds?.has(id)) ids.add(id);
+    else ids.delete(id);
+    setManualFolds({ stage: stages.active, ids });
+  }
   // Collapsed iteration frames hide their region members: the members stay in the
   // graph (the frozen structure is authoritative); only the canvas presentation folds.
   const collapsedIterations = useMemo(() => {
@@ -1074,7 +1100,7 @@ function WorkflowCanvasInner({
             edges={edges}
             readOnly={readOnly}
             onInsert={onInsertContainerNode}
-            onToggleCollapsed={onToggleIterationCollapsed}
+            onToggleCollapsed={toggleIteration}
           >
             <WorkflowEdgeHoverProvider>
               <WorkflowEdgeHoverBridge>
