@@ -13,6 +13,7 @@ import {
 import { createAgentMemory, agentHandlers } from "../../test/memory/agents";
 import { createPluginMemory, pluginHandlers } from "../../test/memory/plugins";
 import { useRunNodeFocusStore } from "../../state/stores/run-node-focus-store";
+import { buildDisplayRun } from "../../state/data/workflow-runs";
 import { RunTheater } from "./run-theater";
 import { RunTheaterRegionContext } from "./run-theater-region-context";
 
@@ -172,5 +173,161 @@ describe("RunTheaterRegionContext", () => {
         .getAllByRole("option")
         .map((option) => option.textContent),
     ).toEqual(["第 1 轮"]);
+  });
+
+  it("shows revised foreach input totalItems across path rail, region navigator, and breadcrumb after debug resume", () => {
+    const snapshotGraph = JSON.stringify({
+      nodes: [
+        {
+          id: "start",
+          type: "workflow",
+          position: { x: 0, y: 0 },
+          data: { kind: "start", title: "开始", description: "" },
+        },
+        {
+          id: "iter",
+          type: "workflow",
+          position: { x: 200, y: 0 },
+          data: {
+            kind: "iteration",
+            title: "逐项处理",
+            description: "",
+            iterationConfig: {
+              iteratorSelector: ["start", "items"],
+              collectSelector: ["body-a", "output"],
+              errorStrategy: "continue",
+              maxIterations: 10,
+            },
+          },
+        },
+        {
+          id: "body-a",
+          type: "workflow",
+          parentId: "iter",
+          position: { x: 20, y: 20 },
+          data: { kind: "agent", title: "Agent 1", description: "" },
+        },
+        {
+          id: "body-b",
+          type: "workflow",
+          parentId: "iter",
+          position: { x: 20, y: 120 },
+          data: { kind: "agent", title: "Agent 2", description: "" },
+        },
+      ],
+      edges: [
+        { id: "s-i", source: "start", target: "iter" },
+        {
+          id: "i-a",
+          source: "iter",
+          sourceHandle: "iteration-entry",
+          target: "body-a",
+        },
+        {
+          id: "i-b",
+          source: "iter",
+          sourceHandle: "iteration-entry",
+          target: "body-b",
+        },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      description: "",
+    });
+    const run = buildDisplayRun(
+      {
+        run: {
+          id: "run-foreach-revised",
+          workflowId: "definition",
+          snapshotId: "snapshot",
+          status: "running",
+          state: '{"current_nodes":["iter","body-a"]}',
+          input: null,
+          startedAt: 1n,
+          finishedAt: null,
+          createdAt: 1n,
+          updatedAt: 2n,
+        },
+        name: "Foreach revised run",
+        projectId: "project",
+        // The frozen snapshot selector still points at the 5-item array.
+        variables: [
+          { selector: ["start", "items"], value: ["a", "b", "c", "d", "e"] },
+          { selector: ["start", "short"], value: ["e", "c"] },
+          { selector: ["iter", "index"], value: 0 },
+        ],
+        conditionDecisions: {},
+        iterationTotalItems: { iter: 2 },
+        nodes: [
+          {
+            nodeId: "start",
+            status: "succeeded",
+            startedAt: 1n,
+            finishedAt: 1n,
+            error: null,
+            output: null,
+            payload: null,
+          },
+          {
+            nodeId: "iter",
+            status: "running",
+            startedAt: 1n,
+            finishedAt: null,
+            error: null,
+            output: null,
+            payload: null,
+          },
+          {
+            nodeId: "body-a",
+            status: "running",
+            startedAt: 2n,
+            finishedAt: null,
+            error: null,
+            output: null,
+            payload: null,
+            iteration: 0,
+          },
+        ],
+      },
+      snapshotGraph,
+    );
+    expect(run.nodeStates.iter.totalItems).toBe(2);
+
+    const state = { ...createPluginMemory(), ...createAgentMemory() };
+    const client = createTestClient({
+      ...pluginHandlers(state),
+      ...agentHandlers(state),
+    });
+    const chat = createChatStore(client.session);
+
+    render(
+      <RunTheater
+        run={run}
+        focusNodeId="body-a"
+        onFocusNode={vi.fn()}
+        artifacts={[]}
+        conversationByNodeId={new Map()}
+        revealedArtifactId={null}
+        onShowOverview={vi.fn()}
+      />,
+      { wrapper: createHookWrapper(client, createTestQueryClient(), chat) },
+    );
+
+    const topLevelPath = screen.getByRole("list", { name: "顶层执行路径" });
+    const iterChip = within(topLevelPath)
+      .getAllByRole("button")
+      .find((button) => button.getAttribute("data-path-node") === "iter");
+    expect(iterChip).toBeDefined();
+    expect(within(iterChip!).getByText("2 成员 · 2 轮")).toBeInTheDocument();
+
+    const navigator = screen.getByRole("region", {
+      name: "逐项处理，第 1/2 轮",
+    });
+    expect(
+      within(navigator).getByRole("button", { name: "选择迭代轮次" }),
+    ).toHaveTextContent("第 1/2 轮");
+
+    expect(
+      screen.getByRole("navigation", { name: "节点执行上下文" }),
+    ).toHaveTextContent("逐项处理/第 1/2 轮/并行 1/2/Agent 1");
   });
 });

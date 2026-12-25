@@ -41,6 +41,12 @@ pub struct GetWorkflowRunResponse {
     pub workspace_id: String,
     pub project_id: String,
     pub nodes: Vec<WorkflowNodeRun>,
+    /// Effective input item counts for each live `foreach` container attempt, keyed by node id.
+    /// Resolved from the attempt's effective revised graph and the run variable pool rather than
+    /// only the frozen snapshot selector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub iteration_total_items: Option<BTreeMap<String, u32>>,
     /// Loop round identities; internal variable pools and branch decisions remain private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

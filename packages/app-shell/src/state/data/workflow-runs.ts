@@ -634,6 +634,8 @@ export function buildDisplayRun(
       /** Composite-region round; null for outer rows. */
       iteration?: number | null;
     }>;
+    /** Effective foreach input totals keyed by container node id; absent on older hosts. */
+    iterationTotalItems?: Record<string, number>;
     /** Earlier failed attempts, oldest first; absent from backends that predate the field. */
     failedAttempts?: PersistedFailedAttempt[];
   },
@@ -754,12 +756,23 @@ export function buildDisplayRun(
     // The node-level state is the latest round's state for region nodes.
     nodeStates[node.id] = states[states.length - 1] ?? { status: "idle" };
     if (node.data.kind === "iteration") {
-      const source = resolveVariableSelector(
-        variableValues,
-        node.data.iterationConfig?.iteratorSelector,
-      );
-      if (Array.isArray(source)) {
-        nodeStates[node.id].totalItems = source.length;
+      // The backend resolves each live container attempt's total from its effective revised
+      // graph; fall back to the frozen snapshot selector only for older hosts that omit it.
+      const effectiveTotalItems = detail.iterationTotalItems?.[node.id];
+      if (
+        typeof effectiveTotalItems === "number" &&
+        Number.isSafeInteger(effectiveTotalItems) &&
+        effectiveTotalItems >= 0
+      ) {
+        nodeStates[node.id].totalItems = effectiveTotalItems;
+      } else {
+        const source = resolveVariableSelector(
+          variableValues,
+          node.data.iterationConfig?.iteratorSelector,
+        );
+        if (Array.isArray(source)) {
+          nodeStates[node.id].totalItems = source.length;
+        }
       }
       if (nodeStates[node.id].status === "running") {
         const index = variableValues.get(`${node.id}.index`);

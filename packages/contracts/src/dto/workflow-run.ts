@@ -262,6 +262,12 @@ export type GetWorkflowRunResponse = {
   projectId: string;
   nodes: Array<WorkflowNodeRun>;
   /**
+   * Effective input item counts for each live `foreach` container attempt, keyed by node id.
+   * Resolved from the attempt's effective revised graph and the run variable pool rather than
+   * only the frozen snapshot selector.
+   */
+  iterationTotalItems?: { [key in string]: number };
+  /**
    * Loop round identities; internal variable pools and branch decisions remain private.
    */
   scopes?: Array<WorkflowExecutionScope>;
