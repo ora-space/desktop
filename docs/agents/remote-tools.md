@@ -116,7 +116,7 @@ A command that the user asked to stop never leads to a turn; it only comes along
 
 A result counts as delivered once the turn that carries it has ended well or was stopped by the user; otherwise it comes again. Unknown outcomes are the exception and count as told when they are sent, because only then may the Agent write and run commands. The rules are in the backend's `FollowUps`. It does not keep results; the record of operations has them.
 
-In the chat, what Ora said is shown as entries that can be opened, apart from the user's words. An entry opens to what the Agent actually got, and the command's name leads to its card. Each entry is a piece of text in the user message with `ora/remote-news` metadata. The original card is kept up to date as well: its state comes from the record of operations, its output from later messages or waits.
+In the chat, what Ora said is shown as entries that can be opened, apart from the user's words. An entry opens to what the Agent actually got, and from there to the card of the command. Entries that came together are folded into one line. Each entry is a piece of text in the user message with `ora/remote-news` metadata. The original card is kept up to date as well: its state comes from the record of operations, its output from later messages or waits.
 
 Ora announces a turn it begins with the `session_turn_started` event, which has only the session's id. A client that has the session open joins it with `followTurns`: everything on screen stays, and only later turns are added.
 
