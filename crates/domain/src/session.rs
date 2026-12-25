@@ -241,6 +241,106 @@ impl<'de> Deserialize<'de> for SessionHostCapabilities {
     }
 }
 
+/// How a branch session inherited its prior context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionForkMode {
+    /// Phase one reconstructs context from the visible transcript text.
+    TranscriptRebuild,
+    /// Reserved for future provider-native fork support; never selected in phase one.
+    NativeFork,
+}
+
+impl SessionForkMode {
+    /// Returns the canonical text stored in the sessions table.
+    pub fn database_value(self) -> &'static str {
+        match self {
+            Self::TranscriptRebuild => "transcript_rebuild",
+            Self::NativeFork => "native_fork",
+        }
+    }
+
+    /// Restores the fork mode from its persisted column text, failing closed on unknowns.
+    pub fn from_database_value(value: &str) -> Result<Self, DomainModelError> {
+        match value {
+            "transcript_rebuild" => Ok(Self::TranscriptRebuild),
+            "native_fork" => Ok(Self::NativeFork),
+            _ => Err(DomainModelError::InvalidSessionForkMode(value.to_string())),
+        }
+    }
+}
+
+/// Distinguishes branching after a completed turn from editing an existing user message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionForkKind {
+    /// Editing and replacing the user message at the fork point.
+    Edit,
+    /// A new first message after the fork point.
+    AfterTurn,
+}
+
+impl SessionForkKind {
+    /// Returns the canonical text stored in the sessions table.
+    pub fn database_value(self) -> &'static str {
+        match self {
+            Self::Edit => "edit",
+            Self::AfterTurn => "after_turn",
+        }
+    }
+
+    /// Restores the fork kind from its persisted column text, failing closed on unknowns.
+    pub fn from_database_value(value: &str) -> Result<Self, DomainModelError> {
+        match value {
+            "edit" => Ok(Self::Edit),
+            "after_turn" => Ok(Self::AfterTurn),
+            _ => Err(DomainModelError::InvalidSessionForkKind(value.to_string())),
+        }
+    }
+}
+
+/// Half-open `[start_seq, end_seq)` interval mapped to the session that originally produced it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSourceRange {
+    pub source_session_id: String,
+    pub start_seq: u32,
+    pub end_seq: u32,
+}
+
+/// Persistent lineage metadata for a branched conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLineage {
+    /// Top-level ancestor session of the branch tree.
+    pub root_session_id: String,
+    /// Immediate source session (or the original producer for prefix edits).
+    pub parent_session_id: String,
+    /// Lineage anchor in the original producing session; immutable after creation.
+    pub fork_from_seq: u32,
+    /// Exclusive upper bound in the currently opened session used to cut the snapshot.
+    pub cutoff_seq: u32,
+    pub fork_mode: SessionForkMode,
+    pub fork_kind: SessionForkKind,
+    /// Independent source-range mapping that survives parent deletion.
+    pub source_ranges: Vec<SessionSourceRange>,
+}
+
+impl SessionLineage {
+    /// Returns the highest inherited prefix `seq` recorded by source ranges, or `0`.
+    pub fn prefix_end_seq(&self) -> u32 {
+        self.source_ranges
+            .iter()
+            .map(|range| range.end_seq)
+            .max()
+            .map_or(0, |end| end.saturating_sub(1))
+    }
+
+    /// Reports whether this branch inherited any actual history records.
+    pub fn has_inherited_prefix(&self) -> bool {
+        self.source_ranges
+            .iter()
+            .any(|range| range.end_seq > range.start_seq)
+    }
+}
+
 /// Represents one conversation and the provider session it currently runs on.
 ///
 /// `agent_ref` and `agent_session_id` are the conversation's *current* binding,
@@ -258,6 +358,8 @@ pub struct Session {
     pub mcp_selection: SessionMcpSelection,
     /// Host-only capabilities this session was created with; survives restarts.
     pub host_capabilities: SessionHostCapabilities,
+    /// Branch lineage metadata, absent for root sessions.
+    pub lineage: Option<SessionLineage>,
     pub audit_fields: AuditFields,
 }
 
@@ -285,8 +387,22 @@ impl Session {
             history_state: HistoryState::Writable,
             mcp_selection,
             host_capabilities: SessionHostCapabilities::None,
+            lineage: None,
             audit_fields,
         }
+    }
+
+    /// Records the branch lineage this session was created with.
+    pub fn with_lineage(mut self, lineage: SessionLineage) -> Self {
+        self.lineage = Some(lineage);
+        self
+    }
+
+    /// Reports whether this session is a branch with a non-empty inherited prefix.
+    pub fn has_inherited_prefix(&self) -> bool {
+        self.lineage
+            .as_ref()
+            .is_some_and(SessionLineage::has_inherited_prefix)
     }
 
     /// Records the host-only capabilities this session was created with.

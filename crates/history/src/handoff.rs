@@ -9,8 +9,8 @@ use ora_domain::AgentRef;
 use std::fmt::Write as _;
 
 /// Wraps the transcript so the receiving agent can tell it from the user's words.
-const OPEN_MARKER: &str = "<ora_session_handoff>";
-const CLOSE_MARKER: &str = "</ora_session_handoff>";
+pub(crate) const OPEN_MARKER: &str = "<ora_session_handoff>";
+pub(crate) const CLOSE_MARKER: &str = "</ora_session_handoff>";
 
 /// Why a session history is being rendered into a handoff transcript.
 ///
@@ -23,6 +23,8 @@ pub enum HandoffReason {
     CrossAgentSwitch,
     /// Rebuilding a provider session under the same agent with no unsettled cross-agent switch.
     SameAgentRebuild,
+    /// Delivering inherited history to a branched conversation before its first prompt.
+    Branch,
 }
 
 /// Renders one session's history as the handoff block handed to a new provider binding.
@@ -103,6 +105,9 @@ pub fn render_handoff(history: &SessionHistory, reason: HandoffReason) -> Option
                 }
             }
         }
+        HandoffReason::Branch => {
+            rendered.push_str(&render_branch_preamble_body(history.integrity));
+        }
     }
 
     for (index, turn) in turns.iter().enumerate() {
@@ -112,6 +117,97 @@ pub fn render_handoff(history: &SessionHistory, reason: HandoffReason) -> Option
 
     rendered.push_str(CLOSE_MARKER);
     Some(rendered)
+}
+
+/// Reports whether a branched session still owes its inherited prefix to the agent.
+///
+/// A branch with a non-empty prefix does not write `AgentSwitched` in its snapshot, so the
+/// ordinary switch-based check cannot see its debt. A `HandoffDelivered` stays effective
+/// unless its carrying turn ended with `TurnEnded` carrying `failure` and no output
+/// (`AgentMessageChunk`/`ToolCall`/`AgentThoughtChunk`) after the user message; user
+/// cancellation does not carry `failure` and therefore settles the delivery.
+pub fn pending_handoff_reason_for_session(
+    history: &SessionHistory,
+    branch_prefix_pending: bool,
+) -> Option<HandoffReason> {
+    if branch_prefix_pending && !branch_handoff_effective_delivered(history) {
+        return Some(HandoffReason::Branch);
+    }
+    pending_handoff_reason(history)
+}
+
+/// Replays the branch handoff lifecycle over recorded history to decide whether a
+/// branch-transcript delivery is still owed.
+fn branch_handoff_effective_delivered(history: &SessionHistory) -> bool {
+    let mut branch_pending = true;
+    let mut delivery_in_turn = false;
+    let mut saw_output = false;
+    for line in &history.lines {
+        match &line.record {
+            HistoryRecord::Update { update, .. } => match update.as_ref() {
+                SessionUpdate::UserMessageChunk(_) => saw_output = false,
+                SessionUpdate::AgentMessageChunk(_)
+                | SessionUpdate::ToolCall(_)
+                | SessionUpdate::AgentThoughtChunk(_) => saw_output = true,
+                _ => {}
+            },
+            HistoryRecord::HandoffDelivered { .. } => {
+                if branch_pending {
+                    delivery_in_turn = true;
+                }
+            }
+            HistoryRecord::TurnEnded { failure, .. } => {
+                if delivery_in_turn {
+                    branch_pending = failure.is_some() && !saw_output;
+                    delivery_in_turn = false;
+                }
+                saw_output = false;
+            }
+            HistoryRecord::Meta(_)
+            | HistoryRecord::AgentSwitched(_)
+            | HistoryRecord::Gap { .. }
+            | HistoryRecord::PromptRetried => {}
+        }
+    }
+    // A delivery recorded after acceptance without a closing TurnEnded yet (for example a
+    // crash mid-turn) already proves the request was accepted; only a recorded failure with
+    // no output reopens the debt.
+    !branch_pending || delivery_in_turn
+}
+
+/// Renders the branch-inheritance preamble (excluding the opening marker) for a transcript.
+pub(crate) fn render_branch_preamble(integrity: HistoryIntegrity) -> String {
+    let mut rendered = String::from(OPEN_MARKER);
+    rendered.push_str(&render_branch_preamble_body(integrity));
+    rendered
+}
+
+/// Builds the branch-inheritance explanation and workspace non-rollback warning.
+fn render_branch_preamble_body(integrity: HistoryIntegrity) -> String {
+    let mut rendered = String::new();
+    rendered.push_str(
+        "\nThis conversation was branched from an earlier point in another conversation. The \
+         transcript below is inherited prior history; the work it describes has already been done \
+         — build on it instead of repeating it. Tool calls are listed by name and outcome only; \
+         their inputs and outputs are not included. The workspace uses its current files on disk \
+         and was not rolled back to this fork point; files may already contain changes made after \
+         this point. Continue from where the conversation left off.\n\
+         \nWhen this history exceeds the branch transcript byte budget, newer turns are kept in \
+         full, older turns may be summarized (user prefix truncated at a UTF-8 boundary, assistant \
+         responses omitted, tool names and status kept), and the oldest turns may be folded into \
+         an explicit omitted-range notice; every kept, summarized, and omitted turn range is \
+         stated below. The user's new message follows this block.\n",
+    );
+    if let HistoryIntegrity::Damaged { unreadable_lines } = integrity {
+        let count = unreadable_lines.get();
+        let noun = if count == 1 { "record" } else { "records" };
+        let _ = writeln!(
+            rendered,
+            "\nNote: {count} history {noun} in the inherited prefix could not be decoded; do not \
+             assume complete continuity."
+        );
+    }
+    rendered
 }
 
 /// Reports whether the session's current provider binding has yet to be given the history.
@@ -189,7 +285,7 @@ fn previous_agent(history: &SessionHistory) -> Option<AgentRef> {
 
 /// One prompt turn reduced to the parts worth carrying to another agent.
 #[derive(Default)]
-struct HandoffTurn {
+pub(crate) struct HandoffTurn {
     user: Vec<String>,
     assistant: Vec<String>,
     /// Tool titles paired with the status recorded for them.
@@ -203,14 +299,14 @@ struct HandoffTurn {
 
 impl HandoffTurn {
     /// Reports whether this turn carries anything at all.
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.user.is_empty()
             && self.assistant.is_empty()
             && self.tools.is_empty()
             && self.notes.is_empty()
     }
 
-    fn render_into(&self, rendered: &mut String) {
+    pub(crate) fn render_into(&self, rendered: &mut String) {
         if !self.user.is_empty() {
             let _ = write!(rendered, "\n**User:**\n{}\n", self.user.join("\n"));
         }
@@ -238,33 +334,12 @@ impl HandoffTurn {
         for note in &self.notes {
             let _ = write!(rendered, "\n_{note}_\n");
         }
-        // Only an outcome the successor could misread is worth stating: a turn
-        // that simply ended needs no annotation, but one that was cut short
-        // explains why its work looks unfinished.
-        match self.stop_reason {
-            Some(StopReason::Cancelled) => {
-                rendered.push_str("\n_This turn was cancelled by the user before it finished._\n");
-            }
-            Some(StopReason::Refusal) => {
-                rendered.push_str("\n_The previous agent refused to continue this turn._\n");
-            }
-            Some(StopReason::MaxTokens) | Some(StopReason::MaxTurnRequests) => {
-                rendered.push_str("\n_This turn stopped at the previous agent's limits._\n");
-            }
-            Some(StopReason::EndTurn) | None => {}
-            // StopReason is non-exhaustive; retaining a neutral note avoids claiming
-            // completion semantics for a reason introduced by a newer ACP artifact.
-            Some(_) => {
-                rendered.push_str(
-                    "\n_This turn ended for a reason this Ora version does not recognize._\n",
-                );
-            }
-        }
+        render_stop_note(self.stop_reason, rendered);
     }
 }
 
 /// Groups the recorded timeline into the turns the transcript is rendered from.
-fn collect_turns(history: &SessionHistory) -> Vec<HandoffTurn> {
+pub(crate) fn collect_turns(history: &SessionHistory) -> Vec<HandoffTurn> {
     let mut turns = Vec::new();
     let mut current = HandoffTurn::default();
     for line in &history.lines {
@@ -423,6 +498,91 @@ pub fn final_completed_assistant_turn(history: &SessionHistory) -> Option<String
     }
     let (parts, stop_reason) = closed?;
     (stop_reason == StopReason::EndTurn).then(|| parts.join("\n"))
+}
+
+/// Renders one numbered turn as a self-contained block for budgeted branch assembly.
+pub(crate) fn render_turn_with_number(number: usize, turn: &HandoffTurn) -> String {
+    let mut rendered = String::new();
+    let _ = write!(rendered, "\n## Turn {number}\n");
+    turn.render_into(&mut rendered);
+    rendered
+}
+
+/// Renders one numbered turn in structured summary form for earlier branch history.
+pub(crate) fn render_turn_summary_with_number(
+    number: usize,
+    turn: &HandoffTurn,
+    user_prefix_bytes: usize,
+) -> String {
+    let mut rendered = String::new();
+    let _ = write!(rendered, "\n## Turn {number} (summary)\n");
+    let user = turn.user.join("");
+    if !user.is_empty() {
+        let truncated = truncate_utf8_ellipsis(&user, user_prefix_bytes);
+        let _ = write!(rendered, "\n**User:**\n{truncated}\n");
+    }
+    if !turn.assistant.is_empty() {
+        rendered.push_str("\n**Assistant:**\n[earlier assistant response omitted]\n");
+    }
+    if !turn.tools.is_empty() {
+        let tools = turn
+            .tools
+            .iter()
+            .map(|(title, status)| {
+                format!(
+                    "{title} ({status})",
+                    status = describe_status(*status, turn.stop_reason),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = write!(rendered, "\n**Tools:** {tools}\n");
+    }
+    for note in &turn.notes {
+        let _ = write!(rendered, "\n_{note}_\n");
+    }
+    render_stop_note(turn.stop_reason, &mut rendered);
+    rendered
+}
+
+/// Truncates text to at most `max_bytes` UTF-8 bytes on a character boundary and marks omission.
+fn truncate_utf8_ellipsis(text: &str, max_bytes: usize) -> String {
+    const MARKER: &str = "[truncated]";
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let budget = max_bytes.saturating_sub(MARKER.len() + 1);
+    let mut end = budget.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…{MARKER}", &text[..end])
+}
+
+/// Appends the human-readable outcome annotation for a turn that did not end normally.
+fn render_stop_note(stop_reason: Option<StopReason>, rendered: &mut String) {
+    // Only an outcome the successor could misread is worth stating: a turn
+    // that simply ended needs no annotation, but one that was cut short
+    // explains why its work looks unfinished.
+    match stop_reason {
+        Some(StopReason::Cancelled) => {
+            rendered.push_str("\n_This turn was cancelled by the user before it finished._\n");
+        }
+        Some(StopReason::Refusal) => {
+            rendered.push_str("\n_The previous agent refused to continue this turn._\n");
+        }
+        Some(StopReason::MaxTokens) | Some(StopReason::MaxTurnRequests) => {
+            rendered.push_str("\n_This turn stopped at the previous agent's limits._\n");
+        }
+        Some(StopReason::EndTurn) | None => {}
+        // StopReason is non-exhaustive; retaining a neutral note avoids claiming
+        // completion semantics for a reason introduced by a newer ACP artifact.
+        Some(_) => {
+            rendered.push_str(
+                "\n_This turn ended for a reason this Ora version does not recognize._\n",
+            );
+        }
+    }
 }
 
 /// Renders one content block as transcript text.

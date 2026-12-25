@@ -125,4 +125,20 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_type: "RenameSessionResponse",
         response_mode: FrontendResponseMode::Unary,
     },
+    FrontendEndpoint {
+        operation_name: "branchSession",
+        namespace: NAMESPACE,
+        member_name: "branch",
+        request_type: "BranchSessionRequest",
+        response_type: "BranchSessionResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
+        operation_name: "checkSessionBranchRisk",
+        namespace: NAMESPACE,
+        member_name: "checkBranchRisk",
+        request_type: "CheckSessionBranchRiskRequest",
+        response_type: "CheckSessionBranchRiskResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
 ];

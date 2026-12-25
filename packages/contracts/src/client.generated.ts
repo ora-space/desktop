@@ -127,7 +127,9 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
     },
     session: {
       bindings: (request, options) => executeOperation("getSessionBindings", request, transport, options),
+      branch: (request, options) => executeOperation("branchSession", request, transport, options),
       cancelPrompt: (request, options) => executeOperation("cancelSessionPrompt", request, transport, options),
+      checkBranchRisk: (request, options) => executeOperation("checkSessionBranchRisk", request, transport, options),
       delete: (request, options) => executeOperation("deleteSession", request, transport, options),
       get: (request, options) => executeOperation("getSession", request, transport, options),
       getOptions: (request, options) => executeOperation("getSessionOptions", request, transport, options),

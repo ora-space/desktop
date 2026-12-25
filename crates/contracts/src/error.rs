@@ -493,6 +493,9 @@ pub enum PublicError {
     SessionMcpSetupFailed(Box<SessionMcpSetupFailedParams>),
     SessionHistoryDegraded(EmptyErrorParams),
     SessionAgentUnchanged(EmptyErrorParams),
+    SessionBranchNotAllowed(EmptyErrorParams),
+    SessionBranchMessageUnchanged(EmptyErrorParams),
+    SessionBranchTranscriptTooLarge(EmptyErrorParams),
     PermissionRequestNotPending(EmptyErrorParams),
     PermissionOptionInvalid(EmptyErrorParams),
     PromptEmpty(EmptyErrorParams),
@@ -681,6 +684,9 @@ impl PublicError {
             Self::SessionMcpSetupFailed(_) => "session_mcp_setup_failed",
             Self::SessionHistoryDegraded(_) => "session_history_degraded",
             Self::SessionAgentUnchanged(_) => "session_agent_unchanged",
+            Self::SessionBranchNotAllowed(_) => "session_branch_not_allowed",
+            Self::SessionBranchMessageUnchanged(_) => "session_branch_message_unchanged",
+            Self::SessionBranchTranscriptTooLarge(_) => "session_branch_transcript_too_large",
             Self::PermissionRequestNotPending(_) => "permission_request_not_pending",
             Self::PermissionOptionInvalid(_) => "permission_option_invalid",
             Self::PromptEmpty(_) => "prompt_empty",
@@ -991,6 +997,9 @@ mod tests {
             })),
             PublicError::SessionHistoryDegraded(empty),
             PublicError::SessionAgentUnchanged(empty),
+            PublicError::SessionBranchNotAllowed(empty),
+            PublicError::SessionBranchMessageUnchanged(empty),
+            PublicError::SessionBranchTranscriptTooLarge(empty),
             PublicError::PermissionRequestNotPending(empty),
             PublicError::PermissionOptionInvalid(empty),
             PublicError::PromptEmpty(empty),
@@ -1233,6 +1242,9 @@ mod tests {
                 | PublicError::SessionMcpSetupFailed(_)
                 | PublicError::SessionHistoryDegraded(_)
                 | PublicError::SessionAgentUnchanged(_)
+                | PublicError::SessionBranchNotAllowed(_)
+                | PublicError::SessionBranchMessageUnchanged(_)
+                | PublicError::SessionBranchTranscriptTooLarge(_)
                 | PublicError::PermissionRequestNotPending(_)
                 | PublicError::PermissionOptionInvalid(_)
                 | PublicError::PromptEmpty(_)
@@ -1342,7 +1354,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 164);
+        assert_eq!(samples.len(), 167);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();
