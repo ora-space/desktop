@@ -36,6 +36,7 @@
 - [任务与 worktree](workspaces/tasks-and-worktrees.zh.md)：Workspace、创建任务、checkout 解析、持久的 Git 清理
 - [Workspace 文件](workspaces/workspace-files.zh.md)：浏览、搜索、文件操作、监听、查看器
 - [Workspace 评审](workspaces/workspace-review.zh.md)：diff、暂存、提交与推送、评审刷新
+- [SSH 连接](workspaces/ssh-connections.zh.md)：登录服务器、保存的凭据、连接状态、内嵌的程序
 - [Gitlancer](workspaces/gitlancer.zh.md)：带类型的 Git CLI 运行时
 
 **Agent**

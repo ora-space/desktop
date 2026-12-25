@@ -13,6 +13,7 @@ import {
   renderHookWithClient,
 } from "../../test/hook-harness";
 import { sessionKeys } from "../data/sessions";
+import { remoteConnectionKeys } from "../data/remote-connections";
 import { pluginKeys } from "../data/plugins";
 import { agentRuntimeKeys } from "../data/agent-runtime";
 import { mcpHealthKeys } from "../data/mcp-health";
@@ -255,6 +256,36 @@ describe("useAppEvents", () => {
       queryKey: agentRuntimeKeys.agentRuntimeStatus,
     });
 
+    unmount();
+  });
+
+  it("reads the SSH connections again when the host announces a change", async () => {
+    const client = createTestClient({
+      watchAppEvents: async function* (
+        _request,
+        options,
+      ): AsyncGenerator<AppEvent> {
+        yield { type: "ready" };
+        yield { type: "remote_connection_changed", connection_id: "c1" };
+        await new Promise<void>((resolve) =>
+          options?.signal?.addEventListener("abort", () => resolve(), {
+            once: true,
+          }),
+        );
+      },
+    });
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const { unmount } = renderHookWithClient(
+      () => useAppEvents(client),
+      client,
+      queryClient,
+    );
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: remoteConnectionKeys.all,
+      }),
+    );
     unmount();
   });
 

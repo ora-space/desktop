@@ -1,0 +1,34 @@
+[package]
+name = "ora-remote-helper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# The helper only runs on Linux servers. Elsewhere it compiles to a program that says so, which
+# keeps workspace-wide builds and tests working on every development system.
+[target.'cfg(target_os = "linux")'.dependencies]
+globset = { workspace = true }
+ignore = { workspace = true }
+libc = { workspace = true }
+memchr = { workspace = true }
+ora-remote-protocol = { workspace = true }
+ora-utils = { path = "../../crates/utils", default-features = false, features = ["hash"] }
+regex = { workspace = true }
+rustix = { workspace = true, features = ["event", "process", "stdio", "system", "time"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+ora-db = { workspace = true }
+ora-domain = { workspace = true }
+ora-logging = { workspace = true }
+ora-remote = { workspace = true, features = ["test-support"] }
+ora-remote-operations = { workspace = true }
+pretty_assertions = { workspace = true }
+rustix = { workspace = true, features = ["process"] }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "sync", "time"] }

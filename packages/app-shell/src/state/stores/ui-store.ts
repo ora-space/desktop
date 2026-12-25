@@ -77,6 +77,7 @@ export type SettingsCategory =
   | "plugins"
   | "proxy"
   | "cloud"
+  | "ssh"
   | "privacy"
   | "notifications"
   | "developer"
