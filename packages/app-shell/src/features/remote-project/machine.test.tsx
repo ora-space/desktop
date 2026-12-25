@@ -1,13 +1,16 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@ora/ui";
 import { createChatStore } from "@ora/chat";
-import type { ReactNode } from "react";
+import { StrictMode, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "../../i18n/i18n-instance";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
-import { createTestClient } from "../../test/contracts-transport";
+import {
+  createTestClient,
+  type TestHandlers,
+} from "../../test/contracts-transport";
 import {
   createHookWrapper,
   createTestQueryClient,
@@ -41,10 +44,15 @@ function createState() {
   return state;
 }
 
-function renderWith(state: ReturnType<typeof createState>, node: ReactNode) {
+function renderWith(
+  state: ReturnType<typeof createState>,
+  node: ReactNode,
+  overrides: TestHandlers = {},
+) {
   const client = createTestClient({
     ...workspaceHandlers(state),
     ...remoteProjectHandlers(state),
+    ...overrides,
   });
   const Wrapper = createHookWrapper(
     client,
@@ -127,6 +135,54 @@ describe("MachineBadge", () => {
         screen.getByRole("button", { name: "选择项目所在的机器" }),
       ).toHaveTextContent("build"),
     );
+  });
+
+  it("tests the connection step by step and shows the result, also in Strict Mode", async () => {
+    let finish = () => {};
+    const user = renderWith(
+      createState(),
+      <StrictMode>
+        <MachineBadge workspaceId="workspace-there" />
+      </StrictMode>,
+      {
+        testRemoteConnection: () =>
+          new Promise((resolve) => {
+            finish = () =>
+              resolve({
+                steps: (
+                  [
+                    "checkConfig",
+                    "reach",
+                    "hostKey",
+                    "login",
+                    "checkSystem",
+                    "prepareHelper",
+                  ] as const
+                ).map((step) => ({ step, outcome: "passed" as const })),
+                failure: null,
+                server: null,
+              });
+          }),
+      },
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "server-b 的连接操作" }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "测试连接" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "测试连接" });
+    expect(dialog).toHaveTextContent("server-b · ");
+    expect(dialog).toHaveTextContent("准备服务器上的程序");
+    expect(dialog).toHaveTextContent("测试中…");
+    const passed = () => within(dialog).queryAllByText("通过").length;
+    expect(passed()).toBe(0);
+
+    finish();
+    expect(await screen.findByText(/测试通过/)).toBeVisible();
+    // The steps stay where they were and are all marked.
+    expect(passed()).toBe(6);
+    expect(dialog).toHaveTextContent("准备服务器上的程序");
+    expect(dialog).not.toHaveTextContent("测试中…");
   });
 
   it("labels a local project only once a server was added", async () => {

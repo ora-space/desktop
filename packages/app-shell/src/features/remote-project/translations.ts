@@ -29,8 +29,6 @@ export const remoteProjectTranslations = {
     "remoteProject.directory.placeholder":
       "输入名称筛选，或输入 / 或 ~/ 开头的路径",
     "remoteProject.directory.suggestions": "推荐",
-    "remoteProject.directory.used": "用过",
-    "remoteProject.directory.found": "找到的项目",
     "remoteProject.directory.searching": "正在找服务器上的项目…",
     "remoteProject.directory.incomplete":
       "可能没有列全。可以直接输入路径，或从主目录浏览。",
@@ -58,7 +56,6 @@ export const remoteProjectTranslations = {
     "remoteProject.machine.reconnect": "重新连接",
     "remoteProject.machine.noProjects": "这台服务器上还没有项目",
     "remoteProject.machine.otherDirectory": "打开其他目录…",
-    "remoteProject.machine.testTitle": "测试 {{name}}",
 
     "remoteProject.banner.disconnected": "没有连接 {{name}}",
     "remoteProject.banner.connecting": "正在连接 {{name}}",
@@ -101,8 +98,6 @@ export const remoteProjectTranslations = {
     "remoteProject.directory.placeholder":
       "Type a name to filter, or a path starting with / or ~/",
     "remoteProject.directory.suggestions": "Suggestions",
-    "remoteProject.directory.used": "Used before",
-    "remoteProject.directory.found": "Found project",
     "remoteProject.directory.searching": "Looking for projects on the server…",
     "remoteProject.directory.incomplete":
       "This may not be all of them. Type a path or browse from the home directory.",
@@ -130,7 +125,6 @@ export const remoteProjectTranslations = {
     "remoteProject.machine.reconnect": "Reconnect",
     "remoteProject.machine.noProjects": "No projects on this server yet",
     "remoteProject.machine.otherDirectory": "Open another directory…",
-    "remoteProject.machine.testTitle": "Test {{name}}",
 
     "remoteProject.banner.disconnected": "{{name}} is not connected",
     "remoteProject.banner.connecting": "Connecting to {{name}}",

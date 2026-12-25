@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DropdownMenu,
@@ -13,11 +14,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@ora/ui";
-import { IconDeviceLaptop, IconLoader2, IconServer } from "@tabler/icons-react";
+import { IconDeviceLaptop, IconServer } from "@tabler/icons-react";
 import type {
   RemoteConnection,
   TestRemoteConnectionResponse,
 } from "@ora/contracts";
+import { OverflowText } from "../../components/overflow-text";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import {
   useRemoteConnectionAction,
@@ -214,38 +216,38 @@ function TestDialog({
   const test = useRemoteConnectionAction((client) =>
     client.test({ id: connection.id }),
   );
-  const { mutate } = test;
+  const { mutateAsync } = test;
   const started = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    mutate(undefined, {
-      onSuccess: setReport,
-      onError: (error) => {
-        showError(error, connection.name);
-        onClose();
-      },
+    // Not callbacks of `mutate`: Strict Mode mounts twice, and the second mount never hears of them.
+    mutateAsync(undefined).then(setReport, (error: Error) => {
+      // A dialog that was closed meanwhile must not close the one that is open now.
+      if (!mounted.current) return;
+      showError(error, connection.name);
+      onClose();
     });
-  }, [connection.name, mutate, onClose, showError]);
+  }, [connection.name, mutateAsync, onClose, showError]);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="grid-cols-1 sm:max-w-md">
         <DialogHeader className="pr-8">
-          <DialogTitle className="break-words leading-normal">
-            {t("remoteProject.machine.testTitle", { name: connection.name })}
-          </DialogTitle>
+          <DialogTitle>{t("remote.action.test")}</DialogTitle>
+          <DialogDescription render={<div />}>
+            <OverflowText
+              text={`${connection.name} · ${connectionAddress(connection)}`}
+            />
+          </DialogDescription>
         </DialogHeader>
-        {report === null ? (
-          <p
-            role="status"
-            className="flex items-center gap-2 text-sm text-muted-foreground"
-          >
-            <IconLoader2 className="size-4 animate-spin" aria-hidden="true" />
-            {t("remote.action.testing")}
-          </p>
-        ) : (
-          <TestReport report={report} />
-        )}
+        <TestReport connection={connection} report={report} />
       </DialogContent>
     </Dialog>
   );
