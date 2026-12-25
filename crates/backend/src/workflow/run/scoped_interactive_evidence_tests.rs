@@ -354,6 +354,17 @@ fn while_multi_round_interactive_completion_isolates_rounds_and_propagates_feedb
         .unwrap()
         .unwrap();
     assert_eq!(detail0.scopes.len(), 1);
+    let round0_scope = detail0
+        .scopes
+        .iter()
+        .find(|scope| scope.id == scope0)
+        .unwrap();
+    let round0_state: LoopRoundExecutionState = serde_json::from_str(&round0_scope.state).unwrap();
+    assert_eq!(
+        round0_state.variable_pool.values.get("container.draft"),
+        Some(&json!("seed")),
+        "round 0 variable pool must stay unchanged while parked"
+    );
     assert!(
         !repo
             .list_node_runs(&h.run_id)
@@ -448,35 +459,50 @@ fn archived_workflow_rejects_scoped_interactive_prepare_and_stop() {
             "sess-archived-foreach"
         };
         bind_session(&h.pool, &h.run_id, &worker.id, sess_id);
+        let workflow_id = current_run(&h).workflow_id.to_string();
+        // Marks the owning workflow deleted, which puts its runs in read-only archive mode.
+        let set_archived = |archived: bool| {
+            open_db(&h)
+                .execute(
+                    "UPDATE workflows SET is_deleted = ?2 WHERE id = ?1",
+                    rusqlite::params![workflow_id, archived],
+                )
+                .unwrap();
+        };
+
+        // Only a `Running` turn can be stopped, so the archive guard is proven on one that a live
+        // workflow does admit.
+        admit_human_stop(&h.pool, &run_locks, sess_id).unwrap();
+        set_archived(true);
+        assert!(!repo.active_stop_position(&worker.id).unwrap());
+        assert!(admit_human_stop(&h.pool, &run_locks, sess_id).is_err());
+        set_archived(false);
+
         repo.park_node_run(&worker.id, &park_snapshot(None), 110)
             .unwrap();
         assert!(repo.active_interactive_position(&worker.id).unwrap());
-
-        // Soft-delete the owning workflow to put the run in read-only archive mode.
-        let workflow_id = current_run(&h).workflow_id.to_string();
-        open_db(&h)
-            .execute(
-                "UPDATE workflows SET is_deleted = 1 WHERE id = ?1",
-                rusqlite::params![workflow_id],
-            )
-            .unwrap();
-
+        set_archived(true);
         assert!(!repo.active_execution_position(&worker.id).unwrap());
         assert!(!repo.active_interactive_position(&worker.id).unwrap());
-        assert!(!repo.active_stop_position(&worker.id).unwrap());
+        // This fixture has no session history, so a live workflow also fails here, but with
+        // `WorkflowNodeTurnChanged`; only the position guard answers `WorkflowNodeNotAwaitingInput`.
+        let rejected = prepare_completion(
+            &h.pool,
+            h.temp.path(),
+            h.temp.path(),
+            h.temp.path(),
+            &h.run_id,
+            ("worker", &worker.id),
+            CompletionApproval::PLAIN,
+        )
+        .unwrap_err();
         assert!(
-            prepare_completion(
-                &h.pool,
-                h.temp.path(),
-                h.temp.path(),
-                h.temp.path(),
-                &h.run_id,
-                ("worker", &worker.id),
-                CompletionApproval::PLAIN,
-            )
-            .is_err()
+            matches!(
+                rejected.public_error(),
+                ora_contracts::PublicError::WorkflowNodeNotAwaitingInput(_)
+            ),
+            "unexpected error: {rejected:?}"
         );
-        assert!(admit_human_stop(&h.pool, &run_locks, sess_id).is_err());
     }
 }
 
@@ -525,10 +551,14 @@ fn while_loop_exit_cancels_parked_interactive_forbids_revival_and_gates_output()
         assert_eq!(slow_payload["file_changes"], evidence);
 
         // A late turn-end park must not revive the already-Cancelled row back to Pending.
-        let _ = repo.park_node_run(&slow.id, &park_snapshot(None), 55);
         assert_eq!(
-            repo.find_node_run_by_id(&slow.id).unwrap().unwrap().status,
-            WorkflowNodeStatus::Cancelled
+            repo.park_node_run(&slow.id, &park_snapshot(None), 55)
+                .unwrap(),
+            ora_application::AdvanceWorkflowRunResult::NotRunning
+        );
+        assert_eq!(
+            repo.find_node_run_by_id(&slow.id).unwrap().unwrap(),
+            slow_after
         );
         // Output is still frozen until cleanup finishes.
         assert!(
@@ -646,9 +676,13 @@ fn foreach_fail_strategy_and_while_fatal_sibling_cancel_interactive_cleanly() {
     let w_worker = hw.running("worker");
     let w_sibling = hw.running("sibling");
     bind_session(&hw.pool, &hw.run_id, &w_worker.id, "sess-while-fatal");
-    repow
-        .park_node_run(&w_worker.id, &park_snapshot(None), 120)
-        .unwrap();
+    let w_evidence = json!([{"path": "while_kept.rs", "additions": 2, "deletions": 0}]);
+    assert_eq!(
+        repow
+            .park_node_run(&w_worker.id, &park_snapshot(Some(w_evidence.clone())), 120)
+            .unwrap(),
+        ora_application::AdvanceWorkflowRunResult::Advanced
+    );
     hw.engine
         .fail_node(
             &hw.run_id,
@@ -657,6 +691,11 @@ fn foreach_fail_strategy_and_while_fatal_sibling_cancel_interactive_cleanly() {
         )
         .unwrap();
     assert_eq!(current_run(&hw).status, WorkflowRunStatus::Failed);
+    let w_worker_after = repow.find_node_run_by_id(&w_worker.id).unwrap().unwrap();
+    assert_eq!(w_worker_after.status, WorkflowNodeStatus::Cancelled);
+    let w_payload: Value =
+        serde_json::from_str(w_worker_after.payload.as_deref().unwrap()).unwrap();
+    assert_eq!(w_payload["file_changes"], w_evidence);
     assert!(
         !repow
             .list_node_runs(&hw.run_id)
@@ -722,17 +761,24 @@ fn foreach_and_while_boot_recovery_preserve_valid_wait_and_fail_closed_on_invali
     repo_valid
         .park_node_run(&worker_valid.id, &park_snapshot(None), 110)
         .unwrap();
-    sweep_one_run(&repo_valid, &h_valid.run_id, 200).unwrap();
-    sweep_one_run(&repo_valid, &h_valid.run_id, 210).unwrap();
-    assert_eq!(current_run(&h_valid).status, WorkflowRunStatus::Running);
-    assert_eq!(
-        repo_valid
-            .find_node_run_by_id(&worker_valid.id)
-            .unwrap()
-            .unwrap()
-            .status,
-        WorkflowNodeStatus::Pending
-    );
+    let parked = repo_valid
+        .find_node_run_by_id(&worker_valid.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(parked.status, WorkflowNodeStatus::Pending);
+    for now in [200, 210] {
+        sweep_one_run(&repo_valid, &h_valid.run_id, now).unwrap();
+        assert_eq!(current_run(&h_valid).status, WorkflowRunStatus::Running);
+        assert_eq!(
+            repo_valid.find_node_run_by_id(&worker_valid.id).unwrap(),
+            Some(parked.clone())
+        );
+        assert!(
+            repo_valid
+                .active_interactive_waiting(&worker_valid.id)
+                .unwrap()
+        );
+    }
 
     // 2. V22 (foreach): Running sibling interrupted on boot cancels Pending interactive sibling
     // preserving file_changes evidence and advances to item 1 under `continue`.
@@ -763,6 +809,17 @@ fn foreach_and_while_boot_recovery_preserve_valid_wait_and_fail_closed_on_invali
         serde_json::from_str(f_worker_after.payload.as_deref().unwrap()).unwrap();
     assert_eq!(f_payload["file_changes"], evidence);
     assert_eq!(current_run(&h_f_sib).status, WorkflowRunStatus::Running);
+    let f_run_after = current_run(&h_f_sib);
+    let f_run_payload: WorkflowRunPayload =
+        serde_json::from_str(f_run_after.payload.as_deref().unwrap()).unwrap();
+    let f_ledger = f_run_payload.iteration_ledger("container").unwrap();
+    assert!(
+        matches!(
+            f_ledger.get(&0),
+            Some(ora_application::RoundOutcome::Failed { .. })
+        ),
+        "foreach continue must record item 0 as failed in the ledger"
+    );
     assert!(
         repo_f_sib
             .list_node_runs(&h_f_sib.run_id)
