@@ -779,6 +779,25 @@ fn scoped_while_debug_revision_preserves_committed_rounds_and_rejects_superseded
             r1_scope_after.state
         );
 
+        // Park the replacement and confirm it can prepare completion, so the old-ID checks
+        // below cannot pass merely because the current attempt is still Running.
+        bind_session(&h, &r1_v1.id, "sess-loop-r1-v1");
+        write_session_history(&sessions_root, "sess-loop-r1-v1", "done");
+        let digest = format!("sha256:{}", ora_utils::hash::sha256_hex(b"done"));
+        repo.park_node_run(&r1_v1.id, &interactive_park_snapshot(&digest), 135)
+            .unwrap();
+        let prepared = prepare_completion(
+            &h.pool,
+            &sessions_root,
+            &baselines_root,
+            &worktree,
+            &h.run_id,
+            ("worker", &r1_v1.id),
+            CompletionApproval::FORCE,
+        )
+        .expect("the replacement round 1 attempt is eligible for completion");
+        assert_eq!(prepared.node_run_id, r1_v1.id);
+
         // Superseded round 1 attempt rejects all completion entrypoints after replacement is dispatched.
         assert_eq!(
             claim_node_for_completion(
@@ -896,11 +915,12 @@ fn scoped_debug_edit_rejects_stopping_an_in_flight_turn() {
             &rejected
         );
 
-        store
+        let applied = store
             .apply_after_stop(h.run_id.as_ref(), "edit", 120, |tx, p| {
                 strategy::settle(tx, h.run_id.as_ref(), 120, p)
             })
             .unwrap();
+        assert_eq!(applied.phase, WorkflowDebugPhase::Applied { revision: 1 });
         assert_eq!(
             admit_human_stop(&h.pool, &run_locks, "sess-in-flight")
                 .unwrap_err()
