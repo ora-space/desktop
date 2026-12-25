@@ -115,6 +115,21 @@ fn failed_sources_keep_their_previous_listings() -> Result<(), Box<dyn std::erro
             ),
         ],
     );
+    let retained = build
+        .index()
+        .plugins()
+        .iter()
+        .find(|entry| entry.identifier() == "retired")
+        .expect("cached listing");
+    let listing = super::available_plugin(
+        retained,
+        &ora_domain::PluginOriginCatalog::UNTRACKED,
+        Some(&"1.1.0".parse()?),
+    );
+    assert_eq!(
+        listing.update_status,
+        ora_contracts::PluginUpdateStatus::LocalNewer
+    );
     assert_eq!(build.index().updated_at(), REFRESHED_AT + 60);
     assert_eq!(
         build.index().source_failures(),

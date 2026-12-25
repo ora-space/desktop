@@ -4069,6 +4069,10 @@ async fn marketplace_member_version_bump_updates_through_production_flow() {
         .find(|p| p.id.contains(MEMBER_A))
         .expect("member still indexed");
     assert_eq!(entry.version, "1.1.0", "sync picks up the new version");
+    assert_eq!(
+        entry.update_status,
+        ora_contracts::PluginUpdateStatus::UpdateAvailable
+    );
 
     // Update through Plugins → PluginApi so supervisor suspension/resume and runtime reconcile
     // wrap the same resolved Installer::update path exercised by Desktop.

@@ -423,6 +423,7 @@ function clientWithWeather(logo: PluginLogo | null = null) {
     version: "1.2.0",
     description: "Weather plugin",
     logo,
+    updateStatus: "not_installed",
     compatibility: "compatible",
   });
   const handlers = createFixtureHandlers(state);
@@ -490,6 +491,7 @@ function clientWithHook(availableVersion = "0.1.0") {
     version: availableVersion,
     description: "RTK command rewrite hook",
     logo: null,
+    updateStatus: "not_installed",
     compatibility: "compatible",
   });
   const handlers = createFixtureHandlers(state);
@@ -544,6 +546,7 @@ function clientWithPack() {
     description: "Python development tools",
     logo: null,
     packMembers: ["ora-space.python-core"],
+    updateStatus: "not_installed",
     compatibility: "compatible",
   });
   state.packMemberPlugins.set(PACK_ID, [packMember(CORE_MEMBER_ID)]);
@@ -653,6 +656,7 @@ it("labels each marketplace card with its source and tells a fork apart", async 
     version: "1.2.0",
     description: "Weather plugin",
     logo: null,
+    updateStatus: "not_installed",
     compatibility: "compatible",
   } as const;
   state.availablePlugins.push(
@@ -1579,6 +1583,7 @@ it("shows marketplace plugin update download progress", async () => {
 it("renders the managed plugin update action without an outline", async () => {
   const user = userEvent.setup();
   const { state, client } = clientWithWeather();
+  state.availablePlugins[0]!.updateStatus = "update_available";
   state.installedPlugins.push({
     ...weatherInstalled(),
     version: "1.1.0",
@@ -1596,6 +1601,7 @@ it("renders the managed plugin update action without an outline", async () => {
 it("labels a managed plugin update as updating while it downloads", async () => {
   const user = userEvent.setup();
   const { state, client, handlers } = clientWithWeather();
+  state.availablePlugins[0]!.updateStatus = "update_available";
   state.installedPlugins.push({
     ...weatherInstalled(),
     version: "1.1.0",
@@ -2642,6 +2648,7 @@ it("reports a marketplace install whose Agent node has a null agent config", asy
 it("reports workflow dependencies after a marketplace update", async () => {
   const user = userEvent.setup();
   const { state, client } = clientWithWorkflowPackage();
+  state.availablePlugins[0]!.updateStatus = "update_available";
   state.installedPlugins.push({ ...weatherInstalled(), version: "1.1.0" });
   state.updatedWorkflows = [
     {
@@ -2712,6 +2719,7 @@ it("reports workflow dependencies after upgrading from the detail page", async (
   const user = userEvent.setup();
   const { state, client } = clientWithWorkflowPackage();
   state.pluginReadmes.set("official/weather", "# Weather");
+  state.availablePlugins[0]!.updateStatus = "update_available";
   state.installedPlugins.push({ ...weatherInstalled(), version: "1.1.0" });
   state.updatedWorkflows = [
     {
@@ -2746,6 +2754,7 @@ it("reports workflow dependencies after upgrading from the detail page", async (
 it("resolves dependencies in-pane when upgrading from the plugin manager", async () => {
   const user = userEvent.setup();
   const { state, client } = clientWithWorkflowPackage();
+  state.availablePlugins[0]!.updateStatus = "update_available";
   state.installedPlugins.push({ ...weatherInstalled(), version: "1.1.0" });
   state.updatedWorkflows = [
     {
@@ -4125,6 +4134,7 @@ it("disables install for a host-incompatible marketplace plugin", async () => {
     version: "0.1.0",
     description: "RTK command rewrite hook",
     logo: null,
+    updateStatus: "not_installed",
     compatibility: "incompatible",
     reason:
       "this release supports x86_64-pc-windows-msvc but your host is x86_64-unknown-linux-gnu",
@@ -4196,6 +4206,7 @@ it("discloses hook execution before installing a marketplace hook", async () => 
 it("discloses hook execution again before updating an installed hook", async () => {
   const user = userEvent.setup();
   const { state, client } = clientWithHook("0.2.0");
+  state.availablePlugins[0]!.updateStatus = "update_available";
   state.installedPlugins = [hookInstalled("0.1.0")];
   const updateSpy = vi.spyOn(client.plugin, "update");
   renderSettings(client);
@@ -4363,6 +4374,7 @@ function thirdPartyWeather(origin: AvailablePlugin["origin"]): AvailablePlugin {
     version: "1.2.0",
     description: "Weather plugin",
     logo: null,
+    updateStatus: "not_installed",
     compatibility: "compatible",
   };
 }
@@ -4516,6 +4528,7 @@ it("installs an uninstalled plugin from its detail header", async () => {
 it("updates an outdated plugin from its detail header", async () => {
   const user = userEvent.setup();
   const { state, client } = clientWithWeather();
+  state.availablePlugins[0]!.updateStatus = "update_available";
   state.installedPlugins.push({ ...weatherInstalled(), version: "1.1.0" });
   renderSettings(client);
 
@@ -4672,6 +4685,7 @@ function workflowListing(): AvailablePlugin {
     version: "0.1.0",
     description: "Workflow package",
     logo: null,
+    updateStatus: "not_installed",
     compatibility: "compatible",
   };
 }
@@ -4846,6 +4860,7 @@ it("reports a marketplace install that delivered no document as a non-success", 
 it("reports an upgrade's known conflict as a neutral count without opening the report", async () => {
   const user = userEvent.setup();
   const { state, client } = clientWithWorkflowPackage();
+  state.availablePlugins[0]!.updateStatus = "update_available";
   state.installedPlugins.push({ ...weatherInstalled(), version: "1.1.0" });
   state.updatedWorkflows = [
     {
@@ -4885,6 +4900,7 @@ it("reports an upgrade's known conflict as a neutral count without opening the r
 it("reports an upgrade's deleted copy as a neutral count", async () => {
   const user = userEvent.setup();
   const { state, client } = clientWithWorkflowPackage();
+  state.availablePlugins[0]!.updateStatus = "update_available";
   state.installedPlugins.push({ ...weatherInstalled(), version: "1.1.0" });
   state.updatedWorkflows = [
     {
@@ -5498,6 +5514,7 @@ it("returns focus to the search box when the clear button is used from the keybo
 it("opens the report on an upgrade's first conflict, labels known ones as still unresolved, and excludes deleted copies", async () => {
   const user = userEvent.setup();
   const { state, client } = clientWithWorkflowPackage();
+  state.availablePlugins[0]!.updateStatus = "update_available";
   state.installedPlugins.push({ ...weatherInstalled(), version: "1.1.0" });
   state.updatedWorkflows = [
     {

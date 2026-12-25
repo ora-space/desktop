@@ -477,6 +477,7 @@ describe("SettingsDialog developer options", () => {
       version: "1.2.0",
       description: "Weather skills",
       logo: null,
+      updateStatus: "not_installed",
       compatibility: "compatible",
     });
     state.skills.push({

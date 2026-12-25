@@ -625,6 +625,7 @@ export function pluginHandlers(state: PluginMemoryState) {
       if (!installed)
         throw new Error(`installed plugin ${req.pluginId} not found`);
       installed.version = available.version;
+      available.updateStatus = "up_to_date";
       installed.description = available.description;
       installed.logo = available.logo;
       if (installed.kind === "hook" && req.hookExecutionAcknowledged)
