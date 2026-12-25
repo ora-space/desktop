@@ -108,9 +108,12 @@ impl RepositoryPool {
 }
 
 #[cfg(feature = "test-support")]
+type ReadHookEntry = (&'static str, Box<dyn FnOnce()>);
+
+#[cfg(feature = "test-support")]
 thread_local! {
     static READ_ATTEMPTS: std::cell::RefCell<Option<Vec<(String, String)>>> = const { std::cell::RefCell::new(None) };
-    static READ_HOOK: std::cell::RefCell<Option<(&'static str, Box<dyn FnOnce()>)>> = const { std::cell::RefCell::new(None) };
+    static READ_HOOK: std::cell::RefCell<Option<ReadHookEntry>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(feature = "test-support")]
