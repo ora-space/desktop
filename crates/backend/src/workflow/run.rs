@@ -72,7 +72,6 @@ mod scoped_boot_coexistence_tests;
 #[cfg(test)]
 mod scoped_history_rollback_tests;
 #[cfg(test)]
-#[cfg(test)]
 mod scoped_interactive_evidence_tests;
 #[cfg(test)]
 mod scoped_interactive_mcp_evidence_tests;

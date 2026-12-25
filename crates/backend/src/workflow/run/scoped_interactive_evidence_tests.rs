@@ -302,7 +302,15 @@ fn foreach_multi_item_interactive_completion_isolates_sessions_and_collects_once
         )
         .is_err()
     );
-    assert!(admit_human_stop(&h.pool, &run_locks, "sess-foreach-item-0").is_err());
+    assert!(
+        admit_human_stop(
+            &h.pool,
+            &run_locks,
+            "sess-foreach-item-0",
+            Some(worker0.id.as_ref())
+        )
+        .is_err()
+    );
 
     // Complete item 1 -> container settles and collects both outputs once.
     repo.park_node_run(&worker1.id, &park_snapshot(None), 120)
@@ -420,7 +428,15 @@ fn while_multi_round_interactive_completion_isolates_rounds_and_propagates_feedb
         )
         .is_err()
     );
-    assert!(admit_human_stop(&h.pool, &run_locks, "sess-while-r0").is_err());
+    assert!(
+        admit_human_stop(
+            &h.pool,
+            &run_locks,
+            "sess-while-r0",
+            Some(worker0.id.as_ref())
+        )
+        .is_err()
+    );
 
     // Complete round 1 with "done" -> `until` matches and publishes `outputs.result`.
     repo.park_node_run(&worker1.id, &park_snapshot(None), 120)
@@ -472,10 +488,10 @@ fn archived_workflow_rejects_scoped_interactive_prepare_and_stop() {
 
         // Only a `Running` turn can be stopped, so the archive guard is proven on one that a live
         // workflow does admit.
-        admit_human_stop(&h.pool, &run_locks, sess_id).unwrap();
+        admit_human_stop(&h.pool, &run_locks, sess_id, Some(worker.id.as_ref())).unwrap();
         set_archived(true);
         assert!(!repo.active_stop_position(&worker.id).unwrap());
-        assert!(admit_human_stop(&h.pool, &run_locks, sess_id).is_err());
+        assert!(admit_human_stop(&h.pool, &run_locks, sess_id, Some(worker.id.as_ref())).is_err());
         set_archived(false);
 
         repo.park_node_run(&worker.id, &park_snapshot(None), 110)
