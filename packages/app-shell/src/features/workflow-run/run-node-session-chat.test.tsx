@@ -1905,7 +1905,7 @@ describe("RunNodeSessionChat", () => {
     expect(screen.queryByTestId("handoff-pending-warning")).toBeNull();
   });
 
-  it("shows task_verdict_failed blocker with continue as primary action and requires confirmation before force-completing", async () => {
+  it("shows task_verdict_failed blocker with continue as the primary action and requires confirmation before force-completing", async () => {
     const { client } = renderDock(
       "task_blocked",
       false,
@@ -1917,13 +1917,21 @@ describe("RunNodeSessionChat", () => {
     );
     const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
 
+    expect(screen.getByTestId("node-step-card")).toHaveTextContent(
+      "任务未达标",
+    );
     expect(screen.getByTestId("complete-current-node")).toBeDisabled();
-    expect(screen.getByTestId("continue-current-step")).toBeEnabled();
+    const continueButton = screen.getByTestId("continue-current-step");
+    const forceButton = screen.getByTestId("force-complete-node");
+    expect(continueButton).toBeEnabled();
+    expect(continueButton.className).toContain("bg-primary");
+    expect(forceButton.className).not.toContain("bg-primary");
 
-    await userEvent.click(screen.getByTestId("force-complete-node"));
+    await userEvent.click(forceButton);
     expect(completeSpy).not.toHaveBeenCalled();
 
     const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("本轮任务判定未通过");
     await userEvent.click(within(dialog).getByTestId("confirm-force-complete"));
 
     await waitFor(() =>

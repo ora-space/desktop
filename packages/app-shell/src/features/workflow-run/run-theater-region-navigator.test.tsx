@@ -353,9 +353,11 @@ describe("RunTheaterRegionNavigator multi-waiting entries", () => {
     );
 
     // Progress summary displays current round count and maxIterations cap (2 / 5).
-    expect(container.textContent).toContain("2");
-    expect(container.textContent).toContain("5");
+    expect(within(container).getByText("已开始 2 轮 / 最大 5 轮")).toBeVisible();
     expect(container.querySelector("[data-scoped-waiting-entries]")).not.toBeNull();
+
+    await user.click(within(container).getByRole("button", { name: /^第 0 轮 · / }));
+    expect(onLoopRoundChange).toHaveBeenLastCalledWith("round-0");
 
     // Switching to historical round 0 hides interactive waiting entries (read-only historical view).
     rerender(
@@ -373,11 +375,9 @@ describe("RunTheaterRegionNavigator multi-waiting entries", () => {
       </AppI18nProvider>,
     );
     expect(container.querySelector("[data-scoped-waiting-entries]")).toBeNull();
-    // Clicking the round 2 tab requests switching back to the active round.
-    const round2Btn = container.querySelector('[data-loop-round="round-1"]');
-    if (round2Btn) {
-      await user.click(round2Btn);
-      expect(onLoopRoundChange).toHaveBeenCalledWith("round-1");
-    }
+
+    // Clicking the active round's tab requests switching back to it.
+    await user.click(within(container).getByRole("button", { name: /^第 1 轮 · / }));
+    expect(onLoopRoundChange).toHaveBeenLastCalledWith("round-1");
   });
 });

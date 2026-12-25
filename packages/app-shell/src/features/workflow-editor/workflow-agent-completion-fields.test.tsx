@@ -8,6 +8,7 @@ import {
   type WorkflowAgentConfig,
   type WorkflowNodeData,
 } from "@ora/workflow-mock";
+import { serializeWorkflowGraph } from "@ora/workflow-runtime";
 import { appI18n } from "../../i18n/i18n-instance";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { WorkflowInspector } from "./workflow-inspector";
@@ -47,7 +48,15 @@ function Harness({ node }: { node: Node<WorkflowNodeData, "workflow"> }) {
         onCloseNode={() => undefined}
       />
       <pre data-testid="agent-config">
-        {JSON.stringify(current.data.agentConfig)}
+        {JSON.stringify(
+          JSON.parse(
+            serializeWorkflowGraph({
+              nodes: [current],
+              edges: [],
+              viewport: { x: 0, y: 0, zoom: 1 },
+            }),
+          ).nodes[0].data.agentConfig,
+        )}
       </pre>
     </AppI18nProvider>
   );

@@ -145,16 +145,34 @@ describe("isDemoWorkflow scoped interactive agent rules", () => {
     };
     expect(isDemoWorkflow(workflow)).toBe(false);
 
-    // while interactive + failureBlock with end_turn is also rejected.
-    member.parentId = "loop-1";
-    member.data.containerId = "loop-1";
+    // while interactive + failureBlock + handoff + completion.files with explicit agent signal is valid.
+    const loop = workflow.nodes.find((node) => node.id === "iter-1")!;
+    loop.data = {
+      ...loop.data,
+      kind: "loop",
+      title: "While",
+      loopConfig: {
+        maxIterations: 3,
+        maxIterationsBehavior: "fail",
+        variables: [],
+        until: { logic: "and", conditions: [] },
+        outputs: [],
+      },
+    };
+    member.data.containerId = loop.id;
     member.data.agentConfig = {
       ...member.data.agentConfig!,
       schemaVersion: 9,
       interactive: true,
-      completionSignal: "end_turn",
+      completionSignal: "agent",
+      handoff: true,
+      completion: { files: [{ path: "reports/out.md", mustChange: true }] },
       failureBlock: { criteria: "All checks pass" },
     };
+    expect(isDemoWorkflow(workflow)).toBe(true);
+
+    // while interactive + failureBlock with end_turn is rejected.
+    member.data.agentConfig.completionSignal = "end_turn";
     expect(isDemoWorkflow(workflow)).toBe(false);
   });
 });
