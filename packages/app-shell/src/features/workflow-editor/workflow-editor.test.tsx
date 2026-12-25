@@ -641,6 +641,47 @@ function openWorkflowActions(name: string): void {
 }
 
 describe("WorkflowEditor", () => {
+  it("reveals collapsed stage members only while their stage is selected", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state);
+    const draft = state.workflows[0]!.draft;
+    const graph = parseWorkflowGraph(draft.graph);
+    graph.nodes.find((node) => node.id === "iter")!.data.collapsed = true;
+    draft.graph = serializeWorkflowGraph({
+      ...graph,
+      stageLayout: {
+        stages: [{ id: "s", name: "Inner", color: "teal" }],
+        byNode: { member: "s" },
+      },
+    });
+    act(() => {
+      useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+      useWorkflowEditorStore
+        .getState()
+        .setSelectedWorkflowId("iteration-showcase");
+    });
+    renderEditor(undefined, state, undefined, false);
+    const button = await screen.findByTitle("Inner");
+    const member = () =>
+      document.querySelector('.react-flow__node[data-id="member"]');
+    expect(member()).toBeNull();
+    await user.click(button);
+    await waitFor(() => expect(member()).toBeInTheDocument());
+    await user.click(button);
+    await waitFor(() => expect(member()).toBeNull());
+    await user.click(button);
+    await user.click(screen.getByRole("button", { name: /返回|Back/ }));
+    await waitFor(() =>
+      expect(useUiStore.getState().workflowEditorOpen).toBe(false),
+    );
+    expect(
+      parseWorkflowGraph(state.workflows[0]!.draft.graph).nodes.find(
+        (node) => node.id === "iter",
+      )?.data.collapsed,
+    ).toBe(true);
+  });
+
   it("preserves the authored collapsed flag through a forced save when leaving a temporarily revealed member", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();

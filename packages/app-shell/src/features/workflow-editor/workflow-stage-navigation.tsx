@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useReactFlow } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
 import { Popover, PopoverContent, PopoverTrigger } from "@ora/ui";
@@ -70,7 +70,9 @@ export function StageBadge({
 export function StageNavigation({
   summary,
   details,
+  focusableIds,
 }: {
+  focusableIds?: ReadonlySet<string>;
   summary?: (id: string) => ReactNode;
   details?: (id: string) => ReactNode;
 }) {
@@ -78,21 +80,35 @@ export function StageNavigation({
   const { fitView } = useReactFlow();
   const ctx = useStageMap();
   const [collapsed, setCollapsed] = useState(false);
+  const pendingFit = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (pendingFit.current !== null) cancelAnimationFrame(pendingFit.current);
+    },
+    [],
+  );
   if (!ctx?.layout.stages.length) return null;
   const { layout, active, select } = ctx;
   function focus(id?: string) {
     const next = !details && id === active ? undefined : id;
     select(next);
     const nodes = Object.entries(layout.byNode)
-      .filter(([, s]) => s === next)
+      .filter(
+        ([key, s]) => s === next && (!focusableIds || focusableIds.has(key)),
+      )
       .map(([id]) => ({ id }));
-    if (!next || nodes.length)
+    if (pendingFit.current !== null) cancelAnimationFrame(pendingFit.current);
+    if (next && !nodes.length) return;
+    // Allow the canvas to apply the temporary iteration expansion before fitting.
+    pendingFit.current = requestAnimationFrame(() => {
+      pendingFit.current = null;
       void fitView({
         nodes: next ? nodes : undefined,
         padding: 0.25,
         duration: 200,
         maxZoom: 1,
       });
+    });
   }
   return (
     <nav

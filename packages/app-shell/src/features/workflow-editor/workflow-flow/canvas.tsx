@@ -1,4 +1,5 @@
 import { useStageMap } from "../workflow-stage-context";
+import { collapsedIterationAncestorIds } from "./scroll-geometry";
 import { StageNavigation } from "../workflow-stage-navigation";
 import {
   useCallback,
@@ -233,7 +234,7 @@ function WorkflowCanvasInner({
   annotations,
   edges,
   initialViewport,
-  temporarilyExpandedIterationIds,
+  temporarilyExpandedIterationIds: externalExpansion,
   onNodesChange,
   onEdgesChange,
   onAddNode,
@@ -307,6 +308,17 @@ function WorkflowCanvasInner({
     getViewport,
   } = useReactFlow<WorkflowCanvasNode, Edge>();
   const store = useStoreApi();
+  const stages = useStageMap();
+  const temporarilyExpandedIterationIds = useMemo(() => {
+    if (!stages?.active) return externalExpansion;
+    const members = nodes
+      .filter((node) => stages.marks.get(node.id)?.stage.id === stages.active)
+      .map((node) => node.id);
+    const ancestors = collapsedIterationAncestorIds(members, nodes);
+    return ancestors.length
+      ? new Set([...(externalExpansion ?? []), ...ancestors])
+      : externalExpansion;
+  }, [nodes, stages, externalExpansion]);
   // Collapsed iteration frames hide their region members: the members stay in the
   // graph (the frozen structure is authoritative); only the canvas presentation folds.
   const collapsedIterations = useMemo(() => {
@@ -483,7 +495,6 @@ function WorkflowCanvasInner({
     WorkflowCanvasNode[] | null
   >(null);
   const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
-  const stages = useStageMap();
   const renderedNodes = useMemo(() => {
     const all = liveDragNodes ?? canvasNodes;
     if (!stages?.active) return all;
