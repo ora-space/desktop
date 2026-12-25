@@ -601,6 +601,68 @@ fn inspect_reports_retired_local_skill_bindings_including_disabled_and_matching_
 }
 
 #[test]
+fn inspect_reports_retired_local_bindings_on_unreachable_agent_nodes() {
+    let temp = TempDir::new().unwrap();
+    let pool = test_pool(&temp);
+    let skills_root = temp.path().join("atoms").join("skills");
+    let repo = SqliteSkillRepository::new(pool.clone());
+
+    install_local_skill(&pool, &skills_root, "uuid-old", "review");
+    repo.soft_delete_skill(&SkillId::new("uuid-old"), 2)
+        .unwrap();
+    install_local_skill(&pool, &skills_root, "uuid-new", "review");
+
+    install_local_skill(&pool, &skills_root, "uuid-spare", "spare");
+    repo.soft_delete_skill(&SkillId::new("uuid-spare"), 3)
+        .unwrap();
+
+    let graph = r#"{
+        "viewport":{"x":0,"y":0,"zoom":1},
+        "nodes":[
+            {"id":"start","data":{"kind":"start"}},
+            {"id":"agent-1","data":{"kind":"agent","title":"Reachable","agentConfig":{
+                "skills":[{"skillId":"uuid-old","enabled":true}],
+                "mcps":[]
+            }}},
+            {"id":"agent-spare","data":{"kind":"agent","title":"Spare","agentConfig":{
+                "skills":[{"skillId":"uuid-spare","enabled":false}],
+                "mcps":[]
+            }}}
+        ],
+        "edges":[
+            {"source":"start","target":"agent-1"}
+        ]
+    }"#;
+    seed_published_workflow(&pool, "wf-spare", graph);
+
+    let result = inspect_workflow_skill_ambiguities(
+        &skills_root,
+        &pool,
+        InspectWorkflowSkillAmbiguitiesRequest {
+            workflow_id: "wf-spare".to_string(),
+            snapshot_id: None,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.stale_local_skills.len(), 2);
+    let review = &result.stale_local_skills[0];
+    assert_eq!(review.old_reference, "uuid-old");
+    assert_eq!(review.local_skill_name, "review");
+    assert_eq!(review.affected_nodes.len(), 1);
+    assert_eq!(review.affected_nodes[0].node_id, "agent-1");
+    assert!(review.candidate.is_some());
+
+    let spare = &result.stale_local_skills[1];
+    assert_eq!(spare.old_reference, "uuid-spare");
+    assert_eq!(spare.local_skill_name, "spare");
+    assert_eq!(spare.affected_nodes.len(), 1);
+    assert_eq!(spare.affected_nodes[0].node_id, "agent-spare");
+    assert_eq!(spare.affected_nodes[0].node_title, "Spare");
+    assert!(spare.candidate.is_none());
+}
+
+#[test]
 fn new_references_only_publishes_while_unrelated_missing_and_ambiguous_bindings_remain() {
     let temp = TempDir::new().unwrap();
     let pool = test_pool(&temp);
