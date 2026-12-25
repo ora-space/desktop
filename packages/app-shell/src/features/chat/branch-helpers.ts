@@ -231,10 +231,7 @@ export function inheritedTurnCount(
 ): number {
   if (!session || session.parentSessionId === undefined) return 0;
   const ranges = session.sourceRanges ?? [];
-  const forkFromSeq = session.forkFromSeq;
-  if (ranges.length === 0 && (forkFromSeq === undefined || forkFromSeq <= 1)) {
-    return 0;
-  }
+  if (ranges.length === 0) return 0;
   let count = 0;
   for (const turn of turns) {
     const seq = turn.userMessageSeq;
@@ -242,11 +239,7 @@ export function inheritedTurnCount(
     const range = ranges.find(
       (candidate) => seq >= candidate.startSeq && seq < candidate.endSeq,
     );
-    const inherited =
-      ranges.length > 0
-        ? range !== undefined && range.sourceSessionId !== session.id
-        : forkFromSeq !== undefined && seq < forkFromSeq;
-    if (!inherited) break;
+    if (range === undefined || range.sourceSessionId === session.id) break;
     count += 1;
   }
   return count;

@@ -83,17 +83,19 @@ export function InlineMessageEditor({
     () => images.map((image) => image.content),
     [images],
   );
-  const degradedImages = images.filter(
-    (image) => !isUsableImage(image.content),
-  ).length;
+  const usableImages = useMemo(
+    () => imageContents.filter(isUsableImage),
+    [imageContents],
+  );
+  const degradedImages = imageContents.length - usableImages.length;
   const trimmed = text.trim();
-  const empty = trimmed === "" && images.length === 0;
+  const empty = trimmed === "" && usableImages.length === 0;
   const unchanged = isEditUnchanged(text, imageContents, original);
   const canSubmit = !disabled && !empty && !unchanged;
 
   const handleSubmit = () => {
     if (!canSubmit) return;
-    onSubmit(trimmed, imageContents);
+    onSubmit(trimmed, usableImages);
   };
 
   const handleAddImages = async (files: FileList | null) => {

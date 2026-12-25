@@ -876,8 +876,15 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       chatStore.getState().setConfigOptions(created.id, response.configOptions);
 
       if (action.kind === "after_turn" || !action.edit) {
-        navigateToSession(created);
-        setEditingMessage(null);
+        if (
+          useWorkspaceSelectionStore.getState().selection.sessionId ===
+          ownerSessionId
+        ) {
+          navigateToSession(created);
+          setEditingMessage((current) =>
+            current?.sessionId === ownerSessionId ? null : current,
+          );
+        }
         void chatStore
           .getState()
           .loadSession(created.id)
@@ -980,23 +987,69 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     }
   };
 
-  /** Reloads session history and locates the turn that lacked a live anchor. */
+  /**
+   * Reloads session history and returns the matching turn only when it can be uniquely
+   * confirmed; reload failure, shifted turns, or ambiguous anchors conservatively return
+   * undefined instead of falling back to the last turn or trusting array position alone.
+   */
   const reloadTurnByIndex = async (
     sessionId: string,
     turnId: string,
   ): Promise<ChatTurn | undefined> => {
-    const index =
-      chatStore
-        .getState()
-        .conversations[sessionId]
-        ?.turns.findIndex((item) => item.id === turnId) ?? -1;
+    const before = chatStore.getState().conversations[sessionId]?.turns ?? [];
+    const index = before.findIndex((item) => item.id === turnId);
+    if (index < 0) return undefined;
+    const target = before[index];
+    if (target === undefined) return undefined;
     try {
       await chatStore.getState().loadSession(sessionId);
     } catch {
-      // Fall through and inspect whatever turns remain.
+      return undefined;
     }
-    const turns = chatStore.getState().conversations[sessionId]?.turns;
-    return index >= 0 ? turns?.[index] : turns?.at(-1);
+    const after = chatStore.getState().conversations[sessionId]?.turns ?? [];
+    const candidate = after[index];
+    if (candidate === undefined) return undefined;
+    if (candidate.userMessage.content !== target.userMessage.content) {
+      return undefined;
+    }
+    if (
+      target.userMessageSeq !== undefined &&
+      candidate.userMessageSeq !== target.userMessageSeq
+    ) {
+      return undefined;
+    }
+    if (
+      target.turnEndedSeq !== undefined &&
+      candidate.turnEndedSeq !== target.turnEndedSeq
+    ) {
+      return undefined;
+    }
+    const anchorsOf = (turn: ChatTurn): number[] =>
+      [turn.userMessageSeq, turn.turnEndedSeq].filter(
+        (seq): seq is number => seq !== undefined,
+      );
+    const candidateAnchors = anchorsOf(candidate);
+    if (candidateAnchors.length === 0) return undefined;
+    const hasAnchorConflict = before.some(
+      (item, itemIndex) =>
+        itemIndex !== index &&
+        anchorsOf(item).some((seq) => candidateAnchors.includes(seq)),
+    );
+    if (hasAnchorConflict) return undefined;
+    const previous = before[index - 1];
+    if (previous !== undefined) {
+      const previousAnchor = previous.turnEndedSeq ?? previous.userMessageSeq;
+      if (previousAnchor !== undefined) {
+        const reloadedPrevious = after[index - 1];
+        if (
+          reloadedPrevious === undefined ||
+          !anchorsOf(reloadedPrevious).includes(previousAnchor)
+        ) {
+          return undefined;
+        }
+      }
+    }
+    return candidate;
   };
 
   const handleBranchAfterTurn = async (turn: ChatTurn) => {
@@ -1305,7 +1358,8 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             }
             editingDisabled={
               (session !== undefined && branchBusySessionId === session.id) ||
-              (editingMessage?.submitting ?? false)
+              (editingMessage?.submitting === true &&
+                editingMessage.sessionId === session?.id)
             }
             onStartEdit={
               session ? (turn) => void handleStartEdit(turn) : undefined
