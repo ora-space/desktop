@@ -268,6 +268,18 @@ export function ResumeRunDialog({
           );
           return;
         }
+        if (recovery === "read-failed") {
+          setEditorNodeIds(null);
+          setError(
+            [
+              localizeContractError(cause, t),
+              t("workflowRun.resume.localSkillReadFailedGuidance", {
+                name: cause.payload.params.localSkillName,
+              }),
+            ].join("\n"),
+          );
+          return;
+        }
         // Frozen runs keep their exact Skill catalog IDs; a re-imported local Skill with another
         // ID is never switched in silently. Point the operator at the node to update.
         setEditorNodeIds([cause.payload.params.nodeId]);

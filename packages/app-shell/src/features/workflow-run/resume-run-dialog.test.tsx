@@ -328,6 +328,62 @@ describe("ResumeRunDialog", () => {
     },
   );
 
+  it("explains a read failure when the bound local Skill is unknown without guiding re-import", async () => {
+    const user = userEvent.setup();
+    const resume = vi.fn().mockRejectedValue(
+      new RemoteContractError(
+        {
+          requestId: "req-local-skill",
+          code: "workflow_skill_not_found",
+          params: {
+            nodeId: "agent-1",
+            nodeTitle: "评审节点",
+            skillId: "old-local-uuid",
+            localSkillName: "review",
+          },
+        },
+        "resumeWorkflowRunFromFailure",
+      ),
+    );
+    const { onResumed, runtime } = renderDialog(
+      PREVIEW,
+      resume,
+      undefined,
+      async () => ({
+        skills: [
+          {
+            id: "old-local-uuid",
+            namespace: "local",
+            name: "review",
+            description: "",
+            source: { kind: "local" },
+            availability: "unknown",
+          },
+        ],
+        storageRootReachable: true,
+      }),
+    );
+    await screen.findByText(/节点 c：/);
+    const dialog = screen.getByRole("alertdialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "从失败处继续" }),
+    );
+    expect(
+      await screen.findByText(/同名本地 Skill「review」读取失败/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "同名本地 Skill「review」读取失败，请先恢复该 Skill 包的可读取状态后再重试。",
+    );
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/重新导入/);
+    expect(screen.getByRole("alert")).toHaveTextContent("review（本地）");
+    expect(screen.queryByText(/old-local-uuid/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "前往编辑器" }),
+    ).not.toBeInTheDocument();
+    expect(onResumed).not.toHaveBeenCalled();
+    runtime.dispose();
+  });
+
   it("renders the preview summary with M/N/K computed from the mocked preview", async () => {
     const { runtime } = renderDialog(PREVIEW);
     expect(

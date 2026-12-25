@@ -711,6 +711,8 @@ export const workflowRunTranslations = {
       "当前运行冻结了旧的本地 Skill 绑定；即使已重新导入同名本地 Skill 也不会自动切换。请在编辑器中更新该节点后启动新运行。",
     "workflowRun.resume.localSkillReimportGuidance":
       "重新导入同名本地 Skill「{{name}}」后即可继续本次运行。",
+    "workflowRun.resume.localSkillReadFailedGuidance":
+      "同名本地 Skill「{{name}}」读取失败，请先恢复该 Skill 包的可读取状态后再重试。",
     "workflowRun.runRequiredName": "请填写运行名称。",
     "workflowRun.injectLastFailure": "节点重跑时把上次失败原因告诉智能体",
     "workflowRun.kickoffInput": "启动输入（可选）",
@@ -1637,6 +1639,8 @@ export const workflowRunTranslations = {
       "This run is frozen on the old local Skill binding, so re-importing a same-named local Skill does not switch it automatically. Update the node in the editor, then start a new run.",
     "workflowRun.resume.localSkillReimportGuidance":
       "Re-import the same-named local Skill \"{{name}}\" to continue this run.",
+    "workflowRun.resume.localSkillReadFailedGuidance":
+      "The same-named local Skill \"{{name}}\" could not be read. Restore read access to its package, then retry.",
     "workflowRun.runRequiredName": "Enter a run name.",
     "workflowRun.injectLastFailure":
       "Tell the agent why the previous attempt failed when a step runs again",

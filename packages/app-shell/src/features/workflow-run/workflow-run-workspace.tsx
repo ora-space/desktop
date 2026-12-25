@@ -657,7 +657,8 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
 
   /**
    * Surfaces a frozen-run start/restart failure. A missing local Skill keeps its exact frozen
-   * catalog ID; distinguish a conflicting re-imported ID from one restored by re-importing.
+   * catalog ID; distinguish a conflicting re-imported ID, an unreadable bound package, and
+   * re-import recovery.
    */
   async function showRunActionError(
     error: unknown,
@@ -681,15 +682,18 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       const workflowId = run?.definitionId;
       const nodeId = error.payload.params.nodeId;
       const differentLocalSkill = recovery === "different-local-id";
+      const guidance =
+        recovery === "different-local-id"
+          ? t("workflowRun.resume.localSkillGuidance")
+          : recovery === "read-failed"
+          ? t("workflowRun.resume.localSkillReadFailedGuidance", {
+              name: error.payload.params.localSkillName,
+            })
+          : t("workflowRun.resume.localSkillReimportGuidance", {
+              name: error.payload.params.localSkillName,
+            });
       toast.error(title, {
-        description: [
-          localizeContractError(error, t),
-          differentLocalSkill
-            ? t("workflowRun.resume.localSkillGuidance")
-            : t("workflowRun.resume.localSkillReimportGuidance", {
-                name: error.payload.params.localSkillName,
-              }),
-        ].join("\n"),
+        description: [localizeContractError(error, t), guidance].join("\n"),
         ...(workflowId === undefined || !differentLocalSkill
           ? {}
           : {
