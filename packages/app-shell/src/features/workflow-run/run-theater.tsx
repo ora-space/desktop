@@ -765,7 +765,7 @@ export function RunTheater({
                 "relative w-full",
                 primaryConversationOpen
                   ? "flex h-full min-h-0 max-w-none flex-1 flex-col"
-                  : "mx-auto my-auto max-w-xl shrink-0",
+                  : "mx-auto my-auto w-full max-w-4xl shrink-0",
               )}
             >
               {showResultAct ? (
