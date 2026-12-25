@@ -2992,3 +2992,85 @@ fn editor_saves_after_failed_restore_rolls_back() {
         "old files"
     );
 }
+
+/// A deleted row owns no directory: a complete untracked package under its name is replaced, not
+/// reported as a conflict, and the import still reuses the deleted identity.
+#[test]
+fn reimport_after_delete_replaces_an_untracked_complete_package() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    repository.push_skill("skill-1", "review", "Reviews", 100, 100);
+    repository
+        .soft_delete_skill(&SkillId::new("skill-1"), 200)
+        .unwrap();
+    write_manifest(
+        &temp.path().join("atoms/skills"),
+        "review/SKILL.md",
+        "review",
+        "Untracked copy",
+    );
+    let source = temp.path().join("source");
+    write_manifest(&source, "SKILL.md", "review", "Imported review");
+    let (service, _) = test_service(repository.clone(), &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &session.session_id);
+
+    assert_eq!(
+        completed.progress.results[0].status,
+        ora_contracts::SkillImportResultStatus::Imported
+    );
+    assert_eq!(repository.snapshot()[0].id.to_string(), "skill-1");
+}
+
+/// Startup recovery restores the replaced directory only when the journal records no previous row
+/// version, because it cannot see the deleted row.
+#[test]
+fn retired_restore_journals_the_replaced_directory_as_untracked() {
+    use crate::SkillStorage as _;
+    let temp = TempDir::new().unwrap();
+    let inner = FakeSkillRepository::new();
+    inner.push_skill("existing", "retired", "Existing local", 1, 1);
+    inner
+        .soft_delete_skill(&SkillId::new("existing"), 2)
+        .unwrap();
+    write_file(
+        &temp.path().join("atoms/skills/retired"),
+        "leftover.txt",
+        "old files",
+    );
+    let repository = PausableRepository::new(inner);
+    let source = temp.path().join("source");
+    write_manifest(&source, "a/SKILL.md", "retired", "Imported");
+    let (service, _) = test_service(repository.clone(), &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+    repository.arm_persistence();
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+    repository.wait_until_parked();
+    let journals = FilesystemSkillStorage::new(temp.path().join("atoms/skills"))
+        .list_journals()
+        .unwrap();
+    repository.release();
+    wait_for_completion(&service, &session.session_id);
+
+    assert_eq!(
+        journals
+            .into_iter()
+            .map(|journal| journal.op)
+            .collect::<Vec<_>>(),
+        vec![crate::JournalOp::Swap {
+            previous_updated_at: None
+        }]
+    );
+}

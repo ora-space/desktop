@@ -32,11 +32,22 @@ enum ImportTarget {
 }
 
 impl ImportTarget {
-    /// Returns the existing catalog row, if any, whose identity and package path are reused.
+    /// Returns the existing catalog row, if any, whose identity is reused.
     fn existing(&self) -> Option<&Skill> {
         match self {
             Self::New => None,
             Self::RestoreActive(skill) | Self::RestoreRetired(skill) => Some(skill),
+        }
+    }
+
+    /// Returns the row that still owns the package directory.
+    ///
+    /// A deleted row owns nothing, so a directory under its name is an untracked package. Startup
+    /// recovery cannot see deleted rows and restores the directory only if it was journaled as one.
+    fn package_owner(&self) -> Option<&Skill> {
+        match self {
+            Self::New | Self::RestoreRetired(_) => None,
+            Self::RestoreActive(skill) => Some(skill),
         }
     }
 }
@@ -354,8 +365,9 @@ where
         }
     };
     let existing = target.existing();
+    let package_owner = target.package_owner();
 
-    let had_untracked_package = existing.is_none() && storage.formal_exists(name);
+    let had_untracked_package = package_owner.is_none() && storage.formal_exists(name);
     if new_name.is_some() && had_untracked_package {
         return CandidateOutcome::StaleConflict;
     }
@@ -393,7 +405,7 @@ where
             };
         }
     };
-    if let Some(existing) = existing
+    if let Some(existing) = package_owner
         && storage.formal_exists(&existing.name)
         && storage.stage_existing(&existing.name, &staging).is_err()
     {
@@ -415,21 +427,12 @@ where
             error_code: "skill_storage_error".to_string(),
         };
     }
-    let promoted = if let Some(existing) = existing {
-        // A soft-deleted row has no visible package owner before this import commits, so its
-        // swap journal must use `None` and let recovery restore the residual package if the
-        // database write never lands.
-        let previous_updated_at = match &target {
-            ImportTarget::RestoreRetired(_) => None,
-            ImportTarget::RestoreActive(_) | ImportTarget::New => {
-                Some(existing.audit_fields.updated_at)
-            }
-        };
+    let promoted = if let Some(existing) = package_owner {
         match commit_restored_package(
             storage,
             &skill.namespace,
             &skill.id,
-            previous_updated_at,
+            existing.audit_fields.updated_at,
             &skill.name,
             &existing.name,
             &staging,

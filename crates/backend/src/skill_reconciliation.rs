@@ -302,9 +302,9 @@ fn recover_journal(
                     // The target version committed, or a later update superseded this journal.
                     remove_if_present(storage, &backup)?;
                 } else if previous_updated_at.is_none() && owner.is_none() {
-                    // A new row or a restored soft-deleted local row failed to claim the package.
-                    // Restore that package instead of losing it; a same-named unrelated row is
-                    // not the owner.
+                    // A new row or a soft-deleted local row failed to claim an untracked or
+                    // residual package. Restore that package instead of losing it; a same-named
+                    // unrelated row is not the owner.
                     restore_interrupted_swap(storage, journal, &backup, skills_root)?;
                 } else {
                     // The journaled owner no longer claims either path; discard transaction

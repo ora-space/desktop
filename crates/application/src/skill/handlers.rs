@@ -574,7 +574,7 @@ where
         storage,
         &skill.namespace,
         &skill.id,
-        Some(previous_updated_at),
+        previous_updated_at,
         &skill.name,
         &existing.name,
         &staging,
