@@ -642,7 +642,7 @@ describe("RunNodeSessionChat", () => {
   });
 
   it("cancels the session's active prompt instead of aborting its load stream", async () => {
-    const { client } = renderDock("running", true, [
+    const { client, chatStore } = renderDock("running", true, [
       {
         id: "turn-1",
         userMessage: {
@@ -667,11 +667,28 @@ describe("RunNodeSessionChat", () => {
         createdAt: 1,
       },
     ]);
+    act(() => {
+      chatStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          [sessionId]: {
+            ...state.conversations[sessionId]!,
+            activeTurnId: "turn-live-42",
+          },
+        },
+      }));
+    });
     const cancelSpy = vi.spyOn(client.session, "cancelPrompt");
 
     await userEvent.click(screen.getByRole("button", { name: /停止|stop/i }));
 
-    await waitFor(() => expect(cancelSpy).toHaveBeenCalledWith({ sessionId }));
+    await waitFor(() =>
+      expect(cancelSpy).toHaveBeenCalledWith({
+        sessionId,
+        nodeRunId: "shown-attempt",
+        turnId: "turn-live-42",
+      }),
+    );
   });
 
   it("keeps the card fixed while the ordinary message list owns scrolling", () => {
@@ -1903,5 +1920,53 @@ describe("RunNodeSessionChat", () => {
       readyCompletion(),
     );
     expect(screen.queryByTestId("handoff-pending-warning")).toBeNull();
+  });
+
+  it("shows task_verdict_failed blocker with continue as the primary action and requires confirmation before force-completing", async () => {
+    const { client } = renderDock(
+      "task_blocked",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      blockedCompletion("task_verdict_failed", false),
+    );
+    const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
+
+    expect(screen.getByTestId("node-step-card")).toHaveTextContent(
+      "任务未达标",
+    );
+    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+    const continueButton = screen.getByTestId("continue-current-step");
+    const forceButton = screen.getByTestId("force-complete-node");
+    expect(continueButton).toBeEnabled();
+    expect(continueButton.className).toContain("bg-primary");
+    expect(forceButton.className).not.toContain("bg-primary");
+
+    await userEvent.click(forceButton);
+    expect(completeSpy).not.toHaveBeenCalled();
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("本轮任务判定未通过");
+    await userEvent.click(within(dialog).getByTestId("confirm-force-complete"));
+
+    await waitFor(() =>
+      expect(completeSpy).toHaveBeenCalledWith({
+        runId,
+        nodeId,
+        nodeRunId: "shown-attempt",
+        force: true,
+      }),
+    );
+  });
+
+  it("renders a read-only view without composer input or completion actions for historical terminal attempts", () => {
+    renderDock("succeeded", false, []);
+    const textbox = screen.getByRole("textbox");
+    expect(textbox).toHaveAttribute("aria-disabled", "true");
+    expect(textbox).toHaveAttribute("contenteditable", "false");
+    expect(screen.queryByTestId("complete-current-node")).toBeNull();
+    expect(screen.queryByTestId("force-complete-node")).toBeNull();
   });
 });

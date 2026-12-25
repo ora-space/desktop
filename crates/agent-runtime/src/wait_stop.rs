@@ -43,14 +43,26 @@ impl WaitStop {
     pub(crate) fn from_command(
         command: Option<RuntimeCommand>,
         operation_id: u64,
+        turn_id: &str,
         queue: &mut CommandQueue,
     ) -> Option<Self> {
         match command {
             None => Some(Self::CommandsClosed),
-            Some(RuntimeCommand::CancelActivePrompt) => Some(Self::Cancel {
-                notify_owner: true,
-                completion: None,
-            }),
+            Some(RuntimeCommand::CancelActivePrompt { target_turn_id }) => {
+                if target_turn_id
+                    .as_deref()
+                    .is_none_or(|target| target == turn_id)
+                {
+                    Some(Self::Cancel {
+                        notify_owner: true,
+                        completion: None,
+                    })
+                } else {
+                    // A stale turn-targeted stop belongs to an already-ended turn; drop it instead
+                    // of handing it back so it cannot interfere with this turn or later ones.
+                    None
+                }
+            }
             Some(RuntimeCommand::Cancel {
                 operation_id: cancelled,
                 completion,
@@ -75,14 +87,18 @@ impl WaitStop {
 
 /// Looks through the commands the host already sent for a stop of prompt `operation_id`, handing
 /// every other command back in its order, so a stop queued just before the re-send write still wins.
-pub(crate) fn queued_stop(queue: &mut CommandQueue, operation_id: u64) -> Option<WaitStop> {
+pub(crate) fn queued_stop(
+    queue: &mut CommandQueue,
+    operation_id: u64,
+    turn_id: &str,
+) -> Option<WaitStop> {
     loop {
         let command = match queue.try_recv_new() {
             Ok(command) => Some(command),
             Err(TryRecvError::Disconnected) => None,
             Err(TryRecvError::Empty) => return None,
         };
-        if let Some(stop) = WaitStop::from_command(command, operation_id, queue) {
+        if let Some(stop) = WaitStop::from_command(command, operation_id, turn_id, queue) {
             return Some(stop);
         }
     }

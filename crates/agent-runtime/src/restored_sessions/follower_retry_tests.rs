@@ -108,7 +108,7 @@ async fn assert_turn_end(
             end @ (LoadSessionEvent::TurnEnded { .. } | LoadSessionEvent::Completed) => {
                 boundaries.push(end)
             }
-            LoadSessionEvent::SessionUpdate { .. } => {}
+            LoadSessionEvent::SessionUpdate { .. } | LoadSessionEvent::TurnStarted { .. } => {}
             unexpected => panic!("unexpected follower event: {unexpected:?}"),
         }
     }

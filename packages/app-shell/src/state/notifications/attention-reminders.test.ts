@@ -1280,4 +1280,274 @@ describe("attention reminders", () => {
       view: "overview",
     });
   });
+
+  it("binds node_parked_abnormally reminders to nodeRunId for active attempts and falls back to overview when the attempt is stale", async () => {
+    const staleFact: AttentionFact = {
+      key: "node_parked_abnormally:nr-abnormal-stale:turn1",
+      kind: "node_parked_abnormally",
+      target: {
+        kind: "workflow_node",
+        runId: "run-1",
+        nodeId: "review",
+        nodeRunId: "nr-abnormal-stale",
+      },
+    };
+    const staleReminder = (await remind(staleFact, handlers()))!;
+    expect(staleReminder.target).toBe("node:run-1:review:nr-abnormal-stale");
+    await staleReminder.open(onlyClick);
+    expect(useRunNodeFocusStore.getState().request).toEqual({
+      runId: "run-1",
+      view: "overview",
+    });
+
+    // A valid parked attempt focuses the exact nodeRunId in its foreach item rather than overview.
+    const validFact: AttentionFact = {
+      key: "node_parked_abnormally:node-run-fix-0:turn1",
+      kind: "node_parked_abnormally",
+      target: {
+        kind: "workflow_node",
+        runId: "run-1",
+        nodeId: "fix",
+        nodeRunId: "node-run-fix-0",
+      },
+    };
+    const validReminder = (await remind(validFact, iterationHandlers()))!;
+    expect(validReminder.target).toBe(
+      "node:run-1:fix:node-run-fix-0",
+    );
+    await validReminder.open(onlyClick);
+    expect(useRunNodeFocusStore.getState().request).toEqual({
+      runId: "run-1",
+      view: "node",
+      nodeId: "fix",
+      nodeRunId: "node-run-fix-0",
+      round: { kind: "iteration", iteration: 0 },
+    });
+  });
+
+  it("deduplicates foreach cross-item reminders by nodeRunId and opens each item at its own iteration without jumping to item 1", async () => {
+    const base = iterationHandlers();
+    const crossItemHandlers: TestHandlers = {
+      ...base,
+      getWorkflowRun: async (request) => ({
+        ...(await base.getWorkflowRun!(request)),
+        nodes: [
+          {
+            ...row("nr-iter-item0", "root:run-1", "fix", "agent", 0),
+            status: "succeeded",
+          },
+          {
+            ...row("nr-iter-item1", "root:run-1", "fix", "agent", 1),
+            status: "pending",
+          },
+        ],
+      }),
+    };
+
+    const system: Array<{ target?: string }> = [];
+    const presenter = new ReminderPresenter(
+      {
+        system: async (notification) => {
+          system.push(notification as { target?: string });
+        },
+        inApp: () => undefined,
+        dismiss: () => undefined,
+        onSystemActivated: () => () => undefined,
+      },
+      { isFocused: async () => false, onFocusChanged: () => () => undefined },
+      false,
+    );
+    try {
+      const item0Reminder = (await remind(
+        {
+          ...nodeFact("node_awaiting_input", "fix"),
+          key: "node_awaiting_input:run-1:fix:nr-iter-item0",
+          target: {
+            kind: "workflow_node",
+            runId: "run-1",
+            nodeId: "fix",
+            nodeRunId: "nr-iter-item0",
+          },
+        },
+        crossItemHandlers,
+      ))!;
+      const item1Reminder = (await remind(
+        {
+          ...nodeFact("node_awaiting_input", "fix"),
+          key: "node_awaiting_input:run-1:fix:nr-iter-item1",
+          target: {
+            kind: "workflow_node",
+            runId: "run-1",
+            nodeId: "fix",
+            nodeRunId: "nr-iter-item1",
+          },
+        },
+        crossItemHandlers,
+      ))!;
+
+      await presenter.present(item0Reminder);
+      await presenter.present(item0Reminder);
+      await presenter.present(item1Reminder);
+      expect(system).toHaveLength(2);
+      expect(item0Reminder.target).toBe("node:run-1:fix:nr-iter-item0");
+      expect(item1Reminder.target).toBe("node:run-1:fix:nr-iter-item1");
+
+      // Opening item 0 reminder opens its own historical iteration 0, never item 1.
+      await item0Reminder.open(onlyClick);
+      expect(useRunNodeFocusStore.getState().request).toEqual({
+        runId: "run-1",
+        view: "node",
+        nodeId: "fix",
+        nodeRunId: "nr-iter-item0",
+        round: { kind: "iteration", iteration: 0 },
+      });
+
+      // Opening item 1 reminder focuses item 1 with its exact nodeRunId.
+      await item1Reminder.open(onlyClick);
+      expect(useRunNodeFocusStore.getState().request).toEqual({
+        runId: "run-1",
+        view: "node",
+        nodeId: "fix",
+        nodeRunId: "nr-iter-item1",
+        round: { kind: "iteration", iteration: 1 },
+      });
+    } finally {
+      presenter.dispose();
+    }
+  });
+
+  it("deduplicates while cross-round reminders by nodeRunId and opens each round without jumping to newer rounds", async () => {
+    const base = handlers();
+    const graph = JSON.stringify({
+      nodes: [
+        ...JSON.parse(GRAPH).nodes,
+        {
+          id: "loop",
+          type: "workflow",
+          position: { x: 400, y: 0 },
+          data: { kind: "loop", title: "Fix loop", description: "" },
+        },
+        {
+          id: "fixer",
+          type: "workflow",
+          parentId: "loop",
+          position: { x: 80, y: 100 },
+          data: {
+            kind: "agent",
+            title: "Fixer",
+            description: "",
+            containerId: "loop",
+          },
+        },
+      ],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    const round = (index: number): WorkflowExecutionScope => ({
+      id: `round-${index}`,
+      runId: "run-1",
+      parentLoopNodeRunId: "node-run-loop",
+      roundIndex: index,
+      status: "running",
+      createdAt: 1n,
+      updatedAt: 1n,
+    });
+    const crossRoundHandlers: TestHandlers = {
+      ...base,
+      getWorkflowRun: async (request) => ({
+        ...(await base.getWorkflowRun!(request)),
+        scopes: [round(0), round(1)],
+        nodes: [
+          row("node-run-loop", "root:run-1", "loop", "loop"),
+          {
+            ...row("nr-fixer-r0", "round-0", "fixer", "agent"),
+            status: "succeeded",
+          },
+          {
+            ...row("nr-fixer-r1", "round-1", "fixer", "agent"),
+            status: "pending",
+          },
+        ],
+      }),
+      getWorkflowSnapshot: async () => ({
+        snapshot: {
+          id: "snapshot-1",
+          workflowId: "workflow-1",
+          version: "1",
+          graph,
+          createdAt: 1n,
+          updatedAt: null,
+        },
+      }),
+    };
+
+    const system: Array<{ target?: string }> = [];
+    const presenter = new ReminderPresenter(
+      {
+        system: async (notification) => {
+          system.push(notification as { target?: string });
+        },
+        inApp: () => undefined,
+        dismiss: () => undefined,
+        onSystemActivated: () => () => undefined,
+      },
+      { isFocused: async () => false, onFocusChanged: () => () => undefined },
+      false,
+    );
+    try {
+      const r0Reminder = (await remind(
+        {
+          ...nodeFact("node_awaiting_input", "fixer"),
+          key: "node_awaiting_input:run-1:fixer:nr-fixer-r0",
+          target: {
+            kind: "workflow_node",
+            runId: "run-1",
+            nodeId: "fixer",
+            nodeRunId: "nr-fixer-r0",
+          },
+        },
+        crossRoundHandlers,
+      ))!;
+      const r1Reminder = (await remind(
+        {
+          ...nodeFact("node_awaiting_input", "fixer"),
+          key: "node_awaiting_input:run-1:fixer:nr-fixer-r1",
+          target: {
+            kind: "workflow_node",
+            runId: "run-1",
+            nodeId: "fixer",
+            nodeRunId: "nr-fixer-r1",
+          },
+        },
+        crossRoundHandlers,
+      ))!;
+
+      await presenter.present(r0Reminder);
+      await presenter.present(r0Reminder);
+      await presenter.present(r1Reminder);
+      expect(system).toHaveLength(2);
+      expect(r0Reminder.target).toBe("node:run-1:fixer:nr-fixer-r0");
+      expect(r1Reminder.target).toBe("node:run-1:fixer:nr-fixer-r1");
+
+      await r0Reminder.open(onlyClick);
+      expect(useRunNodeFocusStore.getState().request).toEqual({
+        runId: "run-1",
+        view: "node",
+        nodeId: "fixer",
+        nodeRunId: "nr-fixer-r0",
+        round: { kind: "loop", roundId: "round-0" },
+      });
+
+      await r1Reminder.open(onlyClick);
+      expect(useRunNodeFocusStore.getState().request).toEqual({
+        runId: "run-1",
+        view: "node",
+        nodeId: "fixer",
+        nodeRunId: "nr-fixer-r1",
+        round: { kind: "loop", roundId: "round-1" },
+      });
+    } finally {
+      presenter.dispose();
+    }
+  });
 });

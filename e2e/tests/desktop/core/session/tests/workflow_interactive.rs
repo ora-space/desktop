@@ -349,6 +349,8 @@ async fn restart_scenario(refuse_load: bool) -> TestResult {
         .sessions()
         .cancel_prompt(CancelSessionPromptRequest {
             session_id: session_id.clone(),
+            node_run_id: None,
+            turn_id: None,
         })?;
     while let Some(event) = stream.recv().await {
         event?;
@@ -807,6 +809,8 @@ fn a_cancelled_first_loaded_prompt_consumes_the_rebuild_retry() -> TestResult {
             .sessions()
             .cancel_prompt(CancelSessionPromptRequest {
                 session_id: session_id.clone(),
+                node_run_id: None,
+                turn_id: None,
             })?;
         tokio::time::timeout(RUN_DEADLINE, async {
             while let Some(event) = first.recv().await {
@@ -971,6 +975,8 @@ fn a_stopped_opening_turn_waits_for_the_user() -> TestResult {
             .sessions()
             .cancel_prompt(CancelSessionPromptRequest {
                 session_id: session_id.clone(),
+                node_run_id: None,
+                turn_id: None,
             })?;
 
         let parked = wait_for_node(&backend, &run_id, "agent", |node| {

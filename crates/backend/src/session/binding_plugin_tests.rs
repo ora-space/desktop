@@ -492,6 +492,8 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
             .sessions
             .cancel_prompt(CancelSessionPromptRequest {
                 session_id: id.clone(),
+                node_run_id: None,
+                turn_id: None,
             })
             .unwrap();
         observe("session/cancel").await;
@@ -647,6 +649,8 @@ fn late_script_fence_opens_while_same_checkout_agent_holds_exclusive_recovery() 
             .sessions
             .cancel_prompt(CancelSessionPromptRequest {
                 session_id: agent.clone(),
+                node_run_id: None,
+                turn_id: None,
             })
             .unwrap();
         observe("session/cancel").await;

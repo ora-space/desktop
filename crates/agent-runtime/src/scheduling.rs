@@ -93,9 +93,11 @@ impl ActiveInputState {
             return commands.try_recv().ok().map(ActiveInput::Command);
         }
         self.terminal_control(controls).or_else(|| {
-            cancel
-                .deadline()
-                .map(|_| ActiveInput::Command(RuntimeCommand::CancelActivePrompt))
+            cancel.deadline().map(|_| {
+                ActiveInput::Command(RuntimeCommand::CancelActivePrompt {
+                    target_turn_id: None,
+                })
+            })
         })
     }
 
@@ -218,7 +220,9 @@ mod tests {
         assert!(matches!(
             state.at_wait_deadline(deadline, &mut events, &mut controls, &mut commands, &cancel),
             Some(ActiveInput::Command(
-                crate::RuntimeCommand::CancelActivePrompt
+                crate::RuntimeCommand::CancelActivePrompt {
+                    target_turn_id: None,
+                }
             ))
         ));
     }

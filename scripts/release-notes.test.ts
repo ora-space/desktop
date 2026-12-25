@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readReleaseCoverage } from "./release-coverage.ts";
 import {
   bundleReleaseNotes,
   MAX_RELEASE_NOTE_TEXT_LENGTH,
@@ -31,9 +32,13 @@ async function writeNotes(
 }
 
 // Runs in the existing tooling tests, so a pull request that only edits notes is validated too.
-Deno.test("the repository's release notes are valid", async () => {
-  await readReleaseNotes(fileURLToPath(new URL("..", import.meta.url)));
-});
+Deno.test(
+  "the repository's release notes and coverage lists are valid",
+  async () => {
+    const root = fileURLToPath(new URL("..", import.meta.url));
+    await readReleaseCoverage(root, await readReleaseNotes(root));
+  },
+);
 
 // Backfilled after the fact, so each carries the date its release was published.
 Deno.test(

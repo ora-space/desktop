@@ -41,7 +41,17 @@ export type AgentStatus = "ready" | "starting" | "unavailable" | "failing";
 /**
  * Identifies a session whose currently active prompt should be cancelled.
  */
-export type CancelSessionPromptRequest = { sessionId: string };
+export type CancelSessionPromptRequest = {
+  sessionId: string;
+  /**
+   * When targeting a workflow node's session, binds the stop to that specific node attempt.
+   */
+  nodeRunId?: string;
+  /**
+   * When present, cancels only if the session's active physical prompt matches this turn ID.
+   */
+  turnId?: string;
+};
 
 /**
  * Confirms that cancellation was routed to the session actor.
@@ -149,6 +159,7 @@ export type LoadSessionEvent =
     toolTiming?: ToolCallTiming;
   }
   | { "type": "permission_request" } & SessionPermissionRequest
+  | { "type": "turn_started"; turnId: string }
   | {
     "type": "turn_ended";
     stopReason: import("@agentclientprotocol/sdk").StopReason;
@@ -175,6 +186,7 @@ export type PromptSessionEvent =
     toolTiming?: ToolCallTiming;
   }
   | { "type": "permission_request" } & SessionPermissionRequest
+  | { "type": "turn_started"; turnId: string }
   | { "type": "retrying"; retry: number; maxRetries: number }
   | {
     "type": "completed";

@@ -388,7 +388,13 @@ fn scoped_foreach_debug_edit_fences_retires_rejects_writes_and_reads_revised_gra
             &rejected
         );
         assert!(
-            admit_human_stop(&h.pool, &run_locks, "sess-item1-v0").is_err(),
+            admit_human_stop(
+                &h.pool,
+                &run_locks,
+                "sess-item1-v0",
+                Some(item1_v0.id.as_ref())
+            )
+            .is_err(),
             "fenced attempt must reject human stop"
         );
 
@@ -417,7 +423,15 @@ fn scoped_foreach_debug_edit_fences_retires_rejects_writes_and_reads_revised_gra
             })
             .unwrap();
         assert!(attempt_info.superseded);
-        assert!(admit_human_stop(&h.pool, &run_locks, "sess-item1-v0").is_err());
+        assert!(
+            admit_human_stop(
+                &h.pool,
+                &run_locks,
+                "sess-item1-v0",
+                Some(item1_v0.id.as_ref())
+            )
+            .is_err()
+        );
         assert_eq!(
             begin_human_turn(
                 &h.pool,
@@ -706,9 +720,14 @@ fn scoped_while_debug_revision_preserves_committed_rounds_and_rejects_superseded
         let (transitions, _) = recording_transitions(&h.pool);
         let rejected = PublicError::WorkflowNodeNotAwaitingInput(EmptyErrorParams {});
         assert_eq!(
-            admit_human_stop(&h.pool, &run_locks, "sess-loop-r1-v0")
-                .unwrap_err()
-                .public_error(),
+            admit_human_stop(
+                &h.pool,
+                &run_locks,
+                "sess-loop-r1-v0",
+                Some(r1_v0.id.as_ref())
+            )
+            .unwrap_err()
+            .public_error(),
             &rejected
         );
         assert_eq!(
@@ -882,8 +901,13 @@ fn scoped_debug_edit_rejects_stopping_an_in_flight_turn() {
                 .unwrap()
         );
         let run_locks = locks().0;
-        admit_human_stop(&h.pool, &run_locks, "sess-in-flight")
-            .expect("an in-flight turn is stoppable before the edit");
+        admit_human_stop(
+            &h.pool,
+            &run_locks,
+            "sess-in-flight",
+            Some(worker.id.as_ref()),
+        )
+        .expect("an in-flight turn is stoppable before the edit");
 
         let request = serde_json::from_value(json!({
             "runId": h.run_id.as_ref(), "nodeRunId": worker.id.as_ref(), "baseRevision": 0,
@@ -909,9 +933,14 @@ fn scoped_debug_edit_rejects_stopping_an_in_flight_turn() {
         );
         let rejected = PublicError::WorkflowNodeNotAwaitingInput(EmptyErrorParams {});
         assert_eq!(
-            admit_human_stop(&h.pool, &run_locks, "sess-in-flight")
-                .unwrap_err()
-                .public_error(),
+            admit_human_stop(
+                &h.pool,
+                &run_locks,
+                "sess-in-flight",
+                Some(worker.id.as_ref())
+            )
+            .unwrap_err()
+            .public_error(),
             &rejected
         );
 
@@ -922,9 +951,14 @@ fn scoped_debug_edit_rejects_stopping_an_in_flight_turn() {
             .unwrap();
         assert_eq!(applied.phase, WorkflowDebugPhase::Applied { revision: 1 });
         assert_eq!(
-            admit_human_stop(&h.pool, &run_locks, "sess-in-flight")
-                .unwrap_err()
-                .public_error(),
+            admit_human_stop(
+                &h.pool,
+                &run_locks,
+                "sess-in-flight",
+                Some(worker.id.as_ref())
+            )
+            .unwrap_err()
+            .public_error(),
             &rejected
         );
     }

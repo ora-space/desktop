@@ -170,6 +170,7 @@ impl CatalogFixture {
                     ..
                 } => {}
                 PromptSessionEvent::SessionUpdate { update, .. } => updates.push(update),
+                PromptSessionEvent::TurnStarted { .. } => {}
                 PromptSessionEvent::Completed { .. } => break,
                 unexpected => panic!("unexpected prompt event: {unexpected:?}"),
             }
@@ -319,6 +320,10 @@ fn a_load_replays_the_catalog_of_an_attached_session() {
                 ..
             }
         ));
+        assert!(matches!(
+            owner.recv().await.unwrap().unwrap(),
+            PromptSessionEvent::TurnStarted { .. }
+        ));
         // The turn itself replaces the catalog, so the follower must see the replacement.
         fixture
             .inject
@@ -452,6 +457,8 @@ fn a_catalog_reported_while_cancelling_is_replayed() {
             .manager
             .cancel_session_prompt(ora_contracts::CancelSessionPromptRequest {
                 session_id: "restored".into(),
+                node_run_id: None,
+                turn_id: None,
             })
             .unwrap();
         assert_eq!(completion(&mut owner).await, StopReason::Cancelled);
