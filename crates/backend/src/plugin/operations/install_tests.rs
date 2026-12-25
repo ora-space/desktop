@@ -3950,6 +3950,58 @@ fn stage_marketplace_checkout(data_dir: &Path, listings: &[(&str, String)]) {
     );
 }
 
+/// Exercise stale direct updates without relying on a UI action being enabled.
+#[test]
+fn rejected_marketplace_updates_never_enter_agent_retirement_or_plugin_stop() {
+    const NAME: &str = "ora-space.weather";
+    const ID: &str = "official/ora-space.weather";
+    let recorder = LogRecorder::default();
+    with_recorded_trace_logging(recorder.layer(), || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let root = TempDir::new().unwrap();
+                let pool = test_pool(root.path());
+                let (plugins, host) = pack_test_plugins(root.path(), &pool);
+                let (artifact, sha) = build_skill_artifact_v(root.path(), NAME, "1.0.0");
+                stage_marketplace_checkout(root.path(), &[(NAME, skill_listing(NAME, &sha, true))]);
+                host.use_local_marketplace_release(ID, artifact);
+                plugins
+                    .install(InstallPluginRequest {
+                        plugin_id: ID.into(),
+                        hook_execution_acknowledged: false,
+                    })
+                    .await
+                    .unwrap();
+                for version in ["1.0.0", "1.1.0"] {
+                    // A newer directory may exist even if the UI still holds the original snapshot.
+                    fs::create_dir_all(
+                        root.path().join("plugins/installed").join(ID).join(version),
+                    )
+                    .unwrap();
+                    recorder.clear();
+                    let error = plugins
+                        .update(UpdatePluginRequest {
+                            plugin_id: ID.into(),
+                            hook_execution_acknowledged: false,
+                        })
+                        .await
+                        .expect_err("stale request");
+                    assert!(
+                        format!("{error:?}").contains("failed to update plugin"),
+                        "{error:?}"
+                    );
+                    let events = recorder.events.lock().unwrap();
+                    assert!(!events.iter().any(|event| event.message()
+                        == "suspending plugin agent for package mutation"
+                        || event.message().starts_with("updating marketplace plugin")));
+                }
+            });
+    });
+}
+
 /// Release qualification B: a marketplace member version bump flows through sync → update →
 /// old version retirement → new version installation, with no CWD lock residue.
 #[tokio::test]

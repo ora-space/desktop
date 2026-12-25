@@ -24,7 +24,8 @@ pub use hook::{InstalledHookDescriptor, validate_executable_containment};
 pub use install::{
     CommittedPluginVersion, ExpectedAgentDeclaration, HostTarget, InstallError, InstalledPackage,
     Installer, PackageInstallOutcome, PreparedLocalInstall, ResolvedReleaseSource, UpdateError,
-    read_agent_declaration, select_release, verify_agent_declaration,
+    check_update_version, compare_marketplace_version, read_agent_declaration, select_release,
+    verify_agent_declaration,
 };
 pub use issue::{PluginDiscoveryIssue, PluginDiscoveryIssueKind};
 pub use mcp::{InstalledMcpDescriptor, MCP_CONFIGURATION_FILE};
