@@ -116,7 +116,7 @@ function PromptDialog({ connection, prompt }: QuestionProps) {
         else if (!open && !isAnswered) answer.mutate({ kind: "cancel" });
       }}
     >
-      <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-md">
+      <DialogContent className="grid-cols-1 gap-0 overflow-hidden p-0 sm:max-w-md">
         <form
           noValidate
           onSubmit={(event) => {
@@ -131,7 +131,7 @@ function PromptDialog({ connection, prompt }: QuestionProps) {
         >
           <div className="space-y-4 p-4">
             <DialogHeader className="pr-8">
-              <DialogTitle>
+              <DialogTitle className="break-words leading-normal">
                 {t(
                   kind.kind === "hostKey"
                     ? "remote.prompt.hostKeyTitle"
@@ -139,7 +139,7 @@ function PromptDialog({ connection, prompt }: QuestionProps) {
                   { name: connection.name },
                 )}
               </DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="break-words">
                 {kind.kind === "hostKey"
                   ? t("remote.prompt.hostKeyDescription", { address })
                   : t("remote.prompt.source", { address })}

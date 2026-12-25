@@ -26,7 +26,7 @@ export function ConnectionStateLabel({
 }) {
   const { t } = useTranslation();
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+    <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
       <span
         aria-hidden
         className={cn("size-2 rounded-full", STATE_COLOR[state.kind])}

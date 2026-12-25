@@ -78,7 +78,7 @@ export function OverflowText({
       >
         {children ?? text}
       </TooltipTrigger>
-      <TooltipContent className="max-w-80 whitespace-normal break-words text-left">
+      <TooltipContent className="block max-w-80 whitespace-normal break-words text-left">
         {text}
       </TooltipContent>
     </Tooltip>

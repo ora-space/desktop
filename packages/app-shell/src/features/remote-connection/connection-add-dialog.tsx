@@ -110,7 +110,7 @@ export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog open onOpenChange={(open) => !open && leave()}>
-      <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-lg">
+      <DialogContent className="grid-cols-1 gap-0 overflow-hidden p-0 sm:max-w-lg">
         <form
           noValidate
           aria-busy={isTesting}
@@ -169,7 +169,7 @@ export function ConnectionAddDialog({ onClose }: { onClose: () => void }) {
               }}
             />
             {duplicate !== undefined && (
-              <p role="alert" className="text-sm text-destructive">
+              <p role="alert" className="break-words text-sm text-destructive">
                 {t("remote.add.duplicate", {
                   name: `${duplicate.name} (${connectionAddress(duplicate)})`,
                 })}

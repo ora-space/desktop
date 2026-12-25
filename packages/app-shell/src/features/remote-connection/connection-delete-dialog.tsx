@@ -47,12 +47,12 @@ export function ConnectionDeleteDialog({
   return (
     <AlertDialog open onOpenChange={(open) => !open && onClose()}>
       {/* A long name or path must not add a sideways scroll bar. */}
-      <AlertDialogContent className="overflow-x-hidden">
+      <AlertDialogContent className="grid-cols-1 overflow-x-hidden">
         <AlertDialogHeader>
-          <AlertDialogTitle>
+          <AlertDialogTitle className="max-w-full break-words">
             {t("remote.delete.title", { name: connection.name })}
           </AlertDialogTitle>
-          <AlertDialogDescription>
+          <AlertDialogDescription className="max-w-full break-words">
             {isInUse
               ? t("remote.delete.inUse")
               : t("remote.delete.description", { directory })}

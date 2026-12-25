@@ -15,6 +15,7 @@ import type {
   RemoteConnectionState,
   TestRemoteConnectionResponse,
 } from "@ora/contracts";
+import { OverflowText } from "../../components/overflow-text";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useRemoteConnectionAction } from "../../state/hooks/use-remote-connections";
 import { connectionAddress, stateFailure } from "./connection-model";
@@ -70,13 +71,20 @@ export function ConnectionRow({
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h3 className="truncate text-sm font-medium">{name}</h3>
+            <h3 className="min-w-0 text-sm font-medium">
+              <OverflowText text={name} />
+            </h3>
             <ConnectionStateLabel state={state} />
           </div>
-          <p className="truncate text-xs text-muted-foreground">
-            {connectionAddress(connection)}
-            {connection.credentialSaved && ` · ${t("remote.credentialSaved")}`}
-          </p>
+          <OverflowText
+            className="text-xs text-muted-foreground"
+            text={[
+              connectionAddress(connection),
+              ...(connection.credentialSaved
+                ? [t("remote.credentialSaved")]
+                : []),
+            ].join(" · ")}
+          />
         </div>
         <Button
           size="sm"

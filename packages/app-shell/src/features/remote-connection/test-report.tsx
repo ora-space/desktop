@@ -41,7 +41,7 @@ export function TestReport({
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex justify-between gap-2">
                 <span>{t(`remote.step.${step}`)}</span>
-                <span className="text-xs text-muted-foreground">
+                <span className="shrink-0 text-xs text-muted-foreground">
                   {t(`remote.outcome.${outcome}`)}
                 </span>
               </div>

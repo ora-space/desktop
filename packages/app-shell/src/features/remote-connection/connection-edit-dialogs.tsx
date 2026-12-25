@@ -58,7 +58,7 @@ function EditDialog({
   const { t } = useTranslation();
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-md">
+      <DialogContent className="grid-cols-1 gap-0 overflow-hidden p-0 sm:max-w-md">
         <form
           noValidate
           onSubmit={(event) => {
