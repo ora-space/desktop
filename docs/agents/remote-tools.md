@@ -158,6 +158,8 @@ The tools stay. An answer says that nothing was executed, why, and who has to ac
 
 Asking for a command that was running gives its last known state, and says that it is no more than that.
 
+**What is still open.** OpenCode can make several calls in one script. The script ends at the first call that fails, and what the calls before it said is lost, also that a command is still running. So every failed call, for whatever reason, ends with a list of the operations of this turn that the Agent went on without and whose results it does not have, and how each stands. Earlier turns do not count, because the message that begins a turn tells how everything stands. An operation that another call is waiting for is left out, since that call gets the result. The card of the failed call does not show the list.
+
 If looking up earlier operations keeps failing, both the answers and the chat give the reason.
 
 **Missed calls.** Ora remembers every call that was not carried out because the server could not be used, including reads and searches, which have no record of their own. Once the server can be used, one entry lists them for the Agent, which decides whether to make them again. Ora never repeats them.

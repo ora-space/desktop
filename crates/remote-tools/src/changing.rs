@@ -43,18 +43,19 @@ impl<S: Servers> Call<S> {
     }
 
     async fn settle(&self, path: &RemotePath, operation: Operation) -> Step<Answer> {
-        let progress = self
-            .operations
-            .wait(
-                &self.desk.spec.session,
-                &operation.id,
-                self.left(),
-                OutputWanted::default(),
-            )
-            .await
-            .map_err(|error| wording::storage(&error))?;
+        let waited = {
+            let _awaited = self.desk.await_result(&operation.id);
+            let session = &self.desk.spec.session;
+            self.operations
+                .wait(session, &operation.id, self.left(), OutputWanted::default())
+                .await
+        };
+        let progress = waited.map_err(|error| wording::storage(&error))?;
         let operation = progress.map_or(operation, |progress| progress.operation);
         self.reporter.know(&operation);
+        if operation.outcome().is_none() {
+            self.desk.leave_open(operation.id.clone());
+        }
         let answer = wording::operation(&operation, "", &self.place().await);
         if answer.is_error {
             return Ok(answer);

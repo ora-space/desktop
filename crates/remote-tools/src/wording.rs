@@ -301,7 +301,7 @@ fn unfinished(operation: &Operation, output: &str, place: &Place) -> String {
             place.server
         ),
     };
-    let result = if place.availability == Availability::Ready || place.standing.resumes.is_some() {
+    let result = if are_results_sent(place) {
         "Its result is sent to you after this turn has ended."
     } else {
         "You get its result when the user lets you go on."
@@ -314,6 +314,37 @@ fn unfinished(operation: &Operation, output: &str, place: &Place) -> String {
         .map(|note| format!("{note}\n"))
         .unwrap_or_default();
     format!("{state}\n{result} {next}\n{cleanup}{output}")
+}
+
+/// Whether the agent gets results without the user after its turn.
+fn are_results_sent(place: &Place) -> bool {
+    place.availability == Availability::Ready || place.standing.resumes.is_some()
+}
+
+/// Operations the agent went on without, for a call that failed after them.
+pub(crate) fn still_open(operations: &[&Operation], place: &Place) -> String {
+    let list: Vec<_> = operations
+        .iter()
+        .map(|operation| {
+            format!(
+                "- {} (operation {}): {}",
+                subject(&operation.subject),
+                operation.id,
+                briefly(operation, place)
+            )
+        })
+        .collect();
+    let results = if are_results_sent(place) {
+        "Their results are sent to you after this turn has ended."
+    } else {
+        "You get their results when the user lets you go on."
+    };
+    format!(
+        "You do not have the results of these yet:\n{}\nThat a call was answered does not mean \
+         that its command has ended. Say that one of these is done only if this list says so, and do \
+         not start it again. {results}",
+        list.join("\n")
+    )
 }
 
 /// The state of an operation for an agent that did not ask for it. Every such text says itself who
@@ -372,7 +403,17 @@ pub(crate) fn missed(calls: &[MissedCall], usable: bool, place: &Place) -> Strin
 
 /// The least that has to be said about an operation when there is no room for more.
 pub(crate) fn listed(operation: &Operation, place: &Place) -> String {
-    let state = match &operation.state {
+    format!(
+        "[Ora] Operation {}: {}. Get the rest with {}.",
+        operation.id,
+        briefly(operation, place),
+        Tool::Wait.name()
+    )
+}
+
+/// The state of an operation in a few words.
+fn briefly(operation: &Operation, place: &Place) -> String {
+    match &operation.state {
         OperationState::Dispatched => "sent, no answer yet".to_owned(),
         OperationState::Started if place.availability == Availability::Ready => {
             "still running".to_owned()
@@ -385,12 +426,7 @@ pub(crate) fn listed(operation: &Operation, place: &Place) -> String {
             Outcome::Stopped { .. } => "ended before it was done".to_owned(),
             Outcome::Unknown(_) => "outcome unknown, part of it may have been done".to_owned(),
         },
-    };
-    format!(
-        "[Ora] Operation {}: {state}. Get the rest with {}.",
-        operation.id,
-        Tool::Wait.name()
-    )
+    }
 }
 
 /// Everything one message tells, as the agent gets it.

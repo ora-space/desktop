@@ -70,15 +70,17 @@ impl<S: Servers> Call<S> {
         wanted: OutputWanted,
     ) -> Step<Answer> {
         let session = &self.desk.spec.session;
-        let Progress { operation, output } = self
-            .operations
-            .wait(session, id, limit, wanted)
-            .await
+        let waited = {
+            let _awaited = self.desk.await_result(id);
+            self.operations.wait(session, id, limit, wanted).await
+        };
+        let Progress { operation, output } = waited
             .map_err(|error| wording::storage(&error))?
             .ok_or_else(|| wording::no_operation(id))?;
         self.reporter.know(&operation);
         if operation.outcome().is_none() {
             self.desk.hand_over(operation.id.clone());
+            self.desk.leave_open(operation.id.clone());
         }
         let shown = match &output {
             Output::Kept { stdout, stderr } => printed(stdout, stderr),

@@ -301,10 +301,13 @@ impl<S: Servers> Host<S> {
         );
         // An agent that hangs up ends this function, but not what it asked for.
         let running = tokio::spawn(call.run(tool, arguments));
-        let answer = running.await.unwrap_or_else(|error| {
+        let mut answer = running.await.unwrap_or_else(|error| {
             ora_warn!(tool = tool.name(), error = %error, "a remote tool failed");
             Answer::failed("The tool failed inside Ora.")
         });
+        if answer.is_error {
+            self.add_open(&desk, &mut answer).await;
+        }
         // It has to be on record before the agent can act on the answer: an unknown outcome it
         // was not told of blocks its next write.
         if desk.was_given_up(&id.to_string()) {
@@ -322,6 +325,43 @@ impl<S: Servers> Host<S> {
             "content": [{ "type": "text", "text": answer.text }],
             "isError": answer.is_error,
         }))
+    }
+
+    /// Adds to a failed call what the agent went on without in this turn.
+    ///
+    /// Some agents make several calls in one script. It ends at the first that fails, and what the
+    /// calls before it said is lost, also that a command is still running.
+    async fn add_open(&self, desk: &Desk, answer: &mut Answer) {
+        let left_open = desk.left_open();
+        if left_open.is_empty() {
+            return;
+        }
+        let all = match self.operations.list(&desk.spec.session).await {
+            Ok(all) => all,
+            Err(error) => {
+                ora_warn!(error = %error, "an agent is not told what is still open");
+                return;
+            }
+        };
+        // Another call of the agent that waits for a result gets it by itself.
+        let awaited = desk.awaited();
+        let open: Vec<_> = all
+            .iter()
+            .filter(|operation| {
+                left_open.contains(&operation.id)
+                    && !awaited.contains(&operation.id)
+                    && (operation.outcome().is_none() || !operation.told)
+                    && !answer.text.contains(operation.id.as_str())
+            })
+            .collect();
+        if !open.is_empty() {
+            let place = self.place(&desk.spec.connection).await;
+            answer.text = format!(
+                "{}\n\n{}",
+                answer.text.trim_end(),
+                wording::still_open(&open, &place)
+            );
+        }
     }
 }
 

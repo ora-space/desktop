@@ -50,6 +50,8 @@ pub(crate) struct Desk {
     given_up: Mutex<HashSet<String>>,
     /// See [`ToolServer::handed_over`](crate::ToolServer::handed_over).
     handed_over: Mutex<HashSet<OperationId>>,
+    /// Operations whose results calls are waiting for now, with the number of those calls.
+    awaited: Mutex<HashMap<OperationId, usize>>,
     /// The present agent has connected to the tools.
     is_reached: AtomicBool,
     /// It had not when its latest turn was over.
@@ -60,6 +62,8 @@ pub(crate) struct Desk {
 struct Turn {
     name: String,
     reports: Option<Reports>,
+    /// Operations that were not over when a call of this turn about them was answered.
+    left_open: HashSet<OperationId>,
 }
 
 impl Desk {
@@ -69,10 +73,12 @@ impl Desk {
             turn: Mutex::new(Turn {
                 name: Uuid::new_v4().to_string(),
                 reports: None,
+                left_open: HashSet::new(),
             }),
             instructions: Mutex::default(),
             given_up: Mutex::default(),
             handed_over: Mutex::default(),
+            awaited: Mutex::default(),
             is_reached: AtomicBool::new(false),
             is_missed: AtomicBool::new(false),
         }
@@ -113,6 +119,7 @@ impl Desk {
         *lock(&self.turn) = Turn {
             name,
             reports: Some(reports),
+            left_open: HashSet::new(),
         };
         // Request ids start over with the next agent process, so old ones must not linger.
         lock(&self.given_up).clear();
@@ -128,6 +135,30 @@ impl Desk {
     pub(crate) fn begin_instructions(&self) -> Arc<Instructions> {
         *lock(&self.instructions) = Arc::default();
         self.instructions()
+    }
+
+    /// The agent goes on without the result of this operation.
+    pub(crate) fn leave_open(&self, operation: OperationId) {
+        lock(&self.turn).left_open.insert(operation);
+    }
+
+    /// What the agent went on without in this turn, whether or not it is over by now.
+    pub(crate) fn left_open(&self) -> HashSet<OperationId> {
+        lock(&self.turn).left_open.clone()
+    }
+
+    /// A call waits for the result of this operation as long as the returned value lives.
+    pub(crate) fn await_result(self: &Arc<Self>, operation: &OperationId) -> Awaited {
+        *lock(&self.awaited).entry(operation.clone()).or_default() += 1;
+        Awaited {
+            desk: Arc::clone(self),
+            operation: operation.clone(),
+        }
+    }
+
+    /// What calls are waiting for now. They get the results themselves.
+    pub(crate) fn awaited(&self) -> HashSet<OperationId> {
+        lock(&self.awaited).keys().cloned().collect()
     }
 
     /// The agent has got the number of a command and no longer waits for it.
@@ -146,6 +177,24 @@ impl Desk {
     /// Whether the agent no longer waits for this answer.
     pub(crate) fn was_given_up(&self, request: &str) -> bool {
         lock(&self.given_up).remove(request)
+    }
+}
+
+/// A call that waits for the result of an operation.
+pub(crate) struct Awaited {
+    desk: Arc<Desk>,
+    operation: OperationId,
+}
+
+impl Drop for Awaited {
+    fn drop(&mut self) {
+        let mut awaited = lock(&self.desk.awaited);
+        if let Some(calls) = awaited.get_mut(&self.operation) {
+            *calls -= 1;
+            if *calls == 0 {
+                awaited.remove(&self.operation);
+            }
+        }
     }
 }
 

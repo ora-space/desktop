@@ -1,5 +1,6 @@
 //! What an agent gets while its server cannot be used.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::future::try_join_all;
@@ -11,7 +12,8 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
 use crate::agent::Agent;
-use crate::harness::{PATIENCE, TestResult, World, connection};
+use crate::harness::{PATIENCE, TestResult, World, connection, session};
+use crate::protocol::operation;
 
 const RESUMES: &str = "Ora tells you by itself as soon as the server can be used again.";
 const WAITS: &str = "the user decides when you go on.";
@@ -256,5 +258,75 @@ async fn a_repeated_call_is_recognized() -> TestResult {
         .collect();
     assert_eq!(keys[0], keys[1]);
     assert_ne!(keys[0], keys[2]);
+    Ok(())
+}
+
+/// Some agents make several calls in one script, which ends at the first one that fails. They only
+/// get what that one says, and would take the calls before it for done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_call_says_what_is_still_open() -> TestResult {
+    let mut world = World::connected().await?;
+    let agent = Agent::of(&world).await?;
+    let start = json!({ "command": "sleep 600", "background": true });
+    let id = operation(&agent.call("remote_exec", start).await?.0)?;
+
+    let (text, is_error) = agent.read("missing.txt").await?;
+    assert!(is_error, "{text}");
+    assert!(
+        text.ends_with(&format!(
+            "\n\nYou do not have the results of these yet:\n- command `sleep 600` (operation \
+             {id}): still running\nThat a call was answered does not mean that its command has \
+             ended. Say that one of these is done only if this list says so, and do not start it \
+             again. Their results are sent to you after this turn has ended."
+        )),
+        "{text}"
+    );
+    // The user sees the state of the command on its own card.
+    let reports = agent.reports();
+    let shown = reports.last().and_then(|report| report.end.as_ref());
+    let shown = shown.ok_or("the call has not ended")?;
+    assert!(!format!("{shown:?}").contains(&id), "{shown:?}");
+    let (text, is_error) = agent.exec("exit 1").await?;
+    assert!(!is_error && !text.contains(&id), "{text}");
+    world.lose_connection().await?;
+    let (text, is_error) = agent.exec("touch b.txt").await?;
+    assert!(
+        is_error
+            && text.contains("This call was not executed")
+            && text.contains(&format!(
+                "(operation {id}): still running when Ora last heard of it\n"
+            )),
+        "{text}"
+    );
+
+    // The message that begins a turn has told how everything stands.
+    let nobody = Arc::new(|_| ());
+    agent
+        .server
+        .begin_turn(&session(), "turn-2".to_owned(), nobody);
+    let (text, is_error) = agent.exec("touch b.txt").await?;
+    assert!(is_error && !text.contains(&id), "{text}");
+    Ok(())
+}
+
+/// A call that waits for a command gets its result itself, so a failure beside it promises nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_call_leaves_out_what_another_call_waits_for() -> TestResult {
+    let world = World::connected().await?;
+    let agent = Agent::of(&world).await?;
+    let start = json!({ "command": "sleep 600", "background": true });
+    let id = operation(&agent.call("remote_exec", start).await?.0)?;
+    let wait = agent.call("remote_wait", json!({ "operation": id }));
+    let fail = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let said = agent.read("missing.txt").await?;
+        agent
+            .call("remote_stop", json!({ "operation": id }))
+            .await?;
+        TestResult::Ok(said)
+    };
+    let (waited, (text, is_error)) = tokio::try_join!(wait, fail)?;
+    assert!(is_error && !text.contains(&id), "{text}");
+    assert!(waited.0.contains("it was asked to stop"), "{}", waited.0);
     Ok(())
 }
