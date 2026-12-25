@@ -757,7 +757,10 @@ export function buildDisplayRun(
     nodeStates[node.id] = states[states.length - 1] ?? { status: "idle" };
     if (node.data.kind === "iteration") {
       // The backend resolves each live container attempt's total from its effective revised
-      // graph; fall back to the frozen snapshot selector only for older hosts that omit it.
+      // graph; fall back to the frozen snapshot selector only for older hosts that omit
+      // iterationTotalItems entirely. When a newer host returns the map without this container,
+      // leave totalItems unset so the view falls back to the started count instead of the stale
+      // frozen snapshot array.
       const effectiveTotalItems = detail.iterationTotalItems?.[node.id];
       if (
         typeof effectiveTotalItems === "number" &&
@@ -765,7 +768,7 @@ export function buildDisplayRun(
         effectiveTotalItems >= 0
       ) {
         nodeStates[node.id].totalItems = effectiveTotalItems;
-      } else {
+      } else if (detail.iterationTotalItems === undefined) {
         const source = resolveVariableSelector(
           variableValues,
           node.data.iterationConfig?.iteratorSelector,

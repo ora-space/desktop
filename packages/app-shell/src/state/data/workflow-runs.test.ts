@@ -353,6 +353,20 @@ describe("buildDisplayRun iteration projection", () => {
     );
     expect(legacy.nodeStates.iter.totalItems).toBe(5);
   });
+
+  it("does not fall back to the frozen snapshot when a newer host omits the container entry", () => {
+    const missingEntry = buildDisplayRun(
+      {
+        ...detail,
+        variables: [
+          { selector: ["start", "prs"], value: ["a", "b", "c", "d", "e"] },
+        ],
+        iterationTotalItems: {},
+      },
+      ITERATION_GRAPH,
+    );
+    expect(missingEntry.nodeStates.iter.totalItems).toBeUndefined();
+  });
 });
 
 describe("buildDisplayRun", () => {
