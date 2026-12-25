@@ -677,6 +677,7 @@ fn a_load_follower_follows_the_stale_load_retry_to_one_terminal_end() -> TestRes
                 LoadSessionEvent::TurnEnded {
                     stop_reason,
                     recorded_at: None,
+                    seq: None,
                 } => live_stop_reasons.push(stop_reason),
                 LoadSessionEvent::SessionUpdate {
                     recorded_at: None, ..
