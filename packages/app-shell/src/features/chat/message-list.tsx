@@ -31,13 +31,17 @@ import {
   ChatLinkContext,
   type ChatLinkContextValue,
 } from "./chat-link/context";
-import { MessageListRowView } from "./message-list-row";
 import {
   buildMessageListRows,
   estimateMessageListRowSize,
   MESSAGE_LIST_VIRTUALIZE_MIN_ROWS,
   rowIndexForAnchor,
+  type BranchDividerPlacement,
 } from "./message-list-rows";
+import {
+  MessageListRowView,
+  type MessageActionsProps,
+} from "./message-list-row";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { SessionSetupPresentation } from "./session-setup";
 
@@ -55,6 +59,10 @@ interface MessageListProps {
   availableCommands?: acp.AvailableCommand[];
   /** Optional presentation override for chats embedded inside another surface. */
   conversationNavigation?: ConversationNavigationPresentation;
+  /** Branch inheritance boundary drawn between inherited and new turns. */
+  branchDivider?: BranchDividerPlacement;
+  /** Edit and branch actions for historical turns. */
+  actions?: MessageActionsProps;
 }
 
 const EMPTY_MODEL_CHANGES: ChatModelChange[] = [];
@@ -71,6 +79,8 @@ export function MessageList({
   workspaceId,
   availableCommands = [],
   conversationNavigation,
+  branchDivider,
+  actions,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -128,8 +138,15 @@ export function MessageList({
       lastTurn?.responseStartedAt !== undefined) &&
     (!streamingBody || retrying);
   const rows = useMemo(
-    () => buildMessageListRows(turns, modelChanges, showRunning, sessionSetups),
-    [modelChanges, sessionSetups, showRunning, turns],
+    () =>
+      buildMessageListRows(
+        turns,
+        modelChanges,
+        showRunning,
+        sessionSetups,
+        branchDivider,
+      ),
+    [branchDivider, modelChanges, sessionSetups, showRunning, turns],
   );
   const windowed =
     viewportHeight > 0 && rows.length >= MESSAGE_LIST_VIRTUALIZE_MIN_ROWS;
@@ -262,6 +279,7 @@ export function MessageList({
               userName={userName}
               availableCommands={availableCommands}
               chatLinkForTurn={chatLinkForTurn}
+              {...actions}
             />
           </div>
         );
@@ -274,6 +292,7 @@ export function MessageList({
           userName={userName}
           availableCommands={availableCommands}
           chatLinkForTurn={chatLinkForTurn}
+          {...actions}
         />
       ));
 

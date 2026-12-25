@@ -316,6 +316,16 @@ describe("createTauriTransport", () => {
       { sessionId: "s1", agentRef: "ora-space.claude" },
     ],
     ["resumeSessionHistory", "resume_session_history", { sessionId: "s1" }],
+    [
+      "branchSession",
+      "branch_session",
+      { sessionId: "s1", forkFromSeq: 4, cutoffSeq: 4, forkKind: "after_turn" },
+    ],
+    [
+      "checkSessionBranchRisk",
+      "check_session_branch_risk",
+      { sessionId: "s1", cutoffSeq: 4 },
+    ],
     ["prepareAgentImport", "prepare_agent_import", { content: "# Role" }],
     [
       "commitAgentImport",

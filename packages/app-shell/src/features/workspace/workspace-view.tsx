@@ -1,8 +1,10 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button } from "@ora/ui";
+import { Button, toast } from "@ora/ui";
 import {
   RemoteContractError,
+  type BranchSessionWarning,
+  type CheckSessionBranchRiskResponse,
   type SelectedSkill,
   type Session,
 } from "@ora/contracts";
@@ -60,12 +62,18 @@ import { isSelectedSkillRefusal } from "../chat/selected-skill-refusal";
 import { expandPromptRoleTokens } from "../chat/expand-prompt-role-tokens";
 import { SessionAgentBanner } from "../chat/session-agent-banner";
 import { SessionMcpHealthBanner } from "../chat/session-mcp-health-banner";
+import { BranchRiskDialog } from "../chat/branch-risk-dialog";
+import {
+  buildPromptBlocks,
+  extractUserImages,
+  resolveForkAnchor,
+} from "../chat/branch-helpers";
 import {
   SessionHistoryNotices,
   SessionUsageSlot,
   WorkspaceChatPane,
 } from "./workspace-chat-pane";
-import type { ChatTurn } from "@ora/chat";
+import type { ChatMessage, ChatTurn } from "@ora/chat";
 import {
   type SessionSetupPresentation,
   useSessionSetupStore,
@@ -118,6 +126,31 @@ interface PendingSend {
   surfaceKey: string;
   turn: ChatTurn;
   setup: SessionSetupPresentation;
+}
+
+interface EditingMessageState {
+  sessionId: string;
+  turnId: string;
+  userMessageSeq: number;
+  original: ChatMessage;
+  text: string;
+  images: acp.ImageContent[];
+  error: string | null;
+  submitting: boolean;
+}
+
+interface PendingBranchAction {
+  kind: "edit" | "after_turn";
+  session: Session;
+  forkFromSeq: number;
+  cutoffSeq: number;
+  risk: CheckSessionBranchRiskResponse | null;
+  edit?: {
+    turnId: string;
+    original: ChatMessage;
+    text: string;
+    images: acp.ImageContent[];
+  };
 }
 
 /**
@@ -202,6 +235,15 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   // chrome, while restarting Ora cannot reconstruct it from history.
   const sessionSetups = useSessionSetupStore((state) => state.setups);
   const upsertSessionSetup = useSessionSetupStore((state) => state.upsert);
+  const [editingMessage, setEditingMessage] = useState<EditingMessageState | null>(
+    null,
+  );
+  const [pendingBranchAction, setPendingBranchAction] =
+    useState<PendingBranchAction | null>(null);
+  const [branchWarningsBySession, setBranchWarningsBySession] = useState<
+    Record<string, BranchSessionWarning[]>
+  >({});
+  const [branchBusy, setBranchBusy] = useState(false);
   // Bumped to abandon a send still waiting on its handshake, which only Stop
   // does — leaving the surface is handled by the key the turn carries. The
   // waiting `dispatchSend` compares the token it captured and gives up.
@@ -707,6 +749,279 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     await dispatchSend(text, agentText, images, skillPicks?.skills);
   };
 
+  /** Switches the workspace selection to a persisted session, resolving its task scope. */
+  const navigateToSession = (target: Session) => {
+    const selectionStore = useWorkspaceSelectionStore.getState();
+    const workspace = workspaces.find((item) => item.id === target.workspaceId);
+    const projectId = workspace?.projectId ?? selection.projectId;
+    if (projectId === null || projectId === undefined) return;
+    const taskId =
+      tasks.find((item) => item.workspaceId === target.workspaceId)?.id ?? null;
+    if (taskId === null) {
+      selectionStore.selectSessionBeforeTask(target.id, projectId);
+    } else {
+      selectionStore.selectSession(target.id, taskId, projectId);
+    }
+  };
+
+  const handleSelectBranchSession = (targetId: string) => {
+    const target = sessions.find((item) => item.id === targetId);
+    if (!target) return;
+    if (editingMessage && editingMessage.sessionId !== target.id) {
+      setEditingMessage(null);
+    }
+    navigateToSession(target);
+  };
+
+  /** Checks workspace and post-fork tool-call risk asynchronously before branching. */
+  const checkBranchRiskSafely = async (
+    sessionId: string,
+    cutoffSeq: number,
+  ): Promise<CheckSessionBranchRiskResponse> => {
+    try {
+      return await client.session.checkBranchRisk({ sessionId, cutoffSeq });
+    } catch {
+      return {
+        workspaceStatus: "unknown",
+        hasToolsAfterFork: false,
+        requiresConfirmation: true,
+      };
+    }
+  };
+
+  const cacheBranchSession = (
+    created: Session,
+    warnings: BranchSessionWarning[],
+  ) => {
+    queryClient.setQueryData<Session[]>(sessionKeys.sessions, (current) =>
+      upsertById(current, created),
+    );
+    if (warnings.length > 0) {
+      setBranchWarningsBySession((current) => ({
+        ...current,
+        [created.id]: warnings,
+      }));
+    }
+  };
+
+  /** Restores the original edit box and cleans up a branch on pre-accept failure. */
+  const rollbackPreAcceptEdit = async (
+    originalSession: Session,
+    edit: NonNullable<PendingBranchAction["edit"]>,
+    forkFromSeq: number,
+    createdSessionId: string,
+    errorMessage: string,
+  ) => {
+    try {
+      await client.session.delete({ sessionId: createdSessionId });
+    } catch {
+      // Best effort cleanup; the row may already be gone.
+    }
+    chatStore.getState().removeConversation(createdSessionId);
+    queryClient.setQueryData<Session[]>(sessionKeys.sessions, (current) =>
+      (current ?? []).filter((item) => item.id !== createdSessionId),
+    );
+    setBranchWarningsBySession((current) => {
+      if (!(createdSessionId in current)) return current;
+      const next = { ...current };
+      delete next[createdSessionId];
+      return next;
+    });
+    navigateToSession(originalSession);
+    setEditingMessage({
+      sessionId: originalSession.id,
+      turnId: edit.turnId,
+      userMessageSeq: forkFromSeq,
+      original: edit.original,
+      text: edit.text,
+      images: edit.images,
+      error: errorMessage,
+      submitting: false,
+    });
+  };
+
+  const executeBranchAction = async (action: PendingBranchAction) => {
+    setBranchBusy(true);
+    try {
+      const response = await client.session.branch({
+        sessionId: action.session.id,
+        forkFromSeq: action.forkFromSeq,
+        cutoffSeq: action.cutoffSeq,
+        forkKind: action.kind,
+        ...(action.edit
+          ? {
+              replacementPrompt: buildPromptBlocks(
+                action.edit.text,
+                action.edit.images,
+              ),
+            }
+          : {}),
+      });
+      const created = response.session;
+      cacheBranchSession(created, response.warnings);
+      chatStore.getState().setConfigOptions(created.id, response.configOptions);
+      navigateToSession(created);
+
+      if (action.kind === "after_turn" || !action.edit) {
+        setEditingMessage(null);
+        void chatStore
+          .getState()
+          .loadSession(created.id)
+          .then(() => sessionsQuery.refetch())
+          .catch(() => undefined);
+        return;
+      }
+
+      const edit = action.edit;
+      setEditingMessage(null);
+      try {
+        await chatStore.getState().loadSession(created.id);
+      } catch {
+        // Keep the persisted branch even if history replay reported a transient error.
+      }
+      let accepted = false;
+      let editError: string | null = null;
+      try {
+        await chatStore.getState().sendMessage({
+          oraSessionId: created.id,
+          text: edit.text,
+          images: edit.images,
+          onPromptAccepted: () => {
+            accepted = true;
+          },
+        });
+      } catch (error) {
+        editError = describeChatError(error, t);
+      } finally {
+        await sessionsQuery.refetch().catch(() => undefined);
+      }
+      if (!accepted) {
+        await rollbackPreAcceptEdit(
+          action.session,
+          edit,
+          action.cutoffSeq,
+          created.id,
+          editError ?? t("chat.branch.editCancelledHint"),
+        );
+      }
+    } catch (error) {
+      const message = describeChatError(error, t);
+      if (action.edit) {
+        setEditingMessage({
+          sessionId: action.session.id,
+          turnId: action.edit.turnId,
+          userMessageSeq: action.cutoffSeq,
+          original: action.edit.original,
+          text: action.edit.text,
+          images: action.edit.images,
+          error: message,
+          submitting: false,
+        });
+      } else {
+        toast.error(message);
+      }
+    } finally {
+      setBranchBusy(false);
+    }
+  };
+
+  const handleBranchAfterTurn = async (turn: ChatTurn) => {
+    if (!session || turn.turnEndedSeq === undefined || branchBusy) return;
+    const cutoffSeq = turn.turnEndedSeq + 1;
+    const forkFromSeq = resolveForkAnchor(session, [], cutoffSeq, "after_turn");
+    setBranchBusy(true);
+    try {
+      const risk = await checkBranchRiskSafely(session.id, cutoffSeq);
+      if (risk.requiresConfirmation) {
+        setPendingBranchAction({
+          kind: "after_turn",
+          session,
+          forkFromSeq,
+          cutoffSeq,
+          risk,
+        });
+        return;
+      }
+      await executeBranchAction({
+        kind: "after_turn",
+        session,
+        forkFromSeq,
+        cutoffSeq,
+        risk,
+      });
+    } finally {
+      setBranchBusy(false);
+    }
+  };
+
+  const handleSubmitEdit = async (
+    text: string,
+    images: acp.ImageContent[],
+  ) => {
+    if (!session || !editingMessage || branchBusy) return;
+    if (editingMessage.sessionId !== session.id) return;
+    const edit = {
+      turnId: editingMessage.turnId,
+      original: editingMessage.original,
+      text,
+      images,
+    };
+    const cutoffSeq = editingMessage.userMessageSeq;
+    const forkFromSeq = resolveForkAnchor(
+      session,
+      chatStore.getState().conversations[session.id]?.turns ?? [],
+      cutoffSeq,
+      "edit",
+    );
+    setEditingMessage((current) =>
+      current
+        ? { ...current, text, images, submitting: true, error: null }
+        : current,
+    );
+    setBranchBusy(true);
+    try {
+      const risk = await checkBranchRiskSafely(session.id, cutoffSeq);
+      if (risk.requiresConfirmation) {
+        setPendingBranchAction({
+          kind: "edit",
+          session,
+          forkFromSeq,
+          cutoffSeq,
+          risk,
+          edit,
+        });
+        setEditingMessage((current) =>
+          current ? { ...current, submitting: false } : current,
+        );
+        return;
+      }
+      await executeBranchAction({
+        kind: "edit",
+        session,
+        forkFromSeq,
+        cutoffSeq,
+        risk,
+        edit,
+      });
+    } finally {
+      setBranchBusy(false);
+    }
+  };
+
+  const handleStartEdit = (turn: ChatTurn) => {
+    if (!session || branchBusy || turn.userMessageSeq === undefined) return;
+    setEditingMessage({
+      sessionId: session.id,
+      turnId: turn.id,
+      userMessageSeq: turn.userMessageSeq,
+      original: turn.userMessage,
+      text: turn.userMessage.content,
+      images: extractUserImages(turn.userMessage),
+      error: null,
+      submitting: false,
+    });
+  };
+
   // Scheduled Task definition management owns the main pane while it is open.
   if (scheduledTasksOpen) {
     return <ScheduledTaskManager />;
@@ -842,8 +1157,59 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
                   .catch(() => undefined);
               }
             }}
+            sessions={sessions}
+            onSelectSession={handleSelectBranchSession}
+            branchWarnings={
+              session ? branchWarningsBySession[session.id] : undefined
+            }
+            onDismissBranchWarnings={() => {
+              if (!session) return;
+              setBranchWarningsBySession((current) => {
+                if (!(session.id in current)) return current;
+                const next = { ...current };
+                delete next[session.id];
+                return next;
+              });
+            }}
+            editingTurnId={
+              editingMessage && session && editingMessage.sessionId === session.id
+                ? editingMessage.turnId
+                : null
+            }
+            editingInitialText={
+              editingMessage && session && editingMessage.sessionId === session.id
+                ? editingMessage.text
+                : undefined
+            }
+            editingInitialImages={
+              editingMessage && session && editingMessage.sessionId === session.id
+                ? editingMessage.images
+                : undefined
+            }
+            editingError={
+              editingMessage && session && editingMessage.sessionId === session.id
+                ? editingMessage.error
+                : null
+            }
+            editingDisabled={
+              branchBusy || (editingMessage?.submitting ?? false)
+            }
+            onStartEdit={session ? handleStartEdit : undefined}
+            onCancelEdit={() => setEditingMessage(null)}
+            onSubmitEdit={(text, images) => void handleSubmitEdit(text, images)}
+            onBranchAfterTurn={(turn) => void handleBranchAfterTurn(turn)}
           />
         </WorkspaceReviewLayout>
+        <BranchRiskDialog
+          open={pendingBranchAction !== null}
+          risk={pendingBranchAction?.risk ?? null}
+          onConfirm={() => {
+            const action = pendingBranchAction;
+            setPendingBranchAction(null);
+            if (action) void executeBranchAction(action);
+          }}
+          onCancel={() => setPendingBranchAction(null)}
+        />
       </main>
     );
   }

@@ -117,6 +117,10 @@ export interface ChatTurn {
   responseStartedAt?: number;
   durationMs?: number;
   retry?: ChatTurnRetry;
+  /** Stable history seq of the first record of this turn's user message, when recorded. */
+  userMessageSeq?: number;
+  /** Stable history seq of the TurnEnded record closing this turn, when recorded. */
+  turnEndedSeq?: number;
 }
 
 /**
