@@ -381,24 +381,32 @@ where
                 Ok(propagation) => propagation,
                 Err(error) => {
                     // If the frozen graph cannot prove a local failure policy, fail the whole run
-                    // and every unfinished node closed so no `Running` container or `Pending`
-                    // interactive member is left stranded (ADR D2.1).
+                    // closed while keeping attempt-specific evidence on the triggering node.
                     ora_logging::ora_warn!(%error, %node_run_id, "could not resolve failure propagation");
-                    let transition = self.repository.fail_run(run_id, &failure, now)?;
+                    if node_run.status != WorkflowNodeStatus::Running {
+                        return Ok(());
+                    }
+                    let transition = self.repository.fail_run_from_node(
+                        run_id,
+                        node_run_id,
+                        &failure,
+                        now,
+                    )?;
                     if transition == RunTransition::Ended {
                         self.run_events.publish_run_invalidated(run_id);
-                    }
-                    self.report_run_end(
-                        transition,
-                        WorkflowRunEnded {
-                            run_id: run_id.clone(),
-                            finished_at: now,
-                            outcome: WorkflowRunEndOutcome::Failed {
-                                failed: Some(ending(&node_run)),
+                        self.report_run_end(
+                            transition,
+                            WorkflowRunEnded {
+                                run_id: run_id.clone(),
+                                finished_at: now,
+                                outcome: WorkflowRunEndOutcome::Failed {
+                                    failed: Some(ending(&node_run)),
+                                },
                             },
-                        },
-                    );
-                    return Ok(());
+                        );
+                        return Ok(());
+                    }
+                    FailurePropagation::Run
                 }
             }
         };
