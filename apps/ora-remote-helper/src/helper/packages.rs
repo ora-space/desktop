@@ -1,9 +1,11 @@
 //! Directories uploaded by content and shared by every connection of the account.
 //!
-//! `skills/<digest>` holds a complete package, `skills/<digest>.loaded` says by its modification
-//! time when it was last asked for, and `skills/.staging/<upload>` collects an upload.
+//! `skills/<name>-<digits>` holds a complete package, and `skills/<name>-<digits>.loaded` its whole
+//! digest. The modification time of that file says when the package was last asked for.
+//! `skills/.staging/<upload>` collects an upload.
 
 mod copy;
+mod directory;
 
 use crate::helper::cleaning::has_running_commands;
 use crate::helper::error::{invalid, io_failure, remote_path};
@@ -13,8 +15,8 @@ use crate::helper::locks::wait_for;
 use crate::helper::private_directory::create;
 use ora_remote_protocol::limits::UPLOAD_CHUNK_MAX_BYTES;
 use ora_remote_protocol::{
-    Empty, ErrorCode, OpenPackageReply, PackageManifest, PackageReady, RemoteError, Sha256Digest,
-    UploadChunk, UploadId,
+    Empty, ErrorCode, OpenPackage, OpenPackageReply, PackageManifest, PackageReady, RemoteError,
+    Sha256Digest, UploadChunk, UploadId,
 };
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -26,6 +28,7 @@ use std::time::{Duration, SystemTime};
 
 const DIRECTORY: &str = "skills";
 const STAGING: &str = ".staging";
+const MARKER: &str = ".loaded";
 /// Verifying a package of the usual size takes well under a second.
 const LOCK_PATIENCE: Duration = Duration::from_secs(10);
 
@@ -42,6 +45,7 @@ struct Uploads {
 }
 
 struct Upload {
+    name: String,
     manifest: PackageManifest,
     directory: PathBuf,
     /// Bytes received so far, per file of the manifest.
@@ -57,15 +61,17 @@ impl Packages {
     }
 
     /// Offers the complete copy, or starts an upload when there is none or it was modified.
-    pub fn open(&self, manifest: PackageManifest) -> Result<OpenPackageReply, RemoteError> {
+    pub fn open(&self, package: OpenPackage) -> Result<OpenPackageReply, RemoteError> {
+        let OpenPackage { name, manifest } = package;
         let digest = manifest.digest();
         let staging = self.directory.join(STAGING);
         create(&staging).map_err(|error| io_failure(staging.display(), &error))?;
         {
             let _lock = self.lock()?;
-            let directory = self.directory.join(digest.as_str());
+            let place = directory::of(&self.directory, &name, &digest);
+            let directory = self.directory.join(&place);
             if copy::is_intact(&directory, &manifest) {
-                self.mark_loaded(&digest)?;
+                self.mark_loaded(&place, &digest)?;
                 return Ok(OpenPackageReply::Ready(PackageReady {
                     directory: remote_path(&directory)?,
                 }));
@@ -91,6 +97,7 @@ impl Packages {
         uploads.open.insert(
             id.clone(),
             Upload {
+                name,
                 manifest,
                 directory,
                 received,
@@ -158,10 +165,11 @@ impl Packages {
             ));
         }
         let digest = upload.manifest.digest();
-        let directory = self.directory.join(digest.as_str());
-        let failed = |error: io::Error| io_failure(directory.display(), &error);
         let _lock = self.lock()?;
-        self.mark_loaded(&digest)?;
+        let place = directory::of(&self.directory, &upload.name, &digest);
+        let directory = self.directory.join(&place);
+        let failed = |error: io::Error| io_failure(directory.display(), &error);
+        self.mark_loaded(&place, &digest)?;
         if copy::is_intact(&directory, &upload.manifest) {
             // Another connection was faster. Programs may already use its copy.
             fs::remove_dir_all(&upload.directory).map_err(failed)?;
@@ -193,11 +201,10 @@ impl Packages {
                 let _ = fs::remove_dir_all(&upload);
             }
         }
-        for directory in names(&self.directory) {
-            let marker = directory.with_extension("loaded");
-            let name = directory.file_name().unwrap_or_default().to_string_lossy();
-            if Sha256Digest::parse(name).is_err()
-                || !is_older(&marker, limits.unused_package_ms)
+        for place in directory::stored(&self.directory) {
+            let directory = self.directory.join(&place);
+            let marker = self.directory.join(directory::marker(&place));
+            if !is_older(&marker, limits.unused_package_ms)
                 || has_running_commands(private_directory)
             {
                 continue;
@@ -210,7 +217,9 @@ impl Packages {
                     .directory
                     .join(STAGING)
                     .join(format!("unused-{}", std::process::id()));
-                if fs::rename(&directory, &removed).is_ok() {
+                let is_gone = fs::symlink_metadata(&directory).is_err();
+                // The marker stays with a directory that cannot be moved, for the next time.
+                if is_gone || fs::rename(&directory, &removed).is_ok() {
                     let _ = fs::remove_file(&marker);
                     let _ = fs::remove_dir_all(&removed);
                 }
@@ -218,16 +227,20 @@ impl Packages {
         }
     }
 
-    /// Records the use, so that the copy is not cleaned up.
-    fn mark_loaded(&self, digest: &Sha256Digest) -> Result<(), RemoteError> {
-        let path = self.directory.join(format!("{}.loaded", digest.as_str()));
+    /// Records whose the directory is and that it was used, so that it is not cleaned up.
+    fn mark_loaded(&self, place: &str, digest: &Sha256Digest) -> Result<(), RemoteError> {
+        let path = self.directory.join(directory::marker(place));
         OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
             .open(&path)
-            .and_then(|marker| marker.set_modified(SystemTime::now()))
+            .and_then(|mut marker| {
+                // The same digest every time, so nobody ever reads another one meanwhile.
+                marker.write_all(digest.as_str().as_bytes())?;
+                marker.set_modified(SystemTime::now())
+            })
             .map_err(|error| io_failure(path.display(), &error))
     }
 

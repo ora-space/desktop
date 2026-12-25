@@ -96,8 +96,12 @@ does not answer, the result is "unknown", never "keeps them".
 
 ## Uploaded directories
 
-`~/.ora-remote/skills/<digest>` holds one directory per content, shared by all connections of the
-account. An upload is collected in `skills/.staging` and renamed once every file matches the
+`~/.ora-remote/skills/<name>-<digits>` holds one directory per content, shared by all connections of
+the account. Agents have to repeat this path without a mistake, so it is short: the name of the skill,
+reduced to letters, digits, `_` and `-`, and the first 8 digits of the digest. The file
+`<name>-<digits>.loaded` beside it holds the whole digest, which alone identifies the content. If the
+short name is taken by another content, more digits are used. Directories of earlier versions, named by
+the whole digest, are not used any more and are removed like all others. An upload is collected in `skills/.staging` and renamed once every file matches the
 manifest. Every use verifies the copy again; a modified one is uploaded anew. A helper removes
 copies nobody loaded for 14 days when it starts, unless a command of the account is running.
 

@@ -88,6 +88,10 @@ impl From<PackageManifest> for Vec<PackageFile> {
 /// used as it is; files that programs added next to it do not count as a modification.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct OpenPackage {
+    /// What the package is called, which makes its directory recognizable. It says nothing about
+    /// the content, and a helper that does not know it yet does without.
+    #[serde(default)]
+    pub name: String,
     pub manifest: PackageManifest,
 }
 

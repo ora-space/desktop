@@ -30,6 +30,7 @@ pub fn package() -> TestResult<OpenPackage> {
         })
         .collect::<TestResult<Vec<_>>>()?;
     Ok(OpenPackage {
+        name: "Say ../it".to_owned(),
         manifest: PackageManifest::new(files)?,
     })
 }
@@ -87,6 +88,42 @@ fn a_package_is_uploaded_once_and_then_reused() -> TestResult {
         return Err(format!("uploaded again: {reused:?}").into());
     };
     assert_eq!(ready.directory.as_str(), directory.to_str().ok_or("path")?);
+    Ok(())
+}
+
+/// The path is short enough to be copied, and names of others never lead to their content.
+#[test]
+fn the_directory_has_a_short_name_of_its_own() -> TestResult {
+    let account = Account::new()?;
+    let helper = account.connect()?;
+    let directory = upload(&helper)?;
+    let digest = package()?.manifest.digest();
+    let short = format!("Say-it-{}", &digest.as_str()[..8]);
+    let name = |path: &std::path::Path| path.file_name().unwrap_or_default().to_owned();
+    assert_eq!(name(&directory), short.as_str());
+
+    // The same content is not uploaded again under another name.
+    let renamed = OpenPackage {
+        name: "other".to_owned(),
+        ..package()?
+    };
+    let OpenPackageReply::Ready(ready) = helper.call(&renamed)? else {
+        return Err("uploaded again".into());
+    };
+    assert_eq!(PathBuf::from(ready.directory.as_str()), directory);
+
+    // As if the first digits of another content were the same.
+    let marker = directory.with_extension("loaded");
+    fs::write(&marker, Sha256Digest::of(b"other").as_str())?;
+    fs::write(directory.join("SKILL.md"), "of the other")?;
+    let own = upload(&helper)?;
+    let longer = format!("Say-it-{}", &digest.as_str()[..16]);
+    assert_eq!(name(&own), longer.as_str());
+    assert_eq!(fs::read_to_string(own.join("SKILL.md"))?, FILES[0].1);
+    assert_eq!(
+        fs::read_to_string(directory.join("SKILL.md"))?,
+        "of the other"
+    );
     Ok(())
 }
 

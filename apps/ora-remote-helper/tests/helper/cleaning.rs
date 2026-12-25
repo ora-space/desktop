@@ -254,9 +254,16 @@ fn packages_nobody_loaded_are_removed_unless_a_command_runs() -> TestResult {
     cleaner.disconnect()?;
 
     age(&marker, 15)?;
+    // Earlier helpers named the directory by the whole digest and left the marker empty.
+    let earlier = directory.with_file_name(package()?.manifest.digest().as_str());
+    fs::create_dir(&earlier)?;
+    let earlier_marker = earlier.with_extension("loaded");
+    fs::write(&earlier_marker, "")?;
+    age(&earlier_marker, 15)?;
     let _cleaner = account.connect()?;
-    eventually("the package to be removed", || {
-        !directory.exists() && !marker.exists()
+    eventually("the packages to be removed", || {
+        let left = [&directory, &marker, &earlier, &earlier_marker];
+        left.into_iter().all(|path| !path.exists())
     })?;
     assert!(matches!(
         loading.call(&package()?)?,

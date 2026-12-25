@@ -108,7 +108,7 @@ impl Calls {
             }
             Call::EditFile(call) => encode::<EditFile>(self.operations.edit_file(&call)),
             Call::WriteFile(call) => encode::<WriteFile>(self.operations.write_file(&call)),
-            Call::OpenPackage(call) => encode::<OpenPackage>(self.packages.open(call.manifest)),
+            Call::OpenPackage(call) => encode::<OpenPackage>(self.packages.open(call)),
             Call::CommitPackage(call) => {
                 encode::<CommitPackage>(self.packages.commit(&call.upload))
             }
