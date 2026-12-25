@@ -1550,4 +1550,157 @@ describe("attention reminders", () => {
       presenter.dispose();
     }
   });
+
+  it("keeps candidate, output and verdict text out of workflow attention notifications", async () => {
+    const base = handlers();
+    const secret = "SECRET_CANDIDATE_VERDICT_TEXT";
+    const secretPayload = JSON.stringify({
+      completion: {
+        blockers: [{ kind: "task_verdict_failed" }],
+        taskVerdict: {
+          status: "failed",
+          reason: secret,
+          unmetCriteria: [`${secret}_CRITERION`],
+        },
+      },
+      blockedOutcome: { output: `${secret}_OUTPUT` },
+    });
+    const leakyHandlers: TestHandlers = {
+      ...base,
+      getWorkflowRun: async (request) => ({
+        ...(await base.getWorkflowRun!(request)),
+        nodes: [
+          {
+            ...row("nr-blocked", "root:run-1", "review", "agent", null),
+            status: "pending",
+            payload: secretPayload,
+            output: `${secret}_OUTPUT`,
+            error: `${secret}_ERROR`,
+          },
+        ],
+      }),
+    };
+    const fact: AttentionFact = {
+      key: "node_task_blocked:run-1:review:nr-blocked:turn2",
+      kind: "node_task_blocked",
+      target: {
+        kind: "workflow_node",
+        runId: "run-1",
+        nodeId: "review",
+        nodeRunId: "nr-blocked",
+      },
+    };
+    const reminder = (await remind(fact, leakyHandlers))!;
+    expect(reminder.title).toBe("Nightly release");
+    expect(reminder.body).toContain("Code review");
+    expect(reminder.body).not.toContain(secret);
+    expect(reminder.title).not.toContain(secret);
+
+    const system: unknown[] = [];
+    const inApp: unknown[] = [];
+    const presenter = new ReminderPresenter(
+      {
+        system: async (notification) => {
+          system.push(notification);
+        },
+        inApp: (notification) => {
+          inApp.push(notification);
+          return undefined;
+        },
+        dismiss: () => undefined,
+        onSystemActivated: () => () => undefined,
+      },
+      { isFocused: async () => false, onFocusChanged: () => () => undefined },
+      false,
+    );
+    try {
+      await presenter.present(reminder);
+      expect(JSON.stringify([...system, ...inApp])).not.toContain(secret);
+    } finally {
+      presenter.dispose();
+    }
+  });
+
+  it("opens a superseded while attempt reminder at the run overview instead of jumping to the newer round or attempt", async () => {
+    const base = handlers();
+    const graph = JSON.stringify({
+      nodes: [
+        ...JSON.parse(GRAPH).nodes,
+        {
+          id: "loop",
+          type: "workflow",
+          position: { x: 400, y: 0 },
+          data: { kind: "loop", title: "Fix loop", description: "" },
+        },
+        {
+          id: "fixer",
+          type: "workflow",
+          parentId: "loop",
+          position: { x: 80, y: 100 },
+          data: {
+            kind: "agent",
+            title: "Fixer",
+            description: "",
+            containerId: "loop",
+          },
+        },
+      ],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    const round = (index: number): WorkflowExecutionScope => ({
+      id: `round-${index}`,
+      runId: "run-1",
+      parentLoopNodeRunId: "node-run-loop",
+      roundIndex: index,
+      status: "running",
+      createdAt: 1n,
+      updatedAt: 1n,
+    });
+    const supersededHandlers: TestHandlers = {
+      ...base,
+      getWorkflowRun: async (request) => ({
+        ...(await base.getWorkflowRun!(request)),
+        scopes: [round(0), round(1)],
+        nodes: [
+          row("node-run-loop", "root:run-1", "loop", "loop"),
+          {
+            ...row("nr-fixer-r0", "round-0", "fixer", "agent"),
+            status: "succeeded",
+          },
+          {
+            ...row("nr-fixer-r1-new", "round-1", "fixer", "agent"),
+            status: "pending",
+          },
+        ],
+      }),
+      getWorkflowSnapshot: async () => ({
+        snapshot: {
+          id: "snapshot-1",
+          workflowId: "workflow-1",
+          version: "1",
+          graph,
+          createdAt: 1n,
+          updatedAt: null,
+        },
+      }),
+    };
+    const superseded: AttentionFact = {
+      key: "node_awaiting_input:run-1:fixer:nr-fixer-r1-old",
+      kind: "node_awaiting_input",
+      target: {
+        kind: "workflow_node",
+        runId: "run-1",
+        nodeId: "fixer",
+        nodeRunId: "nr-fixer-r1-old",
+      },
+    };
+    const reminder = (await remind(superseded, supersededHandlers))!;
+    expect(reminder.target).toBe("node:run-1:fixer:nr-fixer-r1-old");
+    await reminder.open(onlyClick);
+    expect(useRunNodeFocusStore.getState().request).toEqual({
+      runId: "run-1",
+      view: "overview",
+    });
+  });
 });

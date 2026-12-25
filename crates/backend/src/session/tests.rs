@@ -13,6 +13,8 @@ use tempfile::TempDir;
 
 #[path = "binding_tests.rs"]
 mod binding_tests;
+#[path = "scoped_interactive_turns_tests.rs"]
+mod scoped_interactive_turns_tests;
 
 struct Fixture {
     sessions: Arc<Sessions>,
