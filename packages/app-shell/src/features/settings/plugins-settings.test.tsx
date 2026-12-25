@@ -1531,10 +1531,42 @@ it("shows marketplace plugin download progress", async () => {
   expect(document.querySelector('[data-slot="progress"]')).toBeNull();
 });
 
+/** A locally newer installation is read-only in every marketplace surface. */
+it.each(["market", "manager", "detail"])(
+  "does not offer a downgrade in %s",
+  async (surface) => {
+    const user = userEvent.setup();
+    const { state, client, handlers } = clientWithWeather();
+    state.installedPlugins.push({ ...weatherInstalled(), version: "1.3.0" });
+    state.availablePlugins[0]!.updateStatus = "local_newer";
+    const update = vi.spyOn(handlers, "updatePlugin");
+    renderSettings(client);
+    if (surface === "manager") await openManagePlugins(user);
+    if (surface === "detail")
+      await user.click(await screen.findByText("Weather"));
+    const note = /1\.3\.0.*1\.2\.0/;
+    if (surface === "market") {
+      const card = await screen.findByRole("button", { description: note });
+      expect(card).toHaveAttribute("tabindex", "0");
+    } else {
+      expect(await screen.findByText(note)).toBeVisible();
+      if (surface === "detail")
+        expect(
+          screen.getByRole("button", { name: /卸载|Uninstall/ }),
+        ).toBeEnabled();
+    }
+    expect(
+      screen.queryByRole("button", { name: /^(更新|Update)$/ }),
+    ).toBeNull();
+    expect(update).not.toHaveBeenCalled();
+  },
+);
+
 /** Marketplace updates reuse the durable byte-progress presentation used by installs. */
 it("shows marketplace plugin update download progress", async () => {
   const user = userEvent.setup();
   const { state, client, handlers } = clientWithWeather();
+  state.availablePlugins[0]!.updateStatus = "update_available";
   state.installedPlugins.push({
     ...weatherInstalled(),
     version: "1.1.0",

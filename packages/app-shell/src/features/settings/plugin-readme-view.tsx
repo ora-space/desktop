@@ -122,6 +122,14 @@ export function PluginReadmeView({
               text={`${plugin.id} · ${plugin.version} · ${plugin.kind}`}
               className="mt-0.5 text-xs text-muted-foreground"
             />
+            {installed && plugin.updateStatus === "local_newer" && (
+              <span className="block text-xs text-muted-foreground">
+                {t("settings.plugins.localNewer", {
+                  installed: installed.version,
+                  market: plugin.version,
+                })}
+              </span>
+            )}
           </span>
         </span>
         <PluginDetailAction
@@ -260,7 +268,7 @@ function PluginDetailAction({
   const incompatible = plugin.compatibility === "incompatible";
   const isHook = plugin.kind === "hook";
   const hasUpdate =
-    installed !== undefined && plugin.version !== installed.version;
+    installed !== undefined && plugin.updateStatus === "update_available";
 
   const failInstall = (cause: unknown) => {
     showContractError(cause, t("settings.plugins.installFailed"));

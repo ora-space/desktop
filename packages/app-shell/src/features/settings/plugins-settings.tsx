@@ -172,9 +172,7 @@ export function PluginsSettings({
   /** Outcomes of the last import that carried workflow documents; absent for every other kind. */
   const [importReport, setImportReport] =
     useState<WorkflowImportReportInput | null>(null);
-  const [readmePlugin, setReadmePlugin] = useState<AvailablePlugin | null>(
-    null,
-  );
+  const [readmePluginId, setReadmePluginId] = useState<string | null>(null);
   const openSettingsAt = useUiStore((state) => state.openSettingsAt);
   const [uninstallingPack, setUninstallingPack] = useState<string | null>(null);
   const packInstallations = usePackInstallations();
@@ -443,7 +441,7 @@ export function PluginsSettings({
 
   const detailPlugin =
     (detailPluginId === null ? undefined : availableById.get(detailPluginId)) ??
-    readmePlugin;
+    (readmePluginId === null ? undefined : availableById.get(readmePluginId));
 
   if (detailPlugin !== null && detailPlugin !== undefined) {
     return (
@@ -452,18 +450,18 @@ export function PluginsSettings({
           plugin={detailPlugin}
           installed={installedById.get(detailPlugin.id)}
           onBack={() => {
-            setReadmePlugin(null);
+            setReadmePluginId(null);
             onDetailClose?.();
           }}
           onResolveDependency={(dependency, fix) => {
             // The marketplace list owns every destination the report links to, so the detail view
             // steps aside before the list moves to the requested plugin or configuration.
-            setReadmePlugin(null);
+            setReadmePluginId(null);
             onDetailClose?.();
             resolveImportDependency(dependency, fix);
           }}
           onOpenInstalledPlugin={(memberPluginId) => {
-            setReadmePlugin(null);
+            setReadmePluginId(null);
             onDetailClose?.();
             openInstalledPlugin(memberPluginId);
           }}
@@ -660,7 +658,7 @@ export function PluginsSettings({
                         key={plugin.id}
                         plugin={plugin}
                         installed={installedById.get(plugin.id)}
-                        onSelect={setReadmePlugin}
+                        onSelect={(listing) => setReadmePluginId(listing.id)}
                         onWorkflowReport={setImportReport}
                       />
                     ))}
@@ -886,7 +884,7 @@ function AvailablePluginCard({
   const conflictingOperation = usePluginOperationConflict(plugin.id, members);
   const install = useInstallPlugin(plugin.id, members);
   const update = useUpdatePlugin(plugin.id);
-  const hasUpdate = plugin.version !== installed?.version;
+  const hasUpdate = plugin.updateStatus === "update_available";
   const incompatible = plugin.compatibility === "incompatible";
   const isHook = plugin.kind === "hook";
   const [confirmAction, setConfirmAction] =
@@ -997,7 +995,7 @@ function AvailablePluginCard({
             onSelect(plugin);
           }
         }}
-        className="flex cursor-pointer items-center gap-3 rounded-lg border border-border p-3 outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
+        className="group/listing flex cursor-pointer items-center gap-3 rounded-lg border border-border p-3 outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
       >
         <PluginLogo logo={plugin.logo} />
         <span className="min-w-0 flex-1">
@@ -1008,7 +1006,7 @@ function AvailablePluginCard({
           {/* Two sources may publish look-alike cards; the origin tells them apart (ADR 20260831 D6). */}
           <span
             id={`marketplace-origin-${plugin.id}`}
-            className="mt-0.5 flex min-w-0"
+            className="mt-0.5 flex min-w-0 flex-col items-start"
           >
             <OriginTag
               origin={pluginOriginDisplay(
@@ -1016,6 +1014,14 @@ function AvailablePluginCard({
                 plugin.title || plugin.name,
               )}
             />
+            {installed && plugin.updateStatus === "local_newer" && (
+              <span className="sr-only text-xs text-muted-foreground group-hover/listing:not-sr-only group-focus-visible/listing:not-sr-only">
+                {t("settings.plugins.localNewer", {
+                  installed: installed.version,
+                  market: plugin.version,
+                })}
+              </span>
+            )}
           </span>
           {plugin.description !== "" && (
             <OverflowText

@@ -296,8 +296,7 @@ function InstalledPluginRow({
     update.isPending ||
     initialize.isPending ||
     retryImport.isPending;
-  const hasUpdate =
-    available !== undefined && available.version !== plugin.version;
+  const hasUpdate = available?.updateStatus === "update_available";
   const [uninstallOpen, setUninstallOpen] = useState(false);
   const [deleteData, setDeleteData] = useState(true);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -449,6 +448,14 @@ function InstalledPluginRow({
             ].join(" · ")}
             className="mt-0.5 text-[11px] text-muted-foreground/80"
           />
+          {available?.updateStatus === "local_newer" && (
+            <span className="block text-xs text-muted-foreground">
+              {t("settings.plugins.localNewer", {
+                installed: plugin.version,
+                market: available.version,
+              })}
+            </span>
+          )}
           {plugin.configuration.state === "available" &&
             plugin.configuration.completeness === "incomplete" && (
               <Badge variant="secondary" className="mt-1">

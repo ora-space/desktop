@@ -372,6 +372,8 @@ export const pluginTranslations = {
     "settings.plugins.importReportOpenInstalledCardFor":
       "查看 {{pluginId}} 的已安装卡片",
     "settings.plugins.importReportClose": "关闭",
+    "settings.plugins.localNewer":
+      "已安装版本（{{installed}}）高于市场版本（{{market}}）",
     "settings.plugins.updateSuccess": "插件已升级。",
     "settings.plugins.updateSuccessDocumentsNotImported":
       "插件已升级，但工作流未导入。",
@@ -945,6 +947,8 @@ export const pluginTranslations = {
     "settings.plugins.importReportOpenInstalledCardFor":
       "Open installed card for {{pluginId}}",
     "settings.plugins.importReportClose": "Close",
+    "settings.plugins.localNewer":
+      "The installed version ({{installed}}) is newer than the marketplace version ({{market}}).",
     "settings.plugins.updateSuccess": "Plugin updated.",
     "settings.plugins.updateSuccessDocumentsNotImported":
       "Plugin updated, but its workflows were not imported.",
