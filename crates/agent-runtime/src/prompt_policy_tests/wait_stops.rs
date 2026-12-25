@@ -221,10 +221,7 @@ fn cancel_session_prompt_during_the_watchdog_waits_filters_by_target_turn_id() {
             );
             fixture
                 .agent
-                .send(AgentInput::Finish(
-                    SESSION.to_string(),
-                    StopReason::EndTurn,
-                ))
+                .send(AgentInput::Finish(SESSION.to_string(), StopReason::EndTurn))
                 .unwrap();
             assert_eq!(
                 completion(&mut stream).await,
