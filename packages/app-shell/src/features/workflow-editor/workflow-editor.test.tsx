@@ -4956,7 +4956,22 @@ describe("WorkflowEditor", () => {
               },
             };
             return serializeWorkflowGraph({
-              nodes: [...parsed.nodes, loopNode, childNode],
+              nodes: [
+                ...parsed.nodes,
+                loopNode,
+                {
+                  id: "loop-entry",
+                  type: "workflow",
+                  parentId: "loop-1",
+                  position: { x: 40, y: 145 },
+                  data: {
+                    kind: "start",
+                    title: "Round start",
+                    containerId: "loop-1",
+                  },
+                },
+                childNode,
+              ],
               edges: [
                 ...parsed.edges,
                 {
@@ -4967,8 +4982,7 @@ describe("WorkflowEditor", () => {
                 },
                 {
                   id: "e-loop-refine",
-                  source: "loop-1",
-                  sourceHandle: "loop-entry",
+                  source: "loop-entry",
                   target: "refine-agent",
                   type: "workflow",
                 },
@@ -5012,9 +5026,25 @@ describe("WorkflowEditor", () => {
             }),
           }),
           expect.objectContaining({
+            id: "loop-entry",
+            parentId: "loop-1",
+            data: expect.objectContaining({
+              kind: "start",
+              containerId: "loop-1",
+            }),
+          }),
+          expect.objectContaining({
             id: "refine-agent",
             parentId: "loop-1",
             data: expect.objectContaining({ containerId: "loop-1" }),
+          }),
+        ]),
+      );
+      expect(saved.edges).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source: "loop-entry",
+            target: "refine-agent",
           }),
         ]),
       );

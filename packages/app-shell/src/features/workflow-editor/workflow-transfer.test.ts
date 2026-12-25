@@ -108,6 +108,17 @@ function withLoopContainer(
       loopConfig: LOOP_CONFIG,
     },
   };
+  const loopEntry = {
+    id: "loop-entry",
+    type: "workflow",
+    parentId: "loop-1",
+    position: { x: 40, y: 145 },
+    data: {
+      kind: "start",
+      title: "Round start",
+      containerId: "loop-1",
+    },
+  };
   const child = {
     ...agent,
     id: "refine-agent",
@@ -122,7 +133,7 @@ function withLoopContainer(
   };
   return {
     ...workflow,
-    nodes: [...workflow.nodes, loop, child] as unknown as ReturnType<
+    nodes: [...workflow.nodes, loop, loopEntry, child] as unknown as ReturnType<
       typeof createMockWorkflow
     >["nodes"],
     edges: [
@@ -135,8 +146,7 @@ function withLoopContainer(
       },
       {
         id: "e-loop-refine",
-        source: "loop-1",
-        sourceHandle: "loop-entry",
+        source: "loop-entry",
         target: "refine-agent",
         type: "workflow",
       },
@@ -943,9 +953,25 @@ describe("serializeWorkflowExport", () => {
           data: expect.objectContaining({ kind: "loop" }),
         }),
         expect.objectContaining({
+          id: "loop-entry",
+          parentId: "loop-1",
+          data: expect.objectContaining({
+            kind: "start",
+            containerId: "loop-1",
+          }),
+        }),
+        expect.objectContaining({
           id: "refine-agent",
           parentId: "loop-1",
           data: expect.objectContaining({ containerId: "loop-1" }),
+        }),
+      ]),
+    );
+    expect(document.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: "loop-entry",
+          target: "refine-agent",
         }),
       ]),
     );
@@ -979,12 +1005,28 @@ describe("serializeWorkflowExport", () => {
           data: expect.objectContaining({ kind: "loop" }),
         }),
         expect.objectContaining({
+          id: "loop-entry",
+          parentId: "loop-1",
+          data: expect.objectContaining({
+            kind: "start",
+            containerId: "loop-1",
+          }),
+        }),
+        expect.objectContaining({
           id: "refine-agent",
           parentId: "loop-1",
           data: expect.objectContaining({
             containerId: "loop-1",
             failureStrategy: "failBranch",
           }),
+        }),
+      ]),
+    );
+    expect(document.graph.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: "loop-entry",
+          target: "refine-agent",
         }),
       ]),
     );
