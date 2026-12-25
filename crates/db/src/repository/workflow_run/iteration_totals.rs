@@ -33,11 +33,22 @@ pub(crate) fn resolve(
         let Some(payload) = payload.as_ref() else {
             continue;
         };
-        let revised = crate::workflow_debug::revised_graph_at(
+        let revised = match crate::workflow_debug::revised_graph_at(
             connection,
             run.id.as_ref(),
             node_run.id.as_ref(),
-        )?;
+        ) {
+            Ok(revised) => revised,
+            Err(
+                crate::DatabaseError::WorkflowDebug(_)
+                | crate::DatabaseError::CorruptWorkflowRunState(_),
+            ) => {
+                // An unreadable revision graph leaves the effective total unknown instead of
+                // failing the whole run-detail read.
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let graph: &WorkflowGraph = match &revised {
             Some(graph) => graph,
             None => {
