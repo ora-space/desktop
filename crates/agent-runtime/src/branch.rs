@@ -479,7 +479,7 @@ fn read_parent_history(
                 ora_history::HistoryRecord::Meta(meta)
                     if meta.session_id == parent.id.as_ref()
                         && meta.workspace_id == parent.workspace_id.as_ref()
-                        && meta.schema_version == SCHEMA_VERSION
+                        && matches!(meta.schema_version, 1 | SCHEMA_VERSION)
             )
     });
     if !valid_meta {

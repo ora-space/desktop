@@ -738,6 +738,61 @@ fn branch_creation_rejects_parent_history_without_valid_meta() {
 }
 
 #[test]
+fn branch_creation_accepts_compatible_schema_one_parent_meta() {
+    run_case(async {
+        let (fixture, _script) = new_fixture().await;
+        let parent = seed_parent(
+            &fixture,
+            "schema-one-parent",
+            &[
+                HistoryLine::new(
+                    RECORDED_AT,
+                    0,
+                    HistoryRecord::Meta(SessionMeta {
+                        schema_version: 1,
+                        session_id: "schema-one-parent".to_string(),
+                        workspace_id: "workspace".to_string(),
+                        agent_ref: AgentRef::parse(AGENT).unwrap(),
+                        agent_session_id: "provider-parent".to_string(),
+                        cwd: fixture._directory.path().to_path_buf(),
+                    }),
+                ),
+                user_line(1, "question"),
+                assistant_line(2, "answer"),
+                turn_end_line(3),
+            ],
+        );
+        let created = fixture
+            .manager
+            .branch_session(BranchSessionRequest {
+                session_id: parent.id.to_string(),
+                fork_from_seq: 4,
+                cutoff_seq: 4,
+                fork_kind: SessionForkKind::AfterTurn,
+                replacement_prompt: None,
+                model: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        let child_history = ora_history::read_session_history(
+            &fixture.manager.inner.sessions_root,
+            created.id.as_ref(),
+        )
+        .unwrap();
+        assert!(matches!(
+            child_history.lines.first().map(|line| &line.record),
+            Some(HistoryRecord::Meta(meta))
+                if meta.schema_version == SCHEMA_VERSION
+                    && meta.session_id == created.id
+                    && meta.workspace_id == "workspace"
+        ));
+
+        fixture.shutdown().await;
+    });
+}
+
+#[test]
 fn branch_handoff_carries_across_restart_switch_and_no_output_failures() {
     run_case(async {
         let (fixture, script) = new_fixture().await;
