@@ -10,7 +10,8 @@ use super::recovery::{stable_waiting_nodes, sweep_one_run};
 use super::retry_tests::{Harness, agent, graph, retry};
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
-    NodeFailure, NodeFailureKind, SessionRepository, WorkflowGraph, WorkflowRunEngineRepository,
+    FileChange, HandoffRecord, HandoffSections, HandoffStatus, NodeFailure, NodeFailureKind,
+    SessionRepository, WorkflowGraph, WorkflowRunEngineRepository,
 };
 use ora_db::SqliteSessionRepository;
 use ora_domain::{
@@ -286,6 +287,283 @@ fn foreach_interactive_position_guard_cancel_on_sibling_failure_and_stop_admissi
         )
         .is_err(),
         "cancelled attempt must no longer admit human stop"
+    );
+}
+
+/// V19 (#2497): an unparseable frozen graph fails the run closed during an online sibling
+/// failure, leaving no Running container or Pending interactive member behind.
+#[test]
+fn corrupt_frozen_graph_sibling_failure_fails_closed_online() {
+    let h = start_scoped_interactive(false, true, true);
+    let repo = h.repository();
+    let worker = h.running("worker");
+    let sibling = h.running("sibling");
+    let container = h.running("container");
+    bind_session(
+        &h,
+        &worker.id,
+        "sess-foreach-corrupt-online",
+        SessionHostCapabilities::WorkflowCompletion
+            .union(SessionHostCapabilities::WorkflowTaskVerdict),
+    );
+    let worker_handoff = HandoffRecord {
+        status: HandoffStatus::Submitted,
+        agent_cli: "c".into(),
+        attempt: 1,
+        attempt_id: "worker-attempt".into(),
+        storage: None,
+        chars: None,
+        sections: Some(HandoffSections {
+            decisions: "worker-decisions".into(),
+            verified: "worker-verified".into(),
+            dead_ends: "worker-dead-ends".into(),
+            assumptions: "worker-assumptions".into(),
+        }),
+        spill_path: None,
+        variable_value: Some("worker-handoff".into()),
+        excluded_reason: None,
+    };
+    let worker_file_changes = json!([{"path": "worker.rs", "additions": 2, "deletions": 0}]);
+    let worker_output = json!({"worker": "output"}).to_string();
+    let mut park = interactive_park_snapshot();
+    park["handoff"] = serde_json::to_value(&worker_handoff).unwrap();
+    park["file_changes"] = worker_file_changes.clone();
+    repo.park_node_run(&worker.id, &park, 200).unwrap();
+    let snapshot_id = repo
+        .find_execution_context(&h.run_id)
+        .unwrap()
+        .unwrap()
+        .run
+        .snapshot_id
+        .to_string();
+    let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE workflow_node_runs SET output = ?1 WHERE id = ?2",
+        rusqlite::params![worker_output, worker.id.as_ref()],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE workflow_snapshots SET graph = '{not-valid-json' WHERE id = ?1",
+        rusqlite::params![snapshot_id],
+    )
+    .unwrap();
+
+    let sibling_handoff = HandoffRecord {
+        status: HandoffStatus::Submitted,
+        agent_cli: "c".into(),
+        attempt: 1,
+        attempt_id: "sibling-attempt".into(),
+        storage: None,
+        chars: None,
+        sections: Some(HandoffSections {
+            decisions: "sibling-decisions".into(),
+            verified: "sibling-verified".into(),
+            dead_ends: "sibling-dead-ends".into(),
+            assumptions: "sibling-assumptions".into(),
+        }),
+        spill_path: None,
+        variable_value: Some("sibling-handoff".into()),
+        excluded_reason: None,
+    };
+    let sibling_output = json!({"sibling": "output"}).to_string();
+    let mut failure = NodeFailure::new(NodeFailureKind::Session, "boom");
+    failure.output = Some(sibling_output.clone());
+    failure.file_changes = vec![FileChange {
+        path: "sibling.rs".into(),
+        additions: 3,
+        deletions: 1,
+    }];
+    failure.file_changes_status = Some("recorded".into());
+    failure.handoff = Some(sibling_handoff.clone());
+    h.engine.fail_node(&h.run_id, &sibling.id, failure).unwrap();
+
+    assert_eq!(
+        repo.find_execution_context(&h.run_id)
+            .unwrap()
+            .unwrap()
+            .run
+            .status,
+        WorkflowRunStatus::Failed
+    );
+    let rows = repo.list_node_runs(&h.run_id).unwrap();
+    assert!(
+        !rows.iter().any(|row| matches!(
+            row.status,
+            WorkflowNodeStatus::Pending | WorkflowNodeStatus::Running
+        )),
+        "corrupt frozen graph online failure must leave no Running/Pending rows: {rows:?}"
+    );
+    assert_eq!(
+        repo.find_node_run_by_id(&container.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        WorkflowNodeStatus::Failed
+    );
+    let worker_after = repo.find_node_run_by_id(&worker.id).unwrap().unwrap();
+    assert_eq!(worker_after.status, WorkflowNodeStatus::Failed);
+    let worker_payload: Value =
+        serde_json::from_str(worker_after.payload.as_deref().unwrap()).unwrap();
+    assert_eq!(worker_payload["completion"].is_object(), true);
+    assert_eq!(worker_payload["handoff"]["status"], "submitted");
+    assert_eq!(worker_payload["handoff"]["attemptId"], "worker-attempt");
+    assert_eq!(
+        worker_payload["handoff"]["sections"]["decisions"],
+        "worker-decisions"
+    );
+    assert_eq!(worker_payload["handoff"]["variableValue"], "worker-handoff");
+    assert_eq!(worker_payload["file_changes"], worker_file_changes);
+    assert_eq!(worker_after.output.as_deref(), Some(worker_output.as_str()));
+
+    let sibling_after = repo.find_node_run_by_id(&sibling.id).unwrap().unwrap();
+    assert_eq!(sibling_after.status, WorkflowNodeStatus::Failed);
+    let sibling_payload: Value =
+        serde_json::from_str(sibling_after.payload.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        sibling_payload["handoff"],
+        serde_json::to_value(&sibling_handoff).unwrap()
+    );
+    assert_eq!(
+        sibling_payload["file_changes"],
+        json!([{"path": "sibling.rs", "additions": 3, "deletions": 1}])
+    );
+    assert_eq!(
+        sibling_after.output.as_deref(),
+        Some(sibling_output.as_str())
+    );
+}
+
+/// V19 (#2497): corrupt frozen graph late failure callbacks keep existing Running guards and
+/// never rewrite an already-terminal run.
+#[test]
+fn corrupt_frozen_graph_late_failure_keeps_running_guards() {
+    // P2-1: a late failure callback for an already-succeeded member must be ignored.
+    let h = start_scoped_interactive(false, true, true);
+    let repo = h.repository();
+    let worker = h.running("worker");
+    let sibling = h.running("sibling");
+    bind_session(
+        &h,
+        &worker.id,
+        "sess-foreach-late-guard",
+        SessionHostCapabilities::WorkflowCompletion
+            .union(SessionHostCapabilities::WorkflowTaskVerdict),
+    );
+    repo.park_node_run(&worker.id, &interactive_park_snapshot(), 200)
+        .unwrap();
+    let snapshot_id = repo
+        .find_execution_context(&h.run_id)
+        .unwrap()
+        .unwrap()
+        .run
+        .snapshot_id
+        .to_string();
+    let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE workflow_node_runs SET status = ?1 WHERE id = ?2",
+        rusqlite::params![
+            WorkflowNodeStatus::Succeeded.database_value(),
+            sibling.id.as_ref()
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE workflow_snapshots SET graph = '{not-valid-json' WHERE id = ?1",
+        rusqlite::params![snapshot_id],
+    )
+    .unwrap();
+    h.engine
+        .fail_node(
+            &h.run_id,
+            &sibling.id,
+            NodeFailure::new(NodeFailureKind::Session, "late"),
+        )
+        .unwrap();
+    assert_eq!(
+        repo.find_execution_context(&h.run_id)
+            .unwrap()
+            .unwrap()
+            .run
+            .status,
+        WorkflowRunStatus::Running,
+        "late failure for a non-Running attempt must not end the run"
+    );
+    assert_eq!(
+        repo.find_node_run_by_id(&sibling.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        WorkflowNodeStatus::Succeeded
+    );
+    assert_eq!(
+        repo.find_node_run_by_id(&worker.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        WorkflowNodeStatus::Pending
+    );
+
+    // P2-2: when the run already ended elsewhere, closing from an unreadable graph still settles
+    // the triggering Running node without rewriting the run's existing terminal reason.
+    let h_failed = start_scoped_interactive(false, true, true);
+    let repo_failed = h_failed.repository();
+    let worker_failed = h_failed.running("worker");
+    let sibling_failed = h_failed.running("sibling");
+    bind_session(
+        &h_failed,
+        &worker_failed.id,
+        "sess-foreach-already-failed",
+        SessionHostCapabilities::WorkflowCompletion
+            .union(SessionHostCapabilities::WorkflowTaskVerdict),
+    );
+    repo_failed
+        .park_node_run(&worker_failed.id, &interactive_park_snapshot(), 200)
+        .unwrap();
+    let snapshot_id = repo_failed
+        .find_execution_context(&h_failed.run_id)
+        .unwrap()
+        .unwrap()
+        .run
+        .snapshot_id
+        .to_string();
+    let db = rusqlite::Connection::open(h_failed.temp.path().join("repository.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE workflow_runs SET run_status = ?1, error = ?2, finished_at = 150 WHERE id = ?3",
+        rusqlite::params![
+            WorkflowRunStatus::Failed.database_value(),
+            "root-failed",
+            h_failed.run_id.as_ref()
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE workflow_snapshots SET graph = '{not-valid-json' WHERE id = ?1",
+        rusqlite::params![snapshot_id],
+    )
+    .unwrap();
+    h_failed
+        .engine
+        .fail_node(
+            &h_failed.run_id,
+            &sibling_failed.id,
+            NodeFailure::new(NodeFailureKind::Session, "late"),
+        )
+        .unwrap();
+    let run_after = repo_failed
+        .find_execution_context(&h_failed.run_id)
+        .unwrap()
+        .unwrap()
+        .run;
+    assert_eq!(run_after.status, WorkflowRunStatus::Failed);
+    assert_eq!(run_after.error.as_deref(), Some("root-failed"));
+    assert_eq!(
+        repo_failed
+            .find_node_run_by_id(&sibling_failed.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        WorkflowNodeStatus::Failed,
+        "the triggering Running node must still settle when the run already ended"
     );
 }
 

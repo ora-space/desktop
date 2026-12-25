@@ -679,6 +679,16 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         finish::fail_run(&self.pool, run_id, failure, now)
     }
 
+    fn fail_run_from_node(
+        &self,
+        run_id: &WorkflowRunId,
+        trigger_node_run_id: &WorkflowNodeRunId,
+        failure: &NodeFailure,
+        now: i64,
+    ) -> Result<RunTransition, RepositoryError> {
+        finish::fail_run_from_node(&self.pool, run_id, trigger_node_run_id, failure, now)
+    }
+
     fn cancel_run(
         &self,
         run_id: &WorkflowRunId,

@@ -734,6 +734,19 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
         Ok(RunTransition::Unchanged)
     }
 
+    /// Fails an active run from a failed node when local failure propagation cannot be resolved.
+    /// Attempt-specific evidence lands only on `trigger_node_run_id`; other unfinished rows
+    /// record the run-level failure reason while preserving their own output and payload evidence.
+    fn fail_run_from_node(
+        &self,
+        run_id: &WorkflowRunId,
+        _trigger_node_run_id: &WorkflowNodeRunId,
+        failure: &NodeFailure,
+        now: i64,
+    ) -> Result<RunTransition, RepositoryError> {
+        self.fail_run(run_id, failure, now)
+    }
+
     /// Cancels a running run: the run and its non-terminal node runs become `Cancelled` and
     /// `current_nodes` is cleared.
     fn cancel_run(

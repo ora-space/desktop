@@ -52,6 +52,54 @@ pub(super) fn persist_failed_node_run(
     current_payload: Option<&str>,
     now: i64,
 ) -> Result<(), crate::DatabaseError> {
+    persist_failed_node_run_with_evidence(
+        transaction,
+        node_run_id,
+        run_id,
+        node_id,
+        failure,
+        current_payload,
+        now,
+        false,
+    )
+}
+
+/// Marks one non-trigger node-run `Failed` with the run-level failure detail while preserving
+/// its own output, file changes, handoff, and completion evidence.
+pub(super) fn persist_failed_node_run_preserving_evidence(
+    transaction: &Transaction<'_>,
+    node_run_id: &str,
+    run_id: &str,
+    node_id: &str,
+    failure: &NodeFailure,
+    current_payload: Option<&str>,
+    now: i64,
+) -> Result<(), crate::DatabaseError> {
+    persist_failed_node_run_with_evidence(
+        transaction,
+        node_run_id,
+        run_id,
+        node_id,
+        failure,
+        current_payload,
+        now,
+        true,
+    )
+}
+
+/// Shared failure persistence; `preserve_evidence` keeps each row's own output and evidence
+/// fields while recording only the run-level failure detail.
+#[allow(clippy::too_many_arguments)]
+fn persist_failed_node_run_with_evidence(
+    transaction: &Transaction<'_>,
+    node_run_id: &str,
+    run_id: &str,
+    node_id: &str,
+    failure: &NodeFailure,
+    current_payload: Option<&str>,
+    now: i64,
+    preserve_evidence: bool,
+) -> Result<(), crate::DatabaseError> {
     // `injects_previous_failure` must say what a later attempt will actually be told, and a run
     // created with `injectLastFailure` off tells it nothing. Payloads without the key (older
     // runs) inject, matching `WorkflowRunPayload`'s default.
@@ -68,17 +116,18 @@ pub(super) fn persist_failed_node_run(
         )?;
     let attempt = deleted_attempt_count(transaction, run_id, node_id, iteration, &scope_id)?
         .saturating_add(1);
-    let submitted_handoff = failure.handoff.as_ref().is_some_and(|record| {
-        record.status == HandoffStatus::Submitted && record.sections.is_some()
-    }) || current_payload
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .and_then(|payload| payload.get("handoff").cloned())
-        .is_some_and(|handoff| {
-            handoff.get("status").and_then(serde_json::Value::as_str) == Some("submitted")
-                && handoff
-                    .get("sections")
-                    .is_some_and(serde_json::Value::is_object)
-        });
+    let submitted_handoff = !preserve_evidence
+        && (failure.handoff.as_ref().is_some_and(|record| {
+            record.status == HandoffStatus::Submitted && record.sections.is_some()
+        }) || current_payload
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|payload| payload.get("handoff").cloned())
+            .is_some_and(|handoff| {
+                handoff.get("status").and_then(serde_json::Value::as_str) == Some("submitted")
+                    && handoff
+                        .get("sections")
+                        .is_some_and(serde_json::Value::is_object)
+            }));
     let detail = NodeFailureDetail {
         kind: failure.kind,
         message: failure.message.clone(),
@@ -86,46 +135,64 @@ pub(super) fn persist_failed_node_run(
         attempt,
         resumable: failure.kind.resumable(),
         injects_previous_failure: run_injects_failures
+            && !preserve_evidence
             && (failure.kind.inject_into_prompt() || submitted_handoff),
         auto_retryable: Some(failure.kind.auto_retry()),
         recorded_at: now,
     };
     let mut keys = vec![("error_detail", serde_json::to_value(detail)?)];
-    if !failure.file_changes.is_empty() {
-        keys.push(("file_changes", file_changes_json(&failure.file_changes)));
-    }
-    if let Some(handoff) = &failure.handoff {
-        keys.push(("handoff", serde_json::to_value(handoff)?));
-    }
-    if let Some(status) = &failure.file_changes_status {
-        keys.push(("file_changes_status", serde_json::json!(status)));
-    }
-    if let Some(pool) = &failure.condition_input {
-        crate::workflow_debug::record_condition_pool(
-            transaction,
-            run_id,
-            node_run_id,
-            serde_json::to_value(pool)?,
-        )?;
-        // History uses the payload marker for evidence availability. The failed evaluation
-        // produced no branch, and the pool lives in the deduplicated evidence document.
-        keys.push(("debugCondition", serde_json::json!({})));
+    if !preserve_evidence {
+        if !failure.file_changes.is_empty() {
+            keys.push(("file_changes", file_changes_json(&failure.file_changes)));
+        }
+        if let Some(handoff) = &failure.handoff {
+            keys.push(("handoff", serde_json::to_value(handoff)?));
+        }
+        if let Some(status) = &failure.file_changes_status {
+            keys.push(("file_changes_status", serde_json::json!(status)));
+        }
+        if let Some(pool) = &failure.condition_input {
+            crate::workflow_debug::record_condition_pool(
+                transaction,
+                run_id,
+                node_run_id,
+                serde_json::to_value(pool)?,
+            )?;
+            // History uses the payload marker for evidence availability. The failed evaluation
+            // produced no branch, and the pool lives in the deduplicated evidence document.
+            keys.push(("debugCondition", serde_json::json!({})));
+        }
     }
     let payload = merge_payload_keys(current_payload, keys)?;
-    // A waiting attempt failed by the boot sweep is no longer waiting.
-    transaction.execute(
-        "UPDATE workflow_node_runs SET status = ?2, error = ?3, output = ?4, payload = json_remove(?5, ?7), finished_at = ?6, updated_at = ?6
-         WHERE id = ?1 AND is_deleted = 0",
-        params![
-            node_run_id,
-            WorkflowNodeStatus::Failed.database_value(),
-            &failure.message,
-            &failure.output,
-            payload,
-            now,
-            RETRY_WAIT_PATH,
-        ],
-    )?;
+    if preserve_evidence {
+        transaction.execute(
+            "UPDATE workflow_node_runs SET status = ?2, error = ?3, payload = json_remove(?4, ?6), finished_at = ?5, updated_at = ?5
+             WHERE id = ?1 AND is_deleted = 0",
+            params![
+                node_run_id,
+                WorkflowNodeStatus::Failed.database_value(),
+                &failure.message,
+                payload,
+                now,
+                RETRY_WAIT_PATH,
+            ],
+        )?;
+    } else {
+        // A waiting attempt failed by the boot sweep is no longer waiting.
+        transaction.execute(
+            "UPDATE workflow_node_runs SET status = ?2, error = ?3, output = ?4, payload = json_remove(?5, ?7), finished_at = ?6, updated_at = ?6
+             WHERE id = ?1 AND is_deleted = 0",
+            params![
+                node_run_id,
+                WorkflowNodeStatus::Failed.database_value(),
+                &failure.message,
+                &failure.output,
+                payload,
+                now,
+                RETRY_WAIT_PATH,
+            ],
+        )?;
+    }
     Ok(())
 }
 

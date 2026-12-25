@@ -1,9 +1,11 @@
 use super::current_nodes::current_nodes_to_state;
 use super::engine_repository_error_from_database;
-use super::failure_detail::persist_failed_node_run;
+use super::failure_detail::{persist_failed_node_run, persist_failed_node_run_preserving_evidence};
 use crate::repository::RepositoryPool;
 use ora_application::{NodeFailure, RepositoryError, RunTransition};
-use ora_domain::{WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus, WorkflowScopeStatus};
+use ora_domain::{
+    WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus, WorkflowScopeStatus,
+};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
 /// Finishes a run as succeeded with the given output.
@@ -42,6 +44,30 @@ pub(super) fn finish_run(
 pub(super) fn fail_run(
     pool: &RepositoryPool,
     run_id: &WorkflowRunId,
+    failure: &NodeFailure,
+    now: i64,
+) -> Result<RunTransition, RepositoryError> {
+    fail_run_with_trigger(pool, run_id, None, failure, now)
+}
+
+/// Fails an active run from a specific failed node when local failure propagation cannot be
+/// resolved. Attempt-specific evidence lands only on `trigger_node_run_id`, while other
+/// unfinished rows record the run-level failure reason and preserve their own output and payload
+/// evidence.
+pub(super) fn fail_run_from_node(
+    pool: &RepositoryPool,
+    run_id: &WorkflowRunId,
+    trigger_node_run_id: &WorkflowNodeRunId,
+    failure: &NodeFailure,
+    now: i64,
+) -> Result<RunTransition, RepositoryError> {
+    fail_run_with_trigger(pool, run_id, Some(trigger_node_run_id), failure, now)
+}
+
+fn fail_run_with_trigger(
+    pool: &RepositoryPool,
+    run_id: &WorkflowRunId,
+    trigger_node_run_id: Option<&WorkflowNodeRunId>,
     failure: &NodeFailure,
     now: i64,
 ) -> Result<RunTransition, RepositoryError> {
@@ -84,15 +110,27 @@ pub(super) fn fail_run(
                 rows.collect::<Result<Vec<_>, _>>()?
             };
             for (id, node_id, payload) in non_terminal_nodes {
-                persist_failed_node_run(
-                    &transaction,
-                    &id,
-                    run_id.as_ref(),
-                    &node_id,
-                    failure,
-                    payload.as_deref(),
-                    now,
-                )?;
+                if trigger_node_run_id.is_some_and(|trigger| trigger.as_ref() != id.as_str()) {
+                    persist_failed_node_run_preserving_evidence(
+                        &transaction,
+                        &id,
+                        run_id.as_ref(),
+                        &node_id,
+                        failure,
+                        payload.as_deref(),
+                        now,
+                    )?;
+                } else {
+                    persist_failed_node_run(
+                        &transaction,
+                        &id,
+                        run_id.as_ref(),
+                        &node_id,
+                        failure,
+                        payload.as_deref(),
+                        now,
+                    )?;
+                }
             }
             transaction.execute(
                 "UPDATE workflow_execution_scopes SET status = ?2, updated_at = ?3

@@ -377,12 +377,38 @@ where
         } else if failure.kind == super::failure::NodeFailureKind::ScriptOriginBlocked {
             FailurePropagation::Run
         } else {
-            self.failure_propagation(run_id, &node_run).unwrap_or_else(|error| {
-                // If the graph cannot prove a local failure policy, the attempt still needs a
-                // durable terminal outcome. Failing the run cannot accidentally advance a region.
-                ora_logging::ora_warn!(%error, %node_run_id, "could not resolve failure propagation");
-                FailurePropagation::Run
-            })
+            match self.failure_propagation(run_id, &node_run) {
+                Ok(propagation) => propagation,
+                Err(error) => {
+                    // If the frozen graph cannot prove a local failure policy, fail the whole run
+                    // closed while keeping attempt-specific evidence on the triggering node.
+                    ora_logging::ora_warn!(%error, %node_run_id, "could not resolve failure propagation");
+                    if node_run.status != WorkflowNodeStatus::Running {
+                        return Ok(());
+                    }
+                    let transition = self.repository.fail_run_from_node(
+                        run_id,
+                        node_run_id,
+                        &failure,
+                        now,
+                    )?;
+                    if transition == RunTransition::Ended {
+                        self.run_events.publish_run_invalidated(run_id);
+                        self.report_run_end(
+                            transition,
+                            WorkflowRunEnded {
+                                run_id: run_id.clone(),
+                                finished_at: now,
+                                outcome: WorkflowRunEndOutcome::Failed {
+                                    failed: Some(ending(&node_run)),
+                                },
+                            },
+                        );
+                        return Ok(());
+                    }
+                    FailurePropagation::Run
+                }
+            }
         };
         let result = self
             .repository
