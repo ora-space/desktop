@@ -302,8 +302,9 @@ fn recover_journal(
                     // The target version committed, or a later update superseded this journal.
                     remove_if_present(storage, &backup)?;
                 } else if previous_updated_at.is_none() && owner.is_none() {
-                    // A new row failed to claim an existing untracked package. Restore that
-                    // package instead of losing it; a same-named unrelated row is not the owner.
+                    // A new row or a restored soft-deleted local row failed to claim the package.
+                    // Restore that package instead of losing it; a same-named unrelated row is
+                    // not the owner.
                     restore_interrupted_swap(storage, journal, &backup, skills_root)?;
                 } else {
                     // The journaled owner no longer claims either path; discard transaction
@@ -477,8 +478,8 @@ mod tests {
     use ora_application::{
         BACKUP_DIR_NAME, DeleteSkillHandler, FilesystemSkillStorage, JOURNAL_DIR_NAME,
         NoopSkillImportProgressPublisher, ProjectRepository, STAGING_DIR_NAME, SkillImportConfig,
-        SkillImportService, SkillRepository, SkillStorage, TransactionJournal,
-        UuidSkillImportIdGenerator,
+        SkillImportRepository, SkillImportService, SkillImportWrite, SkillRepository, SkillStorage,
+        TransactionJournal, UuidSkillImportIdGenerator,
     };
     use ora_contracts::{
         CommitSkillImportRequest, CreateSkillRequest, DeleteSkillRequest,
@@ -962,6 +963,137 @@ mod tests {
                 previous_updated_at: Some(100),
             },
             skill_id: "skill-1".to_string(),
+            name: "review".to_string(),
+            from_name: "review".to_string(),
+            staging: String::new(),
+            backup: backup.to_string_lossy().into_owned(),
+            phase: ora_application::JournalPhase::Swapped,
+            file: skills_root
+                .join(".ora-journal")
+                .join("txn.json")
+                .to_string_lossy()
+                .into_owned(),
+        };
+        write_journal(&journal);
+
+        reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap(),
+            "new body"
+        );
+        assert!(!backup.exists());
+        assert!(!Path::new(&journal.file).exists());
+    }
+
+    #[test]
+    fn restores_retired_residual_package_after_interrupted_restore_swap() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-retired"),
+                    Namespace::local(),
+                    "review",
+                    "Old description",
+                    AuditFields::new(100, 150, /*is_deleted*/ false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        repository
+            .soft_delete_skill(&SkillId::new("skill-retired"), 150)
+            .unwrap();
+
+        create_formal(&skills_root, "review", "new body");
+        let backup = skills_root.join(".ora-backup").join("txn");
+        create_formal(&skills_root.join(".ora-backup"), "txn", "old broken body");
+        fs::create_dir_all(backup.join("scripts")).unwrap();
+        fs::write(backup.join("scripts").join("run.py"), "print('keep')\n").unwrap();
+        let journal = TransactionJournal {
+            op: ora_application::JournalOp::Swap {
+                previous_updated_at: None,
+            },
+            skill_id: "skill-retired".to_string(),
+            name: "review".to_string(),
+            from_name: "review".to_string(),
+            staging: String::new(),
+            backup: backup.to_string_lossy().into_owned(),
+            phase: ora_application::JournalPhase::Swapped,
+            file: skills_root
+                .join(".ora-journal")
+                .join("txn.json")
+                .to_string_lossy()
+                .into_owned(),
+        };
+        write_journal(&journal);
+
+        reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap(),
+            "old broken body"
+        );
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("scripts").join("run.py")).unwrap(),
+            "print('keep')\n"
+        );
+        assert!(!backup.exists());
+        assert!(!Path::new(&journal.file).exists());
+        assert!(
+            repository
+                .find_skill_including_deleted(&SkillId::new("skill-retired"))
+                .unwrap()
+                .is_some_and(|skill| skill.audit_fields.is_deleted)
+        );
+    }
+
+    #[test]
+    fn keeps_restored_retired_package_when_database_write_committed() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-retired"),
+                    Namespace::local(),
+                    "review",
+                    "Old description",
+                    AuditFields::new(100, 150, /*is_deleted*/ false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        repository
+            .soft_delete_skill(&SkillId::new("skill-retired"), 150)
+            .unwrap();
+        repository
+            .persist_unambiguous_skill(
+                Skill::new(
+                    SkillId::new("skill-retired"),
+                    Namespace::local(),
+                    "review",
+                    "New description",
+                    AuditFields::new(100, 200, /*is_deleted*/ false),
+                )
+                .unwrap(),
+                SkillImportWrite::RestoreRetired,
+            )
+            .unwrap();
+
+        create_formal(&skills_root, "review", "new body");
+        let backup = skills_root.join(".ora-backup").join("txn");
+        create_formal(&skills_root.join(".ora-backup"), "txn", "old body");
+        let journal = TransactionJournal {
+            op: ora_application::JournalOp::Swap {
+                previous_updated_at: None,
+            },
+            skill_id: "skill-retired".to_string(),
             name: "review".to_string(),
             from_name: "review".to_string(),
             staging: String::new(),

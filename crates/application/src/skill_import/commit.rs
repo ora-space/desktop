@@ -416,11 +416,20 @@ where
         };
     }
     let promoted = if let Some(existing) = existing {
+        // A soft-deleted row has no visible package owner before this import commits, so its
+        // swap journal must use `None` and let recovery restore the residual package if the
+        // database write never lands.
+        let previous_updated_at = match &target {
+            ImportTarget::RestoreRetired(_) => None,
+            ImportTarget::RestoreActive(_) | ImportTarget::New => {
+                Some(existing.audit_fields.updated_at)
+            }
+        };
         match commit_restored_package(
             storage,
             &skill.namespace,
             &skill.id,
-            existing.audit_fields.updated_at,
+            previous_updated_at,
             &skill.name,
             &existing.name,
             &staging,

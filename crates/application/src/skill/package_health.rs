@@ -164,7 +164,7 @@ pub(crate) fn commit_restored_package<Storage: SkillStorage>(
     storage: &Storage,
     namespace: &Namespace,
     skill_id: &SkillId,
-    previous_updated_at: i64,
+    previous_updated_at: Option<i64>,
     name: &str,
     previous_name: &str,
     staging: &Path,
@@ -185,7 +185,7 @@ pub(crate) fn commit_restored_package<Storage: SkillStorage>(
     promote_from(
         storage,
         skill_id,
-        Some(previous_updated_at),
+        previous_updated_at,
         name,
         previous_name,
         staging,
