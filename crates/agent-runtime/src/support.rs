@@ -64,6 +64,7 @@ pub(super) fn pick_auto_allow_option(options: &[PermissionOption]) -> Option<&Pe
 
 /// Maps a private domain session into its frontend-safe view.
 pub(super) fn contract_session(session: Session) -> ContractSession {
+    let lineage = session.lineage.as_ref();
     ContractSession {
         id: session.id.to_string(),
         workspace_id: session.workspace_id.to_string(),
@@ -78,6 +79,33 @@ pub(super) fn contract_session(session: Session) -> ContractSession {
             HistoryState::Degraded { reason } => ContractSessionHistoryState::Degraded { reason },
         },
         mcp_selection: contract_mcp_selection(session.mcp_selection),
+        root_session_id: lineage.map(|lineage| lineage.root_session_id.clone()),
+        parent_session_id: lineage.map(|lineage| lineage.parent_session_id.clone()),
+        fork_from_seq: lineage.map(|lineage| lineage.fork_from_seq),
+        cutoff_seq: lineage.map(|lineage| lineage.cutoff_seq),
+        fork_mode: lineage.map(|lineage| match lineage.fork_mode {
+            ora_domain::SessionForkMode::TranscriptRebuild => {
+                ora_contracts::SessionForkMode::TranscriptRebuild
+            }
+            ora_domain::SessionForkMode::NativeFork => ora_contracts::SessionForkMode::NativeFork,
+        }),
+        fork_kind: lineage.map(|lineage| match lineage.fork_kind {
+            ora_domain::SessionForkKind::Edit => ora_contracts::SessionForkKind::Edit,
+            ora_domain::SessionForkKind::AfterTurn => ora_contracts::SessionForkKind::AfterTurn,
+        }),
+        source_ranges: lineage
+            .map(|lineage| {
+                lineage
+                    .source_ranges
+                    .iter()
+                    .map(|range| ora_contracts::SessionSourceRange {
+                        source_session_id: range.source_session_id.clone(),
+                        start_seq: range.start_seq,
+                        end_seq: range.end_seq,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -98,6 +126,24 @@ fn contract_mcp_selection(selection: SessionMcpSelection) -> ContractSessionMcpS
 /// separate, later question answered by the supervisor lookup.
 pub(super) fn domain_agent_ref(agent_ref: ContractAgentRef) -> Result<AgentRef, RuntimeError> {
     AgentRef::parse(&agent_ref).map_err(|error| agent_not_installed(error.to_string()))
+}
+
+/// Builds the stable public error for a prompt that exceeds the public payload limit.
+pub(super) fn prompt_too_large() -> RuntimeError {
+    RuntimeError::new(
+        ErrorClassification::InvalidRequest,
+        PublicError::PromptTooLarge(EmptyErrorParams {}),
+        "prompt exceeds 16 MiB",
+    )
+}
+
+/// Builds the stable public error for a branch transcript that exceeds its phase-one byte limit.
+pub(super) fn branch_transcript_too_large() -> RuntimeError {
+    RuntimeError::new(
+        ErrorClassification::InvalidRequest,
+        PublicError::SessionBranchTranscriptTooLarge(EmptyErrorParams {}),
+        "branch transcript exceeds the phase-one byte budget; fork from an earlier turn",
+    )
 }
 
 /// Builds the stable public error for an unknown or deleted Ora session.

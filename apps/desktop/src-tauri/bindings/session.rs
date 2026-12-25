@@ -76,4 +76,19 @@ pub(super) const BINDINGS: &[Binding] = &[
         handler: "commands::session::rename_session",
         permission: Permission::MainWebview,
     },
+    Binding::Unary {
+        operation: "branchSession",
+        handler: "commands::session::branch_session",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "checkSessionBranchRisk",
+        handler: "commands::session::check_session_branch_risk",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "discardUnacceptedBranch",
+        handler: "commands::session::discard_unaccepted_branch",
+        permission: Permission::MainWebview,
+    },
 ];

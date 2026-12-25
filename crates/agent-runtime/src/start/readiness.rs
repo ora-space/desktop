@@ -10,7 +10,7 @@ use tokio::time::timeout;
 
 /// Startup recovery may admit a workflow before its provider finishes initializing.
 /// Keep the readiness wait inside the original attempt and preserve pre-request failure evidence.
-pub(super) async fn wait_before_provider_request<H: AgentRuntimeHost>(
+pub(crate) async fn wait_before_provider_request<H: AgentRuntimeHost>(
     connections: &ConnectionSupervisors<H>,
     agent_ref: &AgentRef,
     unpublished: bool,

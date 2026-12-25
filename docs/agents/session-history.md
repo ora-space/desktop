@@ -138,6 +138,45 @@ ids stay traceable without changing `SCHEMA_VERSION`. If the row update fails, n
 written; if the process crashes between the two lines, the next restart re-delivers the transcript
 once in the safe direction.
 
+## Session branching
+
+Ordinary chat sessions can branch from a completed turn (`forkKind: after_turn`, cutoff `TurnEnded.seq + 1`) or
+from editing a previously sent user message (`forkKind: edit`, cutoff is the first record `seq` of that user
+message in the opened session). Both create an independent child Session; the parent history is never rewritten.
+
+- **Stable anchors.** `LoadSessionEvent` carries `seq` on replayed updates and `TurnEnded`; live prompts
+  report `PromptAccepted { turnId, userMessageSeq, handoffSettled }` once the provider accepts the request
+  (distinct from `TurnStarted`, which precedes sending), and `Completed` carries `turnEndedSeq`. Clients use
+  these persisted anchors rather than transient `ChatTurn.id` values.
+- **Snapshot and lineage.** The child history starts with its own `Meta` at seq 0 and copies the opened
+  session's records with `seq < cutoffSeq` while excluding parent `Meta`, `AgentSwitched`, and
+  `HandoffDelivered`. `Gap` records survive; unreadable parent lines add a supplementary `Gap` after the copied
+  prefix without overwriting any existing `seq`. The SQLite `sessions` row stores `root_session_id`,
+  `parent_session_id`, `fork_from_seq` (lineage anchor in the original producer), `cutoff_seq` (exclusive
+  snapshot cutoff in the currently opened session), `fork_mode` (`transcript_rebuild`), and `fork_kind`;
+  `session_source_ranges` stores independent half-open `[start_seq, end_seq)` provenance over actual inherited
+  records so prefix edits resolve their original producer even after the parent is deleted. Consecutive edits
+  of the same first replacement message remain siblings under the original parent and anchor.
+- **Branch handoff and budget.** A child with a non-empty inherited prefix (determined by source ranges) owes a
+  branch transcript until an effective `HandoffDelivered` is recorded. A delivery followed by a turn that ends
+  with `failure` and no output is ineffective and reopens the debt across restarts; user cancellation still
+  settles delivery. The debt is detected from the record across restarts and before first delivery takes
+  priority even if the session switches agents. Branch transcripts render only visible text, tool names and
+  outcomes, and attachment placeholders, explicitly note that workspace files are not rolled back, and enforce
+  the fixed 128 KiB UTF-8 byte budget over the final pre-send text by keeping recent complete turns, summarizing
+  earlier turns with a bounded user prefix and omitted assistant body, and folding the oldest turns into an
+  explicit omitted-range notice. If even the newest turn cannot fit, the prompt is blocked before recording or
+  sending so the composer input is preserved. Regular cross-agent switches and same-agent rebuilds are
+  unchanged.
+- **Runtime and UI guardrails.** Branching requires a standalone chat session not currently streaming or
+  awaiting permissions; creation is atomic, rejects concurrent in-flight forks of the same session, retries
+  transient provider startup at most twice, and cleans up the child row, history file, and provider session on
+  failure. The UI checks workspace Git state and post-fork tool calls asynchronously (bounded by a short
+  timeout, reporting unknown on timeout) to ask once for non-rollback acknowledgement. After an edit-resend,
+  failure or cancellation before `PromptAccepted` removes the new branch and restores the edit box; failure
+  after acceptance keeps the branch as a normal failed turn. Editing restores inline images and validates
+  non-empty, changed input; historic Skill picks prompt reselection.
+
 ## Degraded history
 
 A history that skips records is more dangerous than one that stops, because the gap is invisible to

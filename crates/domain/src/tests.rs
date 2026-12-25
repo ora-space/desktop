@@ -97,6 +97,7 @@ fn constructs_schema_backed_entities() {
             history_state: HistoryState::Writable,
             mcp_selection: SessionMcpSelection::Automatic,
             host_capabilities: SessionHostCapabilities::None,
+            lineage: None,
             audit_fields: audit_fields.clone(),
         }
     );

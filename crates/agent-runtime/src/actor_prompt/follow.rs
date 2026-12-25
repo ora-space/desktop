@@ -19,6 +19,7 @@ pub(super) fn forward_update(
         .try_send(Ok(PromptSessionEvent::SessionUpdate {
             update,
             tool_timing,
+            seq: None,
         }))
         .is_ok()
 }

@@ -17,6 +17,7 @@ workspace = true
 test-support = []
 
 [dependencies]
+gitlancer.workspace = true
 ora-plugin-config.workspace = true
 ora-utils.workspace = true
 agent-client-protocol-schema = { workspace = true }

@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { Fragment, memo } from "react";
 import { useTranslation } from "react-i18next";
 import {
   IconFolder,
@@ -23,6 +23,11 @@ import {
 } from "../../state/hooks/use-workspace-mutations";
 import { DraftSessionTreeRow } from "./draft-session-tree-row";
 import { SessionTreeRow } from "./session-tree-row";
+import { BranchGroupRow } from "./branch-group-row";
+import {
+  collapseOrphanRoots,
+  groupSessionsForSidebar,
+} from "../chat/branch-helpers";
 import { SidebarCreateMenu } from "./sidebar-create-menu";
 import { SidebarSectionEmpty, SidebarSection } from "./sidebar-section-header";
 import { WorkflowRunStatusFilterMenu } from "./workflow-run-status-filter-menu";
@@ -278,17 +283,42 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
                 depth={1}
               />
             ))}
-            {directSessions.map((session) => (
-              <SessionTreeRow
-                key={session.id}
-                sessionId={session.id}
-                taskId={null}
-                projectId={project.id}
-                depth={1}
-                title={session.title ?? t("sidebar.newSession")}
-                deleteAs="session"
-              />
-            ))}
+            {(() => {
+              const { roots, childrenByParentId } =
+                groupSessionsForSidebar(directSessions);
+              return collapseOrphanRoots(roots).map(
+                ({ session, orphanSiblings }) => (
+                  <Fragment key={session.id}>
+                    <SessionTreeRow
+                      sessionId={session.id}
+                      taskId={null}
+                      projectId={project.id}
+                      depth={1}
+                      title={session.title ?? t("sidebar.newSession")}
+                      deleteAs="session"
+                      badge={
+                        session.parentSessionId === undefined
+                          ? undefined
+                          : t("chat.branch.sourceDeleted")
+                      }
+                    />
+                    <BranchGroupRow
+                      branches={[
+                        ...orphanSiblings,
+                        ...(childrenByParentId.get(session.id) ??
+                          EMPTY_SESSIONS),
+                      ]}
+                      childrenByParentId={childrenByParentId}
+                      taskId={null}
+                      projectId={project.id}
+                      depth={1}
+                      deleteAs="session"
+                      searchNeedle={searchNeedle}
+                    />
+                  </Fragment>
+                ),
+              );
+            })()}
           </SidebarSection>
         )}
         {tasks.length > 0 && (
@@ -456,17 +486,41 @@ const WorktreeTaskNode = memo(function WorktreeTaskNode({
         {drafts.map((draft) => (
           <DraftSessionTreeRow key={draft.id} draftId={draft.id} depth={2} />
         ))}
-        {sessions.map((session) => (
-          <SessionTreeRow
-            key={session.id}
-            sessionId={session.id}
-            taskId={task.id}
-            projectId={projectId}
-            depth={2}
-            title={session.title ?? t("sidebar.newSession")}
-            deleteAs="session"
-          />
-        ))}
+        {(() => {
+          const { roots, childrenByParentId } =
+            groupSessionsForSidebar(sessions);
+          return collapseOrphanRoots(roots).map(
+            ({ session, orphanSiblings }) => (
+              <Fragment key={session.id}>
+                <SessionTreeRow
+                  sessionId={session.id}
+                  taskId={task.id}
+                  projectId={projectId}
+                  depth={2}
+                  title={session.title ?? t("sidebar.newSession")}
+                  deleteAs="session"
+                  badge={
+                    session.parentSessionId === undefined
+                      ? undefined
+                      : t("chat.branch.sourceDeleted")
+                  }
+                />
+                <BranchGroupRow
+                  branches={[
+                    ...orphanSiblings,
+                    ...(childrenByParentId.get(session.id) ?? EMPTY_SESSIONS),
+                  ]}
+                  childrenByParentId={childrenByParentId}
+                  taskId={task.id}
+                  projectId={projectId}
+                  depth={2}
+                  deleteAs="session"
+                  searchNeedle={searchNeedle}
+                />
+              </Fragment>
+            ),
+          );
+        })()}
       </TreeBranch>
     </div>
   );

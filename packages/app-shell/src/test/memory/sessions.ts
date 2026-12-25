@@ -102,5 +102,52 @@ export function sessionHandlers(state: SessionMemoryState) {
       state.sessions[idx] = session;
       return { session };
     },
+    branchSession: async (req) => {
+      const parent = state.sessions.find(
+        (candidate) => candidate.id === req.sessionId,
+      )!;
+      const sessionId = nextId("s", state.sessions.length);
+      const session: Session = {
+        ...parent,
+        id: sessionId,
+        rootSessionId: parent.rootSessionId ?? parent.id,
+        parentSessionId: parent.id,
+        forkFromSeq: req.forkFromSeq,
+        cutoffSeq: req.cutoffSeq,
+        forkMode: "transcript_rebuild",
+        forkKind: req.forkKind,
+        sourceRanges:
+          req.cutoffSeq > 1
+            ? [
+                {
+                  sourceSessionId: parent.id,
+                  startSeq: 1,
+                  endSeq: req.cutoffSeq,
+                },
+              ]
+            : [],
+      };
+      state.sessions.push(session);
+      return {
+        session,
+        availableCommands: [],
+        configOptions: state.configOptions,
+        inheritedModel: null,
+        warnings: ["skill_reselect_required"],
+      };
+    },
+    checkSessionBranchRisk: async () => ({
+      workspaceStatus: "clean",
+      hasToolsAfterFork: false,
+      requiresConfirmation: false,
+    }),
+    discardUnacceptedBranch: async (req) => {
+      const index = state.sessions.findIndex(
+        (candidate) => candidate.id === req.sessionId,
+      );
+      if (index < 0) return { discarded: false };
+      state.sessions.splice(index, 1);
+      return { discarded: true };
+    },
   } satisfies TestHandlers;
 }

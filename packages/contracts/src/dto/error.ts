@@ -123,6 +123,12 @@ export type ContractError =
     }
     | { "code": "session_history_degraded"; "params": EmptyErrorParams }
     | { "code": "session_agent_unchanged"; "params": EmptyErrorParams }
+    | { "code": "session_branch_not_allowed"; "params": EmptyErrorParams }
+    | { "code": "session_branch_message_unchanged"; "params": EmptyErrorParams }
+    | {
+      "code": "session_branch_transcript_too_large";
+      "params": EmptyErrorParams;
+    }
     | { "code": "permission_request_not_pending"; "params": EmptyErrorParams }
     | { "code": "permission_option_invalid"; "params": EmptyErrorParams }
     | { "code": "prompt_empty"; "params": EmptyErrorParams }
@@ -483,6 +489,12 @@ export type PublicError =
   }
   | { "code": "session_history_degraded"; "params": EmptyErrorParams }
   | { "code": "session_agent_unchanged"; "params": EmptyErrorParams }
+  | { "code": "session_branch_not_allowed"; "params": EmptyErrorParams }
+  | { "code": "session_branch_message_unchanged"; "params": EmptyErrorParams }
+  | {
+    "code": "session_branch_transcript_too_large";
+    "params": EmptyErrorParams;
+  }
   | { "code": "permission_request_not_pending"; "params": EmptyErrorParams }
   | { "code": "permission_option_invalid"; "params": EmptyErrorParams }
   | { "code": "prompt_empty"; "params": EmptyErrorParams }

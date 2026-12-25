@@ -25,6 +25,17 @@ pub(crate) struct ConfigChangeRequest {
     pub(crate) accepted: oneshot::Sender<Result<ConfigChangeRoute, RuntimeError>>,
 }
 
+/// Answers whether a session actor can currently be branched and what options it holds.
+pub(crate) enum BranchActorState {
+    /// No prompt is running; branching is allowed and live options may be inherited.
+    Idle {
+        config_options: Option<Vec<SessionConfigOption>>,
+        prompt_accepted: bool,
+    },
+    /// A prompt or active turn currently holds the session.
+    Busy,
+}
+
 /// Carries one owned operation or lifecycle observation to the session's serialized actor.
 pub(crate) enum RuntimeCommand {
     McpDesiredMaybeChanged,
@@ -68,6 +79,10 @@ pub(crate) enum RuntimeCommand {
     /// Drains idle traffic and answers whether any of it belonged to a turn.
     TakeIdleTurnTraffic {
         response: oneshot::Sender<bool>,
+    },
+    /// Reports whether a branch can be created from this session right now.
+    InspectBranchState {
+        response: oneshot::Sender<BranchActorState>,
     },
     Cancel {
         operation_id: u64,

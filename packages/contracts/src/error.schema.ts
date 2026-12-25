@@ -468,6 +468,15 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("session_agent_unchanged"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("session_branch_not_allowed"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("session_branch_message_unchanged"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("session_branch_transcript_too_large"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("permission_request_not_pending"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -983,6 +992,15 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("session_agent_unchanged"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("session_branch_not_allowed"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("session_branch_message_unchanged"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("session_branch_transcript_too_large"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("permission_request_not_pending"),

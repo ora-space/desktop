@@ -126,6 +126,7 @@ fn bind_session(h: &Harness, node_run_id: &WorkflowNodeRunId, id: &str) {
             history_state: HistoryState::Writable,
             mcp_selection: SessionMcpSelection::Automatic,
             host_capabilities: caps,
+            lineage: None,
             audit_fields: AuditFields::new(100, 100, false),
         })
         .unwrap();

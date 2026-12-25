@@ -1,9 +1,15 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
-import { IconWifi } from "@tabler/icons-react";
+import { IconGitBranch, IconWifi } from "@tabler/icons-react";
+import { Button } from "@ora/ui";
 import { useTranslation } from "react-i18next";
 import { AgentActivityDots } from "../../components/agent-activity-dots";
 import { AnchorHighlight } from "./anchor-highlight";
 import { NonTextItemView } from "./activity-phase";
+import {
+  extractUserImages,
+  hasUnrestorableFileAttachments,
+} from "./branch-helpers";
+import { InlineMessageEditor } from "./inline-message-editor";
 import {
   ChatLinkContext,
   type ChatLinkContextValue,
@@ -28,7 +34,20 @@ const RUNNING_WORD_INTERVAL_MS = 5000;
 /** Jitter applied to each rotation so the cadence doesn't feel metronomic (golden ratio, in ms). */
 const RUNNING_WORD_JITTER_MS = 618;
 
-interface MessageListRowViewProps {
+export interface MessageActionsProps {
+  editingTurnId?: string | null;
+  editingInitialText?: string;
+  editingInitialImages?: acp.ImageContent[];
+  editingError?: string | null;
+  editingDisabled?: boolean;
+  actionsDisabled?: boolean;
+  onStartEdit?: (turn: ChatTurn) => void;
+  onCancelEdit?: () => void;
+  onSubmitEdit?: (text: string, images: acp.ImageContent[]) => void;
+  onBranchAfterTurn?: (turn: ChatTurn) => void;
+}
+
+interface MessageListRowViewProps extends MessageActionsProps {
   row: MessageListRow;
   turns: ChatTurn[];
   userName: string;
@@ -43,23 +62,79 @@ export const MessageListRowView = memo(function MessageListRowView({
   userName,
   availableCommands,
   chatLinkForTurn,
+  editingTurnId,
+  editingInitialText,
+  editingInitialImages,
+  editingError,
+  editingDisabled,
+  actionsDisabled,
+  onStartEdit,
+  onCancelEdit,
+  onSubmitEdit,
+  onBranchAfterTurn,
 }: MessageListRowViewProps) {
+  const { t } = useTranslation();
   switch (row.type) {
     case "modelChange":
       return <ModelChangeDivider modelName={row.modelName} />;
+    case "branchDivider":
+      return (
+        <div
+          role="separator"
+          data-branch-divider
+          className="flex items-center gap-3 py-3"
+        >
+          <span className="h-px flex-1 bg-border" />
+          <span className="flex flex-col items-center text-center text-xs text-muted-foreground">
+            <span className="whitespace-nowrap">{row.label}</span>
+            {row.detail && (
+              <span className="whitespace-nowrap text-[11px] opacity-80">
+                {row.detail}
+              </span>
+            )}
+          </span>
+          <span className="h-px flex-1 bg-border" />
+        </div>
+      );
     case "user": {
       const turn = turns[row.turnIndex];
       if (turn === undefined) {
         return null;
       }
+      const editing = editingTurnId === turn.id;
       return (
         <div data-turn-anchor={turn.id}>
           <div data-turn-user data-conversation-anchor={`${turn.id}:user`}>
-            <MessageBubble
-              message={turn.userMessage}
-              userName={userName}
-              availableCommands={availableCommands}
-            />
+            {editing && onCancelEdit && onSubmitEdit ? (
+              <InlineMessageEditor
+                original={turn.userMessage}
+                initialText={editingInitialText ?? turn.userMessage.content}
+                initialImages={
+                  editingInitialImages ?? extractUserImages(turn.userMessage)
+                }
+                hasUnrestorableFiles={hasUnrestorableFileAttachments(
+                  turn.userMessage,
+                )}
+                disabled={editingDisabled}
+                error={editingError}
+                onCancel={onCancelEdit}
+                onSubmit={onSubmitEdit}
+              />
+            ) : (
+              <MessageBubble
+                message={turn.userMessage}
+                userName={userName}
+                availableCommands={availableCommands}
+                onEdit={
+                  onStartEdit &&
+                  (turn.userMessageSeq !== undefined ||
+                    turn.status !== "streaming")
+                    ? () => onStartEdit(turn)
+                    : undefined
+                }
+                editDisabled={actionsDisabled}
+              />
+            )}
           </div>
         </div>
       );
@@ -145,6 +220,21 @@ export const MessageListRowView = memo(function MessageListRowView({
             <TurnTotalDuration durationMs={turn.durationMs} />
           )}
           <TurnDiffSummary turn={turn} />
+          {onBranchAfterTurn &&
+            turn.status === "completed" &&
+            !actionsDisabled && (
+              <div className="pt-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => onBranchAfterTurn(turn)}
+                >
+                  <IconGitBranch className="size-3.5" />
+                  {t("chat.branch.branchFromTurn")}
+                </Button>
+              </div>
+            )}
         </ResponseRow>
       );
     }

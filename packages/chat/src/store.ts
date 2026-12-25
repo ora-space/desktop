@@ -99,6 +99,12 @@ export interface SendMessageRequest {
    * runs in the gap before the agent is asked anything.
    */
   prepare?: () => Promise<PreparedSession>;
+  /** Fires once the provider accepts the prompt request on the wire. */
+  onPromptAccepted?: (info: {
+    turnId: string;
+    userMessageSeq?: number;
+    handoffSettled: boolean;
+  }) => void;
 }
 
 /** What creating or rebinding the session revealed about the agent behind it. */
@@ -152,6 +158,8 @@ export interface ChatState {
     value: string,
   ): Promise<SessionConfigOutcome>;
   loadSession(oraSessionId: string): Promise<void>;
+  /** Discards in-memory state for a session that was deleted or rolled back. */
+  removeConversation(oraSessionId: string): void;
   /**
    * Hears that a session's options may have changed, or that it has no provider now.
    *
@@ -702,6 +710,7 @@ export function createChatStore(
                 event.update,
                 recordedAtMillis(event.recordedAt),
                 event.toolTiming,
+                event.seq,
               );
               batchPreview =
                 (event.update.sessionUpdate === "user_message_chunk" ||
@@ -720,6 +729,7 @@ export function createChatStore(
             staged.endTurn(
               event.stopReason,
               recordedAtMillis(event.recordedAt),
+              event.seq,
             );
           } else if (event.type === "history_notice") {
             staged.addHistoryNotice(event.notice);
@@ -778,6 +788,15 @@ export function createChatStore(
       else readOptions(oraSessionId);
     },
 
+    removeConversation: (oraSessionId) => {
+      set((state) => {
+        if (!(oraSessionId in state.conversations)) return state;
+        const next = { ...state.conversations };
+        delete next[oraSessionId];
+        return { conversations: next };
+      });
+    },
+
     resyncOptions: () => {
       for (const oraSessionId of Object.keys(get().conversations)) {
         get().optionsChanged(oraSessionId);
@@ -792,6 +811,7 @@ export function createChatStore(
       selectedSkills = [],
       model,
       prepare,
+      onPromptAccepted,
     }) => {
       const content = text.trim();
       if (content === "" && images.length === 0) return;
@@ -1138,6 +1158,19 @@ export function createChatStore(
               ...conversation,
               activeTurnId: event.turnId,
             }));
+          } else if (event.type === "prompt_accepted") {
+            onPromptAccepted?.({
+              turnId: event.turnId,
+              userMessageSeq: event.userMessageSeq ?? undefined,
+              handoffSettled: event.handoffSettled,
+            });
+            if (event.userMessageSeq !== undefined) {
+              updateTurn(set, key, turnId, (current) =>
+                current.userMessageSeq === undefined
+                  ? { ...current, userMessageSeq: event.userMessageSeq! }
+                  : current,
+              );
+            }
           } else if (event.type === "retrying") {
             flushPendingTextChunk();
             // The stalled attempt was cancelled before the re-send, so tools it
@@ -1168,6 +1201,9 @@ export function createChatStore(
                       ? ("cancelled" as const)
                       : ("completed" as const),
                   stopReason: event.stopReason,
+                  ...(event.turnEndedSeq === undefined
+                    ? {}
+                    : { turnEndedSeq: event.turnEndedSeq }),
                   durationMs: elapsedDuration(
                     current.responseStartedAt ?? current.createdAt,
                     now(),
@@ -1406,9 +1442,10 @@ class HistoryBuilder {
     update: acp.SessionUpdate,
     recordedAt?: number,
     toolTiming?: import("@ora/contracts").ToolCallTiming,
+    seq?: number,
   ): void {
     if (update.sessionUpdate === "user_message_chunk") {
-      this.appendUserChunk(update, recordedAt);
+      this.appendUserChunk(update, recordedAt, seq);
       return;
     }
     if (isConversationUpdate(update)) {
@@ -1447,7 +1484,7 @@ class HistoryBuilder {
   }
 
   /** Settles the open turn with the outcome the record captured for it. */
-  endTurn(stopReason: acp.StopReason, recordedAt?: number): void {
+  endTurn(stopReason: acp.StopReason, recordedAt?: number, seq?: number): void {
     const last = this.turns.at(-1);
     this.hasOpenTurn = false;
     if (recordedAt === undefined) {
@@ -1458,6 +1495,7 @@ class HistoryBuilder {
       ...last,
       status: stopReason === "cancelled" ? "cancelled" : "completed",
       stopReason,
+      ...(seq === undefined ? {} : { turnEndedSeq: seq }),
       ...(recordedAt === undefined || !this.recordedTurnStarts.has(last.id)
         ? {}
         : {
@@ -1528,7 +1566,11 @@ class HistoryBuilder {
     };
   }
 
-  private appendUserChunk(chunk: acp.ContentChunk, recordedAt?: number): void {
+  private appendUserChunk(
+    chunk: acp.ContentChunk,
+    recordedAt?: number,
+    seq?: number,
+  ): void {
     const last = this.turns.at(-1);
     const protocolMessageId = chunk.messageId ?? undefined;
     const continuesUser =
@@ -1541,6 +1583,9 @@ class HistoryBuilder {
     if (continuesUser && last) {
       this.replaceLast({
         ...last,
+        ...(last.userMessageSeq === undefined && seq !== undefined
+          ? { userMessageSeq: seq }
+          : {}),
         userMessage:
           chunk.content.type === "text"
             ? {
@@ -1576,6 +1621,7 @@ class HistoryBuilder {
       stopReason: null,
       error: null,
       createdAt,
+      ...(seq === undefined ? {} : { userMessageSeq: seq }),
     });
     if (recordedAt !== undefined) {
       this.recordedTurnStarts.set(this.turns.at(-1)!.id, recordedAt);
@@ -2252,6 +2298,7 @@ export async function loadSessionConversation(
           event.update,
           recordedAtMillis(event.recordedAt),
           event.toolTiming,
+          event.seq,
         );
       }
     } else if (event.type === "permission_request") {
@@ -2259,7 +2306,11 @@ export async function loadSessionConversation(
     } else if (event.type === "turn_started") {
       staged.setActiveTurnId(event.turnId);
     } else if (event.type === "turn_ended") {
-      staged.endTurn(event.stopReason, recordedAtMillis(event.recordedAt));
+      staged.endTurn(
+        event.stopReason,
+        recordedAtMillis(event.recordedAt),
+        event.seq,
+      );
     } else if (event.type === "history_notice") {
       staged.addHistoryNotice(event.notice);
     } else {

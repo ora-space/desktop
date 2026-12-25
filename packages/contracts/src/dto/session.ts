@@ -39,6 +39,54 @@ export type AgentRuntimeStatus = { agentRef: string; status: AgentStatus };
 export type AgentStatus = "ready" | "starting" | "unavailable" | "failing";
 
 /**
+ * Requests creation of an independent branch session from an existing conversation.
+ */
+export type BranchSessionRequest = {
+  sessionId: string;
+  /**
+   * Lineage anchor in the original producing session.
+   */
+  forkFromSeq: number;
+  /**
+   * Exclusive snapshot cutoff in the currently opened session.
+   */
+  cutoffSeq: number;
+  forkKind: SessionForkKind;
+  /**
+   * The edited prompt blocks used to validate non-empty / unchanged submissions.
+   */
+  replacementPrompt?: Array<import("@agentclientprotocol/sdk").ContentBlock>;
+  /**
+   * Optional model intent when the parent session has no live options to inherit.
+   */
+  model?: string;
+};
+
+/**
+ * Returns the newly created branch session and its inherited runtime capabilities.
+ */
+export type BranchSessionResponse = {
+  session: Session;
+  availableCommands: Array<import("@agentclientprotocol/sdk").AvailableCommand>;
+  configOptions: Array<import("@agentclientprotocol/sdk").SessionConfigOption>;
+  inheritedModel: string | null;
+  warnings: Array<BranchSessionWarning>;
+};
+
+/**
+ * Non-blocking config inheritance notices returned when creating a branch.
+ */
+export type BranchSessionWarning =
+  | "model_not_inherited"
+  | "mode_not_inherited"
+  | "skill_reselect_required";
+
+/**
+ * Classifies the workspace state observed for a branch point.
+ */
+export type BranchWorkspaceStatus = "clean" | "dirty" | "not_git" | "unknown";
+
+/**
  * Identifies a session whose currently active prompt should be cancelled.
  */
 export type CancelSessionPromptRequest = {
@@ -59,6 +107,26 @@ export type CancelSessionPromptRequest = {
 export type CancelSessionPromptResponse = Record<symbol, never>;
 
 /**
+ * Requests whether a branch point needs workspace-risk confirmation.
+ */
+export type CheckSessionBranchRiskRequest = {
+  sessionId: string;
+  /**
+   * Exclusive snapshot cutoff in the currently opened session.
+   */
+  cutoffSeq: number;
+};
+
+/**
+ * Reports whether branching should ask the user to acknowledge non-rollback of files.
+ */
+export type CheckSessionBranchRiskResponse = {
+  workspaceStatus: BranchWorkspaceStatus;
+  hasToolsAfterFork: boolean;
+  requiresConfirmation: boolean;
+};
+
+/**
  * Identifies which Ora session record to remove.
  */
 export type DeleteSessionRequest = { sessionId: string };
@@ -67,6 +135,17 @@ export type DeleteSessionRequest = { sessionId: string };
  * Returns the removed Ora session identifier without deleting provider history.
  */
 export type DeleteSessionResponse = { sessionId: string };
+
+/**
+ * Requests cleanup of a newly created branch when its first prompt was never accepted.
+ */
+export type DiscardUnacceptedBranchRequest = { sessionId: string };
+
+/**
+ * Reports whether the unaccepted branch was discarded; a kept accepted or indeterminate branch
+ * stays available for the user to decide.
+ */
+export type DiscardUnacceptedBranchResponse = { discarded: boolean };
 
 /**
  * Requests what one application-scoped agent offers in a workspace outside any session.
@@ -157,6 +236,10 @@ export type LoadSessionEvent =
      */
     recordedAt?: string;
     toolTiming?: ToolCallTiming;
+    /**
+     * Stable history position for this update record, when recorded.
+     */
+    seq?: number;
   }
   | { "type": "permission_request" } & SessionPermissionRequest
   | { "type": "turn_started"; turnId: string }
@@ -167,6 +250,10 @@ export type LoadSessionEvent =
      * RFC 3339 local time from the history line that closed this turn.
      */
     recordedAt?: string;
+    /**
+     * Stable history position of the `TurnEnded` record, when recorded.
+     */
+    seq?: number;
   }
   | { "type": "history_notice"; notice: SessionHistoryNotice }
   | { "type": "completed" };
@@ -184,9 +271,25 @@ export type PromptSessionEvent =
     "type": "session_update";
     update: import("@agentclientprotocol/sdk").SessionUpdate;
     toolTiming?: ToolCallTiming;
+    /**
+     * Stable history position for this recorded update, when known.
+     */
+    seq?: number;
   }
   | { "type": "permission_request" } & SessionPermissionRequest
   | { "type": "turn_started"; turnId: string }
+  | {
+    "type": "prompt_accepted";
+    turnId: string;
+    /**
+     * First history record `seq` of the recorded user message, when available.
+     */
+    userMessageSeq?: number;
+    /**
+     * Whether accepting this prompt settled an owed handoff transcript.
+     */
+    handoffSettled: boolean;
+  }
   | { "type": "retrying"; retry: number; maxRetries: number }
   | {
     "type": "completed";
@@ -195,6 +298,10 @@ export type PromptSessionEvent =
      * Token counters attached to this prompt response, if the agent reported them.
      */
     tokenUsage?: TokenUsageReport;
+    /**
+     * Stable history position of the recorded `TurnEnded` line, when recorded.
+     */
+    turnEndedSeq?: number;
   };
 
 /**
@@ -301,7 +408,39 @@ export type Session = {
    * The persisted MCP authorization this session resolves against.
    */
   mcpSelection: SessionMcpSelection;
+  /**
+   * Top-level ancestor session id for branches; absent for root sessions.
+   */
+  rootSessionId?: string;
+  /**
+   * Immediate parent session id (or original producer for prefix edits).
+   */
+  parentSessionId?: string;
+  /**
+   * Lineage anchor in the original producing session; absent for root sessions.
+   */
+  forkFromSeq?: number;
+  /**
+   * Exclusive snapshot cutoff in the currently opened session; absent for root sessions.
+   */
+  cutoffSeq?: number;
+  forkMode?: SessionForkMode;
+  forkKind?: SessionForkKind;
+  /**
+   * Independent source-range mapping that survives parent deletion.
+   */
+  sourceRanges?: Array<SessionSourceRange>;
 };
+
+/**
+ * Distinguishes branching after a completed turn from editing an existing user message.
+ */
+export type SessionForkKind = "edit" | "after_turn";
+
+/**
+ * How a branch session inherited its prior context.
+ */
+export type SessionForkMode = "transcript_rebuild" | "native_fork";
 
 /**
  * Describes durable conversation content that Ora knows is missing.
@@ -343,6 +482,15 @@ export type SessionPermissionRequest = {
   permissionRequestId: string;
   toolCall: import("@agentclientprotocol/sdk").ToolCallUpdate;
   options: Array<import("@agentclientprotocol/sdk").PermissionOption>;
+};
+
+/**
+ * Half-open `[start_seq, end_seq)` interval mapped to the session that originally produced it.
+ */
+export type SessionSourceRange = {
+  sourceSessionId: string;
+  startSeq: number;
+  endSeq: number;
 };
 
 /**

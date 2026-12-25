@@ -149,6 +149,7 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
                 let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
                     update,
                     tool_timing: None,
+                    seq: None,
                 }));
                 if still_running {
                     return ResendSettle::StillRunning { frames };
@@ -172,6 +173,7 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
                     let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
                         update,
                         tool_timing: None,
+                        seq: None,
                     }));
                 }
             }

@@ -7,6 +7,8 @@ import { Composer } from "./composer";
 import { LandingHeading } from "./empty-state";
 import { MessageList } from "./message-list";
 import type { ConversationNavigationPresentation } from "./conversation-navigator";
+import type { BranchDividerPlacement } from "./message-list-rows";
+import type { MessageActionsProps } from "./message-list-row";
 import { Button, Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
 import type { ChatModelChange, ChatTurn } from "@ora/chat";
 import { SessionInformation } from "./session-information";
@@ -74,6 +76,14 @@ interface ChatViewProps {
   trailing?: ReactNode;
   /** Optional placement and visibility threshold for the shared conversation navigator. */
   conversationNavigation?: ConversationNavigationPresentation;
+  /** Optional branch bar pinned above the thread. */
+  branchBar?: ReactNode;
+  /** Optional non-blocking branch config notice pinned above the thread. */
+  branchNotice?: ReactNode;
+  /** Branch inheritance boundary drawn between inherited and new turns. */
+  branchDivider?: BranchDividerPlacement;
+  /** Edit and branch actions for historical turns. */
+  messageActions?: MessageActionsProps;
   /**
    * Why the composer is disabled, surfaced on hover. Preferred over an inline
    * message for a state the user can fix from the context bar directly above it.
@@ -142,6 +152,10 @@ export function ChatView({
   roles = [],
   availableCommands = null,
   discoveredCommands,
+  branchBar,
+  branchNotice,
+  branchDivider,
+  messageActions,
 }: ChatViewProps) {
   const { t } = useTranslation();
   // A loading session takes the thread layout even before its turns arrive, so the
@@ -199,6 +213,8 @@ export function ChatView({
       // are opened by their own inner triggers before this bubbles, so they keep working.
       onContextMenu={(event) => event.preventDefault()}
     >
+      {branchBar}
+      {branchNotice}
       {isEmpty ? (
         // `mt-auto` here and `mb-auto` on the composer slot split the free space
         // evenly, centring the pair. Auto margins collapse to 0 once the content
@@ -216,7 +232,7 @@ export function ChatView({
         <HistoryEmpty />
       ) : (
         <MessageList
-          key={workspaceId ?? taskId ?? projectId ?? "draft"}
+          key={sessionId ?? workspaceId ?? taskId ?? projectId ?? "draft"}
           turns={turns}
           modelChanges={modelChanges}
           userName={userName}
@@ -227,6 +243,8 @@ export function ChatView({
           workspaceId={workspaceId}
           availableCommands={availableCommands ?? NO_COMMANDS}
           conversationNavigation={conversationNavigation}
+          branchDivider={branchDivider}
+          actions={messageActions}
         />
       )}
 

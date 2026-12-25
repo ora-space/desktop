@@ -202,6 +202,7 @@ fn root_interactive_wait_boot_recovery_dispatches_ready_independent_branch() {
             history_state: HistoryState::Writable,
             mcp_selection: SessionMcpSelection::Automatic,
             host_capabilities: SessionHostCapabilities::WorkflowCompletion,
+            lineage: None,
             audit_fields: AuditFields::new(100, 100, false),
         })
         .unwrap();

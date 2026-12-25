@@ -87,7 +87,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             self.isolate_channel(channel).await;
         }
         let turn_failure = error.turn_failure().cloned();
-        self.end_timed_turn_with(StopReason::Cancelled, tool_timings, None, turn_failure);
+        self.end_timed_turn_with(
+            StopReason::Cancelled,
+            tool_timings,
+            None,
+            turn_failure,
+            *saw_output,
+        );
         followers.finish_with_result(StopReason::Cancelled, Err(error.clone()));
         let _ = events.try_send(Err(error));
     }

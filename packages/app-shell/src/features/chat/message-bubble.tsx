@@ -4,6 +4,7 @@ import {
   IconChevronDown,
   IconCheck,
   IconCopy,
+  IconPencil,
   IconThumbDown,
   IconThumbUp,
 } from "@tabler/icons-react";
@@ -29,6 +30,9 @@ interface MessageBubbleProps {
   durationMs?: number;
   /** Completion clock for assistant output; omitted while the response is still open. */
   completedAt?: number;
+  /** Opens inline editing for a historical user message when provided. */
+  onEdit?: () => void;
+  editDisabled?: boolean;
 }
 
 /**
@@ -135,6 +139,8 @@ export function MessageBubble({
   showAnchorHighlight = true,
   durationMs,
   completedAt,
+  onEdit,
+  editDisabled = false,
 }: MessageBubbleProps) {
   const { t } = useTranslation();
   const { copied, copy } = useCopyMessage(message.content);
@@ -179,6 +185,17 @@ export function MessageBubble({
                 ` · ${t("chat.totalTime")} ${duration}`}
             </span>
             <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/message:opacity-100 group-focus-within/message:opacity-100">
+              {isUser && onEdit && !embeddedAssistant && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("chat.branch.editMessage")}
+                  disabled={editDisabled}
+                  onClick={onEdit}
+                >
+                  <IconPencil className="size-3.5 text-muted-foreground" />
+                </Button>
+              )}
               {canCopy && (
                 <Button
                   variant="ghost"

@@ -171,6 +171,7 @@ impl SessionFollowers {
                 update: update.clone(),
                 recorded_at: None,
                 tool_timing: timing.clone(),
+                seq: None,
             };
             match follower.events.try_send(Ok(event)) {
                 Ok(()) => true,

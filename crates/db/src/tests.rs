@@ -81,6 +81,12 @@ fn runtime_tables_use_direct_workspace_ownership() {
             "is_deleted",
             "mcp_selection",
             "host_capabilities",
+            "root_session_id",
+            "parent_session_id",
+            "fork_from_seq",
+            "cutoff_seq",
+            "fork_mode",
+            "fork_kind",
         ],
     );
     assert_eq!(
