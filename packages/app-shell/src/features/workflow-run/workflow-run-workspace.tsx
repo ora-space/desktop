@@ -990,6 +990,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
               <WorkflowMembershipProvider unusedNodeIds={excludedNodeIds}>
                 <RunOverviewCanvas
                   run={fullRun ?? run}
+                  progressRun={run}
                   focusedNodeId={stageFocusNodeId}
                   onFocusNode={focusNodeFromOverview}
                   artifacts={artifactsQuery.artifacts}

@@ -11,6 +11,7 @@ import type { GraphWorkflowRun } from "@ora/workflow-runtime";
 import { parseWorkflowGraph } from "@ora/workflow-runtime";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { appI18n } from "../../i18n/i18n-instance";
+import { executableRun } from "./executable-run";
 import { RunOverviewCanvas } from "./run-overview-canvas";
 import { WorkflowMembershipProvider } from "../workflow-node-chrome";
 
@@ -299,6 +300,51 @@ describe("run overview canvas", () => {
       screen.getByRole("button", { name: "Zoom in run canvas" }),
     );
     await waitFor(() => expect(percentage.textContent).not.toBe(before));
+  });
+
+  it("keeps spare nodes on the canvas but out of stage progress and focus targets", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    const staged: GraphWorkflowRun = {
+      ...run,
+      definitionSnapshot: {
+        ...run.definitionSnapshot,
+        nodes: [
+          ...run.definitionSnapshot.nodes,
+          {
+            id: "spare",
+            type: "workflow",
+            position: { x: 850, y: 100 },
+            data: { kind: "agent", title: "Spare", description: "" },
+          },
+        ],
+        stageLayout: {
+          stages: [{ id: "s", name: "Mixed", color: "red" }],
+          byNode: { iter: "s", spare: "s" },
+        },
+      },
+    };
+    render(
+      <AppI18nProvider>
+        <WorkflowMembershipProvider unusedNodeIds={["spare"]}>
+          <RunOverviewCanvas
+            run={staged}
+            progressRun={executableRun(staged, ["spare"])}
+            focusedNodeId={null}
+            onFocusNode={vi.fn()}
+          />
+        </WorkflowMembershipProvider>
+      </AppI18nProvider>,
+    );
+    const button = await screen.findByTitle("Mixed");
+    expect(button).toHaveTextContent("1/1");
+    expect(
+      (await screen.findByText("Spare")).closest(".react-flow__node"),
+    ).toBeInTheDocument();
+    await user.click(button);
+    const dialog = await screen.findByRole("dialog", { name: "Mixed" });
+    expect(within(dialog).queryByText("Spare")).toBeNull();
+    expect(within(dialog).getByText("Iteration")).toBeVisible();
   });
 
   it("shows excluded nodes independently of pending runtime status", async () => {

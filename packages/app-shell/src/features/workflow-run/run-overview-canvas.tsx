@@ -68,6 +68,8 @@ const DEFAULT_EDGE_OPTIONS = {
 } satisfies DefaultEdgeOptions;
 
 interface RunOverviewCanvasProps {
+  /** Progress excludes disconnected nodes that remain visible on the canvas. */
+  progressRun?: GraphWorkflowRun;
   run: GraphWorkflowRun;
   focusedNodeId: string | null;
   onFocusNode: (nodeId: string, round?: NodeRunRound) => void;
@@ -207,6 +209,7 @@ function RunOverviewViewportControls({ onFit }: { onFit: () => void }) {
  * Clicking a node focuses it for Theater (caller switches mode).
  */
 export function RunOverviewCanvas({
+  progressRun,
   run,
   focusedNodeId,
   onFocusNode,
@@ -367,7 +370,10 @@ export function RunOverviewCanvas({
                 userAdjustedRef.current = false;
               }}
             />
-            <RunStageNavigation run={run} onFocus={onFocusNode} />
+            <RunStageNavigation
+              run={progressRun ?? run}
+              onFocus={onFocusNode}
+            />
           </div>
         </StageProvider>
       </ReactFlowProvider>
