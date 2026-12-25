@@ -45,6 +45,7 @@
     },
     "./workflow-skill-reference": {
       "exports": [
+        "localSkillNameForReference",
         "resolveWorkflowSkill",
         "unresolvedWorkflowSkillLabel",
         "workflowSkillLabel",
