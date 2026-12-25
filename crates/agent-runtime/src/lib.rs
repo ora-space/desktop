@@ -7,6 +7,8 @@
 
 mod actor;
 mod attach;
+mod branch;
+mod branch_risk;
 mod clock;
 mod command;
 mod config_changes;
@@ -151,6 +153,8 @@ struct ManagerInner<H: AgentRuntimeHost> {
     actors: RwLock<HashMap<SessionId, RuntimeActorHandle>>,
     /// Workflow sessions stay unpublished here until their durable node-run binding exists.
     unpublished_workflow_sessions: RwLock<HashMap<SessionId, unpublished::UnpublishedProvider>>,
+    /// Sessions with an in-flight branch creation, preventing concurrent duplicate forks.
+    branch_inflight: std::sync::Mutex<std::collections::HashSet<SessionId>>,
     lifecycle: tokio::sync::Mutex<()>,
     next_operation_id: AtomicU64,
     /// Counts model discovery attempts before workspace or provider I/O can fail.
@@ -433,7 +437,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let response = async {
             let _lifecycle = self.inner.lifecycle.lock().await;
             let supervisor = self.inner.connections.for_agent(&target)?;
-            let (session, recorder) = self
+            let (session, recorder, prior_handoff) = self
                 .rebind_to_provider(&session.id, &previous, &target, &agent_session_id)
                 .await?;
             self.insert_actor(
@@ -444,8 +448,13 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                     connection: supervisor,
                     channel: Some(channel),
                     recorder,
-                    // The new agent knows nothing; the next prompt carries the transcript.
-                    handoff: HandoffDebt::Recorded(HandoffReason::CrossAgentSwitch),
+                    // A branch that has not yet delivered its inherited prefix keeps branch rules
+                    // even when the first switch happens before that delivery.
+                    handoff: if matches!(prior_handoff, Some(HandoffReason::Branch)) {
+                        HandoffDebt::Recorded(HandoffReason::Branch)
+                    } else {
+                        HandoffDebt::Recorded(HandoffReason::CrossAgentSwitch)
+                    },
                     title_acquisition: TitleAcquisition::locked(),
                     live_mcp: LiveMcpState::Active(mcp_revision),
                     config_options: config_options.clone(),
@@ -470,7 +479,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         previous: &AgentRef,
         target: &AgentRef,
         agent_session_id: &str,
-    ) -> Result<(Session, SessionRecorder<H::Events>), RuntimeError> {
+    ) -> Result<(Session, SessionRecorder<H::Events>, Option<HandoffReason>), RuntimeError> {
         if let Some(handle) = self.lookup_actor(session_id)? {
             self.stop_actor(handle).await?;
         }
@@ -492,6 +501,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         );
 
         let mut opened = self.open_recorder(&session)?;
+        let prior_handoff = opened.handoff_reason;
         let outcome = match opened.failure.take() {
             Some(reason) => RecordOutcome::JustFailed { reason },
             None => opened.recorder.record_agent_switch(
@@ -500,7 +510,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 agent_session_id.to_string(),
             ),
         };
-        Ok((self.settle_record(session, outcome), opened.recorder))
+        Ok((
+            self.settle_record(session, outcome),
+            opened.recorder,
+            prior_handoff,
+        ))
     }
 
     /// Routes one opaque permission response to the actor that registered the request.

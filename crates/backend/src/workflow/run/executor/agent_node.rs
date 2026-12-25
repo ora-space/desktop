@@ -469,7 +469,8 @@ pub(super) async fn drive_agent_node(
                 }
                 Ok(Some(Ok(
                     PromptSessionEvent::PermissionRequest(_)
-                    | PromptSessionEvent::TurnStarted { .. },
+                    | PromptSessionEvent::TurnStarted { .. }
+                    | PromptSessionEvent::PromptAccepted { .. },
                 ))) => {}
                 // The re-sent prompt answers the node afresh; text the stalled attempt got out
                 // before Ora gave up on it is not part of the deliverable.

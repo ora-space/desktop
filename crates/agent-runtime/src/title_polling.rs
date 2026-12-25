@@ -131,6 +131,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         RuntimeCommand::ReadOptions { response } => {
                             let _ = response.send(Some(channel.view_options(&self.reported_config_options)));
                         }
+                        RuntimeCommand::InspectBranchState { response } => {
+                            let options = channel.view_options(&self.reported_config_options);
+                            let _ = response.send(crate::command::BranchActorState::Idle {
+                                config_options: Some(options),
+                            });
+                        }
                         RuntimeCommand::TakeIdleTurnTraffic { response } => {
                             // A title poll only borrows the idle channel; hand it back and drain
                             // as an idle actor would, so the answer is not lost to the poll.

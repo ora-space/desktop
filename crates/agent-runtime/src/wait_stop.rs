@@ -151,7 +151,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     ) {
         stop.end_report.record(PromptEndCause::UserStopped);
         stop.end_report.mark_cancel_applied();
-        self.end_timed_turn_with(
+        let turn_ended_seq = self.end_timed_turn_with(
             StopReason::Cancelled,
             stop.tool_timings,
             Some(TurnEndedBy::CallerCancel),
@@ -164,6 +164,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 TurnReceiver::from_send(&stop.events.try_send(Ok(PromptSessionEvent::Completed {
                     stop_reason: StopReason::Cancelled,
                     token_usage: None,
+                    turn_ended_seq,
                 })));
             // Reusable already: only an invalid session is lost.
             let session = SessionAfterTurn::after(/*reusable*/ true, answer.session_invalid);

@@ -17,7 +17,9 @@ use ora_contracts::{
     EmptyErrorParams, PublicError, ResumeSessionHistoryRequest, ResumeSessionHistoryResponse,
 };
 use ora_domain::{HistoryState, Session, SessionId};
-use ora_history::{HandoffReason, HistoryIntegrity, pending_handoff_reason, read_session_history};
+use ora_history::{
+    HandoffReason, HistoryIntegrity, pending_handoff_reason_for_session, read_session_history,
+};
 use ora_logging::ora_warn;
 
 /// One session's opened recorder together with what reading its file revealed.
@@ -114,7 +116,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 })?;
                 Ok(OpenedRecorder {
                     recorder,
-                    handoff_reason: pending_handoff_reason(&history),
+                    handoff_reason: pending_handoff_reason_for_session(
+                        &history,
+                        session.has_inherited_prefix(),
+                    ),
                     failure: None,
                 })
             }

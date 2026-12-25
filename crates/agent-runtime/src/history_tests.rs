@@ -128,7 +128,7 @@ fn switch_then_prompt(root: &Path, deliver: Delivery) {
         RecordOutcome::Continued,
     );
     assert_eq!(
-        recorder.record_prompt(&prompt("carry on")),
+        recorder.record_prompt(&prompt("carry on")).0,
         RecordOutcome::Continued,
     );
     match deliver {
@@ -289,7 +289,7 @@ fn a_failed_write_reaches_the_host_as_nothing() {
     std::fs::remove_file(&path).expect("remove history file");
     std::fs::create_dir(&path).expect("block history file");
 
-    let outcome = recorder.record_turn_end_with(
+    let (outcome, _) = recorder.record_turn_end_with(
         agent_client_protocol_schema::v1::StopReason::EndTurn,
         None,
         None,

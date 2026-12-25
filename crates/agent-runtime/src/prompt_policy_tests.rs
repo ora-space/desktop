@@ -625,9 +625,14 @@ pub(super) async fn opened_with_turn_id(
         other => panic!("expected the session's options first, got {other:?}"),
     }
     match stream.recv().await {
-        Some(Ok(PromptSessionEvent::TurnStarted { turn_id })) => (stream, turn_id),
+        Some(Ok(PromptSessionEvent::TurnStarted { .. })) => {}
         other => panic!("expected TurnStarted after options, got {other:?}"),
     }
+    let (stream, turn_id) = match stream.recv().await {
+        Some(Ok(PromptSessionEvent::PromptAccepted { turn_id, .. })) => (stream, turn_id),
+        other => panic!("expected PromptAccepted after TurnStarted, got {other:?}"),
+    };
+    (stream, turn_id)
 }
 
 /// Takes the options and turn identity every prompt stream of a session with a provider starts with.

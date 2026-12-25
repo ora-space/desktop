@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::timeout;
 
-mod readiness;
+pub(super) mod readiness;
 
 const SESSION_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -816,7 +816,7 @@ async fn collect_setup_commands(
 ///
 /// The session's commands and options are part of what setup reports; the rest waits for the first
 /// prompt.
-fn keep_setup_update(
+pub(super) fn keep_setup_update(
     channel: &mut SessionChannel,
     notification: SessionNotification,
     config_options: &mut Vec<SessionConfigOption>,

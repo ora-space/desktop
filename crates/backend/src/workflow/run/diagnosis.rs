@@ -250,6 +250,7 @@ async fn collect_diagnosis_text(
             }
             PromptSessionEvent::PermissionRequest(_)
             | PromptSessionEvent::TurnStarted { .. }
+            | PromptSessionEvent::PromptAccepted { .. }
             | PromptSessionEvent::Retrying { .. } => {}
             PromptSessionEvent::Completed { .. } => {
                 completed = true;

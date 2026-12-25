@@ -30,7 +30,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             response.meta.as_ref(),
             &usage::NoUsageExtensions,
         );
-        self.end_timed_turn(response.stop_reason, tool_timings);
+        let turn_ended_seq = self.end_timed_turn(response.stop_reason, tool_timings);
         followers.finish(response.stop_reason);
         self.load_restoration = LoadRestoration::NotRestored;
         self.maybe_start_title_acquisition(response.stop_reason);
@@ -38,6 +38,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             .try_send(Ok(PromptSessionEvent::Completed {
                 stop_reason: response.stop_reason,
                 token_usage,
+                turn_ended_seq,
             }))
             .is_ok()
         {

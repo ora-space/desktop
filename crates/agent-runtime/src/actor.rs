@@ -183,6 +183,15 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     // The idle loop drained the queue before dispatching this command.
                     let _ = response.send(self.turn_cancel.take_idle_traffic());
                 }
+                RuntimeCommand::InspectBranchState { response } => {
+                    let options = self
+                        .channel
+                        .as_ref()
+                        .map(|channel| channel.view_options(&self.reported_config_options));
+                    let _ = response.send(crate::command::BranchActorState::Idle {
+                        config_options: options,
+                    });
+                }
                 RuntimeCommand::Cancel {
                     operation_id,
                     completion,
@@ -719,6 +728,7 @@ pub(super) fn publish_setup(
             .try_send(Ok(PromptSessionEvent::SessionUpdate {
                 update,
                 tool_timing: None,
+                seq: None,
             }))
             .is_ok()
     })
