@@ -1377,3 +1377,146 @@ fn debug_confirm_prechecks_and_freezes_only_deferred_affected_skills() {
         assert_eq!(dispatched(&fixture.executor, "s"), 1);
     });
 }
+
+/// V26: the production `WorkflowDebugCoordinator` entry retires a parked interactive `foreach`
+/// member, keeps the settled item 0 row untouched, and dispatches a fresh item 1 attempt under
+/// the applied revision.
+#[test]
+fn interactive_foreach_debug_coordinator_retires_parked_member_and_preserves_prefix() {
+    run_test(async {
+        let graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start","inputVariables":[{"name":"items","valueType":"array[string]"}]}},
+                {"id":"iter","data":{"kind":"iteration","iterationConfig":{
+                    "iteratorSelector":["start","items"],
+                    "collectSelector":["x","output"],
+                    "errorStrategy":"continue",
+                    "maxIterations":10
+                }}},
+                {"id":"x","parentId":"iter","data":{"kind":"agent","agentConfig":{
+                    "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0},
+                    "executor":{"agentCli":"c","modelId":"m"},
+                    "prompt":"old",
+                    "schemaVersion":9,
+                    "interactive":true,
+                    "completionSignal":"agent",
+                    "failureBlock":{"criteria":"checks pass"}
+                }}},
+                {"id":"out","data":{"kind":"output","outputs":[{"name":"result","variableSelector":["iter","output"]}]}}
+            ],
+            "edges":[
+                {"source":"start","target":"iter"},
+                {"source":"iter","target":"x"},
+                {"source":"iter","target":"out"}
+            ]
+        });
+        let f = Fixture::with_inputs(
+            Arc::new(NoSessions),
+            &graph.to_string(),
+            [("items".into(), json!(["a", "b"]))].into(),
+        );
+        let item0 = node_runs(&f.pool, &f.run_id)
+            .into_iter()
+            .find(|row| row.node_id == "x" && row.iteration == Some(0))
+            .unwrap();
+        assert_eq!(item0.status, WorkflowNodeStatus::Running);
+        f.engine
+            .complete_node(
+                &f.run_id,
+                &item0.id,
+                Some("done-0".into()),
+                None,
+                None,
+                vec![],
+            )
+            .unwrap();
+
+        let item1 = node_runs(&f.pool, &f.run_id)
+            .into_iter()
+            .find(|row| row.node_id == "x" && row.iteration == Some(1))
+            .unwrap();
+        assert_eq!(item1.status, WorkflowNodeStatus::Running);
+        let engine_repo = SqliteWorkflowRunEngineRepository::new(f.pool.clone());
+        engine_repo
+            .bind_node_run_session(&item1.id, &SessionId::new("session-2"), 60)
+            .unwrap();
+        let state: ora_application::WorkflowRunPayload = serde_json::from_str(
+            engine_repo
+                .find_execution_context(&f.run_id)
+                .unwrap()
+                .unwrap()
+                .run
+                .payload
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            f.store
+                .record_agent_dispatch(
+                    f.run_id.as_ref(),
+                    item1.id.as_ref(),
+                    &json!({"variablePool": state.variable_pool}),
+                )
+                .unwrap()
+        );
+        engine_repo
+            .park_node_run(
+                &item1.id,
+                &json!({
+                    "completion": {
+                        "userSeq": 0,
+                        "turnKey": {"userSeq": 0, "endedSeq": 2},
+                        "stopReason": "end_turn",
+                        "turnOrigin": "human",
+                        "provisional": false,
+                        "blockers": [],
+                        "warnings": [],
+                        "outputDigest": "sha256:item1"
+                    }
+                }),
+                61,
+            )
+            .unwrap();
+
+        let preview = f.preview(item1.id.as_ref(), 0);
+        assert!(preview.impact.invalidate.contains(&item1.id.to_string()));
+        assert!(
+            !preview.impact.invalidate.contains(&item0.id.to_string()),
+            "settled item 0 must not be invalidated"
+        );
+        let applied = f
+            .coordinator
+            .commit(f.commit_request(&preview, "interactive-park"))
+            .await
+            .unwrap();
+        assert_eq!(applied.phase, WorkflowDebugPhase::Applied { revision: 1 });
+
+        let rows = node_runs(&f.pool, &f.run_id);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.node_id == "x" && row.iteration == Some(0))
+                .count(),
+            1,
+            "settled item 0 must not be reopened"
+        );
+        assert_eq!(
+            rows.iter().find(|row| row.id == item0.id).unwrap().status,
+            WorkflowNodeStatus::Succeeded
+        );
+        assert!(
+            engine_repo
+                .find_node_run_by_id(&item1.id)
+                .unwrap()
+                .is_none(),
+            "the parked attempt must be retired"
+        );
+        let replacement = rows
+            .into_iter()
+            .find(|row| row.node_id == "x" && row.iteration == Some(1))
+            .unwrap();
+        assert_ne!(replacement.id, item1.id);
+        assert_eq!(replacement.status, WorkflowNodeStatus::Running);
+        assert_eq!(dispatched(&f.executor, "x"), 3);
+    });
+}
