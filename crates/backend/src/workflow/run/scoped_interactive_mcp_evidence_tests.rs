@@ -885,6 +885,7 @@ fn scoped_auto_accept_real_rejection_announces_once_and_stays_silent_when_invali
                     history_state: HistoryState::Writable,
                     mcp_selection: SessionMcpSelection::Automatic,
                     host_capabilities: caps,
+                    lineage: None,
                     audit_fields: AuditFields::new(100, 100, false),
                 })
                 .unwrap();
