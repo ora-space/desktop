@@ -179,6 +179,101 @@ fn guarded_skill_import_write_rejects_visible_plugin_claims() {
     );
 }
 
+/// The import of a deleted local name restores its latest retired identity under plugin guards.
+#[test]
+fn retired_local_skill_import_restores_latest_identity_and_respects_plugin_claims() {
+    let (temp, pool) = bootstrapped_pool();
+    let importer = SqliteSkillRepository::new(pool.clone());
+    let plugin_writer = SqliteSkillRepository::new(pool);
+    let make_local = |id: &str, name: &str, description: &str, updated_at: i64| {
+        Skill::new(
+            SkillId::new(id),
+            Namespace::local(),
+            name,
+            description,
+            AuditFields::new(1, updated_at, /*is_deleted*/ false),
+        )
+        .unwrap()
+    };
+    let older = importer
+        .create_skill(make_local("old", "review", "Old", 1))
+        .unwrap();
+    importer.soft_delete_skill(&older.id, 2).unwrap();
+    let newer = importer
+        .create_skill(make_local("new", "Review", "Newer", 3))
+        .unwrap();
+    importer.soft_delete_skill(&newer.id, 4).unwrap();
+
+    let retired = importer
+        .find_retired_local_skill_by_name(&Namespace::local(), "REVIEW")
+        .unwrap()
+        .unwrap();
+    assert_eq!(retired.id, newer.id);
+
+    let plugin = PluginId::new("official", "pack").unwrap();
+    plugin_writer
+        .replace_plugin_skills(
+            &plugin,
+            "1.0",
+            &[
+                PluginSkillProjection {
+                    name: "review".into(),
+                    description: "Plugin review".into(),
+                    package_root: temp.path().join("review"),
+                },
+                PluginSkillProjection {
+                    name: "plugin-only".into(),
+                    description: "Plugin only".into(),
+                    package_root: temp.path().join("plugin-only"),
+                },
+            ],
+            5,
+        )
+        .unwrap();
+    let candidate = make_local("new", "review", "Restored", 6);
+    assert!(
+        importer
+            .persist_unambiguous_skill(candidate.clone(), SkillImportWrite::RestoreRetired)
+            .unwrap_err()
+            .is::<SkillNameClaimedError>()
+    );
+    assert_eq!(
+        importer
+            .find_retired_local_skill_by_name(&Namespace::local(), "review")
+            .unwrap()
+            .unwrap()
+            .id,
+        newer.id
+    );
+
+    let restored = importer.restore_retired_local_skill(candidate).unwrap();
+    assert_eq!(restored.id, newer.id);
+    assert_eq!(
+        importer
+            .find_skill_by_name(&Namespace::local(), "review")
+            .unwrap()
+            .unwrap()
+            .description,
+        "Restored"
+    );
+    assert_eq!(
+        importer
+            .find_retired_local_skill_by_name(&Namespace::local(), "review")
+            .unwrap()
+            .unwrap()
+            .id,
+        older.id
+    );
+
+    plugin_writer.remove_plugin_skills(&plugin, 7).unwrap();
+    assert!(
+        importer
+            .find_retired_local_skill_by_name(&Namespace::local(), "plugin-only")
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// Verifies project creation materializes the shared main workspace used by ordinary sessions.
 #[test]
 fn project_creation_creates_main_workspace() {
