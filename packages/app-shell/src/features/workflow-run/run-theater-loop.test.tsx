@@ -576,3 +576,119 @@ it("opens the loop round a reminder asked for, once that round is in the run", (
     true,
   ]);
 });
+
+it("projects a while interactive run with round cap, blocker summary, force confirmation, and read-only historical rounds", async () => {
+  const user = userEvent.setup();
+  const run = fixture();
+  const loopNode = run.definitionSnapshot.nodes.find(
+    (node) => node.id === "loop",
+  )!;
+  loopNode.data = {
+    ...loopNode.data,
+    loopConfig: {
+      maxIterations: 5,
+      variables: [],
+      until: { logic: "and", conditions: [] },
+      outputs: [],
+    },
+  };
+  const writerNode = run.definitionSnapshot.nodes.find(
+    (node) => node.id === "writer",
+  )!;
+  writerNode.data = {
+    ...writerNode.data,
+    agentConfig: {
+      interactive: true,
+    } as never,
+  };
+  run.nodeStates.loop = { status: "running", nodeRunId: "parent-run" };
+  run.rounds![0].nodeStates.writer = {
+    status: "succeeded",
+    sessionId: "session-1",
+    nodeRunId: "nr-writer-r0",
+    output: { summary: "first draft" },
+  };
+  run.rounds![1].status = "running";
+  run.rounds![1].nodeStates.writer = {
+    status: "awaiting_input",
+    sessionId: "session-2",
+    nodeRunId: "nr-writer-r1",
+    output: { summary: "blocked draft" },
+    taskVerdict: {
+      status: "failed",
+      criteria: "checks pass",
+      reason: "criteria unmet",
+      unmetCriteria: ["checks pass"],
+      candidateValid: true,
+    },
+    completion: {
+      userSeq: 1,
+      turnKey: { userSeq: 1, endedSeq: 2 },
+      stopReason: "end_turn",
+      turnOrigin: "human",
+      stopCause: null,
+      parkKind: "awaiting_user",
+      blockers: [{ kind: "task_verdict_failed", params: {} }],
+      warnings: [],
+      outputDigest: "sha256:blocked",
+      provisional: false,
+      ready: false,
+      needsConfirmation: false,
+    },
+  };
+
+  mount(run, { initialFocus: "writer" });
+
+  // Region navigator: while progress cap and a precise waiting member entry.
+  expect(screen.getByText("2 rounds started / maximum 5")).toBeVisible();
+  await user.click(
+    screen.getByRole("button", { name: /Round 2 · Awaiting input/ }),
+  );
+  const roundNavigator = screen.getByRole("region", {
+    name: "Review loop",
+  });
+  expect(
+    within(roundNavigator).getByRole("button", {
+      name: /Writer.*nr-writer-r1/,
+    }),
+  ).toBeVisible();
+
+  // Inspector shows the Agent name and blocker summary for the waiting member.
+  await user.click(screen.getByRole("button", { name: "Open node details" }));
+  const inspector = await screen.findByRole("complementary", {
+    name: "Act details",
+  });
+  expect(within(inspector).getByText("Writer")).toBeVisible();
+  const verdictSummary = within(inspector).getByText("Task criteria not met");
+  expect(verdictSummary).toBeVisible();
+  await user.click(verdictSummary);
+  expect(within(inspector).getByText("criteria unmet")).toBeVisible();
+
+  // Opening the conversation switches to the active round's session and exposes the explicit
+  // force flow with its confirmation dialog.
+  await user.click(
+    screen.getByRole("button", { name: "View node conversation" }),
+  );
+  expect(await screen.findByText("SECOND SESSION")).toBeInTheDocument();
+  const continueButton = await screen.findByTestId("continue-current-step");
+  expect(continueButton).toBeVisible();
+  expect(continueButton).toHaveTextContent("Continue this step");
+  const forceButton = screen.getByTestId("force-complete-node");
+  expect(forceButton).toHaveTextContent("Complete anyway (use current output)");
+  await user.click(forceButton);
+  expect(await screen.findByText("Complete this step anyway?")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Complete anyway" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+  // Switching to the completed historical round hides waiting actions and shows only that
+  // round's read-only history.
+  await user.click(screen.getByRole("button", { name: /Round 1 ·/ }));
+  expect(await screen.findByText("FIRST SESSION")).toBeInTheDocument();
+  expect(screen.queryByText("SECOND SESSION")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Continue this step" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /Writer.*nr-writer-r1/ }),
+  ).toBeNull();
+});
