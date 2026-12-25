@@ -330,6 +330,7 @@ where
             workspace_id: detail.workspace_id.to_string(),
             project_id: detail.project_id.to_string(),
             nodes: detail.nodes.into_iter().map(map_node_run).collect(),
+            iteration_total_items: Some(detail.iteration_total_items),
             scopes: Some(detail.scopes.into_iter().map(map_execution_scope).collect()),
             variables,
             condition_decisions,

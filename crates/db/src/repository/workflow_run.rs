@@ -11,6 +11,7 @@ use rusqlite::{OptionalExtension, Row, ToSql, Transaction, TransactionBehavior, 
 use crate::repository::RepositoryPool;
 
 mod failed_attempts;
+mod iteration_totals;
 
 /// Persists workflow runs directly under workspaces and keeps node history under each run.
 #[derive(Clone, Debug)]
@@ -129,13 +130,16 @@ impl WorkflowRunRepository for SqliteWorkflowRunRepository {
                     params![run.workspace_id.as_ref()],
                     |row| row.get::<_, String>(0),
                 )?;
+                let nodes = list_node_runs(connection, run_id)?;
+                let iteration_total_items = iteration_totals::resolve(connection, &run, &nodes)?;
                 Ok(Some(WorkflowRunDetail {
                     workflow_deleted: workflow_deleted(connection, run.id.as_ref())?,
                     root_scope_id: super::workflow_scope::current_root_scope(connection, run_id)?,
                     name: run.name.clone(),
                     workspace_id: run.workspace_id.clone(),
                     project_id: ProjectId::new(project_id),
-                    nodes: list_node_runs(connection, run_id)?,
+                    nodes,
+                    iteration_total_items,
                     scopes: super::workflow_scope::list_rounds(connection, run_id)?,
                     failed_attempts: failed_attempts::list_failed_attempts(connection, run_id)?,
                     run,

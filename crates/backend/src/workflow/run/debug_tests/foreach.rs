@@ -2,7 +2,8 @@ use super::*;
 
 mod archive;
 mod boundaries;
-use ora_application::WorkflowRunPayload;
+use ora_application::{GetWorkflowRunHandler, WorkflowRunPayload};
+use ora_contracts::GetWorkflowRunRequest;
 use pretty_assertions::assert_eq;
 
 /// A container edit stops its active member's session, not the sessionless container.
@@ -402,6 +403,19 @@ fn foreach_debug_replays_from_the_selected_member_without_repeating_its_predeces
             )
             .unwrap()
         };
+        let iteration_total_items = || {
+            GetWorkflowRunHandler::new(Arc::new(SqliteWorkflowRunRepository::new(pool.clone())))
+                .handle(GetWorkflowRunRequest {
+                    run_id: run.to_string(),
+                })
+                .unwrap()
+                .iteration_total_items
+                .unwrap()
+        };
+        assert_eq!(
+            iteration_total_items(),
+            std::collections::BTreeMap::from([("iter".to_string(), 5)])
+        );
         for i in 0..5 {
             let p = active();
             assert_eq!((&*p.node_id, p.iteration), ("prep", Some(i)));
@@ -538,6 +552,10 @@ fn foreach_debug_replays_from_the_selected_member_without_repeating_its_predeces
             })
             .await
             .unwrap();
+        assert_eq!(
+            iteration_total_items(),
+            std::collections::BTreeMap::from([("iter".to_string(), 2)])
+        );
         for (i, item) in ["e", "c"].into_iter().enumerate() {
             let p = active();
             assert_eq!((&*p.node_id, p.iteration), ("prep", Some(i as u32)));

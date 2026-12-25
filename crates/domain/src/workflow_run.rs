@@ -3,6 +3,7 @@ use crate::{
     WorkflowRunId, WorkflowScopeId, WorkflowSnapshotId, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Captures the lifecycle state of a workflow run without exposing database integer codes.
 ///
@@ -315,6 +316,8 @@ pub struct WorkflowRunDetail {
     /// The project owning the workspace, mirroring the summary's `project_id`.
     pub project_id: ProjectId,
     pub nodes: Vec<WorkflowNodeRun>,
+    /// Effective input item counts for each live `foreach` container attempt, keyed by node id.
+    pub iteration_total_items: BTreeMap<String, u32>,
     pub scopes: Vec<WorkflowExecutionScope>,
     /// Earlier attempts that failed and were replaced by an automatic retry, a resume, or a
     /// restart: the soft-deleted `Failed` node runs of the run, oldest first.

@@ -944,6 +944,7 @@ mod tests {
                 workspace_id: "workspace-1".to_string(),
                 project_id: "project-1".to_string(),
                 nodes: vec![node.clone()],
+                iteration_total_items: Some(BTreeMap::from([("iter".to_string(), 2)])),
                 scopes: Some(vec![scope]),
                 variables: vec![WorkflowRunVariable {
                     selector: vec!["start".to_string(), "count".to_string()],
@@ -1014,6 +1015,7 @@ mod tests {
                     "value": 3,
                 }],
                 "conditionDecisions": { "condition-1": "case-1" },
+                "iterationTotalItems": { "iter": 2 },
             }),
         );
         // Region rows serialize their round so run views can group by (nodeId, iteration).

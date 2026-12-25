@@ -778,6 +778,39 @@ mod tests {
         }
     }
 
+    /// V02: non-boolean `autoAcceptAgentCompletion` values are rejected fail-closed.
+    #[test]
+    fn rejects_non_boolean_auto_accept_agent_completion() {
+        for version in [4, 9] {
+            for valid in [json!(true), json!(false)] {
+                assert!(
+                    parse_config(json!({
+                        "schemaVersion": version,
+                        "interactive": true,
+                        "completionSignal": "agent",
+                        "autoAcceptAgentCompletion": valid
+                    }))
+                    .is_ok(),
+                    "boolean {valid} at v{version} must parse"
+                );
+            }
+            for bad_value in [json!("true"), json!(1), json!({}), json!([])] {
+                let error = parse_config(json!({
+                    "schemaVersion": version,
+                    "interactive": true,
+                    "completionSignal": "agent",
+                    "autoAcceptAgentCompletion": bad_value
+                }))
+                .unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "workflow graph is not valid JSON",
+                    "expected InvalidJson for non-boolean {bad_value} at v{version}"
+                );
+            }
+        }
+    }
+
     /// Declaring `completion` without version 4 is illegal rather than silently downgraded.
     #[test]
     fn rejects_completion_without_schema_version_4() {
