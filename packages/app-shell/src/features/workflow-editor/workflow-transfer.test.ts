@@ -108,6 +108,17 @@ function withLoopContainer(
       loopConfig: LOOP_CONFIG,
     },
   };
+  const loopEntry = {
+    id: "loop-entry",
+    type: "workflow",
+    parentId: "loop-1",
+    position: { x: 40, y: 145 },
+    data: {
+      kind: "start",
+      title: "Round start",
+      containerId: "loop-1",
+    },
+  };
   const child = {
     ...agent,
     id: "refine-agent",
@@ -120,11 +131,26 @@ function withLoopContainer(
       ...(options.failBranch ? { failureStrategy: "failBranch" as const } : {}),
     },
   };
+  const fallback = {
+    ...agent,
+    id: "fallback-agent",
+    parentId: "loop-1",
+    position: { x: 80, y: 340 },
+    data: {
+      ...agent.data,
+      title: "Fallback",
+      containerId: "loop-1",
+    },
+  };
   return {
     ...workflow,
-    nodes: [...workflow.nodes, loop, child] as unknown as ReturnType<
-      typeof createMockWorkflow
-    >["nodes"],
+    nodes: [
+      ...workflow.nodes,
+      loop,
+      loopEntry,
+      child,
+      ...(options.failBranch ? [fallback] : []),
+    ] as unknown as ReturnType<typeof createMockWorkflow>["nodes"],
     edges: [
       ...workflow.edges,
       {
@@ -135,13 +161,60 @@ function withLoopContainer(
       },
       {
         id: "e-loop-refine",
-        source: "loop-1",
-        sourceHandle: "loop-entry",
+        source: "loop-entry",
         target: "refine-agent",
         type: "workflow",
       },
+      ...(options.failBranch
+        ? [
+            {
+              id: "e-refine-fallback",
+              source: "refine-agent",
+              sourceHandle: "fail",
+              target: "fallback-agent",
+              type: "workflow",
+            },
+          ]
+        : []),
     ] as unknown as ReturnType<typeof createMockWorkflow>["edges"],
   };
+}
+
+/** Checks exported graphs against the plugin import boundary rules: no edge crosses a container
+ *  boundary (except Iteration entry edges) and every Loop has exactly one inner Start. */
+function expectLoopContainersWellFormed(document: {
+  nodes: Array<{
+    id: string;
+    parentId?: string;
+    data: { kind?: string; containerId?: string };
+  }>;
+  edges: Array<{ source: string; target: string }>;
+}) {
+  const containerById = new Map(
+    document.nodes.map((node) => [
+      node.id,
+      node.data.containerId ?? node.parentId ?? null,
+    ]),
+  );
+  for (const loop of document.nodes.filter(
+    (node) => node.data.kind === "loop",
+  )) {
+    const starts = document.nodes.filter(
+      (node) =>
+        node.data.kind === "start" &&
+        (containerById.get(node.id) ?? null) === loop.id,
+    );
+    expect(starts).toHaveLength(1);
+  }
+  for (const edge of document.edges) {
+    const source = document.nodes.find((node) => node.id === edge.source);
+    if (source?.data.kind === "iteration") {
+      continue;
+    }
+    expect(containerById.get(edge.source) ?? null).toBe(
+      containerById.get(edge.target) ?? null,
+    );
+  }
 }
 
 /** Adds a foreach (Iteration) container with a parentId-only member Agent. */
@@ -943,12 +1016,29 @@ describe("serializeWorkflowExport", () => {
           data: expect.objectContaining({ kind: "loop" }),
         }),
         expect.objectContaining({
+          id: "loop-entry",
+          parentId: "loop-1",
+          data: expect.objectContaining({
+            kind: "start",
+            containerId: "loop-1",
+          }),
+        }),
+        expect.objectContaining({
           id: "refine-agent",
           parentId: "loop-1",
           data: expect.objectContaining({ containerId: "loop-1" }),
         }),
       ]),
     );
+    expect(document.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: "loop-entry",
+          target: "refine-agent",
+        }),
+      ]),
+    );
+    expectLoopContainersWellFormed(document);
     expect(document.skillDigests).toEqual({ "local:review": digests.review });
     const imported = parseWorkflowImportFile(text);
     expect(imported).toMatchObject({
@@ -979,6 +1069,14 @@ describe("serializeWorkflowExport", () => {
           data: expect.objectContaining({ kind: "loop" }),
         }),
         expect.objectContaining({
+          id: "loop-entry",
+          parentId: "loop-1",
+          data: expect.objectContaining({
+            kind: "start",
+            containerId: "loop-1",
+          }),
+        }),
+        expect.objectContaining({
           id: "refine-agent",
           parentId: "loop-1",
           data: expect.objectContaining({
@@ -986,8 +1084,27 @@ describe("serializeWorkflowExport", () => {
             failureStrategy: "failBranch",
           }),
         }),
+        expect.objectContaining({
+          id: "fallback-agent",
+          parentId: "loop-1",
+          data: expect.objectContaining({ containerId: "loop-1" }),
+        }),
       ]),
     );
+    expect(document.graph.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: "loop-entry",
+          target: "refine-agent",
+        }),
+        expect.objectContaining({
+          source: "refine-agent",
+          sourceHandle: "fail",
+          target: "fallback-agent",
+        }),
+      ]),
+    );
+    expectLoopContainersWellFormed(document.graph);
     expect(document.skillDigests).toEqual({ "local:review": digests.review });
     expect(parseWorkflowImportFile(text)).toMatchObject({
       ok: true,
