@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
 import { RemoteContractError } from "@ora/contracts";
-import type { PreviewWorkflowRunResumeResponse } from "@ora/contracts";
+import type { PreviewWorkflowRunResumeResponse, Skill } from "@ora/contracts";
 import { createMemoryWorkflowRuntime } from "@ora/workflow-runtime/memory";
 import {
   createHookWrapper,
@@ -93,12 +93,14 @@ function renderDialog(
     preRollbackCheckpoint: null,
   })),
   inspect?: TestHandlers["inspectWorkflowSkillAmbiguities"],
+  listSkills?: TestHandlers["listSkills"],
 ) {
   const previewResume = vi.fn(async () => preview);
   const handlers: TestHandlers = {
     previewWorkflowRunResume: previewResume,
     resumeWorkflowRunFromFailure: resumeFromFailure,
     ...(inspect ? { inspectWorkflowSkillAmbiguities: inspect } : {}),
+    ...(listSkills ? { listSkills } : {}),
   };
   const client = createTestClient(handlers);
   const runtime = createMemoryWorkflowRuntime();
@@ -233,7 +235,24 @@ describe("ResumeRunDialog", () => {
         "resumeWorkflowRunFromFailure",
       ),
     );
-    const { onResumed, runtime } = renderDialog(PREVIEW, resume);
+    const { onResumed, runtime } = renderDialog(
+      PREVIEW,
+      resume,
+      undefined,
+      async () => ({
+        skills: [
+          {
+            id: "new-local-uuid",
+            namespace: "local",
+            name: "review",
+            description: "",
+            source: { kind: "local" },
+            availability: "available",
+          },
+        ],
+        storageRootReachable: true,
+      }),
+    );
     await screen.findByText(/节点 c：/);
     const dialog = screen.getByRole("alertdialog");
     await user.click(
@@ -253,6 +272,61 @@ describe("ResumeRunDialog", () => {
     expect(onResumed).not.toHaveBeenCalled();
     runtime.dispose();
   });
+
+  it.each(["missing", "same-id-unavailable"] as const)(
+    "guides re-importing the same local Skill when recovery is %s",
+    async (scenario) => {
+      const user = userEvent.setup();
+      const resume = vi.fn().mockRejectedValue(
+        new RemoteContractError(
+          {
+            requestId: "req-local-skill",
+            code: "workflow_skill_not_found",
+            params: {
+              nodeId: "agent-1",
+              nodeTitle: "评审节点",
+              skillId: "old-local-uuid",
+              localSkillName: "review",
+            },
+          },
+          "resumeWorkflowRunFromFailure",
+        ),
+      );
+      const skills: Skill[] =
+        scenario === "missing"
+          ? []
+          : [
+              {
+                id: "old-local-uuid",
+                namespace: "local",
+                name: "review",
+                description: "",
+                source: { kind: "local" },
+                availability: "unavailable",
+              },
+            ];
+      const { onResumed, runtime } = renderDialog(
+        PREVIEW,
+        resume,
+        undefined,
+        async () => ({ skills, storageRootReachable: true }),
+      );
+      await screen.findByText(/节点 c：/);
+      const dialog = screen.getByRole("alertdialog");
+      await user.click(
+        within(dialog).getByRole("button", { name: "从失败处继续" }),
+      );
+      expect(
+        await screen.findByText(/重新导入同名本地 Skill「review」后即可继续本次运行/),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("alert")).not.toHaveTextContent("启动新运行");
+      expect(
+        screen.queryByRole("button", { name: "前往编辑器" }),
+      ).not.toBeInTheDocument();
+      expect(onResumed).not.toHaveBeenCalled();
+      runtime.dispose();
+    },
+  );
 
   it("renders the preview summary with M/N/K computed from the mocked preview", async () => {
     const { runtime } = renderDialog(PREVIEW);

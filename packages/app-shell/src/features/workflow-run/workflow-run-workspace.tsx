@@ -57,6 +57,7 @@ import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selecti
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
 import { refreshWorkspaceReview } from "../../state/data/workspace-review";
 import { useTasks } from "../../state/hooks/use-tasks";
+import { useSkills } from "../../state/hooks/use-skills";
 import { useGraphWorkflowRunLive } from "../../state/data/mock-workflow-runs";
 import {
   useCancelWorkflowRun,
@@ -84,6 +85,7 @@ import { WorkflowRunStartDialog } from "./workflow-run-start-dialog";
 import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
 import { ResumeRunDialog } from "./resume-run-dialog";
 import { openEditorForAmbiguity } from "./skill-ambiguity-navigation";
+import { frozenLocalSkillRecovery } from "./stale-local-skill-recovery";
 import { RollbackRecoveryDialog } from "./rollback-recovery-dialog";
 import { RunDebugHistory } from "./run-debug-history";
 import { LocationActionsButton } from "../workspace/location-actions-button";
@@ -174,6 +176,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   }, [queryClient, runDiffSignature, runId, workspaceId]);
   const changedFileCount = useMemo(() => countRunChangedFiles(run), [run]);
   const tasksQuery = useTasks();
+  const skillsQuery = useSkills(false);
   const runTask = useMemo(
     () =>
       workspaceId === null
@@ -654,22 +657,40 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
 
   /**
    * Surfaces a frozen-run start/restart failure. A missing local Skill keeps its exact frozen
-   * catalog ID, so explain that re-importing alone cannot switch it and link to the editor node.
+   * catalog ID; distinguish a conflicting re-imported ID from one restored by re-importing.
    */
-  function showRunActionError(error: unknown, title: string): void {
+  async function showRunActionError(
+    error: unknown,
+    title: string,
+  ): Promise<void> {
     if (
       error instanceof RemoteContractError &&
       error.payload.code === "workflow_skill_not_found" &&
       error.payload.params.localSkillName !== undefined
     ) {
+      const catalog = await skillsQuery.refetch();
+      const skills =
+        catalog.error === null
+          ? (catalog.data?.skills ?? [])
+          : (skillsQuery.data ?? []);
+      const recovery = frozenLocalSkillRecovery(
+        error.payload.params.skillId,
+        error.payload.params.localSkillName,
+        skills,
+      );
       const workflowId = run?.definitionId;
       const nodeId = error.payload.params.nodeId;
+      const differentLocalSkill = recovery === "different-local-id";
       toast.error(title, {
         description: [
           localizeContractError(error, t),
-          t("workflowRun.resume.localSkillGuidance"),
+          differentLocalSkill
+            ? t("workflowRun.resume.localSkillGuidance")
+            : t("workflowRun.resume.localSkillReimportGuidance", {
+                name: error.payload.params.localSkillName,
+              }),
         ].join("\n"),
-        ...(workflowId === undefined
+        ...(workflowId === undefined || !differentLocalSkill
           ? {}
           : {
               action: {
@@ -726,7 +747,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       }
       // The localized contract error names the exact Start variable (e.g. a required value
       // that is missing or a mistyped value), so surface it instead of a generic failure.
-      showRunActionError(
+      await showRunActionError(
         error,
         canRunAgain
           ? t("workflowRun.rerunFailed")
@@ -751,7 +772,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         enterTheater();
       }
     } catch (error) {
-      showRunActionError(
+      await showRunActionError(
         error,
         action === "restart"
           ? t("workflowRun.rerunFailed")

@@ -32,8 +32,10 @@ import {
   usePreviewWorkflowRunResume,
   useResumeWorkflowRun,
 } from "../../state/data/workflow-runs";
+import { useSkills } from "../../state/hooks/use-skills";
 import { rollbackUnavailableReasonText } from "./resume-rollback";
 import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
+import { frozenLocalSkillRecovery } from "./stale-local-skill-recovery";
 import { WorktreeHolderLinks } from "./worktree-holder-links";
 
 interface ResumeRunDialogProps {
@@ -79,6 +81,7 @@ export function ResumeRunDialog({
   const client = useContractsClient();
   const preview = usePreviewWorkflowRunResume();
   const resume = useResumeWorkflowRun();
+  const skillsQuery = useSkills(false);
   const [rollback, setRollback] = useState<ResumeRollbackMode>("keep");
   const [usePublished, setUsePublished] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -242,8 +245,31 @@ export function ResumeRunDialog({
         cause.payload.code === "workflow_skill_not_found" &&
         cause.payload.params.localSkillName !== undefined
       ) {
-        // Frozen runs keep their exact Skill catalog IDs; a re-imported local Skill is never
-        // switched in silently. Point the operator at the node that needs a one-click update.
+        const catalog = await skillsQuery.refetch();
+        if (controller.signal.aborted) return;
+        const skills =
+          catalog.error === null
+            ? (catalog.data?.skills ?? [])
+            : (skillsQuery.data ?? []);
+        const recovery = frozenLocalSkillRecovery(
+          cause.payload.params.skillId,
+          cause.payload.params.localSkillName,
+          skills,
+        );
+        if (recovery === "reimport-to-continue") {
+          setEditorNodeIds(null);
+          setError(
+            [
+              localizeContractError(cause, t),
+              t("workflowRun.resume.localSkillReimportGuidance", {
+                name: cause.payload.params.localSkillName,
+              }),
+            ].join("\n"),
+          );
+          return;
+        }
+        // Frozen runs keep their exact Skill catalog IDs; a re-imported local Skill with another
+        // ID is never switched in silently. Point the operator at the node to update.
         setEditorNodeIds([cause.payload.params.nodeId]);
         setError(
           [

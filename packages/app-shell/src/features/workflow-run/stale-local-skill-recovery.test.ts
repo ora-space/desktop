@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type {
   InspectWorkflowSkillAmbiguitiesResponse,
+  Skill,
   WorkflowStaleLocalSkillGroup,
 } from "@ora/contracts";
 import { appI18n } from "../../i18n/i18n-instance";
 import {
   canAutoRepairStaleLocalSkills,
+  frozenLocalSkillRecovery,
   staleLocalSkillBlockingReasons,
   staleLocalSkillNodeIds,
   staleLocalSkillRepairNames,
@@ -127,5 +129,36 @@ describe("stale local Skill auto-repair planning", () => {
     expect(reasons.join("\n")).toContain("当前草稿存在未发布改动");
     expect(reasons.join("\n")).toContain("review");
     expect(reasons.join("\n")).not.toContain("old-local-uuid");
+  });
+});
+
+describe("frozen local Skill recovery guidance", () => {
+  const localReview = (overrides: Partial<Skill> = {}): Skill => ({
+    id: "old-local-uuid",
+    namespace: "local",
+    name: "review",
+    description: "",
+    source: { kind: "local" },
+    availability: "available",
+    ...overrides,
+  });
+
+  it("keeps the editor guidance when a different-ID local Skill exists", () => {
+    expect(
+      frozenLocalSkillRecovery("old-local-uuid", "review", [
+        localReview({ id: "new-local-uuid" }),
+      ]),
+    ).toBe("different-local-id");
+  });
+
+  it("guides re-importing when no local Skill or only the same-ID unavailable Skill exists", () => {
+    expect(frozenLocalSkillRecovery("old-local-uuid", "review", [])).toBe(
+      "reimport-to-continue",
+    );
+    expect(
+      frozenLocalSkillRecovery("old-local-uuid", "review", [
+        localReview({ availability: "unavailable" }),
+      ]),
+    ).toBe("reimport-to-continue");
   });
 });

@@ -1,5 +1,6 @@
 import type {
   InspectWorkflowSkillAmbiguitiesResponse,
+  Skill,
   SkillReferenceReplacement,
 } from "@ora/contracts";
 import type { TFunction } from "i18next";
@@ -13,6 +14,29 @@ export interface StaleLocalSkillRepair {
   oldReference: string;
   newReference: string;
   localSkillName: string;
+}
+
+/** How a frozen run can recover from a missing local Skill binding. */
+export type FrozenLocalSkillRecovery =
+  /** A same-named local Skill exists with a different ID; re-import cannot restore this ID. */
+  | "different-local-id"
+  /** No conflicting local ID exists; re-importing the same name restores the bound ID. */
+  | "reimport-to-continue";
+
+/** Distinguishes a conflicting re-imported local Skill from one that restores the frozen ID. */
+export function frozenLocalSkillRecovery(
+  failedSkillId: string,
+  localSkillName: string,
+  skills: readonly Skill[],
+): FrozenLocalSkillRecovery {
+  const key = localSkillName.toLowerCase();
+  const differentId = skills.some(
+    (skill) =>
+      skill.source.kind === "local" &&
+      skill.name.toLowerCase() === key &&
+      skill.id !== failedSkillId,
+  );
+  return differentId ? "different-local-id" : "reimport-to-continue";
 }
 
 /** Every node an ambiguity or retired-local skill repair must locate in the editor. */
