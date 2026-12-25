@@ -16,6 +16,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     pub(super) async fn handle_prompt_failure(
         &mut self,
         operation_id: u64,
+        turn_id: String,
         original_prompt: Vec<ContentBlock>,
         record_prompt: RecordedTurn,
         inactivity_policy: PromptInactivityPolicy,
@@ -66,6 +67,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     }
                     return Box::pin(self.run_prompt_attempt(
                         operation_id,
+                        turn_id,
                         original_prompt,
                         record_prompt,
                         inactivity_policy,

@@ -1,0 +1,172 @@
+{
+  "schema": 1,
+  "version": "0.9.0",
+  "date": "2026-12-22",
+  "entries": [
+    {
+      "category": "important",
+      "zh-CN": "如需退回 v0.8.0 或更早版本，请先备份数据目录，再在新版里处理好以下内容，否则旧版可能打不开数据库：用过「失败分支」的工作流版本、还没有结束的脚本调试、运行中改过且仍然生效的脚本配置。工作流已删除、只保留了记录的运行也要删除，因为旧版可能仍会尝试执行它们。最稳妥的做法是升级前就退出 Ora 并备份数据目录。",
+      "en-US": "Before going back to v0.8.0 or earlier, back up the data directory, then resolve the following in the new version, or the older version may be unable to open the database: workflow versions that use a failure branch, unfinished script debugging, and script settings edited during a run that are still in effect. Also delete runs kept after their workflow was deleted, because an older version may try to execute them. It is safest to quit Ora and back up before upgrading."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "聊天或工作流停下来等你，或工作流运行成功、失败时，Ora 会提醒你：不在前台时弹出系统通知，在前台时显示应用内提示。在 Windows 上点击通知会直接打开对应的会话、运行或定时任务。聊天和工作流的提醒可在「设置 → 通知」里分类关闭，定时任务通知不受这些开关影响。",
+      "en-US": "Ora reminds you when a chat or workflow is waiting for you and when a workflow run succeeds or fails: a system notification when Ora is in the background, an in-app message when it is in front. On Windows, clicking the notification opens the session, run, or scheduled task. Chat and workflow reminders can be turned off by kind in Settings → Notifications; scheduled task notifications are not affected."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "工作流的 Agent 节点和脚本节点可以开启「执行失败时走失败分支」：重试用完后仍然失败时，转到你指定的后续节点，不再让整个运行失败。",
+      "en-US": "Agent and script nodes in a workflow can continue on a failure branch: when a node still fails after its retries, the run moves on to the nodes you chose instead of failing as a whole."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "Agent 节点可以开启「任务未达标时阻塞工作流」并填写成功判定标准。Agent 判定未达标或没有给出判定时，依赖它的后续步骤会暂停，你可以查看原因、补充说明后再试。自动节点的产出符合输出要求时可以强制放行，交互式节点可以确认「仍然完成」。自动节点在循环和迭代内外都可使用，交互式节点只能在其外使用；Agent 需要支持 HTTP MCP。",
+      "en-US": "Agent nodes can pause the steps that depend on them when the task does not meet success criteria you write, or when the agent gives no verdict. You can see why and try again with more instructions. An automatic node can be forced through if its output meets the output requirements; an interactive node can be completed anyway after you confirm. Automatic nodes support this inside and outside loops and iterations, interactive nodes only outside. The agent must support HTTP MCP."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "Agent 节点可以开启「交接说明」，让 Agent 在完成时写下交接内容，供后面的节点引用。Agent 需要支持 HTTP MCP。",
+      "en-US": "Agent nodes can turn on \"Node handoff\", which has the agent write a handoff note when it finishes for later nodes to use. The agent must support HTTP MCP."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "运行导入的或来源不明的工作流时，如果其中有脚本，Ora 会先显示脚本内容，由你确认后才执行；脚本或它的配置改动后需要重新确认。自己在本机创建的工作流不受影响。",
+      "en-US": "Before running scripts in a workflow that was imported or whose origin is unknown, Ora shows them and waits for your confirmation. Changing a script or its settings requires confirming again. Workflows you created on this computer are not affected."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "脚本节点可以在编辑器里用模拟输入单独试跑，并把试跑结果同步为输出定义；也可以在运行页修改脚本配置后从该处续跑。",
+      "en-US": "A script node can be tried on its own in the editor with mock input, and its result can be used to update the output definition. You can also change a script's settings on the run page and resume from there."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "删除工作流不再丢失运行记录：已经结束的运行仍可查看、改名和删除，但不能再次执行。",
+      "en-US": "Deleting a workflow no longer loses its run history: finished runs can still be viewed, renamed, and deleted, but not run again."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "导出工作流时，本地 Skill 记为“本地”来源：导入方只在自己的本地库里找它，不再与同名插件 Skill 冲突；本地没有时可以一次替换为同名的插件版，导入后的结果窗口会在同一步里改写并发布新版本。本地 Skill 与作者的内容不同时，导入时会提示。",
+      "en-US": "Exported workflows now mark local Skills as local: the recipient looks them up only in their own library, so they no longer clash with plugin Skills of the same name. When a local Skill is missing, it can be replaced with a same-named plugin Skill in one step, and the import result rewrites and publishes a new version at once. The import also says when your local Skill differs from the author's."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "在聊天的 / 菜单里选中 Skill 后，Agent 会使用你选的那一个，不再在同名 Skill 之间猜测。菜单、技能页和工作流编辑器会标出 Skill 来自哪个插件。",
+      "en-US": "When you pick a Skill from the chat / menu, the agent now uses exactly that one instead of guessing between Skills with the same name. The menu, the Skills page, and the workflow editor show which plugin a Skill comes from."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "导入多个 Skill 时可以一次性跳过或覆盖全部本地同名项，并显示处理进度；与插件 Skill 同名时，可以跳过、保留本地副本或换个名称保存。",
+      "en-US": "When importing several Skills, you can skip or overwrite all local name conflicts at once and see how many are left. If a name is used by a plugin Skill, you can skip it, keep a local copy, or save it under another name."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "工作流因为同名 Skill 无法确定用哪一个而不能启动时，可以在提示窗口里选定一个并发布新版本，或直接定位到受影响的节点。",
+      "en-US": "When a workflow cannot start because several Skills share a name, you can choose one in the dialog and publish a new version, or jump to the affected nodes."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "可以整体卸载集合包：先列出会移除哪些成员、影响哪些工作流和将执行的清理操作，其他集合包仍在使用的成员会保留。中途失败时可以从断点继续。",
+      "en-US": "A plugin pack can be uninstalled as a whole. Ora first lists the members to remove, the workflows affected, and the cleanup steps, and keeps members that another pack still uses. If it fails partway, you can continue from where it stopped."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "有新版本时，主窗口右下角会显示卡片，可以查看更新或忽略此版本。安装前会列出重启可能打断的会话、工作流等工作；选择「稍后更新」，会在这些工作结束后再提醒一次。",
+      "en-US": "When an update is available, a card appears in the lower-right corner, where you can view it or ignore this version. Before installing, Ora lists the chats, workflows, and other work a restart could interrupt. If you choose \"Update later\", it reminds you once after that work ends."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "「本地会话」新增 CodeAgentCLI 的对话，并用任务说明标出各个子代理。",
+      "en-US": "\"Local sessions\" now includes CodeAgentCLI conversations and labels their subagents with the task description."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "续跑失败的工作流更安全：回滚文件前会检查同一目录里是否还有其他工作在进行，无法确认安全时不改动文件并说明原因；文件已经回滚但续跑没有成功时，可以预览并恢复回滚前的文件。",
+      "en-US": "Resuming a failed workflow is safer. Before rolling back files, Ora checks whether other work is using the same folder, and if it cannot tell that a rollback is safe it leaves the files alone and says why. If files were rolled back but the run could not resume, you can preview and restore the earlier files."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "续跑只检查还可能执行的节点，已经完成的节点缺少 Skill、MCP 或脚本解释器时不再挡住续跑。",
+      "en-US": "Resuming a run checks only the nodes that may still execute, so a missing Skill, MCP server, or script interpreter on a finished node no longer blocks it."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "卸载插件或删除 Skill 前，会列出正在使用它的工作流运行；内容较多时，确认按钮不再被挤出窗口。",
+      "en-US": "Before you uninstall a plugin or delete a Skill, Ora lists the workflow runs still using it, and the confirmation buttons stay visible when the list is long."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "Ora 启动失败时会弹出说明，写明原因、处理办法和日志位置，不再只显示空白窗口。",
+      "en-US": "If Ora fails to start, a message now explains the reason, what to do, and where the logs are, instead of leaving a blank window."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "「导出全部日志」移到「设置 → 开发者选项」，不需要开启开发者模式。导出失败时会说明具体原因，例如磁盘已满或没有写入权限。",
+      "en-US": "\"Export all logs\" moved to Settings → Developer options and does not require developer mode. When an export fails, Ora gives the reason, such as a full disk or missing write permission."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "Skill 文件暂时读不了时（例如权限变化或网络盘断开）会显示「读取失败」并可以重试，不再当成已删除；插件 Skill 不可用时会提示怎样恢复。",
+      "en-US": "When a Skill's files cannot be read, for example after a permission change or a disconnected network drive, it is shown as \"Read failed\" with a retry instead of being treated as deleted. Unavailable plugin Skills explain how to recover."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "聊天里的大文件改动会显示部分内容，并可以复制全文，不再只提示改动过大。",
+      "en-US": "Large file changes in a chat now show part of the content and can be copied in full, instead of only saying that the change is too large."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "安装集合包时，会补上之前没有导入的工作流；已损坏的插件可以通过重新安装修复。",
+      "en-US": "Installing a plugin pack also imports workflows that were skipped earlier, and a damaged plugin can be repaired by installing it again."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "侧栏不再显示空的分组，各分组可以单独折叠；/ 菜单里的 Agent 命令有了各自的图标。",
+      "en-US": "The sidebar hides empty groups and lets you fold each group separately, and agent commands in the / menu have their own icons."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复工作流运行页缺少「变更」按钮、点击改动的文件不能查看差异的问题。",
+      "en-US": "Fixed the workflow run page missing the Changes button and not showing a diff when you click a changed file."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复取消工作流时，正在启动的 Agent 仍可能收到任务的问题；之前的脚本或 Agent 还没有完全退出时，会先等它停下再允许重新运行。",
+      "en-US": "Fixed an agent that was still starting being able to receive its task after the workflow was cancelled. If an earlier script or agent has not fully exited, Ora waits for it to stop before allowing another run."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复连续新建两个聊天时，发送失败的第一条消息可能回到另一个聊天的输入框或直接丢失的问题。",
+      "en-US": "Fixed a first message that failed to send returning to the wrong chat, or being lost, when two new chats were started in quick succession."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复 Ora 意外退出后，会话历史可能因为最后一条记录没有写完而损坏的问题。",
+      "en-US": "Fixed session history becoming damaged when Ora quit unexpectedly before the last record was fully written."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复更新或卸载插件时旧的 Agent 进程没有先停止的问题；在 Windows 上，插件目录被短暂占用时会自动重试，仍然失败时说明原因。",
+      "en-US": "Fixed old agent processes not being stopped before a plugin is updated or uninstalled. On Windows, Ora retries when the plugin folder is briefly in use and explains the reason if it still fails."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复检查 MCP 服务器状态后可能留下后台进程的问题。",
+      "en-US": "Fixed background processes that could be left behind after checking the status of an MCP server."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复从设置了 Git 环境变量的终端启动 Ora 时，Git 操作可能作用到其他仓库的问题。",
+      "en-US": "Fixed Git operations possibly acting on another repository when Ora was started from a terminal with Git environment variables set."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复 Windows 上脚本节点找不到 Git Bash，以及外部工作流的 JavaScript 脚本可能按错误的模块类型运行的问题。",
+      "en-US": "Fixed script nodes not finding Git Bash on Windows, and JavaScript files from external workflows possibly running as the wrong module type."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复「本地会话」扫描时有文件被删除就无法显示整个列表，以及有很长的对话时不能复制继续命令的问题。",
+      "en-US": "Fixed \"Local sessions\" failing to list anything when a file was deleted during the scan, and the command to continue a session being unavailable when a very long conversation existed."
+    }
+  ]
+}

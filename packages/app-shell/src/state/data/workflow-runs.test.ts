@@ -257,6 +257,75 @@ describe("buildDisplayRun iteration projection", () => {
     expect(display.nodeStates.iter.boundItemIndex).toBe(0);
     expect(display.roundStates?.fix).toBeUndefined();
   });
+
+  it("projects totalItems on an iteration node from direct and nested iterator selectors", () => {
+    const direct = buildDisplayRun(
+      {
+        ...detail,
+        variables: [
+          { selector: ["start", "prs"], value: ["a", "b", "c", "d", "e"] },
+          { selector: ["iter", "index"], value: 0 },
+        ],
+      },
+      ITERATION_GRAPH,
+    );
+    expect(direct.nodeStates.iter.totalItems).toBe(5);
+
+    const nestedGraph = ITERATION_GRAPH.replace(
+      '"iteratorSelector":["start","prs"]',
+      '"iteratorSelector":["start","payload","items"]',
+    );
+    const nested = buildDisplayRun(
+      {
+        ...detail,
+        variables: [
+          { selector: ["start", "payload"], value: { items: ["x", "y", "z"] } },
+        ],
+      },
+      nestedGraph,
+    );
+    expect(nested.nodeStates.iter.totalItems).toBe(3);
+
+    const missing = buildDisplayRun({ ...detail, variables: [] }, ITERATION_GRAPH);
+    expect(missing.nodeStates.iter.totalItems).toBeUndefined();
+
+    // Non-array targets must not populate totalItems.
+    const nonArray = buildDisplayRun(
+      {
+        ...detail,
+        variables: [{ selector: ["start", "prs"], value: "not-an-array" }],
+      },
+      ITERATION_GRAPH,
+    );
+    expect(nonArray.nodeStates.iter.totalItems).toBeUndefined();
+
+    // Nested selector traversing an array or inherited prototype property must return undefined.
+    const arraySegmentGraph = ITERATION_GRAPH.replace(
+      '"iteratorSelector":["start","prs"]',
+      '"iteratorSelector":["start","payload","0"]',
+    );
+    const arraySegment = buildDisplayRun(
+      {
+        ...detail,
+        variables: [{ selector: ["start", "payload"], value: [["a", "b"]] }],
+      },
+      arraySegmentGraph,
+    );
+    expect(arraySegment.nodeStates.iter.totalItems).toBeUndefined();
+
+    const inheritedPayload = Object.create({ items: ["x", "y"] }) as Record<
+      string,
+      unknown
+    >;
+    const inheritedSegment = buildDisplayRun(
+      {
+        ...detail,
+        variables: [{ selector: ["start", "payload"], value: inheritedPayload }],
+      },
+      nestedGraph,
+    );
+    expect(inheritedSegment.nodeStates.iter.totalItems).toBeUndefined();
+  });
 });
 
 describe("buildDisplayRun", () => {

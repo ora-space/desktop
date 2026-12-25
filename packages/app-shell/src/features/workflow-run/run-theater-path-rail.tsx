@@ -15,7 +15,10 @@ import {
   type RunPathRegionStage,
 } from "./run-path-structure";
 import { RunTheaterRegionNavigator } from "./run-theater-region-navigator";
-import { iterationItemIndices } from "./run-debug-position";
+import {
+  iterationItemIndices,
+  iterationTotalRounds,
+} from "./run-debug-position";
 import "./theater-motion.css";
 
 interface RunTheaterPathRailProps {
@@ -333,9 +336,10 @@ function countRegionRounds(
       (round) => round.parentLoopNodeId === region.nodeId,
     ).length;
   }
-  return iterationItemIndices(
+  const started = iterationItemIndices(
     run,
     region.nodeId,
     region.phases.flatMap((phase) => phase.nodeIds),
   ).length;
+  return iterationTotalRounds(run, region.nodeId, started);
 }

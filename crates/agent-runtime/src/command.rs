@@ -54,7 +54,10 @@ pub(crate) enum RuntimeCommand {
     Stop {
         response: oneshot::Sender<Result<StopSessionResponse, RuntimeError>>,
     },
-    CancelActivePrompt,
+    CancelActivePrompt {
+        /// When `Some`, cancels only if the active prompt's `turn_id` matches.
+        target_turn_id: Option<String>,
+    },
     /// Answers the options the session is on, or `None` when it holds no provider.
     ///
     /// Read-only and answered wherever commands are read, so a view asking during a turn, a title

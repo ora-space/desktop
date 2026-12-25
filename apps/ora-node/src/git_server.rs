@@ -97,7 +97,8 @@ pub(crate) struct GitServerAccess {
     attempts: Attempts,
     limit: TimeLimit,
     /// Pushes ask Git for progress and end when Git emits none for this long; `None` keeps the
-    /// ordinary push behavior for callers that do not opt in.
+    /// ordinary push behavior for callers that do not opt in. The ref lookup after a stale
+    /// fast-forward reuses the same window so it cannot stall behind a silent server either.
     push_progress_timeout: Option<Duration>,
 }
 
@@ -176,7 +177,8 @@ impl GitServerAccess {
         })
     }
 
-    /// Lists the Git Server refs matching `patterns` as `(ref, commit)` pairs.
+    /// Lists the Git Server refs matching `patterns` as `(ref, commit)` pairs. When callers opt
+    /// into the push progress window, a silent answer is bounded by that window too.
     pub(crate) fn remote_refs<R: GitRunner>(
         &self,
         runner: &R,
@@ -195,7 +197,11 @@ impl GitServerAccess {
         args.extend(patterns.iter().cloned());
         let output = self.retrying(stopping, || {
             self.run(
-                runner, transport, execution, &args, /*stall_limit*/ None,
+                runner,
+                transport,
+                execution,
+                &args,
+                self.push_progress_timeout,
             )
             .map_err(|error| classify(&error))
         })?;

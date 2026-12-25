@@ -99,6 +99,7 @@ module boundaries. Implementation details inside a crate or package live in that
 - [Testing](development/testing.md)
 - [Changing the code](development/changing-the-code.md)
 - [Release notes](development/release-notes.md)
+- [Releasing Desktop](development/releasing.md)
 
 ## Maintenance rules
 

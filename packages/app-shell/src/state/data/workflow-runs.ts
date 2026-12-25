@@ -567,6 +567,29 @@ export type RealWorkflowRunDetail = {
   projectId: string;
 };
 
+/** Resolves a `[nodeId, varName, ...nested]` variable selector against the root variable map. */
+function resolveVariableSelector(
+  variableValues: ReadonlyMap<string, unknown>,
+  selector: readonly string[] | undefined,
+): unknown {
+  if (selector === undefined || selector.length < 2) {
+    return undefined;
+  }
+  let current = variableValues.get(`${selector[0]}.${selector[1]}`);
+  for (const segment of selector.slice(2)) {
+    if (
+      current === null ||
+      typeof current !== "object" ||
+      Array.isArray(current) ||
+      !Object.prototype.hasOwnProperty.call(current, segment)
+    ) {
+      return undefined;
+    }
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return current;
+}
+
 /** Projects a persisted run detail onto the Theater/Overview display model. */
 export function buildDisplayRun(
   detail: {
@@ -730,17 +753,23 @@ export function buildDisplayRun(
     }
     // The node-level state is the latest round's state for region nodes.
     nodeStates[node.id] = states[states.length - 1] ?? { status: "idle" };
-    if (
-      node.data.kind === "iteration" &&
-      nodeStates[node.id].status === "running"
-    ) {
-      const index = variableValues.get(`${node.id}.index`);
-      if (
-        typeof index === "number" &&
-        Number.isSafeInteger(index) &&
-        index >= 0
-      )
-        nodeStates[node.id].boundItemIndex = index;
+    if (node.data.kind === "iteration") {
+      const source = resolveVariableSelector(
+        variableValues,
+        node.data.iterationConfig?.iteratorSelector,
+      );
+      if (Array.isArray(source)) {
+        nodeStates[node.id].totalItems = source.length;
+      }
+      if (nodeStates[node.id].status === "running") {
+        const index = variableValues.get(`${node.id}.index`);
+        if (
+          typeof index === "number" &&
+          Number.isSafeInteger(index) &&
+          index >= 0
+        )
+          nodeStates[node.id].boundItemIndex = index;
+      }
     }
   }
   // A node behind a lost condition branch has no node-run and never will; mark it inactive so the

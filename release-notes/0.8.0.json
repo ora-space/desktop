@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "version": "0.8.0",
+  "date": "2026-12-11",
+  "entries": [
+    {
+      "category": "feature",
+      "zh-CN": "工作流新增脚本节点，可以运行 Python、JavaScript、Bash 或 PowerShell 脚本，并把结果交给后面的节点。启动前会检查所需的解释器，缺失时说明是哪个节点缺哪一种。",
+      "en-US": "Workflows have a new script node that runs Python, JavaScript, Bash, or PowerShell and passes its result to later nodes. Before a run starts, Ora checks for the required interpreter and names the node and the interpreter that is missing."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "工作流运行页可以「从此位置编辑并续跑」：选中一次执行，修改它的配置，预览哪些结果保留、哪些重新执行，确认后从该处继续，不必整次重跑。循环和迭代可以从选中的轮次或条目继续，改动只作用于本次运行，并记入调试历史。",
+      "en-US": "On a workflow run you can now \"Edit and resume from here\": pick an execution, change its configuration, preview which results are kept and which run again, and continue from that point instead of rerunning everything. Loops and iterations can continue from the selected round or item. Changes apply to this run only and are kept in its debug history."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "工作流编辑器支持剪切、复制和粘贴选中的节点，节点之间的连线和变量引用会一起保留。粘贴到另一个工作流时，会清除指向未复制节点的变量引用。",
+      "en-US": "The workflow editor supports cutting, copying, and pasting selected nodes, keeping the connections and variable references between them. Pasting into another workflow clears references to nodes that were not copied."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "新增「本地会话」：集中查看 Claude Code、OpenCode 和 Pi Agent 在本机留下的对话，包括不是从 Ora 启动的。Ora 只读取，不修改这些文件；不是由 Ora 创建的会话可以复制命令，回到原 Agent 里继续。",
+      "en-US": "The new \"Local sessions\" view shows the conversations that Claude Code, OpenCode, and Pi Agent keep on this computer, including ones not started from Ora. Ora only reads these files. For sessions Ora did not create, you can copy a command to continue in the original agent."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "可以导出诊断信息：「设置 → 数据与隐私」里导出全部日志，会话信息面板里导出单个会话的诊断包。保存前会说明包里可能含有哪些内容；会话诊断包包含完整对话。",
+      "en-US": "You can export diagnostics: all logs from Settings → Data & privacy, or a package for a single session from its session information panel. Ora explains what the file may contain before saving; a session package includes the full conversation."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "应用更新和开启了「使用代理」的插件市场默认跟随系统代理，也可以改为手动代理或直连。手动代理可以直接粘贴完整地址，保存前可以先验证。",
+      "en-US": "App updates and marketplace sources that use a proxy now follow the system proxy by default; you can switch to a manual proxy or a direct connection. A full proxy address can be pasted, and settings can be checked before saving."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "聊天的 / 菜单、技能页、插件市场和插件详情会标出 Skill 与插件的来源，便于区分不同来源的同名项。",
+      "en-US": "The chat / menu, the Skills page, the marketplace, and plugin details show where each Skill and plugin comes from, so items with the same name can be told apart."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "工作流里的 Skill 会记住具体来源，同名的本地 Skill 和插件 Skill 可以分别选择。",
+      "en-US": "Workflows remember which source a Skill came from, so a local Skill and a plugin Skill with the same name can be selected separately."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "「变更」面板能处理更大的改动：内容过多时先显示改动附近的部分，仍然放不下时可以按文件查看。加载或刷新失败时保留已显示的内容，并可以重试。",
+      "en-US": "The Changes panel handles larger diffs: when there is too much content it shows the lines around each change, and if that is still too large you can view one file at a time. When loading or refreshing fails, what was already shown stays and you can retry."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "工作流运行页的指令、Prompt、节点输出和报错等文字可以选中和复制，长文本可以一键复制全文。",
+      "en-US": "Text on the workflow run page, such as instructions, prompts, node output, and errors, can be selected and copied, and long text can be copied in full with one click."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "工作流编辑器的节点详情面板更宽，窄窗口下底部工具栏不再互相遮挡，按住 Ctrl 或 Cmd 点击可以多选节点。",
+      "en-US": "The workflow editor has a wider node details panel, its bottom toolbars no longer overlap in narrow windows, and Ctrl- or Cmd-click selects multiple nodes."
+    },
+    {
+      "category": "improvement",
+      "zh-CN": "日志更适合排查问题：没有设置过级别时默认记录调试信息；Ora 日志会去掉代理密码和网址里的凭据、查询参数，插件日志会尽力隐藏 Ora 已知的密钥等值。",
+      "en-US": "Logs are more useful for troubleshooting: debug records are kept by default when no level was set. Ora's log leaves out proxy passwords and the credentials and query strings in URLs, and plugin logs hide secrets known to Ora on a best-effort basis."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复 Agent 写入大文件或执行较长命令时，因为一段时间没有新进展而被提前中断的问题。",
+      "en-US": "Fixed agents being interrupted too early while writing a large file or running a long command because no progress was reported for a while."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复同一个会话在不同窗口或视图里显示的模型等选项不一致的问题。",
+      "en-US": "Fixed the model and other session options showing different values for the same session in different windows or views."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复重启 Ora 后，恢复中的工作流可能有节点一直显示运行中、实际却没有启动 Agent 的问题。",
+      "en-US": "Fixed a case where, after restarting Ora, a recovering workflow could show a node as running although its agent had never started."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复工作流自动保存时取消节点选中、收起节点详情面板的问题。",
+      "en-US": "Fixed workflow autosave clearing the node selection and closing the node details panel."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复上游 Agent 结构化输出里的数组字段不能作为迭代来源，以及变量聚合节点不能选用循环命名输出的问题。",
+      "en-US": "Fixed array fields in an upstream agent's structured output being rejected as an iteration source, and variable aggregators being unable to use a loop's named outputs."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复插件里有一份工作流文件编码不正确时整个插件安装失败的问题；现在只有这份文件导入失败，其余照常导入。",
+      "en-US": "Fixed a plugin installation failing entirely when one of its workflow files had an invalid encoding; now only that file fails to import."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "更新失败时会显示实际连接失败的地址和代理返回的原因。",
+      "en-US": "When an update fails, the message shows the address that could not be reached and the reason the proxy returned."
+    }
+  ]
+}

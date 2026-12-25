@@ -33,6 +33,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     pub(super) fn follow_prompt(
         &mut self,
         operation_id: u64,
+        active_turn_id: &str,
         channel: &SessionChannel,
         followers: &mut SessionFollowers,
         output: FollowerOutput,
@@ -59,6 +60,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         }
         followers.insert(
             operation_id,
+            active_turn_id.to_string(),
             output,
             self.sessions_root.clone(),
             self.session.id.to_string(),

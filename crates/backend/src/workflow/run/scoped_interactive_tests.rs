@@ -244,14 +244,47 @@ fn foreach_interactive_position_guard_cancel_on_sibling_failure_and_stop_admissi
     assert!(!repo.active_interactive_position(&item1_worker.id).unwrap());
     assert!(repo.active_stop_position(&item1_worker.id).unwrap());
     let run_locks = Arc::new(KeyedResourceLocks::new());
-    super::interactive::admit_human_stop(&h.pool, &run_locks, "sess-foreach-2")
-        .expect("in-flight interactive attempt in failed foreach item stays stoppable");
+    assert!(
+        super::interactive::admit_human_stop(
+            &h.pool,
+            &run_locks,
+            "sess-foreach-2",
+            Some("stale-node-run-id"),
+        )
+        .is_err(),
+        "stop targeting a different node_run_id must be rejected"
+    );
+    assert!(
+        super::interactive::admit_human_stop(
+            &h.pool,
+            &run_locks,
+            "non-workflow-session",
+            Some(item1_worker.id.as_ref()),
+        )
+        .is_err(),
+        "workflow-targeted stop against an unbound session must be rejected"
+    );
+    super::interactive::admit_human_stop(&h.pool, &run_locks, "non-workflow-session", None)
+        .expect("ordinary non-workflow session stop remains admitted");
+    super::interactive::admit_human_stop(
+        &h.pool,
+        &run_locks,
+        "sess-foreach-2",
+        Some(item1_worker.id.as_ref()),
+    )
+    .expect("in-flight interactive attempt in failed foreach item stays stoppable");
     repo.park_node_run(&item1_worker.id, &interactive_park_snapshot(), 300)
         .unwrap();
     let settled = repo.find_node_run_by_id(&item1_worker.id).unwrap().unwrap();
     assert_eq!(settled.status, WorkflowNodeStatus::Cancelled);
     assert!(
-        super::interactive::admit_human_stop(&h.pool, &run_locks, "sess-foreach-2").is_err(),
+        super::interactive::admit_human_stop(
+            &h.pool,
+            &run_locks,
+            "sess-foreach-2",
+            Some(item1_worker.id.as_ref()),
+        )
+        .is_err(),
         "cancelled attempt must no longer admit human stop"
     );
 }

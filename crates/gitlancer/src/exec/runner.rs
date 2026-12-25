@@ -217,8 +217,7 @@ fn run_cli(
         let last_progress = Arc::clone(&last_progress);
         move || {
             let result = match stdout_format {
-                StdoutFormat::Sha256 => ora_utils::hash::sha256_reader(stdout)
-                    .map(|digest| (digest.into_bytes(), false)),
+                StdoutFormat::Sha256 => read_digest(stdout, last_progress),
                 _ => read_bounded(
                     stdout,
                     stdout_limit,
@@ -485,6 +484,39 @@ fn signal_reader_finished(reader_state: &Arc<(Mutex<ReaderState>, Condvar)>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     state.completed_readers += 1;
     state_changed.notify_one();
+}
+
+/// Reads a stream that feeds the digest path and refreshes the stall watchdog on every chunk.
+struct ProgressReader<R> {
+    inner: R,
+    last_progress: Arc<Mutex<Instant>>,
+}
+
+impl<R: Read> Read for ProgressReader<R> {
+    /// Reads one chunk and records it as progress before handing it to the hasher.
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        if read > 0 {
+            *self
+                .last_progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+        }
+        Ok(read)
+    }
+}
+
+/// Hashes stdout without retaining it, counting every read chunk as progress like the captured
+/// stream path so a stall watchdog honors continued output on the digest path too.
+fn read_digest(
+    reader: impl Read,
+    last_progress: Arc<Mutex<Instant>>,
+) -> Result<(Vec<u8>, bool), std::io::Error> {
+    ora_utils::hash::sha256_reader(ProgressReader {
+        inner: reader,
+        last_progress,
+    })
+    .map(|digest| (digest.into_bytes(), false))
 }
 
 /// Reads one pipe without retaining bytes beyond its limit while continuing to drain the child,
@@ -795,6 +827,35 @@ mod tests {
             .unwrap();
 
         assert_eq!(output.stdout, "tick".repeat(/*n*/ 12));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(/*millis*/ 1000));
+    }
+
+    /// Output arriving on the SHA-256 digest path counts as progress and keeps the command alive
+    /// past its stall limit.
+    #[test]
+    fn digest_progress_keeps_a_command_past_its_stall_limit() {
+        let started = Instant::now();
+        let digest = CliGitRunner
+            .stdout_sha256(
+                &GitCommand::new(
+                    std::env::temp_dir(),
+                    vec![
+                        "-c".to_string(),
+                        "alias.digest=!for i in 1 2 3 4 5 6 7 8 9 10 11 12; do printf tick; sleep 0.1; done"
+                            .to_string(),
+                        "digest".to_string(),
+                    ],
+                    GitEnv::default(),
+                    GitIntent::ReadOnly,
+                )
+                .with_stall_limit(std::time::Duration::from_millis(/*millis*/ 1000)),
+            )
+            .unwrap();
+
+        assert_eq!(
+            digest,
+            ora_utils::hash::sha256_hex("tick".repeat(/*n*/ 12).as_bytes())
+        );
         assert!(started.elapsed() >= std::time::Duration::from_millis(/*millis*/ 1000));
     }
 }

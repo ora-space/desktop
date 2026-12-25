@@ -263,6 +263,7 @@ pub(crate) fn admit_human_stop(
     pool: &RepositoryPool,
     run_locks: &Arc<KeyedResourceLocks>,
     session_id: &str,
+    target_node_run_id: Option<&str>,
 ) -> Result<(), BackendError> {
     let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
     let session_id = SessionId::new(session_id);
@@ -270,7 +271,10 @@ pub(crate) fn admit_human_stop(
         .find_node_run_by_session_id(&session_id)
         .map_err(repository_error)?
     else {
-        return Ok(());
+        return match target_node_run_id {
+            Some(node_run_id) => Err(node_not_awaiting(node_run_id)),
+            None => Ok(()),
+        };
     };
     let _gate = run_locks.acquire_exclusive(observed.run_id.as_ref());
     let Some(node_run) = repository
@@ -280,6 +284,9 @@ pub(crate) fn admit_human_stop(
     else {
         return Err(node_not_awaiting(&observed.node_id));
     };
+    if target_node_run_id.is_some_and(|expected| node_run.id.as_ref() != expected) {
+        return Err(node_not_awaiting(&node_run.node_id));
+    }
     if repository
         .debug_dispatch_fence(&node_run.run_id)
         .map_err(repository_error)?

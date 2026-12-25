@@ -412,6 +412,11 @@ pub enum LoadSessionEvent {
         tool_timing: Option<ToolCallTiming>,
     },
     PermissionRequest(SessionPermissionRequest),
+    /// Identifies the currently active physical turn when following an in-flight prompt.
+    TurnStarted {
+        #[serde(rename = "turnId")]
+        turn_id: String,
+    },
     TurnEnded {
         #[serde(rename = "stopReason")]
         #[ts(type = "import(\"@agentclientprotocol/sdk\").StopReason")]
@@ -479,6 +484,11 @@ pub enum PromptSessionEvent {
         tool_timing: Option<ToolCallTiming>,
     },
     PermissionRequest(SessionPermissionRequest),
+    /// Identifies this physical prompt turn so a later stop can target it specifically.
+    TurnStarted {
+        #[serde(rename = "turnId")]
+        turn_id: String,
+    },
     /// The prompt stalled and Ora is re-sending it on the same provider session.
     ///
     /// Everything streamed before this event came from the abandoned attempt; what
@@ -526,6 +536,14 @@ pub struct RespondToPermissionResponse {}
 #[ts(export_to = "session.ts")]
 pub struct CancelSessionPromptRequest {
     pub session_id: String,
+    /// When targeting a workflow node's session, binds the stop to that specific node attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node_run_id: Option<String>,
+    /// When present, cancels only if the session's active physical prompt matches this turn ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub turn_id: Option<String>,
 }
 
 /// Confirms that cancellation was routed to the session actor.

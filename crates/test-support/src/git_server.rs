@@ -51,9 +51,17 @@ pub struct ServedRequest {
     pub method: String,
     /// The URL path without the query.
     pub path: String,
+    /// The URL query without the leading `?`.
+    pub query: String,
     /// The `Ora-Execution-Id` header, if the client sent one.
     pub execution_id: Option<String>,
     pub status: u16,
+}
+
+/// One queued rule that holds matching requests without answering.
+struct HoldRule {
+    remaining: usize,
+    matches: Box<dyn Fn(&ServedRequest) -> bool + Send + Sync>,
 }
 
 #[derive(Default)]
@@ -63,8 +71,8 @@ struct Behavior {
     /// Status answered to every request while set.
     always: Option<u16>,
     served: Vec<ServedRequest>,
-    /// Number of next requests accepted and held without an answer.
-    hold: usize,
+    /// Rules that hold matching requests without an answer, in order.
+    hold: Vec<HoldRule>,
     held: Vec<ServedRequest>,
 }
 
@@ -176,7 +184,22 @@ impl GitServer {
     /// Accepts the next `count` requests and holds them without answering, as a stalled Git Server
     /// looks to the client, until the server is dropped.
     pub fn hold_next(&self, count: usize) {
-        self.lock().hold += count;
+        self.hold_next_matching(count, |_| true);
+    }
+
+    /// Accepts the next `count` requests matching `matches` and holds them without answering
+    /// until the server is dropped; other requests are handled normally.
+    pub fn hold_next_matching(
+        &self,
+        count: usize,
+        matches: impl Fn(&ServedRequest) -> bool + Send + Sync + 'static,
+    ) {
+        if count > 0 {
+            self.lock().hold.push(HoldRule {
+                remaining: count,
+                matches: Box::new(matches),
+            });
+        }
     }
 
     /// Every request accepted so far that is being held without an answer.
@@ -316,17 +339,24 @@ fn serve(
     let request = read_request(&mut stream)?;
     let held = {
         let mut behavior = behavior.lock().unwrap_or_else(PoisonError::into_inner);
-        if behavior.hold > 0 {
-            behavior.hold -= 1;
-            behavior.held.push(ServedRequest {
-                method: request.method.clone(),
-                path: request.path.clone(),
-                execution_id: request.header("Ora-Execution-Id").map(str::to_owned),
-                status: 0,
-            });
-            true
-        } else {
-            false
+        let view = ServedRequest {
+            method: request.method.clone(),
+            path: request.path.clone(),
+            query: request.query.clone(),
+            execution_id: request.header("Ora-Execution-Id").map(str::to_owned),
+            status: 0,
+        };
+        let matched = behavior
+            .hold
+            .iter()
+            .position(|rule| rule.remaining > 0 && (rule.matches)(&view));
+        match matched {
+            Some(index) => {
+                behavior.hold[index].remaining -= 1;
+                behavior.held.push(view);
+                true
+            }
+            None => false,
         }
     };
     if held {
@@ -350,6 +380,7 @@ fn serve(
         .push(ServedRequest {
             method: request.method.clone(),
             path: request.path.clone(),
+            query: request.query.clone(),
             execution_id: request.header("Ora-Execution-Id").map(str::to_owned),
             status,
         });

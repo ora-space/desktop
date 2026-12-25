@@ -8,6 +8,9 @@
 #   `tag` to also create a draft GitHub Release.
 # - push of a `v*` tag: equivalent to release=true with the pushed tag.
 #
+# A stable release builds nothing unless scripts/release-checks.ts accepts the
+# commit; see docs/development/releasing.md.
+#
 # Bundle targets come from tauri.conf.json (`nsis`, `appimage`, `deb`); on
 # each OS the Tauri bundler only produces the targets valid for that platform.
 # Both platforms build the same commit in parallel and the
@@ -36,11 +39,42 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-build-${{ github.ref }}
+  # Runs that release the same tag wait for each other, whether the tag was
+  # pushed or named by a manual run.
+  group: desktop-build-${{ inputs.release && format('refs/tags/{0}', inputs.tag) || github.ref }}
   cancel-in-progress: false
 
 jobs:
+  # The release job needs this one to succeed, so nothing can be published
+  # unchecked. Builds that publish nothing skip it.
+  release-check:
+    if: inputs.release || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-22.04
+    steps:
+      # The rules compare the whole history and every stable tag.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version-file: .deno-version
+      - name: Check that this commit may be released
+        shell: bash
+        env:
+          # Only a pushed tag names the version by its ref. A manual run must name
+          # it, or the packages would keep the version of the source.
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          if [[ -z "$RELEASE_TAG" ]]; then
+            echo "::error::release=true requires the 'tag' input (e.g. v0.10.0)"
+            exit 1
+          fi
+          deno run -A scripts/release.ts check-release "$RELEASE_TAG" origin/main
+
   bundle:
+    needs: release-check
+    # A skipped check belongs to a build that publishes nothing.
+    if: ${{ !cancelled() && (needs.release-check.result == 'success' || needs.release-check.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -125,8 +159,9 @@ jobs:
             target/release/bundle/deb/*.deb
 
   release:
-    needs: bundle
-    if: inputs.release || startsWith(github.ref, 'refs/tags/v')
+    needs: [release-check, bundle]
+    # The default success() also counts the skipped ancestors of other runs.
+    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.bundle.result == 'success' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -137,13 +172,6 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version-file: .deno-version
-      # Manual dispatch with release=true must name the tag explicitly; tag
-      # pushes carry it in the ref.
-      - name: Validate release tag input
-        if: github.event_name == 'workflow_dispatch' && inputs.tag == ''
-        run: |
-          echo "::error::release=true requires the 'tag' input (e.g. v0.1.0)"
-          exit 1
       - uses: actions/download-artifact@v7
         with:
           path: bundles
@@ -166,8 +194,8 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: deno run -A scripts/create-desktop-update-manifest.ts bundles
       # Draft on purpose: releases get a manual check before publish.
-      - uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          draft: true
-          files: bundles/**
+      - name: Save the packages in a draft Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: deno run -A scripts/release.ts draft "$RELEASE_TAG" "$GITHUB_SHA" bundles
