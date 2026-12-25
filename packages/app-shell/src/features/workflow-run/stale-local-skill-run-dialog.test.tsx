@@ -474,4 +474,69 @@ describe("RunWorkflowDialog stale local Skill recovery", () => {
       nodeIds: ["ambiguous-node", "agent-1"],
     });
   });
+
+  it("does not auto-repair stale local bindings after an ambiguity failure when ambiguity disappeared on re-inspection", async () => {
+    const user = userEvent.setup();
+    let createAttempts = 0;
+    const createWorkflowRun = vi.fn(
+      async (request: {
+        workspaceId: string;
+        workflowId: string;
+        snapshotId?: string;
+        name?: string;
+      }) => {
+        createAttempts += 1;
+        if (createAttempts === 1) {
+          throw new RemoteContractError(
+            {
+              requestId: "req-ambiguous",
+              code: "workflow_skill_ambiguous",
+              params: {
+                nodeId: "ambiguous-node",
+                nodeTitle: "歧义节点",
+                skillRef: "lint",
+                candidates: ["local-lint (local)", "plugin:official/p:lint"],
+              },
+            },
+            "createWorkflowRun",
+          );
+        }
+        return {
+          run: {
+            id: "run-new",
+            workspaceId: request.workspaceId,
+            workflowId: request.workflowId,
+            snapshotId: request.snapshotId ?? "snap-v1",
+            name: request.name ?? "发布流程",
+            status: "pending" as const,
+            state: null,
+            input: null,
+            output: null,
+            error: null,
+            startedAt: null,
+            finishedAt: null,
+            createdAt: 10n,
+            updatedAt: 10n,
+          },
+        };
+      },
+    );
+    const rewrite = vi.fn();
+    const { onOpenChange } = renderRunDialog((handlers) => {
+      handlers.createWorkflowRun = createWorkflowRun;
+      handlers.inspectWorkflowSkillAmbiguities = async () =>
+        staleLocalSkillInspection();
+      handlers.rewriteWorkflowSkillReferences = rewrite;
+    });
+
+    await user.click(screen.getByRole("button", { name: "创建运行" }));
+    await waitFor(() => {
+      expect(createWorkflowRun).toHaveBeenCalledTimes(2);
+    });
+    expect(createWorkflowRun.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({ snapshotId: "snap-v1" }),
+    );
+    expect(rewrite).not.toHaveBeenCalled();
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  });
 });

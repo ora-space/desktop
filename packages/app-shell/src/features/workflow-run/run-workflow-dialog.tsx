@@ -264,11 +264,17 @@ export function RunWorkflowDialog({
     });
     if (signal?.aborted) return true;
     const staleLocalSkills = inspection.staleLocalSkills ?? [];
-    const failedOnStaleLocalSkill =
-      failingSkillId === undefined ||
-      staleLocalSkills.some((group) => group.oldReference === failingSkillId);
-    if (staleLocalSkills.length > 0 && failedOnStaleLocalSkill) {
-      if (canAutoRepairStaleLocalSkills(inspection)) {
+    const failedOnStaleLocalSkill = staleLocalSkills.some(
+      (group) => group.oldReference === failingSkillId,
+    );
+    const hasCoexistingAmbiguity =
+      handleAmbiguity &&
+      (inspection.groups.length > 0 || inspection.blockingNodes.length > 0);
+    if (
+      staleLocalSkills.length > 0 &&
+      (failedOnStaleLocalSkill || hasCoexistingAmbiguity)
+    ) {
+      if (failedOnStaleLocalSkill && canAutoRepairStaleLocalSkills(inspection)) {
         await autoRepairStaleLocalSkills(inspection, signal);
         return true;
       }
