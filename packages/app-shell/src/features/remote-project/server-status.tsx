@@ -66,7 +66,7 @@ export function ServerStatus({
       <div className="min-w-0 flex-1 space-y-0.5">
         <p
           className={cn(
-            "font-medium",
+            "break-words font-medium",
             isDangerous
               ? "text-destructive"
               : "text-amber-700 dark:text-amber-300",

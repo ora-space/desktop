@@ -9,6 +9,7 @@ import {
 } from "@ora/ui";
 import { IconPlus, IconServer } from "@tabler/icons-react";
 import type { RemoteConnection } from "@ora/contracts";
+import { OverflowText } from "../../components/overflow-text";
 import {
   useRemoteConnectionAction,
   useRemoteConnections,
@@ -144,7 +145,7 @@ function ServerDialog({
   const { t } = useTranslation();
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="grid-cols-1 sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-1.5">
             {t("remoteProject.chooseServer.title")}
@@ -166,10 +167,11 @@ function ServerDialog({
                   aria-hidden="true"
                 />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate">{connection.name}</span>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {connectionAddress(connection)}
-                  </span>
+                  <OverflowText text={connection.name} />
+                  <OverflowText
+                    className="text-xs text-muted-foreground"
+                    text={connectionAddress(connection)}
+                  />
                 </span>
                 <ConnectionStateLabel state={connection.state} />
               </button>

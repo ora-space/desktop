@@ -191,7 +191,7 @@ function ServerFacts({
         {t("remoteProject.machine.directory")}
       </dt>
       <dd className="break-all">{path}</dd>
-      <dd className="col-span-2 mt-1 text-muted-foreground">
+      <dd className="col-span-2 mt-1 break-words text-muted-foreground">
         {t("remoteProject.mode.hint", { name: connection.name })}
       </dd>
     </dl>
@@ -229,9 +229,9 @@ function TestDialog({
   }, [connection.name, mutate, onClose, showError]);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>
+      <DialogContent className="grid-cols-1 sm:max-w-md">
+        <DialogHeader className="pr-8">
+          <DialogTitle className="break-words leading-normal">
             {t("remoteProject.machine.testTitle", { name: connection.name })}
           </DialogTitle>
         </DialogHeader>

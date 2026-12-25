@@ -15,11 +15,11 @@ import { enterDirectory, type DirectoryQuery } from "./directory-input";
 export interface DirectoryChoice {
   key: string;
   label: string;
-  /** Where it is, when the label alone does not say. */
-  detail: string | null;
+  /** The directory above, only where another row has the same label. */
+  parent: string | null;
   note: string | null;
   isAccessible: boolean;
-  /** What the field says after choosing it. */
+  /** The full path, which is what the field says after choosing it. */
   input: string;
 }
 
@@ -58,10 +58,15 @@ export function useDirectoryChoices(
     const others = (found.data?.paths ?? []).filter(
       (path) => !used.includes(path),
     );
+    const paths = [...new Set([...used, ...others])];
+    const isShared = (label: string) =>
+      paths.filter((path) => projectNameFromPath(path) === label).length > 1;
     const row = (path: string, note: string): DirectoryChoice => ({
       key: path,
       label: projectNameFromPath(path),
-      detail: path,
+      parent: isShared(projectNameFromPath(path))
+        ? projectNameFromPath(path.slice(0, path.lastIndexOf("/")) || "/")
+        : null,
       note,
       isAccessible: true,
       input: path,
@@ -107,7 +112,7 @@ export function useDirectoryChoices(
       ? listing.data.directories.map(({ name, accessible }) => ({
           key: name,
           label: name,
-          detail: null,
+          parent: null,
           note: accessible ? null : t("remoteProject.directory.noPermission"),
           isAccessible: accessible,
           input: enterDirectory(query.path, name),

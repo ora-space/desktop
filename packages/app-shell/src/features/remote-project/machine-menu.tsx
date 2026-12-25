@@ -11,6 +11,9 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from "@ora/ui";
 import {
   IconCheck,
@@ -21,6 +24,7 @@ import {
   IconServer,
   IconSettings,
 } from "@tabler/icons-react";
+import { OverflowText } from "../../components/overflow-text";
 import { useProjects } from "../../state/hooks/use-projects";
 import { useRemoteConnections } from "../../state/hooks/use-remote-connections";
 import {
@@ -129,7 +133,7 @@ export function MachineMenu({ className }: { className: string }) {
           aria-hidden="true"
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" className="w-60">
+      <DropdownMenuContent align="end" side="top" className="w-80">
         <DropdownMenuItem onClick={openLocal}>
           <IconDeviceLaptop />
           {t("remoteProject.machine.local")}
@@ -141,13 +145,11 @@ export function MachineMenu({ className }: { className: string }) {
             <DropdownMenuSub key={connection.id}>
               <DropdownMenuSubTrigger>
                 <IconServer />
-                <span className="min-w-0 flex-1 truncate">
-                  {connection.name}
-                </span>
+                <OverflowText className="flex-1" text={connection.name} />
                 <ConnectionStateLabel state={connection.state} />
                 {remote?.connectionId === connection.id && <IconCheck />}
               </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="w-64">
+              <DropdownMenuSubContent className="w-72">
                 {listed.length === 0 && (
                   <p className="px-2 py-1.5 text-xs text-muted-foreground">
                     {t("remoteProject.machine.noProjects")}
@@ -156,14 +158,30 @@ export function MachineMenu({ className }: { className: string }) {
                 {listed.map((project) => (
                   <DropdownMenuItem
                     key={project.id}
-                    title={project.path}
+                    aria-description={project.path}
                     onClick={() => open(project.id)}
                   >
                     <IconFolder />
-                    <span className="shrink-0">{project.name}</span>
-                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                      {project.path}
-                    </span>
+                    {/* On the item itself the tooltip would get in the way of the menu. */}
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={<span className="min-w-0 flex-1 truncate" />}
+                      >
+                        {project.name}
+                      </TooltipTrigger>
+                      <TooltipContent
+                        side="right"
+                        sideOffset={12}
+                        className="block max-w-80 text-left"
+                      >
+                        <span className="block break-words">
+                          {project.name}
+                        </span>
+                        <span className="block break-all text-muted-foreground">
+                          {project.path}
+                        </span>
+                      </TooltipContent>
+                    </Tooltip>
                     {project.id === projectId && <IconCheck />}
                   </DropdownMenuItem>
                 ))}

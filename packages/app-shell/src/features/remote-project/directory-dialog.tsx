@@ -10,10 +10,14 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
   cn,
 } from "@ora/ui";
 import { IconArrowUp, IconFolder, IconLoader2 } from "@tabler/icons-react";
 import type { RemoteConnection } from "@ora/contracts";
+import { OverflowText } from "../../components/overflow-text";
 import { localizeContractError } from "../../i18n/contract-error";
 import { projectNameFromPath } from "../../lib/project-name";
 import { forgetRemoteDirectories } from "../../state/data/remote-projects";
@@ -60,6 +64,8 @@ export function DirectoryDialog({
   const [text, setText] = useState("");
   const [settledText, setSettledText] = useState("");
   const [active, setActive] = useState<number | null>(null);
+  // The one row whose full path shows: under the mouse, or reached with the arrow keys.
+  const [revealed, setRevealed] = useState<string | null>(null);
   const create = useCreateRemoteProject();
   const connectionId = connection.id;
 
@@ -90,6 +96,7 @@ export function DirectoryDialog({
     // A choice is deliberate, so it does not wait like typing does.
     setSettledText(next);
     setActive(null);
+    setRevealed(null);
     create.reset();
     input.current?.focus();
   };
@@ -99,13 +106,14 @@ export function DirectoryDialog({
   const move = (step: 1 | -1) => {
     const count = offered.choices.length;
     if (count === 0) return;
-    setActive((current) =>
-      current === null
+    const next =
+      active === null
         ? step === 1
           ? 0
           : count - 1
-        : (current + step + count) % count,
-    );
+        : (active + step + count) % count;
+    setActive(next);
+    setRevealed(offered.choices[next]?.key ?? null);
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
@@ -143,7 +151,7 @@ export function DirectoryDialog({
       open
       onOpenChange={(open) => !open && !create.isPending && onClose()}
     >
-      <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-lg">
+      <DialogContent className="grid-cols-1 gap-0 overflow-hidden p-0 sm:max-w-lg">
         <form
           noValidate
           onSubmit={(event) => {
@@ -154,14 +162,15 @@ export function DirectoryDialog({
           <div className="space-y-3 p-4">
             <DialogHeader className="pr-8">
               <DialogTitle className="flex items-center gap-1.5">
-                <span className="min-w-0 truncate">
-                  {t("remoteProject.directory.title", {
+                <OverflowText
+                  className="leading-normal"
+                  text={t("remoteProject.directory.title", {
                     name: connection.name,
                   })}
-                </span>
+                />
                 <TrustNotice />
               </DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="break-words">
                 {connectionAddress(connection)}
               </DialogDescription>
             </DialogHeader>
@@ -189,6 +198,7 @@ export function DirectoryDialog({
                 onChange={(event) => {
                   setText(event.target.value);
                   setActive(null);
+                  setRevealed(null);
                   create.reset();
                 }}
                 onKeyDown={onKeyDown}
@@ -196,9 +206,7 @@ export function DirectoryDialog({
             </div>
             <div className="overflow-hidden rounded-md border border-border">
               <div className="flex h-8 items-center gap-1 border-b border-border bg-muted/40 pr-1 pl-3 text-xs text-muted-foreground">
-                <span className="min-w-0 flex-1 truncate">
-                  {offered.heading}
-                </span>
+                <OverflowText className="flex-1" text={offered.heading} />
                 {up !== null && (
                   <Button
                     type="button"
@@ -233,6 +241,16 @@ export function DirectoryDialog({
                       id={`${field}-${index}`}
                       choice={choice}
                       isActive={active === index}
+                      isRevealed={revealed === choice.key}
+                      onReveal={(isRevealed) =>
+                        setRevealed((current) =>
+                          isRevealed
+                            ? choice.key
+                            : current === choice.key
+                              ? null
+                              : current,
+                        )
+                      }
                       onChoose={() => choose(choice)}
                     />
                   ))}
@@ -261,7 +279,7 @@ export function DirectoryDialog({
               </p>
             )}
             {isNewServer && (
-              <p className="text-xs text-muted-foreground">
+              <p className="break-words text-xs text-muted-foreground">
                 {t("remoteProject.directory.cancelRemoves", {
                   name: connection.name,
                 })}
@@ -292,15 +310,23 @@ export function DirectoryDialog({
   );
 }
 
+/**
+ * One directory by its name. The full path would leave no room for long names, so it is shown
+ * beside the dialog, where it covers no other row.
+ */
 function ChoiceRow({
   id,
   choice,
   isActive,
+  isRevealed,
+  onReveal,
   onChoose,
 }: {
   id: string;
   choice: DirectoryChoice;
   isActive: boolean;
+  isRevealed: boolean;
+  onReveal: (isRevealed: boolean) => void;
   onChoose: () => void;
 }) {
   const row = useRef<HTMLLIElement>(null);
@@ -308,38 +334,52 @@ function ChoiceRow({
     if (isActive) row.current?.scrollIntoView?.({ block: "nearest" });
   }, [isActive]);
   return (
-    <li
-      ref={row}
-      id={id}
-      role="option"
-      aria-selected={isActive}
-      aria-disabled={!choice.isAccessible}
-      // Keeps the focus in the field, where the keys work.
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={onChoose}
-      className={cn(
-        "flex h-8 items-center gap-2 rounded-sm px-2 text-sm",
-        isActive && "bg-muted",
-        choice.isAccessible
-          ? "cursor-pointer hover:bg-muted"
-          : "text-muted-foreground",
-      )}
-    >
-      <IconFolder
-        className="size-4 shrink-0 text-muted-foreground"
-        aria-hidden="true"
-      />
-      <span className="max-w-full shrink-0 truncate">{choice.label}</span>
-      {choice.detail !== null && (
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-          {choice.detail}
-        </span>
-      )}
-      {choice.note !== null && (
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-          {choice.note}
-        </span>
-      )}
-    </li>
+    <Tooltip open={isRevealed} onOpenChange={onReveal}>
+      <TooltipTrigger
+        id={id}
+        render={
+          <li
+            ref={row}
+            role="option"
+            aria-selected={isActive}
+            aria-disabled={!choice.isAccessible}
+            aria-description={choice.input}
+            // Keeps the focus in the field, where the keys work.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onChoose}
+          />
+        }
+        className={cn(
+          "flex h-8 items-center gap-2 rounded-sm px-2 text-sm",
+          isActive && "bg-muted",
+          choice.isAccessible
+            ? "cursor-pointer hover:bg-muted"
+            : "text-muted-foreground",
+        )}
+      >
+        <IconFolder
+          className="size-4 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <span className="min-w-0 truncate">{choice.label}</span>
+        {choice.parent !== null && (
+          <span className="max-w-1/3 shrink-0 truncate text-xs text-muted-foreground">
+            {choice.parent}
+          </span>
+        )}
+        {choice.note !== null && (
+          <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+            {choice.note}
+          </span>
+        )}
+      </TooltipTrigger>
+      <TooltipContent
+        side="right"
+        sideOffset={12}
+        className="block max-w-80 break-all text-left"
+      >
+        {choice.input}
+      </TooltipContent>
+    </Tooltip>
   );
 }

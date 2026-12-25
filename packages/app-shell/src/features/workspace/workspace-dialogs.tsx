@@ -185,12 +185,12 @@ function DeleteEntityDialog({
       open={target !== null}
       onOpenChange={(open) => !deleting && onOpenChange(open)}
     >
-      <AlertDialogContent>
+      <AlertDialogContent className="grid-cols-1 overflow-x-hidden">
         <AlertDialogHeader>
-          <AlertDialogTitle>
+          <AlertDialogTitle className="max-w-full break-words">
             {t("delete.title", { name: target?.name ?? "" })}
           </AlertDialogTitle>
-          <AlertDialogDescription>
+          <AlertDialogDescription className="max-w-full break-words">
             {target === null
               ? ""
               : target.kind === "project" && remote !== null

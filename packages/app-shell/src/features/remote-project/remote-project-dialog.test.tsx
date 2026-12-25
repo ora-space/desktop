@@ -136,11 +136,48 @@ describe("choosing a directory", () => {
     };
     openDialog(state);
 
-    await screen.findByText("/srv/site", {}, { timeout: 5_000 });
+    await screen.findByText("site", {}, { timeout: 5_000 });
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
-    ).toEqual(["app/data/app用过", "site/srv/site找到的项目"]);
+    ).toEqual(["app用过", "site找到的项目"]);
     expect(screen.getByText(/可能没有列全/)).toBeInTheDocument();
+  });
+
+  it("shows the full path of the row under the mouse or reached with the keys", async () => {
+    const state = createState();
+    state.remote.found = {
+      paths: ["/srv/site", "/srv/wiki"],
+      incomplete: false,
+    };
+    const { user } = openDialog(state);
+    const site = await screen.findByRole("option", { name: /site/ });
+    expect(screen.queryByText("/srv/site")).toBeNull();
+
+    await user.hover(site);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("/srv/site");
+    // Only one at a time, also when the mouse rests on a row while the keys move on.
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("tooltip").map((tooltip) => tooltip.textContent),
+      ).toEqual(["/srv/wiki"]),
+    );
+    await user.keyboard("w");
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  });
+
+  it("names the directory above where two projects have the same name", async () => {
+    const state = createState();
+    state.remote.found = {
+      paths: ["/srv/blue/app", "/srv/green/app", "/srv/site"],
+      incomplete: false,
+    };
+    openDialog(state);
+
+    await screen.findByText("site");
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(["appblue找到的项目", "appgreen找到的项目", "site找到的项目"]);
   });
 
   it("completes a path level by level with Tab and creates the project there", async () => {
