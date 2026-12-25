@@ -19,6 +19,8 @@ export interface WorkflowSkillReplacementActions {
   /** False while the catalog is unknown, so a Skill still loading is not called missing. */
   isMissing: (reference: string) => boolean;
   candidates: (reference: string) => readonly Skill[];
+  /** Same-named current local Skill for a retired local catalog ID, when one exists. */
+  localUpdate: (reference: string) => Skill | null;
   /** How many nodes of the draft a confirmation changes. */
   nodeCount: (reference: string) => number;
   onReplace: (replacement: LocalSkillReplacement) => Promise<void>;
@@ -43,21 +45,7 @@ export function WorkflowSkillNodeReplacement({
   const [busy, setBusy] = useState(false);
   const openSettingsAt = useUiStore((state) => state.openSettingsAt);
   if (!actions.isMissing(reference)) return null;
-  const candidates = actions.candidates(reference);
-  if (candidates.length === 0) {
-    return (
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className="col-span-full justify-self-start"
-        onClick={() => openSettingsAt("skills")}
-      >
-        {t("settings.workflow.transfer.goImportSkill")}
-      </Button>
-    );
-  }
-  const catalogId = chosenLocalSkillReplacement(reference, candidates, choices);
+  const localCandidate = actions.localUpdate(reference);
 
   /** Keeps the controls disabled while the catalog is reread, so one choice applies once. */
   async function apply(replacement: LocalSkillReplacement): Promise<void> {
@@ -66,10 +54,57 @@ export function WorkflowSkillNodeReplacement({
     setBusy(false);
   }
 
+  if (localCandidate?.availability === "available") {
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="col-span-full justify-self-start"
+        disabled={busy}
+        onClick={() => void apply({ reference, catalogId: localCandidate.id })}
+      >
+        {t("settings.workflow.replacement.updateLocalNodes", {
+          total: actions.nodeCount(reference),
+        })}
+      </Button>
+    );
+  }
+
+  const candidates = actions.candidates(reference);
+  const unavailableLocalHint =
+    localCandidate !== null ? (
+      <p className="text-xs text-muted-foreground">
+        {t("settings.workflow.replacement.localUnavailable")}
+      </p>
+    ) : null;
+  if (candidates.length === 0) {
+    return (
+      <div className="col-span-full space-y-2">
+        {unavailableLocalHint}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="justify-self-start"
+          onClick={() => openSettingsAt("skills")}
+        >
+          {t("settings.workflow.transfer.goImportSkill")}
+        </Button>
+      </div>
+    );
+  }
+  const catalogId = chosenLocalSkillReplacement(reference, candidates, choices);
+
   return (
     <div className="col-span-full space-y-2">
+      {unavailableLocalHint}
       <WorkflowSkillReplacementField
-        name={localSkillReferenceName(reference) ?? reference}
+        name={
+          localSkillReferenceName(reference) ??
+          localCandidate?.name ??
+          reference
+        }
         candidates={candidates}
         value={catalogId}
         disabled={busy}

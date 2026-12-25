@@ -109,6 +109,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.status.unavailable": "不可用",
     "settings.workflow.transfer.status.unknown": "读取失败",
     "settings.workflow.transfer.status.missing": "未安装",
+    "settings.workflow.transfer.status.needsUpdate": "需更新",
     "settings.workflow.transfer.status.ambiguous": "来源有歧义",
     "settings.workflow.transfer.chooseSkillSource":
       "导入后请到工作流编辑器移除该绑定，并选择具体 Skill 来源。",
@@ -132,6 +133,13 @@ export const workflowEditorTranslations = {
     "settings.workflow.replacement.importReady":
       "导入后，{{total}} 个本地 Skill 将改用插件版，其他依赖都已就绪。",
     "settings.workflow.replacement.applyNodes": "替换 {{total}} 个节点",
+    "settings.workflow.replacement.updateLocal": "更新为当前本地 Skill",
+    "settings.workflow.replacement.updateLocalNodes":
+      "更新为当前本地 Skill（{{total}} 个节点）",
+    "settings.workflow.replacement.updatedLocal":
+      "已更新 {{total}} 个节点中的本地 Skill「{{name}}」",
+    "settings.workflow.replacement.localUnavailable":
+      "当前同名本地 Skill 不可用，请到 Skills 页修复或重新导入，或先替换为同名插件 Skill。",
     "settings.workflow.replacement.applied":
       "已在 {{total}} 个节点中替换「{{name}}」",
     "settings.workflow.replacement.publish": "替换并发布新版本",
@@ -611,7 +619,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.failureBlock.invalid": "请输入 1 到 4000 个字符。",
     "settings.workflow.failureBlock.strategyChanged":
       "完成策略已切换为 Agent 完成信号。",
-    "settings.workflow.failureBlock.unavailable": "容器内仅自动 Agent 节点支持任务阻塞。",
+    "settings.workflow.failureBlock.unavailable":
+      "容器内仅自动 Agent 节点支持任务阻塞。",
     "settings.workflow.failureBlock.requiresMcp":
       "Agent 需要支持 HTTP MCP 才能提交任务判定。",
     "settings.workflow.handoff.toggle": "交接说明",
@@ -846,6 +855,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.status.unavailable": "Unavailable",
     "settings.workflow.transfer.status.unknown": "Read failed",
     "settings.workflow.transfer.status.missing": "Not installed",
+    "settings.workflow.transfer.status.needsUpdate": "Needs update",
     "settings.workflow.transfer.status.ambiguous": "Ambiguous source",
     "settings.workflow.transfer.chooseSkillSource":
       "After importing, remove this binding in the workflow editor and select a specific Skill source.",
@@ -870,6 +880,14 @@ export const workflowEditorTranslations = {
     "settings.workflow.replacement.importReady":
       "After import, {{total}} local Skills will use the plugin version. Every other dependency is ready.",
     "settings.workflow.replacement.applyNodes": "Replace in {{total}} nodes",
+    "settings.workflow.replacement.updateLocal":
+      "Update to current local Skill",
+    "settings.workflow.replacement.updateLocalNodes":
+      "Update to current local Skill ({{total}} nodes)",
+    "settings.workflow.replacement.updatedLocal":
+      "Updated the local Skill in {{total}} nodes: “{{name}}”",
+    "settings.workflow.replacement.localUnavailable":
+      "The same-named local Skill is unavailable. Repair or re-import it on the Skills page, or replace it with a same-named plugin Skill.",
     "settings.workflow.replacement.applied":
       "Replaced “{{name}}” in {{total}} nodes",
     "settings.workflow.replacement.publish": "Replace and publish new version",

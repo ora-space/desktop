@@ -1,10 +1,12 @@
 import {
+  localSkillNameForReference,
   localSkillReferenceName,
   resolveWorkflowSkill,
   unresolvedWorkflowSkillLabel,
   workflowSkillLabel,
 } from "./workflow-skill-reference";
 import {
+  currentLocalSkillReplacement,
   isMissingLocalSkill,
   bindsLocalSkill,
   localSkillReplacementCandidates,
@@ -490,7 +492,16 @@ function WorkflowEditorContent({
         if (resolved.status === "missing" || resolved.status === "ambiguous") {
           return {
             value: reference,
-            ...unresolvedWorkflowSkillLabel(reference, resolved.status, t),
+            ...unresolvedWorkflowSkillLabel(
+              reference,
+              resolved.status,
+              t,
+              localSkillNameForReference(
+                reference,
+                skillsQuery.retiredSkillIds,
+                skillsQuery.localSkillNamesForExport,
+              ),
+            ),
             status: resolved.status,
           };
         }
@@ -528,6 +539,7 @@ function WorkflowEditorContent({
     t,
     skillsQuery.data,
     skillsQuery.retiredSkillIds,
+    skillsQuery.localSkillNamesForExport,
     pluginsQuery.data,
     pluginSourceName,
   ]);
@@ -942,12 +954,14 @@ function WorkflowEditorContent({
         pluginsQuery.data ?? [],
         skillsQuery.data ?? [],
         skillsQuery.retiredSkillIds,
+        skillsQuery.localSkillNamesForExport,
       ),
     [
       exportDocument,
       pluginsQuery.data,
       skillsQuery.data,
       skillsQuery.retiredSkillIds,
+      skillsQuery.localSkillNamesForExport,
     ],
   );
   const exportSkillNames = useMemo(
@@ -971,6 +985,7 @@ function WorkflowEditorContent({
             pluginsQuery.data ?? [],
             skillsQuery.data ?? [],
             skillsQuery.retiredSkillIds,
+            skillsQuery.localSkillNamesForExport,
           )
         : [],
     [
@@ -978,6 +993,7 @@ function WorkflowEditorContent({
       pluginsQuery.data,
       skillsQuery.data,
       skillsQuery.retiredSkillIds,
+      skillsQuery.localSkillNamesForExport,
     ],
   );
 
@@ -1904,10 +1920,18 @@ function WorkflowEditorContent({
     if (replacements.length === 0) return true;
     const catalog = await skillsQuery.refetch();
     if (catalog.error !== null) throw catalog.error;
+    const localSkillNames =
+      catalog.data?.localSkillNamesForExport ??
+      Object.fromEntries(
+        (catalog.data?.skills ?? [])
+          .filter((skill) => skill.source.kind === "local")
+          .map((skill) => [skill.id, skill.name]),
+      );
     return localSkillReplacementsStillValid(
       replacements,
       catalog.data?.skills ?? [],
       catalog.data?.retiredSkillIds ?? [],
+      localSkillNames,
     );
   }
 
@@ -1958,11 +1982,24 @@ function WorkflowEditorContent({
         },
       },
     );
+    const targetSkill = (skillsQuery.data ?? []).find(
+      (skill) => skill.id === replacement.catalogId,
+    );
+    const replacedName =
+      localSkillReferenceName(replacement.reference) ??
+      skillsQuery.localSkillNamesForExport[replacement.reference] ??
+      targetSkill?.name ??
+      replacement.reference;
     toast.success(
-      t("settings.workflow.replacement.applied", {
-        name: localSkillReferenceName(replacement.reference),
-        total: affected.length,
-      }),
+      targetSkill?.source.kind === "local"
+        ? t("settings.workflow.replacement.updatedLocal", {
+            name: replacedName,
+            total: affected.length,
+          })
+        : t("settings.workflow.replacement.applied", {
+            name: replacedName,
+            total: affected.length,
+          }),
     );
   }
 
@@ -3727,12 +3764,21 @@ function WorkflowEditorContent({
                       reference,
                       skillsQuery.data,
                       skillsQuery.retiredSkillIds,
+                      skillsQuery.localSkillNamesForExport,
                     ),
                   candidates: (reference) =>
                     localSkillReplacementCandidates(
                       reference,
                       skillsQuery.data ?? [],
                       skillsQuery.retiredSkillIds,
+                      skillsQuery.localSkillNamesForExport,
+                    ),
+                  localUpdate: (reference) =>
+                    currentLocalSkillReplacement(
+                      reference,
+                      skillsQuery.data ?? [],
+                      skillsQuery.retiredSkillIds,
+                      skillsQuery.localSkillNamesForExport,
                     ),
                   nodeCount: (reference) =>
                     (workflow?.nodes ?? []).filter((node) =>

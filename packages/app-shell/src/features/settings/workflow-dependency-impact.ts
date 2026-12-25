@@ -156,6 +156,7 @@ export function findWorkflowDependents(input: {
   plugins: readonly InstalledPlugin[];
   skills: readonly Skill[];
   retiredSkillIds?: readonly string[];
+  localSkillNames?: Readonly<Record<string, string>>;
   targets: readonly WorkflowDependencyTarget[];
 }): WorkflowDependencyImpact {
   const dependents: WorkflowDependent[] = [];
@@ -224,6 +225,7 @@ export function findWorkflowDependents(input: {
           input.plugins,
           input.skills,
           input.retiredSkillIds,
+          input.localSkillNames,
         );
       } catch {
         workflowUnreadable = true;
