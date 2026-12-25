@@ -259,6 +259,74 @@ describe("graph envelope codec", () => {
     });
   });
 
+  it("combines Loop schemaVersion 2 with the v3 failure-route wrapper and round-trips", () => {
+    const loop: WorkflowDefinitionNode = {
+      id: "loop-1",
+      type: "workflow",
+      position: { x: 200, y: 0 },
+      data: {
+        kind: "loop",
+        title: "Refine",
+        description: "",
+        loopConfig: {
+          maxIterations: 3,
+          maxIterationsBehavior: "succeed",
+          variables: [
+            {
+              name: "draft",
+              valueType: "string",
+              initial: { kind: "constant", value: "seed" },
+              feedback: ["refine-agent", "output"],
+            },
+          ],
+          until: {
+            logic: "and",
+            conditions: [
+              {
+                variableSelector: ["refine-agent", "output"],
+                operator: "not_empty",
+              },
+            ],
+          },
+          outputs: [
+            { name: "result", variableSelector: ["refine-agent", "output"] },
+          ],
+        },
+      },
+    };
+    const child: WorkflowDefinitionNode = {
+      id: "refine-agent",
+      type: "workflow",
+      parentId: loop.id,
+      position: { x: 80, y: 100 },
+      data: {
+        kind: "agent",
+        title: "Refine draft",
+        description: "",
+        containerId: loop.id,
+        failureStrategy: "failBranch",
+      },
+    };
+    const input = {
+      nodes: [node, loop, child],
+      edges: [edge],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      annotations: [],
+      globalVariables: [],
+    };
+
+    const serialized = JSON.parse(serializeWorkflowGraph(input));
+
+    expect(serialized.schemaVersion).toBe(3);
+    expect(serialized.graph.schemaVersion).toBe(2);
+    expect(serialized).not.toHaveProperty("nodes");
+    expect(parseWorkflowGraph(JSON.stringify(serialized))).toEqual({
+      schemaVersion: 2,
+      ...input,
+      nodes: [node, { ...loop, initialWidth: 620, initialHeight: 340 }, child],
+    });
+  });
+
   it("loads legacy iteration geometry without dimensions and preserves its entry handle", () => {
     const graph = JSON.stringify({
       nodes: [
