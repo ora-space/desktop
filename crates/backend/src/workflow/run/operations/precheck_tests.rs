@@ -454,6 +454,7 @@ async fn a_removed_skill_plugin_blocks_start_and_restart() {
             node_id: "reviewer".to_string(),
             node_title: "Code review".to_string(),
             skill_id: "code_review".to_string(),
+            local_skill_name: None,
         }))
     );
 
@@ -489,6 +490,7 @@ async fn a_removed_skill_plugin_blocks_a_pending_start() {
             node_id: "reviewer".to_string(),
             node_title: "Code review".to_string(),
             skill_id: "code_review".to_string(),
+            local_skill_name: None,
         }))
     );
 
@@ -540,6 +542,7 @@ async fn a_removed_skill_plugin_blocks_a_resume() {
             node_id: "reviewer".to_string(),
             node_title: "Code review".to_string(),
             skill_id: "code_review".to_string(),
+            local_skill_name: None,
         }))
     );
 
@@ -866,6 +869,7 @@ async fn removed_plugin_skill_does_not_fall_back_to_same_named_local_skill() {
             node_id: "reviewer".to_string(),
             node_title: "Code review".to_string(),
             skill_id: "code_review".to_string(),
+            local_skill_name: None,
         }))
     );
 

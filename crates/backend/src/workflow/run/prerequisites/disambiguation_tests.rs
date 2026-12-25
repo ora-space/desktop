@@ -510,6 +510,159 @@ fn upper_case_plugin_name_in_v3_snapshot_uses_catalog_id_and_publishes() {
 }
 
 #[test]
+fn inspect_reports_retired_local_skill_bindings_including_disabled_and_matching_candidates() {
+    let temp = TempDir::new().unwrap();
+    let pool = test_pool(&temp);
+    let skills_root = temp.path().join("atoms").join("skills");
+    let repo = SqliteSkillRepository::new(pool.clone());
+
+    install_local_skill(&pool, &skills_root, "uuid-old", "review");
+    repo.soft_delete_skill(&SkillId::new("uuid-old"), 2)
+        .unwrap();
+    install_local_skill(&pool, &skills_root, "uuid-new", "review");
+    install_local_skill(&pool, &skills_root, "uuid-gone", "gone");
+    repo.soft_delete_skill(&SkillId::new("uuid-gone"), 3)
+        .unwrap();
+    install_plugin_skill(
+        &pool,
+        "official",
+        "disabled-pack",
+        &temp.path().join("plugins/disabled-pack/plugin-skill"),
+        "plugin-skill",
+        /*create_files*/ true,
+    );
+    repo.remove_plugin_skills(&PluginId::new("official", "disabled-pack").unwrap(), 4)
+        .unwrap();
+
+    let graph = r#"{
+        "viewport":{"x":0,"y":0,"zoom":1},
+        "nodes":[
+            {"id":"start","data":{"kind":"start"}},
+            {"id":"agent-1","data":{"kind":"agent","title":"First","agentConfig":{
+                "skills":[{"skillId":"uuid-old","enabled":true}],
+                "mcps":[]
+            }}},
+            {"id":"agent-2","data":{"kind":"agent","title":"Second","agentConfig":{
+                "skills":[
+                    {"skillId":"uuid-old","enabled":false},
+                    {"skillId":"uuid-gone","enabled":true},
+                    {"skillId":"plugin:official/disabled-pack:plugin-skill","enabled":true}
+                ],
+                "mcps":[]
+            }}}
+        ],
+        "edges":[
+            {"source":"start","target":"agent-1"},
+            {"source":"agent-1","target":"agent-2"}
+        ]
+    }"#;
+    seed_published_workflow(&pool, "wf-stale", graph);
+
+    let result = inspect_workflow_skill_ambiguities(
+        &skills_root,
+        &pool,
+        InspectWorkflowSkillAmbiguitiesRequest {
+            workflow_id: "wf-stale".to_string(),
+            snapshot_id: None,
+        },
+    )
+    .unwrap();
+
+    assert!(result.groups.is_empty());
+    assert!(result.is_current_published);
+    assert!(result.draft_matches_published);
+    assert_eq!(result.stale_local_skills.len(), 2);
+
+    let review = &result.stale_local_skills[0];
+    assert_eq!(review.old_reference, "uuid-old");
+    assert_eq!(review.local_skill_name, "review");
+    assert_eq!(
+        review
+            .affected_nodes
+            .iter()
+            .map(|node| node.node_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["agent-1", "agent-2"]
+    );
+    let candidate = review
+        .candidate
+        .as_ref()
+        .expect("same-name local candidate");
+    assert_eq!(candidate.catalog_skill_id, "uuid-new");
+    assert_eq!(candidate.target_reference, "local:review");
+    assert_eq!(candidate.availability, SkillAvailability::Available);
+
+    let gone = &result.stale_local_skills[1];
+    assert_eq!(gone.old_reference, "uuid-gone");
+    assert_eq!(gone.local_skill_name, "gone");
+    assert_eq!(gone.affected_nodes.len(), 1);
+    assert_eq!(gone.affected_nodes[0].node_id, "agent-2");
+    assert!(gone.candidate.is_none());
+}
+
+#[test]
+fn inspect_reports_retired_local_bindings_on_unreachable_agent_nodes() {
+    let temp = TempDir::new().unwrap();
+    let pool = test_pool(&temp);
+    let skills_root = temp.path().join("atoms").join("skills");
+    let repo = SqliteSkillRepository::new(pool.clone());
+
+    install_local_skill(&pool, &skills_root, "uuid-old", "review");
+    repo.soft_delete_skill(&SkillId::new("uuid-old"), 2)
+        .unwrap();
+    install_local_skill(&pool, &skills_root, "uuid-new", "review");
+
+    install_local_skill(&pool, &skills_root, "uuid-spare", "spare");
+    repo.soft_delete_skill(&SkillId::new("uuid-spare"), 3)
+        .unwrap();
+
+    let graph = r#"{
+        "viewport":{"x":0,"y":0,"zoom":1},
+        "nodes":[
+            {"id":"start","data":{"kind":"start"}},
+            {"id":"agent-1","data":{"kind":"agent","title":"Reachable","agentConfig":{
+                "skills":[{"skillId":"uuid-old","enabled":true}],
+                "mcps":[]
+            }}},
+            {"id":"agent-spare","data":{"kind":"agent","title":"Spare","agentConfig":{
+                "skills":[{"skillId":"uuid-spare","enabled":false}],
+                "mcps":[]
+            }}}
+        ],
+        "edges":[
+            {"source":"start","target":"agent-1"}
+        ]
+    }"#;
+    seed_published_workflow(&pool, "wf-spare", graph);
+
+    let result = inspect_workflow_skill_ambiguities(
+        &skills_root,
+        &pool,
+        InspectWorkflowSkillAmbiguitiesRequest {
+            workflow_id: "wf-spare".to_string(),
+            snapshot_id: None,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.stale_local_skills.len(), 2);
+    let review = &result.stale_local_skills[0];
+    assert_eq!(review.old_reference, "uuid-old");
+    assert_eq!(review.local_skill_name, "review");
+    assert_eq!(review.affected_nodes.len(), 1);
+    assert_eq!(review.affected_nodes[0].node_id, "agent-1");
+    assert!(review.candidate.is_some());
+
+    let spare = &result.stale_local_skills[1];
+    assert_eq!(spare.old_reference, "uuid-spare");
+    assert_eq!(spare.local_skill_name, "spare");
+    assert_eq!(spare.affected_nodes.len(), 1);
+    assert_eq!(spare.affected_nodes[0].node_id, "agent-spare");
+    assert_eq!(spare.affected_nodes[0].node_title, "Spare");
+    assert!(spare.candidate.is_none());
+}
+
+#[test]
 fn new_references_only_publishes_while_unrelated_missing_and_ambiguous_bindings_remain() {
     let temp = TempDir::new().unwrap();
     let pool = test_pool(&temp);
@@ -553,4 +706,38 @@ fn new_references_only_publishes_while_unrelated_missing_and_ambiguous_bindings_
             {"skillId":"local:review","enabled":true},{"skillId":"local:missing","enabled":true},{"skillId":"deploy","enabled":true}
         ])
     );
+}
+
+#[test]
+fn full_skill_preflight_rejects_rewrite_when_another_missing_skill_remains() {
+    let temp = TempDir::new().unwrap();
+    let pool = test_pool(&temp);
+    let skills_root = temp.path().join("atoms").join("skills");
+    install_local_skill(&pool, &skills_root, "local-review", "review");
+    let graph = r#"{"nodes":[{"id":"start","data":{"kind":"start"}},{"id":"agent","data":{"kind":"agent","agentConfig":{"skills":[{"skillId":"local:old","enabled":true},{"skillId":"local:missing","enabled":true}],"mcps":[]}}}],"edges":[{"source":"start","target":"agent"}]}"#;
+    let snapshot = seed_published_workflow(&pool, "wf-preflight", graph);
+    let result = rewrite_workflow_skill_references(
+        &skills_root,
+        &pool,
+        SystemClock,
+        RewriteWorkflowSkillReferencesRequest {
+            workflow_id: "wf-preflight".into(),
+            expected_published_snapshot_id: snapshot,
+            replacements: vec![SkillReferenceReplacement {
+                old_reference: "local:old".into(),
+                new_reference: "local:review".into(),
+            }],
+            validation: WorkflowSkillRewriteValidation::FullSkillPreflight,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        result.status,
+        RewriteWorkflowSkillReferencesStatus::PreflightFailed
+    );
+    assert_eq!(
+        result.error_code.as_deref(),
+        Some("workflow_skill_not_found")
+    );
+    assert!(result.snapshot.is_none());
 }

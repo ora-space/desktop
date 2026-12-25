@@ -4,10 +4,11 @@ import {
   workflowGraphRecord,
 } from "@ora/workflow-runtime";
 import {
+  localSkillNameForReference,
   localSkillReference,
-  localSkillReferenceName,
   rebindWorkflowSkills,
   resolveWorkflowSkill,
+  retiredLocalSkillName,
   workflowSkillReferenceKey,
 } from "./workflow-skill-reference";
 import { localSkillReplacementCandidates } from "./workflow-skill-replacement";
@@ -386,6 +387,7 @@ export function collectWorkflowDependencies(
   plugins: readonly InstalledPlugin[],
   skills: readonly Skill[],
   retiredSkillIds: readonly string[] = [],
+  localSkillNames: Readonly<Record<string, string>> = {},
 ): WorkflowDependency[] {
   const pluginsById = new Map(
     plugins
@@ -452,16 +454,27 @@ export function collectWorkflowDependencies(
         );
         if (
           resolved.status === "missing" &&
-          binding.skillId.startsWith("local:")
+          (binding.skillId.startsWith("local:") ||
+            retiredLocalSkillName(
+              binding.skillId,
+              retiredSkillIds,
+              localSkillNames,
+            ) !== null)
         ) {
           const replacements = localSkillReplacementCandidates(
             binding.skillId,
             skills,
             retiredSkillIds,
+            localSkillNames,
           );
           // The author used a local Skill, so a same-named marketplace result may be unrelated.
           return {
-            label: localSkillReferenceName(binding.skillId) ?? binding.skillId,
+            label:
+              localSkillNameForReference(
+                binding.skillId,
+                retiredSkillIds,
+                localSkillNames,
+              ) ?? binding.skillId,
             status: "missing",
             ...(replacements.length === 0
               ? { fix: "importSkill" }

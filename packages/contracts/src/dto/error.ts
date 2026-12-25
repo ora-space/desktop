@@ -968,6 +968,11 @@ export type WorkflowSkillNotFoundParams = {
    */
   nodeTitle: string;
   skillId: string;
+  /**
+   * Name of the local Skill this reference points at, including a retired local catalog ID,
+   * so clients can label it without exposing the raw identifier.
+   */
+  localSkillName?: string;
 };
 
 /**

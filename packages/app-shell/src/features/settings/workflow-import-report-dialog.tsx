@@ -294,6 +294,7 @@ function WorkflowImportDependencies({
       plugins: plugins.data ?? [],
       skills: skills.data ?? [],
       retiredSkillIds: skills.retiredSkillIds,
+      localSkillNames: skills.localSkillNamesForExport,
     });
   }, [
     pending,
@@ -304,6 +305,7 @@ function WorkflowImportDependencies({
     plugins.data,
     skills.data,
     skills.retiredSkillIds,
+    skills.localSkillNamesForExport,
   ]);
 
   return (

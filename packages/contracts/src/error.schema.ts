@@ -54,7 +54,8 @@ export const workflowRunInputInvalidParamsSchema = z.object({
 export const workflowSkillNotFoundParamsSchema = z.object({
     nodeId: z.string(),
     nodeTitle: z.string(),
-    skillId: z.string()
+    skillId: z.string(),
+    localSkillName: z.string().optional()
 });
 
 export const workflowSkillAmbiguousParamsSchema = z.object({

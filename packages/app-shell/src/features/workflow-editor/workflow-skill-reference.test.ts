@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { Skill } from "@ora/contracts";
 import { appI18n } from "../../i18n/i18n-instance";
 import {
+  localSkillNameForReference,
   resolveWorkflowSkill,
+  retiredLocalSkillName,
   unresolvedWorkflowSkillLabel,
   workflowSkillInstallQuery,
   workflowSkillLabel,
@@ -104,6 +106,32 @@ describe("workflow Skill labels", () => {
     expect(
       unresolvedWorkflowSkillLabel("local:a/b", "missing", appI18n.t),
     ).toEqual({ label: "local:a/b · 未安装" });
+  });
+  it("names a retired local catalog ID and marks it as needing an update", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const names = { "old-local-uuid": "review" };
+    expect(
+      localSkillNameForReference("old-local-uuid", ["old-local-uuid"], names),
+    ).toBe("review");
+    expect(localSkillNameForReference("old-local-uuid", [], names)).toBeNull();
+    expect(
+      retiredLocalSkillName("old-local-uuid", ["old-local-uuid"], names),
+    ).toBe("review");
+    expect(
+      unresolvedWorkflowSkillLabel(
+        "old-local-uuid",
+        "missing",
+        appI18n.t,
+        "review",
+      ),
+    ).toEqual({
+      label: "review · 本地 · 需更新",
+      parts: { name: "review", source: ["本地"], status: "需更新" },
+    });
+    // Without known local metadata there is nothing human-readable to show.
+    expect(
+      unresolvedWorkflowSkillLabel("old-local-uuid", "missing", appI18n.t),
+    ).toEqual({ label: "old-local-uuid · 未安装" });
   });
   it("names the plugin and its marketplace without exposing the namespace", async () => {
     await appI18n.changeLanguage("zh-CN");

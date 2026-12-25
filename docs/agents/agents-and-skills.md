@@ -62,7 +62,12 @@ restart behavior and security boundaries.
 - Create writes the row and a minimal `SKILL.md` together. Update stages a copy, rewrites only the
   manifest (keeping unknown front matter and the body), renames the directory when the name
   changes and keeps unmodified package files. Delete soft-deletes the row and moves the directory
-  into a transaction backup.
+  into a transaction backup. Deleting a local Skill and importing a same-named local Skill again
+  restores the most recently deleted local row's catalog ID and created time (advancing
+  `updatedAt`) instead of minting a new ID, so existing workflow bindings, published snapshots and
+  frozen runs keep resolving when the package comes back. A user-confirmed `import_local` decision
+  over a same-named plugin restores that retired local row as well; ready and renamed imports still
+  reject a plugin name claim.
 
 ### Package atomicity
 

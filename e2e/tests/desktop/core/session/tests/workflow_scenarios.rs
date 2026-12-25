@@ -1680,6 +1680,7 @@ fn skill_plugins_bound_to_agent_nodes_reach_the_prompt() -> TestResult {
                     node_id: "reviewer".to_string(),
                     node_title: "reviewer".to_string(),
                     skill_id: "nonexistent_skill".to_string(),
+                    local_skill_name: None,
                 })),
                 "missing skill must fail run creation with the node and skill named"
             );

@@ -84,8 +84,11 @@ export function localizeContractError(error: unknown, t: TFunction): string {
         .join(separator);
     }
     if (payload.code === "workflow_skill_not_found") {
-      // `local:<name>` is how a workflow file spells a local Skill, not a name users know it by.
-      const name = /^local:([\w.-]+)$/.exec(payload.params.skillId)?.[1];
+      // `local:<name>` is how a workflow file spells a local Skill, and a retired local catalog
+      // ID carries its name in params; neither spelling is something users know the Skill by.
+      const name =
+        payload.params.localSkillName ??
+        /^local:([\w.-]+)$/.exec(payload.params.skillId)?.[1];
       if (name !== undefined) {
         params.skillId = t("workflowRun.localSkillName", { name, lng });
       }

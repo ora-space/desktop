@@ -540,6 +540,32 @@ describe("collectWorkflowDependencies", () => {
     ]);
   });
 
+  it("labels a retired local catalog ID by its local Skill name", () => {
+    const currentLocal: Skill = {
+      ...skill("review", "available"),
+      id: "new-local-uuid",
+    };
+    expect(
+      collectWorkflowDependencies(
+        [agentNode("Review", [], ["old-local-uuid"])],
+        [],
+        [currentLocal],
+        ["old-local-uuid"],
+        { "old-local-uuid": "review" },
+      ),
+    ).toEqual([
+      {
+        kind: "skill",
+        id: "old-local-uuid",
+        label: "review",
+        status: "missing",
+        fix: "importSkill",
+        enabled: false,
+        nodeTitles: ["Review"],
+      },
+    ]);
+  });
+
   it("routes unusable MCPs to configuration or the plugin manager", () => {
     const plugins = [
       mcpPlugin("ora/tavily", "Tavily", {

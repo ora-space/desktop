@@ -696,6 +696,21 @@ pub struct WorkflowSkillAmbiguityGroup {
     pub candidates: Vec<WorkflowSkillAmbiguityCandidate>,
 }
 
+/// One retired local Skill catalog ID still referenced by a workflow snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct WorkflowStaleLocalSkillGroup {
+    /// The retired local catalog ID still stored on bindings (including disabled bindings).
+    pub old_reference: String,
+    /// Name the retired local Skill had, so surfaces can avoid showing the raw catalog ID.
+    pub local_skill_name: String,
+    /// Every node binding this exact retired ID, enabled or disabled.
+    pub affected_nodes: Vec<WorkflowSkillAmbiguityNode>,
+    /// Current active local Skill with the same name, when one exists.
+    pub candidate: Option<WorkflowSkillAmbiguityCandidate>,
+}
+
 /// Whole-graph bare-name skill ambiguity summary for a target snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -707,6 +722,9 @@ pub struct InspectWorkflowSkillAmbiguitiesResponse {
     pub groups: Vec<WorkflowSkillAmbiguityGroup>,
     /// Enabled plugin namespace references that cannot be resolved by bare-name rewriting.
     pub blocking_nodes: Vec<WorkflowSkillAmbiguityNode>,
+    /// Retired local Skill IDs still referenced anywhere in the graph (enabled or disabled).
+    #[serde(default)]
+    pub stale_local_skills: Vec<WorkflowStaleLocalSkillGroup>,
 }
 
 /// Exports every TypeScript binding declared in this module into the target directory.
@@ -782,6 +800,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     WorkflowSkillAmbiguityNode::export(config)?;
     WorkflowSkillAmbiguityCandidate::export(config)?;
     WorkflowSkillAmbiguityGroup::export(config)?;
+    WorkflowStaleLocalSkillGroup::export(config)?;
     InspectWorkflowSkillAmbiguitiesResponse::export(config)?;
     script_dry_run::export(config)
 }

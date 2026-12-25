@@ -306,6 +306,10 @@ export type InspectWorkflowSkillAmbiguitiesResponse = {
    * Enabled plugin namespace references that cannot be resolved by bare-name rewriting.
    */
   blockingNodes: Array<WorkflowSkillAmbiguityNode>;
+  /**
+   * Retired local Skill IDs still referenced anywhere in the graph (enabled or disabled).
+   */
+  staleLocalSkills: Array<WorkflowStaleLocalSkillGroup>;
 };
 
 /**
@@ -1045,3 +1049,25 @@ export type WorkflowSkillAmbiguityGroup = {
  * One executable agent node referencing an ambiguous bare-name skill group.
  */
 export type WorkflowSkillAmbiguityNode = { nodeId: string; nodeTitle: string };
+
+/**
+ * One retired local Skill catalog ID still referenced by a workflow snapshot.
+ */
+export type WorkflowStaleLocalSkillGroup = {
+  /**
+   * The retired local catalog ID still stored on bindings (including disabled bindings).
+   */
+  oldReference: string;
+  /**
+   * Name the retired local Skill had, so surfaces can avoid showing the raw catalog ID.
+   */
+  localSkillName: string;
+  /**
+   * Every node binding this exact retired ID, enabled or disabled.
+   */
+  affectedNodes: Array<WorkflowSkillAmbiguityNode>;
+  /**
+   * Current active local Skill with the same name, when one exists.
+   */
+  candidate: WorkflowSkillAmbiguityCandidate | null;
+};
