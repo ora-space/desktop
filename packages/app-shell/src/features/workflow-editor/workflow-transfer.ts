@@ -315,8 +315,12 @@ export function serializeWorkflowExport(
   skillDigests: Readonly<Record<string, string>>,
 ): string {
   const graphDocument: unknown = JSON.parse(serializeWorkflowGraph(workflow));
+  // Keep the graph codec's envelope: Loop containers carry top-level `schemaVersion: 2`, and
+  // `failBranch` graphs carry a v3 wrapper with that version inside `graph`. Rebuilding from
+  // `workflow` instead would drop the version the import parser requires.
   const document =
-    isRecord(graphDocument) && graphDocument.schemaVersion === 3
+    isRecord(graphDocument) &&
+    (graphDocument.schemaVersion === 3 || Array.isArray(graphDocument.nodes))
       ? {
           ...graphDocument,
           name: workflow.name,
@@ -324,9 +328,7 @@ export function serializeWorkflowExport(
           description: workflow.description,
           updatedAt: workflow.updatedAt,
         }
-      : isRecord(graphDocument) && Array.isArray(graphDocument.nodes)
-        ? { ...workflow, nodes: graphDocument.nodes }
-        : workflow;
+      : workflow;
   const write = (value: object) => `${JSON.stringify(value, null, 2)}\n`;
   const complete = write(withSkillDigests(document, skillDigests));
   return new TextEncoder().encode(complete).length > MAX_WORKFLOW_IMPORT_BYTES

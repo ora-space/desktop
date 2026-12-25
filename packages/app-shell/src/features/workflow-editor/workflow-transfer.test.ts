@@ -68,6 +68,134 @@ function agentNode(title: string, mcpIds: string[], skillIds: string[]) {
   };
 }
 
+const LOOP_CONFIG = {
+  maxIterations: 3,
+  maxIterationsBehavior: "succeed" as const,
+  variables: [
+    {
+      name: "draft",
+      valueType: "string" as const,
+      initial: { kind: "constant" as const, value: "seed" },
+      feedback: ["refine-agent", "output"],
+    },
+  ],
+  until: {
+    logic: "and" as const,
+    conditions: [
+      {
+        variableSelector: ["refine-agent", "output"],
+        operator: "not_empty",
+      },
+    ],
+  },
+  outputs: [{ name: "result", variableSelector: ["refine-agent", "output"] }],
+};
+
+/** Adds a While-Loop container with one member Agent, matching an editor-authored graph. */
+function withLoopContainer(
+  workflow: ReturnType<typeof createMockWorkflow>,
+  options: { failBranch?: boolean } = {},
+): ReturnType<typeof createMockWorkflow> {
+  const agent = workflow.nodes.find((node) => node.data.kind === "agent")!;
+  const loop = {
+    id: "loop-1",
+    type: "workflow",
+    position: { x: 200, y: 120 },
+    data: {
+      kind: "loop",
+      title: "Refine",
+      description: "",
+      loopConfig: LOOP_CONFIG,
+    },
+  };
+  const child = {
+    ...agent,
+    id: "refine-agent",
+    parentId: "loop-1",
+    position: { x: 80, y: 240 },
+    data: {
+      ...agent.data,
+      title: "Refine draft",
+      containerId: "loop-1",
+      ...(options.failBranch ? { failureStrategy: "failBranch" as const } : {}),
+    },
+  };
+  return {
+    ...workflow,
+    nodes: [...workflow.nodes, loop, child] as unknown as ReturnType<
+      typeof createMockWorkflow
+    >["nodes"],
+    edges: [
+      ...workflow.edges,
+      {
+        id: "e-start-loop",
+        source: "start",
+        target: "loop-1",
+        type: "workflow",
+      },
+      {
+        id: "e-loop-refine",
+        source: "loop-1",
+        sourceHandle: "loop-entry",
+        target: "refine-agent",
+        type: "workflow",
+      },
+    ] as unknown as ReturnType<typeof createMockWorkflow>["edges"],
+  };
+}
+
+/** Adds a foreach (Iteration) container with a parentId-only member Agent. */
+function withIterationContainer(
+  workflow: ReturnType<typeof createMockWorkflow>,
+): ReturnType<typeof createMockWorkflow> {
+  const agent = workflow.nodes.find((node) => node.data.kind === "agent")!;
+  const iteration = {
+    id: "iter-1",
+    type: "workflow",
+    position: { x: 200, y: 120 },
+    data: {
+      kind: "iteration",
+      title: "For each",
+      description: "",
+      iterationConfig: {
+        iteratorSelector: ["start", "items"],
+        collectSelector: ["iter-agent", "output"],
+        errorStrategy: "fail",
+        maxIterations: 10,
+      },
+    },
+  };
+  const child = {
+    ...agent,
+    id: "iter-agent",
+    parentId: "iter-1",
+    position: { x: 80, y: 240 },
+    data: { ...agent.data, title: "Iteration agent" },
+  };
+  return {
+    ...workflow,
+    nodes: [...workflow.nodes, iteration, child] as unknown as ReturnType<
+      typeof createMockWorkflow
+    >["nodes"],
+    edges: [
+      ...workflow.edges,
+      {
+        id: "e-start-iter",
+        source: "start",
+        target: "iter-1",
+        type: "workflow",
+      },
+      {
+        id: "e-iter-agent",
+        source: "iter-1",
+        sourceHandle: "iteration-entry",
+        target: "iter-agent",
+        type: "workflow",
+      },
+    ] as unknown as ReturnType<typeof createMockWorkflow>["edges"],
+  };
+}
+
 describe("parseWorkflowImportFile", () => {
   it("rejects files that are not JSON objects", () => {
     expect(parseWorkflowImportFile("[]")).toEqual({
@@ -406,6 +534,7 @@ describe("completion declaration transfer", () => {
     );
     expect(savedAgent.data.agentConfig.schemaVersion).toBe(9);
     const exported = JSON.parse(serializeWorkflowExport(workflow, {}));
+    expect(exported.schemaVersion).toBe(2);
     const exportedAgent = exported.nodes.find(
       (node: { id: string }) => node.id === agent.id,
     );
@@ -429,6 +558,9 @@ describe("completion declaration transfer", () => {
       };
 
       const exported = serializeWorkflowExport(workflow, {});
+      expect(JSON.parse(exported).schemaVersion).toBe(
+        scope === "while" ? 2 : undefined,
+      );
       const imported = parseWorkflowImportFile(exported);
       expect(imported.ok).toBe(true);
       if (!imported.ok) {
@@ -771,4 +903,120 @@ describe("serializeWorkflowExport", () => {
       });
     },
   );
+
+  it("writes top-level schemaVersion 2 for a While-Loop workflow without failBranch", () => {
+    const workflow = withLoopContainer(createMockWorkflow("en-US"));
+    const text = serializeWorkflowExport(workflow, digests);
+    const document = JSON.parse(text);
+    expect(document.schemaVersion).toBe(2);
+    expect(document).not.toHaveProperty("graph");
+    expect(document.nodes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "loop-1",
+          data: expect.objectContaining({ kind: "loop" }),
+        }),
+        expect.objectContaining({
+          id: "refine-agent",
+          parentId: "loop-1",
+          data: expect.objectContaining({ containerId: "loop-1" }),
+        }),
+      ]),
+    );
+    expect(document.skillDigests).toEqual({ "local:review": digests.review });
+    const imported = parseWorkflowImportFile(text);
+    expect(imported).toMatchObject({
+      ok: true,
+      skillDigests: { "local:review": digests.review },
+    });
+    if (imported.ok) {
+      expect(
+        (imported.workflow as unknown as { schemaVersion?: number })
+          .schemaVersion,
+      ).toBe(2);
+    }
+  });
+
+  it("wraps a While-Loop workflow with failBranch in v3 and keeps schemaVersion 2 inside graph", () => {
+    const workflow = withLoopContainer(createMockWorkflow("en-US"), {
+      failBranch: true,
+    });
+    const text = serializeWorkflowExport(workflow, digests);
+    const document = JSON.parse(text);
+    expect(document.schemaVersion).toBe(3);
+    expect(document.graph.schemaVersion).toBe(2);
+    expect(document).not.toHaveProperty("nodes");
+    expect(document.graph.nodes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "loop-1",
+          data: expect.objectContaining({ kind: "loop" }),
+        }),
+        expect.objectContaining({
+          id: "refine-agent",
+          parentId: "loop-1",
+          data: expect.objectContaining({
+            containerId: "loop-1",
+            failureStrategy: "failBranch",
+          }),
+        }),
+      ]),
+    );
+    expect(document.skillDigests).toEqual({ "local:review": digests.review });
+    expect(parseWorkflowImportFile(text)).toMatchObject({
+      ok: true,
+      skillDigests: { "local:review": digests.review },
+    });
+  });
+
+  it("preserves schemaVersion 2 when exporting a historical published Loop snapshot", () => {
+    const workflow = withLoopContainer(createMockWorkflow("en-US"));
+    const snapshot = parseWorkflowGraph(serializeWorkflowGraph(workflow));
+    expect(snapshot.schemaVersion).toBe(2);
+    // Edit the live draft after publication; exporting the snapshot must still carry Loop metadata.
+    workflow.nodes = workflow.nodes.map((node) =>
+      node.id === "refine-agent"
+        ? { ...node, data: { ...node.data, title: "Draft edit" } }
+        : node,
+    );
+    const exported = workflowExportDocument(workflow, snapshot);
+    const text = serializeWorkflowExport(exported, {});
+    const document = JSON.parse(text);
+    expect(document.schemaVersion).toBe(2);
+    expect(
+      document.nodes.some(
+        (node: { id: string; data: { title?: string } }) =>
+          node.id === "refine-agent" && node.data.title === "Draft edit",
+      ),
+    ).toBe(false);
+    expect(parseWorkflowImportFile(text)).toMatchObject({ ok: true });
+  });
+
+  it("keeps flat and foreach-only workflows free of Loop schemaVersion 2", () => {
+    const flat = JSON.parse(
+      serializeWorkflowExport(createMockWorkflow("en-US"), {}),
+    );
+    expect(flat).not.toHaveProperty("schemaVersion");
+
+    const foreachWorkflow = withIterationContainer(createMockWorkflow("en-US"));
+    const foreachDocument = JSON.parse(
+      serializeWorkflowExport(foreachWorkflow, {}),
+    );
+    expect(foreachDocument).not.toHaveProperty("schemaVersion");
+    expect(foreachDocument.nodes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "iter-1",
+          data: expect.objectContaining({ kind: "iteration" }),
+        }),
+        expect.objectContaining({
+          id: "iter-agent",
+          parentId: "iter-1",
+        }),
+      ]),
+    );
+    expect(
+      parseWorkflowImportFile(JSON.stringify(foreachDocument)),
+    ).toMatchObject({ ok: true });
+  });
 });
