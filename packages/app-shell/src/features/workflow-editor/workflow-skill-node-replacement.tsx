@@ -103,6 +103,7 @@ export function WorkflowSkillNodeReplacement({
         name={
           localSkillReferenceName(reference) ??
           localCandidate?.name ??
+          candidates[0]?.name ??
           reference
         }
         candidates={candidates}

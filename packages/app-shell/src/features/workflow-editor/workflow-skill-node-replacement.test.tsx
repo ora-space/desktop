@@ -88,4 +88,25 @@ describe("WorkflowSkillNodeReplacement for a retired local catalog ID", () => {
     expect(screen.getByText(/当前同名本地 Skill 不可用/)).toBeInTheDocument();
     expect(screen.getByRole("combobox")).toBeInTheDocument();
   });
+
+  it("labels plugin replacement choices with the Skill name instead of the retired UUID", () => {
+    const plugin: Skill = {
+      id: "plugin:official/pack:review",
+      namespace: "official/pack",
+      name: "review",
+      description: "",
+      availability: "available",
+      source: {
+        kind: "plugin",
+        pluginId: "official/pack",
+        origin: { kind: "official" },
+      },
+    };
+    renderReplacement({
+      localUpdate: () => null,
+      candidates: () => [plugin],
+    });
+    expect(screen.getByRole("combobox")).toHaveAccessibleName(/review/);
+    expect(screen.queryByText(/old-local-uuid/)).not.toBeInTheDocument();
+  });
 });
