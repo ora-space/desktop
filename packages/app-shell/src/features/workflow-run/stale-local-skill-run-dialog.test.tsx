@@ -202,7 +202,7 @@ describe("RunWorkflowDialog stale local Skill recovery", () => {
       replacements: [
         { oldReference: "old-local-uuid", newReference: "new-local-uuid" },
       ],
-      validation: "new_references_only",
+      validation: "full_skill_preflight",
     });
     expect(createWorkflowRun.mock.calls.at(-1)?.[0]).toEqual(
       expect.objectContaining({ snapshotId: "snap-v2" }),
@@ -317,6 +317,49 @@ describe("RunWorkflowDialog stale local Skill recovery", () => {
     ).toBeInTheDocument();
     expect(createWorkflowRun).toHaveBeenCalledTimes(1);
     expect(rewrite).not.toHaveBeenCalled();
+  });
+
+  it("does not publish when full Skill preflight fails for another missing Skill", async () => {
+    const user = userEvent.setup();
+    const createWorkflowRun = vi.fn(async () => {
+      throw new RemoteContractError(
+        {
+          requestId: "req-missing",
+          code: "workflow_skill_not_found",
+          params: {
+            nodeId: "agent-1",
+            nodeTitle: "评审节点",
+            skillId: "old-local-uuid",
+            localSkillName: "review",
+          },
+        },
+        "createWorkflowRun",
+      );
+    });
+    const rewrite = vi.fn<
+      NonNullable<TestHandlers["rewriteWorkflowSkillReferences"]>
+    >(async () => ({
+      status: "preflight_failed" as const,
+      snapshot: null,
+      errorCode: "workflow_skill_not_found",
+      errorMessage: "本地没有 Skill「missing」",
+    }));
+    const { onOpenChange } = renderRunDialog((handlers) => {
+      handlers.createWorkflowRun = createWorkflowRun;
+      handlers.inspectWorkflowSkillAmbiguities = async () =>
+        staleLocalSkillInspection();
+      handlers.rewriteWorkflowSkillReferences = rewrite;
+    });
+
+    await user.click(screen.getByRole("button", { name: "创建运行" }));
+    expect(
+      await screen.findByText(/未通过完整技能预检，未写入草稿/),
+    ).toHaveTextContent("本地没有 Skill「missing」");
+    expect(rewrite.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({ validation: "full_skill_preflight" }),
+    );
+    expect(createWorkflowRun).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 
   it("explains a missing same-named local Skill without showing the stale UUID", async () => {

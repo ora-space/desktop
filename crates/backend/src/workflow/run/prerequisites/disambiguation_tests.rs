@@ -707,3 +707,37 @@ fn new_references_only_publishes_while_unrelated_missing_and_ambiguous_bindings_
         ])
     );
 }
+
+#[test]
+fn full_skill_preflight_rejects_rewrite_when_another_missing_skill_remains() {
+    let temp = TempDir::new().unwrap();
+    let pool = test_pool(&temp);
+    let skills_root = temp.path().join("atoms").join("skills");
+    install_local_skill(&pool, &skills_root, "local-review", "review");
+    let graph = r#"{"nodes":[{"id":"start","data":{"kind":"start"}},{"id":"agent","data":{"kind":"agent","agentConfig":{"skills":[{"skillId":"local:old","enabled":true},{"skillId":"local:missing","enabled":true}],"mcps":[]}}}],"edges":[{"source":"start","target":"agent"}]}"#;
+    let snapshot = seed_published_workflow(&pool, "wf-preflight", graph);
+    let result = rewrite_workflow_skill_references(
+        &skills_root,
+        &pool,
+        SystemClock,
+        RewriteWorkflowSkillReferencesRequest {
+            workflow_id: "wf-preflight".into(),
+            expected_published_snapshot_id: snapshot,
+            replacements: vec![SkillReferenceReplacement {
+                old_reference: "local:old".into(),
+                new_reference: "local:review".into(),
+            }],
+            validation: WorkflowSkillRewriteValidation::FullSkillPreflight,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        result.status,
+        RewriteWorkflowSkillReferencesStatus::PreflightFailed
+    );
+    assert_eq!(
+        result.error_code.as_deref(),
+        Some("workflow_skill_not_found")
+    );
+    assert!(result.snapshot.is_none());
+}

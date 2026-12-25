@@ -163,8 +163,8 @@ export function RunWorkflowDialog({
         workflowId: workflow.id,
         expectedPublishedSnapshotId: inspection.snapshotId,
         replacements: staleLocalSkillReplacements(plan),
-        // Keep the repair scoped to the stale bindings; unrelated ambiguities are resolved next.
-        validation: "new_references_only",
+        // Never publish a rewritten version that still cannot start for another Skill reason.
+        validation: "full_skill_preflight",
       });
     } catch (cause) {
       if (!signal?.aborted) {
