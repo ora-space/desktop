@@ -4,8 +4,12 @@ import {
   IconCircleCheck,
   IconCircleDashed,
   IconCircleX,
+  IconLoader2,
 } from "@tabler/icons-react";
-import type { TestRemoteConnectionResponse } from "@ora/contracts";
+import type {
+  RemoteConnectionStep,
+  TestRemoteConnectionResponse,
+} from "@ora/contracts";
 import { FailureText, LogoutCleanupHint } from "./connection-text";
 
 const ICONS = {
@@ -15,6 +19,40 @@ const ICONS = {
     <IconCircleDashed className="size-4 text-muted-foreground" aria-hidden />
   ),
 };
+
+/** In the order they run, to show what is tested before there is a result. */
+const STEPS: RemoteConnectionStep[] = [
+  "checkConfig",
+  "reach",
+  "hostKey",
+  "login",
+  "checkSystem",
+  "prepareHelper",
+];
+
+/** Stands where the report will be while the test runs, in the same size. */
+export function TestInProgress() {
+  const { t } = useTranslation();
+  return (
+    <div
+      role="status"
+      className="space-y-2 rounded-md border border-border/70 p-3"
+    >
+      <ol className="space-y-1.5">
+        {STEPS.map((step) => (
+          <li key={step} className="flex gap-2 text-sm text-muted-foreground">
+            <span className="mt-0.5">{ICONS.notReached}</span>
+            {t(`remote.step.${step}`)}
+          </li>
+        ))}
+      </ol>
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <IconLoader2 className="size-3.5 animate-spin" aria-hidden />
+        {t("remote.action.testing")}
+      </p>
+    </div>
+  );
+}
 
 /** Shows every step of a connection test; the failed one carries the reason. */
 export function TestReport({
