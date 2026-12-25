@@ -235,6 +235,8 @@ export const chatTranslations = {
     "chat.actionMenu.filesTypeToSearch": "继续输入以搜索工作区文件或文件夹",
     "chat.actionMenu.filesNeedProject": "选择项目后即可用 @ 引用文件或文件夹",
     "chat.actionMenu.filesError": "无法搜索工作区文件，请重试",
+    "chat.actionMenu.filesServerDisconnected":
+      "服务器没有连接，暂时不能引用文件",
     "chat.actionMenu.filesTruncated": "结果已截断，请输入更具体的文件名",
     "chat.plugins.applied_one": "已应用 {{count}} 个插件",
     "chat.plugins.applied_other": "已应用 {{count}} 个插件",
@@ -765,6 +767,8 @@ export const chatTranslations = {
       "Keep typing to search workspace files or folders",
     "chat.actionMenu.filesNeedProject":
       "Select a project to mention files or folders with @",
+    "chat.actionMenu.filesServerDisconnected":
+      "The server is not connected, so files cannot be referenced now",
     "chat.actionMenu.filesError":
       "Could not search workspace files. Try again.",
     "chat.actionMenu.filesTruncated":

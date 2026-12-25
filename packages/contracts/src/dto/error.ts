@@ -105,6 +105,7 @@ export type ContractError =
     }
     | { "code": "workspace_diff_too_large"; "params": EmptyErrorParams }
     | { "code": "workspace_not_git_repository"; "params": EmptyErrorParams }
+    | { "code": "workspace_location_unsupported"; "params": EmptyErrorParams }
     | { "code": "workspace_busy"; "params": WorkspaceBusyParams }
     | { "code": "session_not_found"; "params": EmptyErrorParams }
     | { "code": "agent_not_installed"; "params": EmptyErrorParams }
@@ -135,6 +136,13 @@ export type ContractError =
       "params": EmptyErrorParams;
     }
     | { "code": "file_system_path_already_exists"; "params": EmptyErrorParams }
+    | {
+      "code": "file_system_path_outside_workspace";
+      "params": EmptyErrorParams;
+    }
+    | { "code": "file_system_file_too_large"; "params": EmptyErrorParams }
+    | { "code": "file_system_file_not_text"; "params": EmptyErrorParams }
+    | { "code": "remote_connection_unavailable"; "params": EmptyErrorParams }
     | { "code": "worktree_root_not_absolute"; "params": EmptyErrorParams }
     | { "code": "worktree_root_not_directory"; "params": EmptyErrorParams }
     | { "code": "open_location_failed"; "params": OpenLocationFailedParams }
@@ -465,6 +473,7 @@ export type PublicError =
   }
   | { "code": "workspace_diff_too_large"; "params": EmptyErrorParams }
   | { "code": "workspace_not_git_repository"; "params": EmptyErrorParams }
+  | { "code": "workspace_location_unsupported"; "params": EmptyErrorParams }
   | { "code": "workspace_busy"; "params": WorkspaceBusyParams }
   | { "code": "session_not_found"; "params": EmptyErrorParams }
   | { "code": "agent_not_installed"; "params": EmptyErrorParams }
@@ -492,6 +501,10 @@ export type PublicError =
   | { "code": "file_system_path_not_found"; "params": EmptyErrorParams }
   | { "code": "file_system_path_permission_denied"; "params": EmptyErrorParams }
   | { "code": "file_system_path_already_exists"; "params": EmptyErrorParams }
+  | { "code": "file_system_path_outside_workspace"; "params": EmptyErrorParams }
+  | { "code": "file_system_file_too_large"; "params": EmptyErrorParams }
+  | { "code": "file_system_file_not_text"; "params": EmptyErrorParams }
+  | { "code": "remote_connection_unavailable"; "params": EmptyErrorParams }
   | { "code": "worktree_root_not_absolute"; "params": EmptyErrorParams }
   | { "code": "worktree_root_not_directory"; "params": EmptyErrorParams }
   | { "code": "open_location_failed"; "params": OpenLocationFailedParams }

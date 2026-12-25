@@ -23,6 +23,7 @@ import {
 } from "../../state/hooks/use-workspace-mutations";
 import { DraftSessionTreeRow } from "./draft-session-tree-row";
 import { SessionTreeRow } from "./session-tree-row";
+import { useRemoteProject } from "../../state/hooks/use-remote-workspace";
 import { SidebarCreateMenu } from "./sidebar-create-menu";
 import { SidebarSectionEmpty, SidebarSection } from "./sidebar-section-header";
 import { WorkflowRunStatusFilterMenu } from "./workflow-run-status-filter-menu";
@@ -107,6 +108,7 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
 }: ProjectTreeNodeProps) {
   const { t } = useTranslation();
   const updateProject = useUpdateProject();
+  const remote = useRemoteProject(project.id);
   const projectOpen =
     useUiStore((s) => s.expandedProjects.has(project.id)) || forceExpanded;
 
@@ -188,8 +190,13 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
         }
         label={project.name}
         meta={
-          directoryMissing ? t("sidebar.projectDirectoryMissing") : undefined
+          directoryMissing
+            ? t("sidebar.projectDirectoryMissing")
+            : remote?.connection !== undefined
+              ? `${remote.connection.name} · ${t(`remote.state.${remote.connection.state.kind}`)}`
+              : undefined
         }
+        persistentMeta={remote !== null}
         expanded={projectOpen}
         onClick={() => {
           useWorkspaceSelectionStore

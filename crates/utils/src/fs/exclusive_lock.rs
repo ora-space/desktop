@@ -75,6 +75,22 @@ impl ExclusiveFileLock {
         }
     }
 
+    /// Whether the held file still is the one at the lock's path.
+    ///
+    /// A directory may be removed together with its lock file while somebody waits for the lock.
+    /// The waiter then holds a lock on a file nobody else can find, which excludes nobody.
+    #[cfg(unix)]
+    pub fn is_in_place(&self) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+
+        let held = self.file.metadata()?;
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(found) => Ok((held.dev(), held.ino()) == (found.dev(), found.ino())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Returns the lock file's path.
     pub fn path(&self) -> &Path {
         &self.path
@@ -113,6 +129,21 @@ mod tests {
         let third = ExclusiveFileLock::try_acquire(&path).expect("acquire after release");
         assert!(path.is_file());
         assert_eq!(third.path(), path.as_path());
+    }
+
+    /// A lock whose file was removed or created anew no longer excludes anybody, and says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_on_a_removed_file_is_not_in_place() {
+        let temp = TempDir::new().expect("temp dir");
+        let path = temp.path().join("lock");
+        let lock = ExclusiveFileLock::try_acquire(&path).expect("acquire");
+        assert!(lock.is_in_place().expect("compare"));
+        std::fs::remove_file(&path).expect("remove");
+        assert!(!lock.is_in_place().expect("compare"));
+        let other = ExclusiveFileLock::try_acquire(&path).expect("acquire a new file");
+        assert!(!lock.is_in_place().expect("compare"));
+        assert!(other.is_in_place().expect("compare"));
     }
 
     /// The lock file is never created through a link planted under its name.

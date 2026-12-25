@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { TooltipProvider } from "@ora/ui";
+import { Toaster, TooltipProvider } from "@ora/ui";
 import { PlatformProvider } from "../../platform";
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import { AppI18nProvider } from "../../i18n/i18n";
@@ -35,6 +35,7 @@ import {
   createWorkflowMemory,
   workflowHandlers,
 } from "../../test/memory/workflows";
+import { addServerProject } from "../../test/memory/remote-projects";
 import "../../i18n/i18n-instance";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
@@ -104,6 +105,66 @@ describe("WorkspaceDialogs delete confirmation", () => {
     expect(title.className).toContain("wrap-break-word");
     expect(title.className).toContain("min-w-0");
     expect(title.className).toContain("w-full");
+  });
+});
+
+describe("WorkspaceDialogs for a project on a server", () => {
+  /** Opens the dialogs with one server project; `keptAgentDirectory` is what deleting reports. */
+  function renderForServer(keptAgentDirectory?: string) {
+    const state = createFixtureState();
+    addServerProject(state, "p1", "/data/app");
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      listRemoteConnections: async () => ({ connections: [] }),
+      deleteProject: async ({ projectId }) => ({
+        projectId,
+        keptAgentDirectory,
+      }),
+    });
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+    );
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <WorkspaceDialogs />
+              <Toaster />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+  }
+
+  it("says that the server keeps its files, and where the Agent left some here", async () => {
+    useUiStore.getState().setDeleteTarget({
+      kind: "project",
+      id: "p1",
+      name: "app",
+      sessionIds: [],
+    });
+    renderForServer("/home/me/.ora/agents/p1");
+
+    expect(
+      await screen.findByText(/服务器上的项目文件（\/data\/app）不会删除/),
+    ).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "删除" }));
+
+    expect(
+      await screen.findByText("/home/me/.ora/agents/p1"),
+    ).toBeInTheDocument();
+  });
+
+  it("offers no server while adding a project, because servers cannot be added yet", () => {
+    useUiStore.getState().setDialog({ kind: "project" });
+    renderForServer();
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByText("SSH 服务器")).toBeNull();
   });
 });
 

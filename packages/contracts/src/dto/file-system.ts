@@ -67,6 +67,10 @@ export type ListWorkspaceDirectoryRequest = { taskId: string; path?: string };
 export type ListWorkspaceDirectoryResponse = {
   path: string;
   entries: Array<WorkspaceEntry>;
+  /**
+   * How many entries were left out; absent when the listing is complete.
+   */
+  omitted?: number;
 };
 
 /**
@@ -151,12 +155,24 @@ export type WorkspaceEntry = {
   path: string;
   kind: WorkspaceEntryKind;
   isSymbolicLink: boolean;
+  /**
+   * Why the entry is shown but cannot be opened; absent when it can.
+   */
+  problem?: WorkspaceEntryProblem;
 };
 
 /**
  * Distinguishes files from directories inside a task workspace.
  */
 export type WorkspaceEntryKind = "file" | "directory";
+
+/**
+ * Explains an entry that must not look like an empty directory or an empty file.
+ */
+export type WorkspaceEntryProblem =
+  | "noPermission"
+  | "outsideProject"
+  | "notOpenable";
 
 /**
  * Describes cache-invalidating changes emitted by the native workspace watcher.

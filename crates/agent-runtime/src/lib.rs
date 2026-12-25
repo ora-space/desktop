@@ -73,8 +73,8 @@ pub use end_cause::{PromptEndCause, PromptEndReport};
 pub use error::{ErrorClassification, RuntimeError, SharedError};
 pub use host::{
     AgentAttach, AgentPluginAttachment, AgentRuntimeHost, PromptReservation, RuntimeEvents,
-    SessionSetup, SessionStore, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource,
-    WorkspaceDirectory,
+    SessionDirectory, SessionSetup, SessionStore, SkillCatalogEntry, SkillCatalogSnapshot,
+    SkillCatalogSource, WorkspaceDirectory,
 };
 pub use mcp_resolver::{
     EligibleMcpMember, InstalledMcpCandidate, McpConfigurationEligibility, SessionMcpCatalog,
@@ -280,7 +280,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .discovery_attempt_count
             .fetch_add(1, Ordering::Relaxed);
         let workspace_id = WorkspaceId::new(request.workspace_id);
-        let cwd = self.workspace_cwd(&workspace_id)?;
+        let cwd = self.session_directory(&workspace_id)?.into_path();
         let agent_ref = domain_agent_ref(request.agent_ref)?;
         let connection = self.inner.connections.for_agent(&agent_ref)?.current()?;
         let scope = if request.include_commands {
@@ -406,7 +406,9 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if let HistoryState::Degraded { .. } = session.history_state {
             return Err(history_degraded());
         }
-        let cwd = self.workspace_cwd(&session.workspace_id)?;
+        let directory = self.session_directory(&session.workspace_id)?;
+        let session_mcp = session_mcp.for_directory(&directory);
+        let cwd = directory.into_path();
         let start::PendingProviderSession {
             release,
             agent_session_id,
@@ -686,14 +688,16 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if let Some(handle) = self.lookup_actor(&session.id)? {
             return Ok(handle);
         }
-        let cwd = self.workspace_cwd(&session.workspace_id)?;
+        let directory = self.session_directory(&session.workspace_id)?;
         let connection = self.inner.connections.for_agent(&session.agent_ref)?;
         // Restore the capability the session was created with. Deriving it from the live actor is
         // impossible after a restart, and an ordinary view would silently drop the completion tool.
         let session_mcp = self
             .inner
             .session_mcp
-            .view_for_session(session.mcp_selection.clone(), session.host_capabilities);
+            .view_for_session(session.mcp_selection.clone(), session.host_capabilities)
+            .for_directory(&directory);
+        let cwd = directory.into_path();
         let mut opened = self.open_recorder(&session)?;
         let session = match opened.failure.take() {
             Some(reason) => self.settle_record(session, RecordOutcome::JustFailed { reason }),

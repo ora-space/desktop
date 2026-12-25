@@ -36,8 +36,10 @@ module boundaries. Implementation details inside a crate or package live in that
 **Workspaces**
 
 - [Tasks and worktrees](workspaces/tasks-and-worktrees.md): Workspaces, task creation, checkout resolution, durable Git cleanup
+- [Projects on a server](workspaces/remote-projects.md): where an SSH project's work happens and where its Agent runs
 - [Workspace files](workspaces/workspace-files.md): browsing, search, file operations, watching, the viewer
 - [Workspace review](workspaces/workspace-review.md): diffs, staging, commit and push, review refresh
+- [SSH connections](workspaces/ssh-connections.md): logging in to servers, saved credentials, connection states, the embedded programs
 - [Gitlancer](workspaces/gitlancer.md): the typed Git CLI runtime
 
 **Agents**

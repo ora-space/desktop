@@ -183,6 +183,15 @@ pub trait SessionSetup: Clone + Send + Sync + 'static {
     /// Creates a session-local view without mutating the shared source.
     fn with_selection(&self, selection: SessionMcpSelection) -> Self;
 
+    /// Narrows a view to what may be delivered to an Agent running in `directory`.
+    ///
+    /// A host whose servers take the project directory as an argument must drop them when the
+    /// Agent runs outside the project. Every later revision and resolution of the returned view
+    /// has to agree on the narrower set, or a live session would look permanently out of date.
+    fn for_directory(&self, _directory: &SessionDirectory) -> Self {
+        self.clone()
+    }
+
     /// Creates a workflow-owned view that also carries host-only capabilities.
     ///
     /// Ordinary sessions must use [`Self::with_selection`], which excludes those capabilities even
@@ -309,10 +318,53 @@ pub trait RuntimeEvents: Clone + Send + Sync + 'static {
     fn record_settled(&self, session_id: &SessionId, line: &HistoryLine);
 }
 
-/// Maps a Workspace onto the directory its sessions run in.
+/// The local directory an Agent process works in, and whether the project is there.
+///
+/// The two facts travel together because a project on another machine still needs a local process
+/// directory, and that directory must never be handed to anything that expects project files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionDirectory {
+    /// The Agent runs inside the project's own files.
+    Project(PathBuf),
+    /// The project lives elsewhere; this directory only gives the Agent process somewhere to run.
+    AgentOnly(PathBuf),
+}
+
+impl SessionDirectory {
+    /// Returns the absolute ACP `cwd`, whichever kind of directory it is.
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Project(path) | Self::AgentOnly(path) => path,
+        }
+    }
+
+    /// Consumes the value into the absolute ACP `cwd`.
+    pub fn into_path(self) -> PathBuf {
+        match self {
+            Self::Project(path) | Self::AgentOnly(path) => path,
+        }
+    }
+}
+
+/// Maps a Workspace onto the directories its work happens in.
 pub trait WorkspaceDirectory: Send + Sync + 'static {
-    /// Resolves the absolute `cwd` for sessions of one Workspace.
+    /// Resolves the absolute local directory holding one Workspace's project files.
+    ///
+    /// A host whose Workspace has no local project files must fail here instead of substituting
+    /// another directory, because callers read and write project content under the result.
     fn workspace_cwd(&self, workspace_id: &WorkspaceId) -> Result<PathBuf, RuntimeError>;
+
+    /// Resolves the directory Agent processes of one Workspace run in.
+    ///
+    /// The answer must be stable for a Workspace: some Agents file their own conversations under
+    /// the directory they started in and cannot find them again from another one.
+    fn session_directory(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<SessionDirectory, RuntimeError> {
+        self.workspace_cwd(workspace_id)
+            .map(SessionDirectory::Project)
+    }
 
     /// Reserves the actual workspace for a new prompt before any user-turn side effects. Hosts
     /// without a worktree coordinator need no reservation. The owning workflow is supplied before

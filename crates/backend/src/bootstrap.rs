@@ -6,6 +6,8 @@ use crate::error::BackendError;
 use crate::native_session::NativeSessions;
 use crate::plugin::{PluginApi, Plugins};
 use crate::project::ProjectApi;
+use crate::remote_connection::{RemoteConnectionSetup, RemoteConnections};
+use crate::remote_project::RemoteProjects;
 use crate::scheduled_task::{ScheduledTaskApi, ScheduledTaskSetup};
 use crate::session::Sessions;
 use crate::settings::Settings;
@@ -20,7 +22,7 @@ use crate::workflow::run::{WorkflowRunSetup, WorkflowRuns};
 use crate::workflow::run::{
     build_workflow_run_engine, prune_orphaned_baselines, run_workflow_run_boot_sweep,
 };
-use crate::workspace::WorkspaceApi;
+use crate::workspace::{AgentDirectories, WorkspaceApi};
 use ora_application::ApplicationError;
 use ora_db::{
     BootstrappedDatabase, DatabaseBootstrapper, DatabaseLocation, DatabaseOrigin,
@@ -130,6 +132,20 @@ impl Backend {
         Self::open_with_prompt_inactivity_windows(paths, Some(prompt_inactivity_windows))
     }
 
+    /// Opens the saved SSH connections with what the host provides for them. Contacts no server.
+    pub fn open_remote_connections(&self, setup: RemoteConnectionSetup) -> RemoteConnections {
+        RemoteConnections::open(
+            self.update_metadata_pool.clone(),
+            self.app_events.publisher(),
+            setup,
+        )
+    }
+
+    /// Provides creating, browsing and reading projects on servers over the given connections.
+    pub fn remote_projects(&self, connections: RemoteConnections) -> RemoteProjects {
+        RemoteProjects::new(self.projects(), self.workspaces(), connections)
+    }
+
     /// Runs the production composition with an optional instance-local inactivity schedule.
     fn open_with_prompt_inactivity_windows(
         paths: BackendPaths,
@@ -201,6 +217,13 @@ impl Backend {
         // Side files holding the worktree baseline an interactive node diffs at completion.
         let baselines_root = sessions_root.join("node-baselines");
         let relative_path_base = paths.relative_path_base;
+        // Agents need an absolute working directory even when the data directory is configured
+        // relatively, as development runs do.
+        let agent_directories = AgentDirectories::new(
+            relative_path_base
+                .join(&paths.app_data_directory)
+                .join("remote-agent-directories"),
+        );
         let agent_signals = Arc::new(
             crate::workflow::run::interactive::AgentSignalStore::with_handoff_root(
                 crate::workflow::run::handoffs_root(&sessions_root),
@@ -231,6 +254,7 @@ impl Backend {
                 skills_root: skills_root.clone(),
                 skill_revision: skill_revision.clone(),
                 relative_path_base: relative_path_base.clone(),
+                agent_directories: agent_directories.clone(),
                 sessions_root: sessions_root.clone(),
                 scheduler: scheduler.clone(),
                 app_events: app_events.publisher(),
@@ -374,6 +398,7 @@ impl Backend {
                 pool.clone(),
                 sessions_root,
                 relative_path_base.clone(),
+                agent_directories,
                 clock,
                 git_cleanup.clone(),
             )),

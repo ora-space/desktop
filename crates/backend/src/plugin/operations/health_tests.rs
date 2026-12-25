@@ -75,6 +75,9 @@ fn test_plugins_with_host(
             skills_root: root.join("atoms").join("skills"),
             skill_revision: Default::default(),
             relative_path_base: root.to_path_buf(),
+            agent_directories: crate::workspace::AgentDirectories::new(
+                root.join("remote-agent-directories"),
+            ),
             sessions_root: root.join("sessions"),
             scheduler: Scheduler::new(chrono_tz::Asia::Shanghai),
             app_events: events.publisher(),

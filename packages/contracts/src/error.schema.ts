@@ -422,6 +422,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workspace_not_git_repository"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("workspace_location_unsupported"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("workspace_busy"),
         "params": workspaceBusyParamsSchema
     }), z.object({
@@ -492,6 +495,18 @@ export const publicErrorSchema = z.union([z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("file_system_path_already_exists"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("file_system_path_outside_workspace"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("file_system_file_too_large"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("file_system_file_not_text"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("remote_connection_unavailable"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("worktree_root_not_absolute"),
@@ -939,6 +954,9 @@ export const contractErrorSchema = z.object({
         "code": z.literal("workspace_not_git_repository"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("workspace_location_unsupported"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("workspace_busy"),
         "params": workspaceBusyParamsSchema
     }), z.object({
@@ -1009,6 +1027,18 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("file_system_path_already_exists"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("file_system_path_outside_workspace"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("file_system_file_too_large"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("file_system_file_not_text"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("remote_connection_unavailable"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("worktree_root_not_absolute"),

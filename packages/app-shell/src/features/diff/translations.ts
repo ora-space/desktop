@@ -33,6 +33,9 @@ export const diffTranslations = {
       "文件会直接保存在原目录，没有可供审阅的变更记录。在此目录运行 git init 后可重新检查。",
     "diff.notGitRecheck": "重新检查",
     "diff.notGitRechecking": "正在检查…",
+    "diff.onServerTitle": "服务器上的项目暂不支持查看变更",
+    "diff.onServerDetail":
+      "也不能在这里暂存、提交或推送。可以切换到“文件”查看服务器上的文件。",
     "diff.retry": "重试",
     "diff.scope": "变更范围",
     "diff.scopeBranch": "分支",
@@ -132,6 +135,10 @@ export const diffTranslations = {
       "Changes are saved directly in the folder, so there is no change history to review. Run git init in this folder, then check again.",
     "diff.notGitRecheck": "Check again",
     "diff.notGitRechecking": "Checking…",
+    "diff.onServerTitle":
+      "Changes aren't available for projects on a server yet",
+    "diff.onServerDetail":
+      "Staging, committing and pushing aren't available here either. Switch to Files to see the files on the server.",
     "diff.retry": "Retry",
     "diff.scope": "Change scope",
     "diff.scopeBranch": "Branch",

@@ -8,6 +8,8 @@ use ora_plugin_config::{ConfigurationCompleteness, ConfigurationSummary};
 use ora_plugin_manager::{PluginContribution, PluginManager};
 use std::sync::Arc;
 
+use ora_agent_runtime::SessionDirectory;
+
 use super::{McpHealthStore, SessionMcpError, SessionMcpSelection};
 
 pub(crate) use ora_agent_runtime::{
@@ -15,11 +17,20 @@ pub(crate) use ora_agent_runtime::{
     SessionMcpConfigurationSource,
 };
 
+/// Tells whether a session's project files are on this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectDirectoryAccess {
+    Local,
+    Elsewhere,
+}
+
 /// Host-backed catalog and configuration source shared by every Session setup path.
 #[derive(Clone)]
 pub(crate) struct SessionMcpHost {
     plugin_host: Arc<PluginApi>,
     pub(crate) selection: SessionMcpSelection,
+    /// Whether plugins that take the project directory as an argument can be served.
+    project_directory: ProjectDirectoryAccess,
     /// Host-owned ACP servers injected beside the selected plugin servers.
     host_servers: Vec<McpServer>,
     task_verdict_server: Option<McpServer>,
@@ -31,6 +42,7 @@ impl SessionMcpHost {
         Self {
             plugin_host,
             selection: SessionMcpSelection::Automatic,
+            project_directory: ProjectDirectoryAccess::Local,
             host_servers: Vec::new(),
             task_verdict_server: None,
             handoff_server: None,
@@ -42,10 +54,26 @@ impl SessionMcpHost {
         Self {
             plugin_host: self.plugin_host.clone(),
             selection,
+            project_directory: self.project_directory,
             // Ordinary sessions never receive workflow capabilities.
             host_servers: Vec::new(),
             task_verdict_server: None,
             handoff_server: None,
+        }
+    }
+
+    /// Drops plugins that need the project directory when the Agent runs outside the project.
+    ///
+    /// They would otherwise receive the Agent's empty local directory and report a project with
+    /// nothing in it. The narrowing sits in the catalog, so delivery, revision comparison, and
+    /// health all see the same set.
+    pub(crate) fn for_directory(&self, directory: &SessionDirectory) -> Self {
+        Self {
+            project_directory: match directory {
+                SessionDirectory::Project(_) => ProjectDirectoryAccess::Local,
+                SessionDirectory::AgentOnly(_) => ProjectDirectoryAccess::Elsewhere,
+            },
+            ..self.clone()
         }
     }
 
@@ -54,6 +82,7 @@ impl SessionMcpHost {
         Self {
             plugin_host: self.plugin_host.clone(),
             selection,
+            project_directory: self.project_directory,
             host_servers: self.host_servers.clone(),
             task_verdict_server: None,
             handoff_server: None,
@@ -179,6 +208,11 @@ impl SessionMcpCatalog for SessionMcpHost {
                 let PluginContribution::Mcp(descriptor) = &plugin.contributes else {
                     return None;
                 };
+                if self.project_directory == ProjectDirectoryAccess::Elsewhere
+                    && descriptor.configuration.needs_workspace_context()
+                {
+                    return None;
+                }
                 Some(InstalledMcpCandidate {
                     plugin_id: plugin.id.clone(),
                     version: plugin.version.clone(),

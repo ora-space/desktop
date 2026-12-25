@@ -140,57 +140,68 @@ fn read_workspace_file_backend(
         .map_err(workspace_file_backend_error)
 }
 
-/// Lists one immediate directory in the selected project checkout root.
+/// Lists one immediate directory of the selected project, on this computer or on its server.
 #[tauri::command]
 pub async fn list_project_directory(
     state: State<'_, DesktopState>,
     request: ListProjectDirectoryRequest,
 ) -> Result<ListWorkspaceDirectoryResponse, CommandError> {
-    run_backend(
+    let remote = state.remote_projects.clone();
+    let local = (state.backend.workspaces(), state.workspace_files.clone());
+    run_async_backend(
         "list_project_directory",
-        (state.backend.workspaces(), state.workspace_files.clone()),
-        request,
-        |(backend, files), request| list_project_directory_backend(backend, files, request),
+        Box::pin(async move {
+            if let Some(workspace) = remote.project_workspace(&request.project_id).await? {
+                let path = request.path.unwrap_or_default();
+                return remote.list_directory(&workspace, &path).await;
+            }
+            run_blocking(move || list_project_directory_backend(&local.0, &local.1, request)).await
+        }),
     )
     .await
 }
 
-/// Reads one bounded UTF-8 file in the selected project checkout root.
+/// Reads one bounded UTF-8 file of the selected project, on this computer or on its server.
 #[tauri::command]
 pub async fn read_project_file(
     state: State<'_, DesktopState>,
     request: ReadProjectFileRequest,
 ) -> Result<ReadWorkspaceFileResponse, CommandError> {
-    run_backend(
+    let remote = state.remote_projects.clone();
+    let local = (state.backend.workspaces(), state.workspace_files.clone());
+    run_async_backend(
         "read_project_file",
-        (state.backend.workspaces(), state.workspace_files.clone()),
-        request,
-        |(backend, files), request| read_project_file_backend(backend, files, request),
+        Box::pin(async move {
+            if let Some(workspace) = remote.project_workspace(&request.project_id).await? {
+                return remote.read_file(&workspace, &request.path).await;
+            }
+            run_blocking(move || read_project_file_backend(&local.0, &local.1, request)).await
+        }),
     )
     .await
 }
 
-/// Searches the selected project checkout with bounded ripgrep output.
+/// Searches the selected project with bounded output, on this computer or on its server.
 #[tauri::command]
 pub async fn search_project(
     state: State<'_, DesktopState>,
     request: SearchProjectRequest,
 ) -> Result<SearchWorkspaceResponse, CommandError> {
+    let remote = state.remote_projects.clone();
     let backend = state.backend.workspaces();
     let workspace_files = state.workspace_files.clone();
-    let project_id = request.project_id;
-    let query = request.query;
-    let kind = request.kind;
+    let SearchProjectRequest {
+        project_id,
+        query,
+        kind,
+    } = request;
     run_async_backend(
         "search_project",
         Box::pin(async move {
-            let root = tauri::async_runtime::spawn_blocking(move || {
-                backend.resolve_project_cwd(&project_id)
-            })
-            .await
-            .map_err(|source| {
-                BackendError::internal("Desktop workspace location resolution failed", source)
-            })??;
+            if let Some(workspace) = remote.project_workspace(&project_id).await? {
+                return remote.search(&workspace, &query, kind).await;
+            }
+            let root = run_blocking(move || backend.resolve_project_cwd(&project_id)).await?;
             workspace_files
                 .search(&root, &query, kind)
                 .await
@@ -198,6 +209,17 @@ pub async fn search_project(
         }),
     )
     .await
+}
+
+/// Runs local file work away from the async workers, which it would otherwise block.
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, BackendError> + Send + 'static,
+) -> Result<T, BackendError> {
+    // The span carries the request id, which does not follow work to another thread by itself.
+    let span = tracing::Span::current();
+    tauri::async_runtime::spawn_blocking(move || span.in_scope(work))
+        .await
+        .map_err(|source| BackendError::internal("Desktop file operation did not finish", source))?
 }
 
 /// Resolves a project checkout and lists the requested relative directory.

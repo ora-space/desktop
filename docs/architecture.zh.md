@@ -61,7 +61,7 @@ Ora Cloud ◀── mTLS gRPC，主动拨出 ── ora-controller ── Substr
 
 | 路径                | 内容                                                                                                                                                |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/`             | 可执行文件：`desktop/src-tauri`、`ora-controller`、`ora-node`、`ora-reaper`                                                                         |
+| `apps/`             | 可执行文件：`desktop/src-tauri`、`ora-controller`、`ora-node`、`ora-reaper`、`ora-remote-helper`                                                    |
 | `crates/`           | 共享的 Rust crate，都以 `ora-` 为前缀（domain、contracts、application、db、backend、agent-runtime、plugin-_、node-_、process、gitlancer、utils 等） |
 | `packages/`         | TypeScript 包：`app-shell`、`contracts`、`chat`、`editor`、`ui`、`plugin-sdk`、`workflow-runtime`、`workflow-mock`                                  |
 | `xtask/`            | 契约导出、迁移协调和 Rust 大小检查                                                                                                                  |

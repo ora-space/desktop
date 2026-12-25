@@ -253,6 +253,64 @@ fn project_creation_admits_local_main_workspace_without_probing_the_directory() 
     );
 }
 
+/// Verifies a server location survives storage unchanged and is usable as soon as it is written.
+///
+/// Two servers may hold the same path, so the connection is part of the location's identity.
+#[test]
+fn ssh_projects_round_trip_connection_and_server_path() {
+    let (_temp_dir, pool) = bootstrapped_pool();
+    let project_repository = SqliteProjectRepository::new(pool.clone());
+    let workspace_repository = SqliteWorkspaceRepository::new(pool.clone());
+    let locations = ["connection-1", "connection-2"].map(|connection| WorkspaceLocation::Ssh {
+        connection_id: ora_domain::RemoteConnectionId::new(connection),
+        path: ora_domain::RemotePath::parse("/srv/My Project").unwrap(),
+    });
+    let create = |index: usize, location: &WorkspaceLocation| {
+        project_repository.create_project(
+            Project::new(
+                ProjectId::new(format!("project-{index}")),
+                "Demo",
+                AuditFields::new(10, 10, false),
+            ),
+            location.clone(),
+        )
+    };
+    // A project must not outlive or precede the connection it needs.
+    assert!(create(0, &locations[0]).is_err());
+    assert_eq!(project_repository.list_projects().unwrap(), Vec::new());
+
+    pool.with_connection(|connection| {
+        connection.execute_batch(
+            "INSERT INTO remote_connections
+                 (id, name, host, user_name, login_method, created_at, updated_at)
+             VALUES ('connection-1', 'Build', 'build', 'alice', 'password', 1, 1),
+                    ('connection-2', 'Build', 'build', 'alice', 'password', 1, 1);",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    for (index, location) in locations.iter().enumerate() {
+        create(index, location).unwrap();
+    }
+
+    let stored = [0, 1].map(|index| {
+        let workspace = workspace_repository
+            .find_main_workspace(&ProjectId::new(format!("project-{index}")))
+            .unwrap()
+            .unwrap();
+        let ready = ora_application::WorkspaceRepository::is_provisioning_ready(
+            &workspace_repository,
+            &workspace.id,
+        )
+        .unwrap();
+        (workspace.location, workspace.lifecycle, ready)
+    });
+    assert_eq!(
+        stored,
+        locations.map(|location| (location, WorkspaceLifecycle::Active, true)),
+    );
+}
+
 /// Verifies sessions can be stored and read with only their direct workspace foreign key.
 #[test]
 fn session_round_trip_persists_workspace_and_mcp_selection() {

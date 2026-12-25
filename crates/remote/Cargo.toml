@@ -1,0 +1,49 @@
+[package]
+name = "ora-remote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "ora_remote"
+path = "src/lib.rs"
+
+# Started by the system `ssh` whenever it needs an answer. It ships inside this crate because both
+# ends of the private channel must come from the same build.
+[[bin]]
+name = "ora-askpass"
+path = "src/bin/ora-askpass.rs"
+
+[lints]
+workspace = true
+
+[features]
+# Opens a stream over any pair of pipes, so other crates can test against a real helper.
+test-support = []
+
+[dependencies]
+base64 = { workspace = true }
+ora-process = { workspace = true }
+ora-remote-protocol = { workspace = true, features = ["tokio"] }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+# An in-process SSH server for password, keyboard-interactive and disconnect behaviour that an
+# unprivileged `sshd` cannot offer; it runs on Windows too, so CI exercises the real `ssh.exe`.
+russh = { version = "0.45", default-features = false }
+russh-keys = { version = "0.45", default-features = false }
+async-trait = "0.1"
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["process", "rt-multi-thread", "test-util"] }

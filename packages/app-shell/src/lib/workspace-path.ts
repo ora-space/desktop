@@ -29,16 +29,23 @@ export function pathsMatchForWorkspace(left: string, right: string): boolean {
 /**
  * Strips a task cwd prefix from an ACP path so Files/Diff receive a workspace-relative
  * path. Returns null when the path is not under that cwd.
+ *
+ * `matchCase` is for a directory on a server, where two paths that differ in case are two files.
  */
-export function stripTaskCwdPrefix(path: string, cwd: string): string | null {
+export function stripTaskCwdPrefix(
+  path: string,
+  cwd: string,
+  matchCase = false,
+): string | null {
   const normalizedPath = normalizeDiffPath(path);
   const normalizedCwd = normalizeDiffPath(cwd).replace(/\/+$/, "");
   if (normalizedCwd === "") return null;
-  const pathLower = normalizedPath.toLowerCase();
-  const cwdLower = normalizedCwd.toLowerCase();
-  if (pathLower === cwdLower) return "";
-  const prefix = `${cwdLower}/`;
-  if (!pathLower.startsWith(prefix)) return null;
+  const comparedPath = matchCase
+    ? normalizedPath
+    : normalizedPath.toLowerCase();
+  const comparedCwd = matchCase ? normalizedCwd : normalizedCwd.toLowerCase();
+  if (comparedPath === comparedCwd) return "";
+  if (!comparedPath.startsWith(`${comparedCwd}/`)) return null;
   return normalizedPath.slice(normalizedCwd.length + 1);
 }
 

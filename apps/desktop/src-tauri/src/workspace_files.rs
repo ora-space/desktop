@@ -145,6 +145,7 @@ impl WorkspaceFileApi {
                 .into_iter()
                 .map(map_workspace_entry)
                 .collect(),
+            omitted: None,
         })
     }
 
@@ -216,6 +217,7 @@ fn map_workspace_entry(entry: DirectoryEntry) -> WorkspaceEntry {
             DirectoryEntryKind::Directory => WorkspaceEntryKind::Directory,
         },
         is_symbolic_link: entry.is_symbolic_link,
+        problem: None,
     }
 }
 

@@ -478,6 +478,7 @@ pub enum PublicError {
     WorkspaceDiffCommitMessageBlank(EmptyErrorParams),
     WorkspaceDiffTooLarge(EmptyErrorParams),
     WorkspaceNotGitRepository(EmptyErrorParams),
+    WorkspaceLocationUnsupported(EmptyErrorParams),
     WorkspaceBusy(WorkspaceBusyParams),
     SessionNotFound(EmptyErrorParams),
     AgentNotInstalled(EmptyErrorParams),
@@ -502,6 +503,10 @@ pub enum PublicError {
     FileSystemPathNotFound(EmptyErrorParams),
     FileSystemPathPermissionDenied(EmptyErrorParams),
     FileSystemPathAlreadyExists(EmptyErrorParams),
+    FileSystemPathOutsideWorkspace(EmptyErrorParams),
+    FileSystemFileTooLarge(EmptyErrorParams),
+    FileSystemFileNotText(EmptyErrorParams),
+    RemoteConnectionUnavailable(EmptyErrorParams),
     WorktreeRootNotAbsolute(EmptyErrorParams),
     WorktreeRootNotDirectory(EmptyErrorParams),
     OpenLocationFailed(OpenLocationFailedParams),
@@ -666,6 +671,7 @@ impl PublicError {
             Self::WorkspaceDiffCommitMessageBlank(_) => "workspace_diff_commit_message_blank",
             Self::WorkspaceDiffTooLarge(_) => "workspace_diff_too_large",
             Self::WorkspaceNotGitRepository(_) => "workspace_not_git_repository",
+            Self::WorkspaceLocationUnsupported(_) => "workspace_location_unsupported",
             Self::WorkspaceBusy(_) => "workspace_busy",
             Self::SessionNotFound(_) => "session_not_found",
             Self::AgentNotInstalled(_) => "agent_not_installed",
@@ -690,6 +696,10 @@ impl PublicError {
             Self::FileSystemPathNotFound(_) => "file_system_path_not_found",
             Self::FileSystemPathPermissionDenied(_) => "file_system_path_permission_denied",
             Self::FileSystemPathAlreadyExists(_) => "file_system_path_already_exists",
+            Self::FileSystemPathOutsideWorkspace(_) => "file_system_path_outside_workspace",
+            Self::FileSystemFileTooLarge(_) => "file_system_file_too_large",
+            Self::FileSystemFileNotText(_) => "file_system_file_not_text",
+            Self::RemoteConnectionUnavailable(_) => "remote_connection_unavailable",
             Self::WorktreeRootNotAbsolute(_) => "worktree_root_not_absolute",
             Self::WorktreeRootNotDirectory(_) => "worktree_root_not_directory",
             Self::OpenLocationFailed(_) => "open_location_failed",
@@ -964,6 +974,7 @@ mod tests {
             PublicError::WorkspaceDiffCommitMessageBlank(empty),
             PublicError::WorkspaceDiffTooLarge(empty),
             PublicError::WorkspaceNotGitRepository(empty),
+            PublicError::WorkspaceLocationUnsupported(empty),
             PublicError::WorkspaceBusy(WorkspaceBusyParams {
                 holders: vec![WorktreeHolder {
                     kind: "run".into(),
@@ -1000,6 +1011,10 @@ mod tests {
             PublicError::FileSystemPathNotFound(empty),
             PublicError::FileSystemPathPermissionDenied(empty),
             PublicError::FileSystemPathAlreadyExists(empty),
+            PublicError::FileSystemPathOutsideWorkspace(empty),
+            PublicError::FileSystemFileTooLarge(empty),
+            PublicError::FileSystemFileNotText(empty),
+            PublicError::RemoteConnectionUnavailable(empty),
             PublicError::WorktreeRootNotAbsolute(empty),
             PublicError::WorktreeRootNotDirectory(empty),
             PublicError::OpenLocationFailed(OpenLocationFailedParams {
@@ -1218,6 +1233,7 @@ mod tests {
                 | PublicError::WorkspaceDiffCommitMessageBlank(_)
                 | PublicError::WorkspaceDiffTooLarge(_)
                 | PublicError::WorkspaceNotGitRepository(_)
+                | PublicError::WorkspaceLocationUnsupported(_)
                 | PublicError::WorkspaceBusy(_)
                 | PublicError::SessionNotFound(_)
                 | PublicError::AgentNotInstalled(_)
@@ -1242,6 +1258,10 @@ mod tests {
                 | PublicError::FileSystemPathNotFound(_)
                 | PublicError::FileSystemPathPermissionDenied(_)
                 | PublicError::FileSystemPathAlreadyExists(_)
+                | PublicError::FileSystemPathOutsideWorkspace(_)
+                | PublicError::FileSystemFileTooLarge(_)
+                | PublicError::FileSystemFileNotText(_)
+                | PublicError::RemoteConnectionUnavailable(_)
                 | PublicError::WorktreeRootNotAbsolute(_)
                 | PublicError::WorktreeRootNotDirectory(_)
                 | PublicError::OpenLocationFailed(_)
@@ -1342,7 +1362,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 164);
+        assert_eq!(samples.len(), 169);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

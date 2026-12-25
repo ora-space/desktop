@@ -2,10 +2,11 @@
 
 use ora_contracts::CloudAccount;
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use super::secret::SessionToken;
 use super::server::CloudServer;
+use crate::secure_storage;
+pub(crate) use crate::secure_storage::StoreError;
 
 /// Service name of every Cloud token entry; the entry's account is the server origin, so a token
 /// can only be read back for the server that issued it.
@@ -18,12 +19,6 @@ pub(crate) struct StoredSession {
     pub(crate) token: SessionToken,
     pub(crate) account: CloudAccount,
 }
-
-/// The secure store could not be used. The message is for display and logs and never holds the
-/// token.
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
-#[error("{0}")]
-pub(crate) struct StoreError(pub(crate) String);
 
 /// Keeps at most one session per server origin. Calls may block (Secret Service talks over D-Bus
 /// and may wait for an unlock prompt), so callers run them off the async workers.
@@ -54,21 +49,11 @@ struct EntryValue {
     display_name: String,
 }
 
-/// Windows writes the entry itself, so it can keep the credential on this computer.
-#[cfg(windows)]
-#[path = "secure_store/windows_credential.rs"]
-mod platform;
-
-/// Linux goes through `keyring` to the Secret Service.
-#[cfg(not(windows))]
-#[path = "secure_store/secret_service.rs"]
-mod platform;
-
 impl SecureStore for KeyringStore {
     /// An unreadable entry is reported rather than treated as signed out, so a corrupted or
     /// foreign value is never silently overwritten by the next sign-in's assumptions.
     fn load(&self, server: &CloudServer) -> Result<Option<StoredSession>, StoreError> {
-        let Some(raw) = platform::read(KEYRING_SERVICE, server.origin())? else {
+        let Some(raw) = secure_storage::read(KEYRING_SERVICE, server.origin())? else {
             return Ok(None);
         };
         let value: EntryValue = serde_json::from_str(&raw)
@@ -90,11 +75,11 @@ impl SecureStore for KeyringStore {
             display_name: session.account.display_name.clone(),
         })
         .map_err(|error| StoreError(error.to_string()))?;
-        platform::write(KEYRING_SERVICE, server.origin(), &value)
+        secure_storage::write(KEYRING_SERVICE, server.origin(), &value)
     }
 
     /// Deletes the entry if present.
     fn delete(&self, server: &CloudServer) -> Result<(), StoreError> {
-        platform::delete(KEYRING_SERVICE, server.origin())
+        secure_storage::delete(KEYRING_SERVICE, server.origin())
     }
 }

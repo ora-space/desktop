@@ -1,6 +1,7 @@
 use crate::clock::SystemClock;
 use crate::git_cleanup::GitCleanupHandle;
 use crate::repository_work::spawn_repository_work;
+use crate::workspace::AgentDirectories;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use ora_db::{
     CascadeDeleteOutcome, RepositoryPool, SqliteCascadeRepository, SqliteProjectRepository,
     SqliteTaskRepository, SqliteWorktreeRepository,
 };
-use ora_domain::ProjectId;
+use ora_domain::{ProjectId, RemoteConnectionId, RemotePath, WorkspaceId, WorkspaceLocation};
 
 use crate::{BackendError, ErrorClassification};
 use gitlancer::git::base_branch::{ListWorktreeBasesRequest, ListWorktreeBasesResponse};
@@ -40,6 +41,8 @@ pub struct ProjectApi {
     sessions_root: PathBuf,
     /// Anchors relative main Workspace roots exactly as later cwd resolution will.
     relative_path_base: PathBuf,
+    /// Local directories of Agents working on server projects, cleaned up with their project.
+    agent_directories: AgentDirectories,
     create: CreateProjectHandler<SqliteProjectRepository, UuidProjectIdGenerator, SystemClock>,
     get: GetProjectHandler<SqliteProjectRepository>,
     list: ListProjectsHandler<SqliteProjectRepository>,
@@ -55,6 +58,7 @@ impl ProjectApi {
         pool: RepositoryPool,
         sessions_root: PathBuf,
         relative_path_base: PathBuf,
+        agent_directories: AgentDirectories,
         clock: SystemClock,
         git_cleanup: GitCleanupHandle,
     ) -> Self {
@@ -64,6 +68,7 @@ impl ProjectApi {
             pool: pool.clone(),
             sessions_root,
             relative_path_base,
+            agent_directories,
             git_cleanup,
             create: CreateProjectHandler::new(
                 repository.clone(),
@@ -140,6 +145,27 @@ impl ProjectApi {
         Ok(response)
     }
 
+    /// Creates a project for a server directory that was just confirmed over its connection.
+    ///
+    /// Crate-private because this is the second half of a creation: `RemoteProjects` confirms the
+    /// directory first, so no caller can store a location nobody has looked at.
+    pub(crate) fn create_confirmed_remote(
+        &self,
+        name: String,
+        connection_id: RemoteConnectionId,
+        path: RemotePath,
+    ) -> Result<CreateProjectResponse, BackendError> {
+        self.create
+            .handle_at(
+                name,
+                WorkspaceLocation::Ssh {
+                    connection_id,
+                    path,
+                },
+            )
+            .map_err(BackendError::from)
+    }
+
     /// Executes one project lookup through the application handler.
     pub fn get(&self, request: GetProjectRequest) -> Result<GetProjectResponse, BackendError> {
         self.get.handle(request).map_err(BackendError::from)
@@ -179,6 +205,22 @@ impl ProjectApi {
         Ok(response)
     }
 
+    /// Returns the main Workspace of a server project, the only kind with an Agent directory.
+    fn remote_workspace_id(
+        &self,
+        project_id: &ProjectId,
+    ) -> Result<Option<WorkspaceId>, BackendError> {
+        let workspace = ora_db::SqliteWorkspaceRepository::new(self.pool.clone())
+            .find_main_workspace(project_id)
+            .map_err(|error| BackendError::internal("failed to read project workspace", error))?;
+        Ok(workspace.and_then(|workspace| match workspace.location {
+            WorkspaceLocation::Ssh { .. } => Some(workspace.id),
+            WorkspaceLocation::LocalFilesystem { .. } | WorkspaceLocation::RemoteTarget { .. } => {
+                None
+            }
+        }))
+    }
+
     /// Keeps database cascades, active-session refusal, and history cleanup in one owned use case.
     fn delete_persisted(
         &self,
@@ -188,6 +230,7 @@ impl ProjectApi {
         // Collected before the cascade: once the rows are soft-deleted nothing
         // links their history files back to the tasks that owned them.
         let session_ids = crate::session_history::session_ids_for_project(&self.pool, &project_id);
+        let remote_workspace = self.remote_workspace_id(&project_id)?;
         let outcome = SqliteCascadeRepository::new(self.pool.clone())
             .delete_project(&project_id, self.clock.now_timestamp_millis())
             .map_err(|source| {
@@ -199,6 +242,9 @@ impl ProjectApi {
                 crate::session_history::remove_session_histories(&self.sessions_root, session_ids);
                 Ok(DeleteProjectResponse {
                     project_id: project_id.to_string(),
+                    kept_agent_directory: remote_workspace
+                        .and_then(|id| self.agent_directories.remove_if_empty(&id))
+                        .map(|path| path.to_string_lossy().into_owned()),
                 })
             }
             CascadeDeleteOutcome::NotFound => Err(BackendError::new(
