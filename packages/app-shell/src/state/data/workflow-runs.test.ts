@@ -326,6 +326,33 @@ describe("buildDisplayRun iteration projection", () => {
     );
     expect(inheritedSegment.nodeStates.iter.totalItems).toBeUndefined();
   });
+
+  it("prefers backend iterationTotalItems from the revised graph over the frozen snapshot selector", () => {
+    const revised = buildDisplayRun(
+      {
+        ...detail,
+        variables: [
+          { selector: ["start", "prs"], value: ["a", "b", "c", "d", "e"] },
+          { selector: ["start", "short"], value: ["e", "c"] },
+        ],
+        iterationTotalItems: { iter: 2 },
+      },
+      ITERATION_GRAPH,
+    );
+    expect(revised.nodeStates.iter.totalItems).toBe(2);
+
+    // Older hosts that omit the field keep the frozen snapshot selector fallback.
+    const legacy = buildDisplayRun(
+      {
+        ...detail,
+        variables: [
+          { selector: ["start", "prs"], value: ["a", "b", "c", "d", "e"] },
+        ],
+      },
+      ITERATION_GRAPH,
+    );
+    expect(legacy.nodeStates.iter.totalItems).toBe(5);
+  });
 });
 
 describe("buildDisplayRun", () => {
