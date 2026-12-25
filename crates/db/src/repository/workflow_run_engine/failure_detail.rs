@@ -89,6 +89,7 @@ pub(super) fn persist_failed_node_run_preserving_evidence(
 
 /// Shared failure persistence; `preserve_evidence` keeps each row's own output and evidence
 /// fields while recording only the run-level failure detail.
+#[allow(clippy::too_many_arguments)]
 fn persist_failed_node_run_with_evidence(
     transaction: &Transaction<'_>,
     node_run_id: &str,
