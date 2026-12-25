@@ -28,6 +28,9 @@ pub enum AppEvent {
     /// secret-free health surface for that plugin identity. A lost or reordered event only leaves
     /// a stale view until the next probe result or manual re-detect.
     McpHealthChanged { plugin_id: String },
+    /// Tells clients that a saved SSH connection, its state or its open question changed, or that
+    /// it is gone. Clients query the connections again.
+    RemoteConnectionChanged { connection_id: String },
     /// Tells clients that the persisted workflow run state should be queried again.
     ///
     /// The event carries no workflow state: the run, node, and variable rows remain the only

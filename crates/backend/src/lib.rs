@@ -14,6 +14,7 @@ mod plugin_gateway;
 mod plugin_origins;
 mod project;
 mod proxy;
+mod remote_connection;
 mod repository_work;
 mod request_lifecycle;
 mod scheduled_task;
@@ -46,6 +47,9 @@ pub use ora_db::DatabaseOrigin;
 pub use plugin::{AdmittedSync, Plugins};
 pub use plugin_gateway::{GatewayError, PluginGateway};
 pub use project::ProjectApi;
+pub use remote_connection::{
+    CredentialStore, CredentialStoreError, RemoteConnectionSetup, RemoteConnections,
+};
 pub use request_lifecycle::{RequestIdGenerator, RequestLifecycle, UuidRequestIdGenerator};
 pub use scheduled_task::ScheduledTaskApi;
 pub use session::{SessionExportContext, SessionPromptInactivity, Sessions};

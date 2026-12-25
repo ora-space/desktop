@@ -2,6 +2,7 @@
 members = [
     "apps/desktop/src-tauri",
     "apps/ora-reaper",
+    "apps/ora-remote-helper",
     "apps/ora-node",
     "apps/ora-git",
     "apps/ora-controller",
@@ -30,6 +31,8 @@ members = [
     "crates/plugin-registry",
     "crates/process",
     "crates/pty",
+    "crates/remote-protocol",
+    "crates/remote",
     "crates/runtime-settings",
     "crates/scheduler",
     "crates/session-store",
@@ -45,6 +48,7 @@ default-members = [
     "apps/ora-controller",
     "crates/controller-proto",
     "apps/ora-reaper",
+    "apps/ora-remote-helper",
     "apps/ora-node",
     "apps/ora-git",
     "crates/application",
@@ -70,6 +74,8 @@ default-members = [
     "crates/plugin-registry",
     "crates/process",
     "crates/pty",
+    "crates/remote-protocol",
+    "crates/remote",
     "crates/scheduler",
     "crates/session-store",
     "crates/skill-package",
@@ -123,6 +129,8 @@ ora-plugin-registry = { path = "crates/plugin-registry" }
 ora-plugin-runtime = { path = "crates/plugin-runtime" }
 ora-process = { path = "crates/process" }
 ora-pty = { path = "crates/pty" }
+ora-remote-protocol = { path = "crates/remote-protocol" }
+ora-remote = { path = "crates/remote" }
 ora-runtime-settings = { path = "crates/runtime-settings" }
 ora-scheduler = { path = "crates/scheduler" }
 ora-session-store = { path = "crates/session-store" }
@@ -144,9 +152,12 @@ futures = "0.3"
 flate2 = "1"
 hmac = "0.12"
 futures-util = { version = "0.3", features = ["sink"] }
+globset = "0.4"
 gray_matter = { version = "0.3", default-features = false, features = ["yaml"] }
 clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
 libc = "0.2"
+memchr = "2"
 prost = "0.14"
 prost-types = "0.14"
 log = "0.4"
@@ -192,6 +203,7 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "registry"] }
 ts-rs = "12.0"
 uuid = { version = "1", features = ["serde", "v4"] }
 unicode-normalization = "0.1"
+zeroize = "1"
 url = "2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
 zip = { version = "2", features = ["aes-crypto"] }
