@@ -5,10 +5,9 @@ use super::completion_snapshot::{
     completion_payload_with_meta,
 };
 use super::debug::strategy;
-use ora_db::workflow_debug::WorkflowDebugStore;
 use super::interactive::{
-    CompletionApproval, admit_human_stop, begin_human_turn, claim_node_for_completion,
-    prepare_completion, revalidate_completion,
+    CompletionApproval, HumanTurnAdmission, admit_human_stop, begin_human_turn,
+    claim_node_for_completion, prepare_completion, revalidate_completion,
 };
 use super::retry_tests::{Harness, agent, graph, retry};
 use super::test_fixture::{init_git_workspace, locks, recording_transitions, run_test};
@@ -20,6 +19,7 @@ use ora_contracts::{
     CommitWorkflowDebugRequest, EmptyErrorParams, GetWorkflowDebugAttemptRequest, PublicError,
     WorkflowDebugPhase,
 };
+use ora_db::workflow_debug::WorkflowDebugStore;
 use ora_db::{SqliteSessionRepository, SqliteWorkflowRunRepository};
 use ora_domain::{
     AgentRef, AuditFields, HistoryState, Session, SessionHostCapabilities, SessionId,
@@ -173,7 +173,10 @@ fn foreach_interactive_graph() -> String {
             }
         }),
     ];
-    graph(nodes, &[("start", "iter"), ("iter", "worker"), ("iter", "out")])
+    graph(
+        nodes,
+        &[("start", "iter"), ("iter", "worker"), ("iter", "out")],
+    )
 }
 
 fn while_interactive_graph() -> String {
@@ -240,8 +243,8 @@ fn while_interactive_graph() -> String {
 }
 
 /// V26 & V27: a local debug edit on a parked `foreach` interactive member fences and retires the
-/// old attempt, rejects continue/stop/complete on the superseded attempt, preserves the settled
-/// item 0 prefix without reopening it, and makes `prepare_completion` read the revised graph.
+/// old attempt, rejects continue/complete on it, preserves the settled item 0 prefix without
+/// reopening it, and admits the replacement attempt's next turn from the revised graph.
 #[test]
 fn scoped_foreach_debug_edit_fences_retires_rejects_writes_and_reads_revised_graph() {
     run_test(async {
@@ -265,7 +268,14 @@ fn scoped_foreach_debug_edit_fences_retires_rejects_writes_and_reads_revised_gra
         assert_eq!(item0.iteration, Some(0));
         bind_session(&h, &item0.id, "sess-item0");
         h.engine
-            .complete_node(&h.run_id, &item0.id, Some("done-0".into()), None, None, vec![])
+            .complete_node(
+                &h.run_id,
+                &item0.id,
+                Some("done-0".into()),
+                None,
+                None,
+                vec![],
+            )
             .unwrap();
 
         // Item 1 is now Running; record dispatch input evidence, bind its session, and park in Pending.
@@ -297,6 +307,7 @@ fn scoped_foreach_debug_edit_fences_retires_rejects_writes_and_reads_revised_gra
         bind_session(&h, &item1_v0.id, "sess-item1-v0");
         repo.park_node_run(&item1_v0.id, &interactive_park_snapshot("sha256:v0"), 115)
             .unwrap();
+        let parked_v0 = repo.find_node_run_by_id(&item1_v0.id).unwrap().unwrap();
 
         // Preview and claim a debug edit changing prompt + failureBlock criteria.
         let preview_req = serde_json::from_value(json!({
@@ -364,10 +375,16 @@ fn scoped_foreach_debug_edit_fences_retires_rejects_writes_and_reads_revised_gra
             &rejected
         );
         assert_eq!(
-            begin_human_turn(&h.pool, &run_locks, &completing, &transitions, "sess-item1-v0")
-                .await
-                .unwrap_err()
-                .public_error(),
+            begin_human_turn(
+                &h.pool,
+                &run_locks,
+                &completing,
+                &transitions,
+                "sess-item1-v0"
+            )
+            .await
+            .unwrap_err()
+            .public_error(),
             &rejected
         );
         assert!(
@@ -383,7 +400,16 @@ fn scoped_foreach_debug_edit_fences_retires_rejects_writes_and_reads_revised_gra
             .unwrap();
         assert_eq!(applied.phase, WorkflowDebugPhase::Applied { revision: 1 });
 
-        // Old item1_v0 is superseded and read-only; item 0 settled ledger entry stays intact.
+        // The retired row keeps its session, payload and output for read-only history.
+        let retired = repo
+            .find_node_run_by_session_id(&SessionId::new("sess-item1-v0"))
+            .unwrap()
+            .unwrap();
+        assert!(retired.audit_fields.is_deleted);
+        assert_eq!(
+            (&retired.id, &retired.payload, &retired.output),
+            (&parked_v0.id, &parked_v0.payload, &parked_v0.output)
+        );
         let attempt_info = store
             .attempt(&GetWorkflowDebugAttemptRequest {
                 run_id: h.run_id.to_string(),
@@ -393,10 +419,16 @@ fn scoped_foreach_debug_edit_fences_retires_rejects_writes_and_reads_revised_gra
         assert!(attempt_info.superseded);
         assert!(admit_human_stop(&h.pool, &run_locks, "sess-item1-v0").is_err());
         assert_eq!(
-            begin_human_turn(&h.pool, &run_locks, &completing, &transitions, "sess-item1-v0")
-                .await
-                .unwrap_err()
-                .public_error(),
+            begin_human_turn(
+                &h.pool,
+                &run_locks,
+                &completing,
+                &transitions,
+                "sess-item1-v0"
+            )
+            .await
+            .unwrap_err()
+            .public_error(),
             &rejected
         );
 
@@ -443,9 +475,7 @@ fn scoped_foreach_debug_edit_fences_retires_rejects_writes_and_reads_revised_gra
             Some("revised checks pass")
         );
 
-        // Bind a fresh independent session to item1_v1 with durable history, park it with a
-        // passed verdict matching ONLY the revised criteria ("revised checks pass", not the frozen
-        // "checks pass"), and verify non-force prepare_completion succeeds against the revised graph.
+        // Bind a fresh session to item1_v1 with durable history and park it with a passed verdict.
         bind_session(&h, &item1_v1.id, "sess-item1-v1");
         write_session_history(&sessions_root, "sess-item1-v1", "done");
         let digest = format!("sha256:{}", ora_utils::hash::sha256_hex(b"done"));
@@ -504,8 +534,81 @@ fn scoped_foreach_debug_edit_fences_retires_rejects_writes_and_reads_revised_gra
             ("worker", &item1_v1.id),
             CompletionApproval::PLAIN,
         )
-        .expect("non-force prepare_completion must accept verdict matching revised foreach graph");
+        .expect("the replacement attempt completes with its own passed verdict");
         assert_eq!(prepared.node_run_id, item1_v1.id);
+
+        // A ready replacement must not make the retired attempt eligible for completion.
+        assert_eq!(
+            claim_node_for_completion(
+                &h.pool,
+                &run_locks,
+                &completing,
+                &h.run_id,
+                "worker",
+                Some(item1_v0.id.as_ref()),
+                &CompletionApproval::PLAIN,
+            )
+            .unwrap_err()
+            .public_error(),
+            &rejected
+        );
+        assert_eq!(
+            prepare_completion(
+                &h.pool,
+                &sessions_root,
+                &baselines_root,
+                &worktree,
+                &h.run_id,
+                ("worker", &item1_v0.id),
+                CompletionApproval::FORCE,
+            )
+            .unwrap_err()
+            .public_error(),
+            &rejected
+        );
+        assert_eq!(
+            revalidate_completion(&h.pool, &h.run_id, ("worker", &item1_v0.id))
+                .unwrap_err()
+                .public_error(),
+            &rejected
+        );
+
+        // The next turn is admitted from the revised configuration, not the frozen one.
+        let HumanTurnAdmission::Workflow {
+            node_run_id,
+            verdict_config,
+            ..
+        } = begin_human_turn(
+            &h.pool,
+            &run_locks,
+            &completing,
+            &transitions,
+            "sess-item1-v1",
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("expected a workflow turn");
+        };
+        assert_eq!(node_run_id, item1_v1.id);
+        assert_eq!(
+            verdict_config.map(|(criteria, _)| criteria).as_deref(),
+            Some("revised checks pass")
+        );
+
+        // Completing item 1 collects item 0's settled result exactly once.
+        h.engine
+            .complete_node(
+                &h.run_id,
+                &item1_v1.id,
+                Some("done".into()),
+                None,
+                None,
+                vec![],
+            )
+            .unwrap();
+        let output: Value = serde_json::from_str(h.run().output.as_deref().unwrap()).unwrap();
+        assert_eq!(output, json!({"result": ["done-0", "done"]}));
     });
 }
 
@@ -516,6 +619,11 @@ fn scoped_foreach_debug_edit_fences_retires_rejects_writes_and_reads_revised_gra
 fn scoped_while_debug_revision_preserves_committed_rounds_and_rejects_superseded_stop() {
     run_test(async {
         let h = Harness::start(&while_interactive_graph());
+        let worktree = init_git_workspace(&h.temp);
+        let sessions_root = h.temp.path().join("sessions");
+        let baselines_root = h.temp.path().join("baselines");
+        std::fs::create_dir_all(&sessions_root).unwrap();
+        std::fs::create_dir_all(&baselines_root).unwrap();
         let repo = h.repository();
         let detail_repo = SqliteWorkflowRunRepository::new(h.pool.clone());
 
@@ -523,7 +631,14 @@ fn scoped_while_debug_revision_preserves_committed_rounds_and_rejects_superseded
         let r0 = h.rows_of("worker").into_iter().next().unwrap();
         bind_session(&h, &r0.id, "sess-loop-r0");
         h.engine
-            .complete_node(&h.run_id, &r0.id, Some("round-0-draft".into()), None, None, vec![])
+            .complete_node(
+                &h.run_id,
+                &r0.id,
+                Some("round-0-draft".into()),
+                None,
+                None,
+                vec![],
+            )
             .unwrap();
 
         // Round 1 worker is now Running; record dispatch input evidence, bind session, and park in Pending.
@@ -589,11 +704,25 @@ fn scoped_while_debug_revision_preserves_committed_rounds_and_rejects_superseded
         let run_locks = Arc::new(KeyedResourceLocks::new());
         let (_, completing) = locks();
         let (transitions, _) = recording_transitions(&h.pool);
-        assert!(admit_human_stop(&h.pool, &run_locks, "sess-loop-r1-v0").is_err());
-        assert!(
-            begin_human_turn(&h.pool, &run_locks, &completing, &transitions, "sess-loop-r1-v0")
-                .await
-                .is_err()
+        let rejected = PublicError::WorkflowNodeNotAwaitingInput(EmptyErrorParams {});
+        assert_eq!(
+            admit_human_stop(&h.pool, &run_locks, "sess-loop-r1-v0")
+                .unwrap_err()
+                .public_error(),
+            &rejected
+        );
+        assert_eq!(
+            begin_human_turn(
+                &h.pool,
+                &run_locks,
+                &completing,
+                &transitions,
+                "sess-loop-r1-v0"
+            )
+            .await
+            .unwrap_err()
+            .public_error(),
+            &rejected
         );
 
         // Resume dispatches a fresh round 1 attempt under revision 1 while round 0 stays committed.
@@ -601,12 +730,21 @@ fn scoped_while_debug_revision_preserves_committed_rounds_and_rejects_superseded
         let detail = detail_repo.get_run_detail(&h.run_id).unwrap().unwrap();
         let r0_after = detail.nodes.iter().find(|r| r.id == r0.id).unwrap();
         assert_eq!(r0_after.status, WorkflowNodeStatus::Succeeded);
+        let r0_scope = |detail: &ora_domain::WorkflowRunDetail| {
+            let scope = detail.scopes.iter().find(|s| s.id == r0.scope_id).unwrap();
+            (scope.status, scope.state.clone())
+        };
+        assert_eq!(r0_scope(&detail), r0_scope(&r1_detail));
         let r0_scope_rows: Vec<_> = detail
             .nodes
             .iter()
             .filter(|r| r.node_id == "worker" && r.scope_id == r0.scope_id)
             .collect();
-        assert_eq!(r0_scope_rows.len(), 1, "committed round 0 must not be reopened");
+        assert_eq!(
+            r0_scope_rows.len(),
+            1,
+            "committed round 0 must not be reopened"
+        );
 
         let r1_v1 = detail
             .nodes
@@ -640,5 +778,134 @@ fn scoped_while_debug_revision_preserves_committed_rounds_and_rejects_superseded
             "round 0 feedback must remain preserved across round 1 debug revision, got: {}",
             r1_scope_after.state
         );
+
+        // Superseded round 1 attempt rejects all completion entrypoints after replacement is dispatched.
+        assert_eq!(
+            claim_node_for_completion(
+                &h.pool,
+                &run_locks,
+                &completing,
+                &h.run_id,
+                "worker",
+                Some(r1_v0.id.as_ref()),
+                &CompletionApproval::PLAIN,
+            )
+            .unwrap_err()
+            .public_error(),
+            &rejected
+        );
+        assert_eq!(
+            prepare_completion(
+                &h.pool,
+                &sessions_root,
+                &baselines_root,
+                &worktree,
+                &h.run_id,
+                ("worker", &r1_v0.id),
+                CompletionApproval::FORCE,
+            )
+            .unwrap_err()
+            .public_error(),
+            &rejected
+        );
+        assert_eq!(
+            revalidate_completion(&h.pool, &h.run_id, ("worker", &r1_v0.id))
+                .unwrap_err()
+                .public_error(),
+            &rejected
+        );
     });
+}
+
+/// V26: a claimed debug edit stops admitting the user's stop for an in-flight interactive turn,
+/// and the retired attempt stays unstoppable after the revision applies.
+#[test]
+fn scoped_debug_edit_rejects_stopping_an_in_flight_turn() {
+    for is_while in [false, true] {
+        let h = if is_while {
+            Harness::start(&while_interactive_graph())
+        } else {
+            let h = Harness::pending(&foreach_interactive_graph());
+            let inputs = BTreeMap::from([("items".to_string(), json!(["item-0"]))]);
+            h.repository()
+                .update_run_input(&h.run_id, None, inputs, 100)
+                .unwrap();
+            h.engine.start(&h.run_id).unwrap();
+            h
+        };
+        let repo = h.repository();
+        let worker = h.running("worker");
+        bind_session(&h, &worker.id, "sess-in-flight");
+        let pool = if is_while {
+            let detail = SqliteWorkflowRunRepository::new(h.pool.clone())
+                .get_run_detail(&h.run_id)
+                .unwrap()
+                .unwrap();
+            let scope = detail
+                .scopes
+                .iter()
+                .find(|s| s.id == worker.scope_id)
+                .unwrap();
+            serde_json::from_str::<Value>(&scope.state).unwrap()["variablePool"].clone()
+        } else {
+            let payload: WorkflowRunPayload =
+                serde_json::from_str(h.run().payload.as_deref().unwrap()).unwrap();
+            json!(payload.variable_pool)
+        };
+        let store = WorkflowDebugStore::new(h.pool.clone());
+        assert!(
+            store
+                .record_agent_dispatch(
+                    h.run_id.as_ref(),
+                    worker.id.as_ref(),
+                    &json!({ "variablePool": pool }),
+                )
+                .unwrap()
+        );
+        let run_locks = locks().0;
+        admit_human_stop(&h.pool, &run_locks, "sess-in-flight")
+            .expect("an in-flight turn is stoppable before the edit");
+
+        let request = serde_json::from_value(json!({
+            "runId": h.run_id.as_ref(), "nodeRunId": worker.id.as_ref(), "baseRevision": 0,
+            "patch": [{ "op": "replace", "path": "/agentConfig/prompt", "value": "revised" }]
+        }))
+        .unwrap();
+        let preview = store.preview(&request, strategy::plan).unwrap();
+        assert_eq!(preview.impact.stop, vec![worker.id.to_string()]);
+        store
+            .claim(&CommitWorkflowDebugRequest {
+                run_id: h.run_id.to_string(),
+                preview_id: preview.preview_id,
+                request_id: "edit".into(),
+            })
+            .unwrap();
+        // The row is still `Running`, so only the debug fence can reject the stop here.
+        assert_eq!(
+            repo.find_node_run_by_id(&worker.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Running
+        );
+        let rejected = PublicError::WorkflowNodeNotAwaitingInput(EmptyErrorParams {});
+        assert_eq!(
+            admit_human_stop(&h.pool, &run_locks, "sess-in-flight")
+                .unwrap_err()
+                .public_error(),
+            &rejected
+        );
+
+        store
+            .apply_after_stop(h.run_id.as_ref(), "edit", 120, |tx, p| {
+                strategy::settle(tx, h.run_id.as_ref(), 120, p)
+            })
+            .unwrap();
+        assert_eq!(
+            admit_human_stop(&h.pool, &run_locks, "sess-in-flight")
+                .unwrap_err()
+                .public_error(),
+            &rejected
+        );
+    }
 }
