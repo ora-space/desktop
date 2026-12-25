@@ -171,8 +171,14 @@ message in the opened session). Both create an independent child Session; the pa
 - **Runtime and UI guardrails.** Branching requires a standalone chat session not currently streaming or
   awaiting permissions; creation is atomic, rejects concurrent in-flight forks of the same session, retries
   transient provider startup at most twice, and cleans up the child row, history file, and provider session on
-  failure. The UI checks workspace Git state and post-fork tool calls asynchronously (bounded by a short
-  timeout, reporting unknown on timeout) to ask once for non-rollback acknowledgement. After an edit-resend,
+  failure. Branch creation first writes a `<session-id>.jsonl.pending` marker, stages the snapshot as
+  `.jsonl.tmp`, atomically renames it, commits it with the session row, and clears the marker after
+  the commit. Startup removes `.jsonl.tmp` leftovers and removes a snapshot together with its marker
+  only while the pending marker is still present and its session has no visible row; leftover
+  markers for committed sessions are cleared, while histories without a pending marker are never
+  deleted, so a missing database or an older restored backup cannot erase committed history. The UI checks workspace Git state and post-fork tool calls
+  asynchronously (bounded by a short timeout, reporting unknown on timeout) to ask once for non-rollback
+  acknowledgement. After an edit-resend,
   failure or cancellation before `PromptAccepted` removes the new branch and restores the edit box; failure
   after acceptance keeps the branch as a normal failed turn. Editing restores inline images and validates
   non-empty, changed input; historic Skill picks prompt reselection.
