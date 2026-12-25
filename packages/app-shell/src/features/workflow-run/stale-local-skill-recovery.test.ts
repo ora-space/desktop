@@ -115,6 +115,47 @@ describe("stale local Skill auto-repair planning", () => {
         inspection([], { draftMatchesPublished: false }),
       ),
     ).toBe(false);
+    expect(
+      canAutoRepairStaleLocalSkills(
+        inspection([staleGroup()], {
+          groups: [
+            {
+              groupKey: "lint",
+              displayName: "lint",
+              oldReferences: ["lint"],
+              affectedNodes: [{ nodeId: "ambiguous-node", nodeTitle: "歧义节点" }],
+              candidates: [
+                {
+                  catalogSkillId: "local-lint-id",
+                  name: "lint",
+                  source: { kind: "local" },
+                  availability: "available",
+                  targetReference: "local:lint",
+                },
+                {
+                  catalogSkillId: "plugin:official/p:lint",
+                  name: "lint",
+                  source: {
+                    kind: "plugin",
+                    pluginId: "official/p",
+                    origin: { kind: "official" },
+                  },
+                  availability: "available",
+                  targetReference: "plugin:official/p:lint",
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      canAutoRepairStaleLocalSkills(
+        inspection([staleGroup()], {
+          blockingNodes: [{ nodeId: "plugin-node", nodeTitle: "插件节点" }],
+        }),
+      ),
+    ).toBe(false);
   });
 
   it("explains the blocking cause without exposing catalog UUIDs", async () => {
@@ -129,6 +170,43 @@ describe("stale local Skill auto-repair planning", () => {
     expect(reasons.join("\n")).toContain("当前草稿存在未发布改动");
     expect(reasons.join("\n")).toContain("review");
     expect(reasons.join("\n")).not.toContain("old-local-uuid");
+    const coexistenceReasons = staleLocalSkillBlockingReasons(
+      inspection([staleGroup()], {
+        groups: [
+          {
+            groupKey: "lint",
+            displayName: "lint",
+            oldReferences: ["lint"],
+            affectedNodes: [{ nodeId: "ambiguous-node", nodeTitle: "歧义节点" }],
+            candidates: [
+              {
+                catalogSkillId: "local-lint-id",
+                name: "lint",
+                source: { kind: "local" },
+                availability: "available",
+                targetReference: "local:lint",
+              },
+              {
+                catalogSkillId: "plugin:official/p:lint",
+                name: "lint",
+                source: {
+                  kind: "plugin",
+                  pluginId: "official/p",
+                  origin: { kind: "official" },
+                },
+                availability: "available",
+                targetReference: "plugin:official/p:lint",
+              },
+            ],
+          },
+        ],
+      }),
+      appI18n.t,
+      "、",
+    );
+    expect(coexistenceReasons.join("\n")).toContain(
+      "不会自动修复或弹出消歧弹窗",
+    );
   });
 });
 

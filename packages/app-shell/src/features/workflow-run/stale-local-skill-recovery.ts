@@ -75,7 +75,8 @@ export function staleLocalSkillRepairPlan(
 
 /**
  * Auto-repair only when starting a new run against the current published snapshot whose draft
- * has no unpublished edits. Any other state needs the editor or an explicit disambiguation choice.
+ * has no unpublished edits and no bare-name or multi-skill-plugin ambiguity coexists in the graph.
+ * Coexisting ambiguity always guides to the editor instead of replying on a failed full preflight.
  */
 export function canAutoRepairStaleLocalSkills(
   inspection: InspectWorkflowSkillAmbiguitiesResponse,
@@ -83,6 +84,8 @@ export function canAutoRepairStaleLocalSkills(
   return (
     inspection.isCurrentPublished &&
     inspection.draftMatchesPublished &&
+    inspection.groups.length === 0 &&
+    inspection.blockingNodes.length === 0 &&
     staleLocalSkillRepairPlan(inspection) !== null
   );
 }
@@ -149,6 +152,9 @@ export function staleLocalSkillBlockingReasons(
     );
   }
   reasons.push(...ambiguityBlockingReasons(inspection, t));
+  if (inspection.groups.length > 0 || inspection.blockingNodes.length > 0) {
+    reasons.push(t("workflowRun.staleLocalSkill.coexistingAmbiguity"));
+  }
   if (reasons.length === 0) {
     reasons.push(t("workflowRun.staleLocalSkill.editorRequired"));
   }

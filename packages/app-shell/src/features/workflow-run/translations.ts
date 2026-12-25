@@ -699,6 +699,8 @@ export const workflowRunTranslations = {
       "本地 Skill「{{names}}」的旧引用已自动更新，并发布新版本。",
     "workflowRun.staleLocalSkill.autoRepairFailed":
       "自动更新本地 Skill 引用失败：{{detail}}。请在编辑器中更新后再运行。",
+    "workflowRun.staleLocalSkill.coexistingAmbiguity":
+      "工作流同时存在同名 Skill 歧义与旧版本地 Skill 绑定，不会自动修复或弹出消歧弹窗，请在编辑器中统一更新受影响节点后再运行。",
     "workflowRun.staleLocalSkill.missingCandidate":
       "工作流仍绑定旧版本地 Skill「{{names}}」，当前没有可用的同名本地 Skill。请在编辑器中更新，或到 Skills 页导入同名本地 Skill 后再运行。",
     "workflowRun.staleLocalSkill.unavailableCandidate":
@@ -1623,6 +1625,8 @@ export const workflowRunTranslations = {
       "Updated stale local Skill references ({{names}}) and published a new version.",
     "workflowRun.staleLocalSkill.autoRepairFailed":
       "Failed to update stale local Skill references automatically: {{detail}}. Open the editor to update them, then run again.",
+    "workflowRun.staleLocalSkill.coexistingAmbiguity":
+      "The workflow contains both same-named Skill ambiguity and stale local Skill bindings. It will not auto-repair or open the disambiguation dialog; update the affected nodes in the editor, then run again.",
     "workflowRun.staleLocalSkill.missingCandidate":
       "The workflow still binds an old version of the local Skill ({{names}}), and no usable same-named local Skill exists. Update it in the editor, or import a same-named local Skill on the Skills page, then run again.",
     "workflowRun.staleLocalSkill.unavailableCandidate":

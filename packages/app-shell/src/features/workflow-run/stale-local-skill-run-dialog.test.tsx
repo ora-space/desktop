@@ -402,4 +402,76 @@ describe("RunWorkflowDialog stale local Skill recovery", () => {
     expect(screen.queryByText(/old-local-uuid/)).not.toBeInTheDocument();
     expect(rewrite).not.toHaveBeenCalled();
   });
+
+  it("does not auto-repair or open the disambiguation dialog when stale local bindings coexist with ambiguity, and locates all nodes in the editor", async () => {
+    const user = userEvent.setup();
+    const createWorkflowRun = vi.fn(async () => {
+      throw new RemoteContractError(
+        {
+          requestId: "req-ambiguous",
+          code: "workflow_skill_ambiguous",
+          params: {
+            nodeId: "ambiguous-node",
+            nodeTitle: "歧义节点",
+            skillRef: "lint",
+            candidates: ["local-lint (local)", "plugin:official/p:lint"],
+          },
+        },
+        "createWorkflowRun",
+      );
+    });
+    const rewrite = vi.fn();
+    renderRunDialog((handlers) => {
+      handlers.createWorkflowRun = createWorkflowRun;
+      handlers.inspectWorkflowSkillAmbiguities = async () =>
+        staleLocalSkillInspection({
+          groups: [
+            {
+              groupKey: "lint",
+              displayName: "lint",
+              oldReferences: ["lint"],
+              affectedNodes: [{ nodeId: "ambiguous-node", nodeTitle: "歧义节点" }],
+              candidates: [
+                {
+                  catalogSkillId: "local-lint-id",
+                  name: "lint",
+                  source: { kind: "local" as const },
+                  availability: "available" as const,
+                  targetReference: "local:lint",
+                },
+                {
+                  catalogSkillId: "plugin:official/p:lint",
+                  name: "lint",
+                  source: {
+                    kind: "plugin" as const,
+                    pluginId: "official/p",
+                    origin: { kind: "official" as const },
+                  },
+                  availability: "available" as const,
+                  targetReference: "plugin:official/p:lint",
+                },
+              ],
+            },
+          ],
+        });
+      handlers.rewriteWorkflowSkillReferences = rewrite;
+    });
+
+    await user.click(screen.getByRole("button", { name: "创建运行" }));
+    expect(
+      await screen.findByText(/同时存在同名 Skill 歧义与旧版本地 Skill 绑定/),
+    ).toBeInTheDocument();
+    expect(rewrite).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText("工作流存在同名 Skill 歧义"),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "前往编辑器" }));
+    await waitFor(() =>
+      expect(useWorkflowEditorStore.getState().selectedWorkflowId).toBe("wf-1"),
+    );
+    expect(useWorkflowEditorStore.getState().nodeFocusRequest).toEqual({
+      workflowId: "wf-1",
+      nodeIds: ["ambiguous-node", "agent-1"],
+    });
+  });
 });
