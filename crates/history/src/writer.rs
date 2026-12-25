@@ -1,7 +1,7 @@
 use crate::assembler::AssembledRecord;
 use crate::clock::{HistoryClock, format_timestamp};
 use crate::error::HistoryError;
-use crate::path::history_path;
+use crate::path::{history_path, pending_history_path};
 use crate::record::{HistoryLine, HistoryRecord};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -266,16 +266,25 @@ fn inspect_tail(file: &mut File, file_len: u64) -> Result<FileTail, std::io::Err
     }
 }
 
-/// Removes one session's history file, reporting success even when none existed.
+/// Removes one session's history file and pending branch-snapshot marker.
 ///
 /// Ora's soft delete is what a user experiences as deletion, so the history it
 /// covers goes with it. A missing file is treated as already removed because the
 /// caller's goal is the absence of the file, not the act of deleting it.
 pub fn remove_session_history(root: &Path, session_id: &str) -> Result<(), HistoryError> {
-    let path = history_path(root, session_id)?;
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(HistoryError::Remove { path, source }),
+    remove_file_if_present(&history_path(root, session_id)?)?;
+    remove_file_if_present(&pending_history_path(root, session_id)?)?;
+    Ok(())
+}
+
+/// Deletes one file if it exists, reporting whether a file was actually removed.
+pub(crate) fn remove_file_if_present(path: &Path) -> Result<bool, HistoryError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(HistoryError::Remove {
+            path: path.to_path_buf(),
+            source,
+        }),
     }
 }
