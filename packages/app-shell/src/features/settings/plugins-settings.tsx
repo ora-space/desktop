@@ -1024,7 +1024,7 @@ function AvailablePluginCard({
               )}
             />
             {installed && plugin.updateStatus === "local_newer" && (
-              <span className="text-xs text-muted-foreground">
+              <span className="text-xs wrap-anywhere text-muted-foreground">
                 {t("settings.plugins.localNewer", {
                   installed: installed.version,
                   market: plugin.version,

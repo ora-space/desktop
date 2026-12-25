@@ -123,7 +123,7 @@ export function PluginReadmeView({
               className="mt-0.5 text-xs text-muted-foreground"
             />
             {installed && plugin.updateStatus === "local_newer" && (
-              <span className="block text-xs text-muted-foreground">
+              <span className="block text-xs wrap-anywhere text-muted-foreground">
                 {t("settings.plugins.localNewer", {
                   installed: installed.version,
                   market: plugin.version,
