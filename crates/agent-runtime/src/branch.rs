@@ -183,7 +183,13 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         warnings.push(BranchSessionWarning::SkillReselectRequired);
 
         let _lifecycle = self.inner.lifecycle.lock().await;
-        let parent = self.find_session(&request.session_id)?;
+        let current_parent = self.find_session(&request.session_id)?;
+        if current_parent.agent_ref != parent.agent_ref
+            || current_parent.agent_session_id != parent.agent_session_id
+        {
+            return Err(session_busy());
+        }
+        let parent = current_parent;
         // Re-verify idle state and anchor under the lifecycle lock before persisting any snapshot.
         let _ = self.inspect_actor_for_branch(&parent.id).await?;
         let history = read_parent_history(&self.inner.sessions_root, &parent)?;
@@ -459,13 +465,27 @@ fn read_parent_history(
     root: &std::path::Path,
     parent: &Session,
 ) -> Result<ora_history::SessionHistory, RuntimeError> {
-    ora_history::read_session_history(root, parent.id.as_ref()).map_err(|error| {
+    let history = ora_history::read_session_history(root, parent.id.as_ref()).map_err(|error| {
         RuntimeError::new(
             ErrorClassification::Internal,
             PublicError::SessionHistoryDegraded(EmptyErrorParams {}),
             format!("parent session history is unreadable: {error}"),
         )
-    })
+    })?;
+    let valid_meta = history.lines.first().is_some_and(|line| {
+        line.seq == 0
+            && matches!(
+                &line.record,
+                ora_history::HistoryRecord::Meta(meta)
+                    if meta.session_id == parent.id.as_ref()
+                        && meta.workspace_id == parent.workspace_id.as_ref()
+                        && meta.schema_version == SCHEMA_VERSION
+            )
+    });
+    if !valid_meta {
+        return Err(history_degraded());
+    }
+    Ok(history)
 }
 
 /// Reports whether persisted history holds any record beyond a branch's inherited prefix.

@@ -87,6 +87,14 @@ async fn branch_agent(
     )
     .await
     .unwrap();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+    let writer_task = tokio::spawn(async move {
+        while let Some(envelope) = out_rx.recv().await {
+            if write_message(&mut writer, &envelope).await.is_err() {
+                break;
+            }
+        }
+    });
     while let Ok(Some(envelope)) = read_message(&mut reader).await {
         if envelope["method"] == "ora/shutdown" {
             break;
@@ -112,19 +120,32 @@ async fn branch_agent(
                     };
                     (fail, hold, provider_id)
                 };
+                let session_new_response = |id: &Value, fail: bool, provider_id: &str| {
+                    if fail {
+                        json!({
+                            "jsonrpc":"2.0","id":id,
+                            "error":{"code":-32000,"message":"synthetic session/new failure"}
+                        })
+                    } else {
+                        json!({
+                            "jsonrpc":"2.0","id":id,
+                            "result":{"sessionId": provider_id}
+                        })
+                    }
+                };
                 if let Some(hold) = hold {
-                    let _ = hold.await;
-                }
-                if fail {
-                    Some(json!({
-                        "jsonrpc":"2.0","id":frame["id"],
-                        "error":{"code":-32000,"message":"synthetic session/new failure"}
-                    }))
+                    let id = frame["id"].clone();
+                    let out_tx = out_tx.clone();
+                    tokio::spawn(async move {
+                        let _ = hold.await;
+                        let response = session_new_response(&id, fail, &provider_id);
+                        let _ = out_tx.send(json!({
+                            "jsonrpc":"2.0","method":"agent/acp","params":response
+                        }));
+                    });
+                    None
                 } else {
-                    Some(json!({
-                        "jsonrpc":"2.0","id":frame["id"],
-                        "result":{"sessionId": provider_id}
-                    }))
+                    Some(session_new_response(&frame["id"], fail, &provider_id))
                 }
             }
             Some("session/prompt") => {
@@ -159,11 +180,13 @@ async fn branch_agent(
         };
         if let Some(response) = response {
             let envelope = json!({"jsonrpc":"2.0","method":"agent/acp","params":response});
-            if write_message(&mut writer, &envelope).await.is_err() {
+            if out_tx.send(envelope).is_err() {
                 break;
             }
         }
     }
+    drop(out_tx);
+    let _ = writer_task.await;
     exited.send_replace(true);
 }
 
@@ -535,6 +558,180 @@ fn branch_creation_cleans_up_rejects_busy_and_coalesces_concurrent_creates() {
             .await
             .unwrap();
         assert!(!kept_result.discarded);
+
+        fixture.shutdown().await;
+    });
+}
+
+#[test]
+fn branch_creation_rejects_source_binding_changed_during_session_new() {
+    run_case(async {
+        let (fixture, script) = new_fixture().await;
+        let parent = parent_with_two_turns(&fixture, "parent");
+        let other_ref = AgentRef::for_plugin(&PluginId::parse(OTHER_AGENT).unwrap());
+        fixture
+            .manager
+            .inner
+            .connections
+            .supervisors
+            .write()
+            .unwrap()
+            .insert(other_ref.clone(), fixture.supervisor.clone());
+
+        let hold = script.hold_next_session_new();
+        let session_new_before = script.state.lock().unwrap().session_new_started;
+        let branch = fixture.manager.branch_session(BranchSessionRequest {
+            session_id: parent.id.to_string(),
+            fork_from_seq: 4,
+            cutoff_seq: 4,
+            fork_kind: SessionForkKind::Edit,
+            replacement_prompt: Some(vec![ContentBlock::Text(TextContent::new(
+                "edited during switch",
+            ))]),
+            model: None,
+        });
+        let switched = async {
+            loop {
+                if script.state.lock().unwrap().session_new_started > session_new_before {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            let switched = fixture
+                .manager
+                .switch_agent(SwitchSessionAgentRequest {
+                    session_id: parent.id.to_string(),
+                    agent_ref: OTHER_AGENT.to_string(),
+                    model: None,
+                })
+                .await
+                .unwrap();
+            hold.send(()).unwrap();
+            switched
+        };
+        let (branch_result, switched) = tokio::join!(branch, switched);
+        assert_eq!(switched.session.agent_ref, OTHER_AGENT);
+        let error = branch_result.unwrap_err();
+        assert!(matches!(error.public_error(), PublicError::SessionBusy(_)));
+        let current_parent = fixture.manager.find_session(parent.id.as_ref()).unwrap();
+        assert_eq!(current_parent.agent_ref, other_ref);
+        assert_eq!(current_parent.agent_session_id, "provider-2");
+        assert_eq!(
+            fixture.manager.inner.store.list_sessions().unwrap().len(),
+            1
+        );
+        assert_eq!(count_history_jsonl(&fixture.manager.inner.sessions_root), 1);
+
+        fixture.shutdown().await;
+    });
+}
+
+#[test]
+fn branch_creation_rejects_parent_history_without_valid_meta() {
+    run_case(async {
+        let (fixture, _script) = new_fixture().await;
+        let cwd = fixture._directory.path();
+        let valid_meta = |session_id: &str| SessionMeta {
+            schema_version: SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            workspace_id: "workspace".to_string(),
+            agent_ref: AgentRef::parse(AGENT).unwrap(),
+            agent_session_id: "provider-parent".to_string(),
+            cwd: cwd.to_path_buf(),
+        };
+        let cases: Vec<(&str, Vec<HistoryLine>)> = vec![
+            (
+                "missing-meta",
+                vec![
+                    user_line(1, "question"),
+                    assistant_line(2, "answer"),
+                    turn_end_line(3),
+                ],
+            ),
+            (
+                "wrong-session-meta",
+                vec![
+                    HistoryLine::new(
+                        RECORDED_AT,
+                        0,
+                        HistoryRecord::Meta(SessionMeta {
+                            session_id: "another-session".to_string(),
+                            ..valid_meta("wrong-session-meta")
+                        }),
+                    ),
+                    user_line(1, "question"),
+                    assistant_line(2, "answer"),
+                    turn_end_line(3),
+                ],
+            ),
+            (
+                "wrong-workspace-meta",
+                vec![
+                    HistoryLine::new(
+                        RECORDED_AT,
+                        0,
+                        HistoryRecord::Meta(SessionMeta {
+                            workspace_id: "another-workspace".to_string(),
+                            ..valid_meta("wrong-workspace-meta")
+                        }),
+                    ),
+                    user_line(1, "question"),
+                    assistant_line(2, "answer"),
+                    turn_end_line(3),
+                ],
+            ),
+            (
+                "wrong-schema-meta",
+                vec![
+                    HistoryLine::new(
+                        RECORDED_AT,
+                        0,
+                        HistoryRecord::Meta(SessionMeta {
+                            schema_version: SCHEMA_VERSION + 1,
+                            ..valid_meta("wrong-schema-meta")
+                        }),
+                    ),
+                    user_line(1, "question"),
+                    assistant_line(2, "answer"),
+                    turn_end_line(3),
+                ],
+            ),
+            (
+                "late-meta",
+                vec![
+                    user_line(1, "question"),
+                    HistoryLine::new(RECORDED_AT, 2, HistoryRecord::Meta(valid_meta("late-meta"))),
+                    turn_end_line(3),
+                ],
+            ),
+        ];
+        for (index, (session_id, lines)) in cases.iter().enumerate() {
+            let parent = seed_parent(&fixture, session_id, lines);
+            let error = fixture
+                .manager
+                .branch_session(BranchSessionRequest {
+                    session_id: parent.id.to_string(),
+                    fork_from_seq: 4,
+                    cutoff_seq: 4,
+                    fork_kind: SessionForkKind::AfterTurn,
+                    replacement_prompt: None,
+                    model: None,
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error.public_error(), PublicError::SessionHistoryDegraded(_)),
+                "case {session_id} should be rejected as degraded history"
+            );
+            assert_eq!(
+                fixture.manager.inner.store.list_sessions().unwrap().len(),
+                index + 1
+            );
+        }
+        assert_eq!(
+            count_history_jsonl(&fixture.manager.inner.sessions_root),
+            cases.len()
+        );
 
         fixture.shutdown().await;
     });
