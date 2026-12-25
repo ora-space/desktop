@@ -52,6 +52,23 @@ impl RepositoryPool {
         (output, reads)
     }
 
+    /// Runs `operation` on this thread while invoking `hook` once when `table` is first read.
+    #[cfg(feature = "test-support")]
+    pub fn with_read_hook<T>(
+        table: &'static str,
+        hook: impl FnOnce() + 'static,
+        operation: impl FnOnce() -> T,
+    ) -> T {
+        READ_HOOK.with(|slot| {
+            assert!(slot.borrow().is_none(), "nested SQL read hook");
+            *slot.borrow_mut() = Some((table, Box::new(hook)));
+        });
+        let guard = ReadHook;
+        let output = operation();
+        drop(guard);
+        output
+    }
+
     /// Runs one repository operation with a configured pooled SQLite connection.
     pub(crate) fn with_connection<T>(
         &self,
@@ -91,8 +108,12 @@ impl RepositoryPool {
 }
 
 #[cfg(feature = "test-support")]
+type ReadHookEntry = (&'static str, Box<dyn FnOnce()>);
+
+#[cfg(feature = "test-support")]
 thread_local! {
     static READ_ATTEMPTS: std::cell::RefCell<Option<Vec<(String, String)>>> = const { std::cell::RefCell::new(None) };
+    static READ_HOOK: std::cell::RefCell<Option<ReadHookEntry>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(feature = "test-support")]
@@ -107,28 +128,57 @@ impl Drop for ReadObservation {
     }
 }
 
+#[cfg(feature = "test-support")]
+struct ReadHook;
+
+#[cfg(feature = "test-support")]
+impl Drop for ReadHook {
+    fn drop(&mut self) {
+        READ_HOOK.with(|slot| {
+            slot.borrow_mut().take();
+        });
+    }
+}
+
 /// Reauthorize prepared statements on every observed checkout, including cached statements.
 #[cfg(feature = "test-support")]
 fn install_read_authorizer(connection: &Connection) -> rusqlite::Result<bool> {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     let observing = READ_ATTEMPTS.with(|attempts| attempts.borrow().is_some());
-    if observing {
+    let hook_armed = READ_HOOK.with(|hook| hook.borrow().is_some());
+    if observing || hook_armed {
         connection.authorizer(Some(|context: AuthContext<'_>| {
             if let AuthAction::Read {
                 table_name,
                 column_name,
             } = context.action
             {
-                READ_ATTEMPTS.with(|attempts| {
-                    if let Some(reads) = attempts.borrow_mut().as_mut() {
-                        reads.push((table_name.to_owned(), column_name.to_owned()));
+                if READ_ATTEMPTS.with(|attempts| attempts.borrow().is_some()) {
+                    READ_ATTEMPTS.with(|attempts| {
+                        if let Some(reads) = attempts.borrow_mut().as_mut() {
+                            reads.push((table_name.to_owned(), column_name.to_owned()));
+                        }
+                    });
+                }
+                let hook = READ_HOOK.with(|slot| {
+                    let matches = slot
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|(table, _)| *table == table_name);
+                    if matches {
+                        slot.borrow_mut().take().map(|(_, hook)| hook)
+                    } else {
+                        None
                     }
                 });
+                if let Some(hook) = hook {
+                    hook();
+                }
             }
             Authorization::Allow
         }))?;
     }
-    Ok(observing)
+    Ok(observing || hook_armed)
 }
 
 /// Removes the observer before returning the connection to the shared pool.

@@ -644,5 +644,43 @@ fn foreach_debug_replays_from_the_selected_member_without_repeating_its_predeces
             json!({"result":["prep-e","prep-c"]})
         );
         assert_eq!(dispatched(&exec, "sibling"), 1);
+
+        // If a second debug switch soft-deletes the active container attempt while run detail
+        // is loading, the read transaction must keep nodes and iteration totals on one snapshot.
+        let final_container = node_runs(&pool, &run)
+            .into_iter()
+            .find(|row| row.node_id == "iter")
+            .unwrap();
+        let db_path = temp.path().join("repository.sqlite3");
+        let hook_path = db_path.clone();
+        let container_id = final_container.id.as_ref().to_owned();
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fired_hook = fired.clone();
+        let detail = RepositoryPool::with_read_hook(
+            "workflow_debug_attempts",
+            move || {
+                if fired_hook.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let connection = rusqlite::Connection::open(&hook_path).unwrap();
+                connection
+                    .execute(
+                        "UPDATE workflow_node_runs SET is_deleted = 1 WHERE id = ?1",
+                        [&container_id],
+                    )
+                    .unwrap();
+            },
+            || {
+                SqliteWorkflowRunRepository::new(pool.clone())
+                    .get_run_detail(&run)
+                    .unwrap()
+                    .unwrap()
+            },
+        );
+        assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            detail.iteration_total_items,
+            std::collections::BTreeMap::from([("iter".to_string(), 2)])
+        );
     });
 }
