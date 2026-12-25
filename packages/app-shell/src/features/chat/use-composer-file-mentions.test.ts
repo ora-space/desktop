@@ -2,11 +2,20 @@ import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import type { RemoteConnection } from "@ora/contracts";
 import { ContractsClientContext } from "../../contracts-client-context";
 import {
   createTestClient,
   type TestHandlers,
 } from "../../test/contracts-transport";
+import {
+  addServerProject,
+  serverConnection,
+} from "../../test/memory/remote-projects";
+import {
+  createWorkspaceMemory,
+  workspaceHandlers,
+} from "../../test/memory/workspaces";
 import "../../i18n/i18n-instance";
 import {
   MAX_COMPOSER_FILE_ACTIONS,
@@ -344,5 +353,64 @@ describe("useComposerFileMentions", () => {
     );
     expect(result.current.status).toBe("need-project");
     expect(result.current.entries).toEqual([]);
+  });
+});
+
+describe("useComposerFileMentions for a project on a server", () => {
+  /** Reads mentions of a project on one server; `client` answers for that server. */
+  function renderServerMentions(connection: RemoteConnection) {
+    const listProjectDirectory = vi.fn(async () => ({
+      path: "",
+      entries: [
+        {
+          name: "main.rs",
+          path: "main.rs",
+          kind: "file" as const,
+          isSymbolicLink: false,
+        },
+      ],
+    }));
+    const state = createWorkspaceMemory();
+    addServerProject(state, "p1", "/data/app");
+    const client = createTestClient({
+      ...workspaceHandlers(state),
+      listRemoteConnections: async () => ({
+        connections: [connection],
+        drafts: [],
+      }),
+      listProjectDirectory,
+    });
+    const { result } = renderHook(
+      () =>
+        useComposerFileMentions({
+          taskId: undefined,
+          projectId: "p1",
+          atQuery: "",
+          enabled: true,
+        }),
+      { wrapper: createWrapper(client) },
+    );
+    return { result, listProjectDirectory };
+  }
+
+  it("lists the files of the server while it is connected", async () => {
+    const { result } = renderServerMentions(serverConnection());
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(result.current.entries.map((entry) => entry.path)).toEqual([
+      "main.rs",
+    ]);
+  });
+
+  it("says that files are unavailable and lists none while it is not", async () => {
+    const { result } = renderServerMentions(
+      serverConnection({ state: { kind: "disconnected" } }),
+    );
+    await waitFor(() =>
+      expect(result.current.status).toBe("server-disconnected"),
+    );
+    expect(result.current.entries).toEqual([]);
+    expect(fileMentionStatusMessageKey(result.current.status, "")).toBe(
+      "chat.actionMenu.filesServerDisconnected",
+    );
   });
 });

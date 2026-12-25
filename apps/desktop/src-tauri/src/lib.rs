@@ -12,6 +12,8 @@ mod marketplace_sync;
 mod network_proxy;
 mod open_external;
 mod open_location;
+mod remote_connection;
+mod secure_storage;
 mod startup_failure;
 mod state;
 mod stream_forwarding;
@@ -169,6 +171,7 @@ pub fn run() {
                     if let Some(state) = handle.try_state::<DesktopState>() {
                         state.backend.native_sessions().shutdown();
                         state.streams.shutdown();
+                        remote_connection::shut_down(&state.remote_connections);
                     }
                 }
                 _ => {}
@@ -315,6 +318,10 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
     )
     .map_err(DesktopBootstrapError::MarketplaceSync)?;
     let cloud_connection = cloud_connection::start(app.clone(), backend.settings().clone());
+    let remote_connections = remote_connection::open(&backend, &app_data_directory);
+    let remote_projects = backend.remote_projects(remote_connections.clone());
+    let remote_agents = backend.remote_agents();
+    tauri::async_runtime::spawn(remote_agents.clone().watch());
     let runtime_log_level = RuntimeLogLevelManager::new(
         level_control,
         backend.settings().preferred_log_level_store(),
@@ -325,6 +332,9 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
             backend,
             update,
             cloud_connection,
+            remote_connections,
+            remote_agents,
+            remote_projects,
             runtime_log_level,
             workspace_files,
             binary_paths,

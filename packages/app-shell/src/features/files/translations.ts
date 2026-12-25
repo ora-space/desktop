@@ -3,6 +3,16 @@ export const filesTranslations = {
   "zh-CN": {
     "errors.file_system_path_not_found": "所选路径不存在。",
     "errors.file_system_path_permission_denied": "没有访问所选路径的权限。",
+    "errors.file_system_path_outside_workspace":
+      "这个路径指向项目目录之外，不能打开。",
+    "errors.file_system_file_too_large": "文件超过 10 MB，不能在这里打开。",
+    "errors.file_system_file_not_text":
+      "这是二进制文件，或者不是 UTF-8 文本，不能在这里打开。",
+    "files.serverDisconnected": "已断开，内容可能不是最新",
+    "files.entriesOmitted": "还有 {{count}} 项没有显示",
+    "files.problem.noPermission": "没有权限",
+    "files.problem.outsideProject": "在项目目录之外",
+    "files.problem.notOpenable": "不能打开",
     "files.files": "文件",
     "files.explorer": "资源管理器",
     "files.search": "搜索",
@@ -16,6 +26,7 @@ export const filesTranslations = {
     "files.searching": "正在搜索…",
     "files.noResults": "没有搜索结果",
     "files.resultsTruncated": "结果过多，仅显示前 500 条。",
+    "files.resultsIncomplete": "可能没有找全：结果太多，或者有些目录没有权限。",
     "files.largeFilePlainText": "文件较大，已关闭语法高亮以保持流畅。",
     "files.resizePanel": "调整文件资源管理器宽度",
     "files.selectLine": "选择第 {{line}} 行",
@@ -43,6 +54,17 @@ export const filesTranslations = {
     "errors.file_system_path_not_found": "The selected path was not found.",
     "errors.file_system_path_permission_denied":
       "Permission to access the selected path was denied.",
+    "errors.file_system_path_outside_workspace":
+      "This path leads outside the project directory and cannot be opened.",
+    "errors.file_system_file_too_large":
+      "The file is larger than 10 MB and cannot be opened here.",
+    "errors.file_system_file_not_text":
+      "This is a binary file or not UTF-8 text and cannot be opened here.",
+    "files.serverDisconnected": "Disconnected. This may be out of date.",
+    "files.entriesOmitted": "{{count}} more not shown",
+    "files.problem.noPermission": "No permission",
+    "files.problem.outsideProject": "Outside the project",
+    "files.problem.notOpenable": "Cannot be opened",
     "files.files": "Files",
     "files.explorer": "Explorer",
     "files.search": "Search",
@@ -56,6 +78,8 @@ export const filesTranslations = {
     "files.searching": "Searching…",
     "files.noResults": "No search results",
     "files.resultsTruncated": "Too many results; showing the first 500.",
+    "files.resultsIncomplete":
+      "This may not be all: there are too many results, or some directories cannot be read.",
     "files.largeFilePlainText":
       "Large file: syntax highlighting is disabled for smoother viewing.",
     "files.resizePanel": "Resize file explorer",

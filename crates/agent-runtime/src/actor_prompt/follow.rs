@@ -1,6 +1,7 @@
 //! Admits a load of the session whose prompt is running.
 
 use super::*;
+use crate::host_calls::HostCall;
 
 /// Publish the live view only after the unmodified provider update has been recorded.
 /// A disconnected owner ends the turn, even if other views are still following.
@@ -24,6 +25,30 @@ pub(super) fn forward_update(
 }
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
+    /// Records and shows what the host reported about calls of its own tools: `first`, and
+    /// whatever else has arrived. An owner that is gone is noticed with the agent's next update.
+    pub(super) fn show_host_calls(
+        &mut self,
+        first: Option<HostCall>,
+        channel: &SessionChannel,
+        followers: &mut SessionFollowers,
+        events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
+        tool_timings: &mut ToolTimings,
+    ) {
+        let mut next = first.or_else(|| self.host_tools.calls.ready());
+        while let Some(call) = next {
+            let update = self.host_tools.calls.show(call);
+            let timing = tool_timings.observe(&update);
+            let outcome = match &timing {
+                Some(timing) => self.recorder.record_timed_update(&update, timing),
+                None => self.recorder.record_update(&update),
+            };
+            self.settle_record(outcome);
+            forward_update(channel, followers, events, update, timing);
+            next = self.host_tools.calls.ready();
+        }
+    }
+
     /// Extends the running prompt to one more view of its session.
     ///
     /// The durable cutoff, the in-progress pending records, and the live follower registration are

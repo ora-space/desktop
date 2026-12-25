@@ -139,20 +139,14 @@ impl<E: RuntimeEvents, C: HistoryClock> SessionRecorder<E, C> {
         }))
     }
 
-    /// Records the user's turn from the blocks Ora chose to keep.
-    pub(super) fn record_prompt(&mut self, prompt: &[ContentBlock]) -> RecordOutcome {
-        let records = self.assembler.push_user_prompt(prompt);
-        self.append(&records)
-    }
-
-    /// Records the user's turn with the host's identity for the message on every block.
+    /// Records the user's turn from the blocks Ora chose to keep, with its number on every block.
     ///
     /// ACP's own `messageId` carries it, so the history schema is unchanged and a reader that
-    /// does not know host turn identities simply ignores it.
-    pub(super) fn record_identified_prompt(
+    /// does not know the numbers simply ignores them.
+    pub(super) fn record_prompt(
         &mut self,
         prompt: &[ContentBlock],
-        message_id: MessageId,
+        message_id: &MessageId,
     ) -> RecordOutcome {
         let mut records = self.assembler.push_user_prompt(prompt);
         for record in &mut records {

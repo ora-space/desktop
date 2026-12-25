@@ -94,6 +94,16 @@ tasks:
     cmds:
       - cargo build --locked --workspace
 
+  build:remote-helper:
+    desc: Build the statically linked remote helper for every supported server architecture
+    cmds:
+      - for: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+        cmd: rustup target add {{.ITEM}} && cargo build --release -p ora-remote-helper --target {{.ITEM}}
+    env:
+      # The linker of the Rust toolchain links both architectures on any system.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+
   build:test:
     desc: Precompile Rust workspace checks and test targets
     env:
@@ -112,12 +122,23 @@ tasks:
     cmds:
       - deno run -A scripts/build-reaper.ts --release
 
+  build:ssh-programs:
+    desc: Build the programs Desktop embeds for SSH connections
+    cmds:
+      - deno run -A scripts/build-ssh-programs.ts
+
+  build:ssh-programs:release:
+    desc: Build the release programs Desktop embeds for SSH connections
+    cmds:
+      - deno run -A scripts/build-ssh-programs.ts --release
+
   build:desktop:
     desc: >-
       Internal base task for building the Tauri desktop bundle; use
       package:desktop for a complete local installer
     cmds:
       - task: build:reaper:release
+      - task: build:ssh-programs:release
       - task: export-contracts
       - deno task --filter @ora/desktop tauri build
 
@@ -284,6 +305,7 @@ tasks:
       VSLANG: "1033"
     cmds:
       - task: build:reaper
+      - task: build:ssh-programs
       - cargo xtask reconcile-migrations "{{.ROOT_DIR}}/.data"
       - deno task --filter @ora/desktop tauri dev
 

@@ -15,6 +15,13 @@ export interface ChatItemMetadata {
   metadata?: Record<string, unknown>;
 }
 
+/** One part of a user turn that Ora wrote to the agent. It is never part of what the user said. */
+export interface ChatHostNote {
+  /** What the agent got. */
+  text: string;
+  metadata: Record<string, unknown>;
+}
+
 /** Represents one fully assembled text message in an Ora session conversation. */
 export interface ChatMessage extends ChatItemMetadata {
   kind: "message";
@@ -22,6 +29,7 @@ export interface ChatMessage extends ChatItemMetadata {
   role: ChatMessageRole;
   content: string;
   structuredContent?: Array<Exclude<acp.ContentBlock, { type: "text" }>>;
+  hostNotes?: ChatHostNote[];
   createdAt: number;
   protocolMessageId?: string;
 }

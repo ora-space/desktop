@@ -143,13 +143,15 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
                 *saw_output |= produced_output(&update);
                 channel.observe_commands(&update);
                 actor.observe_session_update(&update);
-                let outcome = actor.recorder.record_update(&update);
-                actor.settle_record(outcome);
-                followers.send_update(&update, None);
-                let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
-                    update,
-                    tool_timing: None,
-                }));
+                if let Some(update) = actor.host_tools.calls.merge(update) {
+                    let outcome = actor.recorder.record_update(&update);
+                    actor.settle_record(outcome);
+                    followers.send_update(&update, None);
+                    let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
+                        update,
+                        tool_timing: None,
+                    }));
+                }
                 if still_running {
                     return ResendSettle::StillRunning { frames };
                 }

@@ -5,7 +5,7 @@ use super::super::SessionChannel;
 use super::super::events::settle_idle_event;
 use super::super::routing::SessionEvent;
 use super::super::scheduling::{ActiveInput, ActiveInputState};
-use super::super::start::{record_session_mcp_boundary, supported_host_mcp_servers};
+use super::super::start::record_session_mcp_boundary;
 use super::super::support::{
     agent_timed_out, contract_session, map_acp_error, mcp_load_unsupported, protocol_violation,
     runtime_unavailable, session_event_overflow, session_stopped,
@@ -296,10 +296,24 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // The refresh reconnects the delivered MCP servers before responding, so its inactivity
         // window widens with the snapshot just like `session/new` does.
         let window = session_setup_window(&snapshot);
-        let host_servers = supported_host_mcp_servers(
+        let host_servers = match crate::host_tools::session_servers::<H>(
             self.session_mcp.host_mcp_servers(),
+            &self.host_tools.tools,
+            &self.session.id,
+            &self.session.workspace_id,
             channel.connection.http_mcp_supported,
-        );
+            crate::host_tools::Delivery::SameAgent,
+        )
+        .await
+        {
+            // The access of the channel goes on.
+            Ok(served) => served.servers,
+            Err(error) => {
+                // Nothing was sent, so the agent still has the servers it had.
+                self.channel = Some(channel);
+                return Err(error);
+            }
+        };
         let redactable = crate::mcp_resolver::redactable_mcp_values(&snapshot, &host_servers);
         // The plugin id is the supervised identity, not a re-lookup, so a value is never delivered
         // without a registration (ADR D2).

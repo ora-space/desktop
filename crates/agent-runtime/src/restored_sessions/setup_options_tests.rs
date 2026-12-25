@@ -194,6 +194,7 @@ async fn views(acquired: Acquired, intent: Intent) -> (Vec<State>, Vec<State>, V
     let mut turn = fixture
         .manager
         .prompt_session(PromptSessionRequest {
+            message_id: None,
             model: request_model,
             ..prompt(&session_id)
         })

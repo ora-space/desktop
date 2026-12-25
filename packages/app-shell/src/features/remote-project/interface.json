@@ -1,0 +1,30 @@
+{
+  "owner": "Projects on SSH servers",
+  "modules": {
+    "./remote-project-dialog": {
+      "exports": ["RemoteProjectDialog"],
+      "purpose": "The workspace dialogs host the one flow that creates a project on a server."
+    },
+    "./location-switch": {
+      "exports": ["LocationSwitch"],
+      "purpose": "The new-project form leads to the server flow without knowing its steps."
+    },
+    "./machine-menu": {
+      "exports": ["MachineMenu"],
+      "purpose": "The composer offers the machine a new session works on."
+    },
+    "./machine-badge": {
+      "exports": ["MachineBadge"],
+      "purpose": "The workspace title bar shows which machine the project is on."
+    },
+    "./server-status": {
+      "exports": ["ServerStatus"],
+      "purpose": "The conversation shows why its server cannot be used and how to get it back."
+    },
+    "./translations": {
+      "exports": ["remoteProjectTranslations"],
+      "purpose": "The single i18n composition loads this feature's pure resource bundle.",
+      "kind": "resources"
+    }
+  }
+}

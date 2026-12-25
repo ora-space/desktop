@@ -56,6 +56,10 @@ pub enum WorkspaceDirectory {
     Present { git: WorkspaceGit },
     /// The recorded local checkout is not a directory; `path` is the resolved location.
     Missing { path: String },
+    /// The directory is on a server. It is not probed: a list must not wait for a network, and the
+    /// connection's own state says whether the server can be reached.
+    #[serde(rename_all = "camelCase")]
+    Ssh { connection_id: String, path: String },
     /// The workspace is not a local checkout, so Desktop cannot probe it.
     Remote,
 }

@@ -368,6 +368,7 @@ fn unrun_actor(
         title_acquisition: crate::TitleAcquisition::disabled(),
         command_sender: commands.downgrade(),
         session_mcp: NoSessionMcp::default(),
+        host_tools: crate::host_tools::SessionTools::new(crate::NoHostTools),
         skill_catalog: inner.skill_catalog.clone(),
         announced_skills: None,
         barriers: inner.barriers.clone(),

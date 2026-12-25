@@ -131,6 +131,12 @@ pub struct DesktopState {
     pub update: crate::update::UpdateService,
     /// The Cloud connection: server, sign-in and the token kept in the OS secure store.
     pub(crate) cloud_connection: crate::cloud_connection::DesktopCloudConnection,
+    /// The saved SSH connections and the logins that are up.
+    pub(crate) remote_connections: ora_backend::RemoteConnections,
+    /// What agents of server projects have started, and when they go on.
+    pub(crate) remote_agents: ora_backend::RemoteAgents,
+    /// Projects whose files are on those servers.
+    pub(crate) remote_projects: ora_backend::RemoteProjects,
     pub runtime_log_level: DesktopRuntimeLogLevelManager,
     pub workspace_files: Arc<WorkspaceFileApi>,
     pub binary_paths: BundledBinaryPaths,

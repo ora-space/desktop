@@ -43,6 +43,7 @@ fn held_prompt(session_id: &str) -> PromptSessionRequest {
     PromptSessionRequest {
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new("[hold-for-cancel]"))],
+        message_id: None,
         record_prompt: None,
         selected_skills: Vec::new(),
         model: None,

@@ -10,6 +10,7 @@ import {
 } from "@ora/ui";
 import { usePlatform } from "../../../platform";
 import { useTranslation } from "react-i18next";
+import { openProjectPath } from "../../../lib/open-project-path";
 import { joinOsAbsolutePath } from "../../../lib/workspace-path";
 import { ChatExternalLink } from "../chat-external-link";
 import {
@@ -114,6 +115,7 @@ export function ChatFileLink({
     index: chatLink?.index ?? { edited: [], referenced: [] },
     hasNavigation: navigation !== null && chatLink !== null,
     cwd: chatLink?.cwd,
+    onServer: chatLink?.onServer,
   });
 
   if (classified.kind === "none" || chatLink === null || navigation === null) {
@@ -198,12 +200,14 @@ function LinkedChatFile({
   }, [chatLink.taskId, chatLink.cwd, locationActions]);
 
   const cwd = desktopCwd ?? chatLink.cwd ?? null;
+  const onServer = chatLink.onServer ?? false;
   const refreshed = classifyChatCandidate({
     source,
     raw,
     index: chatLink.index,
     hasNavigation: true,
     cwd,
+    onServer,
   });
   // A late-resolved cwd can turn an unopenable absolute hit into a real target;
   // directory and artifact hits refresh the same way as file hits.
@@ -223,17 +227,16 @@ function LinkedChatFile({
   const linkClassName = [CHAT_FILE_LINK_CLASS, className]
     .filter((part) => part !== undefined && part !== "")
     .join(" ");
-  const showPreviewInFiles = classified.kind === "diff";
-  const diffBadge =
-    classified.kind === "diff" ? (
-      <span
-        className={CHAT_DIFF_BADGE_CLASS}
-        aria-hidden="true"
-        data-diff-reference="true"
-      >
-        <IconFileDiff className="size-3" stroke={2.25} />
-      </span>
-    ) : null;
+  const showsDiff = classified.kind === "diff" && !onServer;
+  const diffBadge = showsDiff ? (
+    <span
+      className={CHAT_DIFF_BADGE_CLASS}
+      aria-hidden="true"
+      data-diff-reference="true"
+    >
+      <IconFileDiff className="size-3" stroke={2.25} />
+    </span>
+  ) : null;
   const triggerChildren =
     source === "inline-code" ? (
       <code className={CHAT_FILE_LINK_CODE_CLASS}>{children}</code>
@@ -251,7 +254,11 @@ function LinkedChatFile({
   const openOs = async (target: "explorer" | "vscode") => {
     if (osPath === null) return;
     try {
-      await locationActions.open(target, osPath);
+      await openProjectPath(locationActions, {
+        target,
+        path: osPath,
+        onServer,
+      });
     } catch {
       toast.error(
         t("locationActions.openFailed", {
@@ -275,7 +282,7 @@ function LinkedChatFile({
     }
   };
 
-  const hasContextMenu = osPath !== null || showPreviewInFiles;
+  const hasContextMenu = osPath !== null || showsDiff;
 
   return (
     <ContextMenu>
@@ -292,19 +299,23 @@ function LinkedChatFile({
         <ContextMenuContent>
           {osPath !== null && (
             <>
-              <ContextMenuItem onClick={() => void openOs("explorer")}>
-                {t("locationActions.explorer")}
-              </ContextMenuItem>
-              <ContextMenuItem onClick={() => void openOs("vscode")}>
-                {t("locationActions.vscode")}
-              </ContextMenuItem>
+              {!onServer && (
+                <>
+                  <ContextMenuItem onClick={() => void openOs("explorer")}>
+                    {t("locationActions.explorer")}
+                  </ContextMenuItem>
+                  <ContextMenuItem onClick={() => void openOs("vscode")}>
+                    {t("locationActions.vscode")}
+                  </ContextMenuItem>
+                </>
+              )}
               <ContextMenuItem onClick={() => void copyPath()}>
                 {t("locationActions.copyPath")}
               </ContextMenuItem>
             </>
           )}
-          {osPath !== null && showPreviewInFiles && <ContextMenuSeparator />}
-          {showPreviewInFiles && (
+          {osPath !== null && showsDiff && <ContextMenuSeparator />}
+          {showsDiff && (
             <ContextMenuItem
               onClick={() =>
                 navigation.openWorkspaceFile(

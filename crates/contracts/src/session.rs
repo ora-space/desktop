@@ -294,6 +294,13 @@ pub struct PromptSessionRequest {
     pub session_id: String,
     #[ts(type = "Array<import(\"@agentclientprotocol/sdk\").ContentBlock>")]
     pub prompt: Vec<ContentBlock>,
+    /// The caller's own number for this message, which has to be new for every message.
+    ///
+    /// It is recorded with the message, so the caller recognizes its turn when it reads the
+    /// session again. Ora makes one up when it is omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message_id: Option<String>,
     /// The model selected for a session that holds no provider session yet.
     ///
     /// A conversation is opened without reaching its agent, so one that has only been read has no
@@ -733,6 +740,7 @@ mod tests {
     fn prompt_request_serializes_official_acp_metadata() {
         let metadata = Map::from_iter([("ora.dev/source".to_string(), json!("composer"))]);
         let request = PromptSessionRequest {
+            message_id: None,
             session_id: "session-1".to_string(),
             prompt: vec![ContentBlock::Text(TextContent::new("hello").meta(metadata))],
             record_prompt: None,

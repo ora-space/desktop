@@ -55,6 +55,8 @@ pub(super) struct SessionChannel {
     /// is what makes the catalog stop being true.
     pub available_commands: Vec<AvailableCommand>,
     pub controls: mpsc::UnboundedReceiver<SessionControl>,
+    /// The agent may use the host's tools as long as it is attached.
+    pub(crate) tool_access: crate::host_tools::ToolAccess,
     pub(super) _trace_registration: SessionTraceRegistration,
     pub(super) _registration: RouteRegistration,
 }

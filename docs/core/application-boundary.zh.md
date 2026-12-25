@@ -39,7 +39,7 @@ Desktop 的持久化操作分属六个 owner，因此用例编排、存储和 AC
 | `GitCleanupJob`                                            | `git_cleanup_jobs`                                                 | 持久化的物理 Git 清理，见[任务与 worktree](../workspaces/tasks-and-worktrees.zh.md)             |
 | `WorktreeProvisioningLease`                                | `worktree_provisioning_leases`                                     | 创建任务期间 Git 资源的持有者                                                                   |
 
-Workspace 的状态用相互独立的枚举表达，而不是一堆可选字段：`WorkspaceKind`（`Main`、`Isolated`）、`WorkspaceLifecycle`（`Provisioning`、`Active`、`Unavailable`、`Retiring`、`Deleted`）、`WorkspaceLocation`（本地文件系统、SSH，或只保存引用和不透明定位符、从不保存凭据的远程目标）以及 `WorkspaceProvisioningState`。
+Workspace 的状态用相互独立的枚举表达，而不是一堆可选字段：`WorkspaceKind`（`Main`、`Isolated`）、`WorkspaceLifecycle`（`Provisioning`、`Active`、`Unavailable`、`Retiring`、`Deleted`）、`WorkspaceLocation`（本地文件系统、SSH，或只保存引用和不透明定位符、从不保存凭据的远程目标，见 [服务器上的项目](../workspaces/remote-projects.zh.md)）以及 `WorkspaceProvisioningState`。
 
 ### 标识符
 

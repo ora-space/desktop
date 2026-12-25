@@ -303,12 +303,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         self.mark_stopped();
     }
 
-    /// Drops in-memory tracking of skills already announced to the provider session.
+    /// Drops in-memory tracking of what the provider session was already told.
     ///
     /// Called whenever the provider session context resets, detaches, or finishes context
-    /// compaction so the next user prompt injects the complete catalog again.
-    pub(crate) fn forget_announced_skills(&mut self) {
+    /// compaction so the next user prompt injects the complete catalog and introduction again.
+    pub(crate) fn forget_announcements(&mut self) {
         self.announced_skills = None;
+        self.host_tools.introduced = false;
     }
 
     /// Names the provider session this actor is talking to right now.
@@ -339,7 +340,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Persists a stopped state after the provider session is detached or becomes unusable.
     fn mark_stopped(&mut self) {
         self.channel = None;
-        self.forget_announced_skills();
+        self.forget_announcements();
         self.reported_config_options.clear();
         self.title_acquisition.close();
         if self.session_mcp.preserve_provider_identity() {
@@ -500,6 +501,7 @@ mod tests {
             title_acquisition: TitleAcquisition::disabled(),
             command_sender,
             session_mcp: NoSessionMcp::default(),
+            host_tools: crate::host_tools::SessionTools::new(crate::NoHostTools),
             skill_catalog: NoSkillCatalog,
             announced_skills: None,
             barriers: Arc::new(AgentSessionBarriers::new()),
@@ -588,6 +590,7 @@ mod tests {
             title_acquisition: TitleAcquisition::awaiting_first_prompt(true),
             command_sender,
             session_mcp: NoSessionMcp::default(),
+            host_tools: crate::host_tools::SessionTools::new(crate::NoHostTools),
             skill_catalog: NoSkillCatalog,
             announced_skills: None,
             barriers: Arc::new(AgentSessionBarriers::new()),
@@ -677,6 +680,7 @@ mod tests {
             title_acquisition: TitleAcquisition::disabled(),
             command_sender,
             session_mcp: NoSessionMcp::default(),
+            host_tools: crate::host_tools::SessionTools::new(crate::NoHostTools),
             skill_catalog: NoSkillCatalog,
             announced_skills: Some(crate::skill_catalog::AnnouncedSkills::default()),
             barriers: Arc::new(AgentSessionBarriers::new()),

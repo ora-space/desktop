@@ -6,6 +6,9 @@ use crate::error::BackendError;
 use crate::native_session::NativeSessions;
 use crate::plugin::{PluginApi, Plugins};
 use crate::project::ProjectApi;
+use crate::remote_agent::RemoteAgents;
+use crate::remote_connection::{RemoteConnectionSetup, RemoteConnections};
+use crate::remote_project::RemoteProjects;
 use crate::scheduled_task::{ScheduledTaskApi, ScheduledTaskSetup};
 use crate::session::Sessions;
 use crate::settings::Settings;
@@ -20,7 +23,7 @@ use crate::workflow::run::{WorkflowRunSetup, WorkflowRuns};
 use crate::workflow::run::{
     build_workflow_run_engine, prune_orphaned_baselines, run_workflow_run_boot_sweep,
 };
-use crate::workspace::WorkspaceApi;
+use crate::workspace::{AgentDirectories, WorkspaceApi};
 use ora_application::ApplicationError;
 use ora_db::{
     BootstrappedDatabase, DatabaseBootstrapper, DatabaseLocation, DatabaseOrigin,
@@ -104,6 +107,7 @@ pub struct Backend {
     database_origin: DatabaseOrigin,
     update_admission: crate::worktree_admission::WorktreeAdmission,
     update_metadata_pool: ora_db::RepositoryPool,
+    remote_agents: RemoteAgents,
     /// Keeps the loopback completion MCP server alive for this backend composition.
     _completion_server: Arc<crate::workflow::run::interactive::CompletionMcpServer>,
 }
@@ -128,6 +132,28 @@ impl Backend {
         prompt_inactivity_windows: &'static [std::time::Duration],
     ) -> Result<Self, BackendBootstrapError> {
         Self::open_with_prompt_inactivity_windows(paths, Some(prompt_inactivity_windows))
+    }
+
+    /// Opens the saved SSH connections with what the host provides for them. Contacts no server.
+    pub fn open_remote_connections(&self, setup: RemoteConnectionSetup) -> RemoteConnections {
+        let connections = RemoteConnections::open(
+            self.update_metadata_pool.clone(),
+            self.app_events.publisher(),
+            setup,
+        );
+        self.remote_agents.attach(connections.clone());
+        connections
+    }
+
+    /// Provides what agents have done on servers, and lets them go on. Somebody has to run
+    /// [`RemoteAgents::watch`], or results that come after a turn are never passed on.
+    pub fn remote_agents(&self) -> RemoteAgents {
+        self.remote_agents.clone()
+    }
+
+    /// Provides creating, browsing and reading projects on servers over the given connections.
+    pub fn remote_projects(&self, connections: RemoteConnections) -> RemoteProjects {
+        RemoteProjects::new(self.projects(), self.workspaces(), connections)
     }
 
     /// Runs the production composition with an optional instance-local inactivity schedule.
@@ -201,6 +227,13 @@ impl Backend {
         // Side files holding the worktree baseline an interactive node diffs at completion.
         let baselines_root = sessions_root.join("node-baselines");
         let relative_path_base = paths.relative_path_base;
+        // Agents need an absolute working directory even when the data directory is configured
+        // relatively, as development runs do.
+        let agent_directories = AgentDirectories::new(
+            relative_path_base
+                .join(&paths.app_data_directory)
+                .join("remote-agent-directories"),
+        );
         let agent_signals = Arc::new(
             crate::workflow::run::interactive::AgentSignalStore::with_handoff_root(
                 crate::workflow::run::handoffs_root(&sessions_root),
@@ -217,6 +250,8 @@ impl Backend {
             ),
         )];
         let runtime_handle = crate::agent_runtime::LateRuntimeHandle::default();
+        let remote_agents =
+            RemoteAgents::new(pool.clone(), app_events.publisher(), runtime_handle.clone());
         // Compose one physical coordinator for every execution and mutation entry point.
         let git_cleanup_worker =
             crate::git_cleanup::GitCleanupWorker::new(pool.clone(), worktree_root.clone(), clock)
@@ -231,6 +266,8 @@ impl Backend {
                 skills_root: skills_root.clone(),
                 skill_revision: skill_revision.clone(),
                 relative_path_base: relative_path_base.clone(),
+                agent_directories: agent_directories.clone(),
+                remote_agents: remote_agents.clone(),
                 sessions_root: sessions_root.clone(),
                 scheduler: scheduler.clone(),
                 app_events: app_events.publisher(),
@@ -337,6 +374,7 @@ impl Backend {
             skills_root.clone(),
             sessions_root.clone(),
             agent_runtime.clone(),
+            remote_agents.clone(),
             workflow_run.session_turns(),
             app_events.publisher(),
         ));
@@ -374,8 +412,10 @@ impl Backend {
                 pool.clone(),
                 sessions_root,
                 relative_path_base.clone(),
+                agent_directories,
                 clock,
                 git_cleanup.clone(),
+                remote_agents.clone(),
             )),
             task,
             workspace: WorkspaceApi::new(
@@ -415,6 +455,7 @@ impl Backend {
             database_origin,
             update_admission: admission,
             update_metadata_pool: pool,
+            remote_agents,
             _completion_server: completion_server,
         })
     }

@@ -14,6 +14,9 @@ mod plugin_gateway;
 mod plugin_origins;
 mod project;
 mod proxy;
+mod remote_agent;
+mod remote_connection;
+mod remote_project;
 mod repository_work;
 mod request_lifecycle;
 mod scheduled_task;
@@ -46,6 +49,11 @@ pub use ora_db::DatabaseOrigin;
 pub use plugin::{AdmittedSync, Plugins};
 pub use plugin_gateway::{GatewayError, PluginGateway};
 pub use project::ProjectApi;
+pub use remote_agent::RemoteAgents;
+pub use remote_connection::{
+    CredentialStore, CredentialStoreError, RemoteConnectionSetup, RemoteConnections,
+};
+pub use remote_project::RemoteProjects;
 pub use request_lifecycle::{RequestIdGenerator, RequestLifecycle, UuidRequestIdGenerator};
 pub use scheduled_task::ScheduledTaskApi;
 pub use session::{SessionExportContext, SessionPromptInactivity, Sessions};
@@ -55,7 +63,12 @@ pub use skill_reconciliation::SkillStorageReconciliationError;
 pub use task::TaskApi;
 pub use workflow::WorkflowApi;
 pub use workflow::run::WorkflowRuns;
-pub use workspace::{WorkspaceApi, WorkspaceFileMutation, WorkspaceFileMutationGuard};
+pub use workspace::{
+    RemoteDirectory, RemoteEntry, RemoteEntryKind, RemoteExecutionError, RemoteExecutor,
+    RemoteFuture, RemoteSearchMatch, RemoteSearchQuery, RemoteSearchResults, RemoteSearchTarget,
+    RemoteTextFile, RemoteWorkspace, WorkspaceApi, WorkspaceExecution, WorkspaceFileMutation,
+    WorkspaceFileMutationGuard,
+};
 pub use worktree_admission::{UpdateImpact, UpdateInstallAdmission, UpdateWorkItem};
 
 #[cfg(test)]

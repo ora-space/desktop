@@ -8,7 +8,7 @@ import { Button } from "@ora/ui";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
 import { useMcpHealth } from "../../state/hooks/use-mcp-health";
-import { useWorkspaceCwd } from "../../state/hooks/use-workspace-cwd";
+import { useWorkspaceRoot } from "../../state/hooks/use-workspace-cwd";
 import { useUiStore } from "../../state/stores/ui-store";
 
 /**
@@ -27,9 +27,10 @@ export function SessionMcpHealthBanner({
 }) {
   const { t } = useTranslation();
   // A Session's MCP view is bound to its workspace directory; without one the card view would
-  // answer a different question, so the banner waits instead of querying with `null`.
-  const cwd = useWorkspaceCwd(session?.workspaceId).data;
-  const health = useMcpHealth(cwd);
+  // answer a different question, so the banner waits instead of querying with `null`. A project on a
+  // server has none on this computer.
+  const { root, onServer } = useWorkspaceRoot(session?.workspaceId);
+  const health = useMcpHealth(onServer ? undefined : root);
   const plugins = useInstalledPlugins();
   const openPluginSettings = useUiStore((state) => state.openPluginSettings);
 

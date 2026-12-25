@@ -2,6 +2,8 @@ import { composeTranslationResources } from "./resource-bundle";
 import { commonTranslations } from "./common-resources";
 import { chatTranslations } from "../features/chat/translations";
 import { releaseNotesTranslations } from "../features/release-notes/translations";
+import { remoteConnectionTranslations } from "../features/remote-connection/translations";
+import { remoteProjectTranslations } from "../features/remote-project/translations";
 import { editorTranslations } from "../features/editor/translations";
 import { diffTranslations } from "../features/diff/translations";
 import { filesTranslations } from "../features/files/translations";
@@ -29,6 +31,8 @@ export const featureTranslationResources = {
   diff: diffTranslations,
   files: filesTranslations,
   releaseNotes: releaseNotesTranslations,
+  remoteConnection: remoteConnectionTranslations,
+  remoteProject: remoteProjectTranslations,
   sidebar: sidebarTranslations,
   nativeSessions: nativeSessionsTranslations,
   notification: notificationTranslations,

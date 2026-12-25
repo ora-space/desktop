@@ -204,6 +204,13 @@ export type PromptSessionRequest = {
   sessionId: string;
   prompt: Array<import("@agentclientprotocol/sdk").ContentBlock>;
   /**
+   * The caller's own number for this message, which has to be new for every message.
+   *
+   * It is recorded with the message, so the caller recognizes its turn when it reads the
+   * session again. Ora makes one up when it is omitted.
+   */
+  messageId?: string;
+  /**
    * The model selected for a session that holds no provider session yet.
    *
    * A conversation is opened without reaching its agent, so one that has only been read has no

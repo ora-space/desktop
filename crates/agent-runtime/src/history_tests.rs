@@ -9,7 +9,7 @@
 
 use super::history::{RecordOutcome, SessionRecorder};
 use crate::test_host::RecordedEvents;
-use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
+use agent_client_protocol_schema::v1::{ContentBlock, MessageId, TextContent};
 use agent_client_protocol_schema::v1::{ContentChunk, SessionUpdate};
 use ora_domain::{AgentRef, HistoryState, SessionId};
 use ora_history::{
@@ -128,7 +128,7 @@ fn switch_then_prompt(root: &Path, deliver: Delivery) {
         RecordOutcome::Continued,
     );
     assert_eq!(
-        recorder.record_prompt(&prompt("carry on")),
+        recorder.record_prompt(&prompt("carry on"), &MessageId::new("turn-1")),
         RecordOutcome::Continued,
     );
     match deliver {
@@ -190,9 +190,10 @@ fn a_settled_handoff_records_the_delivery_after_the_prompt_that_carried_it() {
                 RECORDED_AT,
                 1,
                 HistoryRecord::Update {
-                    update: Box::new(SessionUpdate::UserMessageChunk(ContentChunk::new(
-                        ContentBlock::Text(TextContent::new("carry on")),
-                    ))),
+                    update: Box::new(SessionUpdate::UserMessageChunk(
+                        ContentChunk::new(ContentBlock::Text(TextContent::new("carry on")))
+                            .message_id(MessageId::new("turn-1")),
+                    )),
                     tool_timing: None,
                 },
             ),
@@ -226,7 +227,7 @@ fn a_recorder_that_stopped_writing_records_no_delivery_it_cannot_prove() {
             reason: "no space left on device".to_string(),
         },
     );
-    degraded.record_prompt(&prompt("carry on"));
+    degraded.record_prompt(&prompt("carry on"), &MessageId::new("turn-1"));
     degraded.record_handoff_delivered(NEW_PROVIDER_SESSION_ID.to_string());
 
     let history = read_session_history(root.path(), SESSION_ID).expect("read history");
@@ -242,7 +243,7 @@ fn settled_lines_reach_the_host_exactly_as_the_file_holds_them() {
     let events = RecordedEvents::default();
     let mut writable =
         recorder_reporting_to(root.path(), 0, &HistoryState::Writable, events.clone());
-    writable.record_prompt(&prompt("hello"));
+    writable.record_prompt(&prompt("hello"), &MessageId::new("turn-1"));
     writable.record_update(&SessionUpdate::AgentMessageChunk(ContentChunk::new(
         ContentBlock::Text(TextContent::new("hi")),
     )));
@@ -259,7 +260,7 @@ fn settled_lines_reach_the_host_exactly_as_the_file_holds_them() {
         },
         events.clone(),
     );
-    stopped.record_prompt(&prompt("lost"));
+    stopped.record_prompt(&prompt("lost"), &MessageId::new("turn-1"));
 
     let history = read_session_history(root.path(), SESSION_ID).expect("read history");
 
@@ -281,7 +282,7 @@ fn a_failed_write_reaches_the_host_as_nothing() {
     let events = RecordedEvents::default();
     let mut recorder =
         recorder_reporting_to(root.path(), 0, &HistoryState::Writable, events.clone());
-    recorder.record_prompt(&prompt("hello"));
+    recorder.record_prompt(&prompt("hello"), &MessageId::new("turn-1"));
     let before_failure = events.settled();
     // Replacing the file with a directory makes the next append fail on every platform; the
     // writer opens the file per append, so no handle keeps the old file alive.
@@ -311,12 +312,12 @@ fn a_failed_write_reaches_the_host_as_nothing() {
 fn an_identified_prompt_stamps_its_message_id_on_every_user_block() {
     let root = TempDir::new().expect("create history root");
     let mut recorder = recorder(root.path(), 0, &HistoryState::Writable);
-    recorder.record_identified_prompt(
+    recorder.record_prompt(
         &[
             ContentBlock::Text(TextContent::new("first")),
             ContentBlock::Text(TextContent::new("second")),
         ],
-        agent_client_protocol_schema::v1::MessageId::new("turn-7"),
+        &MessageId::new("turn-7"),
     );
 
     let history = read_session_history(root.path(), SESSION_ID).expect("read history");
@@ -328,7 +329,7 @@ fn an_identified_prompt_stamps_its_message_id_on_every_user_block() {
             HistoryRecord::Update {
                 update: Box::new(SessionUpdate::UserMessageChunk(
                     ContentChunk::new(ContentBlock::Text(TextContent::new(text)))
-                        .message_id(agent_client_protocol_schema::v1::MessageId::new("turn-7")),
+                        .message_id(MessageId::new("turn-7")),
                 )),
                 tool_timing: None,
             },

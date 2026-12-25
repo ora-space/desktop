@@ -287,6 +287,10 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
             failure
         });
     };
+    actor
+        .host_tools
+        .renew_news(&actor.session.id, &mut request.prompt)
+        .await;
     if let Some(instruction) = attempt_instruction
         && let Some(block) = request.prompt.last_mut()
     {

@@ -53,6 +53,11 @@ information that was never recorded.
 - The runtime records what it chose to keep, not what it sent. A prompt is recorded from the request
   blocks before the agent is called, and the provider's echoed `user_message_chunk` is ignored, so
   context Ora injected never enters the record.
+- Every turn has a number, recorded as the ACP `messageId` of all its user blocks. The renderer sends
+  one with each message, and the runtime makes one up for turns without. A turn on screen is
+  therefore recognized in the record whatever Ora added to it, and a turn that Ora began after a crash
+  is not taken for the end of the one that was interrupted. Older records have no numbers; there the
+  user's own words decide.
 - Streamed updates are recorded before they are forwarded, so a client that disconnects mid-turn
   loses the stream, never the record.
 - Every prompt turn closes with its `stopReason`, which also restores the tool calls that never

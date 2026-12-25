@@ -392,6 +392,7 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
         let mut stream = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                message_id: None,
                 session_id: id.clone(),
                 prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
                     agent_client_protocol_schema::v1::TextContent::new(
@@ -474,6 +475,7 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
         let rejected = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                message_id: None,
                 session_id: id.clone(),
                 prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
                     agent_client_protocol_schema::v1::TextContent::new(
@@ -608,6 +610,7 @@ fn late_script_fence_opens_while_same_checkout_agent_holds_exclusive_recovery() 
         let mut stream = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                message_id: None,
                 session_id: agent.clone(),
                 prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
                     agent_client_protocol_schema::v1::TextContent::new(

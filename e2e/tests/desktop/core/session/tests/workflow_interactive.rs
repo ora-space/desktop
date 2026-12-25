@@ -203,6 +203,7 @@ pub(super) async fn say(backend: &Backend, session_id: &str, text: &str) -> Test
     drain_prompt(backend.sessions().prompt(PromptSessionRequest {
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(text.to_string()))],
+        message_id: None,
         record_prompt: None,
         selected_skills: Vec::new(),
         model: None,
@@ -336,6 +337,7 @@ async fn restart_scenario(refuse_load: bool) -> TestResult {
             prompt: vec![ContentBlock::Text(TextContent::new(format!(
                 "carry on {HOLD_FOR_CANCEL}"
             )))],
+            message_id: None,
             record_prompt: None,
             selected_skills: Vec::new(),
             model: None,
@@ -484,6 +486,7 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
                 prompt: vec![ContentBlock::Text(TextContent::new(
                     "[fail-times:1] carry on",
                 ))],
+                message_id: None,
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: None,
@@ -597,6 +600,7 @@ fn a_stale_loaded_session_returns_the_retry_error_without_a_second_rebuild() -> 
                 prompt: vec![ContentBlock::Text(TextContent::new(
                     "[fail-times:2] carry on",
                 ))],
+                message_id: None,
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: None,
@@ -656,6 +660,7 @@ fn a_load_follower_follows_the_stale_load_retry_to_one_terminal_end() -> TestRes
                 prompt: vec![ContentBlock::Text(TextContent::new(
                     "[fail-times:1] [fail-delay-ms:300] carry on",
                 ))],
+                message_id: None,
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: None,
@@ -798,6 +803,7 @@ fn a_cancelled_first_loaded_prompt_consumes_the_rebuild_retry() -> TestResult {
                 session_id: session_id.clone(),
                 selected_skills: Vec::new(),
                 prompt: vec![ContentBlock::Text(TextContent::new(marker))],
+                message_id: None,
                 record_prompt: Some(vec![ContentBlock::Text(TextContent::new(
                     "first human turn",
                 ))]),
@@ -837,6 +843,7 @@ fn a_cancelled_first_loaded_prompt_consumes_the_rebuild_retry() -> TestResult {
                 prompt: vec![ContentBlock::Text(TextContent::new(
                     "[fail-times:1] second human turn",
                 ))],
+                message_id: None,
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: None,

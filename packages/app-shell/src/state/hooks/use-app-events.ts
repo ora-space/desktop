@@ -9,6 +9,11 @@ import {
   invalidateAllAgentCommands,
 } from "../data/agent-runtime";
 import { invalidateMcpHealth } from "../data/mcp-health";
+import { invalidateRemoteConnections } from "../data/remote-connections";
+import {
+  invalidateAllRemoteOperations,
+  invalidateRemoteOperations,
+} from "../data/remote-operations";
 import { invalidateWorkflowRun } from "../data/workflow-runs";
 import { surfaceScheduledTaskEvent } from "../data/scheduled-task-events";
 import {
@@ -69,9 +74,13 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
             setReady(true);
             // The initial refetch closes the gap between database changes and stream subscription.
             void refetchSessions(queryClient);
-            // Skills may have changed while the stream was down.
-            if (wasDisconnected) void invalidateAllAgentCommands(queryClient);
+            // Skills and SSH connections may have changed while the stream was down.
+            if (wasDisconnected) {
+              void invalidateAllAgentCommands(queryClient);
+              void invalidateRemoteConnections(queryClient);
+            }
             chatStore?.getState().resyncOptions();
+            void invalidateAllRemoteOperations(queryClient);
             wasDisconnected = false;
             // Facts recorded while no subscriber existed (startup recovery of missed
             // occurrences and interrupted runs) live in persistence; surface them once.
@@ -86,6 +95,12 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
             // The event names only the plugin; the health views stay the single source of truth
             // and are re-queried. A probe result is never carried in the event itself.
             void invalidateMcpHealth(queryClient);
+          } else if (event.type === "remote_connection_changed") {
+            void invalidateRemoteConnections(queryClient);
+          } else if (event.type === "remote_operations_changed") {
+            void invalidateRemoteOperations(queryClient, event.session_id);
+          } else if (event.type === "session_turn_started") {
+            void chatStore?.getState().followTurns(event.session_id);
           } else if (event.type === "agent_models_invalidated") {
             void invalidateAgentCommands(queryClient, event.agent_ref);
           } else if (event.type === "workflow_run_invalidated") {

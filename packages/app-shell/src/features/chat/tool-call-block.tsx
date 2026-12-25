@@ -24,6 +24,7 @@ import { DiffView } from "./diff-view";
 import { ContentBlock } from "./content-block";
 import { ChatFileLink } from "./chat-link/chat-file-link";
 import { ChatToolOutputText } from "./chat-link/markdown-overrides";
+import { CallMachine, CallOutcome, CallStatus } from "./remote-call-notes";
 import { useElapsedDuration } from "./elapsed-clock";
 import { formatElapsedDuration } from "../../lib/format";
 
@@ -78,12 +79,16 @@ export function ToolCallBlock({
         </span>
       )}
       {displayTitle === null && <span className="min-w-0 flex-1" />}
-      <ToolStatus
-        status={tool.status}
-        compact={compactStatus}
-        startedAt={tool.startedAt}
-        durationMs={tool.durationMs}
-      />
+      <CallMachine tool={tool} />
+      <CallOutcome tool={tool} />
+      <CallStatus tool={tool}>
+        <ToolStatus
+          status={tool.status}
+          compact={compactStatus}
+          startedAt={tool.startedAt}
+          durationMs={tool.durationMs}
+        />
+      </CallStatus>
       {hasDetails && (
         <IconChevronDown
           className={`size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${open ? "rotate-180" : ""}`}

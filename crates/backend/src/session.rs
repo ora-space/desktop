@@ -4,6 +4,7 @@ use crate::agent_runtime::{AgentRuntimeManager, SessionEventStream};
 use crate::app_event::AppEventPublisher;
 use crate::clock::SystemClock;
 use crate::error::BackendError;
+use crate::remote_agent::RemoteAgents;
 use crate::workflow::run::interactive::WorkflowSessionTurns;
 use ora_application::{GetSessionHandler, ListSessionsHandler, RenameSessionHandler};
 use ora_contracts::*;
@@ -29,6 +30,7 @@ pub struct Sessions {
     list: ListSessionsHandler<SqliteSessionRepository>,
     rename: RenameSessionHandler<SqliteSessionRepository, SystemClock>,
     agent_runtime: Arc<AgentRuntimeManager>,
+    remote_agents: RemoteAgents,
     workflow_turns: WorkflowSessionTurns,
     app_events: AppEventPublisher,
     skill_repository: SqliteSkillRepository,
@@ -42,6 +44,7 @@ impl Sessions {
         skills_root: std::path::PathBuf,
         sessions_root: std::path::PathBuf,
         agent_runtime: Arc<AgentRuntimeManager>,
+        remote_agents: RemoteAgents,
         workflow_turns: WorkflowSessionTurns,
         app_events: AppEventPublisher,
     ) -> Self {
@@ -55,6 +58,7 @@ impl Sessions {
             list: ListSessionsHandler::new(repository.clone()),
             rename: RenameSessionHandler::new(repository, SystemClock),
             agent_runtime,
+            remote_agents,
             workflow_turns,
             app_events,
             skill_repository,
@@ -227,9 +231,13 @@ impl Sessions {
         &self,
         request: DeleteSessionRequest,
     ) -> Result<DeleteSessionResponse, BackendError> {
-        Ok(self
+        let deleted = self
             .agent_runtime
             .delete_session(&request.session_id)
-            .await?)
+            .await?;
+        // Its agent has stopped, so nothing new can begin while this ends its commands.
+        let session = ora_domain::SessionId::new(&deleted.session_id);
+        self.remote_agents.discard_sessions(vec![session]).await;
+        Ok(deleted)
     }
 }
