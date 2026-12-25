@@ -322,7 +322,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         if let SessionUpdate::SessionInfoUpdate(info) = update
             && is_parent_compaction_completed(info)
         {
-            self.forget_announced_skills();
+            self.forget_announcements();
         }
     }
 
@@ -387,7 +387,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         if !self.title_acquisition.accepts_title() {
             return;
         }
-        let title = match SessionTitle::parse(raw_title) {
+        let Some(title) = self
+            .title_acquisition
+            .title_for(raw_title, self.session.title.is_some())
+        else {
+            return;
+        };
+        let title = match SessionTitle::parse(title) {
             Ok(title) => title,
             Err(error) => {
                 ora_warn!(

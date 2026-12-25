@@ -417,10 +417,13 @@ async fn ready_response<H: AgentRuntimeHost>(
                 *saw_output |= produced_output(&update.update);
                 channel.observe_commands(&update.update);
                 actor.observe_session_update(&update.update);
-                let outcome = actor.recorder.record_update(&update.update);
+                let Some(update) = actor.host_tools.calls.merge(update.update) else {
+                    continue;
+                };
+                let outcome = actor.recorder.record_update(&update);
                 actor.settle_record(outcome);
                 let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
-                    update: update.update,
+                    update,
                     tool_timing: None,
                 }));
             }

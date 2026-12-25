@@ -30,6 +30,7 @@ impl AgentRuntimeHost for TestHost {
     type Skills = NoSkillCatalog;
     type Events = RecordedEvents;
     type Directory = FixedDirectory;
+    type Tools = crate::NoHostTools;
 }
 
 /// Reports a fixed set of installed agent plugins, none of which ever starts.
@@ -222,6 +223,7 @@ pub(crate) fn test_runtime(
             reservation: Mutex::new(None),
         },
         session_setup: NoSessionMcp::default(),
+        host_tools: crate::NoHostTools,
         skill_catalog: NoSkillCatalog,
         events: RecordedEvents::default(),
         home_directory: root.to_path_buf(),

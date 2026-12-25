@@ -49,6 +49,7 @@ async function renderFileLink(
       location?: FileNavigationLocation,
     ) => void;
     cwd?: string | null;
+    onServer?: boolean;
   },
 ) {
   const openDiff = options?.openDiff ?? vi.fn();
@@ -68,6 +69,7 @@ async function renderFileLink(
                 options !== undefined && "cwd" in options
                   ? options.cwd
                   : "C:/repo",
+              onServer: options?.onServer,
             }}
           >
             <ChatFileLink source="inline-code" raw={raw}>
@@ -83,6 +85,19 @@ async function renderFileLink(
 }
 
 describe("ChatFileLink", () => {
+  it("offers only the server path for a file on a server", async () => {
+    await renderFileLink("src/main.rs", {
+      platform: desktopPlatform(),
+      cwd: "/data/app",
+      onServer: true,
+    });
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /main\.rs/ }));
+
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["复制路径"]);
+  });
+
   it("opens edited files in Changes and referenced files in Files", async () => {
     const user = userEvent.setup();
     const edited = await renderFileLink("src/main.rs");

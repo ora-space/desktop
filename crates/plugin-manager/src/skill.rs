@@ -25,6 +25,12 @@ pub struct InstalledSkill {
     pub package_root: PathBuf,
 }
 
+/// Returns the root of the plugin that contributes the Skill at [`InstalledSkill::package_root`].
+pub fn contributing_package_root(skill_root: &Path) -> Option<&Path> {
+    let skills = skill_root.parent()?;
+    (skills.file_name()? == SKILL_ASSET_DIRECTORY).then(|| skills.parent())?
+}
+
 /// Validates and parses every Skill shipped by an installed Skill plugin.
 pub(crate) fn validate_skill(
     package_root: &Path,

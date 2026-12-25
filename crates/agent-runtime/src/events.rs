@@ -133,11 +133,14 @@ where
                 *saw_output |= produced_output(&update.update);
                 channel.observe_commands(&update.update);
                 actor.observe_session_update(&update.update);
-                let outcome = actor.recorder.record_update(&update.update);
+                let Some(update) = actor.host_tools.calls.merge(update.update) else {
+                    continue;
+                };
+                let outcome = actor.recorder.record_update(&update);
                 actor.settle_record(outcome);
-                followers.send_update(&update.update, None);
+                followers.send_update(&update, None);
                 let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
-                    update: update.update,
+                    update,
                     tool_timing: None,
                 }));
             }
@@ -187,11 +190,14 @@ pub(super) async fn drain_queued_prompt_events<H: AgentRuntimeHost>(
             SessionEvent::Update(update, _) => {
                 *saw_output |= produced_output(&update.update);
                 actor.observe_session_update(&update.update);
-                let outcome = actor.recorder.record_update(&update.update);
+                let Some(update) = actor.host_tools.calls.merge(update.update) else {
+                    continue;
+                };
+                let outcome = actor.recorder.record_update(&update);
                 actor.settle_record(outcome);
-                followers.send_update(&update.update, None);
+                followers.send_update(&update, None);
                 let _ = events.try_send(Ok(PromptSessionEvent::SessionUpdate {
-                    update: update.update,
+                    update,
                     tool_timing: None,
                 }));
             }

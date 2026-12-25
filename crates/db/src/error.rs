@@ -25,6 +25,8 @@ impl fmt::Display for MigrationDirection {
 pub enum DatabaseError {
     #[error("the workflow that owns this run was deleted")]
     WorkflowRunWorkflowDeleted,
+    #[error("the SSH connection of this project does not exist")]
+    RemoteConnectionMissing,
     #[error("cannot apply the confirmed foreach projection: {0}")]
     ForeachProjection(#[source] Box<DatabaseError>),
     #[error("sqlite error: {0}")]

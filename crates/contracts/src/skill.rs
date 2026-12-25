@@ -16,6 +16,24 @@ pub enum SkillAvailability {
     Unknown,
 }
 
+/// Why a Skill cannot be used for projects on a server. The first reason found is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "skill.ts")]
+pub enum ServerSkillExclusion {
+    /// Its directory holds a link that leads out of it.
+    OutsideLink,
+    /// Its directory holds a broken link, or something else that cannot be copied.
+    UnusableFile,
+    /// Or too many directories.
+    TooManyFiles,
+    TooLarge,
+    /// Its plugin has settings, which stay on this computer.
+    NeedsConfiguration,
+    /// Its directory, or the plugin it belongs to, cannot be looked through now.
+    Unreadable,
+}
+
 /// Identifies whether a Skill is user-owned or supplied by an immutable plugin package.
 ///
 /// A plugin Skill carries its plugin's origin so every list can label namesakes without a second
@@ -144,6 +162,22 @@ pub struct DigestLocalSkillsResponse {
     pub digests: std::collections::BTreeMap<String, String>,
 }
 
+/// Asks which Skills cannot be used for projects on a server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "skill.ts")]
+pub struct ListServerSkillExclusionsRequest {}
+
+/// Returns the reason by Skill id.
+///
+/// A Skill whose files cannot be read has no entry, since nothing is known about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "skill.ts")]
+pub struct ListServerSkillExclusionsResponse {
+    pub exclusions: std::collections::BTreeMap<String, ServerSkillExclusion>,
+}
+
 /// Replaces one skill located by its stable identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -184,6 +218,7 @@ pub struct DeleteSkillResponse {
 /// Exports every TypeScript binding declared in this module into the target directory.
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     SkillAvailability::export(config)?;
+    ServerSkillExclusion::export(config)?;
     SkillSource::export(config)?;
     Skill::export(config)?;
     SkillDetails::export(config)?;
@@ -195,6 +230,8 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     ListSkillsResponse::export(config)?;
     DigestLocalSkillsRequest::export(config)?;
     DigestLocalSkillsResponse::export(config)?;
+    ListServerSkillExclusionsRequest::export(config)?;
+    ListServerSkillExclusionsResponse::export(config)?;
     UpdateSkillRequest::export(config)?;
     UpdateSkillResponse::export(config)?;
     DeleteSkillRequest::export(config)?;

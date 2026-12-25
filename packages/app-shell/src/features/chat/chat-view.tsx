@@ -4,6 +4,7 @@ import { IconLoader2 } from "@tabler/icons-react";
 import type { AgentDiscoveryScope } from "../../state/data/agent-runtime";
 import type { DiscoveredCommands } from "./agent-commands";
 import { Composer } from "./composer";
+import type { SkillExclusions } from "./composer-actions";
 import { LandingHeading } from "./empty-state";
 import { MessageList } from "./message-list";
 import type { ConversationNavigationPresentation } from "./conversation-navigator";
@@ -65,6 +66,10 @@ interface ChatViewProps {
    * built here so the chat pane stays unaware of workspace entities.
    */
   contextBar?: ReactNode;
+  /** One line below the heading of an empty chat, about where the work happens. */
+  landingHint?: string;
+  /** Shown right above the composer, at the end of the line that opens the session information. */
+  composerStatus?: ReactNode;
   /** Actions overlaid at the lower-right of the composer slot so the composer stays centered. */
   composerActions?: ReactNode;
   /**
@@ -72,6 +77,10 @@ interface ChatViewProps {
    * current-step surface own its contents, so ordinary chat stays unaware of workspace entities.
    */
   trailing?: ReactNode;
+  /** An operation whose card is to be shown; each request counts once. */
+  locatedOperation?: { operationId: string; request: number } | null;
+  /** Optional content at the end of the transcript that scrolls with it. */
+  transcriptFooter?: ReactNode;
   /** Optional placement and visibility threshold for the shared conversation navigator. */
   conversationNavigation?: ConversationNavigationPresentation;
   /**
@@ -87,6 +96,7 @@ interface ChatViewProps {
    */
   sendDisabledHint?: string;
   skills?: Skill[];
+  skillExclusions?: SkillExclusions;
   roles?: Agent[];
   /** `null`, also when omitted, while the Agent has not reported its commands. */
   availableCommands?: acp.AvailableCommand[] | null;
@@ -133,12 +143,17 @@ export function ChatView({
   onStop,
   onRespondToPermission,
   contextBar,
+  landingHint,
+  composerStatus,
   composerActions,
   trailing,
+  transcriptFooter,
+  locatedOperation,
   conversationNavigation,
   disabledHint,
   sendDisabledHint,
   skills = [],
+  skillExclusions,
   roles = [],
   availableCommands = null,
   discoveredCommands,
@@ -206,6 +221,14 @@ export function ChatView({
         <div className="mt-auto w-full px-3 pt-10 sm:px-6">
           <div className="mx-auto w-full max-w-[760px]">
             <LandingHeading />
+            {landingHint !== undefined && (
+              <p
+                data-selectable
+                className="-mt-4 mb-6 text-xs break-words text-muted-foreground"
+              >
+                {landingHint}
+              </p>
+            )}
           </div>
         </div>
       ) : turns.length === 0 && isLoading ? (
@@ -227,6 +250,8 @@ export function ChatView({
           workspaceId={workspaceId}
           availableCommands={availableCommands ?? NO_COMMANDS}
           conversationNavigation={conversationNavigation}
+          located={locatedOperation}
+          footer={transcriptFooter}
         />
       )}
 
@@ -262,7 +287,14 @@ export function ChatView({
               {error}
             </p>
           )}
-          <SessionInformation key={sessionId ?? "new"} sessionId={sessionId} />
+          {/* Too narrow for both, the line wraps and the status keeps the place at the composer. */}
+          <div className="flex flex-wrap items-center">
+            <SessionInformation
+              key={sessionId ?? "new"}
+              sessionId={sessionId}
+            />
+            {composerStatus && <div className="ml-auto">{composerStatus}</div>}
+          </div>
           {pendingPermissions.map((request) => (
             <section
               key={request.permissionRequestId}
@@ -337,6 +369,7 @@ export function ChatView({
                   discoveryScope={discoveryScope}
                   sendDisabledHint={sendDisabledHint}
                   skills={skills}
+                  skillExclusions={skillExclusions}
                   roles={roles}
                   availableCommands={availableCommands}
                   discoveredCommands={discoveredCommands}

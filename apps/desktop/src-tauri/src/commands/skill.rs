@@ -31,6 +31,13 @@ backend_command!(
     "Digests the content of local skills through the shared Backend."
 );
 backend_command!(
+    list_server_skill_exclusions,
+    ListServerSkillExclusionsRequest,
+    ListServerSkillExclusionsResponse,
+    skills.server_exclusions,
+    "Lists the skills that cannot be used on servers through the shared Backend."
+);
+backend_command!(
     update_skill,
     UpdateSkillRequest,
     UpdateSkillResponse,

@@ -147,6 +147,10 @@ into any Workspace:
   its package is broken, the whole message is refused with `selected_skill_unavailable` and returns
   to the composer; Ora never falls back to a namesake. A hand-typed `$name` carries no pick and is
   sent as plain text.
+- For a project on a server the catalog holds ids, names and descriptions but no local path, and
+  changes are found by id. The Agent loads a Skill by its id with a tool, and the readable roots below
+  are not passed. A Skill picked from the `/` menu likewise goes as its id with the name of the tool.
+  See [Tools for projects on a server](remote-tools.md#skills).
 - When an agent advertises `sessionCapabilities.additionalDirectories`, `session/new` and
   `session/load` also pass the two readable storage roots plus `_meta["ora/skillDirectories"]`.
 - A workflow Agent node's Skill bindings freeze only `{ node_id, skill_id, invocation_name }` and

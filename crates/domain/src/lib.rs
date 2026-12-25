@@ -10,6 +10,10 @@ mod plugin_namespace;
 mod plugin_origin;
 mod project;
 mod prompt_inactivity_policy;
+mod remote_connection;
+mod remote_missed_call;
+mod remote_operation;
+mod remote_path;
 mod scheduled_artifact;
 mod scheduled_run;
 mod scheduled_task;
@@ -34,9 +38,9 @@ pub use git_cleanup::{
     truncate_cleanup_error,
 };
 pub use ids::{
-    AgentDefinitionId, GitCleanupJobId, ProjectId, ScheduledRunId, ScheduledTaskId, SessionId,
-    SkillId, TaskId, WorkflowId, WorkflowNodeRunId, WorkflowRunId, WorkflowScopeId,
-    WorkflowSnapshotId, WorkspaceId, WorktreeProvisioningLeaseId,
+    AgentDefinitionId, GitCleanupJobId, ProjectId, RemoteConnectionId, RemoteOperationId,
+    ScheduledRunId, ScheduledTaskId, SessionId, SkillId, TaskId, WorkflowId, WorkflowNodeRunId,
+    WorkflowRunId, WorkflowScopeId, WorkflowSnapshotId, WorkspaceId, WorktreeProvisioningLeaseId,
 };
 pub use namespace::Namespace;
 pub use plugin_id::{PluginId, PluginIdError, PluginIdSegment};
@@ -46,6 +50,15 @@ pub use plugin_origin::{
 };
 pub use project::Project;
 pub use prompt_inactivity_policy::PromptInactivityPolicy;
+pub use remote_connection::{
+    RemoteAddress, RemoteConnection, RemoteConnectionDependent, RemoteCredential, RemoteHostKey,
+    RemoteLogin,
+};
+pub use remote_missed_call::RemoteMissedCall;
+pub use remote_operation::{
+    RemoteOperation, RemoteOperationKind, RemoteOperationPhase, RemoteStop, RemoteStopRequester,
+};
+pub use remote_path::{RemotePath, RemotePathError};
 pub use scheduled_artifact::{
     MAX_SCHEDULED_ARTIFACT_BYTES, MAX_SCHEDULED_ARTIFACT_RUNS_PER_TASK,
     MAX_SCHEDULED_ARTIFACT_TOTAL_BYTES, MAX_SCHEDULED_ARTIFACTS_PER_RUN,

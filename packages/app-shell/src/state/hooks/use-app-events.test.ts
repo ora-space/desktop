@@ -13,6 +13,8 @@ import {
   renderHookWithClient,
 } from "../../test/hook-harness";
 import { sessionKeys } from "../data/sessions";
+import { remoteConnectionKeys } from "../data/remote-connections";
+import { remoteOperationKeys } from "../data/remote-operations";
 import { pluginKeys } from "../data/plugins";
 import { agentRuntimeKeys } from "../data/agent-runtime";
 import { mcpHealthKeys } from "../data/mcp-health";
@@ -258,6 +260,36 @@ describe("useAppEvents", () => {
     unmount();
   });
 
+  it("reads the SSH connections again when the host announces a change", async () => {
+    const client = createTestClient({
+      watchAppEvents: async function* (
+        _request,
+        options,
+      ): AsyncGenerator<AppEvent> {
+        yield { type: "ready" };
+        yield { type: "remote_connection_changed", connection_id: "c1" };
+        await new Promise<void>((resolve) =>
+          options?.signal?.addEventListener("abort", () => resolve(), {
+            once: true,
+          }),
+        );
+      },
+    });
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const { unmount } = renderHookWithClient(
+      () => useAppEvents(client),
+      client,
+      queryClient,
+    );
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: remoteConnectionKeys.all,
+      }),
+    );
+    unmount();
+  });
+
   it("re-queries the run detail and lists for run invalidation events", async () => {
     const clientHandlers: TestHandlers = {};
     const client = createTestClient(clientHandlers);
@@ -423,5 +455,35 @@ describe("useAppEvents", () => {
 
     unmount();
     vi.restoreAllMocks();
+  });
+
+  it("reads operations again and follows the turns that Ora begins", async () => {
+    const client = createTestClient({
+      watchAppEvents: async function* (_request, options) {
+        yield { type: "ready" };
+        yield { type: "remote_operations_changed", session_id: "session-1" };
+        yield { type: "session_turn_started", session_id: "session-2" };
+        await new Promise<void>((resolve) =>
+          options?.signal?.addEventListener("abort", () => resolve()),
+        );
+      },
+    });
+    const chatStore = createChatStore(client.session);
+    const followTurns = vi.fn(async () => undefined);
+    chatStore.setState({ followTurns });
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const { unmount } = renderHookWithClient(
+      () => useAppEvents(client, chatStore),
+      client,
+      queryClient,
+    );
+    await waitFor(() =>
+      expect(followTurns).toHaveBeenCalledExactlyOnceWith("session-2"),
+    );
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: remoteOperationKeys.session("session-1"),
+    });
+    unmount();
   });
 });

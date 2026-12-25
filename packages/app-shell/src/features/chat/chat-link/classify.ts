@@ -32,6 +32,8 @@ export interface ClassifyChatCandidateInput {
   index: SessionArtifactIndex;
   hasNavigation: boolean;
   cwd?: string | null;
+  /** The project is on a server: `cwd` is a directory there and its paths are case-sensitive. */
+  onServer?: boolean;
 }
 
 interface PathCollectionLookup {
@@ -112,6 +114,7 @@ function uniqueBasenameHit(
   candidate: string,
   index: SessionArtifactIndex,
   cwd?: string | null,
+  matchCase = false,
 ): string | null {
   const target = normalizeDiffPath(displayPath(candidate)).toLowerCase();
   if (target.includes("/") || target === "") return null;
@@ -130,7 +133,7 @@ function uniqueBasenameHit(
   if (hits.length <= 1) return hits[0] ?? null;
 
   const relativeRoots = hits.filter((hit) => {
-    const relative = toNavigationPath(hit, cwd);
+    const relative = toNavigationPath(hit, cwd, matchCase);
     return relative !== null && relative.toLowerCase() === target;
   });
   if (relativeRoots.length === 1) return relativeRoots[0]!;
@@ -171,13 +174,14 @@ function parentDir(path: string): string {
 export function toNavigationPath(
   storedPath: string,
   cwd: string | null | undefined,
+  matchCase = false,
 ): string | null {
   const normalized = normalizeDiffPath(displayPath(storedPath));
   if (normalized.split("/").includes("..")) return null;
   if (cwd !== null && cwd !== undefined && cwd !== "") {
     const stripped =
-      stripTaskCwdPrefix(storedPath, cwd) ??
-      stripTaskCwdPrefix(normalized, cwd);
+      stripTaskCwdPrefix(storedPath, cwd, matchCase) ??
+      stripTaskCwdPrefix(normalized, cwd, matchCase);
     if (
       stripped !== null &&
       stripped !== "" &&
@@ -256,7 +260,7 @@ function classifyFileCandidate(
   const fileHit = normalized.includes("/")
     ? (matchIndexPath(path, input.index.edited) ??
       matchIndexPath(path, input.index.referenced))
-    : uniqueBasenameHit(path, input.index, input.cwd);
+    : uniqueBasenameHit(path, input.index, input.cwd, input.onServer);
   if (fileHit !== null) {
     const fileKey = normalizeDiffPath(displayPath(fileHit))
       .replace(/\/+$/, "")
@@ -333,10 +337,10 @@ function navigationClassification(
     kind === "directory" &&
     input.cwd !== null &&
     input.cwd !== undefined &&
-    stripTaskCwdPrefix(storedPath, input.cwd) === "";
+    stripTaskCwdPrefix(storedPath, input.cwd, input.onServer) === "";
   const navigationPath = rootDirectory
     ? ""
-    : toNavigationPath(storedPath, input.cwd);
+    : toNavigationPath(storedPath, input.cwd, input.onServer);
   if (navigationPath === null) return { kind: "none" };
   return {
     kind,

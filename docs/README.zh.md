@@ -34,8 +34,10 @@
 **Workspace**
 
 - [任务与 worktree](workspaces/tasks-and-worktrees.zh.md)：Workspace、创建任务、checkout 解析、持久的 Git 清理
+- [服务器上的项目](workspaces/remote-projects.zh.md)：SSH 项目的操作在哪里进行，Agent 在哪里运行
 - [Workspace 文件](workspaces/workspace-files.zh.md)：浏览、搜索、文件操作、监听、查看器
 - [Workspace 评审](workspaces/workspace-review.zh.md)：diff、暂存、提交与推送、评审刷新
+- [SSH 连接](workspaces/ssh-connections.zh.md)：登录服务器、保存的凭据、连接状态、内嵌的程序
 - [Gitlancer](workspaces/gitlancer.zh.md)：带类型的 Git CLI 运行时
 
 **Agent**
@@ -44,6 +46,7 @@
 - [会话历史](agents/session-history.zh.md)：记录、切换 Agent、降级的历史、删除
 - [本地会话](agents/native-sessions.zh.md)：只读查看 Claude Code、OpenCode 与 Pi Agent 自身存储里的会话
 - [Session MCP](agents/session-mcp.zh.md)：选择、投递、实时刷新、Host MCP 健康状态
+- [服务器项目的工具](agents/remote-tools.zh.md)：本机的 Agent 怎样在服务器上工作
 - [Agent 定义与 Skill](agents/agents-and-skills.zh.md)：角色、Skill 目录、包、导入与会话交付
 - [Skill 插件配置](agents/skill-configuration.zh.md)：公开与敏感字段、启动环境快照、重启生效和安全边界
 

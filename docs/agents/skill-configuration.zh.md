@@ -52,6 +52,6 @@ if token is None:
 
 每个 Agent 都能读取整份 Desktop 快照，**不提供工作区或 Skill 级凭据隔离**。Agent 和脚本可以自行读取并输出环境值，脱敏不能阻止恶意脚本泄漏。重置或卸载后，已有进程终止前仍持有旧快照；需要立即撤销时，应在外部服务吊销凭据。
 
-本契约仅覆盖 Desktop 安装的 Skill 插件，不覆盖普通导入 Skill、Cloud 或远程执行。声明 `secret` 的包要求宿主支持此字段，旧版本的严格解析器可能拒绝新包。
+本契约仅覆盖 Desktop 安装的 Skill 插件，不覆盖普通导入 Skill、Cloud 或远程执行。声明了配置的插件，它的 Skill 不能用于[服务器上的项目](remote-tools.zh.md#skill)。声明 `secret` 的包要求宿主支持此字段，旧版本的严格解析器可能拒绝新包。
 
 安全承诺只覆盖宿主自己的交付路径；脚本自行输出的值会进入 ACP 消息、插件日志、debug TRACE 日志和会话 JSONL。

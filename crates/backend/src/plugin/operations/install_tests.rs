@@ -88,6 +88,10 @@ fn test_plugin_api(root: &Path, pool: &RepositoryPool) -> Plugins {
             skills_root: root.join("atoms").join("skills"),
             skill_revision: Default::default(),
             relative_path_base: root.to_path_buf(),
+            agent_directories: crate::workspace::AgentDirectories::new(
+                root.join("remote-agent-directories"),
+            ),
+            remote_agents: crate::remote_agent::RemoteAgents::unattached(pool.clone()),
             sessions_root: root.join("sessions"),
             scheduler: Scheduler::new(chrono_tz::Asia::Shanghai),
             app_events: events.publisher(),
@@ -391,6 +395,10 @@ fn pack_test_plugins(root: &Path, pool: &RepositoryPool) -> (Plugins, Arc<Plugin
             skills_root: root.join("atoms").join("skills"),
             skill_revision: Default::default(),
             relative_path_base: root.to_path_buf(),
+            agent_directories: crate::workspace::AgentDirectories::new(
+                root.join("remote-agent-directories"),
+            ),
+            remote_agents: crate::remote_agent::RemoteAgents::unattached(pool.clone()),
             sessions_root: root.join("sessions"),
             scheduler: Scheduler::new(chrono_tz::Asia::Shanghai),
             app_events: events.publisher(),

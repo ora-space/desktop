@@ -631,6 +631,7 @@ mod tests {
         record_prompt: Option<Vec<ContentBlock>>,
     ) -> PromptSessionRequest {
         PromptSessionRequest {
+            message_id: None,
             session_id: "session-1".to_string(),
             prompt,
             model: None,

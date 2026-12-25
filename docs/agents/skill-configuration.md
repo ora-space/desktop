@@ -52,6 +52,6 @@ Configuration remains in host `store.json`; this feature does not add encryption
 
 Every Agent receives the desktop-wide snapshot. This is **not** per-workspace or per-Skill secret isolation. Agents and scripts can read and print environment values; redaction does not prevent malicious scripts from leaking them. After reset or uninstall, existing processes retain the old snapshot until terminated. Revoke credentials at the external service when immediate revocation is required.
 
-This contract covers Desktop-installed Skill plugins only, not ordinary imported Skills, Cloud or remote execution. Packages declaring `secret` require a host version supporting the field; older strict parsers may reject them.
+This contract covers Desktop-installed Skill plugins only, not ordinary imported Skills, Cloud or remote execution. Skills of a plugin that declares settings cannot be used in [projects on a server](remote-tools.md#skills). Packages declaring `secret` require a host version supporting the field; older strict parsers may reject them.
 
 The safety promise covers only the host delivery path. Values printed by scripts enter ACP messages, plugin logs, debug TRACE logs and session JSONL.

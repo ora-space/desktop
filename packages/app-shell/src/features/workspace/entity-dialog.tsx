@@ -1,4 +1,10 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { IconFolderOpen, IconSearch } from "@tabler/icons-react";
 import { usePlatform, type PathSelectionKind } from "../../platform";
 import {
@@ -102,6 +108,8 @@ interface EntityDialogProps {
   /** In-flight label; create flows pass a creating verb instead of "Saving…". */
   pendingLabel?: string;
   fields: EntityField[];
+  /** Rendered above the fields, for a choice that leads to a different form. */
+  header?: ReactNode;
   /**
    * Set when the entity cannot be created at all (the description says why), so the form
    * offers no submit that is certain to fail.
@@ -119,6 +127,7 @@ export function EntityDialog({
   submitLabel,
   pendingLabel,
   fields,
+  header,
   submitBlocked = false,
   onOpenChange,
   onSubmit,
@@ -230,6 +239,7 @@ export function EntityDialog({
               <DialogDescription>{description}</DialogDescription>
             )}
           </DialogHeader>
+          {header}
           <div className="grid gap-3">
             {fields.map((field) => (
               <div key={field.name} className="grid gap-1.5">

@@ -12,6 +12,7 @@ import type { ChatTurn } from "@ora/chat";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
 import { ConversationPreviewMarkdown } from "./conversation-preview-markdown";
 import type { ConversationAnchor } from "./conversation-navigation";
+import { isWrittenByUser } from "./latest-operations";
 
 export interface ConversationNavigationPresentation {
   /** Positions the rail against either the browser viewport or its nearest relative container. */
@@ -483,15 +484,16 @@ function conversationAnchors(
       summary: userSummary,
       role: "user",
     };
+    const userAnchors = isWrittenByUser(turn) ? [userAnchor] : [];
     if (turn.items.length === 0 && turn.status === "streaming")
-      return [userAnchor];
+      return userAnchors;
     const assistantPreview = responsePreview(turn, t("chat.assistantReplied"));
     const assistantSummary = summarizeMessage(
       assistantPreview,
       t("chat.assistantReplied"),
     );
     return [
-      userAnchor,
+      ...userAnchors,
       {
         id: `${turn.id}:response`,
         label: t("chat.responseAnchorLabel", { index: number }),

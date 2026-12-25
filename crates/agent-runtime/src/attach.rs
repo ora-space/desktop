@@ -9,7 +9,7 @@ use super::handoff::HandoffDebt;
 use super::routing::{SessionChannel, SessionControl, SessionEvent};
 use super::start::{
     PendingProviderSession, ProviderSessionRelease, apply_model_intent, create_provider_session,
-    record_session_mcp_boundary, supported_host_mcp_servers,
+    record_session_mcp_boundary,
 };
 use super::support::{agent_timed_out, map_acp_error, protocol_violation, session_event_overflow};
 use super::{RuntimeActor, session_setup_window};
@@ -246,10 +246,17 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     ) -> Result<(), RuntimeError> {
         let client = channel.connection.client.clone();
         let agent_session_id = self.provider_session_id().to_string();
-        let host_servers = supported_host_mcp_servers(
+        let served = crate::host_tools::session_servers::<H>(
             self.session_mcp.host_mcp_servers(),
+            &self.host_tools.tools,
+            &self.session.id,
+            &self.session.workspace_id,
             channel.connection.http_mcp_supported,
-        );
+            crate::host_tools::Delivery::NewAgent,
+        )
+        .await?;
+        channel.tool_access = served.access;
+        let host_servers = served.servers;
         let redactable = crate::mcp_resolver::redactable_mcp_values(snapshot, &host_servers);
         // The plugin id is the supervised identity, not a re-lookup, so a value is never delivered
         // without a registration (ADR D2).
@@ -276,7 +283,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             AcpLoadSessionRequest::new(AcpSessionId::new(agent_session_id.clone()), &self.cwd)
                 .mcp_servers(servers),
             channel.connection.additional_directories_supported,
-            self.skill_catalog.extra_read_roots(),
+            self.skill_catalog
+                .extra_read_roots(&self.session.workspace_id),
             &skill_entries,
         );
         record_session_mcp_boundary(
@@ -333,7 +341,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         }
                         let response = pending.finish(response).map_err(map_acp_error)?;
                         ora_debug!(session_id = %self.session.id, "session/load completed");
-                        self.forget_announced_skills();
+                        self.forget_announcements();
                         self.channel = Some(channel);
                         if let Some(config_options) = response.config_options {
                             self.adopt_config_options(config_options);
@@ -377,6 +385,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         } = create_provider_session(
             &self.connections,
             &self.session_mcp,
+            &self.host_tools.tools,
             &self.skill_catalog,
             &self.session.id,
             &self.session.workspace_id,
@@ -390,7 +399,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             agent_session_id,
             "provider session rebuilt under the same agent",
         );
-        self.forget_announced_skills();
+        self.forget_announcements();
         self.rebuilt_binding = Some(RebuiltBinding {
             agent_session_id,
             release,

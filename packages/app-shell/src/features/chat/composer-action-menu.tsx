@@ -6,12 +6,14 @@ import type {
 } from "react";
 import { useMemo, useRef } from "react";
 import {
+  IconDeviceLaptop,
   IconInfoCircle,
   IconLoader2,
   IconPhoto,
   IconPaperclip,
   IconPlug,
   IconRobot,
+  IconServer,
   IconSparkles,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
@@ -23,6 +25,7 @@ import { usePluginSourceName } from "../../state/hooks/use-installed-plugins";
 import {
   COLLAPSED_ACTION_GROUP_SIZE,
   COMPOSER_ACTION_GROUPS,
+  isExcludedAction,
   visibleComposerActions,
   type ComposerAction,
   type ComposerActionGroup,
@@ -41,9 +44,11 @@ interface ComposerActionMenuProps {
   /** When set, the palette shows a status row instead of (or above) empty groups. */
   status?: "ready" | "loading" | "empty" | "error";
   statusMessage?: string;
-  /** Explains what the list cannot show yet; stays above the scrolling options. */
-  notice?: string;
+  /** Explain what the list does not show; stay above the scrolling options. */
+  notices?: readonly string[];
   truncated?: boolean;
+  /** The project is on a server: tells what is used there from what is used on this computer. */
+  tellsMachines?: boolean;
   /** Tighter @ file picker: shorter list, single-line rows, no group header. */
   filesPalette?: boolean;
   /** When true, file rows stay visible but cannot be committed (debounce / fetch). */
@@ -62,8 +67,9 @@ export function ComposerActionMenu({
   onSelect,
   status = "ready",
   statusMessage,
-  notice,
+  notices = [],
   truncated = false,
+  tellsMachines = false,
   filesPalette = false,
   selectionLocked = false,
 }: ComposerActionMenuProps) {
@@ -113,11 +119,14 @@ export function ComposerActionMenu({
           : "absolute bottom-[calc(100%+8px)] left-2 z-40 w-[min(324px,calc(100vw-32px))] overflow-hidden rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-[0_12px_32px_rgba(0,0,0,0.16),0_2px_8px_rgba(0,0,0,0.08)] ring-1 ring-foreground/5 dark:shadow-[0_16px_40px_rgba(0,0,0,0.45)]"
       }
     >
-      {notice !== undefined && (
+      {notices.map((notice, index) => (
         <p
+          key={notice}
           role="status"
           className={`flex items-start gap-1.5 px-2 py-1.5 text-[12px] text-muted-foreground ${
-            actions.length > 0 ? "mb-1 border-b border-border/60" : ""
+            actions.length > 0 && index === notices.length - 1
+              ? "mb-1 border-b border-border/60"
+              : ""
           }`}
         >
           <IconInfoCircle
@@ -126,7 +135,7 @@ export function ComposerActionMenu({
           />
           {notice}
         </p>
-      )}
+      ))}
       <div
         ref={listRef}
         onScroll={syncHighlightUnderPointer}
@@ -177,15 +186,18 @@ export function ComposerActionMenu({
               {!hideFilesHeader && (
                 <p
                   id={`${id}-${group}`}
-                  className="flex h-7 items-center px-2 text-[11px] font-medium text-muted-foreground"
+                  className="flex h-7 items-center gap-2 px-2 text-[11px] font-medium text-muted-foreground"
                 >
                   {t(`chat.actionMenu.${group}`)}
+                  {tellsMachines && <GroupMachine group={group} />}
                 </p>
               )}
               {visibleGroupActions.map((action) => {
                 const index = indexById.get(action.id) ?? -1;
                 if (index < 0) return null;
-                const rowLocked = selectionLocked && action.group === "files";
+                const rowLocked =
+                  (selectionLocked && action.group === "files") ||
+                  isExcludedAction(action);
                 return (
                   <ActionOption
                     key={action.id}
@@ -252,6 +264,24 @@ export function ComposerActionMenu({
         )}
       </div>
     </div>
+  );
+}
+
+/** Where the entries of a group do their work, if they do any. */
+function GroupMachine({ group }: { group: ComposerActionGroup }) {
+  const { t } = useTranslation();
+  if (group !== "skills" && group !== "commands") return null;
+  const isOnServer = group === "skills";
+  const Icon = isOnServer ? IconServer : IconDeviceLaptop;
+  return (
+    <span className="ml-auto inline-flex items-center gap-1 font-normal">
+      <Icon className="size-3 shrink-0" aria-hidden="true" />
+      {t(
+        isOnServer
+          ? "chat.actionMenu.runsOnServer"
+          : "chat.actionMenu.runsLocally",
+      )}
+    </span>
   );
 }
 
@@ -343,6 +373,11 @@ function ActionOption({
 
   if (action.group === "skills") {
     const origin = skillOriginDisplay(action.skill.source, pluginSourceName);
+    const exclusion =
+      action.exclusion &&
+      t("chat.actionMenu.skillExcluded", {
+        reason: t(`chat.serverSkillExclusion.${action.exclusion}`),
+      });
     return (
       <Tooltip>
         {/* The trigger is the option button itself: it tracks its own id, so an id set on a rendered
@@ -352,10 +387,14 @@ function ActionOption({
           // The row keeps the Skill's name as its option name; its source and purpose only
           // describe it, so namesakes are told apart without renaming either of them.
           aria-label={action.label}
-          aria-description={[itemOriginText(origin, t), action.description]
+          aria-description={[
+            exclusion,
+            itemOriginText(origin, t),
+            action.description,
+          ]
             .filter(Boolean)
             .join(" · ")}
-          className="group flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none transition-colors duration-150 hover:bg-accent aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="group flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none transition-colors duration-150 hover:bg-accent aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-default aria-disabled:opacity-65"
         >
           {actionIcon(action)}
           {/* The name gets the whole first line: a source beside it used to cut it short. */}
@@ -363,10 +402,16 @@ function ActionOption({
             <span className="block truncate text-[13px] leading-tight">
               {action.label}
             </span>
-            <OriginLabel
-              {...origin}
-              className="mt-0.5 text-[11px] leading-tight text-muted-foreground group-aria-selected:text-accent-foreground/70"
-            />
+            {exclusion === undefined ? (
+              <OriginLabel
+                {...origin}
+                className="mt-0.5 text-[11px] leading-tight text-muted-foreground group-aria-selected:text-accent-foreground/70"
+              />
+            ) : (
+              <span className="mt-0.5 block text-[11px] leading-tight text-muted-foreground group-aria-selected:text-accent-foreground/70">
+                {exclusion}
+              </span>
+            )}
           </span>
         </TooltipTrigger>
         {/* Beside the menu, so reading one Skill never covers the rows next to it. */}

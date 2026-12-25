@@ -24,6 +24,11 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Unary {
+        operation: "listServerSkillExclusions",
+        handler: "commands::skill::list_server_skill_exclusions",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "updateSkill",
         handler: "commands::skill::update_skill",
         permission: Permission::MainWebview,

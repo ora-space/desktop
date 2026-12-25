@@ -705,3 +705,48 @@ fn only_an_unretried_turn_can_imply_success_for_an_open_parent_tool() {
         );
     }
 }
+
+/// The end of a call that was kept open is recorded where the call began, without a duration that
+/// nobody measured.
+#[test]
+fn records_the_end_of_a_call_that_outlives_its_turn() {
+    let mut assembler = HistoryAssembler::new(0);
+    for id in ["kept", "other"] {
+        assembler.push_timed_update(
+            &SessionUpdate::ToolCall(ToolCall::new(id, "Load").status(ToolCallStatus::InProgress)),
+            ToolCallTiming {
+                started_at: "2026-09-11T10:00:00+08:00".to_string(),
+                duration_ms: None,
+            },
+        );
+    }
+    assembler.outlive_turn(&"kept".into());
+    let ended = assembler.end_turn(StopReason::EndTurn, None, None);
+    let status = |records: &[AssembledRecord], position: usize| {
+        let HistoryRecord::Update { update, .. } = &records[position].record else {
+            panic!("expected an update record");
+        };
+        let SessionUpdate::ToolCall(call) = update.as_ref() else {
+            panic!("expected a tool call");
+        };
+        call.status
+    };
+    assert_eq!(
+        (status(&ended, 0), status(&ended, 1)),
+        (ToolCallStatus::InProgress, ToolCallStatus::Completed)
+    );
+
+    let end = |id: &str| {
+        ToolCallUpdate::new(
+            id.to_string(),
+            ToolCallUpdateFields::new().status(ToolCallStatus::Failed),
+        )
+    };
+    assert_eq!(assembler.push_late_update(&end("other")), Vec::new());
+    let late = assembler.push_late_update(&end("kept"));
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0].seq, ended[0].seq);
+    assert_eq!(status(&late, 0), ToolCallStatus::Failed);
+    // It is over now.
+    assert_eq!(assembler.push_late_update(&end("kept")), Vec::new());
+}

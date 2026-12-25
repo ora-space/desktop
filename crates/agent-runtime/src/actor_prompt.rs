@@ -11,7 +11,7 @@ use super::session_followers::{FollowerOutput, SessionFollowers};
 use super::title_acquisition::PollAttempt;
 use super::tool_timing::ToolTimings;
 use super::*;
-use crate::attach::{LoadRestoration, RebuiltBindingCommit};
+use crate::attach::LoadRestoration;
 use crate::config_changes::TurnChannelEnd;
 use crate::host::SkillCatalogSource;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
@@ -44,6 +44,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             end_report.record(PromptEndCause::StreamDropped);
             return;
         }
+        let _turn = self
+            .host_tools
+            .begin_turn(&self.session.id, record_prompt.origin, &end_report);
         self.run_prompt_attempt(
             operation_id,
             turn_id,
@@ -54,7 +57,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             events,
             PromptAttempt::initial(),
         )
-        .await
+        .await;
+        self.host_tools.calls.end_turn();
     }
 
     /// Runs one prompt attempt; a stale restored session can rebuild and call this again once.
@@ -163,14 +167,24 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             Some(prompt) => prompt,
             None => prompt_for_agent(self, &prompt),
         };
-        let recorded = record_prompt.blocks.as_deref().unwrap_or(&prompt);
+        // Asked before the news: a new context has to hear again what an earlier one knew.
+        let introduction = self.host_tools.introduction(&self.session.id).await;
+        let news = self.host_tools.news(&self.session.id).await;
+        if prompt.is_empty() && news.is_none() {
+            end_report.record(PromptEndCause::Unknown);
+            let _ = events.try_send(Err(crate::support::nothing_to_send()));
+            self.channel = Some(channel);
+            followers.finish(StopReason::Cancelled);
+            return;
+        }
+        let mut recorded = record_prompt.blocks.as_ref().unwrap_or(&prompt).clone();
+        recorded.extend(news.iter().flat_map(|news| news.recorded.clone()));
         let stopped_recording = if attempt.skip_record {
             false
         } else {
-            let outcome = match record_prompt.message_id.clone() {
-                Some(message_id) => self.recorder.record_identified_prompt(recorded, message_id),
-                None => self.recorder.record_prompt(recorded),
-            };
+            let outcome = self
+                .recorder
+                .record_prompt(&recorded, &record_prompt.message_id);
             let stopped = matches!(outcome, RecordOutcome::JustFailed { .. });
             self.settle_record(outcome);
             stopped
@@ -190,45 +204,27 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             self.finish_unsent_prompt(channel, &end_report, &events, &mut followers);
             return;
         }
-        let (blocks, catalog_commit) = match self
-            .skill_catalog
-            .skill_catalog(&self.session.workspace_id)
-        {
-            Ok(current_skills) => {
-                let skill_injection = crate::skill_catalog::prepare_skill_catalog_injection(
-                    self.announced_skills.as_ref(),
-                    &current_skills,
-                );
-                let blocks = crate::skill_catalog::quote_handoff_skill_mentions(
-                    blocks,
-                    &current_skills.entries,
-                    prefix_len,
-                );
-                let blocks = match &skill_injection {
-                    Some(injection) => crate::skill_catalog::insert_catalog_block(
-                        blocks,
-                        injection.block_text.clone(),
-                        prefix_len,
-                    ),
-                    None => blocks,
-                };
-                (blocks, Some(skill_injection))
-            }
-            Err(error) => {
-                ora_warn!(
-                    session_id = %self.session.id,
-                    workspace_id = %self.session.workspace_id,
-                    error = %error,
-                    "failed to read skill catalog for prompt; skipping catalog injection for this turn",
-                );
-                (blocks, None)
-            }
-        };
+        if !attempt.skip_record {
+            self.show_news(
+                news.as_ref(),
+                &record_prompt.message_id,
+                &channel,
+                &mut followers,
+                &events,
+            );
+        }
+        let (blocks, catalog_commit) =
+            self.complete_message(blocks, prefix_len, introduction, news.map(|news| news.text));
         let agent_session_id = self.provider_session_id().to_string();
         let mut request = PromptRequest::new(agent_session_id.clone(), blocks);
         if let Some(instruction) = &record_prompt.attempt_instruction {
             request.prompt.push(instruction());
         }
+        self.title_acquisition.note_message(
+            &request.prompt,
+            &prompt,
+            record_prompt.blocks.as_ref().unwrap_or(&prompt),
+        );
         if let Some(reservation) = &record_prompt.reservation
             && let Err(error) = reservation.admit_provider_attempt()
         {
@@ -249,6 +245,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         .await
         {
             Ok(pending) => {
+                self.host_tools.introduced = true;
                 // Commit announced skill paths only once the ACP request is accepted on the wire:
                 // any failure before admission or send leaves the next prompt free to re-emit.
                 // A catalog read error skips both injection and commit so the next turn retries
@@ -286,31 +283,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let windows = &PROMPT_INACTIVITY_WINDOWS;
         let mut liveness = PromptLiveness::for_policy(windows, inactivity_policy);
         if settles_handoff {
-            // Accepting the request is the last thing Ora can observe about delivery:
-            // past it the frame is on the agent's stdin and what the agent does with
-            // it is unobservable. Treating that as delivered keeps a connection lost
-            // mid-turn from re-injecting the whole conversation into a provider session
-            // that already holds it — the transcript's preamble, which tells its reader
-            // it is inheriting prior work from an earlier session, would be false if it
-            // did.
-            //
-            // It is also what earns a rebuilt binding its place in the row: the
-            // provider session is only worth pointing at once its first handoff-settling
-            // prompt has been accepted (even when history was empty and carried no
-            // transcript).
-            let debt = std::mem::replace(&mut self.handoff, HandoffDebt::Settled);
-            let record_delivery = match self.commit_rebuilt_binding() {
-                RebuiltBindingCommit::Committed => true,
-                RebuiltBindingCommit::NonePending => matches!(debt, HandoffDebt::Recorded(_)),
-                RebuiltBindingCommit::PersistFailed => false,
-            };
-            if record_delivery {
-                // Recording can itself fail, which degrades the session and leaves no
-                // delivery line behind. The next actor then reads the binding as still
-                // owing a handoff and sends it again, the harmless direction to be wrong in.
-                let outcome = self.recorder.record_handoff_delivered(agent_session_id);
-                self.settle_record(outcome);
-            }
+            self.settle_delivered_handoff(agent_session_id);
         }
         let mut permissions = crate::prompt_permissions::PromptPermissions::default();
         let mut input_state = ActiveInputState::default();
@@ -343,11 +316,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         biased;
                         () = tokio::time::sleep_until(deadline) => continue,
                         input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
+                        call = self.host_tools.calls.next() => {
+                            self.show_host_calls(Some(call), &channel, &mut followers, &events, &mut tool_timings);
+                            continue;
+                        }
                     }
                 }
             } else {
                 tokio::select! {
                     input = input_state.recv(&mut channel.events, &mut channel.controls, &mut self.commands) => Some(input),
+                    call = self.host_tools.calls.next() => {
+                        self.show_host_calls(Some(call), &channel, &mut followers, &events, &mut tool_timings);
+                        continue;
+                    }
                     () = liveness.wait(), if inactivity_policy == PromptInactivityPolicy::Timeout => None,
                 }
             };
@@ -449,6 +430,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     }
                 }
             };
+            // Before the agent's own words about the same calls, and before the turn can end.
+            self.show_host_calls(None, &channel, &mut followers, &events, &mut tool_timings);
             match input {
                 ActiveInput::Event(SessionEvent::Update(update, arrived)) => {
                     saw_output |= produced_output(&update.update);
@@ -465,6 +448,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             tokio::time::Instant::now()
                         },
                     );
+                    let Some(update) = self.host_tools.calls.merge(update) else {
+                        continue;
+                    };
                     let tool_timing = tool_timings.observe(&update);
                     let outcome = match &tool_timing {
                         Some(timing) => self.recorder.record_timed_update(&update, timing),
@@ -785,6 +771,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
 
 #[path = "actor_prompt/completion.rs"]
 mod completion;
+#[path = "actor_prompt/compose.rs"]
+mod compose;
+#[path = "actor_prompt/delivery.rs"]
+mod delivery;
 #[path = "actor_prompt/failure.rs"]
 mod failure;
 #[path = "actor_prompt/follow.rs"]

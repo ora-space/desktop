@@ -95,6 +95,31 @@ function mountChanges(
   };
 }
 
+describe("TaskDiffView for a project on a server", () => {
+  it("explains that changes are not available and asks for none", async () => {
+    const { getWorkspaceDiff, getWorkspaceStatus } = mountChanges(async () => ({
+      workspaces: [
+        {
+          ...listing("unknown").workspaces[0]!,
+          directory: {
+            kind: "ssh" as const,
+            connectionId: "c1",
+            path: "/data/app",
+          },
+        },
+      ],
+    }));
+
+    expect(
+      await screen.findByText("服务器上的项目暂不支持查看变更"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Files" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重新检查" })).toBeNull();
+    expect(getWorkspaceDiff).not.toHaveBeenCalled();
+    expect(getWorkspaceStatus).not.toHaveBeenCalled();
+  });
+});
+
 describe("TaskDiffView for a folder that is not a Git repository", () => {
   it("explains the folder instead of loading a diff, and keeps the panel toolbar", async () => {
     const { getWorkspaceDiff, getWorkspaceStatus } =

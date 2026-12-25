@@ -1001,6 +1001,7 @@ test("marks the turn as retrying and interrupts the stalled attempt's tools", as
     userMessage: {
       kind: "message",
       id: "local",
+      protocolMessageId: "local",
       role: "user",
       content: "read it",
       createdAt: 42,
@@ -1020,6 +1021,7 @@ test("marks the turn as retrying and interrupts the stalled attempt's tools", as
     userMessage: {
       kind: "message",
       id: "local",
+      protocolMessageId: "local",
       role: "user",
       content: "read it",
       createdAt: 42,
@@ -1077,6 +1079,7 @@ test("marks the retry exhausted when the backend times out after re-sending", as
     userMessage: {
       kind: "message",
       id: "local",
+      protocolMessageId: "local",
       role: "user",
       content: "hello",
       createdAt: 42,
@@ -1850,6 +1853,7 @@ test("sends structured image prompts", async () => {
 
   assert.deepEqual(promptRequest, {
     sessionId: "ora-1",
+    messageId: "local",
     prompt: [
       { type: "text", text: "inspect" },
       {
@@ -1904,6 +1908,7 @@ test("records the displayed prompt separately when the agent receives injected t
   // text so history keeps the skill/role tokens (and re-renders them as chips).
   assert.deepEqual(promptRequest, {
     sessionId: "ora-1",
+    messageId: "local",
     prompt: [
       { type: "text", text: "$test @role 原样输出\n\n【角色：role】完整内容" },
     ],
@@ -1972,6 +1977,7 @@ test("aborting a prompt retains the partial response and marks the turn cancelle
       userMessage: {
         kind: "message",
         id: "id-1",
+        protocolMessageId: "id-1",
         role: "user",
         content: "hello",
         createdAt: 42,
@@ -2089,6 +2095,7 @@ test("settles active tools when the provider completes with a cancelled stop rea
     userMessage: {
       kind: "message",
       id: "id-1",
+      protocolMessageId: "id-1",
       role: "user",
       content: "run it",
       createdAt: 42,
@@ -2219,6 +2226,7 @@ test("omits response duration when session preparation fails", async () => {
     userMessage: {
       kind: "message",
       id: "turn",
+      protocolMessageId: "turn",
       role: "user",
       content: "hi",
       createdAt: 100,
@@ -2272,6 +2280,7 @@ test("omits response duration when startup is stopped during preparation", async
     userMessage: {
       kind: "message",
       id: "turn",
+      protocolMessageId: "turn",
       role: "user",
       content: "hi",
       createdAt: 100,
@@ -2789,7 +2798,7 @@ test("sends the picked Skills with the prompt and again after a re-attach", asyn
     getOptions: async () => ({ configOptions: null }),
     setConfig: async () => ({ configOptions: [] }),
   };
-  const store = createChatStore(client);
+  const store = createChatStore(client, { createId: () => "local" });
   const selectedSkills = [
     { skillId: "plugin:official/pack:review", name: "review" },
     { skillId: "local-review", name: "review" },
@@ -2804,6 +2813,7 @@ test("sends the picked Skills with the prompt and again after a re-attach", asyn
 
   const expected: PromptSessionRequest = {
     sessionId: "ora-1",
+    messageId: "local",
     prompt: [{ type: "text", text: "[skill 1: review] [skill 2: review]" }],
     recordPrompt: [{ type: "text", text: "$review $review" }],
     selectedSkills,

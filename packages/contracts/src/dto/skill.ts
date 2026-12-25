@@ -51,6 +51,20 @@ export type GetSkillRequest = { skillId: string };
 export type GetSkillResponse = { skill: SkillDetails };
 
 /**
+ * Asks which Skills cannot be used for projects on a server.
+ */
+export type ListServerSkillExclusionsRequest = Record<symbol, never>;
+
+/**
+ * Returns the reason by Skill id.
+ *
+ * A Skill whose files cannot be read has no entry, since nothing is known about it.
+ */
+export type ListServerSkillExclusionsResponse = {
+  exclusions: { [key in string]: ServerSkillExclusion };
+};
+
+/**
  * Requests every visible skill in stable storage order.
  */
 export type ListSkillsRequest = Record<symbol, never>;
@@ -77,6 +91,17 @@ export type ListSkillsResponse = {
    */
   retiredSkillIds?: Array<string>;
 };
+
+/**
+ * Why a Skill cannot be used for projects on a server. The first reason found is reported.
+ */
+export type ServerSkillExclusion =
+  | "outside_link"
+  | "unusable_file"
+  | "too_many_files"
+  | "too_large"
+  | "needs_configuration"
+  | "unreadable";
 
 /**
  * Describes a public skill payload without persistence audit metadata.

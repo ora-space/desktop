@@ -1,17 +1,20 @@
 #[cfg(test)]
 mod tests;
 
+use crate::server_skills::examine_for_server;
 use crate::skill_revision::SkillRevision;
 use ora_agent_runtime::{
-    RuntimeError, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource,
+    RuntimeError, SkillAccess, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource,
+    SkillLocator,
 };
 use ora_application::{
     ApplicationError, FilesystemSkillStorage, RepositoryError, SkillRepository as _,
     skill_package_is_usable,
 };
-use ora_db::{RepositoryPool, SqliteSkillRepository};
-use ora_domain::{Skill, SkillId, SkillOrigin, WorkspaceId};
+use ora_db::{DatabaseError, RepositoryPool, SqliteSkillRepository, SqliteWorkspaceRepository};
+use ora_domain::{Skill, SkillId, SkillOrigin, WorkspaceId, WorkspaceLocation};
 use ora_logging::ora_warn;
+use ora_remote_tools::{DirectoryError, SKILL_ID_ARGUMENT, Tool};
 use ora_utils::path::strip_verbatim_prefix;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,10 +22,13 @@ use std::path::{Path, PathBuf};
 /// Resolves live Skill catalog entries and host read roots directly from Ora's formal storage.
 ///
 /// Local skills live under `<app_data>/atoms/skills/<name>` while plugin skills point directly
-/// into their installed package directories under `<home>/plugins/installed`.
+/// into their installed package directories under `<home>/plugins/installed`. Sessions whose project is
+/// on a server get no path at all, since their Agents would run the scripts on this computer. They get
+/// IDs for the tool that brings a Skill to the server.
 #[derive(Clone)]
 pub(crate) struct DesktopSkillCatalog {
     skill_repository: SqliteSkillRepository,
+    workspaces: SqliteWorkspaceRepository,
     skills_root: PathBuf,
     plugins_installed_root: PathBuf,
     revision: SkillRevision,
@@ -37,13 +43,21 @@ impl DesktopSkillCatalog {
         revision: SkillRevision,
     ) -> Self {
         Self {
-            skill_repository: SqliteSkillRepository::new(pool),
+            skill_repository: SqliteSkillRepository::new(pool.clone()),
+            workspaces: SqliteWorkspaceRepository::new(pool),
             skills_root: strip_verbatim_prefix(&skills_root),
             plugins_installed_root: strip_verbatim_prefix(&ora_plugin_manager::installed_root(
                 home_directory,
             )),
             revision,
         }
+    }
+
+    /// Whether the files of this Workspace are on a server.
+    fn is_on_server(&self, workspace_id: &WorkspaceId) -> Result<bool, DatabaseError> {
+        let workspace = self.workspaces.find_workspace(workspace_id)?;
+        Ok(workspace
+            .is_some_and(|workspace| matches!(workspace.location, WorkspaceLocation::Ssh { .. })))
     }
 }
 
@@ -104,8 +118,11 @@ pub(crate) fn resolve_cataloged_skill(skills_root: &Path, skill: Skill) -> Resol
 impl SkillCatalogSource for DesktopSkillCatalog {
     fn skill_catalog(
         &self,
-        _workspace_id: &WorkspaceId,
+        workspace_id: &WorkspaceId,
     ) -> Result<SkillCatalogSnapshot, RuntimeError> {
+        let is_on_server = self.is_on_server(workspace_id).map_err(|error| {
+            RuntimeError::internal("failed to find out where a session's files are", error)
+        })?;
         // Read first: a change that lands while the packages are read is counted on its own.
         let revision = self.revision.current();
         let skills = self.skill_repository.list_skills().map_err(|error| {
@@ -113,17 +130,36 @@ impl SkillCatalogSource for DesktopSkillCatalog {
         })?;
         let storage = FilesystemSkillStorage::new(self.skills_root.clone());
         let mut entries = Vec::with_capacity(skills.len());
-        let mut unreadable_paths = BTreeSet::new();
+        let mut usable = Vec::with_capacity(skills.len());
+        let mut unreadable = BTreeSet::new();
         for skill in skills {
-            let package_dir = skill_package_dir(&self.skills_root, &skill);
-            let skill_md_path = package_dir.join("SKILL.md");
+            let skill_md_path = skill_package_dir(&self.skills_root, &skill).join("SKILL.md");
             match skill_package_is_usable(&storage, &skill) {
                 Ok(true) => {
+                    usable.push(skill_md_path.clone());
+                    let locator = if is_on_server {
+                        let id = SkillLocator::Id(skill.id.to_string());
+                        match examine_for_server(&self.skills_root, &skill) {
+                            Ok(_) => id,
+                            Err(DirectoryError::Unsuited(_)) => continue,
+                            Err(error) => {
+                                ora_warn!(
+                                    skill_id = %skill.id,
+                                    skill_name = %skill.name,
+                                    error = %error,
+                                    "failed to look through a skill for a server; treating its availability as unknown",
+                                );
+                                unreadable.insert(id);
+                                continue;
+                            }
+                        }
+                    } else {
+                        SkillLocator::File(skill_md_path)
+                    };
                     entries.push(SkillCatalogEntry {
                         name: skill.name,
                         description: skill.description,
-                        skill_md_path,
-                        package_dir,
+                        locator,
                     });
                 }
                 Ok(false) => {}
@@ -135,20 +171,27 @@ impl SkillCatalogSource for DesktopSkillCatalog {
                         error = %error,
                         "failed to read skill package manifest; treating skill availability as unknown",
                     );
-                    unreadable_paths.insert(skill_md_path);
+                    unreadable.insert(if is_on_server {
+                        SkillLocator::Id(skill.id.to_string())
+                    } else {
+                        SkillLocator::File(skill_md_path)
+                    });
                 }
             }
         }
-        self.revision.observed(
-            revision,
-            entries
-                .iter()
-                .map(|entry| entry.skill_md_path.clone())
-                .collect(),
-        );
+        self.revision
+            .observed(revision, usable.into_iter().collect());
         Ok(SkillCatalogSnapshot {
             entries,
-            unreadable_paths,
+            unreadable,
+            access: if is_on_server {
+                SkillAccess::Tool {
+                    name: Tool::LoadSkill.name(),
+                    argument: SKILL_ID_ARGUMENT,
+                }
+            } else {
+                SkillAccess::File
+            },
         })
     }
 
@@ -156,10 +199,21 @@ impl SkillCatalogSource for DesktopSkillCatalog {
         self.revision.current()
     }
 
-    fn extra_read_roots(&self) -> Vec<PathBuf> {
-        vec![
-            self.skills_root.clone(),
-            self.plugins_installed_root.clone(),
-        ]
+    fn extra_read_roots(&self, workspace_id: &WorkspaceId) -> Vec<PathBuf> {
+        match self.is_on_server(workspace_id) {
+            Ok(false) => vec![
+                self.skills_root.clone(),
+                self.plugins_installed_root.clone(),
+            ],
+            Ok(true) => Vec::new(),
+            Err(error) => {
+                ora_warn!(
+                    workspace_id = %workspace_id,
+                    error = %error,
+                    "it is not known where a session's files are; leaving out the Skill directories",
+                );
+                Vec::new()
+            }
+        }
     }
 }

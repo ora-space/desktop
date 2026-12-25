@@ -8,7 +8,7 @@
 use super::{PipeProcess, PipeSpawner};
 use crate::host::{
     AgentAttach, AgentPluginAttachment, AgentRuntimeHost, SessionSetup, SkillCatalogEntry,
-    SkillCatalogSnapshot, SkillCatalogSource, WorkspaceDirectory,
+    SkillCatalogSnapshot, SkillCatalogSource, SkillLocator, WorkspaceDirectory,
 };
 use crate::session_setup::{AgentSessionMcpCapabilities, SessionMcpRevision, SessionMcpSnapshot};
 use crate::test_host::{NeverFails, RecordedEvents};
@@ -48,13 +48,15 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 #[path = "skill_catalog_runtime_tests/discovery_lifecycle.rs"]
 mod discovery_lifecycle;
+#[path = "skill_catalog_runtime_tests/host_tools.rs"]
+mod host_tools;
 
 const PLUGIN_ID: &str = "official/skill-test.agent";
 
 #[derive(Clone, Default)]
 struct DynamicSkillCatalog {
     entries: Arc<Mutex<Vec<SkillCatalogEntry>>>,
-    unreadable_paths: Arc<Mutex<BTreeSet<PathBuf>>>,
+    unreadable: Arc<Mutex<BTreeSet<SkillLocator>>>,
     roots: Arc<Mutex<Vec<PathBuf>>>,
     fail_reads: Arc<AtomicBool>,
     revision: Arc<AtomicU64>,
@@ -65,8 +67,8 @@ impl DynamicSkillCatalog {
         *self.entries.lock().unwrap() = entries;
     }
 
-    fn set_unreadable_paths(&self, paths: impl IntoIterator<Item = PathBuf>) {
-        *self.unreadable_paths.lock().unwrap() = paths.into_iter().collect();
+    fn set_unreadable(&self, skills: impl IntoIterator<Item = SkillLocator>) {
+        *self.unreadable.lock().unwrap() = skills.into_iter().collect();
     }
 
     fn set_roots(&self, roots: Vec<PathBuf>) {
@@ -96,7 +98,8 @@ impl SkillCatalogSource for DynamicSkillCatalog {
         }
         Ok(SkillCatalogSnapshot {
             entries: self.entries.lock().unwrap().clone(),
-            unreadable_paths: self.unreadable_paths.lock().unwrap().clone(),
+            unreadable: self.unreadable.lock().unwrap().clone(),
+            ..SkillCatalogSnapshot::default()
         })
     }
 
@@ -104,7 +107,7 @@ impl SkillCatalogSource for DynamicSkillCatalog {
         self.revision.load(Ordering::Acquire)
     }
 
-    fn extra_read_roots(&self) -> Vec<PathBuf> {
+    fn extra_read_roots(&self, _workspace_id: &WorkspaceId) -> Vec<PathBuf> {
         self.roots.lock().unwrap().clone()
     }
 }
@@ -177,6 +180,7 @@ impl AgentRuntimeHost for SkillTestHost {
     type Skills = DynamicSkillCatalog;
     type Events = RecordedEvents;
     type Directory = FixedDir;
+    type Tools = crate::NoHostTools;
 }
 
 struct FixedDir(PathBuf);
@@ -196,6 +200,8 @@ struct PluginControls {
     prompt_hold: Mutex<Option<oneshot::Receiver<()>>>,
     /// Every `agent/start` and `agent/stop` received, in order.
     lifecycle: Mutex<Vec<String>>,
+    /// Leaves HTTP MCP servers out of what the agent says it supports.
+    without_http_mcp: AtomicBool,
 }
 
 #[derive(Default)]
@@ -412,6 +418,9 @@ async fn serve_skill_plugin(
                                     "protocolVersion": 1,
                                     "agentCapabilities": {
                                         "loadSession": true,
+                                        "mcpCapabilities": {
+                                            "http": !controls.without_http_mcp.load(Ordering::Acquire)
+                                        },
                                         "sessionCapabilities": session_caps
                                     }
                                 }
@@ -548,26 +557,30 @@ async fn serve_skill_plugin(
     exited.send_replace(true);
 }
 
-fn entry(name: &str, desc: &str, path: &str, dir: &str) -> SkillCatalogEntry {
+fn entry(name: &str, desc: &str, path: &str) -> SkillCatalogEntry {
     SkillCatalogEntry {
         name: name.to_string(),
         description: desc.to_string(),
-        skill_md_path: PathBuf::from(path),
-        package_dir: PathBuf::from(dir),
+        locator: SkillLocator::File(PathBuf::from(path)),
     }
 }
 
-async fn send_prompt(manager: &AgentRuntimeManager<SkillTestHost>, session_id: &str, text: &str) {
+async fn send_prompt<H: AgentRuntimeHost>(
+    manager: &AgentRuntimeManager<H>,
+    session_id: &str,
+    text: &str,
+) {
     send_prompt_texts(manager, session_id, &[text]).await;
 }
 
-async fn send_prompt_texts(
-    manager: &AgentRuntimeManager<SkillTestHost>,
+async fn send_prompt_texts<H: AgentRuntimeHost>(
+    manager: &AgentRuntimeManager<H>,
     session_id: &str,
     texts: &[&str],
 ) {
     let mut stream = manager
         .prompt_session(PromptSessionRequest {
+            message_id: None,
             session_id: session_id.to_string(),
             prompt: texts
                 .iter()
@@ -647,6 +660,7 @@ async fn run_skill_catalog_e2e_scenario() {
         store: store.clone(),
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp.clone(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills.clone(),
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -687,7 +701,6 @@ async fn run_skill_catalog_e2e_scenario() {
         &dir.path()
             .join("atoms/skills/alpha/SKILL.md")
             .to_string_lossy(),
-        &dir.path().join("atoms/skills/alpha").to_string_lossy(),
     );
     skills.set_entries(vec![skill_a.clone()]);
 
@@ -720,13 +733,13 @@ async fn run_skill_catalog_e2e_scenario() {
         &dir.path()
             .join("atoms/skills/beta/SKILL.md")
             .to_string_lossy(),
-        &dir.path().join("atoms/skills/beta").to_string_lossy(),
     );
     skills.set_entries(vec![skill_a.clone(), skill_b.clone()]);
     mcp.fail_next();
     mcp.bump();
     let failed_admission = manager
         .prompt_session(PromptSessionRequest {
+            message_id: None,
             session_id: session.id.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new("blocked turn"))],
             record_prompt: None,
@@ -811,6 +824,7 @@ async fn run_skill_catalog_e2e_scenario() {
         store: store.clone(),
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp.clone(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills.clone(),
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -881,6 +895,7 @@ async fn run_skill_catalog_e2e_scenario() {
     let mut wf_stream = restarted
         .prompt_session_with_inactivity_policy(
             PromptSessionRequest {
+                message_id: None,
                 session_id: wf.id,
                 prompt: vec![ContentBlock::Text(TextContent::new(
                     "/alpha\n\n<required_skills>...</required_skills>",
@@ -917,13 +932,13 @@ async fn run_skill_catalog_e2e_scenario() {
         &dir.path()
             .join("atoms/skills/gamma/SKILL.md")
             .to_string_lossy(),
-        &dir.path().join("atoms/skills/gamma").to_string_lossy(),
     );
     skills.set_entries(vec![skill_a, skill_b, skill_c]);
     let frames_before_rejected = frames.lock().unwrap().len();
     let rejected = restarted
         .prompt_session_with_admission(
             PromptSessionRequest {
+                message_id: None,
                 session_id: session.id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new("rejected commit"))],
                 record_prompt: None,
@@ -990,6 +1005,7 @@ async fn run_empty_init_and_compaction_reset_scenario() {
         store,
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp.clone(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills.clone(),
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -1027,7 +1043,6 @@ async fn run_empty_init_and_compaction_reset_scenario() {
         &dir.path()
             .join("atoms/skills/alpha/SKILL.md")
             .to_string_lossy(),
-        &dir.path().join("atoms/skills/alpha").to_string_lossy(),
     );
     skills.set_entries(vec![skill_a]);
     // Also deliver non-resetting compaction notices during Turn 2: parent started, parent failed,
@@ -1127,7 +1142,6 @@ async fn run_catalog_read_failure_scenario() {
         &dir.path()
             .join("atoms/skills/alpha/SKILL.md")
             .to_string_lossy(),
-        &dir.path().join("atoms/skills/alpha").to_string_lossy(),
     );
     skills.set_entries(vec![skill_a.clone()]);
     skills.set_fail_reads(true);
@@ -1141,6 +1155,7 @@ async fn run_catalog_read_failure_scenario() {
         store,
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp.clone(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills.clone(),
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -1229,7 +1244,6 @@ async fn run_catalog_read_failure_scenario() {
         &dir.path()
             .join("atoms/skills/beta/SKILL.md")
             .to_string_lossy(),
-        &dir.path().join("atoms/skills/beta").to_string_lossy(),
     );
     skills.set_entries(vec![skill_a.clone(), skill_b.clone()]);
     send_prompt(&manager, &session.id, "turn 5 add beta").await;
@@ -1330,7 +1344,6 @@ async fn run_catalog_read_failure_scenario() {
         &dir.path()
             .join("atoms/skills/gamma/SKILL.md")
             .to_string_lossy(),
-        &dir.path().join("atoms/skills/gamma").to_string_lossy(),
     );
     let skill_d = entry(
         "delta",
@@ -1338,10 +1351,9 @@ async fn run_catalog_read_failure_scenario() {
         &dir.path()
             .join("atoms/skills/delta/SKILL.md")
             .to_string_lossy(),
-        &dir.path().join("atoms/skills/delta").to_string_lossy(),
     );
     skills.set_entries(vec![skill_b.clone(), skill_c.clone()]);
-    skills.set_unreadable_paths([skill_a.skill_md_path.clone(), skill_d.skill_md_path.clone()]);
+    skills.set_unreadable([skill_a.locator.clone(), skill_d.locator.clone()]);
     send_prompt(&manager, &session.id, "turn 10 partial unreadable").await;
     {
         let recorded = frames.lock().unwrap();
@@ -1358,7 +1370,7 @@ async fn run_catalog_read_failure_scenario() {
 
     // Both `alpha` and `delta` recover readable -> only `delta` is added (`alpha` stayed announced).
     skills.set_entries(vec![skill_a, skill_b, skill_c, skill_d]);
-    skills.set_unreadable_paths(Vec::new());
+    skills.set_unreadable(Vec::new());
     send_prompt(&manager, &session.id, "turn 11 unreadable recovered").await;
     {
         let recorded = frames.lock().unwrap();
@@ -1401,12 +1413,7 @@ async fn run_discovery_matches_session_setup_scenario() {
     let skill = |name: &str, root: &Path| {
         let directory = root.join(name);
         let path = directory.join("SKILL.md");
-        entry(
-            name,
-            "A skill.",
-            &path.to_string_lossy(),
-            &directory.to_string_lossy(),
-        )
+        entry(name, "A skill.", &path.to_string_lossy())
     };
     skills.set_entries(vec![
         skill("alpha", &local_root),
@@ -1419,6 +1426,7 @@ async fn run_discovery_matches_session_setup_scenario() {
         store: MemorySessionStore::default(),
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: ControllableMcpSetup::default(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills.clone(),
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -1546,7 +1554,6 @@ async fn run_mcp_refresh_replay_compaction_scenario() {
         &dir.path()
             .join("atoms/skills/alpha/SKILL.md")
             .to_string_lossy(),
-        &dir.path().join("atoms/skills/alpha").to_string_lossy(),
     );
     skills.set_entries(vec![skill_a]);
 
@@ -1559,6 +1566,7 @@ async fn run_mcp_refresh_replay_compaction_scenario() {
         store,
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp.clone(),
+        host_tools: crate::NoHostTools,
         skill_catalog: skills,
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -1644,7 +1652,6 @@ async fn run_stale_load_rebuild_scenario() {
         &dir.path()
             .join("atoms/skills/alpha/SKILL.md")
             .to_string_lossy(),
-        &dir.path().join("atoms/skills/alpha").to_string_lossy(),
     );
     skills.set_entries(vec![skill_a]);
 
@@ -1657,6 +1664,7 @@ async fn run_stale_load_rebuild_scenario() {
         store,
         directory: FixedDir(dir.path().to_path_buf()),
         session_setup: mcp,
+        host_tools: crate::NoHostTools,
         skill_catalog: skills,
         events: RecordedEvents::default(),
         home_directory: dir.path().to_path_buf(),
@@ -1690,6 +1698,7 @@ async fn run_stale_load_rebuild_scenario() {
     // A pick the host did not resolve is refused instead of being dropped without a word.
     let unresolved = manager
         .prompt_session(PromptSessionRequest {
+            message_id: None,
             session_id: session.id.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new("[skill 1: alpha]"))],
             record_prompt: None,
@@ -1826,6 +1835,7 @@ async fn run_direct_attach_reset_scenario() {
         title_acquisition: crate::TitleAcquisition::disabled(),
         command_sender,
         session_mcp: ControllableMcpSetup::default(),
+        host_tools: crate::host_tools::SessionTools::new(crate::NoHostTools),
         skill_catalog: DynamicSkillCatalog::default(),
         announced_skills: Some(crate::skill_catalog::AnnouncedSkills::default()),
         barriers: Arc::new(crate::session_setup::AgentSessionBarriers::new()),

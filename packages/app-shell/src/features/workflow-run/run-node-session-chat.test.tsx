@@ -1765,6 +1765,7 @@ describe("RunNodeSessionChat", () => {
     await waitFor(() => expect(promptSpy).toHaveBeenCalledOnce());
     expect(promptSpy.mock.calls[0]![0]).toEqual({
       sessionId,
+      messageId: expect.any(String),
       prompt: [{ type: "text", text: sent }],
       recordPrompt: [{ type: "text", text: `$review${typed}` }],
       selectedSkills: [{ skillId: "local-review", name: "review" }],

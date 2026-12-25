@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { SESSION_CHILD_NAVIGATION } from "./session-child-navigation";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -22,7 +23,7 @@ import {
 import { useConversationNavigation } from "./conversation-navigation";
 import type { ChatModelChange, ChatTurn } from "@ora/chat";
 import { useTaskWorkspace } from "../../state/hooks/use-task-workspace";
-import { useWorkspaceCwd } from "../../state/hooks/use-workspace-cwd";
+import { useWorkspaceRoot } from "../../state/hooks/use-workspace-cwd";
 import {
   collectCumulativeArtifactIndices,
   type TurnArtifactCacheEntry,
@@ -31,12 +32,15 @@ import {
   ChatLinkContext,
   type ChatLinkContextValue,
 } from "./chat-link/context";
+import { OperationNavigation } from "./operation-notes";
+import { isWrittenByUser } from "./latest-operations";
 import { MessageListRowView } from "./message-list-row";
 import {
   buildMessageListRows,
   estimateMessageListRowSize,
   MESSAGE_LIST_VIRTUALIZE_MIN_ROWS,
   rowIndexForAnchor,
+  rowIndexForOperation,
 } from "./message-list-rows";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { SessionSetupPresentation } from "./session-setup";
@@ -55,6 +59,10 @@ interface MessageListProps {
   availableCommands?: acp.AvailableCommand[];
   /** Optional presentation override for chats embedded inside another surface. */
   conversationNavigation?: ConversationNavigationPresentation;
+  /** An operation whose card is to be shown; each request counts once. */
+  located?: { operationId: string; request: number } | null;
+  /** Shown after the last turn, and able to lead to cards of the conversation. */
+  footer?: ReactNode;
 }
 
 const EMPTY_MODEL_CHANGES: ChatModelChange[] = [];
@@ -71,14 +79,16 @@ export function MessageList({
   workspaceId,
   availableCommands = [],
   conversationNavigation,
+  located = null,
+  footer,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const workspaceQuery = useTaskWorkspace(taskId);
-  const workspaceCwdQuery = useWorkspaceCwd(
+  const { root: workspaceRoot, onServer } = useWorkspaceRoot(
     taskId === undefined ? workspaceId : undefined,
   );
-  const cwd = workspaceQuery.data?.rootPath ?? workspaceCwdQuery.data ?? null;
+  const cwd = workspaceQuery.data?.rootPath ?? workspaceRoot ?? null;
   const parkedSelectionTextRef = useRef("");
   /** Select All must survive menu close: Base UI restores focus and drops the range. */
   const restoreSelectAllRef = useRef(false);
@@ -100,17 +110,19 @@ export function MessageList({
       return { index: artifactIndex, taskId, cwd };
     }
     if (projectId !== undefined) {
-      return { index: artifactIndex, cwd };
+      return { index: artifactIndex, cwd, onServer };
     }
     return null;
-  }, [artifactIndex, cwd, projectId, taskId]);
+  }, [artifactIndex, cwd, onServer, projectId, taskId]);
   const lastTurn = turns.at(-1);
   const lastAnchorId =
     lastTurn === undefined
       ? null
       : `${lastTurn.id}:${lastTurn.items.length === 0 && lastTurn.status === "streaming" ? "user" : "response"}`;
   const lastItem = lastTurn?.items.at(-1);
-  const lastUserMessageId = lastTurn?.userMessage.id;
+  // A turn that Ora begins must not take a reader away from what they are reading.
+  const userTurns = turns.filter(isWrittenByUser);
+  const lastUserMessageId = userTurns.at(-1)?.userMessage.id;
   // Hide the running indicator while the answer itself is streaming: the growing
   // text already shows the agent is live, so a second "working" line under it
   // just reads as noise. It returns for thoughts, tool calls, and the waits between.
@@ -175,7 +187,7 @@ export function MessageList({
   const navigation = useConversationNavigation({
     scrollRef,
     contentRef,
-    followTailKey: `${turns.length}:${lastUserMessageId ?? ""}`,
+    followTailKey: `${userTurns.length}:${lastUserMessageId ?? ""}`,
     lastAnchorId,
     ensureAnchorMounted,
   });
@@ -200,6 +212,23 @@ export function MessageList({
     return () =>
       transcript.removeEventListener(SESSION_CHILD_NAVIGATION, locate);
   }, [rows, pauseFollowing]);
+
+  const [operationRow, setOperationRow] = useState<string>();
+  const navigateToOperation = useCallback(
+    (operationId: string) => {
+      const row = rows[rowIndexForOperation(rows, turns, operationId)];
+      if (row === undefined) return;
+      pauseFollowing();
+      setOperationRow(row.key);
+    },
+    [pauseFollowing, rows, turns],
+  );
+
+  const [locatedRequest, setLocatedRequest] = useState(located?.request);
+  if (located !== null && located.request !== locatedRequest) {
+    setLocatedRequest(located.request);
+    navigateToOperation(located.operationId);
+  }
 
   // Wait for a windowed row to mount before focusing its existing expandable tree.
   const virtualRows = virtualizer.getVirtualItems();
@@ -227,6 +256,26 @@ export function MessageList({
     }
   }, [childTarget, windowed, rows, virtualizer, virtualRows]);
 
+  useLayoutEffect(() => {
+    if (operationRow === undefined) return;
+    const target = Array.from(
+      contentRef.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [],
+    ).find((node) => node.dataset.row === operationRow);
+    if (target) {
+      target.scrollIntoView?.({ block: "center" });
+      const frame = requestAnimationFrame(() => {
+        target
+          .querySelector<HTMLElement>("button")
+          ?.focus({ preventScroll: true });
+        setOperationRow(undefined);
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (!windowed) return;
+    const index = rows.findIndex((row) => row.key === operationRow);
+    if (index >= 0) virtualizer.scrollToIndex(index, { align: "center" });
+  }, [operationRow, windowed, rows, virtualizer, virtualRows]);
+
   const chatLinkForTurn = useCallback(
     (turnIndex: number): ChatLinkContextValue | null => {
       const turnIndexValue = artifactIndices[turnIndex] ?? {
@@ -237,11 +286,11 @@ export function MessageList({
         return { index: turnIndexValue, taskId, cwd };
       }
       if (projectId !== undefined) {
-        return { index: turnIndexValue, cwd };
+        return { index: turnIndexValue, cwd, onServer };
       }
       return null;
     },
-    [artifactIndices, cwd, projectId, taskId],
+    [artifactIndices, cwd, onServer, projectId, taskId],
   );
 
   const renderedRows = windowed
@@ -356,8 +405,17 @@ export function MessageList({
                   : undefined
               }
             >
-              {renderedRows}
+              <OperationNavigation.Provider value={navigateToOperation}>
+                {renderedRows}
+              </OperationNavigation.Provider>
             </div>
+            {footer && (
+              <div className="mx-auto w-full max-w-[760px] px-3 pb-4 sm:px-5">
+                <OperationNavigation.Provider value={navigateToOperation}>
+                  {footer}
+                </OperationNavigation.Provider>
+              </div>
+            )}
           </TextEditContextMenu>
         </div>
         <ConversationNavigator

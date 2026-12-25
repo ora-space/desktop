@@ -190,6 +190,24 @@ pub(super) fn mcp_load_unsupported() -> RuntimeError {
     )
 }
 
+/// Reports that an agent cannot be given the tools it needs for this session's project.
+pub(super) fn host_tools_unsupported() -> RuntimeError {
+    RuntimeError::new(
+        ErrorClassification::Unprocessable,
+        PublicError::RemoteToolsUnsupported(EmptyErrorParams {}),
+        "agent does not support the HTTP MCP servers its session depends on",
+    )
+}
+
+/// Reports a turn of the host that turned out to have nothing to tell.
+pub(super) fn nothing_to_send() -> RuntimeError {
+    RuntimeError::new(
+        ErrorClassification::InvalidRequest,
+        PublicError::PromptEmpty(EmptyErrorParams {}),
+        "the host has nothing to tell the agent",
+    )
+}
+
 /// Reports that the actor cannot accept a second operation while one is in flight.
 pub(super) fn session_busy() -> RuntimeError {
     RuntimeError::new(

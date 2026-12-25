@@ -77,6 +77,90 @@ export const chatTranslations = {
     "chat.subagentRelationshipUnknown": "父子关系缺失或冲突，按独立来源显示。",
     "chat.subagentHistoryLimit":
       "只显示已收到的内容；未保存的历史无法补全，子代理终态未知。",
+    "chat.remoteCall.local": "本机",
+    "chat.remoteCall.localHint":
+      "Agent 自带的工具，在你的电脑上执行，不在服务器上",
+    "chat.remoteCall.background": "后台",
+    "chat.remoteCall.exitCode": "退出码 {{code}}",
+    "chat.remoteCall.signal": "被信号 {{signal}} 终止",
+    "chat.remoteCall.outsideProject": "在项目目录以外",
+    "chat.remoteCall.neverArrived": "未执行：没有送到服务器",
+    "chat.remoteCall.stopRequested": "已要求停止",
+    "chat.remoteCall.leftProcesses_one": "留下 {{count}} 个仍在运行的进程",
+    "chat.remoteCall.leftProcesses_other": "留下 {{count}} 个仍在运行的进程",
+    "chat.remoteCall.mayRun": "可能仍在运行",
+    "chat.remoteCall.unconfirmed": "状态未确认",
+    "chat.remoteCall.stopped.requested": "已按要求停止",
+    "chat.remoteCall.stopped.timedOut": "超时，已停止",
+    "chat.remoteCall.stopped.connectionUnused": "太久没有连接，已停止",
+    "chat.remoteCall.stopped.server": "被服务器终止",
+    "chat.remoteCall.refusal.disconnected": "未执行：连不上服务器",
+    "chat.remoteCall.refusal.checking": "未执行：正在核对之前的操作",
+    "chat.remoteCall.refusal.unknownOutcomes": "未执行：之前有操作结果未知",
+    "chat.remoteCall.refusal.stopped": "未执行：这一轮已停止",
+    "chat.remoteCall.refusal.rejected": "未执行",
+    "chat.remoteCall.skill.loading": "正在上传到服务器",
+    "chat.remoteCall.skill.loadingProgress":
+      "正在上传到服务器 {{percent}}%（{{sent}} / {{total}} MB）",
+    "chat.remoteCall.skill.removed": "没有加载：这个 Skill 已卸载",
+    "chat.remoteCall.skill.notOffered": "没有加载：{{reason}}",
+    "chat.remoteCall.skill.unreadable": "没有加载：读不了本机上的文件",
+    "chat.remoteCall.skill.uploadFailed": "上传失败",
+    "chat.remoteCall.skill.notLoaded": "没有加载：连不上服务器",
+    "chat.remoteCall.skill.interrupted": "没有加载完：Ora 中途退出了",
+    "chat.serverSkillExclusion.outside_link": "目录里有指向目录外的链接",
+    "chat.serverSkillExclusion.unusable_file": "目录里有无法复制的文件",
+    "chat.serverSkillExclusion.too_many_files": "文件或目录超过 1000 个",
+    "chat.serverSkillExclusion.too_large": "超过 20 MiB",
+    "chat.serverSkillExclusion.needs_configuration":
+      "所属插件有配置，配置只留在本机",
+    "chat.serverSkillExclusion.unreadable": "现在读不到它的目录",
+    "chat.hostNotes.other": "收到消息",
+    "chat.hostNotes.received": "收到消息：{{news}}",
+    "chat.hostNotes.receivedMany_one": "收到 {{count}} 条消息",
+    "chat.hostNotes.receivedMany_other": "收到 {{count}} 条消息",
+    "chat.hostNotes.unknownAmong_one": "{{count}} 项结果未知",
+    "chat.hostNotes.unknownAmong_other": "{{count}} 项结果未知",
+    "chat.hostNotes.serverUsable": "服务器又可以用了",
+    "chat.hostNotes.serverAway": "服务器仍不可用",
+    "chat.hostNotes.missedCalls_one": "{{count}} 次调用没有执行",
+    "chat.hostNotes.missedCalls_other": "{{count}} 次调用没有执行",
+    "chat.hostNotes.about.backgroundCommand": "后台命令{{state}}",
+    "chat.hostNotes.about.command": "命令{{state}}",
+    "chat.hostNotes.about.file": "文件{{state}}",
+    "chat.hostNotes.navigate": "定位到这条命令",
+    "chat.hostNotes.state.sent": "还没有回应",
+    "chat.hostNotes.state.running": "仍在运行",
+    "chat.hostNotes.state.exited": "已结束",
+    "chat.hostNotes.state.stopped": "已结束",
+    "chat.hostNotes.state.written": "已写入",
+    "chat.hostNotes.state.notExecuted": "没有执行",
+    "chat.hostNotes.state.unknown": "结果未知",
+    "chat.remoteResults.waiting":
+      "服务器上有新的结果，Agent 还不知道。你发消息时会一起告诉它，也可以让它现在继续。",
+    "chat.remoteResults.continue": "让 Agent 继续",
+    "chat.remoteCheck.failing":
+      "已经连上“{{server}}”，但查不出之前的操作结果如何：{{problem}}。Ora 会一直重试，查清之前 Agent 不能修改服务器。",
+    "chat.remoteStop.failed": "没有停下来，Agent 和服务器上的命令仍在继续",
+    "chat.remoteTools.missed":
+      "Agent 没有连上 Ora 的工具，不能读写“{{server}}”上的文件，也不能在那里运行命令。请停止会话后重新发消息；如果仍然这样，检查代理设置是否拦截了对本机 127.0.0.1 的访问。",
+    "chat.remoteInstructions.failing":
+      "读不到“{{server}}”上项目的 AGENTS.md：{{problem}}。Agent 暂时不知道其中的规则，下次读取或修改文件时 Ora 会再试。",
+    "chat.remoteInstructions.problem.unreachable": "现在连不上服务器",
+    "chat.remoteInstructions.problem.connectionLost": "读取时连接断开了",
+    "chat.remoteInstructions.problem.timedOut": "服务器太久没有回应",
+    "chat.remoteInstructions.problem.permissionDenied": "没有权限读取 {{path}}",
+    "chat.remoteInstructions.problem.notText": "{{path}} 不是 UTF-8 文本",
+    "chat.remoteInstructions.problem.failed": "服务器报告了错误（{{detail}}）",
+    "chat.unknownOutcomes.title_one":
+      "“{{server}}”上有 {{count}} 个操作结果未知",
+    "chat.unknownOutcomes.title_other":
+      "“{{server}}”上有 {{count}} 个操作结果未知",
+    "chat.unknownOutcomes.hint":
+      "它们可能已经执行了一部分。Agent 收到你的下一条消息或继续时会得知，请留意它是否要重做。",
+    "chat.unknownOutcomes.cause.unproven": "服务器无法证明它是怎样结束的",
+    "chat.unknownOutcomes.cause.recordDamaged": "服务器上的记录已损坏",
+    "chat.unknownOutcomes.cause.recordsLost": "服务器上的记录被删除或替换过",
     "chat.subagentToolUnknown": "结果未知",
     "errors.session_not_found": "未找到该会话。",
     "errors.agent_not_installed": "未安装提供该 Agent 的插件。",
@@ -228,6 +312,11 @@ export const chatTranslations = {
     "chat.actionMenu.actions": "Actions",
     "chat.actionMenu.commandsPending":
       "执行一轮对话后，Agent 自带命令和 skill 才会显示",
+    "chat.actionMenu.serverSkills":
+      "服务器上原有的 Skill 不在这里，要用请先导入 Ora，或在消息里写明路径。",
+    "chat.actionMenu.runsOnServer": "在服务器上使用",
+    "chat.actionMenu.runsLocally": "Agent 自带，在本机使用",
+    "chat.actionMenu.skillExcluded": "不能用于服务器：{{reason}}",
     "chat.actionMenu.showMore": "显示另外 {{count}} 项",
     "chat.actionMenu.showLess": "收起",
     "chat.actionMenu.filesSearching": "正在搜索文件…",
@@ -235,6 +324,8 @@ export const chatTranslations = {
     "chat.actionMenu.filesTypeToSearch": "继续输入以搜索工作区文件或文件夹",
     "chat.actionMenu.filesNeedProject": "选择项目后即可用 @ 引用文件或文件夹",
     "chat.actionMenu.filesError": "无法搜索工作区文件，请重试",
+    "chat.actionMenu.filesServerDisconnected":
+      "服务器没有连接，暂时不能引用文件",
     "chat.actionMenu.filesTruncated": "结果已截断，请输入更具体的文件名",
     "chat.plugins.applied_one": "已应用 {{count}} 个插件",
     "chat.plugins.applied_other": "已应用 {{count}} 个插件",
@@ -590,6 +681,107 @@ export const chatTranslations = {
       "Parent relationship missing or conflicting; shown independently.",
     "chat.subagentHistoryLimit":
       "Only received content is shown; missing history cannot be recovered and child state is unknown.",
+    "chat.remoteCall.local": "This computer",
+    "chat.remoteCall.localHint":
+      "One of the agent's own tools. It ran on your computer, not on the server",
+    "chat.remoteCall.background": "In the background",
+    "chat.remoteCall.exitCode": "Exit code {{code}}",
+    "chat.remoteCall.signal": "Ended by signal {{signal}}",
+    "chat.remoteCall.outsideProject": "Outside the project directory",
+    "chat.remoteCall.neverArrived": "Not executed: never reached the server",
+    "chat.remoteCall.stopRequested": "Asked to stop",
+    "chat.remoteCall.leftProcesses_one": "Left {{count}} process running",
+    "chat.remoteCall.leftProcesses_other": "Left {{count}} processes running",
+    "chat.remoteCall.mayRun": "May still be running",
+    "chat.remoteCall.unconfirmed": "Not confirmed",
+    "chat.remoteCall.stopped.requested": "Stopped as asked",
+    "chat.remoteCall.stopped.timedOut": "Stopped at its timeout",
+    "chat.remoteCall.stopped.connectionUnused":
+      "Stopped after too long without a connection",
+    "chat.remoteCall.stopped.server": "Ended by the server",
+    "chat.remoteCall.refusal.disconnected":
+      "Not executed: the server cannot be reached",
+    "chat.remoteCall.refusal.checking":
+      "Not executed: earlier operations are being checked",
+    "chat.remoteCall.refusal.unknownOutcomes":
+      "Not executed: the outcome of an earlier operation is unknown",
+    "chat.remoteCall.refusal.stopped": "Not executed: this turn was stopped",
+    "chat.remoteCall.refusal.rejected": "Not executed",
+    "chat.remoteCall.skill.loading": "Uploading to the server",
+    "chat.remoteCall.skill.loadingProgress":
+      "Uploading to the server {{percent}}% ({{sent}} of {{total}} MB)",
+    "chat.remoteCall.skill.removed": "Not loaded: this skill was removed",
+    "chat.remoteCall.skill.notOffered": "Not loaded: {{reason}}",
+    "chat.remoteCall.skill.unreadable":
+      "Not loaded: its files on this computer cannot be read",
+    "chat.remoteCall.skill.uploadFailed": "Upload failed",
+    "chat.remoteCall.skill.notLoaded": "Not loaded: server unreachable",
+    "chat.remoteCall.skill.interrupted": "Not loaded: Ora was closed meanwhile",
+    "chat.serverSkillExclusion.outside_link":
+      "its directory has a link that leads out of it",
+    "chat.serverSkillExclusion.unusable_file":
+      "its directory has a file that cannot be copied",
+    "chat.serverSkillExclusion.too_many_files":
+      "it has more than 1000 files or directories",
+    "chat.serverSkillExclusion.too_large": "it is larger than 20 MiB",
+    "chat.serverSkillExclusion.needs_configuration":
+      "its plugin has settings, which stay on this computer",
+    "chat.serverSkillExclusion.unreadable": "its directory cannot be read now",
+    "chat.hostNotes.other": "Received a message",
+    "chat.hostNotes.received": "Received a message: {{news}}",
+    "chat.hostNotes.receivedMany_one": "Received {{count}} message",
+    "chat.hostNotes.receivedMany_other": "Received {{count}} messages",
+    "chat.hostNotes.unknownAmong_one": "{{count}} outcome unknown",
+    "chat.hostNotes.unknownAmong_other": "{{count}} outcomes unknown",
+    "chat.hostNotes.serverUsable": "The server can be used again",
+    "chat.hostNotes.serverAway": "The server still cannot be used",
+    "chat.hostNotes.missedCalls_one": "{{count}} call was not executed",
+    "chat.hostNotes.missedCalls_other": "{{count}} calls were not executed",
+    "chat.hostNotes.about.backgroundCommand": "Background command · {{state}}",
+    "chat.hostNotes.about.command": "Command · {{state}}",
+    "chat.hostNotes.about.file": "File · {{state}}",
+    "chat.hostNotes.navigate": "Go to this command",
+    "chat.hostNotes.state.sent": "No answer yet",
+    "chat.hostNotes.state.running": "Still running",
+    "chat.hostNotes.state.exited": "Ended",
+    "chat.hostNotes.state.stopped": "Ended",
+    "chat.hostNotes.state.written": "Written",
+    "chat.hostNotes.state.notExecuted": "Not executed",
+    "chat.hostNotes.state.unknown": "Outcome unknown",
+    "chat.remoteResults.waiting":
+      "There are new results on the server that the agent does not know. It gets them with your next message, or you can let it go on now.",
+    "chat.remoteResults.continue": "Let the agent go on",
+    "chat.remoteCheck.failing":
+      'Connected to "{{server}}", but Ora cannot find out what became of earlier operations: {{problem}}. It keeps trying, and the agent cannot change the server until then.',
+    "chat.remoteStop.failed":
+      "Not stopped. The agent and its commands on the server go on",
+    "chat.remoteTools.missed":
+      'The agent has not connected to Ora\'s tools, so it cannot read or change files on "{{server}}" or run commands there. Stop the session and send your message again. If this stays, check whether a proxy setting catches requests to 127.0.0.1 on this computer.',
+    "chat.remoteInstructions.failing":
+      'The project\'s AGENTS.md on "{{server}}" could not be read: {{problem}}. The agent does not know its rules for now. Ora tries again when the agent next reads or changes a file.',
+    "chat.remoteInstructions.problem.unreachable":
+      "the server cannot be reached now",
+    "chat.remoteInstructions.problem.connectionLost":
+      "the connection was lost while reading",
+    "chat.remoteInstructions.problem.timedOut":
+      "the server took too long to answer",
+    "chat.remoteInstructions.problem.permissionDenied":
+      "no permission to read {{path}}",
+    "chat.remoteInstructions.problem.notText": "{{path}} is not UTF-8 text",
+    "chat.remoteInstructions.problem.failed":
+      "the server reported an error ({{detail}})",
+    "chat.unknownOutcomes.title_one":
+      'The outcome of {{count}} operation on "{{server}}" is unknown',
+    "chat.unknownOutcomes.title_other":
+      'The outcome of {{count}} operations on "{{server}}" is unknown',
+    "chat.unknownOutcomes.hint":
+      "Part of them may have been done. The agent learns this with your next message or when it goes on. Watch whether it wants to do them again.",
+    "chat.unknownOutcomes.cause.unproven":
+      "the server has no proof of how it ended",
+    "chat.unknownOutcomes.cause.recordDamaged":
+      "its record on the server is damaged",
+    "chat.unknownOutcomes.cause.recordsLost":
+      "the records on the server were removed or replaced",
     "chat.subagentToolUnknown": "Outcome unknown",
     "errors.session_not_found": "The session was not found.",
     "errors.agent_not_installed":
@@ -757,6 +949,11 @@ export const chatTranslations = {
     "chat.actionMenu.actions": "Actions",
     "chat.actionMenu.commandsPending":
       "The Agent's own commands and skills appear after one turn of conversation",
+    "chat.actionMenu.serverSkills":
+      "Skills that are already on the server are not listed. To use one, import it into Ora or give its path in the message.",
+    "chat.actionMenu.runsOnServer": "Used on the server",
+    "chat.actionMenu.runsLocally": "The Agent's own, used on this computer",
+    "chat.actionMenu.skillExcluded": "Not usable on a server: {{reason}}",
     "chat.actionMenu.showMore": "Show {{count}} more",
     "chat.actionMenu.showLess": "Show less",
     "chat.actionMenu.filesSearching": "Searching files…",
@@ -765,6 +962,8 @@ export const chatTranslations = {
       "Keep typing to search workspace files or folders",
     "chat.actionMenu.filesNeedProject":
       "Select a project to mention files or folders with @",
+    "chat.actionMenu.filesServerDisconnected":
+      "The server is not connected, so files cannot be referenced now",
     "chat.actionMenu.filesError":
       "Could not search workspace files. Try again.",
     "chat.actionMenu.filesTruncated":

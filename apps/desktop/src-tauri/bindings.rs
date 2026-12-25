@@ -31,6 +31,12 @@ mod plugin;
 mod project;
 #[path = "bindings/proxy.rs"]
 mod proxy;
+#[path = "bindings/remote_connection.rs"]
+mod remote_connection;
+#[path = "bindings/remote_operation.rs"]
+mod remote_operation;
+#[path = "bindings/remote_project.rs"]
+mod remote_project;
 #[path = "bindings/runtime_log_level.rs"]
 mod runtime_log_level;
 #[path = "bindings/scheduled_task.rs"]
@@ -56,6 +62,9 @@ pub(crate) fn bindings() -> Vec<Binding> {
         project::BINDINGS,
         developer_mode::BINDINGS,
         notification_preferences::BINDINGS,
+        remote_connection::BINDINGS,
+        remote_operation::BINDINGS,
+        remote_project::BINDINGS,
         runtime_log_level::BINDINGS,
         task::BINDINGS,
         scheduled_task::BINDINGS,

@@ -210,6 +210,7 @@ mod tests {
             PromptSessionRequest {
                 session_id,
                 prompt: vec![ContentBlock::Text(TextContent::new("hello"))],
+                message_id: None,
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: None,
@@ -261,6 +262,7 @@ mod tests {
             PromptSessionRequest {
                 session_id,
                 prompt: vec![ContentBlock::Text(TextContent::new("hello"))],
+                message_id: None,
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: None,
@@ -332,6 +334,7 @@ mod tests {
             PromptSessionRequest {
                 session_id,
                 prompt: vec![ContentBlock::Text(TextContent::new("hello"))],
+                message_id: None,
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: Some(chosen.clone()),

@@ -32,6 +32,7 @@ pub use ora_plugin_manifest::{HookTarget, Sha256Digest};
 pub use planned::{PreparedPlugin, inspect_planned_package, is_mcp_package};
 pub use skill::{
     InstalledSkill, InstalledSkillDescriptor, SKILL_ASSET_DIRECTORY, SKILL_MANIFEST_FILE_NAME,
+    contributing_package_root,
 };
 pub use validation::{
     CONFIGURATION_FILE, INSTALLED_ENTRYPOINT, InstalledPlugin, InstalledPluginAgent,

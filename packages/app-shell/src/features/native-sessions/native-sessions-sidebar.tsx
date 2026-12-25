@@ -31,6 +31,7 @@ import {
   refreshNativeSessions,
   useNativeSessions,
 } from "../../state/data/native-sessions";
+import { useRemoteProjectIds } from "../../state/hooks/use-remote-workspace";
 import { HarnessDot } from "./harness-badge";
 import {
   compactTokens,
@@ -414,6 +415,7 @@ export function NativeSessionsSidebar() {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const sessionsQuery = useNativeSessions();
+  const hasRemoteProjects = useRemoteProjectIds().size > 0;
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const selectedKey = useNativeSessionsStore((s) => s.selectedKey);
@@ -641,6 +643,11 @@ export function NativeSessionsSidebar() {
           )}
         </div>
 
+        {hasRemoteProjects && (
+          <p className="px-1 text-[10.5px] leading-snug text-muted-foreground">
+            {t("nativeSessions.thisComputerOnly")}
+          </p>
+        )}
         <SidebarStatusNotices harnesses={harnesses} locale={i18n.language} />
       </div>
 

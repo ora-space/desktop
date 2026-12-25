@@ -9,6 +9,7 @@ use crate::clock::SystemClock;
 use crate::plugin::PluginApi;
 use crate::settings::Settings;
 use agent_client_protocol_schema::v1::McpServer;
+use ora_agent_runtime::SessionDirectory;
 use ora_contracts::ScanPluginsRequest;
 use ora_db::{DatabaseBootstrapper, DatabaseLocation, default_migration_catalog};
 use ora_domain::{AgentRef, PluginId};
@@ -570,5 +571,89 @@ fn resolves_nothing_for_an_agent_no_package_supplies() {
     assert_eq!(
         host.plugin_id_for_agent(&AgentRef::parse("official/absent").expect("agent identity")),
         None,
+    );
+}
+
+/// A plugin that takes the project directory is withheld from an Agent running outside the
+/// project, while plugins that do not need it stay available.
+#[tokio::test]
+async fn withholds_workspace_plugins_from_agents_outside_the_project() {
+    let temporary = TempDir::new().expect("create host test directory");
+    let pool = DatabaseBootstrapper::new(crate::test_clock::TestClock)
+        .bootstrap_repository_pool(
+            &DatabaseLocation::path(temporary.path().join("ora.sqlite3")),
+            &default_migration_catalog().expect("build migration catalog"),
+        )
+        .expect("create repository pool");
+    for (name, args) in [
+        ("plain", "[]"),
+        ("project", r#"[{ "context": "workspace" }]"#),
+    ] {
+        let package_root = temporary
+            .path()
+            .join("plugins/installed/official")
+            .join(name)
+            .join("1.0.0");
+        std::fs::create_dir_all(package_root.join("assets")).expect("create plugin package");
+        let server = package_root.join("assets/server");
+        std::fs::write(&server, "").expect("write server");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755))
+                .expect("mark server executable");
+        }
+        std::fs::write(
+            package_root.join("assets/config.json"),
+            format!(
+                r#"{{ "schemaVersion": 1, "transport": {{ "type": "stdio", "command": "assets/server", "args": {args} }} }}"#
+            ),
+        )
+        .expect("write configuration");
+        std::fs::write(
+            package_root.join("orax.toml"),
+            format!(
+                "resolver = 1\nidentifier = \"{name}\"\nnamespace = \"official\"\nkind = \"mcp\"\nversion = \"1.0.0\"\ndescription = \"Example\"\n"
+            ),
+        )
+        .expect("write plugin manifest");
+    }
+    let plugin_host = Arc::new(
+        PluginApi::open(
+            pool.clone(),
+            temporary.path().to_path_buf(),
+            PathBuf::from("deno"),
+            SystemClock,
+            AppEventHub::new().publisher(),
+            Arc::new(Settings::new(pool)),
+            Default::default(),
+        )
+        .expect("open plugin host"),
+    );
+    plugin_host
+        .scan(ScanPluginsRequest {})
+        .await
+        .expect("scan plugins");
+    let host = SessionMcpHost::from_plugin_api(plugin_host);
+    let offered = |directory: SessionDirectory| {
+        host.for_directory(&directory)
+            // Later views of the same session must keep the restriction.
+            .with_selection(ora_domain::SessionMcpSelection::Automatic)
+            .installed_mcps()
+            .expect("list plugins")
+            .into_iter()
+            .map(|candidate| candidate.plugin_id.canonical())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        [
+            offered(SessionDirectory::Project(temporary.path().to_path_buf())),
+            offered(SessionDirectory::AgentOnly(temporary.path().to_path_buf())),
+        ],
+        [
+            vec!["official/plain".to_string(), "official/project".to_string()],
+            vec!["official/plain".to_string()],
+        ],
     );
 }

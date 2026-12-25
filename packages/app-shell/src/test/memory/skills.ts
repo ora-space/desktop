@@ -1,4 +1,4 @@
-import { type Skill } from "@ora/contracts";
+import type { ServerSkillExclusion, Skill } from "@ora/contracts";
 import type { TestHandlers } from "../contracts-transport";
 import { nextId } from "./records";
 
@@ -7,11 +7,13 @@ export interface SkillMemoryState {
   skills: Skill[];
   /** Content digests of local packages by lower-case name; absent ones cannot be digested. */
   localDigests: Record<string, string>;
+  /** Why Skills cannot be used for projects on a server, by Skill id. */
+  serverExclusions: Record<string, ServerSkillExclusion>;
 }
 
 /** Creates an independent skills memory fixture. */
 export function createSkillMemory(): SkillMemoryState {
-  return { skills: [], localDigests: {} };
+  return { skills: [], localDigests: {}, serverExclusions: {} };
 }
 
 /** Registers only the skills operations explicitly requested by a fixture. */
@@ -28,6 +30,9 @@ export function skillHandlers(state: SkillMemoryState) {
           return digest === undefined ? [] : [[name, digest]];
         }),
       ),
+    }),
+    listServerSkillExclusions: async () => ({
+      exclusions: { ...state.serverExclusions },
     }),
     getSkill: async (req) => ({
       skill: {

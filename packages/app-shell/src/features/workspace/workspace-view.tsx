@@ -25,12 +25,16 @@ import { useSessions } from "../../state/hooks/use-sessions";
 import { useSkills } from "../../state/hooks/use-skills";
 import { useAgents } from "../../state/hooks/use-agents";
 import { useWorkspaces } from "../../state/hooks/use-workspaces";
-import { useWorkspaceCwd } from "../../state/hooks/use-workspace-cwd";
+import { useWorkspaceRoot } from "../../state/hooks/use-workspace-cwd";
+import { useOpenRemoteProject } from "../../state/hooks/use-remote-projects";
+import { useRemoteWorkspace } from "../../state/hooks/use-remote-workspace";
 import { sessionKeys } from "../../state/data/sessions";
 import { refreshWorkspaceReview } from "../../state/data/workspace-review";
 import { refreshWorkspaceDirectories } from "../../state/data/workspace";
 import { describeChatError } from "../../i18n/contract-error";
 import { useContractsClient } from "../../contracts-client-context";
+import { stopRemoteTurn } from "./stop-remote-turn";
+import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useUiStore } from "../../state/stores/ui-store";
 import {
   chatSurfaceTargetKey,
@@ -70,6 +74,8 @@ import {
   type SessionSetupPresentation,
   useSessionSetupStore,
 } from "../chat/session-setup";
+import { MachineBadge } from "../remote-project/machine-badge";
+import { ServerStatus } from "../remote-project/server-status";
 import { LocationActionsButton } from "./location-actions-button";
 import { WorkspaceDirectoryBanner } from "./workspace-directory-banner";
 import { SurfaceLauncher } from "../surface/surface-launcher";
@@ -81,6 +87,7 @@ import {
   WorkspaceReviewLayout,
   type WorkspaceReviewContext,
 } from "./workspace-review-layout";
+import { BackgroundTasksPanel } from "./background-tasks-panel";
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
 
 interface WorkspaceViewProps {
@@ -160,6 +167,7 @@ function draftTurn(text: string, images: acp.ImageContent[]): ChatTurn {
 /** Shows useful project/task context until a session is selected, then opens its agent chat. */
 export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const { t } = useTranslation();
+  const showContractError = useContractErrorToast();
 
   const { data: projects = [] } = useProjects();
   const { data: tasks = [] } = useTasks();
@@ -231,7 +239,14 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   // A deleted project folder still opens here; naming it is what keeps an empty model list
   // and a refused send from reading as an agent or plugin fault.
   const missingDirectory = useMissingWorkspaceDirectory(selectedWorkspaceId);
-  const workspaceCwdQuery = useWorkspaceCwd(selectedWorkspaceId);
+  const { root: workspaceRoot } = useWorkspaceRoot(selectedWorkspaceId);
+  const remote = useRemoteWorkspace(selectedWorkspaceId);
+  useOpenRemoteProject(
+    remote,
+    selectedWorkspaceId,
+    selection.projectId,
+    conversationKeyFor(selection),
+  );
   const session = sessions.find((item) => item.id === selection.sessionId);
   const conversationSessionId = selection.sessionId;
   // Memoized: WorkspaceReviewLayout keys per-scope restore off this object's
@@ -786,6 +801,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             )}
           </DragRegion>
           <SessionUsageSlot sessionId={selection.sessionId} />
+          <MachineBadge workspaceId={selectedWorkspaceId} />
           <LocationActionsButton workspaceId={selectedWorkspaceId} />
           <SurfaceLauncher />
           <WindowControls />
@@ -793,8 +809,31 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         <SessionAgentBanner session={session} />
         <SessionMcpHealthBanner session={session} />
         <WorkspaceDirectoryBanner missingPath={missingDirectory} />
+        {remote?.connection !== undefined && (
+          <ServerStatus
+            connection={remote.connection}
+            detail={t("remoteProject.banner.detail")}
+            className="mx-3 mb-2 sm:mx-4"
+          />
+        )}
         <SessionHistoryNotices session={session} />
-        <WorkspaceReviewLayout context={reviewContext}>
+        <WorkspaceReviewLayout
+          context={reviewContext}
+          onServer={remote !== null}
+          renderTasks={
+            remote === null
+              ? undefined
+              : ({ toolbar, onLocate }) => (
+                  <BackgroundTasksPanel
+                    key={selection.sessionId}
+                    sessionId={selection.sessionId}
+                    remote={remote}
+                    toolbar={toolbar}
+                    onLocate={onLocate}
+                  />
+                )
+          }
+        >
           <WorkspaceChatPane
             sessionId={selection.sessionId}
             session={session}
@@ -812,6 +851,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             targetAgentCli={targetAgentCli}
             projectSelected={project !== undefined}
             missingDirectory={missingDirectory}
+            remote={remote}
             targetAgentReadiness={targetAgentReadiness}
             showContextBar={
               selection.sessionId === null && pendingTurn === null
@@ -828,7 +868,13 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
                 setPendingSend(null);
                 return;
               }
-              chatStore.getState().stopGeneration(selection.sessionId ?? "");
+              const { sessionId } = selection;
+              if (remote !== null && sessionId !== null)
+                void stopRemoteTurn(client, chatStore, sessionId).catch(
+                  (error: unknown) =>
+                    showContractError(error, t("chat.remoteStop.failed")),
+                );
+              else chatStore.getState().stopGeneration(sessionId ?? "");
             }}
             onRespondToPermission={(permissionRequestId, optionId) => {
               if (session) {
@@ -869,11 +915,12 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             {t("workspace.overview")}
           </span>
         </DragRegion>
+        <MachineBadge workspaceId={selectedWorkspaceId} />
         <LocationActionsButton workspaceId={selectedWorkspaceId} />
         <SurfaceLauncher />
         <WindowControls />
       </header>
-      <WorkspaceReviewLayout context={reviewContext}>
+      <WorkspaceReviewLayout context={reviewContext} onServer={remote !== null}>
         <div className="flex min-h-0 flex-1 items-center justify-center p-6">
           <section className="w-full max-w-xl">
             <div className="mb-6 flex size-11 items-center justify-center rounded-lg border border-border bg-muted">
@@ -903,7 +950,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
                     {t("workspace.repository")}
                   </div>
                   <p className="mt-2 truncate text-sm font-medium">
-                    {workspaceCwdQuery.data ?? overviewProject?.name}
+                    {workspaceRoot ?? overviewProject?.name}
                   </p>
                 </div>
                 <div className="bg-background p-4">

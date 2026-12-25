@@ -25,6 +25,7 @@ fn blocked_task_rejects_human_prompt_and_replaced_force_identity() -> TestResult
             .prompt(PromptSessionRequest {
                 session_id: old.session_id.clone().ok_or("missing blocked session")?,
                 prompt: vec![ContentBlock::Text(TextContent::new("human continuation"))],
+                message_id: None,
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: None,

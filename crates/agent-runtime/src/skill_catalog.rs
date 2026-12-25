@@ -1,13 +1,15 @@
 //! Skill catalog prompt injection and ACP session setup metadata.
 //!
-//! The runtime owns when a live session is told the full catalog, when it receives only path
-//! deltas, and how ACP `session/new` and `session/load` carry readable roots and setup metadata;
+//! The runtime owns when a live session is told the full catalog, when it receives only the
+//! changes, and how ACP `session/new` and `session/load` carry readable roots and setup metadata;
 //! the host supplies the available entries and storage roots through [`crate::SkillCatalogSource`].
 
 #[cfg(test)]
 mod tests;
 
-use crate::host::{SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource};
+use crate::host::{
+    SkillAccess, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource, SkillLocator,
+};
 use agent_client_protocol_schema::v1::{
     ContentBlock, LoadSessionRequest, Meta, NewSessionRequest, TextContent,
 };
@@ -22,23 +24,23 @@ pub use ora_plugin_protocol::SKILL_DIRECTORIES_META_KEY;
 
 /// In-memory record of the Skill entries already announced to one live provider session.
 ///
-/// Keyed by each skill's `SKILL.md` absolute path because Agent reads by path: content updates at
-/// the same path need no prompt notification, while renames or plugin version upgrades change the
-/// path and must be surfaced as a removal plus addition. Names are retained alongside paths so a
-/// later removal delta can name the skills that disappeared.
+/// Keyed by what the Agent gets each skill by. An Agent that reads files needs no notification for
+/// updates at the same path, while renames or plugin version upgrades change the path and must be
+/// surfaced as a removal plus addition. An Agent that loads by id gets the new content under the
+/// same id. Names are retained so a later removal delta can name the skills that disappeared.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct AnnouncedSkills {
-    by_path: BTreeMap<PathBuf, String>,
+    names: BTreeMap<SkillLocator, String>,
 }
 
 impl AnnouncedSkills {
-    /// Captures the path-to-name mapping of a catalog snapshot just sent to the provider.
+    /// Captures the names in a catalog snapshot just sent to the provider.
     fn from_entries(entries: &[SkillCatalogEntry]) -> Self {
-        let by_path = entries
+        let names = entries
             .iter()
-            .map(|entry| (entry.skill_md_path.clone(), entry.name.clone()))
+            .map(|entry| (entry.locator.clone(), entry.name.clone()))
             .collect();
-        Self { by_path }
+        Self { names }
     }
 }
 
@@ -53,10 +55,10 @@ pub(crate) struct SkillCatalogInjection {
 ///
 /// When `announced` is `None`, the provider session has not been told yet (new actor, cold
 /// `session/load`, rebuilt session, or post-compaction reset) and receives the full catalog if
-/// non-empty. When `announced` is `Some`, only `SKILL.md` path additions and removals produce an
-/// incremental update block; an identical path set emits nothing so prompt prefixes remain stable.
-/// Entries in [`SkillCatalogSnapshot::unreadable_paths`] have unknown availability: already
-/// announced paths are kept without announcing removal, and unannounced paths are not added.
+/// non-empty. When `announced` is `Some`, only additions and removals by locator produce an
+/// incremental update block; an identical set emits nothing so prompt prefixes remain stable.
+/// Skills in [`SkillCatalogSnapshot::unreadable`] have unknown availability: already announced
+/// ones are kept without announcing removal, and unannounced ones are not added.
 pub(crate) fn prepare_skill_catalog_injection(
     announced: Option<&AnnouncedSkills>,
     snapshot: &SkillCatalogSnapshot,
@@ -68,30 +70,29 @@ pub(crate) fn prepare_skill_catalog_injection(
             return None;
         }
         return Some(SkillCatalogInjection {
-            block_text: render_full_catalog(&sorted),
+            block_text: render_full_catalog(snapshot.access, &sorted),
             next_announced: AnnouncedSkills::from_entries(&sorted),
         });
     };
 
-    let current_paths: BTreeSet<&PathBuf> =
-        sorted.iter().map(|entry| &entry.skill_md_path).collect();
+    let current: BTreeSet<&SkillLocator> = sorted.iter().map(|entry| &entry.locator).collect();
     let added: Vec<&SkillCatalogEntry> = sorted
         .iter()
-        .filter(|entry| !previous.by_path.contains_key(&entry.skill_md_path))
+        .filter(|entry| !previous.names.contains_key(&entry.locator))
         .collect();
-    let mut removed: Vec<(&PathBuf, &str)> = previous
-        .by_path
+    let mut removed: Vec<(&SkillLocator, &str)> = previous
+        .names
         .iter()
-        .filter(|(path, _)| {
-            !current_paths.contains(*path) && !snapshot.unreadable_paths.contains(*path)
+        .filter(|(locator, _)| {
+            !current.contains(*locator) && !snapshot.unreadable.contains(*locator)
         })
-        .map(|(path, name)| (path, name.as_str()))
+        .map(|(locator, name)| (locator, name.as_str()))
         .collect();
-    removed.sort_by(|(path_a, name_a), (path_b, name_b)| {
+    removed.sort_by(|(locator_a, name_a), (locator_b, name_b)| {
         name_a
             .to_ascii_lowercase()
             .cmp(&name_b.to_ascii_lowercase())
-            .then_with(|| path_a.cmp(path_b))
+            .then_with(|| locator_a.cmp(locator_b))
             .then_with(|| name_a.cmp(name_b))
     });
 
@@ -100,17 +101,17 @@ pub(crate) fn prepare_skill_catalog_injection(
     }
 
     let mut next_announced = AnnouncedSkills::from_entries(&sorted);
-    for (path, name) in &previous.by_path {
-        if !current_paths.contains(path) && snapshot.unreadable_paths.contains(path) {
+    for (locator, name) in &previous.names {
+        if !current.contains(locator) && snapshot.unreadable.contains(locator) {
             next_announced
-                .by_path
-                .entry(path.clone())
+                .names
+                .entry(locator.clone())
                 .or_insert_with(|| name.clone());
         }
     }
 
     Some(SkillCatalogInjection {
-        block_text: render_delta_catalog(&added, &removed),
+        block_text: render_delta_catalog(snapshot.access, &added, &removed),
         next_announced,
     })
 }
@@ -188,13 +189,16 @@ fn quote_skill_mentions(text: &str, entries: &[SkillCatalogEntry]) -> String {
     quoted
 }
 
-/// Lists the package directories of these Skills as session setup and discovery name them.
+/// Lists the package directories of these Skills as session setup and discovery name them. Skills
+/// the Agent does not read itself have none.
 fn skill_directories(entries: &[SkillCatalogEntry]) -> Vec<String> {
-    let mut seen = BTreeSet::new();
     sorted_distinct_entries(entries)
-        .into_iter()
-        .filter(|entry| seen.insert(entry.package_dir.clone()))
-        .map(|entry| entry.package_dir.to_string_lossy().into_owned())
+        .iter()
+        .filter_map(|entry| match &entry.locator {
+            SkillLocator::File(skill_md) => skill_md.parent(),
+            SkillLocator::Id(_) => None,
+        })
+        .map(|directory| directory.to_string_lossy().into_owned())
         .collect()
 }
 
@@ -242,7 +246,7 @@ pub(crate) fn discovery_skills<S: SkillCatalogSource>(
         revision = now;
     };
     AgentDiscoverSkills {
-        read_roots: source.extra_read_roots(),
+        read_roots: source.extra_read_roots(workspace_id),
         directories: skill_directories(&entries),
         revision: revision.to_string(),
     }
@@ -296,79 +300,99 @@ pub(crate) fn apply_skill_setup<R: SkillSetupRequest>(
     request
 }
 
-/// Returns entries sorted deterministically by ASCII-lowercased name, then `SKILL.md` path.
+/// Returns entries sorted deterministically by ASCII-lowercased name, then locator.
 fn sorted_distinct_entries(entries: &[SkillCatalogEntry]) -> Vec<SkillCatalogEntry> {
-    let mut by_path = BTreeMap::new();
+    let mut distinct = BTreeMap::new();
     for entry in entries {
-        by_path
-            .entry(entry.skill_md_path.clone())
+        distinct
+            .entry(entry.locator.clone())
             .or_insert_with(|| entry.clone());
     }
-    let mut sorted: Vec<SkillCatalogEntry> = by_path.into_values().collect();
+    let mut sorted: Vec<SkillCatalogEntry> = distinct.into_values().collect();
     sorted.sort_by(|a, b| {
         a.name
             .to_ascii_lowercase()
             .cmp(&b.name.to_ascii_lowercase())
-            .then_with(|| a.skill_md_path.cmp(&b.skill_md_path))
+            .then_with(|| a.locator.cmp(&b.locator))
             .then_with(|| a.name.cmp(&b.name))
     });
     sorted
 }
 
 /// Renders the initial full `<available_skills>` host context block.
-fn render_full_catalog(entries: &[SkillCatalogEntry]) -> String {
-    let mut text = String::from(
-        "<available_skills>\n\
-         Available skills are listed below. When a task matches a skill's description, read its SKILL.md first and follow its instructions. Relative paths inside SKILL.md resolve against its directory.\n",
-    );
+fn render_full_catalog(access: SkillAccess, entries: &[SkillCatalogEntry]) -> String {
+    let mut text = String::from("<available_skills>\n");
+    match access {
+        SkillAccess::File => text.push_str(
+            "Available skills are listed below. When a task matches a skill's description, read its SKILL.md first and follow its instructions. Relative paths inside SKILL.md resolve against its directory.\n",
+        ),
+        SkillAccess::Tool { name, argument } => {
+            let _ = writeln!(
+                text,
+                "Skills for this project, which is on a server, are listed below. When a task matches a skill's description, call the tool `{name}` with the skill's {argument} first and follow the instructions it returns. Do not look for these skills with your local tools. If you have a skill of the same name yourself, use the one listed here: yours belongs to this computer, and its scripts would run there instead of on the server."
+            );
+        }
+    }
     for entry in entries {
-        write_entry(&mut text, entry);
+        write_entry(&mut text, access, entry);
     }
     text.push_str("</available_skills>");
     text
 }
 
 /// Renders the incremental `<available_skills_update>` host context block.
-fn render_delta_catalog(added: &[&SkillCatalogEntry], removed: &[(&PathBuf, &str)]) -> String {
+fn render_delta_catalog(
+    access: SkillAccess,
+    added: &[&SkillCatalogEntry],
+    removed: &[(&SkillLocator, &str)],
+) -> String {
     let mut text = String::from(
         "<available_skills_update>\n\
          Available skills changed during this session.\n",
     );
     if !added.is_empty() {
-        text.push_str(
-            "Added skills (read a skill's SKILL.md before using it; relative paths inside SKILL.md resolve against its directory):\n",
-        );
+        match access {
+            SkillAccess::File => text.push_str(
+                "Added skills (read a skill's SKILL.md before using it; relative paths inside SKILL.md resolve against its directory):\n",
+            ),
+            SkillAccess::Tool { name, argument } => {
+                let _ = writeln!(
+                    text,
+                    "Added skills (call the tool `{name}` with a skill's {argument} before using it):"
+                );
+            }
+        }
         for entry in added {
-            write_entry(&mut text, entry);
+            write_entry(&mut text, access, entry);
         }
     }
     if !removed.is_empty() {
         text.push_str("Removed skills (no longer available; do not use):\n");
-        for (path, name) in removed {
-            let _ = writeln!(text, "- {name}\n  {}", path.display());
+        for (locator, name) in removed {
+            let _ = writeln!(text, "- {name}\n  {}", locate(access, locator));
         }
     }
     text.push_str("</available_skills_update>");
     text
 }
 
-/// Appends one skill entry formatted with its native `SKILL.md` path unescaped.
-fn write_entry(text: &mut String, entry: &SkillCatalogEntry) {
+/// Appends one skill entry with what the Agent gets it by.
+fn write_entry(text: &mut String, access: SkillAccess, entry: &SkillCatalogEntry) {
     let description = normalize_inline_description(&entry.description);
+    let place = locate(access, &entry.locator);
     if description.is_empty() {
-        let _ = writeln!(
-            text,
-            "- {}\n  {}",
-            entry.name,
-            entry.skill_md_path.display()
-        );
+        let _ = writeln!(text, "- {}\n  {place}", entry.name);
     } else {
-        let _ = writeln!(
-            text,
-            "- {}: {description}\n  {}",
-            entry.name,
-            entry.skill_md_path.display()
-        );
+        let _ = writeln!(text, "- {}: {description}\n  {place}", entry.name);
+    }
+}
+
+/// Spells a path natively and unescaped, and an id the way the tool takes it.
+fn locate(access: SkillAccess, locator: &SkillLocator) -> String {
+    match (locator, access) {
+        (SkillLocator::File(skill_md), _) => skill_md.display().to_string(),
+        (SkillLocator::Id(id), SkillAccess::Tool { argument, .. }) => format!("{argument}: {id}"),
+        (SkillLocator::Id(id), SkillAccess::File) => id.clone(),
     }
 }
 

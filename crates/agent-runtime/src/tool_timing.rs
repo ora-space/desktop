@@ -43,7 +43,8 @@ impl ToolTimings {
         }
         Some(ContractTiming {
             started_at: started.started_at.clone(),
-            duration_ms: if terminal { started.duration_ms } else { None },
+            // A call that has ended stays ended, whatever is told about it afterwards.
+            duration_ms: started.duration_ms,
         })
     }
 
@@ -84,7 +85,9 @@ fn elapsed_ms(started: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::ToolTimings;
-    use agent_client_protocol_schema::v1::{SessionUpdate, ToolCall, ToolCallStatus};
+    use agent_client_protocol_schema::v1::{
+        SessionUpdate, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    };
     use pretty_assertions::assert_eq;
     use std::time::Duration;
 
@@ -104,6 +107,13 @@ mod tests {
         let finished = timings.observe(&completed).expect("timing finishes");
         assert_eq!(finished.started_at, started.started_at);
         assert!(finished.duration_ms.is_some());
+
+        // Ora adds what it did to the card of a call, also after the agent has ended it.
+        let told_later = SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            "run",
+            ToolCallUpdateFields::new().title("Run on the server"),
+        ));
+        assert_eq!(timings.observe(&told_later), Some(finished.clone()));
 
         std::thread::sleep(Duration::from_millis(5));
         let persisted = timings.finish_all();
