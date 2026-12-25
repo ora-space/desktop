@@ -239,6 +239,22 @@ export function ResumeRunDialog({
       }
       if (
         cause instanceof RemoteContractError &&
+        cause.payload.code === "workflow_skill_not_found" &&
+        cause.payload.params.localSkillName !== undefined
+      ) {
+        // Frozen runs keep their exact Skill catalog IDs; a re-imported local Skill is never
+        // switched in silently. Point the operator at the node that needs a one-click update.
+        setEditorNodeIds([cause.payload.params.nodeId]);
+        setError(
+          [
+            localizeContractError(cause, t),
+            t("workflowRun.resume.localSkillGuidance"),
+          ].join("\n"),
+        );
+        return;
+      }
+      if (
+        cause instanceof RemoteContractError &&
         cause.payload.code === "workflow_snapshot_incompatible_with_resume" &&
         cause.payload.params.reason.startsWith("failure_route_removed:")
       ) {

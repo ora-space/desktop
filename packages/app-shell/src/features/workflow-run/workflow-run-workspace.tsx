@@ -23,6 +23,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
+import { localizeContractError } from "../../i18n/contract-error";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -82,6 +83,7 @@ import type { WorkflowRunViewMode } from "./run-view-mode";
 import { WorkflowRunStartDialog } from "./workflow-run-start-dialog";
 import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
 import { ResumeRunDialog } from "./resume-run-dialog";
+import { openEditorForAmbiguity } from "./skill-ambiguity-navigation";
 import { RollbackRecoveryDialog } from "./rollback-recovery-dialog";
 import { RunDebugHistory } from "./run-debug-history";
 import { LocationActionsButton } from "../workspace/location-actions-button";
@@ -651,6 +653,39 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   }
 
   /**
+   * Surfaces a frozen-run start/restart failure. A missing local Skill keeps its exact frozen
+   * catalog ID, so explain that re-importing alone cannot switch it and link to the editor node.
+   */
+  function showRunActionError(error: unknown, title: string): void {
+    if (
+      error instanceof RemoteContractError &&
+      error.payload.code === "workflow_skill_not_found" &&
+      error.payload.params.localSkillName !== undefined
+    ) {
+      const workflowId = run?.definitionId;
+      const nodeId = error.payload.params.nodeId;
+      toast.error(title, {
+        description: [
+          localizeContractError(error, t),
+          t("workflowRun.resume.localSkillGuidance"),
+        ].join("\n"),
+        ...(workflowId === undefined
+          ? {}
+          : {
+              action: {
+                label: t("workflowRun.disambiguation.openEditor"),
+                onClick: () => {
+                  void openEditorForAmbiguity(workflowId, [nodeId]);
+                },
+              },
+            }),
+      });
+      return;
+    }
+    showContractError(error, title);
+  }
+
+  /**
    * Applies the Start dialog's submitted values to whichever action opened it.
    *
    * A fresh pending run starts; a terminal run edits its input and restarts in place with the new
@@ -691,7 +726,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       }
       // The localized contract error names the exact Start variable (e.g. a required value
       // that is missing or a mistyped value), so surface it instead of a generic failure.
-      showContractError(
+      showRunActionError(
         error,
         canRunAgain
           ? t("workflowRun.rerunFailed")
@@ -716,7 +751,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         enterTheater();
       }
     } catch (error) {
-      showContractError(
+      showRunActionError(
         error,
         action === "restart"
           ? t("workflowRun.rerunFailed")
