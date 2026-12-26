@@ -183,18 +183,19 @@ pub async fn cancel_contract_stream(
 }
 
 /// Replenishes consumer credits for a running contract stream to apply IPC backpressure.
+///
+/// This is a high-frequency flow-control signal: the happy path skips request-lifecycle
+/// logging so dozens of concurrent high-throughput streams cannot flood diagnostic logs.
 #[tauri::command]
 pub async fn ack_contract_stream(
     state: State<'_, DesktopState>,
     stream_call_id: String,
     credits: u32,
 ) -> Result<(), CommandError> {
-    let lifecycle = RequestLifecycle::start("ack_contract_stream", &UuidRequestIdGenerator);
-    state
-        .streams
-        .grant_credits(&stream_call_id, credits)
-        .map_err(|error| CommandError::from_backend_with_lifecycle(error, &lifecycle))?;
-    lifecycle.complete_success();
+    if let Err(error) = state.streams.grant_credits(&stream_call_id, credits) {
+        let lifecycle = RequestLifecycle::start("ack_contract_stream", &UuidRequestIdGenerator);
+        return Err(CommandError::from_backend_with_lifecycle(error, &lifecycle));
+    }
     Ok(())
 }
 

@@ -22,6 +22,34 @@ use tauri::ipc::Channel;
 /// Maximum number of ready events coalesced into one IPC batch frame.
 const MAX_BATCH_EVENTS: usize = 64;
 
+/// Maximum serialized JSON byte budget for one multi-event IPC batch frame (256 KiB).
+/// Keeps large tool outputs or diffs from combining into multi-megabyte WebView IPC payloads.
+const MAX_BATCH_BYTES: usize = 256 * 1024;
+
+/// Counts serialized JSON bytes without allocating an intermediate string buffer.
+struct JsonByteCounter(usize);
+
+impl std::io::Write for JsonByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Computes the serialized JSON byte length of one event without heap allocation.
+fn serialized_json_bytes<T: Serialize>(value: &T) -> usize {
+    let mut counter = JsonByteCounter(0);
+    if serde_json::to_writer(&mut counter, value).is_ok() {
+        counter.0
+    } else {
+        MAX_BATCH_BYTES
+    }
+}
+
 /// Abstracts an ordered backend event stream so forwarding can be tested in isolation.
 trait ContractEventSource<Event>: Send {
     /// Receives the next ordered event or terminal error.
@@ -80,44 +108,59 @@ async fn forward_event_source<Event, Source>(
 {
     let cancellation = registration.cancellation().clone();
     let credits = registration.credits();
+    // An event pulled during greedy drain whose size would exceed `MAX_BATCH_BYTES` stays here
+    // with its credit already accounted for, so the next outer iteration sends it immediately.
+    let mut deferred: Option<(Event, usize)> = None;
     let outcome = loop {
-        // Wait for at least one consumer credit before pulling from the backend stream so
-        // backpressure propagates naturally into bounded Rust channels and replay workers.
-        let first_permit = tokio::select! {
-            () = cancellation.cancelled() => break StreamEnd::Cancelled,
-            permit = credits.clone().acquire_owned() => match permit {
-                Ok(permit) => permit,
-                Err(_) => break StreamEnd::Cancelled,
+        let (first_data, mut batch_bytes) = if let Some(item) = deferred.take() {
+            item
+        } else {
+            // Wait for at least one consumer credit before pulling from the backend stream so
+            // backpressure propagates naturally into bounded Rust channels and replay workers.
+            let first_permit = tokio::select! {
+                () = cancellation.cancelled() => break StreamEnd::Cancelled,
+                permit = credits.clone().acquire_owned() => match permit {
+                    Ok(permit) => permit,
+                    Err(_) => break StreamEnd::Cancelled,
+                }
+            };
+            let first_event = tokio::select! {
+                () = cancellation.cancelled() => break StreamEnd::Cancelled,
+                event = stream.recv() => event,
+            };
+            match first_event {
+                Some(Ok(data)) => {
+                    first_permit.forget();
+                    let bytes = serialized_json_bytes(&data);
+                    (data, bytes)
+                }
+                Some(Err(error)) => {
+                    drop(first_permit);
+                    break StreamEnd::Failed(error);
+                }
+                None => {
+                    drop(first_permit);
+                    break StreamEnd::Finished;
+                }
             }
         };
-        let first_event = tokio::select! {
-            () = cancellation.cancelled() => break StreamEnd::Cancelled,
-            event = stream.recv() => event,
-        };
-        let mut batch = match first_event {
-            Some(Ok(data)) => {
-                first_permit.forget();
-                vec![data]
-            }
-            Some(Err(error)) => {
-                drop(first_permit);
-                break StreamEnd::Failed(error);
-            }
-            None => {
-                drop(first_permit);
-                break StreamEnd::Finished;
-            }
-        };
+        let mut batch = vec![first_data];
         // Greedily drain already-buffered events without adding latency to low-rate streams,
-        // while staying strictly within the remaining credit window.
+        // staying within both the remaining credit window and the per-frame byte budget.
         let mut terminal = None;
-        while batch.len() < MAX_BATCH_EVENTS {
+        while batch.len() < MAX_BATCH_EVENTS && batch_bytes < MAX_BATCH_BYTES {
             let Ok(permit) = credits.clone().try_acquire_owned() else {
                 break;
             };
             match stream.try_recv() {
                 Some(Ok(data)) => {
                     permit.forget();
+                    let item_bytes = serialized_json_bytes(&data);
+                    if batch_bytes.saturating_add(item_bytes) > MAX_BATCH_BYTES {
+                        deferred = Some((data, item_bytes));
+                        break;
+                    }
+                    batch_bytes += item_bytes;
                     batch.push(data);
                 }
                 Some(Err(error)) => {
@@ -764,6 +807,80 @@ mod tests {
                     "expected significant IPC frame batching, got {total_frames} frames"
                 );
             });
+        });
+    }
+
+    /// Large payloads must respect the per-frame byte budget without dropping or reordering items.
+    #[test]
+    fn byte_budget_splits_large_payload_batches_without_dropping_or_reordering() {
+        ora_logging::with_trace_logging(|| {
+            runtime().block_on(async {
+                let registry = StreamRegistry::default();
+                let registration = registry.register("byte-budget".to_string()).unwrap();
+                let (tx, rx) = tokio::sync::mpsc::channel(16);
+                let payloads = vec![
+                    format!("0:{}", "a".repeat(120 * 1024)),
+                    format!("1:{}", "b".repeat(120 * 1024)),
+                    format!("2:{}", "c".repeat(120 * 1024)),
+                    format!("3:{}", "d".repeat(300 * 1024)),
+                    format!("4:{}", "e".repeat(120 * 1024)),
+                ];
+                let expected = payloads.clone();
+                for payload in payloads {
+                    tx.send(Ok(payload)).await.unwrap();
+                }
+                drop(tx);
+                let stream = TestEventSource {
+                    receiver: rx,
+                    producer: None,
+                };
+                let received = Arc::new(Mutex::new(Vec::<String>::new()));
+                let multi_item_frame_bytes = Arc::new(Mutex::new(Vec::<usize>::new()));
+                let received_cb = received.clone();
+                let frame_bytes_cb = multi_item_frame_bytes.clone();
+                let channel = Channel::new(move |body| {
+                    if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+                        match value.get("type").and_then(serde_json::Value::as_str) {
+                            Some("data") => {
+                                received_cb
+                                    .lock()
+                                    .unwrap()
+                                    .push(value["data"].as_str().unwrap().to_string());
+                            }
+                            Some("batch") => {
+                                frame_bytes_cb.lock().unwrap().push(json.len());
+                                for item in value["items"].as_array().unwrap() {
+                                    received_cb
+                                        .lock()
+                                        .unwrap()
+                                        .push(item.as_str().unwrap().to_string());
+                                }
+                            }
+                            Some("end") => {}
+                            other => panic!("unexpected frame type: {other:?}"),
+                        }
+                    }
+                    Ok(())
+                });
+
+                super::forward_event_source(
+                    stream,
+                    registration,
+                    channel,
+                    RequestLifecycle::start("byte_budget", &UuidRequestIdGenerator),
+                )
+                .await;
+
+                assert_eq!(*received.lock().unwrap(), expected);
+                // Every multi-item batch stays bounded near MAX_BATCH_BYTES (plus tiny JSON envelope).
+                for frame_len in multi_item_frame_bytes.lock().unwrap().iter() {
+                    assert!(
+                        *frame_len <= super::MAX_BATCH_BYTES + 256,
+                        "multi-item batch frame exceeded byte budget: {frame_len}"
+                    );
+                }
+            })
         });
     }
 

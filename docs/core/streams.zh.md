@@ -6,7 +6,7 @@
 
 ## 流的生命周期
 
-流使用共享的 `stream_contract` 命令，通过 Tauri Channel 按顺序转发 `data`、`batch`、`error` 和 `end` 帧。高吞吐突发时，转发任务会把已就绪的事件贪心合批为 `batch` 帧（每帧最多 64 条事件），同时不对低速率实时流引入额外延迟。
+流使用共享的 `stream_contract` 命令，通过 Tauri Channel 按顺序转发 `data`、`batch`、`error` 和 `end` 帧。高吞吐突发时，转发任务会把已就绪的事件贪心合批为 `batch` 帧（每帧最多 64 条事件且不超过 256 KiB，单条超大事件独立发送），同时不对低速率实时流引入额外延迟。
 
 为避免重放或多工作流并发时 IPC 队列溢出，每条流都维护独立的信用窗口（初始 512 条事件）。信用耗尽时转发暂停，让背压自然反压回 Rust 有界通道和历史回放 worker；前端消费后通过 `ack_contract_stream` 补充信用。取消处于零信用等待的流会立即唤醒转发任务，不会死锁。私有的 call id 让 `AbortSignal` 只取消这一条流，另一个 request id 则为日志关联整条流。
 

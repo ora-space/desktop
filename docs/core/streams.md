@@ -9,7 +9,8 @@ document describes how Desktop runs them over Tauri and what a cancellation actu
 
 Streams use the shared `stream_contract` command, which forwards ordered `data`, `batch`, `error`
 and `end` frames over a Tauri Channel. High-throughput bursts coalesce ready events into `batch`
-frames (up to 64 events per IPC message) without adding latency to low-rate streams.
+frames (up to 64 events and 256 KiB per IPC message; oversized single events travel solo) without
+adding latency to low-rate streams.
 
 To prevent IPC queue overflow under heavy replays or concurrent workflows, each stream has a
 per-stream credit window (512 events initially). Forwarding pauses when credits reach zero, letting
