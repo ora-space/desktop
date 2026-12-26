@@ -158,6 +158,23 @@ async fn refused_start(
     (elapsed, result.expect_err("provider has no connection"))
 }
 
+/// A confirmed missing executable is distinct from a restart in progress.
+#[tokio::test(start_paused = true)]
+async fn missing_cli_fails_before_the_workflow_deadline() {
+    let (elapsed, error) = refused_start(
+        ConnectionState::NotInstalled,
+        SessionVisibility::UnpublishedWorkflow,
+        /*cancel_after*/ None,
+    )
+    .await;
+    assert_eq!(elapsed, Duration::ZERO);
+    assert_eq!(
+        error.public_error(),
+        &PublicError::AgentNotInstalled(EmptyErrorParams {})
+    );
+    assert!(error.is_before_provider_session());
+}
+
 /// A retryable provider consumes the workflow readiness window and reports its last state.
 #[tokio::test(start_paused = true)]
 async fn unavailable_workflow_agent_fails_at_the_setup_deadline() {
