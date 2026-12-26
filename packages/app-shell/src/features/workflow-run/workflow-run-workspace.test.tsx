@@ -2322,6 +2322,19 @@ describe("WorkflowRunWorkspace", () => {
       ],
     },
     {
+      scenario: "portable-unavailable",
+      skills: [
+        {
+          id: "current-local-uuid",
+          namespace: "local",
+          name: "review",
+          description: "",
+          source: { kind: "local" as const },
+          availability: "unavailable" as const,
+        },
+      ],
+    },
+    {
       scenario: "same-id-unavailable",
       skills: [
         {
@@ -2361,7 +2374,10 @@ describe("WorkflowRunWorkspace", () => {
                     params: {
                       nodeId: "agent-1",
                       nodeTitle: "评审节点",
-                      skillId: "old-local-uuid",
+                      skillId:
+                        scenario === "portable-unavailable"
+                          ? "local:review"
+                          : "old-local-uuid",
                       localSkillName: "review",
                     },
                   }),

@@ -963,6 +963,79 @@ async fn unavailable_frozen_local_skill_reports_catalog_id_on_restart_and_resume
     }
 }
 
+/// A switched snapshot and a legacy receipt both lack an applicable frozen catalog ID.
+#[tokio::test]
+async fn unavailable_local_skill_without_frozen_id_reports_portable_reference() {
+    let graph = SKILL_GRAPH.replace("code_review", "local:code_review");
+    let fixture = Fixture::open(&graph);
+    fixture
+        .backend
+        .skills()
+        .create(ora_contracts::CreateSkillRequest {
+            name: "code_review".into(),
+            description: "Local review".into(),
+            content: Some("Review instructions".into()),
+        })
+        .unwrap();
+    let run_id = fixture.create_run();
+    fixture.start_and_settle(&run_id).await;
+    fixture.publish_target(&graph.replace("Code review", "Target review"));
+    std::fs::remove_file(
+        fixture
+            .temporary
+            .path()
+            .join("atoms")
+            .join("skills")
+            .join("code_review")
+            .join("SKILL.md"),
+    )
+    .unwrap();
+    let resume = |snapshot_id| {
+        fixture
+            .runs
+            .resume_from_failure(ResumeWorkflowRunRequest {
+                run_id: run_id.clone(),
+                rollback_confirmation: None,
+                rollback: None,
+                snapshot_id,
+                script_confirmation_fingerprint: None,
+            })
+            .unwrap_err()
+    };
+    let expected = |title: &str| {
+        PublicError::WorkflowSkillNotFound(Box::new(WorkflowSkillNotFoundParams {
+            node_id: "reviewer".into(),
+            node_title: title.into(),
+            skill_id: "local:code_review".into(),
+            local_skill_name: Some("code_review".into()),
+        }))
+    };
+    // The target must not inherit the original receipt's ID even for the same reference.
+    assert_eq!(
+        resume(Some("snapshot-2".into())).public_error(),
+        &expected("Target review")
+    );
+
+    // Simulate a legacy receipt without changing the original graph or its other bindings.
+    let conn = rusqlite::Connection::open(fixture.temporary.path().join("ora.sqlite3")).unwrap();
+    assert_eq!(
+        conn.execute(
+            "UPDATE workflow_runs SET payload = json_remove(payload, '$.skillMaterialization.bindings[0].catalogSkillId')
+             WHERE id = ?1 AND json_extract(payload, '$.skillMaterialization.bindings[0].catalogSkillId') IS NOT NULL",
+            [&run_id],
+        )
+        .unwrap(),
+        1
+    );
+    drop(conn);
+    assert_eq!(resume(None).public_error(), &expected("Code review"));
+    let restart = fixture
+        .runs
+        .restart(RestartWorkflowRunRequest { run_id })
+        .unwrap_err();
+    assert_eq!(restart.public_error(), &expected("Code review"));
+}
+
 /// A filesystem read failure at a frozen local Skill blocks both recovery paths with its own error.
 #[cfg(any(unix, windows))]
 #[tokio::test]
