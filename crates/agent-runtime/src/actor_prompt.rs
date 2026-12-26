@@ -294,22 +294,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 return;
             }
         };
-        // Keep the same total inactivity allowance for workflows without granting
-        // another physical send. A test schedule overrides the first deadline only.
-        let windows: &'static [_] = if record_prompt.workflow {
-            &crate::limits::WORKFLOW_INACTIVITY_WINDOW
-        } else {
-            &PROMPT_INACTIVITY_WINDOWS
-        };
-        #[cfg(feature = "test-support")]
-        let windows = self.test_prompt_inactivity_windows.map_or(windows, |test| {
-            if record_prompt.workflow {
-                &test[..1]
-            } else {
-                test
-            }
-        });
-        let mut liveness = PromptLiveness::for_policy(windows, inactivity_policy);
+        let mut liveness = self.prompt_liveness(&record_prompt, inactivity_policy);
         if settles_handoff {
             self.settle_accepted_handoff(branch_handoff, agent_session_id);
         }
