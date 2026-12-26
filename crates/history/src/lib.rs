@@ -12,6 +12,7 @@
 
 mod assembler;
 mod branch;
+mod cleanup;
 mod clock;
 mod error;
 mod handoff;
@@ -26,6 +27,8 @@ mod assembler_tests;
 #[cfg(test)]
 mod branch_tests;
 #[cfg(test)]
+mod cleanup_tests;
+#[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
 mod projection_tests;
@@ -38,10 +41,11 @@ pub use assembler::{AssembledRecord, HistoryAssembler};
 pub use branch::{
     BRANCH_TRANSCRIPT_MAX_BYTES, BranchError, BranchForkKind, BranchSnapshot, BranchTranscript,
     BranchTranscriptError, SourceRange, create_branch_snapshot,
-    create_branch_snapshot_from_history, has_tool_calls_after_seq, render_branch_transcript,
-    render_branch_transcript_with, resolve_origin_session, user_message_blocks_at,
-    user_message_start_seqs, validate_branch_anchor,
+    create_branch_snapshot_from_history, has_tool_calls_after_seq, mark_branch_snapshot_committed,
+    render_branch_transcript, render_branch_transcript_with, resolve_origin_session,
+    user_message_blocks_at, user_message_start_seqs, validate_branch_anchor,
 };
+pub use cleanup::{HistoryCleanupReport, remove_uncommitted_history_files};
 pub use clock::{FixedHistoryClock, HistoryClock};
 pub use error::HistoryError;
 pub use handoff::{
