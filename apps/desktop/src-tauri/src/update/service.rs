@@ -1,28 +1,27 @@
-//! Wires the Desktop update engine to the Tauri updater and registers the checks that drive it.
+//! Wires the Desktop update engine to the Tauri updater and runs the checks that drive it.
 
 use super::artifact_store::UpdateArtifactStore;
 use super::engine::{OfferedPackage, UpdateEngine, UpdateHost};
 use super::install_id::InstallId;
-use super::job::UpdateJob;
 use super::platform::{InstallSupport, install_support};
+use super::schedule::{CheckTimer, TICK_INTERVAL, TickDecision, random_unit};
 use super::verifier::UpdateVerifier;
 use super::{DesktopUpdateStatus, UpdateError};
 use ora_backend::{Backend, Settings, UpdateImpact, UpdateInstallAdmission};
 use ora_logging::ora_error;
-use ora_scheduler::{CronHandle, DelayHandle, Scheduler};
+use ora_scheduler::{DelayHandle, Scheduler};
 use ora_utils::http::{HostProxy, HostProxyError, is_proxy_auth_failure};
 use semver::Version;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::SystemTime;
 use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
 const UPDATE_EVENT: &str = "desktop-update-status-changed";
-const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(60);
 /// The endpoint placeholder Ora fills in itself; the updater substitutes its own placeholders
 /// (`{{target}}`, `{{arch}}`, `{{current_version}}`) afterwards.
 const INSTALL_ID_PLACEHOLDER: &str = "{{install_id}}";
@@ -32,7 +31,7 @@ const ENCODED_INSTALL_ID_PLACEHOLDER: &str = "%7B%7Binstall_id%7D%7D";
 /// Selects whether the Desktop composition root should register release update work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DesktopUpdateMode {
-    /// Register the delayed and recurring release update checks.
+    /// Run the staggered, roughly hourly release update checks.
     Enabled,
     /// Keep commands available but do not perform network work in development builds.
     Disabled,
@@ -47,8 +46,8 @@ pub struct UpdateService {
 struct UpdateServiceInner {
     engine: UpdateEngine<TauriUpdateHost, UpdateVerifier>,
     _scheduler: Scheduler,
-    _initial_check: Mutex<Option<DelayHandle>>,
-    _cron: Mutex<Option<CronHandle>>,
+    _ticks: Mutex<Option<DelayHandle>>,
+    timer: Mutex<CheckTimer>,
     confirmation: Mutex<Option<ConfirmedWork>>,
     installation: Mutex<Option<UpdateInstallAdmission>>,
 }
@@ -93,35 +92,49 @@ impl UpdateService {
                     verifier,
                 ),
                 _scheduler: scheduler.clone(),
-                _initial_check: Mutex::new(None),
-                _cron: Mutex::new(None),
+                _ticks: Mutex::new(None),
+                timer: Mutex::new(CheckTimer::starting_at(SystemTime::now(), random_unit())),
                 confirmation: Mutex::new(None),
                 installation: Mutex::new(None),
             }),
         };
 
         if matches!(mode, DesktopUpdateMode::Enabled) {
-            let delayed_service = service.clone();
-            let initial = scheduler
-                .schedule_after(INITIAL_CHECK_DELAY, async move {
-                    delayed_service.check_and_download().await;
-                })
-                .map_err(UpdateError::Scheduler)?;
-            let cron = scheduler
-                .schedule_cron(UpdateJob::new(service.clone()))
+            // The loop holds the service weakly, so it ends with the service instead of keeping
+            // it alive. Its phase is this process's start time, which differs on every client.
+            let ticking = Arc::downgrade(&service.inner);
+            let ticks = scheduler
+                .schedule_after(TICK_INTERVAL, tick_loop(ticking))
                 .map_err(UpdateError::Scheduler)?;
             *service
                 .inner
-                ._initial_check
+                ._ticks
                 .lock()
-                .expect("update initial handle mutex is not poisoned") = Some(initial);
-            *service
-                .inner
-                ._cron
-                .lock()
-                .expect("update cron handle mutex is not poisoned") = Some(cron);
+                .expect("update tick handle mutex is not poisoned") = Some(ticks);
         }
         Ok(service)
+    }
+
+    /// Starts the periodic check when the timer says it is due.
+    async fn tick(&self) {
+        let run = {
+            let mut timer = self.lock_timer();
+            match timer.tick(SystemTime::now(), random_unit()) {
+                TickDecision::Check => Some(CheckRun::begin(&self.inner.timer, &mut timer)),
+                TickDecision::Wait => None,
+            }
+        };
+        if let Some(_run) = run {
+            self.inner.engine.check_and_download().await;
+        }
+    }
+
+    /// Locks the timer that decides when the next periodic check runs.
+    fn lock_timer(&self) -> std::sync::MutexGuard<'_, CheckTimer> {
+        self.inner
+            .timer
+            .lock()
+            .expect("update timer mutex is not poisoned")
     }
 
     /// Returns the latest status snapshot for a command or a freshly mounted frontend.
@@ -130,7 +143,11 @@ impl UpdateService {
     }
 
     /// Checks for a release and downloads it, keeping a still-verified ready package on failure.
+    ///
+    /// A manual check restarts the periodic interval like any other, so the next scheduled check
+    /// does not follow right after it.
     pub async fn check_and_download(&self) {
+        let _run = CheckRun::begin(&self.inner.timer, &mut self.lock_timer());
         self.inner.engine.check_and_download().await;
     }
 
@@ -214,6 +231,42 @@ impl UpdateService {
         {
             self.inner.engine.host().app.restart()
         }
+    }
+}
+
+/// Compares the clock with the next due check once per tick until the service is gone.
+async fn tick_loop(service: Weak<UpdateServiceInner>) {
+    loop {
+        let Some(inner) = service.upgrade() else {
+            return;
+        };
+        UpdateService { inner }.tick().await;
+        tokio::time::sleep(TICK_INTERVAL).await;
+    }
+}
+
+/// Marks one check as running on the timer, and restarts the interval when it ends.
+///
+/// Ending on drop keeps the timer counting correctly even if the check's future is dropped
+/// before it completes, which would otherwise hold every later tick back.
+struct CheckRun<'a> {
+    timer: &'a Mutex<CheckTimer>,
+}
+
+impl<'a> CheckRun<'a> {
+    /// Records the start under the caller's lock on the same timer.
+    fn begin(timer: &'a Mutex<CheckTimer>, locked: &mut CheckTimer) -> Self {
+        locked.begin();
+        Self { timer }
+    }
+}
+
+impl Drop for CheckRun<'_> {
+    fn drop(&mut self) {
+        self.timer
+            .lock()
+            .expect("update timer mutex is not poisoned")
+            .finish(SystemTime::now(), random_unit());
     }
 }
 
@@ -465,6 +518,7 @@ mod proxy_tests {
     use crate::update::tests::{TestVerifier, open_store};
     use pretty_assertions::assert_eq;
     use serde_json::json;
+    use std::time::Duration;
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;

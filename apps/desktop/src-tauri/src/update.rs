@@ -10,9 +10,9 @@ mod engine;
 #[cfg(test)]
 mod engine_tests;
 mod install_id;
-mod job;
 mod platform;
 mod release_notes;
+mod schedule;
 mod service;
 mod state;
 #[cfg(test)]

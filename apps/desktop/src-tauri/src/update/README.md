@@ -6,8 +6,9 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 
 - Own the Desktop-side lifecycle of software updates: when to check, when to download, when the
   user may install, and what the main webview is told about it.
-- Hold a Desktop-scoped `ora_scheduler::Scheduler` that runs one delayed check after start and a
-  recurring check afterwards.
+- Decide when to check: about once an hour at a time of this installation's own, kept in
+  wall-clock time by `schedule::CheckTimer` and compared on a one-minute tick that runs on a
+  Desktop-scoped `ora_scheduler::Scheduler`.
 - Persist a downloaded package in the identity-addressed `~/.ora/cache/desktop-updates/v2/`
   store, recover it after a process restart, and drop it once the running build supersedes it.
 - Read the unsigned release notes a manifest may carry, apart from the check, so they are only ever
@@ -31,7 +32,8 @@ Desktop application self-update orchestration around Tauri's signed updater plug
   `ManualUpdateReason` are the wire contract shared with
   `packages/app-shell/src/platform/types.ts`.
 - `DesktopUpdateMode` lets the composition root disable network work in development builds while
-  keeping the commands and the state machine reachable from tests.
+  keeping the commands and the state machine reachable from tests. Disabled mode starts no tick
+  loop.
 - The state machine lives in `UpdateEngine`, which reaches the Tauri updater, the running package's
   version, and the webview only through the `UpdateHost` and `OfferedPackage` traits.
   `UpdateService` supplies the Tauri implementations, the scheduler registrations, and the restart
@@ -40,8 +42,12 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 ## Lifecycle
 
 1. `UpdateService::start` opens the versioned artifact store, removes interrupted staging entries,
-   discards releases the running build already includes, and — in `Enabled` mode — registers the
-   delayed check and the cron job.
+   discards releases the running build already includes, and — in `Enabled` mode — starts the tick
+   loop. The first check falls due one to five minutes after start; every check that ends, whether
+   scheduled or manual, successful or not, draws the next one 48 to 72 minutes later. A tick that
+   finds a check overdue by more than two minutes (the computer slept) moves it to a random point in
+   the next five minutes instead of running it at once, and a due time further ahead than any drawn
+   interval (the clock was set back) is drawn again.
 2. Each check rebuilds the updater so a proxy the user changed since the last check is picked up,
    then asks the plugin for an update.
 3. A fresh manifest identity is matched against committed artifacts. Matching bytes are checked
@@ -58,8 +64,11 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 
 ## Invariants
 
-- Only one update operation runs at a time. The delayed first check and the cron schedule can
-  overlap in principle, so both go through the same asynchronous operation lock.
+- Only one update operation runs at a time. A tick and a manual check can overlap in principle, so
+  both go through the same asynchronous operation lock; a tick also starts nothing while any check
+  is running, so checks do not queue up behind a long download.
+- The timer counts a check as ended when its future ends, including when it is dropped, so a
+  cancelled check never holds later ticks back. Failures do not shorten the interval.
 - Runtime status and installable data occupy one `RuntimeUpdateState`; `Ready` cannot exist without
   the matching installer handle, fresh manifest descriptor, and verified artifact reference.
 - A package already ready in this process stays advertised across a failed replacement check.
@@ -101,5 +110,5 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 ## Interactions
 
 - `crate::state::DesktopState` holds the service; `crate::lib` builds it in the composition root.
-- `ora_scheduler` provides the delayed and cron registrations.
+- `ora_scheduler` runs the tick loop.
 - `ora_backend::Backend` provides the network proxy settings read before every check.
