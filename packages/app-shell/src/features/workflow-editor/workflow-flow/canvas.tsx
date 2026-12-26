@@ -232,6 +232,7 @@ function WorkflowCanvasInner({
   edges,
   initialViewport,
   temporarilyExpandedIterationIds,
+  onViewportEdit,
   onNodesChange,
   onEdgesChange,
   onAddNode,
@@ -1060,6 +1061,7 @@ function WorkflowCanvasInner({
                     tabIndex={-1}
                     data-interaction-mode={interactionMode}
                     nodes={renderedNodes}
+                    onlyRenderVisibleElements={renderedNodes.length >= 80}
                     edges={canvasEdges}
                     nodeTypes={nodeTypes}
                     edgeTypes={edgeTypes}
@@ -1104,6 +1106,9 @@ function WorkflowCanvasInner({
                     selectionOnDrag={!readOnly && interactionMode === "pointer"}
                     selectNodesOnDrag={false}
                     isValidConnection={isValidConnection}
+                    onMoveEnd={(event) => {
+                      if (event && !readOnly) onViewportEdit?.();
+                    }}
                     onNodesChange={handleNodesChange}
                     onEdgesChange={onEdgesChange}
                     onBeforeDelete={onBeforeDelete}

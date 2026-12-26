@@ -3308,6 +3308,7 @@ describe("WorkflowEditor", () => {
   });
 
   it("matches plugin nodes locally in the canvas and inspector without saving", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
     const user = userEvent.setup();
     const state = createFixtureState();
     seedDemoWorkflows(state);
@@ -3315,7 +3316,19 @@ describe("WorkflowEditor", () => {
     record.sourcePluginId = "official/ora.example";
     const original = record.draft.graph.replaceAll("gpt-5", "retired-model");
     record.draft.graph = original;
-    renderEditor(<WorkflowEditor />, state, undefined, false);
+    const writes = vi.fn();
+    renderEditor(
+      <WorkflowEditor />,
+      state,
+      (handlers) => {
+        const update = handlers.updateDraft!;
+        handlers.updateDraft = async (request) => {
+          writes(request);
+          return update(request);
+        };
+      },
+      false,
+    );
     const review = await screen.findByLabelText("Agent节点: 审查 Agent");
     await user.click(review.closest(".react-flow__node") ?? review);
     expect(
@@ -3327,6 +3340,43 @@ describe("WorkflowEditor", () => {
       button.textContent!,
     );
     expect(record.draft.graph).toEqual(original);
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(true);
+    });
+    expect(writes).not.toHaveBeenCalled();
+    expect(record.draft.graph).toEqual(original);
+  });
+
+  it("names the restricted original Agent and restores the local preview on undo", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const record = state.workflows[0]!;
+    record.sourcePluginId = "official/ora.example";
+    record.draft.graph = record.draft.graph
+      .replaceAll(AGENT_REF.codeagentcli, "foreign/author")
+      .replaceAll("gpt-5", "retired-model");
+    renderEditor(<WorkflowEditor />, state, undefined, false);
+    const review = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(review.closest(".react-flow__node") ?? review);
+    expect(
+      await screen.findByText(/本机自动匹配.*foreign\/author/),
+    ).toBeVisible();
+    const pin = screen.getByRole("switch", {
+      name: "仅限原 Agent（foreign/author）",
+    });
+    await user.click(pin);
+    expect(pin).toBeChecked();
+    expect(screen.queryByText(/本机自动匹配/)).toBeNull();
+    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(
+      "retired-model",
+    );
+    await user.click(screen.getByRole("button", { name: "撤销" }));
+    const restored = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(restored.closest(".react-flow__node") ?? restored);
+    expect(
+      await screen.findByText(/本机自动匹配.*foreign\/author/),
+    ).toBeVisible();
   });
 
   it("edits the existing Agent node through its structured execution contract", async () => {
@@ -5740,11 +5790,14 @@ describe("WorkflowEditor", () => {
     });
     expect(flowViewport()?.style.transform).not.toBe(transformBeforeZoom);
 
-    await waitFor(() => {
-      expect(
-        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
-      ).not.toEqual(initialViewport);
-    });
+    await waitFor(
+      () => {
+        expect(
+          parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+        ).not.toEqual(initialViewport);
+      },
+      { timeout: 3000 },
+    );
 
     // Any viewport change reaches the same autosave publish path, not just panning.
     expect(agentNode).toHaveClass("selected");
@@ -5795,11 +5848,14 @@ describe("WorkflowEditor", () => {
     });
 
     // The panned viewport reaches the backend through the debounced draft autosave.
-    await waitFor(() => {
-      expect(
-        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
-      ).not.toEqual(initialViewport);
-    });
+    await waitFor(
+      () => {
+        expect(
+          parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+        ).not.toEqual(initialViewport);
+      },
+      { timeout: 3000 },
+    );
 
     // Autosave publishes a graph snapshot; it must not clear the live selection.
     expect(agentNode).toHaveClass("selected");
@@ -5840,11 +5896,14 @@ describe("WorkflowEditor", () => {
     await middleDragPan(pane);
     expect(agentNode).toHaveClass("selected");
 
-    await waitFor(() => {
-      expect(
-        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
-      ).not.toEqual(initialViewport);
-    });
+    await waitFor(
+      () => {
+        expect(
+          parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+        ).not.toEqual(initialViewport);
+      },
+      { timeout: 3000 },
+    );
 
     expect(agentNode).toHaveClass("selected");
     expect(

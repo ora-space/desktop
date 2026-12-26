@@ -344,7 +344,11 @@ export function AgentExecutionFields({
                 })
               }
             />
-            {t("settings.workflow.onlyAgent")}
+            {preview && preview.agentCli !== config.executor.agentCli
+              ? t("settings.workflow.onlyOriginalAgent", {
+                  agent: agentLabel(offeredAgents, config.executor.agentCli),
+                })
+              : t("settings.workflow.onlyAgent")}
           </label>
         )}
       </InspectorField>

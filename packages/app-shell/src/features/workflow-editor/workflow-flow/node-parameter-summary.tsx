@@ -1,12 +1,8 @@
+import { useContext } from "react";
+import { SummaryCatalog } from "./summary-catalog";
 import { useLocalModelPreview, type Preview } from "../local-model-preview";
 import { followsRunner } from "../../../state/data/workflow-executor";
-import {
-  localSkillNameForReference,
-  resolveWorkflowSkill,
-  unresolvedWorkflowSkillLabel,
-  workflowSkillLabel,
-  workflowSkillNameAndSource,
-} from "../workflow-skill-reference";
+import { workflowSkillNameAndSource } from "../workflow-skill-reference";
 import { useTranslation } from "react-i18next";
 import { OverflowText } from "../../../components/overflow-text";
 import { type WorkflowChoice, type WorkflowNodeData } from "@ora/workflow-mock";
@@ -18,12 +14,7 @@ import {
   junctionWaitStrategyLabel,
   type WorkflowSummaryLabels,
 } from "../../workflow-node-chrome";
-import { useAgents } from "../../../state/hooks/use-agents";
-import { useSkills } from "../../../state/hooks/use-skills";
-import {
-  useInstalledPlugins,
-  usePluginSourceName,
-} from "../../../state/hooks/use-installed-plugins";
+
 import { normalizeWorkflowAgentConfig } from "@ora/workflow-mock";
 
 /** A summarized value; a Skill keeps its parts so its status badge survives a truncated name. */
@@ -44,49 +35,7 @@ export function WorkflowNodeParameterSummary({
   data: WorkflowNodeData;
 }) {
   const { i18n, t } = useTranslation();
-  const agentsQuery = useAgents();
-  const skillsQuery = useSkills();
-  const pluginsQuery = useInstalledPlugins();
-  const pluginSourceName = usePluginSourceName();
-  // Roles remain name-based; Skill references resolve through the shared catalog rules.
-  const agentNameById = new Map(
-    (agentsQuery.data ?? []).map((agent) => [agent.name, agent.name]),
-  );
-  // A version preview hands over the stored graph, where a disabled binding may lack a `skillId`.
-  const { skills } = normalizeWorkflowAgentConfig(data.agentConfig ?? null);
-  const skillNameById = new Map(
-    skills.map((binding) => {
-      const resolved = resolveWorkflowSkill(
-        binding.skillId,
-        skillsQuery.data ?? [],
-        skillsQuery.retiredSkillIds,
-      );
-      if (resolved.status === "missing" || resolved.status === "ambiguous") {
-        return [
-          binding.skillId,
-          unresolvedWorkflowSkillLabel(
-            binding.skillId,
-            resolved.status,
-            t,
-            localSkillNameForReference(
-              binding.skillId,
-              skillsQuery.retiredSkillIds,
-              skillsQuery.localSkillNamesForExport,
-            ),
-          ),
-        ];
-      }
-      return [
-        binding.skillId,
-        workflowSkillLabel(resolved.skill, pluginSourceName, t),
-      ];
-    }),
-  );
-  const mcpNameById = new Map(
-    (pluginsQuery.data ?? [])
-      .filter((plugin) => plugin.kind === "mcp")
-      .map((plugin) => [plugin.id, plugin.displayName]),
-  );
+  const catalog = useContext(SummaryCatalog);
   const locale =
     i18n.resolvedLanguage === "en-US" ? ("en-US" as const) : ("zh-CN" as const);
   const labels = createWorkflowSummaryLabels(locale);
@@ -95,9 +44,7 @@ export function WorkflowNodeParameterSummary({
     preview,
     data,
     t,
-    agentNameById,
-    skillNameById,
-    mcpNameById,
+    catalog,
     labels,
     locale,
   );
@@ -153,9 +100,7 @@ function configuredParameters(
   preview: Preview,
   data: WorkflowNodeData,
   t: (key: string, options?: Record<string, unknown>) => string,
-  agentNameById: ReadonlyMap<string, string>,
-  skillNameById: ReadonlyMap<string, Pick<WorkflowChoice, "label" | "parts">>,
-  mcpNameById: ReadonlyMap<string, string>,
+  catalog: React.ContextType<typeof SummaryCatalog>,
   labels: WorkflowSummaryLabels,
   locale: "zh-CN" | "en-US",
 ): NodeParameter[] {
@@ -190,20 +135,27 @@ function configuredParameters(
     const config = normalizeWorkflowAgentConfig(data.agentConfig);
     const enabledSkills = config.skills
       .filter((skill) => skill.enabled)
+      .slice(0, 3)
       .map(
         (skill): Pick<WorkflowChoice, "label" | "parts"> =>
-          skillNameById.get(skill.skillId) ?? { label: skill.skillId },
+          catalog?.resolveSkill?.(skill.skillId) ??
+          catalog?.skills.find((choice) => choice.value === skill.skillId) ?? {
+            label: skill.skillId,
+          },
       )
-      .slice(0, 3)
       .map((choice) => ({ label: choice.label, parts: choice.parts }));
     const enabledMcps = config.mcps
       .filter((mcp) => mcp.enabled)
       .slice(0, 3)
-      .map((mcp) => ({ label: mcpNameById.get(mcp.mcpId) ?? mcp.mcpId }));
+      .map((mcp) => ({
+        label:
+          catalog?.mcps.find((choice) => choice.value === mcp.mcpId)?.label ??
+          mcp.mcpId,
+      }));
     parameters.push(
       {
         label: t("settings.workflow.field.role"),
-        values: [{ label: agentNameById.get(config.roleId) ?? config.roleId }],
+        values: [{ label: config.roleId }],
       },
       {
         label: t("settings.workflow.field.agentModel"),

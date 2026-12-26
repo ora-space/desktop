@@ -29,6 +29,34 @@ function catalog(...ids: string[]): WorkflowAgentModelsCatalog {
   };
 }
 describe("marketplace workflow local preview", () => {
+  it("keeps priority stable across removal, empty catalogs, default changes and registration order", () => {
+    const ids = [code, "personal", "a", "z"];
+    // Four states per agent: absent, empty, usable, usable with stale default.
+    for (let mask = 0; mask < 256; mask++) {
+      const state = (id: string) => (mask >> (2 * ids.indexOf(id))) & 3;
+      const expected = ids.find((id) => state(id) >= 2);
+      for (const order of [ids, [...ids].reverse()]) {
+        const local = catalog(...order.filter((id) => state(id) !== 0));
+        const defaults = new Map(local.defaultIds);
+        for (const id of ids) {
+          if (state(id) === 1) local.modelsByCli.get(id)?.splice(0);
+          if (state(id) === 3) defaults.set(id, "retired");
+        }
+        const preview = localModelPreview(
+          { ...local, defaultIds: defaults },
+          "personal",
+        );
+        const result = preview(request);
+        expect(result?.agentCli).toBe(expected);
+        if (expected)
+          expect(result?.modelId).toBe(
+            state(expected) === 3 ? "first" : "preferred",
+          );
+        expect(preview({ ...request, onlyAgent: true })).toBeUndefined();
+        if (result) expect(preview(result)).toBeUndefined();
+      }
+    }
+  });
   it("uses the official default and restores the original as soon as available", () => {
     const local = catalog("other/author", "personal", code);
     const resolve = localModelPreview(local, "personal");
