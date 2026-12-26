@@ -2,6 +2,7 @@
 use super::super::{drain_prompt, install_fake_agent, workflow_interactive::wait_for_node};
 use super::*;
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
+use pretty_assertions::assert_eq;
 use std::{fs, path::Path};
 
 const CODE: &str = "official/ora-space.codeagent";
