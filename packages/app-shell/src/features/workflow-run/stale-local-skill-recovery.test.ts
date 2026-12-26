@@ -239,4 +239,21 @@ describe("frozen local Skill recovery guidance", () => {
       ]),
     ).toBe("reimport-to-continue");
   });
+
+  it("reports a read failure when the bound local Skill cannot be read", () => {
+    expect(
+      frozenLocalSkillRecovery("old-local-uuid", "review", [
+        localReview({ availability: "unknown" }),
+      ]),
+    ).toBe("read-failed");
+  });
+
+  it("keeps the editor guidance when a different-ID local Skill coexists with a read failure on the bound ID", () => {
+    expect(
+      frozenLocalSkillRecovery("old-local-uuid", "review", [
+        localReview({ availability: "unknown" }),
+        localReview({ id: "new-local-uuid" }),
+      ]),
+    ).toBe("different-local-id");
+  });
 });

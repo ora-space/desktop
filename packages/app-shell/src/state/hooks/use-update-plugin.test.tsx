@@ -47,6 +47,7 @@ describe("useUpdatePlugin", () => {
       version: "1.1.0",
       description: "Weather",
       logo: null,
+      updateStatus: "update_available",
       compatibility: "compatible",
     });
     state.installedPlugins.push({

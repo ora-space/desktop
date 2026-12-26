@@ -232,6 +232,9 @@ impl PluginApi {
                 "a pack cannot be updated; install the pack again to refresh its members",
             ));
         }
+        // Reject stale actions before either path retires agents or stops the plugin.
+        ora_plugin_manager::check_update_version(&manifest, &namespace, &self.home_directory)
+            .map_err(|error| self.map_update_error("failed to update plugin", error))?;
         let release_source = self.select_marketplace_release(&manifest)?;
         #[cfg(test)]
         if let Some(artifact) =

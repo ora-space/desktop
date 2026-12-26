@@ -35,6 +35,7 @@ export type AddMarketplaceSourceResponse = {
  */
 export type AvailablePlugin =
   & {
+    updateStatus: PluginUpdateStatus;
     id: string;
     name: string;
     /**
@@ -926,6 +927,15 @@ export type PluginSettingValue = string | number | boolean;
  * Identifies the source of one effective editor value.
  */
 export type PluginSettingValueSource = "stored" | "default" | "absent";
+
+/**
+ * Relative order of a listing and the installation in the same namespace.
+ */
+export type PluginUpdateStatus =
+  | "not_installed"
+  | "update_available"
+  | "up_to_date"
+  | "local_newer";
 
 /**
  * Requests the README one marketplace listing publishes beside its `orax.toml`.

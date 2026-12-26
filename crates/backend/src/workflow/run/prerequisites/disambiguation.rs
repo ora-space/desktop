@@ -472,7 +472,7 @@ fn map_candidate(
     let availability = match resolve_cataloged_skill(skills_root, skill.clone()) {
         ResolvedSkill::Usable { .. } => SkillAvailability::Available,
         ResolvedSkill::Unusable => SkillAvailability::Unavailable,
-        ResolvedSkill::Unreadable(_) => SkillAvailability::Unknown,
+        ResolvedSkill::Unreadable { .. } => SkillAvailability::Unknown,
     };
     let (source, target_reference) = match &skill.origin {
         SkillOrigin::Local => (SkillSource::Local, format!("local:{}", skill.name)),
@@ -514,6 +514,9 @@ fn preflight_error_summary(error: &StartPrerequisitesError) -> (String, String) 
         StartPrerequisitesError::WorkflowSkillNotFound { .. } => "workflow_skill_not_found",
         StartPrerequisitesError::WorkflowSkillAmbiguous { .. } => "workflow_skill_ambiguous",
         StartPrerequisitesError::WorkflowMcpNotFound { .. } => "workflow_mcp_not_found",
+        StartPrerequisitesError::WorkflowLocalSkillReadFailed { .. } => {
+            "workflow_local_skill_read_failed"
+        }
         StartPrerequisitesError::SkillDependencyError { .. } => "skill_dependency_error",
         StartPrerequisitesError::Repository(_) => "internal_error",
     };

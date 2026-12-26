@@ -58,6 +58,12 @@ export const workflowSkillNotFoundParamsSchema = z.object({
     localSkillName: z.string().optional()
 });
 
+export const workflowLocalSkillReadFailedParamsSchema = z.object({
+    nodeId: z.string(),
+    nodeTitle: z.string(),
+    localSkillName: z.string()
+});
+
 export const workflowSkillAmbiguousParamsSchema = z.object({
     nodeId: z.string(),
     nodeTitle: z.string(),
@@ -684,6 +690,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workflow_skill_not_found"),
         "params": workflowSkillNotFoundParamsSchema
     }), z.object({
+        "code": z.literal("workflow_local_skill_read_failed"),
+        "params": workflowLocalSkillReadFailedParamsSchema
+    }), z.object({
         "code": z.literal("workflow_skill_ambiguous"),
         "params": workflowSkillAmbiguousParamsSchema
     }), z.object({
@@ -1209,6 +1218,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("workflow_skill_not_found"),
         "params": workflowSkillNotFoundParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_local_skill_read_failed"),
+        "params": workflowLocalSkillReadFailedParamsSchema
     }), z.object({
         "code": z.literal("workflow_skill_ambiguous"),
         "params": workflowSkillAmbiguousParamsSchema

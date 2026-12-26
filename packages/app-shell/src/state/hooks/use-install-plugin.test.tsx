@@ -46,6 +46,7 @@ describe("useInstallPlugin", () => {
       version: "1.2.0",
       description: "Weather",
       logo: null,
+      updateStatus: "not_installed",
       compatibility: "compatible",
     });
     const clientHandlers: TestHandlers = createFixtureHandlers(state);

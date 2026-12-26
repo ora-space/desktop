@@ -32,6 +32,20 @@ use std::sync::{MutexGuard, TryLockError};
 mod tests;
 
 impl PluginApi {
+    /// Bind both fresh and cached listings by full ID, never by the unqualified display name.
+    fn project_listing(
+        &self,
+        entry: &ora_plugin_registry::RegistryEntry,
+        origins: &ora_domain::PluginOriginCatalog,
+    ) -> ora_contracts::AvailablePlugin {
+        let installed = self.lifecycle.installed_plugin(entry.id());
+        available_plugin(
+            entry,
+            origins,
+            installed.as_ref().map(|plugin| &plugin.version),
+        )
+    }
+
     /// Returns the cached marketplace registry index, excluding listings from disabled sources.
     pub(crate) fn list_available_plugins(
         &self,
@@ -47,7 +61,7 @@ impl PluginApi {
                     plugins: index
                         .plugins()
                         .iter()
-                        .map(|entry| available_plugin(entry, &origins))
+                        .map(|entry| self.project_listing(entry, &origins))
                         .collect(),
                     failed_sources: index.source_failures().iter().map(sync_failure).collect(),
                 }
@@ -237,7 +251,7 @@ impl PluginApi {
                 .index()
                 .plugins()
                 .iter()
-                .map(|entry| available_plugin(entry, &origins))
+                .map(|entry| self.project_listing(entry, &origins))
                 .collect(),
             failed_sources: build
                 .index()

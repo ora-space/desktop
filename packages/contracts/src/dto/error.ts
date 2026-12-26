@@ -241,6 +241,10 @@ export type ContractError =
       "params": WorkflowSkillNotFoundParams;
     }
     | {
+      "code": "workflow_local_skill_read_failed";
+      "params": WorkflowLocalSkillReadFailedParams;
+    }
+    | {
       "code": "workflow_skill_ambiguous";
       "params": WorkflowSkillAmbiguousParams;
     }
@@ -592,6 +596,10 @@ export type PublicError =
     "params": WorkflowSkillNotFoundParams;
   }
   | {
+    "code": "workflow_local_skill_read_failed";
+    "params": WorkflowLocalSkillReadFailedParams;
+  }
+  | {
     "code": "workflow_skill_ambiguous";
     "params": WorkflowSkillAmbiguousParams;
   }
@@ -802,6 +810,18 @@ export type WorkflowDebugTargetRejectedParams = {
    */
   detail?: WorkflowDebugReason;
   reason: string;
+};
+
+/**
+ * Names the node and the local Skill whose package could not be read.
+ */
+export type WorkflowLocalSkillReadFailedParams = {
+  nodeId: string;
+  /**
+   * Node label to show; equal to `node_id` when the node carries no title.
+   */
+  nodeTitle: string;
+  localSkillName: string;
 };
 
 /**

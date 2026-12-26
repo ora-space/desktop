@@ -1,4 +1,5 @@
 import { RemoteContractError } from "@ora/contracts";
+import { toast } from "@ora/ui";
 import {
   PREVIEW_WITH_SCRIPTS,
   scriptConfirmationRequired,
@@ -2284,6 +2285,169 @@ describe("WorkflowRunWorkspace", () => {
 
     runtime.dispose();
   });
+
+  it.each([
+    {
+      scenario: "backend-read-failed",
+      skills: [],
+    },
+    {
+      scenario: "catalog-unknown",
+      skills: [
+        {
+          id: "old-local-uuid",
+          namespace: "local",
+          name: "review",
+          description: "",
+          source: { kind: "local" as const },
+          availability: "unknown" as const,
+        },
+      ],
+    },
+    {
+      scenario: "missing",
+      skills: [],
+    },
+    {
+      scenario: "different-local-id",
+      skills: [
+        {
+          id: "new-local-uuid",
+          namespace: "local",
+          name: "review",
+          description: "",
+          source: { kind: "local" as const },
+          availability: "available" as const,
+        },
+      ],
+    },
+    {
+      scenario: "same-id-unavailable",
+      skills: [
+        {
+          id: "old-local-uuid",
+          namespace: "local",
+          name: "review",
+          description: "",
+          source: { kind: "local" as const },
+          availability: "unavailable" as const,
+        },
+      ],
+    },
+  ])(
+    "explains a stale local Skill binding on restart when recovery is $scenario",
+    async ({ scenario, skills }) => {
+      const state = seedRun();
+      state.workflowRuns[0].status = "cancelled";
+      const handlers = createFixtureHandlers(state);
+      const errorToast = vi.spyOn(toast, "error");
+      let runtime: ReturnType<typeof createMemoryWorkflowRuntime> | undefined;
+      try {
+        const restart = vi.fn(async () => {
+          throw new RemoteContractError(
+            {
+              requestId: "req-restart-skill",
+              ...(scenario === "backend-read-failed"
+                ? {
+                    code: "workflow_local_skill_read_failed" as const,
+                    params: {
+                      nodeId: "agent-1",
+                      nodeTitle: "评审节点",
+                      localSkillName: "review",
+                    },
+                  }
+                : {
+                    code: "workflow_skill_not_found" as const,
+                    params: {
+                      nodeId: "agent-1",
+                      nodeTitle: "评审节点",
+                      skillId: "old-local-uuid",
+                      localSkillName: "review",
+                    },
+                  }),
+            },
+            "restartWorkflowRun",
+          );
+        });
+        const client = createTestClient({
+          ...handlers,
+          restartWorkflowRun: restart,
+          listSkills: async () => ({ skills, storageRootReachable: true }),
+        });
+        runtime = createMemoryWorkflowRuntime();
+        const Wrapper = createHookWrapper(
+          client,
+          createTestQueryClient(),
+          createChatStore(client.session),
+          runtime,
+        );
+        const user = userEvent.setup();
+
+        render(
+          <PlatformProvider adapter={createStubPlatform()}>
+            <Wrapper>
+              <WorkflowRunWorkspace runId="run-1" />
+            </Wrapper>
+          </PlatformProvider>,
+        );
+
+        await waitFor(() => {
+          expect(screen.getByText("审查流程 1")).toBeInTheDocument();
+        });
+
+        await user.click(
+          screen.getByRole("button", {
+            name: /从头重新运行|Run again from start/,
+          }),
+        );
+        await screen.findByRole("heading", { name: "审查流程 1" });
+        await user.click(screen.getByRole("button", { name: /启动|Start/ }));
+        await waitFor(() =>
+          expect(
+            errorToast.mock.calls.some(([title]) => title === "重新运行失败。"),
+          ).toBe(true),
+        );
+
+        const call = errorToast.mock.calls.find(
+          ([title]) => title === "重新运行失败。",
+        )!;
+        const options = call[1] as
+          { description?: string; action?: unknown } | undefined;
+        const description = options?.description ?? "";
+        expect(description).not.toContain("old-local-uuid");
+        if (
+          scenario === "backend-read-failed" ||
+          scenario === "catalog-unknown"
+        ) {
+          expect(description).toBe(
+            "节点「评审节点」需要的本地 Skill「review」读取失败。请检查磁盘或权限，恢复读取后再重试。",
+          );
+          expect(description).not.toMatch(/重新导入|不可用|安装/);
+        } else if (scenario === "different-local-id") {
+          expect(description).toContain("review（本地）");
+          expect(description).toContain(
+            "当前运行冻结了旧的本地 Skill 绑定；即使已重新导入同名本地 Skill 也不会自动切换。请在编辑器中更新该节点后启动新运行。",
+          );
+        } else {
+          expect(description).toContain("review（本地）");
+          expect(description).toContain(
+            "重新导入同名本地 Skill「review」后即可继续本次运行。",
+          );
+        }
+        if (scenario === "different-local-id") {
+          expect(options?.action).toEqual({
+            label: "前往编辑器",
+            onClick: expect.any(Function),
+          });
+        } else {
+          expect(options?.action).toBeUndefined();
+        }
+      } finally {
+        errorToast.mockRestore();
+        runtime?.dispose();
+      }
+    },
+  );
 
   it.each([
     { status: "failed" as const, offered: true },

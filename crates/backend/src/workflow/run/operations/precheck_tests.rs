@@ -16,8 +16,8 @@ use ora_contracts::{
     ImportPluginRequest, PluginDataDisposition, PluginSettingValue, PluginSettingValueSource,
     PublicError, RestartWorkflowRunRequest, ResumeWorkflowRunRequest,
     SavePluginConfigurationRequest, StartWorkflowRunRequest, UninstallPluginRequest,
-    WorkflowMcpNotFoundParams, WorkflowRunLocale, WorkflowRunStatus,
-    WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
+    WorkflowLocalSkillReadFailedParams, WorkflowMcpNotFoundParams, WorkflowRunLocale,
+    WorkflowRunStatus, WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
     WorkflowSkillNotFoundParams,
 };
 use pretty_assertions::assert_eq;
@@ -896,6 +896,106 @@ async fn removed_plugin_skill_does_not_fall_back_to_same_named_local_skill() {
         .runs
         .restart(RestartWorkflowRunRequest { run_id })
         .expect("restart succeeds once original plugin skill returns");
+}
+
+/// A filesystem read failure at a frozen local Skill blocks both recovery paths with its own error.
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn unreadable_frozen_local_skill_rejects_restart_and_resume() {
+    let graph = SKILL_GRAPH.replace(
+        r#""skillId":"code_review""#,
+        r#""skillId":"local:code_review""#,
+    );
+    let fixture = Fixture::open(&graph);
+    let local = fixture
+        .backend
+        .skills()
+        .create(ora_contracts::CreateSkillRequest {
+            name: "code_review".to_string(),
+            description: "Review the changes".to_string(),
+            content: Some("Review instructions".to_string()),
+        })
+        .expect("create the local skill")
+        .skill;
+    let run_id = fixture.create_run();
+    let row = ora_db::SqliteWorkflowRunRepository::new(fixture.runs.pool.clone())
+        .find_run(&ora_domain::WorkflowRunId::new(&run_id))
+        .unwrap()
+        .unwrap();
+    let payload: ora_application::WorkflowRunPayload =
+        serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+    let bindings = payload.skill_receipt.bindings_for_node("reviewer");
+    assert_eq!(
+        bindings[0].catalog_skill_id.as_deref(),
+        Some(local.id.as_str())
+    );
+    fixture.start_and_settle(&run_id).await;
+
+    let manifest = fixture
+        .temporary
+        .path()
+        .join("atoms")
+        .join("skills")
+        .join("code_review")
+        .join("SKILL.md");
+    #[cfg(windows)]
+    let manifest_lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&manifest)
+            .expect("exclusively lock SKILL.md on Windows")
+    };
+    #[cfg(unix)]
+    let manifest_bytes = {
+        let bytes = std::fs::read(&manifest).expect("read original manifest");
+        std::fs::remove_file(&manifest).expect("remove readable manifest");
+        std::os::unix::fs::symlink(&manifest, &manifest).expect("make SKILL.md unreadable");
+        bytes
+    };
+
+    let expected =
+        PublicError::WorkflowLocalSkillReadFailed(Box::new(WorkflowLocalSkillReadFailedParams {
+            node_id: "reviewer".to_string(),
+            node_title: "Code review".to_string(),
+            local_skill_name: "code_review".to_string(),
+        }));
+    let restart = fixture
+        .runs
+        .restart(RestartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .expect_err("restart must refuse the unreadable package");
+    assert_eq!(restart.public_error(), &expected);
+    let resume = fixture
+        .runs
+        .resume_from_failure(ResumeWorkflowRunRequest {
+            run_id: run_id.clone(),
+            rollback_confirmation: None,
+            rollback: None,
+            snapshot_id: None,
+            script_confirmation_fingerprint: None,
+        })
+        .expect_err("resume must refuse the unreadable package");
+    assert_eq!(resume.public_error(), &expected);
+    assert_eq!(
+        fixture.get(&run_id).run.status,
+        WorkflowRunStatus::Cancelled
+    );
+
+    #[cfg(windows)]
+    drop(manifest_lock);
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&manifest).expect("remove the cyclic link");
+        std::fs::write(&manifest, manifest_bytes).expect("restore the readable manifest");
+    }
+    fixture
+        .runs
+        .restart(RestartWorkflowRunRequest { run_id })
+        .expect("the same run can restart when its Skill is readable");
 }
 
 /// Scheduling accepts an installed, unconfigured MCP and keeps a running start idempotent

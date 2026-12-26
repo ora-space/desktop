@@ -104,6 +104,10 @@ query, which is why the shell mounts that bridge at its root.
 
 ## Installing and updating
 
+Cached and refreshed listings report `updateStatus` against the installed version in the same namespace.
+Only a higher marketplace version qualifies for an update. Desktop checks the installed version again
+before retiring the agent or stopping the plugin.
+
 `installPlugin` and `updatePlugin` resolve the listing against the source that owns its namespace
 (so its retrieval mode and proxy apply), select the release for the host target, download through
 the common pipeline with the source's proxy and retrieval mode, verify the SHA-256 while
