@@ -3,7 +3,6 @@ import { useStageSurfaceColor } from "../workflow-stage-context";
 import { Fragment, memo, useEffect, useState } from "react";
 import {
   Handle,
-  NodeResizer,
   Position,
   useReactFlow,
   useUpdateNodeInternals,
@@ -18,8 +17,6 @@ import {
   createMockWorkflowNodeType,
   isWorkflowConditionComparisonComplete,
   resolveConditionCases,
-  WORKFLOW_LOOP_NODE_HEIGHT,
-  WORKFLOW_LOOP_NODE_WIDTH,
   WORKFLOW_NODE_ANCHOR_Y,
   WORKFLOW_NODE_WIDTH,
   type WorkflowNodeData,
@@ -35,14 +32,15 @@ import { WorkflowNodeParameterSummary } from "./node-parameter-summary";
 import { IterationInsertMenu } from "./iteration-actions";
 import { useWorkflowIterationActions } from "./iteration-actions-context";
 import { IterationNodeFrame } from "./iteration-node";
+import { LoopNodeFrame } from "./loop-node";
 import type { WorkflowContainerInsertion } from "../workflow-container-insertion";
 
 const CONDITION_NODE_WIDTH = 320;
 const CONDITION_FIRST_HANDLE_Y = 82;
-const CONDITION_EMPTY_CASE_HEIGHT = 28;
-const CONDITION_RULE_HEIGHT = 44;
-const CONDITION_UNSET_RULE_HEIGHT = 28;
-const CONDITION_LOGIC_CONNECTOR_HEIGHT = 14;
+const CONDITION_EMPTY_CASE_HEIGHT = 32;
+const CONDITION_RULE_HEIGHT = 46;
+const CONDITION_UNSET_RULE_HEIGHT = 30;
+const CONDITION_LOGIC_CONNECTOR_HEIGHT = 20;
 
 /** Renders one workflow card with left/right handles styled for the definition editor. */
 export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
@@ -102,18 +100,51 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
     );
   }
 
+  if (data.kind === "loop") {
+    return (
+      <>
+        <StageBadge id={id} />
+        <LoopNodeFrame
+          id={id}
+          data={data}
+          selected={selected}
+          deletable={deletable}
+          draggable={draggable}
+          width={width}
+          height={height}
+          isInputCandidate={isInputCandidate}
+          isOutputCandidate={isOutputCandidate}
+          positionAbsoluteX={positionAbsoluteX}
+          positionAbsoluteY={positionAbsoluteY}
+          nodeKindLabel={nodeKindLabel}
+          stageSurfaceColor={stageSurfaceColor}
+        />
+      </>
+    );
+  }
+
   return (
     <>
-      {data.kind === "loop" && (
-        <NodeResizer
-          isVisible={selected && draggable}
-          minWidth={480}
-          minHeight={260}
-          handleClassName="!size-2.5 !border !border-ring !bg-background"
-          lineClassName="!border-ring/60"
-        />
-      )}
       <StageBadge id={id} />
+      {selected && deletable && (
+        <div className="nodrag nopan absolute -top-9 right-0 z-20 flex items-center gap-0.5 rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)] p-0.5 shadow-[var(--wf-shadow-floating)]">
+          <button
+            type="button"
+            className="flex size-7 shrink-0 items-center justify-center rounded-[var(--wf-radius-chip)] text-muted-foreground outline-none transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-[color:var(--wf-accent)]"
+            aria-label={t("settings.workflow.deleteNamed", {
+              name: data.title,
+            })}
+            title={t("settings.workflow.deleteNamed", {
+              name: data.title,
+            })}
+            onClick={() => {
+              void deleteElements({ nodes: [{ id }] });
+            }}
+          >
+            <IconTrash className="size-3.5" />
+          </button>
+        </div>
+      )}
       <WorkflowNodeCardShell
         data-workflow-node=""
         data-workflow-node-id={id}
@@ -122,21 +153,12 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
         kind={data.kind}
         title={data.title}
         description={data.description}
-        kindLabel={id}
+        kindLabel={nodeKindLabel}
         density="editor"
         headerAccessory={unused ? <WorkflowUnusedBadge /> : undefined}
         selected={selected}
         width={
-          data.kind === "loop"
-            ? (width ?? WORKFLOW_LOOP_NODE_WIDTH)
-            : data.kind === "condition"
-              ? CONDITION_NODE_WIDTH
-              : WORKFLOW_NODE_WIDTH
-        }
-        style={
-          data.kind === "loop"
-            ? { height: height ?? WORKFLOW_LOOP_NODE_HEIGHT }
-            : undefined
+          data.kind === "condition" ? CONDITION_NODE_WIDTH : WORKFLOW_NODE_WIDTH
         }
         titleAccessory={
           data.kind === "agent" ? (
@@ -150,13 +172,13 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
           unused && "opacity-60",
           parentId !== undefined && "group/iteration-member",
           isConnectionCandidate &&
-            "border-ring/60 shadow-md ring-2 ring-ring/10",
+            "border-[color:var(--wf-accent)] shadow-[var(--wf-shadow-card-hover)] ring-2 ring-[color:var(--wf-accent-ring)]",
         )}
         stageSurface={
           stageSurfaceColor
             ? {
                 color: stageSurfaceColor,
-                tone: data.kind === "loop" ? "container" : "editor",
+                tone: "editor",
               }
             : undefined
         }
@@ -168,20 +190,15 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
           )
         }
         detailsClassName={data.kind === "condition" ? "space-y-2" : undefined}
-        headerEnd={
-          selected && deletable ? (
-            <button
-              type="button"
-              className="nodrag nopan flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring"
-              aria-label={t("settings.workflow.deleteNamed", {
-                name: data.title,
-              })}
-              onClick={() => {
-                void deleteElements({ nodes: [{ id }] });
-              }}
-            >
-              <IconTrash className="size-3.5" />
-            </button>
+        footer={
+          failureRoute ? (
+            <span className="ml-auto inline-flex items-center gap-1.5 rounded-[var(--wf-radius-chip)] border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:border-amber-400/25 dark:bg-amber-500/15 dark:text-amber-300">
+              <span
+                className="size-1.5 rounded-full bg-amber-500"
+                aria-hidden="true"
+              />
+              {t("settings.workflow.failurePort")}
+            </span>
           ) : undefined
         }
         targetHandle={
@@ -248,28 +265,19 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
                 isOutputCandidate={isOutputCandidate}
               />
               {failureRoute && (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute right-2 -translate-y-1/2 text-[10px] font-medium text-orange-700 dark:text-orange-300"
-                    style={{ top: WORKFLOW_NODE_ANCHOR_Y + 20 }}
-                  >
-                    {t("settings.workflow.failurePort")}
-                  </span>
-                  <ContainerOutputPort
-                    nodeId={id}
-                    handleId="fail"
-                    top={WORKFLOW_NODE_ANCHOR_Y + 20}
-                    connectLabel={t("settings.workflow.failurePort")}
-                    plusLabel={t("settings.workflow.failurePort")}
-                    insertion={
-                      parentId !== undefined
-                        ? iterationActions.outputInsertion(id, "fail")
-                        : null
-                    }
-                    isOutputCandidate={isOutputCandidate}
-                  />
-                </>
+                <ContainerOutputPort
+                  nodeId={id}
+                  handleId="fail"
+                  top="calc(100% - 19px)"
+                  connectLabel={t("settings.workflow.failurePort")}
+                  plusLabel={t("settings.workflow.failurePort")}
+                  insertion={
+                    parentId !== undefined
+                      ? iterationActions.outputInsertion(id, "fail")
+                      : null
+                  }
+                  isOutputCandidate={isOutputCandidate}
+                />
               )}
             </>
           )
@@ -296,15 +304,19 @@ function ConditionNodeDetails({
         conditionCase.conditions.length === 0 ? (
           <div
             key={conditionCase.id}
-            className="flex h-5 items-center justify-end text-[10px] font-semibold"
+            className="flex h-6 items-center justify-end"
           >
-            {caseIndex === 0 ? "IF" : "ELIF"}
+            <span className="rounded-[var(--wf-radius-chip)] border border-amber-500/25 bg-amber-500/12 px-1.5 py-0.5 text-[11px] leading-none font-semibold text-amber-700 dark:border-amber-400/25 dark:bg-amber-500/15 dark:text-amber-300">
+              {caseIndex === 0 ? "IF" : "ELIF"}
+            </span>
           </div>
         ) : (
           <div key={conditionCase.id} className="space-y-1">
-            <div className="flex items-center justify-between text-[10px] font-semibold text-muted-foreground">
-              <span>CASE {caseIndex + 1}</span>
-              <span className="text-foreground">
+            <div className="flex h-5 items-center justify-between">
+              <span className="text-[11px] leading-none font-medium tracking-[0.02em] text-muted-foreground">
+                CASE {caseIndex + 1}
+              </span>
+              <span className="rounded-[var(--wf-radius-chip)] border border-amber-500/25 bg-amber-500/12 px-1.5 py-0.5 text-[11px] leading-none font-semibold text-amber-700 dark:border-amber-400/25 dark:bg-amber-500/15 dark:text-amber-300">
                 {caseIndex === 0 ? "IF" : "ELIF"}
               </span>
             </div>
@@ -312,26 +324,26 @@ function ConditionNodeDetails({
               {conditionCase.conditions.map((comparison, comparisonIndex) => (
                 <Fragment key={comparisonIndex}>
                   {comparisonIndex > 0 && (
-                    <div className="flex h-3.5 items-center justify-end pr-2 text-[10px] font-semibold text-blue-600 dark:text-blue-400">
-                      {(conditionCase.logic ?? "and").toUpperCase()}
+                    <div className="my-0.5 flex h-4 items-center justify-end pr-1">
+                      <span className="rounded-[var(--wf-radius-chip)] border border-amber-500/20 bg-amber-500/10 px-1.5 py-px text-[11px] leading-none font-semibold text-amber-700 dark:border-amber-400/25 dark:text-amber-300">
+                        {(conditionCase.logic ?? "and").toUpperCase()}
+                      </span>
                     </div>
                   )}
-                  <div className="min-w-0 rounded-lg bg-muted/70 px-2 py-1.5 text-[10px] leading-4">
+                  <div className="min-w-0 rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-2.5 py-1.5 text-[11.5px] leading-4">
                     {isWorkflowConditionComparisonComplete(comparison) ? (
                       <>
                         <div className="flex min-w-0 items-center gap-1 font-medium">
                           <span className="truncate text-muted-foreground">
                             {comparison.variableSelector[0]}
                           </span>
-                          <span className="text-blue-600 dark:text-blue-400">
-                            /
-                          </span>
-                          <span className="truncate text-blue-600 dark:text-blue-400">
+                          <span className="text-muted-foreground/60">/</span>
+                          <span className="truncate font-mono text-[11px] text-amber-700 dark:text-amber-300">
                             {comparison.variableSelector.slice(1).join(".")}
                           </span>
                         </div>
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="font-semibold">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="shrink-0 font-semibold text-foreground">
                             {operators.find(
                               (operator) =>
                                 operator.value === comparison.operator,
@@ -354,8 +366,10 @@ function ConditionNodeDetails({
           </div>
         ),
       )}
-      <div className="flex justify-end pt-0.5 text-[10px] font-semibold">
-        ELSE
+      <div className="flex h-6 items-center justify-end">
+        <span className="rounded-[var(--wf-radius-chip)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-1.5 py-0.5 text-[11px] leading-none font-semibold text-muted-foreground">
+          ELSE
+        </span>
       </div>
     </div>
   );
@@ -375,7 +389,7 @@ function ContainerOutputPort({
 }: {
   nodeId: string;
   handleId?: string;
-  top: number;
+  top: number | string;
   connectLabel: string;
   plusLabel: string;
   insertion: WorkflowContainerInsertion | null;

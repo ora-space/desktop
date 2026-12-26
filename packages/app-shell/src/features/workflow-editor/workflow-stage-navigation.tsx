@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useReactFlow } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
-import { Popover, PopoverContent, PopoverTrigger } from "@ora/ui";
+import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
+import { Popover, PopoverContent, PopoverTrigger, cn } from "@ora/ui";
 import { readStages, stageColor } from "./workflow-stages";
 import { StageDot } from "./workflow-stage-controls";
 
@@ -45,23 +46,22 @@ export function StageBadge({
   const mark = ctx?.marks.get(id);
   if (!mark) return null;
   const title = mark.index + " · " + mark.stage.name;
+  const color = stageColor(mark.stage.color);
+  const isActive = ctx?.active === mark.stage.id;
   return (
     <span
       title={title}
-      className={
-        (inline ? "" : "absolute -top-5 left-1 z-10 ") +
-        "inline-flex max-w-full items-center gap-1 rounded-md border bg-background px-1.5 text-[11px] font-medium shadow-sm"
-      }
+      className={cn(
+        !inline && "absolute -top-6 left-0 z-10",
+        "inline-flex h-5 max-w-full items-center gap-1.5 rounded-full border bg-[var(--wf-surface-floating)] px-2 text-[11px] leading-none font-medium shadow-xs",
+      )}
       style={{
-        borderColor: stageColor(mark.stage.color),
-        outline:
-          ctx?.active === mark.stage.id
-            ? "2px solid " + stageColor(mark.stage.color)
-            : undefined,
+        borderColor: color,
+        boxShadow: isActive ? `0 0 0 2px ${color}` : undefined,
       }}
     >
       <StageDot stage={mark.stage} />
-      {mark.index}
+      <span className="tabular-nums">{mark.index}</span>
       <span className="truncate">{mark.stage.name}</span>
     </span>
   );
@@ -113,22 +113,27 @@ export function StageNavigation({
   return (
     <nav
       aria-label={t("settings.workflow.stageNav")}
-      className="pointer-events-auto flex min-w-0 max-w-[min(100%,56rem)] items-center gap-1 overflow-x-auto [scrollbar-color:var(--muted-foreground)_transparent] [scrollbar-width:thin] dark:scheme-dark rounded-lg border bg-background/95 p-1 text-xs shadow-sm"
+      className="pointer-events-auto flex w-fit min-w-0 max-w-[min(100%,56rem)] items-center gap-1 overflow-x-auto [scrollbar-color:var(--muted-foreground)_transparent] [scrollbar-width:thin] dark:scheme-dark rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 p-1 text-[12px] shadow-[var(--wf-shadow-floating)] backdrop-blur-md"
     >
       <button
         type="button"
         aria-expanded={!collapsed}
         aria-label={t("settings.workflow.stageNav")}
-        className="shrink-0 whitespace-nowrap px-1"
+        className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--wf-radius-control)] px-2 font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--wf-accent)]"
         onClick={() => setCollapsed(!collapsed)}
       >
-        {collapsed ? "▸" : "▾"} {t("settings.workflow.stageNav")}
+        {collapsed ? (
+          <IconChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
+        ) : (
+          <IconChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
+        )}
+        {t("settings.workflow.stageNav")}
       </button>
       {!collapsed && (
         <>
           <button
             type="button"
-            className="shrink-0 rounded px-2 py-1 hover:bg-muted aria-pressed:bg-muted"
+            className="h-7 shrink-0 rounded-[var(--wf-radius-control)] px-2 font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--wf-accent)] aria-pressed:bg-[var(--wf-accent-soft)] aria-pressed:text-foreground"
             aria-pressed={!active}
             onClick={() => focus()}
           >
@@ -139,12 +144,12 @@ export function StageNavigation({
               <button
                 type="button"
                 title={s.name}
-                className="flex max-w-48 items-center gap-1 rounded px-2 py-1 hover:bg-muted aria-pressed:bg-accent aria-pressed:ring-1"
+                className="flex h-7 max-w-48 items-center gap-1.5 rounded-[var(--wf-radius-control)] px-2 font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--wf-accent)] aria-pressed:bg-[var(--wf-accent-soft)] aria-pressed:text-foreground aria-pressed:ring-1 aria-pressed:ring-[color:var(--wf-accent)]/40"
                 aria-pressed={active === s.id}
                 onClick={() => focus(s.id)}
               >
                 <StageDot stage={s} />
-                {i + 1}
+                <span className="tabular-nums">{i + 1}</span>
                 <span className="truncate">{s.name}</span>
                 {summary?.(s.id)}
               </button>
@@ -157,7 +162,7 @@ export function StageNavigation({
                     <PopoverContent
                       aria-label={s.name}
                       align="start"
-                      className="max-h-80 w-[min(30rem,calc(100vw-2rem))] overflow-auto p-2"
+                      className="max-h-80 w-[min(30rem,calc(100vw-2rem))] overflow-auto rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] p-2 shadow-[var(--wf-shadow-floating)]"
                     >
                       {details(s.id)}
                     </PopoverContent>

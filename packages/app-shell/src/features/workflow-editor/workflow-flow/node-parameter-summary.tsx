@@ -26,6 +26,8 @@ interface NodeParameterValue {
 interface NodeParameter {
   label: string;
   values: NodeParameterValue[];
+  /** Stacks label above value when entries are long prompts or multi-line blocks. */
+  stacked?: boolean;
 }
 
 /** Displays the persisted node configuration without introducing card-level editing controls. */
@@ -50,47 +52,78 @@ export function WorkflowNodeParameterSummary({
   );
 
   if (parameters.length === 0) {
+    if (data.kind === "output" || data.kind === "subflow") {
+      return (
+        <p className="rounded-[var(--wf-radius-control)] border border-dashed border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/60 px-2.5 py-1.5 text-[11px] leading-4 text-muted-foreground">
+          {data.kind === "subflow"
+            ? t("settings.workflow.subflow.hint")
+            : t("settings.workflow.selectNodeHint")}
+        </p>
+      );
+    }
     return null;
   }
 
   return (
     <dl
       aria-label={t("settings.workflow.nodeParameters")}
-      className="space-y-2"
+      className="space-y-1.5"
     >
-      {parameters.map((parameter) => (
-        <div key={parameter.label} className="min-w-0">
-          <dt className="mb-1 text-[9px] font-medium text-muted-foreground">
-            {parameter.label}
-          </dt>
-          <div className="space-y-1">
-            {parameter.values.map((value) => {
-              const parts = value.parts;
-              return (
-                <dd
-                  key={`${parameter.label}:${value.label}`}
-                  className="m-0 rounded-md bg-muted px-2 py-1 text-[10px] leading-4 text-foreground/85 shadow-inner"
-                >
-                  {parts === undefined ? (
-                    <OverflowText text={value.label} lines={2} />
-                  ) : (
-                    <span className="flex min-w-0 items-start gap-1">
-                      <OverflowText
-                        text={workflowSkillNameAndSource(value)}
-                        lines={2}
-                        className="min-w-0 flex-1"
-                      />
-                      {parts.status !== undefined && (
-                        <WorkflowSkillStatusBadge status={parts.status} />
-                      )}
-                    </span>
-                  )}
-                </dd>
-              );
-            })}
+      {parameters.map((parameter) => {
+        const inlineRow =
+          !parameter.stacked &&
+          parameter.values.length === 1 &&
+          parameter.values[0]?.parts === undefined;
+        if (inlineRow) {
+          const single = parameter.values[0]!;
+          return (
+            <div
+              key={parameter.label}
+              className="flex min-h-[28px] min-w-0 items-center justify-between gap-2 rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-2.5 py-1.5"
+            >
+              <dt className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                {parameter.label}
+              </dt>
+              <dd className="m-0 min-w-0 flex-1 text-right text-[11.5px] leading-4 font-medium text-foreground/90">
+                <OverflowText text={single.label} lines={1} />
+              </dd>
+            </div>
+          );
+        }
+        return (
+          <div key={parameter.label} className="min-w-0 space-y-1">
+            <dt className="px-0.5 text-[11px] font-medium text-muted-foreground">
+              {parameter.label}
+            </dt>
+            <div className="space-y-1">
+              {parameter.values.map((value) => {
+                const parts = value.parts;
+                return (
+                  <dd
+                    key={`${parameter.label}:${value.label}`}
+                    className="m-0 min-h-[28px] rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-2.5 py-1.5 text-[11.5px] leading-4 text-foreground/90"
+                  >
+                    {parts === undefined ? (
+                      <OverflowText text={value.label} lines={2} />
+                    ) : (
+                      <span className="flex min-w-0 items-start gap-1.5">
+                        <OverflowText
+                          text={workflowSkillNameAndSource(value)}
+                          lines={2}
+                          className="min-w-0 flex-1"
+                        />
+                        {parts.status !== undefined && (
+                          <WorkflowSkillStatusBadge status={parts.status} />
+                        )}
+                      </span>
+                    )}
+                  </dd>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </dl>
   );
 }
@@ -152,39 +185,41 @@ function configuredParameters(
           catalog?.mcps.find((choice) => choice.value === mcp.mcpId)?.label ??
           mcp.mcpId,
       }));
-    parameters.push(
-      {
+    if (config.roleId.trim() !== "") {
+      parameters.push({
         label: t("settings.workflow.field.role"),
         values: [{ label: config.roleId }],
-      },
-      {
-        label: t("settings.workflow.field.agentModel"),
-        values: [
-          {
-            label:
-              preview(config.executor)?.label ??
-              (needsExecutorChoice(config.executor)
-                ? t("settings.workflow.chooseAgentModel")
-                : (catalog?.agentModels?.find(
-                    (model) =>
-                      model.agentCli === config.executor.agentCli &&
-                      model.modelId === config.executor.modelId,
-                  )?.label ??
-                  `${config.executor.agentCli || "—"} · ${config.executor.modelId || "—"}`)),
-          },
-        ],
-      },
-    );
+      });
+    }
+    parameters.push({
+      label: t("settings.workflow.field.agentModel"),
+      values: [
+        {
+          label:
+            preview(config.executor)?.label ??
+            (needsExecutorChoice(config.executor)
+              ? t("settings.workflow.chooseAgentModel")
+              : (catalog?.agentModels?.find(
+                  (model) =>
+                    model.agentCli === config.executor.agentCli &&
+                    model.modelId === config.executor.modelId,
+                )?.label ??
+                `${config.executor.agentCli || "—"} · ${config.executor.modelId || "—"}`)),
+        },
+      ],
+    });
     if (enabledSkills.length > 0) {
       parameters.push({
         label: t("settings.workflow.field.skills"),
         values: enabledSkills,
+        stacked: true,
       });
     }
     if (enabledMcps.length > 0) {
       parameters.push({
         label: t("settings.workflow.field.mcps"),
         values: enabledMcps,
+        stacked: true,
       });
     }
     return parameters;
@@ -223,6 +258,7 @@ function configuredParameters(
       parameters,
       t("settings.workflow.field.initialPrompt"),
       data.input,
+      true,
     );
     return parameters;
   }
@@ -305,7 +341,25 @@ function configuredParameters(
     }
     return parameters;
   }
-  if (data.kind === "output" || data.kind === "subflow") {
+  if (data.kind === "output") {
+    const bindings = (data.outputs ?? [])
+      .map((binding) => {
+        const name = binding.name?.trim() ?? "";
+        const target = binding.variableSelector.join(".");
+        if (name === "" && target === "") return "";
+        return target !== "" ? `${name || "—"} ← ${target}` : name;
+      })
+      .filter((entry) => entry !== "");
+    if (bindings.length > 0) {
+      parameters.push({
+        label: t("settings.workflow.field.outputBindings"),
+        values: bindings.slice(0, 3).map((label) => ({ label })),
+        stacked: true,
+      });
+    }
+    return parameters;
+  }
+  if (data.kind === "subflow") {
     return parameters;
   }
 
@@ -313,6 +367,7 @@ function configuredParameters(
     parameters,
     t("settings.workflow.field.approvalPrompt"),
     data.instruction,
+    true,
   );
   return parameters;
 }
@@ -322,6 +377,7 @@ function appendParameter(
   parameters: NodeParameter[],
   label: string,
   value: string | string[] | undefined,
+  stacked = false,
 ): void {
   const values = Array.isArray(value) ? value : [value];
   const populated = values
@@ -331,6 +387,7 @@ function appendParameter(
     parameters.push({
       label,
       values: populated.map((value) => ({ label: value })),
+      ...(stacked ? { stacked: true } : {}),
     });
   }
 }

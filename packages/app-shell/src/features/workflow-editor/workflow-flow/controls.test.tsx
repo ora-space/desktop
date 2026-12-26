@@ -101,9 +101,10 @@ describe("workflow canvas viewport controls", () => {
       "bottom-3",
       "right-3",
       "z-40",
-      "rounded-xl",
+      "h-10",
+      "rounded-[var(--wf-radius-card)]",
       "p-1",
-      "shadow-lg",
+      "shadow-[var(--wf-shadow-floating)]",
     );
     await user.click(screen.getByRole("button", { name: "Zoom out" }));
     expect(zoomTo).toHaveBeenCalledWith(0.9);

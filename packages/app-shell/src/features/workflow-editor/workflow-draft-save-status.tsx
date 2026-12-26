@@ -39,8 +39,8 @@ export function WorkflowDraftSaveStatusLabel({
     <p
       aria-live="polite"
       className={cn(
-        "max-w-56 shrink-0 truncate text-right text-[10px] leading-4 text-muted-foreground tabular-nums",
-        status === "error" && "text-destructive",
+        "max-w-56 shrink-0 truncate rounded-[var(--wf-radius-chip)] bg-[var(--wf-surface-inset)] px-2 py-0.5 text-right text-[11px] leading-4 text-muted-foreground tabular-nums",
+        status === "error" && "bg-destructive/10 text-destructive",
         className,
       )}
       title={label}

@@ -173,7 +173,7 @@ export function WorkflowScrollSelectedNode({
       type="button"
       variant="outline"
       size="sm"
-      className="nopan nodrag nowheel relative z-50 h-7 rounded-full bg-background/95 px-3 text-xs shadow-sm backdrop-blur"
+      className="nopan nodrag nowheel relative z-20 h-7 rounded-[var(--wf-radius-control)] border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 px-2.5 text-[11.5px] font-medium shadow-xs backdrop-blur-md"
       disabled={ids.length === 0}
       title={ids.length === 0 ? t("settings.workflow.noSelection") : undefined}
       onPointerDown={(event) => {
@@ -220,8 +220,8 @@ export function WorkflowCanvasControls({
       data-workflow-viewport-controls
       className={
         inline
-          ? "pointer-events-auto flex w-fit items-center gap-0.5 rounded-xl border border-border bg-background/95 p-1 shadow-lg backdrop-blur"
-          : "pointer-events-auto absolute bottom-3 right-3 z-40 flex w-fit items-center gap-0.5 rounded-xl border border-border bg-background/95 p-1 shadow-lg backdrop-blur"
+          ? "pointer-events-auto flex h-10 w-fit items-center gap-0.5 rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 p-1 shadow-[var(--wf-shadow-floating)] backdrop-blur-md"
+          : "pointer-events-auto absolute bottom-3 right-3 z-40 flex h-10 w-fit items-center gap-0.5 rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 p-1 shadow-[var(--wf-shadow-floating)] backdrop-blur-md"
       }
       aria-label={t("settings.workflow.canvasControls")}
       aria-orientation="horizontal"
@@ -230,7 +230,7 @@ export function WorkflowCanvasControls({
       <Button
         variant="ghost"
         size="icon-sm"
-        className="size-8 rounded-lg"
+        className="size-8 rounded-[var(--wf-radius-control)]"
         aria-label={t("settings.workflow.zoomOut")}
         disabled={zoom <= MIN_WORKFLOW_ZOOM}
         onClick={() => {
@@ -240,7 +240,7 @@ export function WorkflowCanvasControls({
         <IconMinus />
       </Button>
       <span
-        className="flex h-8 min-w-11 items-center justify-center px-1 text-[10px] font-medium tabular-nums text-muted-foreground"
+        className="flex h-8 min-w-11 items-center justify-center px-1 text-[11.5px] font-medium tabular-nums text-muted-foreground"
         aria-live="polite"
       >
         {Math.round(zoom * 100)}%
@@ -248,7 +248,7 @@ export function WorkflowCanvasControls({
       <Button
         variant="ghost"
         size="icon-sm"
-        className="size-8 rounded-lg"
+        className="size-8 rounded-[var(--wf-radius-control)]"
         aria-label={t("settings.workflow.zoomIn")}
         disabled={zoom >= MAX_WORKFLOW_ZOOM}
         onClick={() => {
@@ -260,7 +260,7 @@ export function WorkflowCanvasControls({
       <Button
         variant="ghost"
         size="icon-sm"
-        className="size-8 rounded-lg"
+        className="size-8 rounded-[var(--wf-radius-control)]"
         aria-label={t("settings.workflow.fitView")}
         onClick={() => {
           void fitView({
@@ -276,7 +276,7 @@ export function WorkflowCanvasControls({
       <Button
         variant="ghost"
         size="icon-sm"
-        className="size-8 rounded-lg"
+        className="size-8 rounded-[var(--wf-radius-control)]"
         aria-label={t("settings.workflow.resetView")}
         onClick={() => {
           void setViewport(defaultViewport, { duration: 180 });
@@ -298,12 +298,12 @@ export function WorkflowCanvasInspectorRestore({
   return (
     <div
       data-workflow-controls
-      className="flex items-center gap-px rounded-lg border border-border/80 bg-background/95 p-px shadow-sm backdrop-blur"
+      className="flex h-9 items-center rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 p-0.5 shadow-[var(--wf-shadow-floating)] backdrop-blur-md"
     >
       <Button
         variant="ghost"
         size="icon-sm"
-        className="size-7 rounded-md"
+        className="size-8 rounded-[var(--wf-radius-chip)]"
         aria-label={t("settings.workflow.expandConfiguration")}
         onClick={onExpandInspector}
       >
