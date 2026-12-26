@@ -22,6 +22,97 @@ where
     P: ServerSetting,
     O: ConnectionObserver,
 {
+    /// Checks the active token, or re-reads the secure store when there is none to check.
+    pub(super) async fn refresh(&self) {
+        let signed_out = self.with_state(|state| {
+            matches!(
+                state.phase.configured(),
+                Some((_, Session::SignedOut { .. } | Session::NeedsSignIn))
+            )
+        });
+        if signed_out {
+            self.reload().await;
+        } else {
+            self.check().await;
+        }
+    }
+
+    /// Adopts a token another local client wrote to the shared entry while this one had none,
+    /// then checks it.
+    async fn reload(&self) {
+        let Some((epoch, server)) = self.with_state(|state| {
+            let epoch = state.epoch;
+            match state.phase.configured() {
+                Some((server, Session::SignedOut { .. } | Session::NeedsSignIn)) => {
+                    Some((epoch, server.clone()))
+                }
+                Some(_) | None => None,
+            }
+        }) else {
+            return;
+        };
+        let adopted = {
+            let _store = self.inner.store_lock.lock().await;
+            match self.load(&server).await {
+                Ok(Some(stored)) => self.change(|state| {
+                    if state.epoch != epoch {
+                        return false;
+                    }
+                    match state.phase.configured() {
+                        Some((_, session @ (Session::SignedOut { .. } | Session::NeedsSignIn))) => {
+                            *session = Session::Active {
+                                stored,
+                                reach: Reach::Confirmed,
+                            };
+                            true
+                        }
+                        Some(_) | None => false,
+                    }
+                }),
+                Ok(None) => false,
+                Err(error) => {
+                    ora_warn!(operation = "cloud_connection.reload", error = %error, "failed to re-read the Cloud token");
+                    false
+                }
+            }
+        };
+        if adopted {
+            ora_info!(
+                operation = "cloud_connection.reload",
+                outcome = "adopted",
+                "adopted a Cloud token another client stored"
+            );
+            self.check().await;
+        }
+    }
+
+    /// Replaces the active session with a token another local client stored meanwhile, as long as
+    /// the session is still the one this check was about. Returns whether it did.
+    fn adopt_newer(&self, epoch: u64, replaced: &StoredSession, newer: StoredSession) -> bool {
+        self.change(|state| {
+            if state.epoch != epoch {
+                return false;
+            }
+            let Some((_, session)) = state.phase.configured() else {
+                return false;
+            };
+            let current = match session {
+                Session::NeedsSignIn => true,
+                Session::Active { stored, .. } => stored.token == replaced.token,
+                Session::SignedOut { .. }
+                | Session::SigningIn { .. }
+                | Session::StorageUnavailable { .. } => false,
+            };
+            if current {
+                *session = Session::Active {
+                    stored: newer,
+                    reach: Reach::Confirmed,
+                };
+            }
+            current
+        })
+    }
+
     /// Asks the server who the token belongs to and applies the session rule to the answer.
     pub(super) async fn check(&self) {
         let Some((epoch, server, stored)) = self.with_state(|state| {
@@ -78,30 +169,69 @@ where
         // the newer sign-in wrote. Under the store lock the session is checked again, so a sign-in
         // that settled in between keeps its entry. A crash before the delete leaves a dead token
         // that the next startup check rejects again.
+        //
+        // The entry is shared with other local clients of the same server, so it is read again
+        // first: if it now holds another token, someone signed in meanwhile, and that token is
+        // adopted and checked instead of deleted. An entry that cannot be read is left alone.
+        let mut adopted = false;
         if ended {
             let _store = self.inner.store_lock.lock().await;
             let still_ended = self.with_state(|state| {
                 state.epoch == epoch
                     && matches!(state.phase.configured(), Some((_, Session::NeedsSignIn)))
             });
-            if still_ended && let Err(error) = self.delete(&server).await {
-                ora_warn!(operation = "cloud_connection.check", error = %error, "failed to delete a rejected Cloud token");
+            if still_ended {
+                match self.load(&server).await {
+                    Ok(Some(newer)) if newer.token != stored.token => {
+                        adopted = self.adopt_newer(epoch, &stored, newer);
+                    }
+                    Ok(Some(_) | None) => {
+                        if let Err(error) = self.delete(&server).await {
+                            ora_warn!(operation = "cloud_connection.check", error = %error, "failed to delete a rejected Cloud token");
+                        }
+                    }
+                    Err(error) => {
+                        ora_warn!(operation = "cloud_connection.check", error = %error, "failed to re-read a rejected Cloud token");
+                    }
+                }
             }
         }
-        if let Some(stored) = renamed {
-            // Rewritten only while this exact token is still the active one, so a sign-out that
-            // deleted the entry in the meantime is not undone.
+        if let Some(renamed) = renamed {
+            // Rewritten only while this exact token is still the active one and still the stored
+            // one, so neither a sign-out here nor a sign-in by another client is undone.
             let _store = self.inner.store_lock.lock().await;
             let current = self.with_state(|state| {
                 state.epoch == epoch
                     && matches!(
                         state.phase.configured(),
-                        Some((_, Session::Active { stored: active, .. })) if active.token == stored.token
+                        Some((_, Session::Active { stored: active, .. })) if active.token == renamed.token
                     )
             });
-            if current && let Err(error) = self.save(&server, stored).await {
-                ora_warn!(operation = "cloud_connection.check", error = %error, "failed to refresh the stored Cloud account");
+            if current {
+                match self.load(&server).await {
+                    Ok(Some(newer)) if newer.token != renamed.token => {
+                        adopted = self.adopt_newer(epoch, &renamed, newer);
+                    }
+                    Ok(Some(_)) => {
+                        if let Err(error) = self.save(&server, renamed).await {
+                            ora_warn!(operation = "cloud_connection.check", error = %error, "failed to refresh the stored Cloud account");
+                        }
+                    }
+                    // Signed out elsewhere: the account name is not written back into the entry.
+                    Ok(None) => {}
+                    Err(error) => {
+                        ora_warn!(operation = "cloud_connection.check", error = %error, "failed to re-read the stored Cloud account");
+                    }
+                }
             }
+        }
+        if adopted {
+            ora_info!(
+                operation = "cloud_connection.check",
+                outcome = "adopted",
+                "adopted a Cloud token another client stored"
+            );
+            Box::pin(self.check()).await;
         }
     }
 

@@ -96,18 +96,19 @@ operation:
 
 ## Persistent paths
 
-| Data                                               | Location                                    |
-| -------------------------------------------------- | ------------------------------------------- |
-| SQLite database (including `user_config`)          | `<data root>/ora.sqlite3`                   |
-| Pre-`0025` SQLite upgrade backup                   | `<data root>/ora.sqlite3.pre-0025.bak`      |
-| Logs                                               | `<data root>/logs/ora.log`                  |
-| Session history                                    | `<data root>/sessions/`                     |
-| Scheduled run artifacts                            | `<data root>/scheduled-artifacts/<run id>/` |
-| Skill packages                                     | `<data root>/atoms/skills/`                 |
-| Instance lock                                      | `<data root>/instance.lock`                 |
-| Plugins, marketplace sources, plugin data and logs | `~/.ora/plugins/`                           |
-| Default worktree root                              | `~/.ora/worktrees`                          |
-| Downloaded update packages                         | `~/.ora/cache/desktop-updates/v2/`          |
+| Data                                                 | Location                                    |
+| ---------------------------------------------------- | ------------------------------------------- |
+| SQLite database (including `user_config`)            | `<data root>/ora.sqlite3`                   |
+| Pre-`0025` SQLite upgrade backup                     | `<data root>/ora.sqlite3.pre-0025.bak`      |
+| Logs                                                 | `<data root>/logs/ora.log`                  |
+| Session history                                      | `<data root>/sessions/`                     |
+| Scheduled run artifacts                              | `<data root>/scheduled-artifacts/<run id>/` |
+| Skill packages                                       | `<data root>/atoms/skills/`                 |
+| Instance lock                                        | `<data root>/instance.lock`                 |
+| Plugins, marketplace sources, plugin data and logs   | `~/.ora/plugins/`                           |
+| Default worktree root                                | `~/.ora/worktrees`                          |
+| Downloaded update packages                           | `~/.ora/cache/desktop-updates/v2/`          |
+| Installation id (only for an internal update server) | `~/.ora/install-id`                         |
 
 The worktree root is non-sensitive configuration chosen in Settings → Data & privacy; it must be an
 absolute path to an existing directory. It is only a creation target: a new value affects task
@@ -124,13 +125,69 @@ Releases ship for Windows (NSIS installer) and Linux (AppImage and `deb`). macOS
 supported: v0.6.0 was the last macOS release, and the manifest has no macOS entry, so a macOS
 installation stays on v0.6.0.
 
-Release builds check the signed static manifest
-`https://github.com/ora-space/desktop/releases/latest/download/latest.json` one minute after start
-and then every six hours (`0 0 */6 * * *`) on an `ora-scheduler` job, using the user's configured proxy. Tauri's
-updater selects the current OS and architecture and verifies the signature; the Desktop service
-stores verified packages in an identity-addressed cache so a package downloaded by an earlier
-process is reused (after re-verifying it against the configured public key) instead of downloaded
-again. Development builds keep the commands for tests but register no network work.
+Public release builds check the signed static manifest
+`https://github.com/ora-space/desktop/releases/latest/download/latest.json`; an internal build checks
+the one endpoint it was packaged with (see [Internal packages](../development/releasing.md#internal-packages)).
+Every check uses the user's configured proxy. Tauri's updater selects the current OS and architecture
+and verifies the signature; the Desktop service stores verified packages in an identity-addressed
+cache so a package downloaded by an earlier process is reused (after re-verifying it against the
+configured public key) instead of downloaded again. Development builds keep the commands for tests
+but register no network work.
+
+Each installation checks about once an hour at a time of its own, so clients neither reach the
+server in the same second nor start downloading a new release together:
+
+| When                                                                      | Next check                      |
+| ------------------------------------------------------------------------- | ------------------------------- |
+| Start                                                                     | 1 to 5 minutes later            |
+| Any check ends (scheduled, manual, or a queued retry; successful or not)  | 48 to 72 minutes after it ended |
+| A check ends asked to wait for a download slot                            | At the retry time it was given  |
+| The computer wakes, or the network returns, after the next check fell due | 0 to 5 minutes later            |
+
+Each interval is drawn afresh, so computers that started together drift apart within a few rounds.
+Scheduled checks are therefore at least 48 minutes apart, with four exceptions: the first check after
+start, the catch-up after waking, a manual check, and the retry of a queued download (each still
+restarts the interval when it ends). The due time is kept in wall-clock time and compared every
+minute, because a monotonic timer may stop while Windows sleeps. A failed check does not shorten the
+interval: after a server outage every client returns at its own pace. A package that is already
+`Ready` keeps being checked hourly, to learn of a newer release.
+
+An internal update server may admit downloads, so that hundreds of clients do not saturate its
+storage at once. Public builds do none of this: their endpoint has no `{{install_id}}`, so they send
+no installation id, and the public manifest has no ticket field, so they request no tickets.
+
+- An endpoint may contain `{{install_id}}`, which Desktop replaces with this installation's id before
+  each check; the updater fills in `{{target}}`, `{{arch}}` and `{{current_version}}`. The id is a
+  random UUID created on first need in `~/.ora/install-id`. It is unrelated to any account and
+  survives reinstalling Desktop; deleting that one file resets it, and the next check creates a new
+  one without restarting Desktop. Builds whose endpoint has no placeholder never create it, and a
+  manifest that requires a ticket from such an endpoint fails the check.
+- A manifest with `"download": {"ticket": true}` makes Desktop ask for a ticket right before it would
+  download, never when it reuses a cached package. The ticket resource sits beside the manifest
+  resource: the first configured endpoint without its query, with its last path segment `latest`
+  replaced by `tickets` (so `https://ora.example.com/api/v2/desktop-updates/latest?…` asks
+  `…/desktop-updates/tickets`, and a server under a path prefix works the same way). An endpoint whose
+  path does not end in `/latest` fails the ticket step, and with it the check. Desktop posts the
+  installation id, version and target. A manual check goes through the same admission. Ticket and
+  report requests use the same proxy policy as the manifest request.
+- Such a manifest's package `url` points at the update server, which checks the ticket and redirects
+  to a short-lived object-storage link; the updater follows the redirect as for any package. Without
+  a valid ticket the server refuses the download.
+- With a ticket, Desktop downloads and then reports `result`, `bytes`, `durationMs` (download and
+  signature verification time, excluding writing to disk) and, for a failure, an `error` word (`timeout`, `network`,
+  `http_<status>`, `signature`) to `<tickets>/<ticket>/report`. The report is best effort and retried
+  once. A download that is under way when its ticket expires still finishes and is reported. A
+  reported ticket is spent: another download needs a new ticket.
+- Asked to wait, Desktop publishes `Queued` with the time it asks again, and checks again after the
+  server's `retryAfter` stretched by a random 0.9 to 1.1 and kept within 30 seconds and 6 hours. No
+  hourly check runs before then; if that check is asked to wait again, the next one moves to the new
+  time, otherwise the hourly interval resumes. This
+  is not "no update": a package that is already `Ready` stays `Ready` and installable meanwhile. The
+  settings sidebar says that the queued release is retried in about N minutes; the queue keeps no
+  order, so the retry may be asked to wait again.
+- A ticket request that fails fails the check, which waits for the next scheduled one; Desktop never
+  downloads without the ticket. This includes `409 version_not_active`, which the server answers when
+  it replaced the release meanwhile: the next scheduled check learns the new release.
 
 - A package already downloaded stays installable when a later check fails; `Failed` is reported only
   when nothing was installable. `Failed` names whether the check or the installation failed (with
@@ -225,6 +282,12 @@ plugin webviews get neither.
   token. The
   token is checked with `GET /api/v1/me` at startup and when the main window regains focus (at most
   once a minute).
+- **Shared entry**: the secure-store entry belongs to the OS user and the origin, so another local
+  client of the same server can sign in or out through it while Desktop runs. When the window
+  regains focus while signed out or `needsSignIn`, Desktop re-reads the entry (at most once a minute)
+  and adopts a token it finds, then checks it. Before deleting a rejected token, and before writing a
+  changed display name back, it re-reads the entry: if it holds another token by then, that token is
+  adopted and checked instead, and the entry is left as the other client wrote it.
 - **Back to the front**: a completed sign-in restores, shows and focuses the main window; when the
   system refuses to move it to the front (Windows foreground rules, some Wayland compositors), the
   window requests attention and its taskbar entry flashes.

@@ -16,6 +16,11 @@ function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Rounds the remaining wait up to whole minutes, so a queue never reads as "0 minutes". */
+function minutesUntil(epochMilliseconds: number): number {
+  return Math.max(1, Math.ceil((epochMilliseconds - Date.now()) / 60_000));
+}
+
 /** Renders the plain version stamp used by hosts that cannot update themselves. */
 function VersionStamp() {
   const { t } = useTranslation();
@@ -58,6 +63,15 @@ export function DesktopUpdateControl({
           {status.operation === "install"
             ? t("update.installFailed", { version: status.version })
             : t("update.failedTitle")}
+        </p>
+      )}
+      {/* A queued manual check would otherwise look like it did nothing. */}
+      {status.kind === "queued" && (
+        <p
+          role="status"
+          className="px-2 pb-1 text-xs leading-5 text-muted-foreground"
+        >
+          {describeStatus(status, t)}
         </p>
       )}
       {reviewable && <VersionStamp />}
@@ -135,6 +149,11 @@ function describeStatus(
       return t("update.currentVersion", { version: appVersion });
     case "checking":
       return t("update.checking");
+    case "queued":
+      return t("update.queued", {
+        version: status.version,
+        count: minutesUntil(status.retryAt),
+      });
     case "downloading":
       return status.total === null
         ? t("update.downloadingUnknownSize", { version: status.version })

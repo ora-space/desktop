@@ -195,12 +195,127 @@ Deno.test("an untagged package ignores release notes", () =>
 
 Deno.test("missing option values fail before writing any files", () =>
   withTempDirectory(async (root) => {
-    for (const option of ["--tag", "--signing-key", "--signing-key-password"]) {
+    for (const option of [
+      "--tag",
+      "--signing-key",
+      "--signing-key-password",
+      "--update-endpoint",
+      "--first-install-sql",
+    ]) {
       await assert.rejects(
         packageDesktop({ root, args: [option], environment: {} }),
         /requires a value/,
       );
     }
     assert.deepEqual([...Deno.readDirSync(root)], []);
+  }),
+);
+
+const internalEndpoint =
+  "https://ora.example.com/api/v2/desktop-updates/latest?target={{target}}&arch={{arch}}&current={{current_version}}&install={{install_id}}";
+
+/** Adds the updater section and the empty first-install declaration an internal build edits. */
+async function distributionFixture(root: string): Promise<Map<string, string>> {
+  const files = await packagingFixture(root);
+  const [tauriConfigPath] = files.keys();
+  const tauriConfig =
+    '{"version":"0.1.0","bundle":{"externalBin":[],"createUpdaterArtifacts":false},"plugins":{"updater":{"pubkey":"key","endpoints":["https://github.example/latest.json"]}}}\n';
+  const schemaPath = path.join(
+    root,
+    "crates",
+    "db",
+    "src",
+    "migration",
+    "schema.rs",
+  );
+  const schema =
+    "/// Distribution data.\npub(super) const FIRST_INSTALL_SQL: &[&str] = &[];\n\nfn migrations() {}\n";
+  await Deno.mkdir(path.dirname(schemaPath), { recursive: true });
+  await Deno.writeTextFile(tauriConfigPath, tauriConfig);
+  await Deno.writeTextFile(schemaPath, schema);
+  files.set(tauriConfigPath, tauriConfig);
+  files.set(schemaPath, schema);
+  return files;
+}
+
+for (const fails of [false, true]) {
+  Deno.test(
+    `an internal package restores its endpoint and first-install SQL after ${fails ? "failure" : "success"}`,
+    () =>
+      withTempDirectory(async (root) => {
+        const files = await distributionFixture(root);
+        const sqlPath = path.join(root, "first-install.sql");
+        await Deno.writeTextFile(
+          sqlPath,
+          "INSERT INTO marketplace_sources (url) VALUES ('https://market.example.com');\n",
+        );
+        const [tauriConfigPath] = files.keys();
+        const schemaPath = [...files.keys()].at(-1)!;
+        const operation = packageDesktop({
+          root,
+          args: [
+            "--update-endpoint",
+            internalEndpoint,
+            "--first-install-sql",
+            sqlPath,
+          ],
+          environment: {},
+          runBuild: async () => {
+            const config = JSON.parse(await Deno.readTextFile(tauriConfigPath));
+            assert.deepEqual(config.plugins.updater, {
+              pubkey: "key",
+              endpoints: [internalEndpoint],
+            });
+            assert.equal(
+              await Deno.readTextFile(schemaPath),
+              "/// Distribution data.\npub(super) const FIRST_INSTALL_SQL: &[&str] = &[r#\"INSERT INTO marketplace_sources (url) VALUES ('https://market.example.com');\"#];\n\nfn migrations() {}\n",
+            );
+            if (fails) throw new Error("build failed");
+          },
+        });
+        if (fails) await assert.rejects(operation, /build failed/);
+        else await operation;
+        for (const [file, text] of files) {
+          assert.equal(await Deno.readTextFile(file), text);
+        }
+      }),
+  );
+}
+
+Deno.test(
+  "an insecure update endpoint is refused before any file changes",
+  () =>
+    withTempDirectory(async (root) => {
+      const files = await distributionFixture(root);
+      await assert.rejects(
+        packageDesktop({
+          root,
+          args: ["--update-endpoint", "http://ora.example.com/latest"],
+          environment: {},
+          runBuild: () => Promise.reject(new Error("must not build")),
+        }),
+        /must use https/,
+      );
+      for (const [file, text] of files) {
+        assert.equal(await Deno.readTextFile(file), text);
+      }
+    }),
+);
+
+Deno.test("a missing first-install SQL file fails before the build", () =>
+  withTempDirectory(async (root) => {
+    const files = await distributionFixture(root);
+    await assert.rejects(
+      packageDesktop({
+        root,
+        args: ["--first-install-sql", path.join(root, "missing.sql")],
+        environment: {},
+        runBuild: () => Promise.reject(new Error("must not build")),
+      }),
+      /ENOENT|No such file/,
+    );
+    for (const [file, text] of files) {
+      assert.equal(await Deno.readTextFile(file), text);
+    }
   }),
 );
