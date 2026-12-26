@@ -80,6 +80,26 @@ pub(super) fn workflow_recovery(
     }
 }
 
+/// Before acceptance the original failure owns retry and routing. A confirmed
+/// interactive cancellation is a terminal turn that must still park the session.
+pub(super) fn opening_failure(
+    recovery: ora_agent_runtime::WorkflowRecovery,
+    accepted: bool,
+    interactive: bool,
+    stop: Option<&StopReason>,
+    error: Option<NodeExecutionError>,
+) -> Option<NodeExecutionError> {
+    if accepted
+        && recovery != ora_agent_runtime::WorkflowRecovery::NotApplicable
+        && (stop.is_none() || (!interactive && stop == Some(&StopReason::Cancelled)))
+        && !matches!(error, Some(NodeExecutionError::SessionBindingRejected))
+    {
+        Some(NodeExecutionError::ModelStopped(error.map(Box::new)))
+    } else {
+        error
+    }
+}
+
 /// Malformed history cannot establish eligibility for another continuation.
 pub(super) fn first_attempt(payload: Option<&str>) -> bool {
     let Some(raw) = payload else { return true };
@@ -95,6 +115,44 @@ mod tests {
         SessionConfigValueId,
     };
     use pretty_assertions::assert_eq;
+
+    /// No interruption wrapper may hide failures outside the accepted CodeAgent turn.
+    #[test]
+    fn opening_failure_respects_acceptance_and_provider() {
+        use ora_agent_runtime::WorkflowRecovery::*;
+        for (grant, accepted) in [(Allowed, false), (Forbidden, false), (NotApplicable, true)] {
+            assert!(matches!(
+                opening_failure(
+                    grant,
+                    accepted,
+                    /*interactive*/ false,
+                    /*stop*/ None,
+                    Some(NodeExecutionError::SessionEndedWithoutStopReason)
+                ),
+                Some(NodeExecutionError::SessionEndedWithoutStopReason)
+            ));
+        }
+        assert!(
+            opening_failure(
+                Forbidden,
+                /*accepted*/ true,
+                /*interactive*/ true,
+                Some(&StopReason::Cancelled),
+                /*error*/ None
+            )
+            .is_none()
+        );
+        assert!(matches!(
+            opening_failure(
+                Forbidden,
+                /*accepted*/ true,
+                /*interactive*/ false,
+                Some(&StopReason::Cancelled),
+                /*error*/ None
+            ),
+            Some(NodeExecutionError::ModelStopped(_))
+        ));
+    }
 
     /// Exercise each independent gate with a literal provider identity.
     #[test]

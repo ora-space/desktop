@@ -521,12 +521,7 @@ pub(super) async fn drive_agent_node(
             None
         };
         *handoff_out = handoff_record.clone();
-        // Once admitted, an interrupted CodeAgent may already have performed work.
-        if accepted && recovery != ora_agent_runtime::WorkflowRecovery::NotApplicable
-            && (stop_reason.is_none() || (!config.interactive && stop_reason == Some(StopReason::Cancelled)))
-            && !matches!(stream_error, Some(NodeExecutionError::SessionBindingRejected)) {
-            stream_error = Some(NodeExecutionError::ModelStopped(stream_error.map(Box::new)));
-        }
+        let stream_error = super::session::opening_failure(recovery, accepted, config.interactive, stop_reason.as_ref(), stream_error);
         if let Some(error) = stream_error {
             let current = capture_worktree_snapshot(&workspace_root);
             *file_observation_out = Some(compute_file_changes_with_status(

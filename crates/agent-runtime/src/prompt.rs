@@ -19,6 +19,22 @@ pub enum WorkflowRecovery {
     Allowed,
 }
 
+impl WorkflowRecovery {
+    /// Only the original physical send can spend the opening turn's grant.
+    pub(crate) fn apply(
+        self,
+        request: &mut agent_client_protocol_schema::v1::PromptRequest,
+        replayed: bool,
+    ) {
+        if self != Self::NotApplicable {
+            request.meta.get_or_insert_with(Default::default).insert(
+                RECOVERY_KEY.to_owned(),
+                serde_json::Value::Bool(self == Self::Allowed && !replayed),
+            );
+        }
+    }
+}
+
 /// What Ora records as the user turn of one prompt.
 pub(crate) struct RecordedTurn {
     pub(crate) workflow_recovery: WorkflowRecovery,

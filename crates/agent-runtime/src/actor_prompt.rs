@@ -227,15 +227,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         }
         let agent_session_id = self.provider_session_id().to_string();
         let mut request = PromptRequest::new(agent_session_id.clone(), blocks);
-        if record_prompt.workflow_recovery != crate::WorkflowRecovery::NotApplicable {
-            request.meta.get_or_insert_with(Default::default).insert(
-                crate::prompt::RECOVERY_KEY.to_owned(),
-                serde_json::Value::Bool(
-                    record_prompt.workflow_recovery == crate::WorkflowRecovery::Allowed
-                        && !attempt.skip_record,
-                ),
-            );
-        }
+        record_prompt
+            .workflow_recovery
+            .apply(&mut request, attempt.skip_record);
         if let Some(instruction) = &record_prompt.attempt_instruction {
             request.prompt.push(instruction());
         }
