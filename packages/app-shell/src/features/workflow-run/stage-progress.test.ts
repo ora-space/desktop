@@ -1,3 +1,4 @@
+import { buildDisplayRun } from "../../state/data/workflow-runs";
 import { describe, it, expect } from "vitest";
 import type {
   GraphWorkflowRun,
@@ -146,5 +147,104 @@ describe("stage progress", () => {
         ratio: true,
       },
     ]);
+  });
+});
+
+describe("foreach stage progress from persisted run detail", () => {
+  function project(
+    count: number,
+    iterationConditionDecisions?: Record<string, string>,
+  ) {
+    const graph = {
+      ...fixture().definitionSnapshot,
+      nodes: [
+        node("iter", "iteration"),
+        node("route", "condition", "iter"),
+        node("a", "agent", "iter"),
+        node("b", "agent", "iter"),
+      ],
+      edges: fixture().definitionSnapshot.edges.slice(0, 2),
+      stageLayout: {
+        stages: [{ id: "s", name: "Build", color: "blue" }],
+        byNode: { a: "s", b: "s" },
+      },
+    };
+    const row = (nodeId: string, iteration: number | null) => ({
+      id: nodeId + "-" + iteration,
+      scopeId: "root",
+      nodeId,
+      iteration,
+      status: "succeeded",
+      startedAt: 1n,
+      finishedAt: 2n,
+      error: null,
+      output: null,
+      payload: null,
+    });
+    const run = buildDisplayRun(
+      {
+        rootScopeId: "root",
+        run: {
+          id: "run",
+          workflowId: "w",
+          status: "succeeded",
+          state: null,
+          input: null,
+          startedAt: 0n,
+          finishedAt: 3n,
+          createdAt: 0n,
+          updatedAt: 3n,
+        },
+        name: "test",
+        projectId: "p",
+        variables: [],
+        conditionDecisions: {},
+        iterationConditionDecisions,
+        iterationTotalItems: { iter: count },
+        nodes: [
+          row("iter", null),
+          row("route", 0),
+          row("a", 0),
+          ...(count === 2 ? [row("route", 1), row("b", 1)] : []),
+        ],
+      },
+      JSON.stringify(graph),
+    );
+    return stageProgress(run).get("s");
+  }
+
+  it("removes the bypassed member from a settled single item's denominator", () => {
+    expect(project(1, { "route-0": "yes" })).toMatchObject([
+      {
+        total: 1,
+        settled: 1,
+        success: 1,
+        ratio: true,
+        members: [{ status: "succeeded" }, { status: "skipped" }],
+      },
+    ]);
+  });
+  it("keeps opposite choices independent across items", () => {
+    expect(project(2, { "route-0": "yes", "route-1": "no" })).toMatchObject([
+      {
+        total: 1,
+        success: 1,
+        ratio: false,
+        members: [{ status: "succeeded" }, { status: "skipped" }],
+      },
+      {
+        total: 1,
+        success: 1,
+        ratio: false,
+        members: [{ status: "skipped" }, { status: "succeeded" }],
+      },
+    ]);
+  });
+  it("never guesses a route from missing evidence or a superseded attempt", () => {
+    for (const decisions of [undefined, { "old-route-0": "yes" }]) {
+      expect(project(1, decisions)).toMatchObject([
+        { total: 2, members: [{ status: "succeeded" }, { status: "idle" }] },
+      ]);
+    }
   });
 });

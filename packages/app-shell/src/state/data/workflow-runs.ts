@@ -636,6 +636,7 @@ export function buildDisplayRun(
     }>;
     /** Effective foreach input totals keyed by container node id; absent on older hosts. */
     iterationTotalItems?: Record<string, number>;
+    iterationConditionDecisions?: Record<string, string>;
     /** Earlier failed attempts, oldest first; absent from backends that predate the field. */
     failedAttempts?: PersistedFailedAttempt[];
   },
@@ -738,18 +739,35 @@ export function buildDisplayRun(
             )
           : [];
       const owner = ownerRows.length === 1 ? ownerRows[0] : undefined;
-      return projectPersistedNodeState(node.data.kind, row, detail.run.id, {
-        attempts:
-          attemptGroups.get(
-            attemptHistoryKey(row.nodeId, row.iteration, null),
-          ) ?? [],
-        ...(row.iteration != null && {
-          iterationOwner: {
-            startedAt: owner?.startedAt ?? null,
-            finishedAt: owner?.finishedAt ?? null,
-          },
-        }),
-      });
+      const projected = projectPersistedNodeState(
+        node.data.kind,
+        row,
+        detail.run.id,
+        {
+          attempts:
+            attemptGroups.get(
+              attemptHistoryKey(row.nodeId, row.iteration, null),
+            ) ?? [],
+          ...(row.iteration != null && {
+            iterationOwner: {
+              startedAt: owner?.startedAt ?? null,
+              finishedAt: owner?.finishedAt ?? null,
+            },
+          }),
+        },
+      );
+      const decisions = detail.iterationConditionDecisions;
+      if (
+        node.data.kind === "condition" &&
+        row.iteration != null &&
+        row.id &&
+        projected.status === "succeeded" &&
+        decisions &&
+        Object.hasOwn(decisions, row.id)
+      ) {
+        return { ...projected, selectedBranchId: decisions[row.id] };
+      }
+      return projected;
     });
     if (states.length > 1 || states[0]?.iteration != null) {
       roundStates[node.id] = states;
