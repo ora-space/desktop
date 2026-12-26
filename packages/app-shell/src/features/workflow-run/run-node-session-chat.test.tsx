@@ -189,7 +189,7 @@ function renderDock(
       [sessionId]: seededConversation(isResponding, turns, configOptions),
     },
   });
-  render(
+  const view = render(
     <RunNodeSessionChat
       sessionId={sessionId}
       status={status}
@@ -208,7 +208,7 @@ function renderDock(
       wrapper: createHookWrapper(client, createTestQueryClient(), chatStore),
     },
   );
-  return { client, handlers: clientHandlers, chatStore };
+  return { client, handlers: clientHandlers, chatStore, unmount: view.unmount };
 }
 
 /** Renders the same session surface without granting node interaction controls. */
@@ -2060,5 +2060,67 @@ describe("RunNodeSessionChat", () => {
       expect(attempts).toBe(2);
       expect(screen.queryByRole("alert")).toBeNull();
     });
+  });
+
+  it("stops after two overflow retries even when replay restores a loaded transcript", async () => {
+    vi.useFakeTimers();
+    try {
+      const { handlers, unmount } = renderDock("running", false);
+      const load = vi
+        .spyOn(handlers, "loadSession")
+        .mockImplementation(async function* () {
+          yield { type: "turn_started", turnId: "replaying" };
+          yield {
+            type: "session_update",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "partial replay" },
+            },
+          };
+          await new Promise<void>((resolve) => setTimeout(resolve, 20));
+          throw new LocalTransportError("stream_queue_overflow", "overflow");
+        });
+      await act(() => vi.advanceTimersByTimeAsync(280));
+      expect(load).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(280));
+      expect(load).toHaveBeenCalledTimes(2);
+      await act(() => vi.advanceTimersByTimeAsync(530));
+      expect(load).toHaveBeenCalledTimes(3);
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(load).toHaveBeenCalledTimes(3);
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores an overflow that arrives after closing the panel", async () => {
+    vi.useFakeTimers();
+    try {
+      const { chatStore, handlers, unmount } = renderDock(
+        "awaiting_input",
+        false,
+      );
+      let rejectLoad!: (error: Error) => void;
+      const failure = new Promise<never>((_resolve, reject) => {
+        rejectLoad = reject;
+      });
+      const load = vi.spyOn(handlers, "loadSession").mockReturnValue({
+        [Symbol.asyncIterator]: () => ({ next: () => failure }),
+      });
+      await act(async () => chatStore.getState().removeConversation(sessionId));
+      expect(load).toHaveBeenCalledTimes(1);
+      unmount();
+      await act(async () => {
+        rejectLoad(
+          new LocalTransportError("stream_queue_overflow", "overflow"),
+        );
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

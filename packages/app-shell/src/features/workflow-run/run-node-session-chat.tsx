@@ -251,54 +251,57 @@ export function RunNodeSessionChat({
     !taskVerdictBlocker &&
     (completionReady || completionAgentConfirmation || !hasCompletionSnapshot);
 
-  const overflowRetriesRef = useRef(0);
-  const overflowRetryTimerRef = useRef<number | null>(null);
+  const overflowRecoveryRef = useRef<{
+    timer: number | null;
+    load: object | null;
+  } | null>(null);
 
   useEffect(() => {
-    overflowRetriesRef.current = 0;
-    return () => {
-      if (overflowRetryTimerRef.current !== null) {
-        window.clearTimeout(overflowRetryTimerRef.current);
-        overflowRetryTimerRef.current = null;
-      }
+    const scope: NonNullable<typeof overflowRecoveryRef.current> = {
+      timer: null,
+      load: null,
     };
-  }, [sessionId]);
-
-  useEffect(() => {
-    if (conversation?.isLoaded === true) {
-      overflowRetriesRef.current = 0;
-    }
-  }, [conversation?.isLoaded]);
+    overflowRecoveryRef.current = scope;
+    return () => {
+      overflowRecoveryRef.current = null;
+      if (scope.timer !== null) window.clearTimeout(scope.timer);
+    };
+  }, [chatStore, sessionId]);
 
   const loadWithOverflowRecovery = useCallback(
     (targetSessionId: string) => {
-      const attemptLoad = () => {
+      const scope = overflowRecoveryRef.current;
+      if (scope === null) return;
+      if (scope.timer !== null) {
+        window.clearTimeout(scope.timer);
+        scope.timer = null;
+      }
+      const load = {};
+      scope.load = load;
+      const attemptLoad = (retries: number) => {
         void chatStore
           .getState()
           .loadSession(targetSessionId)
           .catch((error: unknown) => {
             if (
+              overflowRecoveryRef.current !== scope ||
+              scope.load !== load ||
               !(error instanceof LocalTransportError) ||
               error.kind !== "stream_queue_overflow" ||
-              overflowRetriesRef.current >= STREAM_OVERFLOW_MAX_AUTO_RETRIES
+              retries >= STREAM_OVERFLOW_MAX_AUTO_RETRIES
             ) {
               return;
             }
-            const attempt = overflowRetriesRef.current;
-            overflowRetriesRef.current += 1;
-            if (overflowRetryTimerRef.current !== null) {
-              window.clearTimeout(overflowRetryTimerRef.current);
-            }
-            overflowRetryTimerRef.current = window.setTimeout(
+            scope.timer = window.setTimeout(
               () => {
-                overflowRetryTimerRef.current = null;
-                attemptLoad();
+                scope.timer = null;
+                attemptLoad(retries + 1);
               },
-              STREAM_OVERFLOW_RETRY_BASE_MS * 2 ** attempt,
+              STREAM_OVERFLOW_RETRY_BASE_MS * 2 ** retries,
             );
           });
       };
-      attemptLoad();
+      attemptLoad(0);
     },
     [chatStore],
   );
@@ -1133,12 +1136,7 @@ export function RunNodeSessionChat({
             : undefined
         }
         onRetry={
-          loadFailed
-            ? () => {
-                overflowRetriesRef.current = 0;
-                loadWithOverflowRecovery(sessionId);
-              }
-            : undefined
+          loadFailed ? () => loadWithOverflowRecovery(sessionId) : undefined
         }
         pendingPermissions={conversation?.pendingPermissions ?? []}
         roles={agentsQuery.data ?? []}
