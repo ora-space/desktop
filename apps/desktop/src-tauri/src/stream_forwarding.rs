@@ -84,16 +84,24 @@ impl<Event: Send + 'static> ContractEventSource<Event> for ora_backend::SessionE
     }
 }
 
-/// Forwards ordered data/batch/error/end frames with credit-based backpressure.
+/// Whether forwarding may wait for the WebView to acknowledge events.
+#[derive(Clone, Copy)]
+pub(crate) enum EventFlow {
+    Credited,
+    Eager,
+}
+
+/// Forwards ordered data, batch, and terminal frames using the producer's flow policy.
 pub(crate) async fn forward_contract_stream<Event>(
     stream: ora_backend::SessionEventStream<Event>,
     registration: StreamRegistration,
     on_event: Channel<serde_json::Value>,
     lifecycle: RequestLifecycle,
+    flow: EventFlow,
 ) where
     Event: Serialize + Send + 'static,
 {
-    forward_event_source(stream, registration, on_event, lifecycle).await;
+    forward_event_source(stream, registration, on_event, lifecycle, flow).await;
 }
 
 /// Drives credit-gated batch forwarding for any ordered contract event source.
@@ -102,27 +110,38 @@ async fn forward_event_source<Event, Source>(
     registration: StreamRegistration,
     on_event: Channel<serde_json::Value>,
     lifecycle: RequestLifecycle,
+    flow: EventFlow,
 ) where
     Event: Serialize + Send + 'static,
     Source: ContractEventSource<Event>,
 {
     let cancellation = registration.cancellation().clone();
-    let credits = registration.credits();
+    let credits = match flow {
+        EventFlow::Credited => Some(registration.credits()),
+        EventFlow::Eager => None,
+    };
     // An event pulled during greedy drain whose size would exceed `MAX_BATCH_BYTES` stays here
     // with its credit already accounted for, so the next outer iteration sends it immediately.
     let mut deferred: Option<(Event, usize)> = None;
     let outcome = loop {
+        if cancellation.is_cancelled() {
+            break StreamEnd::Cancelled;
+        }
         let (first_data, mut batch_bytes) = if let Some(item) = deferred.take() {
             item
         } else {
             // Wait for at least one consumer credit before pulling from the backend stream so
             // backpressure propagates naturally into bounded Rust channels and replay workers.
-            let first_permit = tokio::select! {
-                () = cancellation.cancelled() => break StreamEnd::Cancelled,
-                permit = credits.clone().acquire_owned() => match permit {
-                    Ok(permit) => permit,
-                    Err(_) => break StreamEnd::Cancelled,
-                }
+            let first_permit = if let Some(credits) = &credits {
+                Some(tokio::select! {
+                    () = cancellation.cancelled() => break StreamEnd::Cancelled,
+                    permit = credits.clone().acquire_owned() => match permit {
+                        Ok(permit) => permit,
+                        Err(_) => break StreamEnd::Cancelled,
+                    }
+                })
+            } else {
+                None
             };
             let first_event = tokio::select! {
                 () = cancellation.cancelled() => break StreamEnd::Cancelled,
@@ -130,7 +149,9 @@ async fn forward_event_source<Event, Source>(
             };
             match first_event {
                 Some(Ok(data)) => {
-                    first_permit.forget();
+                    if let Some(permit) = first_permit {
+                        permit.forget();
+                    }
                     let bytes = serialized_json_bytes(&data);
                     (data, bytes)
                 }
@@ -149,14 +170,26 @@ async fn forward_event_source<Event, Source>(
         // staying within both the remaining credit window and the per-frame byte budget.
         let mut terminal = None;
         while batch.len() < MAX_BATCH_EVENTS && batch_bytes < MAX_BATCH_BYTES {
-            let Ok(permit) = credits.clone().try_acquire_owned() else {
-                break;
+            let permit = if let Some(credits) = &credits {
+                let Ok(permit) = credits.clone().try_acquire_owned() else {
+                    break;
+                };
+                Some(permit)
+            } else {
+                None
             };
             match stream.try_recv() {
                 Some(Ok(data)) => {
-                    permit.forget();
+                    if let Some(permit) = permit {
+                        permit.forget();
+                    }
                     let item_bytes = serialized_json_bytes(&data);
-                    if batch_bytes.saturating_add(item_bytes) > MAX_BATCH_BYTES {
+                    let overhead = r#"{"type":"batch","items":[]}"#.len() + batch.len();
+                    if batch_bytes
+                        .saturating_add(item_bytes)
+                        .saturating_add(overhead)
+                        > MAX_BATCH_BYTES
+                    {
                         deferred = Some((data, item_bytes));
                         break;
                     }
@@ -315,7 +348,7 @@ fn to_contract_change(change: ora_fs::WorkspaceChange) -> WorkspaceFileChange {
 
 #[cfg(test)]
 mod tests {
-    use super::{forward_contract_stream, forward_workspace_watch};
+    use super::{EventFlow, forward_contract_stream, forward_workspace_watch};
     use crate::stream_registry::StreamRegistry;
     use ora_backend::{AppEventHub, RequestLifecycle, UuidRequestIdGenerator};
     use ora_logging::with_recorded_trace_logging;
@@ -355,6 +388,7 @@ mod tests {
                     registration,
                     disconnected_channel(send_attempts.clone()),
                     RequestLifecycle::start("test_stream", &UuidRequestIdGenerator),
+                    EventFlow::Credited,
                 )
                 .await;
             });
@@ -386,6 +420,7 @@ mod tests {
                     registration,
                     connected_channel(),
                     RequestLifecycle::start("test_stream", &UuidRequestIdGenerator),
+                    EventFlow::Credited,
                 )
                 .await;
             });
@@ -588,6 +623,7 @@ mod tests {
                     registration,
                     channel,
                     RequestLifecycle::start("credit_window", &UuidRequestIdGenerator),
+                    EventFlow::Credited,
                 ));
 
                 // Wait until the initial credit window is exhausted; forwarding must pause cleanly.
@@ -670,6 +706,7 @@ mod tests {
                     registration,
                     channel,
                     RequestLifecycle::start("zero_credit_cancel", &UuidRequestIdGenerator),
+                    EventFlow::Credited,
                 ));
                 tokio::time::timeout(Duration::from_secs(5), async {
                     while delivered.load(Ordering::SeqCst)
@@ -784,6 +821,7 @@ mod tests {
                                 format!("stress_{stream_idx}"),
                                 &UuidRequestIdGenerator,
                             ),
+                            EventFlow::Credited,
                         )
                         .await;
 
@@ -819,8 +857,8 @@ mod tests {
                 let registration = registry.register("byte-budget".to_string()).unwrap();
                 let (tx, rx) = tokio::sync::mpsc::channel(16);
                 let payloads = vec![
-                    format!("0:{}", "a".repeat(120 * 1024)),
-                    format!("1:{}", "b".repeat(120 * 1024)),
+                    format!("0:{}", "a".repeat(128 * 1024 - 4)),
+                    format!("1:{}", "b".repeat(128 * 1024 - 4)),
                     format!("2:{}", "c".repeat(120 * 1024)),
                     format!("3:{}", "d".repeat(300 * 1024)),
                     format!("4:{}", "e".repeat(120 * 1024)),
@@ -869,14 +907,15 @@ mod tests {
                     registration,
                     channel,
                     RequestLifecycle::start("byte_budget", &UuidRequestIdGenerator),
+                    EventFlow::Credited,
                 )
                 .await;
 
                 assert_eq!(*received.lock().unwrap(), expected);
-                // Every multi-item batch stays bounded near MAX_BATCH_BYTES (plus tiny JSON envelope).
+                // The byte limit includes the entire multi-event frame.
                 for frame_len in multi_item_frame_bytes.lock().unwrap().iter() {
                     assert!(
-                        *frame_len <= super::MAX_BATCH_BYTES + 256,
+                        *frame_len <= super::MAX_BATCH_BYTES,
                         "multi-item batch frame exceeded byte budget: {frame_len}"
                     );
                 }

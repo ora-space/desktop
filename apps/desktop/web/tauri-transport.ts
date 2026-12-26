@@ -124,12 +124,17 @@ async function* streamFromChannel<TEvent>(
     );
   const streamCallId = crypto.randomUUID();
   const channel = createChannel<TauriStreamFrame<TEvent>>();
+  // Prompt output and native file watchers are forwarded without a credit window.
+  const usesCredits =
+    request.operationName === "loadSession" ||
+    request.operationName === "watchAppEvents";
   // Head-pointer queue keeps dequeue amortized O(1) under high-throughput bursts.
   const queue: TauriStreamFrame<TEvent>[] = [];
   let head = 0;
   let queuedEvents = 0;
   let consumedEvents = 0;
   let overflowed = false;
+  let ackFailure: { error: unknown } | undefined;
   let wake: (() => void) | undefined;
   const dequeue = (): TauriStreamFrame<TEvent> | undefined => {
     if (head >= queue.length) return undefined;
@@ -142,6 +147,7 @@ async function* streamFromChannel<TEvent>(
     return frame;
   };
   const ackConsumed = (count: number) => {
+    if (!usesCredits || ackFailure !== undefined) return;
     consumedEvents += count;
     if (consumedEvents < CREDIT_REFILL_THRESHOLD) return;
     const credits = consumedEvents;
@@ -149,7 +155,11 @@ async function* streamFromChannel<TEvent>(
     void invokeCommand<void>("ack_contract_stream", {
       streamCallId,
       credits,
-    }).catch(() => undefined);
+    }).catch((error: unknown) => {
+      ackFailure ??= { error };
+      wake?.();
+      wake = undefined;
+    });
   };
   channel.onmessage = (frame) => {
     const incoming = frameEventCount(frame);
@@ -192,6 +202,7 @@ async function* streamFromChannel<TEvent>(
       }
       const frame = dequeue();
       if (frame === undefined) {
+        if (ackFailure !== undefined) throw ackFailure.error;
         await new Promise<void>((resolve) => {
           wake = resolve;
         });
