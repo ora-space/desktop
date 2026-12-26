@@ -20,10 +20,12 @@ export interface StaleLocalSkillRepair {
 export type FrozenLocalSkillRecovery =
   /** A same-named local Skill exists with a different ID; re-import cannot restore this ID. */
   | "different-local-id"
+  /** The bound local Skill's package exists in the catalog but cannot be read. */
+  | "read-failed"
   /** No conflicting local ID exists; re-importing the same name restores the bound ID. */
   | "reimport-to-continue";
 
-/** Distinguishes a conflicting re-imported local Skill from one that restores the frozen ID. */
+/** Distinguishes a conflicting re-imported ID, a read failure on the bound ID, and re-import recovery. */
 export function frozenLocalSkillRecovery(
   failedSkillId: string,
   localSkillName: string,
@@ -36,7 +38,14 @@ export function frozenLocalSkillRecovery(
       skill.name.toLowerCase() === key &&
       skill.id !== failedSkillId,
   );
-  return differentId ? "different-local-id" : "reimport-to-continue";
+  if (differentId) return "different-local-id";
+  const readFailed = skills.some(
+    (skill) =>
+      skill.source.kind === "local" &&
+      skill.id === failedSkillId &&
+      skill.availability === "unknown",
+  );
+  return readFailed ? "read-failed" : "reimport-to-continue";
 }
 
 /** Every node an ambiguity or retired-local skill repair must locate in the editor. */

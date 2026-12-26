@@ -68,7 +68,10 @@ pub(crate) enum ResolvedSkill {
     /// Nothing is installed under this identity, or its package is confirmed missing or broken.
     Unusable,
     /// The package exists as far as anyone knows but could not be read, so nobody can vouch for it.
-    Unreadable(ApplicationError),
+    Unreadable {
+        skill: Box<Skill>,
+        error: ApplicationError,
+    },
 }
 
 /// Follows one catalog ID to the Skill it names right now, never to a namesake.
@@ -97,7 +100,10 @@ pub(crate) fn resolve_cataloged_skill(skills_root: &Path, skill: Skill) -> Resol
             skill: Box::new(skill),
         },
         Ok(false) => ResolvedSkill::Unusable,
-        Err(error) => ResolvedSkill::Unreadable(error),
+        Err(error) => ResolvedSkill::Unreadable {
+            skill: Box::new(skill),
+            error,
+        },
     }
 }
 

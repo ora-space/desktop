@@ -258,6 +258,15 @@ pub enum StartPrerequisitesError {
         /// catalog ID), so the operator never has to read a raw UUID.
         local_skill_name: Option<String>,
     },
+    #[error(
+        "workflow local skill {local_skill_name} could not be read for node {node_id}: {message}"
+    )]
+    WorkflowLocalSkillReadFailed {
+        node_id: String,
+        node_title: String,
+        local_skill_name: String,
+        message: String,
+    },
     #[error("workflow skill reference for node {node_id} is ambiguous: {skill_ref}")]
     WorkflowSkillAmbiguous {
         node_id: String,

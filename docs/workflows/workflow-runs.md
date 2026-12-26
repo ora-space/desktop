@@ -77,7 +77,9 @@ update it and start a new run; when no same-named local Skill exists or the same
 unavailable, the UI prompts re-importing the same-named local Skill to continue this run (when the
 frozen ID is an earlier deleted same-named row, re-import restores only the latest deleted row, so
 the first prompt asks for re-import and after importing another ID the next attempt switches to
-the editor guidance). A repeated
+the editor guidance). If the bound local Skill package cannot be read, precheck returns
+`workflow_local_skill_read_failed` with the node and local Skill name. Desktop asks the operator
+to check the disk or permissions and retry once the package is readable. A repeated
 start of a running run returns that run; restart of a running run returns
 `workflow_run_not_restartable`. Whether an Agent is installed is not part of this precheck: the
 runtime resolves the frozen Agent identity when it opens the node's session and fails with

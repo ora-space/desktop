@@ -268,6 +268,13 @@ export function ResumeRunDialog({
           );
           return;
         }
+        if (recovery === "read-failed") {
+          setEditorNodeIds(null);
+          setError(
+            t("errors.workflow_local_skill_read_failed", cause.payload.params),
+          );
+          return;
+        }
         // Frozen runs keep their exact Skill catalog IDs; a re-imported local Skill with another
         // ID is never switched in silently. Point the operator at the node to update.
         setEditorNodeIds([cause.payload.params.nodeId]);

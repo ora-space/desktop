@@ -328,6 +328,79 @@ describe("ResumeRunDialog", () => {
     },
   );
 
+  it.each(["backend-error", "catalog-unknown"] as const)(
+    "explains a local Skill read failure on resume from %s",
+    async (scenario) => {
+      const user = userEvent.setup();
+      const resume = vi.fn().mockRejectedValue(
+        new RemoteContractError(
+          {
+            requestId: "req-local-skill",
+            ...(scenario === "backend-error"
+              ? {
+                  code: "workflow_local_skill_read_failed" as const,
+                  params: {
+                    nodeId: "agent-1",
+                    nodeTitle: "评审节点",
+                    localSkillName: "review",
+                  },
+                }
+              : {
+                  code: "workflow_skill_not_found" as const,
+                  params: {
+                    nodeId: "agent-1",
+                    nodeTitle: "评审节点",
+                    skillId: "old-local-uuid",
+                    localSkillName: "review",
+                  },
+                }),
+          },
+          "resumeWorkflowRunFromFailure",
+        ),
+      );
+      const { onResumed, runtime } = renderDialog(
+        PREVIEW,
+        resume,
+        undefined,
+        async () => ({
+          skills:
+            scenario === "backend-error"
+              ? []
+              : [
+                  {
+                    id: "old-local-uuid",
+                    namespace: "local",
+                    name: "review",
+                    description: "",
+                    source: { kind: "local" },
+                    availability: "unknown",
+                  },
+                ],
+          storageRootReachable: true,
+        }),
+      );
+      await screen.findByText(/节点 c：/);
+      const dialog = screen.getByRole("alertdialog");
+      await user.click(
+        within(dialog).getByRole("button", { name: "从失败处继续" }),
+      );
+      expect(
+        await screen.findByText(
+          "节点「评审节点」需要的本地 Skill「review」读取失败。请检查磁盘或权限，恢复读取后再重试。",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("alert")).not.toHaveTextContent(
+        /重新导入|不可用|安装/,
+      );
+      expect(screen.queryByText(/old-local-uuid/)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "前往编辑器" }),
+      ).not.toBeInTheDocument();
+      expect(onResumed).not.toHaveBeenCalled();
+      runtime.dispose();
+    },
+  );
+
   it("renders the preview summary with M/N/K computed from the mocked preview", async () => {
     const { runtime } = renderDialog(PREVIEW);
     expect(

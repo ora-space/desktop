@@ -175,33 +175,45 @@ fn resolve_graph_skill_bindings(
                     skills_root,
                     skill_repository,
                     catalog_skill_id,
-                )?,
+                ),
                 None => {
                     resolve_graph_ref_skill_entry(skills_root, skill_repository, &skill.skill_id)
-                        .map_err(|error| match error {
-                            StartPrerequisitesError::WorkflowSkillAmbiguous {
-                                skill_ref,
-                                candidates,
-                                ..
-                            } => StartPrerequisitesError::WorkflowSkillAmbiguous {
-                                node_id: node.id.clone(),
-                                node_title: node_display_name(node),
-                                skill_ref,
-                                candidates,
-                            },
-                            StartPrerequisitesError::SkillDependencyError { message } => {
-                                StartPrerequisitesError::SkillDependencyError {
-                                    message: format!(
-                                        "node {} ({}): {message}",
-                                        node_display_name(node),
-                                        node.id
-                                    ),
-                                }
-                            }
-                            other => other,
-                        })?
                 }
-            };
+            }
+            .map_err(|error| match error {
+                StartPrerequisitesError::WorkflowSkillAmbiguous {
+                    skill_ref,
+                    candidates,
+                    ..
+                } => StartPrerequisitesError::WorkflowSkillAmbiguous {
+                    node_id: node.id.clone(),
+                    node_title: node_display_name(node),
+                    skill_ref,
+                    candidates,
+                },
+                StartPrerequisitesError::WorkflowLocalSkillReadFailed {
+                    local_skill_name,
+                    message,
+                    ..
+                } => StartPrerequisitesError::WorkflowLocalSkillReadFailed {
+                    node_id: node.id.clone(),
+                    node_title: node_display_name(node),
+                    local_skill_name,
+                    message,
+                },
+                StartPrerequisitesError::SkillDependencyError { message }
+                    if frozen_catalog_id.is_none() =>
+                {
+                    StartPrerequisitesError::SkillDependencyError {
+                        message: format!(
+                            "node {} ({}): {message}",
+                            node_display_name(node),
+                            node.id
+                        ),
+                    }
+                }
+                other => other,
+            })?;
             let Some(resolved) = resolved else {
                 let local_skill_name =
                     missing_local_skill_name(skill_repository, resolution_reference)
@@ -385,9 +397,21 @@ fn usable_entry(
             skill_md_path,
         })),
         ResolvedSkill::Unusable => Ok(None),
-        ResolvedSkill::Unreadable(error) => Err(StartPrerequisitesError::SkillDependencyError {
-            message: error.to_string(),
-        }),
+        ResolvedSkill::Unreadable { skill, error }
+            if matches!(skill.origin, SkillOrigin::Local) =>
+        {
+            Err(StartPrerequisitesError::WorkflowLocalSkillReadFailed {
+                node_id: String::new(),
+                node_title: String::new(),
+                local_skill_name: skill.name,
+                message: error.to_string(),
+            })
+        }
+        ResolvedSkill::Unreadable { error, .. } => {
+            Err(StartPrerequisitesError::SkillDependencyError {
+                message: error.to_string(),
+            })
+        }
     }
 }
 
