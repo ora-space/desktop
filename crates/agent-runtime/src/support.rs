@@ -342,7 +342,8 @@ pub(super) fn map_acp_error(error: ora_acp::AcpError) -> RuntimeError {
 pub(super) fn map_session_new_error(error: ora_acp::AcpError) -> RuntimeError {
     // A rejected session/new has no allocated session or prompt to retire.
     if let ora_acp::AcpError::RequestFailed(ref refusal) = error
-        && authentication_required(refusal)
+        // Several adapters also use -32000 for generic creation failures.
+        && matches!(refusal.message.trim(), "Authentication required" | "Not logged in")
     {
         return RuntimeError::with_source(
             ErrorClassification::Unprocessable,
@@ -357,7 +358,7 @@ pub(super) fn map_session_new_error(error: ora_acp::AcpError) -> RuntimeError {
     map_acp_error(error)
 }
 
-/// Recognize an explicit ACP login refusal during either session creation or a turn.
+/// Preserve the established prompt authentication classification.
 fn authentication_required(request: &ora_acp::AcpRequestError) -> bool {
     request.code == -32000
         || matches!(
