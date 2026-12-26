@@ -409,6 +409,7 @@ pub(super) async fn drive_agent_node(
                 model: None,
             };
         let instruction = instruction.map(Arc::new);
+        let recovery = super::session::workflow_recovery(&agent_ref, config, attempt.as_ref());
         let mut stream = loop {
             let attempt_instruction = instruction.as_ref().map(|instruction| {
                 let instruction = instruction.clone();
@@ -421,7 +422,7 @@ pub(super) async fn drive_agent_node(
             let binding_runtime = agent_runtime.clone();
             let binding_clock = *clock;
             match agent_runtime.prompt_workflow_session_with_admission(
-                request.clone(), &context.run.id, config.prompt_inactivity, attempt_instruction, move || {
+                request.clone(), &context.run.id, recovery, config.prompt_inactivity, attempt_instruction, move || {
                     match binding_transitions.bind_agent_session(
                         &binding_run,
                         &binding_node,
@@ -485,7 +486,7 @@ pub(super) async fn drive_agent_node(
                     break;
                 }
                 Ok(Some(Err(error))) => {
-                    stream_error = Some(error.into());
+                    stream_error = Some(NodeExecutionError::prompt_failure(error));
                     break;
                 }
                 Ok(None) => break,
@@ -519,6 +520,10 @@ pub(super) async fn drive_agent_node(
             None
         };
         *handoff_out = handoff_record.clone();
+        // Once admitted, an interrupted CodeAgent may already have performed work.
+        if recovery.is_some() && matches!(stop_reason, None | Some(StopReason::Cancelled)) && !matches!(stream_error, Some(NodeExecutionError::SessionBindingRejected)) {
+            stream_error = Some(NodeExecutionError::ModelStopped);
+        }
         if let Some(error) = stream_error {
             let current = capture_worktree_snapshot(&workspace_root);
             *file_observation_out = Some(compute_file_changes_with_status(

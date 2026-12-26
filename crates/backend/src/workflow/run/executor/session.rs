@@ -63,6 +63,26 @@ pub(crate) fn stop_reason_label(reason: StopReason) -> String {
     }
 }
 
+/// Only the first non-interactive attempt can delegate one continuation to CodeAgent.
+pub(super) fn workflow_recovery(
+    agent: &str,
+    config: &super::AgentConfig,
+    attempt: Option<&ora_domain::WorkflowNodeRun>,
+) -> Option<bool> {
+    (agent == "official/ora-space.codeagent").then(|| {
+        config.retry.enabled
+            && config.retry.max_retries > 0
+            && !config.interactive
+            && attempt.is_some_and(|row| first_attempt(row.payload.as_deref()))
+    })
+}
+
+fn first_attempt(payload: Option<&str>) -> bool {
+    let Some(raw) = payload else { return true };
+    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw)
+        .is_ok_and(|p| !p.contains_key("retry_chain"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,6 +91,27 @@ mod tests {
         SessionConfigValueId,
     };
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn continuation_requires_unambiguous_first_attempt() {
+        assert!(first_attempt(None));
+        assert!(first_attempt(Some("{}")));
+        for payload in [
+            r#"{"retry_chain":["prior"]}"#,
+            r#"{"retry_chain":null}"#,
+            "broken",
+            "null",
+        ] {
+            assert!(!first_attempt(Some(payload)));
+        }
+    }
+
+    #[test]
+    fn interrupted_model_requires_explicit_resume() {
+        let kind = NodeExecutionError::ModelStopped.into_failure_report().kind;
+        assert!(kind.resumable());
+        assert!(!kind.auto_retry());
+    }
 
     /// Builds one select option with a wire value and a display label.
     fn select_option(value: &str, name: &str) -> SessionConfigSelectOption {

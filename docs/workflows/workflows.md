@@ -276,3 +276,15 @@ one node that become the same reference are merged, enabled if either was. The n
 does not carry the Skill's content; ship a Skill as a plugin when every recipient needs the same one.
 None of them needs a schema-version or database migration, and editing a draft affects later runs
 only.
+
+### Interrupted CodeAgent turns
+
+For a non-interactive node with retries enabled and a positive retry limit, a managed CodeAgent with
+verified continuation support can recover once within the first attempt. An explicit quota or model
+rejection must come from the private gateway. Department policy must permit a backup model and the
+isolated SDK must confirm the original turn ended without an answer, tool activity or permission
+requests. Rate limits, authentication failures and access denials do not authorize this recovery.
+
+If an admitted CodeAgent turn is interrupted or safe continuation cannot be confirmed, Desktop
+retains the failure for review. Check the session and workspace for completed actions before
+correcting credentials, quota or model settings. Manually resuming may execute the node again.

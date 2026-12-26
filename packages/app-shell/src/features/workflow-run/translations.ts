@@ -735,7 +735,7 @@ export const workflowRunTranslations = {
       "在工作流里给该节点选择一个智能体后发布新版本",
     "workflowRun.errorKind.workflow_model_not_found": "模型不可用",
     "workflowRun.errorHint.workflow_model_not_found":
-      "智能体当前不提供该模型，检查智能体配置或稍后重试",
+      "请检查模型、登录状态和可用额度。若节点已开始执行，续跑前请核对已完成的操作。",
     "workflowRun.errorKind.missing_agent_config": "智能体配置缺失",
     "workflowRun.errorHint.missing_agent_config":
       "检查该智能体是否仍然存在并已配置",
@@ -1666,7 +1666,7 @@ export const workflowRunTranslations = {
       "Pick an agent for this node and publish a new version",
     "workflowRun.errorKind.workflow_model_not_found": "Model not available",
     "workflowRun.errorHint.workflow_model_not_found":
-      "The agent does not advertise this model; check the agent config or retry later",
+      "Check the model, sign-in and quota. If the node started, review completed actions before resuming.",
     "workflowRun.errorKind.missing_agent_config": "Agent configuration missing",
     "workflowRun.errorHint.missing_agent_config":
       "Check that the agent still exists and is configured",

@@ -12,6 +12,8 @@ use thiserror::Error;
 pub enum NodeExecutionError {
     #[error("agent node names no agent")]
     MissingAgentRef,
+    #[error("Model stopped. Check completed actions and credentials or quota before resuming.")]
+    ModelStopped,
     #[error("model {model_id} is not advertised by agent {agent_ref}")]
     WorkflowModelNotFound { agent_ref: String, model_id: String },
     #[error("agent node {node_id} has no agent configuration")]
@@ -64,6 +66,18 @@ impl From<RuntimeError> for NodeExecutionError {
 }
 
 impl NodeExecutionError {
+    /// A failed credential cannot be recovered by replaying the same prompt.
+    pub(super) fn prompt_failure(error: RuntimeError) -> Self {
+        if matches!(
+            error.public_error(),
+            ora_contracts::PublicError::AgentAuthenticationRequired(_)
+        ) {
+            Self::ModelStopped
+        } else {
+            error.into()
+        }
+    }
+
     /// Classifies a terminal failure into the structured report persisted on the node run.
     pub(super) fn into_failure_report(self) -> NodeFailure {
         let mut source_chain = Vec::new();
@@ -74,7 +88,9 @@ impl NodeExecutionError {
         }
         let kind = match &self {
             Self::MissingAgentRef => NodeFailureKind::MissingAgentRef,
-            Self::WorkflowModelNotFound { .. } => NodeFailureKind::WorkflowModelNotFound,
+            Self::ModelStopped | Self::WorkflowModelNotFound { .. } => {
+                NodeFailureKind::WorkflowModelNotFound
+            }
             Self::MissingAgentConfig { .. } => NodeFailureKind::MissingAgentConfig,
             Self::InvalidRunPayload => NodeFailureKind::InvalidRunPayload,
             Self::PromptTemplate { .. } => NodeFailureKind::PromptTemplate,
@@ -89,6 +105,7 @@ impl NodeExecutionError {
         let output = match &self {
             Self::StructuredOutput { output, .. } => output.clone(),
             Self::MissingAgentRef
+            | Self::ModelStopped
             | Self::WorkflowModelNotFound { .. }
             | Self::MissingAgentConfig { .. }
             | Self::InvalidRunPayload

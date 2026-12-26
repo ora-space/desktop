@@ -11,6 +11,7 @@ pub type AttemptInstruction = Box<dyn Fn() -> ContentBlock + Send + Sync>;
 
 /// What Ora records as the user turn of one prompt.
 pub(crate) struct RecordedTurn {
+    pub(crate) workflow_recovery: Option<bool>,
     /// The blocks to record when they differ from the prompt the agent receives.
     pub(crate) blocks: Option<Vec<ContentBlock>>,
     /// The host's identity for this user message, written as the ACP `messageId` of every
@@ -73,6 +74,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         &self,
         request: PromptSessionRequest,
         workflow_owner: &ora_domain::WorkflowRunId,
+        workflow_recovery: Option<bool>,
         inactivity_policy: PromptInactivityPolicy,
         instruction: Option<AttemptInstruction>,
         commit: impl FnOnce() -> Result<(), RuntimeError> + Send + Sync + 'static,
@@ -83,7 +85,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             inactivity_policy,
             Some(Box::new(commit)),
             instruction,
-            Some(workflow_owner),
+            Some((workflow_owner, workflow_recovery)),
         )
         .await
     }
@@ -136,7 +138,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         inactivity_policy: PromptInactivityPolicy,
         commit_admission: Option<Box<dyn FnOnce() -> Result<(), RuntimeError> + Send + Sync>>,
         attempt_instruction: Option<AttemptInstruction>,
-        workflow_owner: Option<&ora_domain::WorkflowRunId>,
+        workflow: Option<(&ora_domain::WorkflowRunId, Option<bool>)>,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         // Resolving a pick takes the host's Skill catalog, so one that gets here would be lost.
         if !request.selected_skills.is_empty() {
@@ -148,6 +150,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         }
         let prompt = request.prompt;
         let mut record_prompt = RecordedTurn {
+            workflow_recovery: workflow.and_then(|(_, recovery)| recovery),
             blocks: request.record_prompt,
             message_id,
             attempt_instruction,
@@ -189,7 +192,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         record_prompt.reservation = self
             .inner
             .directory
-            .admit_prompt(&session, workflow_owner)?;
+            .admit_prompt(&session, workflow.map(|(owner, _)| owner))?;
         let handle = self.actor_for(session)?;
         if let Some(reservation) = &record_prompt.reservation {
             let physical =
