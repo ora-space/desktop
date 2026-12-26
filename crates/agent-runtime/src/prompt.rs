@@ -11,14 +11,41 @@ pub type AttemptInstruction = Box<dyn Fn() -> ContentBlock + Send + Sync>;
 
 enum PromptSource<'a> {
     Ordinary,
-    WorkflowOpening(&'a ora_domain::WorkflowRunId),
+    WorkflowOpening(&'a ora_domain::WorkflowRunId, WorkflowRecovery),
     WorkflowFollowUp { allow_rebuild: bool },
+}
+
+pub(crate) const RECOVERY_KEY: &str = "ora/workflowRecovery";
+
+/// Only a qualifying workflow opening turn may delegate a continuation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkflowRecovery {
+    NotApplicable,
+    Forbidden,
+    Allowed,
+}
+
+impl WorkflowRecovery {
+    /// Only the original physical send can spend the opening turn's grant.
+    pub(crate) fn apply(
+        self,
+        request: &mut agent_client_protocol_schema::v1::PromptRequest,
+        replayed: bool,
+    ) {
+        if self != Self::NotApplicable {
+            request.meta.get_or_insert_with(Default::default).insert(
+                RECOVERY_KEY.to_owned(),
+                serde_json::Value::Bool(self == Self::Allowed && !replayed),
+            );
+        }
+    }
 }
 
 /// What Ora records as the user turn of one prompt.
 pub(crate) struct RecordedTurn {
     pub(crate) workflow: bool,
     pub(crate) allow_rebuild: bool,
+    pub(crate) workflow_recovery: WorkflowRecovery,
     /// The blocks to record when they differ from the prompt the agent receives.
     pub(crate) blocks: Option<Vec<ContentBlock>>,
     /// The host's identity for this user message, written as the ACP `messageId` of every
@@ -100,6 +127,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         &self,
         request: PromptSessionRequest,
         workflow_owner: &ora_domain::WorkflowRunId,
+        workflow_recovery: WorkflowRecovery,
         inactivity_policy: PromptInactivityPolicy,
         instruction: Option<AttemptInstruction>,
         commit: impl FnOnce() -> Result<(), RuntimeError> + Send + Sync + 'static,
@@ -110,7 +138,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             inactivity_policy,
             Some(Box::new(commit)),
             instruction,
-            PromptSource::WorkflowOpening(workflow_owner),
+            PromptSource::WorkflowOpening(workflow_owner, workflow_recovery),
         )
         .await
     }
@@ -183,6 +211,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                     }
             ),
             workflow: !matches!(source, PromptSource::Ordinary),
+            workflow_recovery: match source {
+                PromptSource::WorkflowOpening(_, recovery) => recovery,
+                _ => WorkflowRecovery::NotApplicable,
+            },
             blocks: request.record_prompt,
             message_id,
             attempt_instruction,
@@ -224,7 +256,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         record_prompt.reservation = self.inner.directory.admit_prompt(
             &session,
             match source {
-                PromptSource::WorkflowOpening(owner) => Some(owner),
+                PromptSource::WorkflowOpening(owner, _) => Some(owner),
                 _ => None,
             },
         )?;

@@ -4,6 +4,8 @@
 //! creates the node session, drives the prompt through the real agent runtime, and records the
 //! failure through the production transitions, including node-level retry when configured.
 
+mod codeagent;
+
 use super::abnormal_support::{
     CRASH_MARKER, DROP_MARKER, SILENT_MARKER, open_abnormal_backend, prompt_marker_count,
     wait_for_prompt_marker,

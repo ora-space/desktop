@@ -32,6 +32,8 @@ pub enum PromptEndCause {
 #[derive(Debug, Clone, Default)]
 pub struct PromptEndReport {
     cause: Arc<Mutex<Option<PromptEndCause>>>,
+    /// Sticky across provider attempts, independent of the bounded event queue.
+    written: Arc<std::sync::atomic::AtomicBool>,
     /// Set when a turn cancel stopped the prompt after admission but before it was written, so
     /// the Agent never received this turn.
     unsent: Arc<std::sync::atomic::AtomicBool>,
@@ -55,6 +57,17 @@ impl PromptEndReport {
         if slot.is_none() {
             *slot = Some(cause);
         }
+    }
+
+    /// Records a completed request write before publishing the optional notification.
+    pub(crate) fn mark_written(&self) {
+        self.written
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether any request for this turn was written to the provider.
+    pub fn was_written(&self) -> bool {
+        self.written.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Marks a prompt that a turn cancel stopped before it reached the Agent.

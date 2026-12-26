@@ -391,6 +391,7 @@ pub(super) async fn drive_agent_node(
                 model: None,
             };
         let instruction = instruction.map(Arc::new);
+        let recovery = super::session::workflow_recovery(&agent_ref, &config.retry, config.interactive, || super::session::first_attempt(attempt.as_ref(), &node_run_history, &repository));
         let mut stream = loop {
             let attempt_instruction = instruction.as_ref().map(|instruction| {
                 let instruction = instruction.clone();
@@ -407,7 +408,7 @@ pub(super) async fn drive_agent_node(
                 agent_cli: agent_ref.clone(), model_id: active_model.clone(),
             };
             match agent_runtime.prompt_workflow_session_with_admission(
-                request.clone(), &context.run.id, config.prompt_inactivity, attempt_instruction, move || {
+                request.clone(), &context.run.id, recovery, config.prompt_inactivity, attempt_instruction, move || {
                     match binding_transitions.bind_agent_session(
                         &binding_run,
                         &binding_node,
@@ -444,6 +445,7 @@ pub(super) async fn drive_agent_node(
         #[cfg(feature = "test-support")]
         let owner_drop = owner_stream_drop.claim(&node.id, session_id.as_ref());
         let mut accumulator = AssistantOutputAccumulator::default();
+        let mut accepted = false;
         let mut stop_reason = None;
         let mut stream_error: Option<NodeExecutionError> = None;
         loop {
@@ -459,9 +461,9 @@ pub(super) async fn drive_agent_node(
                 }
                 Ok(Some(Ok(
                     PromptSessionEvent::PermissionRequest(_)
-                    | PromptSessionEvent::TurnStarted { .. }
-                    | PromptSessionEvent::PromptAccepted { .. },
+                    | PromptSessionEvent::TurnStarted { .. },
                 ))) => {}
+                Ok(Some(Ok(PromptSessionEvent::PromptAccepted { .. }))) => accepted = true,
                 // The re-sent prompt answers the node afresh; text the stalled attempt got out
                 // before Ora gave up on it is not part of the deliverable.
                 Ok(Some(Ok(PromptSessionEvent::Retrying { .. }))) => {
@@ -509,6 +511,9 @@ pub(super) async fn drive_agent_node(
             None
         };
         *handoff_out = handoff_record.clone();
+        // PromptAccepted is best-effort and can be dropped when updates fill the queue.
+        let accepted = accepted || stream.end_report().is_some_and(|report| report.was_written());
+        let stream_error = super::session::opening_failure(recovery, accepted, config.interactive, stop_reason.as_ref(), stream.end_cause(), stream_error);
         if let Some(error) = stream_error {
             let current = capture_worktree_snapshot(&workspace_root);
             *file_observation_out = Some(compute_file_changes_with_status(

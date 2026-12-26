@@ -448,7 +448,7 @@ impl FakeAcpAgent {
         }
 
         let prompt = prompt_text(&request.prompt);
-        record_prompt(&session_id, &prompt);
+        record_prompt(&session_id, &prompt, request.meta.as_ref());
         if prompt.contains("[observe-model]") {
             std::fs::write("observed-model.txt", &session.model)
                 .map_err(|error| AcpError::invalid_params(method, error))?;
@@ -462,6 +462,10 @@ impl FakeAcpAgent {
                 .map_err(|error| AcpError::invalid_params(method, error))?;
             writeln!(effects, "{session_id}")
                 .map_err(|error| AcpError::invalid_params(method, error))?;
+        }
+        // Provider-side cancellation has no preceding user cancel request.
+        if prompt.contains("[provider-cancelled]") {
+            return success(PromptResponse::new(StopReason::Cancelled));
         }
         let late_tool = prompt.contains("[late-child-tool]");
         let mut notifications = Vec::new();

@@ -341,6 +341,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                     let handoff_record = if matches!(
                         report.kind,
                         ora_application::NodeFailureKind::Session
+                            | ora_application::NodeFailureKind::AgentInterrupted
                             | ora_application::NodeFailureKind::SessionEndedWithoutStopReason
                             | ora_application::NodeFailureKind::InterruptedByRestart
                     ) {
