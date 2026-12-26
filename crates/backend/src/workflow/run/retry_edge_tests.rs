@@ -118,6 +118,49 @@ fn a_missing_retry_marker_routes_the_saved_failure_without_sending() {
     assert_eq!(h.dispatched("fallback").len(), 1);
 }
 
+/// Losing the predecessor's ancestry cannot turn an automatic attempt into a fresh start.
+#[test]
+fn truncated_retry_history_never_redispatches_a_bound_chain() {
+    let h = Harness::start(&linear(retry(true, 3, 0)));
+    let first = h.running("a");
+    h.fail(&first.id, NodeFailureKind::Session, 1000);
+    let second = h.running("a");
+    h.wake(&second.id, 1000);
+    h.fail(&second.id, NodeFailureKind::Session, 2000);
+    let waiting = h.running("a");
+    let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+    db.execute("UPDATE workflow_node_runs SET payload=json_set(payload,'$.effectiveExecutor',json('{}')) WHERE id=?1",[first.id.as_ref()]).unwrap();
+    db.execute(
+        "UPDATE workflow_node_runs SET payload=json_remove(payload,'$.retry_chain') WHERE id=?1",
+        [second.id.as_ref()],
+    )
+    .unwrap();
+    db.execute("UPDATE workflow_node_runs SET payload=json_set(payload,'$.retry_chain',json_array(?1),'$.auto_retry.retry',1,'$.retry_wait.retry',1,'$.retry_wait.attempt',2) WHERE id=?2",[second.id.as_ref(),waiting.id.as_ref()]).unwrap();
+    h.wake(&waiting.id, 2000);
+    assert_eq!(h.dispatched("a").len(), 2);
+    assert_eq!(h.run().status, WorkflowRunStatus::Failed);
+}
+
+/// A failed graph lookup must preserve the saved session failure and its failure edge.
+#[test]
+fn retry_verification_error_routes_the_saved_failure() {
+    let h = Harness::start(&retry_failure_branch());
+    h.fail(&h.running("a").id, NodeFailureKind::Session, 1000);
+    let waiting = h.running("a");
+    let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+    // Only the pending attempt points at a revision outside the u32 range.
+    db.execute(
+        "INSERT OR REPLACE INTO workflow_debug_attempts (node_run_id,snapshot_id,revision)
+         SELECT ?1,id,4294967296 FROM workflow_snapshots LIMIT 1",
+        [waiting.id.as_ref()],
+    )
+    .unwrap();
+    h.wake(&waiting.id, 11000);
+    assert_eq!(h.dispatched("a").len(), 1);
+    assert_eq!(h.rows_of("a")[0].status, WorkflowNodeStatus::FailedHandled);
+    assert_eq!(h.dispatched("fallback").len(), 1);
+}
+
 /// A waiting retry has no selected route; exhausting it makes the fallback runnable.
 #[test]
 fn fail_branch_dispatches_fallback_only_after_exhausting_retry() {

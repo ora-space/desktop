@@ -147,6 +147,12 @@ impl AgentRetryPolicy {
                     .is_none())
                 || chain[..index].contains(id)
                 || retry_chain_from_payload(prior.payload.as_deref()) != chain[..index]
+                // A truncated chain must not turn a retry into a fresh budget.
+                || (index == boundary && previous.contains_key(AUTO_RETRY_KEY))
+                || (index > boundary
+                    && NodeAutoRetry::from_payload(prior.payload.as_deref())
+                        .is_none_or(|marker| marker.retry as usize != index - boundary
+                            || marker.retry > marker.max_retries))
             {
                 return Ok(false);
             }

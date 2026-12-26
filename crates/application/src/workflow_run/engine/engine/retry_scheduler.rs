@@ -190,22 +190,34 @@ where
         if node_run.node_type == "agent" {
             let allowed = self.retry_still_allowed(run_id, &node_run, &wait);
             if !matches!(allowed, Ok(true)) {
-                if let Err(error) = allowed {
+                // Without a readable frozen graph there is no safe failure edge to follow.
+                if let Err(EngineError::GraphParse(error)) = &allowed {
+                    return self.fail_node(
+                        run_id,
+                        &node_run.id,
+                        NodeFailure::new(
+                            NodeFailureKind::InvalidRunPayload,
+                            format!("could not verify workflow retry: {error}"),
+                        ),
+                    );
+                }
+                let verification_error = allowed.err().map(|error| {
+                    ora_logging::ora_warn!(
+                        node_run_id = %node_run.id,
+                        error = %error,
+                        "could not verify workflow retry",
+                    );
                     let kind = if matches!(error, EngineError::Repository(_)) {
                         NodeFailureKind::Repository
                     } else {
                         NodeFailureKind::InvalidRunPayload
                     };
-                    return self.fail_node(
-                        run_id,
-                        &node_run.id,
-                        NodeFailure::new(kind, format!("could not verify workflow retry: {error}")),
-                    );
-                }
-                // A started row must settle even if history cannot be read. Retain the
-                // original failure for the failure branch, but do not spend another retry.
+                    NodeFailure::new(kind, format!("could not verify workflow retry: {error}"))
+                });
+                // Preserve the original failure route even if a graph lookup failed.
                 let mut failure = self
                     .prior_failure(&node_run, &wait.previous_node_run_id)
+                    .or(verification_error)
                     .unwrap_or_else(|| {
                         NodeFailure::new(
                             NodeFailureKind::InvalidRunPayload,
