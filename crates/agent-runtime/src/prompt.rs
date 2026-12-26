@@ -247,7 +247,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let (accepted_sender, accepted) = oneshot::channel();
         // Created here so the owner of this turn holds the same report the actor writes its end
         // cause into; the stream exposes it for consumers that classify the turn after it settled.
-        let end_report = PromptEndReport::new();
+        let (end_report, deferred) = PromptEndReport::for_owner();
         handle
             .commands
             .send(RuntimeCommand::Prompt {
@@ -265,7 +265,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         accepted.await.map_err(runtime_unavailable_with)??;
         Ok(
             SessionEventStream::new(events, handle.commands, operation_id)
-                .with_end_report(end_report),
+                .with_end_report(end_report, deferred),
         )
     }
 }

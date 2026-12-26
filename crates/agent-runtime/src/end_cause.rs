@@ -7,12 +7,12 @@
 //! stream settled (workflow park) instead of inferring it from the stop reason.
 
 use crate::{PromptSessionEvent, RuntimeError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc;
 
 /// One out-of-band result for an owner whose last update filled the bounded channel.
 /// Box only the exceptional case so ordinary turns need no space for a full event.
-pub(crate) type DeferredEnd<E> = Arc<Mutex<Option<Box<Result<E, RuntimeError>>>>>;
+pub(crate) type DeferredEnd<E> = Mutex<Option<Box<Result<E, RuntimeError>>>>;
 
 /// Why one prompt turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,13 +44,23 @@ pub struct PromptEndReport {
     /// Set when a turn cancel acted on this prompt: it stopped the write, or `session/cancel` was
     /// written (by the turn cancel or by a watchdog stop it merged into).
     cancel_applied: Arc<std::sync::atomic::AtomicBool>,
-    pub(crate) deferred: DeferredEnd<PromptSessionEvent>,
+    deferred: Weak<DeferredEnd<PromptSessionEvent>>,
 }
 
 impl PromptEndReport {
     /// Builds an empty report for one prompt operation.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Only the receiving stream should keep an undelivered result and its source chain alive.
+    pub(crate) fn for_owner() -> (Self, Arc<DeferredEnd<PromptSessionEvent>>) {
+        let slot = Arc::default();
+        let report = Self {
+            deferred: Arc::downgrade(&slot),
+            ..Self::default()
+        };
+        (report, slot)
     }
 
     /// Preserve the terminal item on saturation without waiting for the owner. Return the
@@ -65,6 +75,8 @@ impl PromptEndReport {
             Err(mpsc::error::TrySendError::Closed(_)) => Err(()),
             Err(mpsc::error::TrySendError::Full(item)) => {
                 self.deferred
+                    .upgrade()
+                    .ok_or(())?
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .get_or_insert_with(|| Box::new(item));
