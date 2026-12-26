@@ -1,0 +1,171 @@
+import { IconAlertTriangle } from "@tabler/icons-react";
+import type { ReactNode } from "react";
+import { Button, Spinner, cn } from "@ora/ui";
+
+/** How the parked step is doing, expressed only as the dot beside the summary. */
+export type StepBarTone = "ready" | "waiting" | "paused" | "danger";
+
+/** One decision the bar offers; the caller owns what it actually does. */
+export interface StepBarAction {
+  testId: string;
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  /** The action's request is in flight; its icon becomes a spinner. */
+  busy?: boolean;
+  icon?: ReactNode;
+}
+
+/** A supporting line under the summary: a blocker reason, a warning, or a stop cause. */
+export interface StepBarNote {
+  text: string;
+  tone?: "warning" | "danger";
+  /** Stable handle for a note a surface-specific test or telemetry keys off. */
+  testId?: string;
+}
+
+/** A titled run of notes, e.g. the reasons a previous completion was refused. */
+export interface StepBarNoteGroup {
+  title?: string;
+  notes: StepBarNote[];
+}
+
+export interface RunNodeStepBarProps {
+  tone: StepBarTone;
+  /** One sentence describing the state of the parked step. */
+  summary: string;
+  /** Reasons and warnings, rendered only when there is something to explain. */
+  noteGroups?: StepBarNoteGroup[];
+  /** Quiet actions, ordered left to right before the primary one. */
+  secondary?: StepBarAction[];
+  /** The recommended action, rendered solid at the trailing edge. */
+  primary?: StepBarAction;
+}
+
+const TONE_STRIP: Record<StepBarTone, string> = {
+  ready: "border-emerald-500/15 bg-emerald-500/[0.06]",
+  waiting: "border-amber-500/20 bg-amber-500/[0.06]",
+  paused: "border-border/70 bg-muted/50",
+  danger: "border-destructive/20 bg-destructive/[0.04]",
+};
+
+const TONE_DOT: Record<StepBarTone, string> = {
+  ready: "bg-emerald-500 ring-emerald-500/15",
+  waiting: "bg-amber-500 ring-amber-500/15",
+  paused: "bg-muted-foreground/50 ring-muted-foreground/10",
+  danger: "bg-destructive ring-destructive/15",
+};
+
+/**
+ * The workflow step's pending decision, docked inside the top of the composer shell.
+ *
+ * Mirrors the approval bars chat and IDE agents use: one line for the state, at most two quiet
+ * actions next to a single solid one, and the reasons listed only when something actually blocks
+ * completion. It lives in the composer card, so it never floats over the transcript.
+ */
+export function RunNodeStepBar({
+  tone,
+  summary,
+  noteGroups = [],
+  secondary = [],
+  primary,
+}: RunNodeStepBarProps) {
+  return (
+    <div
+      data-testid="node-step-bar"
+      data-tone={tone}
+      role="group"
+      aria-label={summary}
+      className={cn(
+        "flex flex-col gap-1 rounded-t-[11px] border-b px-2.5 py-1.5",
+        TONE_STRIP[tone],
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <span
+          aria-hidden="true"
+          className={cn(
+            "size-1.5 shrink-0 rounded-full ring-4",
+            TONE_DOT[tone],
+            tone === "waiting" && "animate-pulse motion-reduce:animate-none",
+          )}
+        />
+        <p
+          className="min-w-0 flex-1 truncate pl-0.5 text-[13px] font-medium text-foreground/85"
+          title={summary}
+        >
+          {summary}
+        </p>
+        {(secondary.length > 0 || primary !== undefined) && (
+          <div className="flex shrink-0 items-center gap-1">
+            {secondary.map((action) => (
+              <Button
+                key={action.testId}
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid={action.testId}
+                disabled={action.disabled}
+                className="h-7 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                onClick={action.onClick}
+              >
+                {action.label}
+              </Button>
+            ))}
+            {primary !== undefined && (
+              <Button
+                type="button"
+                size="sm"
+                data-testid={primary.testId}
+                disabled={primary.disabled}
+                aria-busy={primary.busy}
+                className="h-7 gap-1 px-2.5 text-xs"
+                onClick={primary.onClick}
+              >
+                {primary.busy ? (
+                  <Spinner className="size-3.5" aria-hidden="true" />
+                ) : (
+                  primary.icon
+                )}
+                {primary.label}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+      {noteGroups.length > 0 && (
+        <div className="space-y-0.5 pl-3.5">
+          {noteGroups.map((group, groupIndex) => (
+            <div key={group.title ?? `group-${groupIndex}`}>
+              {group.title !== undefined && (
+                <p className="text-[11px] font-medium leading-4 text-muted-foreground/80">
+                  {group.title}
+                </p>
+              )}
+              <ul className="space-y-0.5">
+                {group.notes.map((note, index) => (
+                  <li
+                    key={`${note.text}:${index}`}
+                    data-testid={note.testId}
+                    className={cn(
+                      "flex items-start gap-1 text-[11px] leading-4",
+                      note.tone === "danger"
+                        ? "text-destructive"
+                        : "text-amber-700 dark:text-amber-300",
+                    )}
+                  >
+                    <IconAlertTriangle
+                      className="mt-0.5 size-3 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0">{note.text}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

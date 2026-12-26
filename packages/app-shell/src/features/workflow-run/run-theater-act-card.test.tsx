@@ -437,6 +437,7 @@ describe("RunTheaterActCard conversation", () => {
     expect(screen.getByTestId("message-list")).toHaveClass("overflow-y-auto");
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByTestId("complete-current-node")).toBeNull();
+    expect(screen.queryByTestId("node-step-bar")).toBeNull();
     expect(
       screen.getByRole("button", { name: "返回阶段摘要" }),
     ).toBeInTheDocument();

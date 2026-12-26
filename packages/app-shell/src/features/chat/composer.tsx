@@ -24,6 +24,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import {
   IconArrowUp,
@@ -136,6 +137,12 @@ interface ComposerProps {
   availableCommands?: acp.AvailableCommand[] | null;
   /** Shown instead while no report describes the Agent the next message goes to. */
   discoveredCommands?: DiscoveredCommands;
+  /**
+   * Content docked to the top of the composer shell, inside the same rounded card. Surfaces that
+   * own a pending decision for the next message (the workflow step bar) put it here so the state
+   * and its actions read as part of the input rather than as a floating panel over the thread.
+   */
+  banner?: ReactNode;
 }
 
 interface ImageAttachment {
@@ -182,6 +189,7 @@ export function Composer({
   roles = [],
   availableCommands = [],
   discoveredCommands,
+  banner,
 }: ComposerProps) {
   const { t } = useTranslation();
   const [query, setQuery] = useState<ComposerQueryState>(EMPTY_COMPOSER_QUERY);
@@ -1245,6 +1253,11 @@ export function Composer({
       data-slot="composer"
       className="relative flex flex-col rounded-xl border border-border bg-card shadow-[0_1px_3px_rgba(0,0,0,0.06),0_8px_24px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-[0_2px_4px_rgba(0,0,0,0.06),0_10px_28px_rgba(0,0,0,0.06)] focus-within:border-foreground/30 focus-within:shadow-[0_2px_4px_rgba(0,0,0,0.07),0_12px_32px_rgba(0,0,0,0.07)] focus-within:ring-2 focus-within:ring-ring/25 dark:shadow-[0_1px_3px_rgba(0,0,0,0.28),0_10px_28px_rgba(0,0,0,0.18)]"
     >
+      {banner !== undefined && (
+        <div data-slot="composer-banner" className="shrink-0">
+          {banner}
+        </div>
+      )}
       {showActionMenu && (
         <ComposerActionMenu
           id={actionMenuId}
