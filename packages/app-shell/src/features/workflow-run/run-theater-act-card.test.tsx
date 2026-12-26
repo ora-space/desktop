@@ -695,7 +695,7 @@ describe("RunTheaterActCard conversation", () => {
     expect(screen.getByTestId("force-complete-node")).toBeInTheDocument();
   });
 
-  it("keeps the session dock available while HITL interaction owns the footer", async () => {
+  it("keeps the session dock available while HITL interaction owns the card", async () => {
     const user = userEvent.setup();
     render(
       <RunTheaterActCard

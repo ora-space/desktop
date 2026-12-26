@@ -227,3 +227,55 @@ describe("RunTheaterActCard stage detail", () => {
     expect(screen.getByText("本轮未执行")).toBeInTheDocument();
   });
 });
+
+describe("RunTheaterActCard pending interaction placement", () => {
+  it("puts pending controls beside the title, ahead of a multi-screen instruction", () => {
+    const longInstruction = Array.from(
+      { length: 60 },
+      (_, index) => `- 第 ${index + 1} 步：读完全部上下文后再继续执行`,
+    ).join("\n");
+    render(
+      <RunTheaterActCard
+        data={{
+          ...AGENT_NODE,
+          agentConfig: {
+            ...AGENT_NODE.agentConfig!,
+            interactive: true,
+            prompt: longInstruction,
+          },
+        }}
+        state={{ status: "awaiting_input" }}
+        live
+        interaction={<button type="button">批准执行</button>}
+      />,
+      { wrapper: createWrapper() },
+    );
+
+    const title = screen.getByRole("heading", { name: "验证终点" });
+    const control = screen.getByRole("button", { name: "批准执行" });
+    const instruction = screen.getByRole("group", { name: "指令" });
+    expect(
+      title.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      control.compareDocumentPosition(instruction) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // The controls render once, near the title, not again at the card bottom.
+    expect(screen.getAllByRole("button", { name: "批准执行" })).toHaveLength(1);
+  });
+
+  it("still renders the panel chrome for plain interaction nodes", () => {
+    render(
+      <RunTheaterActCard
+        data={AGENT_NODE}
+        state={{ status: "awaiting_input" }}
+        live
+        interaction={<p>请确认权限</p>}
+      />,
+      { wrapper: createWrapper() },
+    );
+    expect(screen.getByText("需要你的参与")).toBeInTheDocument();
+    expect(screen.getByText("请确认权限")).toBeInTheDocument();
+  });
+});
