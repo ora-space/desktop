@@ -1,3 +1,4 @@
+import { StageBadge } from "../workflow-editor/workflow-stage-navigation";
 import { followsRunner } from "../../state/data/workflow-executor";
 import { useEffect, useState } from "react";
 import { hashKey } from "@tanstack/react-query";
@@ -498,6 +499,7 @@ function RunActInspectorPanel({
             </Button>
           )}
         </div>
+        {nodeId && <StageBadge inline id={nodeId} />}
         <p className="mt-1 truncate text-[11px] text-muted-foreground">
           {data.description}
         </p>

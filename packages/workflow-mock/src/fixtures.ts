@@ -22,6 +22,11 @@ export interface DemoWorkflow extends ReactFlowJsonObject<
   updatedAt: string;
   /** Editor-only notes are persisted beside, never inside, executable nodes. */
   annotations?: WorkflowAnnotationNode[];
+  stageLayout?: unknown;
+  graphExtensions?: {
+    inner: Record<string, unknown>;
+    outer: Record<string, unknown>;
+  };
   /** Workflow-wide variables are independent of Start and graph topology. */
   globalVariables?: WorkflowGlobalVariable[];
 }

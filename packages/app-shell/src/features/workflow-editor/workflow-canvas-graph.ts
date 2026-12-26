@@ -1,5 +1,34 @@
 import type { Edge, Node, XYPosition } from "@xyflow/react";
-import type { WorkflowNodeData } from "@ora/workflow-mock";
+import { stageAssignmentKeys } from "./workflow-stages";
+import type { DemoWorkflow, WorkflowNodeData } from "@ora/workflow-mock";
+
+type NodeIdSource = Pick<
+  DemoWorkflow,
+  "nodes" | "edges" | "annotations" | "stageLayout"
+>;
+
+export function occupiedNodeIds(graph: NodeIdSource) {
+  return [
+    ...graph.nodes.map((node) => node.id),
+    ...(graph.annotations ?? []).map((annotation) => annotation.id),
+    ...graph.edges.map((edge) => edge.id),
+    ...stageAssignmentKeys(graph.stageLayout),
+  ];
+}
+
+export function nextNodeSequence(
+  kind: WorkflowNodeData["kind"],
+  graph: NodeIdSource,
+) {
+  const taken = new Set(occupiedNodeIds(graph));
+  // The loop factory derives both child IDs from the parent sequence.
+  // Iteration frames start empty and allocate each member on insertion.
+  const suffixes = kind === "loop" ? ["", "-start", "-agent"] : [""];
+  let sequence = 1;
+  while (suffixes.some((suffix) => taken.has(`${kind}-${sequence}${suffix}`)))
+    sequence++;
+  return sequence;
+}
 
 export interface CanvasGraph {
   nodes: Node<WorkflowNodeData, "workflow">[];

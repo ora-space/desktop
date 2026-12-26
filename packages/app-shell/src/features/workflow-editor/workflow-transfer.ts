@@ -2,6 +2,7 @@ import type { InstalledPlugin, Skill } from "@ora/contracts";
 import {
   serializeWorkflowGraph,
   workflowGraphRecord,
+  workflowGraphExtensions,
 } from "@ora/workflow-runtime";
 import {
   localSkillNameForReference,
@@ -292,6 +293,7 @@ export function parseWorkflowImportFile(
     skillDigests: workflowSkillDigests(value),
     workflow: {
       ...(graph as unknown as DemoWorkflow),
+      graphExtensions: workflowGraphExtensions(value, graph, true),
       name: value.name,
       id: typeof value.id === "string" ? value.id : "",
       description:
@@ -574,6 +576,8 @@ export function importPublishVersion(
 
 /** Graph envelope fields a published snapshot contributes to an export document. */
 interface WorkflowExportEnvelope {
+  stageLayout?: unknown;
+  graphExtensions?: DemoWorkflow["graphExtensions"];
   nodes: readonly unknown[];
   edges: readonly unknown[];
   viewport: DemoWorkflow["viewport"];
@@ -617,6 +621,8 @@ export function workflowExportDocument(
           name: workflow.name,
           description: snapshot.description ?? workflow.description,
           updatedAt: workflow.updatedAt,
+          stageLayout: snapshot.stageLayout,
+          graphExtensions: snapshot.graphExtensions,
           viewport: snapshot.viewport,
           nodes: snapshot.nodes as DemoWorkflow["nodes"],
           edges: snapshot.edges as DemoWorkflow["edges"],

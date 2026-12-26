@@ -376,6 +376,7 @@ export interface WorkflowDefinitionEdge {
 
 /** Frozen workflow definition shared across memory and future generated contracts. */
 export interface WorkflowDefinition {
+  stageLayout?: unknown;
   id: string;
   name: string;
   description: string;

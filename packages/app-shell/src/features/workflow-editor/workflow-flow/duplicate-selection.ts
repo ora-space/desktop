@@ -161,11 +161,13 @@ export function materializeCopy(
   offset: { x: number; y: number },
   omitStart: boolean,
   crossWorkflow?: { targetStartId: string | undefined },
-): Pick<WorkflowSelectionCopy, "nodes" | "edges"> {
+): Pick<WorkflowSelectionCopy, "nodes" | "edges"> & {
+  idMap: Map<string, string>;
+} {
   const copiedById = new Map(copy.nodes.map((node) => [node.id, node]));
   const nodes = copyableNodes(copy.nodes, omitStart);
   if (nodes.length === 0) {
-    return { nodes: [], edges: [] };
+    return { nodes: [], edges: [], idMap: new Map() };
   }
   const kept = new Set(nodes.map((node) => node.id));
   const taken = new Set(occupiedIds);
@@ -209,7 +211,7 @@ export function materializeCopy(
       clone.target = idMap.get(edge.target)!;
       return clone;
     });
-  return { nodes: createdNodes, edges: createdEdges };
+  return { nodes: createdNodes, edges: createdEdges, idMap };
 
   function resolveProducer(id: string, path: readonly string[]): string {
     if (id === "") return id;
