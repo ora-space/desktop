@@ -113,6 +113,8 @@ impl Published {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure,
             })?
             .run;
@@ -308,6 +310,11 @@ fn a_failed_session_is_retried_automatically_and_the_run_succeeds() -> TestResul
         // Exactly the one planned prompt failure happened; the retry's prompt went through.
         assert_eq!(prompt_failures(package_root), "[fail-times:1]\n");
         let payload = worker_payload(&detail)?;
+        assert_eq!(payload["executorRoute"]["reason"], json!("retry"));
+        assert_eq!(
+            payload["effectiveExecutor"]["modelId"],
+            json!("anthropic/claude-sonnet-4")
+        );
         assert_eq!(
             (
                 &payload["auto_retry"],

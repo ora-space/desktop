@@ -1,0 +1,279 @@
+//! Resolve the runner's preference before publishing a session or sending a prompt.
+use super::*;
+use ora_contracts::{AgentRuntimeStatus, AgentStatus, PublicError};
+
+const CODE_AGENT: &str = "official/ora-space.codeagentcli";
+pub(super) const AUTO: &str = "@auto";
+
+/// An explicit choice gets first refusal. Defaults are distinct attempts only if needed.
+fn candidates(
+    statuses: Vec<AgentRuntimeStatus>,
+    preferred: Option<&str>,
+    requested: &str,
+) -> Vec<String> {
+    let mut agents: Vec<_> = statuses
+        .into_iter()
+        .filter(|entry| matches!(entry.status, AgentStatus::Ready | AgentStatus::Starting))
+        .map(|entry| entry.agent_ref)
+        .collect();
+    agents.sort_by_key(|agent| (agent != CODE_AGENT, Some(agent.as_str()) != preferred));
+    if requested != AUTO && (agents.is_empty() || agents.iter().any(|agent| agent == requested)) {
+        agents.insert(0, requested.to_owned());
+    }
+    agents
+}
+
+/// Fail closed on stale current values, including labels that merely contain another model ID.
+fn active_model(
+    options: &[agent_client_protocol_schema::v1::SessionConfigOption],
+) -> Option<String> {
+    let (_, select) = ora_agent_runtime::model_selector(options)?;
+    let value = select.current_value.0.as_ref();
+    if value.trim().is_empty() {
+        return None;
+    }
+    let (_, matched) = super::session::match_model_value(options, "", value).ok()?;
+    (matched == value).then_some(matched)
+}
+
+/// Prefer the provider default over catalog order.
+fn alternative(models: &[ora_contracts::AgentModel]) -> Option<String> {
+    models
+        .iter()
+        .filter(|model| !model.id.trim().is_empty())
+        .min_by_key(|model| !model.default)
+        .map(|model| model.id.clone())
+}
+
+/// Only bounded reason codes are persisted. Provider error prose can contain credentials.
+#[derive(Default)]
+pub(super) struct Route {
+    skipped: Vec<serde_json::Value>,
+    reason: Option<&'static str>,
+}
+
+impl Route {
+    /// Record a candidate without retaining any provider configuration.
+    fn skip(&mut self, agent: &str, reason: &str) {
+        self.skipped
+            .push(serde_json::json!({"agent":agent, "reason":reason}));
+    }
+
+    /// Keep the original preference distinct from the admitted session.
+    pub(super) fn evidence(&self, config: &AgentConfig) -> serde_json::Value {
+        serde_json::json!({"requested":config.executor, "reason":self.reason.unwrap_or("unavailable"), "skipped":self.skipped})
+    }
+}
+
+/// Resolve each candidate against its own handshake, never a stale editor catalog.
+/// The loop ends before any attempt token, checkpoint, tool or user prompt exists.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn start_routed_session(
+    route: &mut Route,
+    runtime: &AgentRuntimeManager,
+    config: &AgentConfig,
+    workspace: &str,
+    payload: &WorkflowRunPayload,
+    pinned: Option<&ora_application::AgentExecutor>,
+    capabilities: SessionHostCapabilities,
+    driver: &mut super::loop_exit::DriverGuard,
+) -> Result<(SessionId, String, Option<String>), NodeExecutionError> {
+    let preference = pinned.unwrap_or(&config.executor);
+    let preferred = payload.preferred_agent.as_deref();
+    let requested = resolve_agent_ref(&preference.agent_cli)?;
+    let model = &preference.model_id;
+    let missing = || NodeExecutionError::WorkflowModelNotFound {
+        agent_ref: requested.clone(),
+        model_id: model.clone(),
+    };
+    if model.trim().is_empty() || (requested == AUTO && model != AUTO) {
+        return Err(missing());
+    }
+    let mut agents = candidates(
+        runtime.agent_runtime_status().statuses,
+        preferred,
+        &requested,
+    );
+    if pinned.is_some() {
+        agents = vec![requested.clone()];
+    } else if preference.only_agent == Some(true) || payload.allow_agent_switch == Some(false) {
+        let fixed = if requested == AUTO {
+            preferred
+        } else {
+            Some(requested.as_str())
+        };
+        agents.retain(|agent| Some(agent.as_str()) == fixed);
+    }
+    if requested != AUTO && !agents.contains(&requested) {
+        route.skip(&requested, "notReady");
+    }
+    let mut agents = agents.into_iter().enumerate().peekable();
+    let mut unavailable = HashSet::new();
+    while let Some((index, agent)) = agents.next() {
+        if unavailable.contains(&agent) {
+            continue;
+        }
+        if *driver.startup_cancellation().borrow() {
+            return Err(NodeExecutionError::SessionBindingRejected);
+        }
+        let explicit = index == 0 && agent == requested;
+        let target = if explicit {
+            Some(model.clone())
+        } else {
+            // Discovery is a hint. Only the new session can confirm the current value.
+            let request = ora_contracts::DiscoverAgentRequest::models_only(
+                agent.clone(),
+                workspace.to_owned(),
+            );
+            let mut cancellation = driver.startup_cancellation();
+            if *cancellation.borrow_and_update() {
+                return Err(NodeExecutionError::SessionBindingRejected);
+            }
+            let discovery = tokio::select! {
+                _ = cancellation.changed() => return Err(NodeExecutionError::SessionBindingRejected),
+                result = tokio::time::timeout(std::time::Duration::from_secs(5), runtime.discover_agent(request)) => result,
+            };
+            discovery
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|catalog| alternative(&catalog.models))
+        };
+        driver.mark_starting();
+        let started = runtime
+            .start_workflow_node_session_with_startup_cancellation(
+                StartSessionRequest {
+                    workspace_id: workspace.to_owned(),
+                    agent_ref: agent.clone(),
+                    model: target,
+                },
+                crate::session_setup::SessionMcpSelection::Explicit(
+                    config
+                        .mcps
+                        .iter()
+                        .filter(|mcp| mcp.enabled)
+                        .map(|mcp| mcp.mcp_id.clone())
+                        .collect(),
+                ),
+                capabilities,
+                Some(driver.startup_cancellation()),
+            )
+            .await;
+        let started = match started {
+            Err(error) if error.is_workflow_start_cancelled() => {
+                driver.mark_isolated();
+                return Err(NodeExecutionError::SessionBindingRejected);
+            }
+            Err(error) if error.is_before_provider_session() => {
+                driver.mark_isolated();
+                route.skip(&agent, "startup");
+                if agent != CODE_AGENT
+                    && !error.is_mcp_admission()
+                    && agents.peek().is_some()
+                    && matches!(
+                        error.public_error(),
+                        PublicError::AgentNotInstalled(_)
+                            | PublicError::AgentRuntimeUnavailable(_)
+                            | PublicError::AgentAuthenticationRequired(_)
+                            | PublicError::AgentStartFailed(_)
+                            | PublicError::AgentTimedOut(_)
+                    )
+                {
+                    unavailable.insert(agent);
+                    continue;
+                }
+                return Err(error.into());
+            }
+            Err(error) => {
+                route.skip(&agent, "startup");
+                return Err(error.into());
+            }
+            Ok(started) => started,
+        };
+        let session_id = SessionId::new(started.session.id);
+        if let Some(active) = active_model(&started.config_options)
+            && (!explicit
+                || active == *model
+                || (pinned.is_none() && agents.peek().is_some_and(|(_, next)| *next == agent)))
+        {
+            if explicit && active != *model {
+                route.skip(&agent, "model");
+            }
+            route.reason = Some(if pinned.is_some() {
+                "retry"
+            } else if explicit && active == *model {
+                "explicit"
+            } else if agent == CODE_AGENT {
+                "code"
+            } else if Some(agent.as_str()) == preferred {
+                "personal"
+            } else {
+                "available"
+            });
+            return Ok((session_id, agent, Some(active)));
+        }
+        route.skip(&agent, "model");
+        if agents.peek().is_some_and(|(_, next)| *next == agent) {
+            agents.next();
+        }
+        if agents.peek().is_none() || agent == CODE_AGENT {
+            // Let the owning driver report failure while its teardown fence remains live.
+            return Ok((session_id, agent, None));
+        }
+        // Do not cross the provider boundary until the rejected session is provably retired.
+        runtime
+            .confirm_unpublished_workflow_session_isolation(&session_id)
+            .await?;
+        runtime
+            .discard_isolated_workflow_session(&session_id)
+            .await?;
+        driver.mark_isolated();
+    }
+    Err(missing())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn discovery_prefers_the_declared_default_and_ignores_empty_ids() {
+        let models = ["", "first", "preferred"].map(|id| ora_contracts::AgentModel {
+            id: id.into(),
+            display_name: id.into(),
+            default: id != "first",
+        });
+        assert_eq!(alternative(&models), Some("preferred".into()));
+        assert_eq!(alternative(&models[..2]), Some("first".into()));
+        assert_eq!(alternative(&[]), None);
+    }
+
+    #[test]
+    fn preserves_explicit_then_code_then_personal_then_catalog() {
+        let statuses = [
+            ("a", AgentStatus::Ready),
+            ("b", AgentStatus::Starting),
+            ("disabled", AgentStatus::Unavailable),
+            ("dead", AgentStatus::Failing),
+            (CODE_AGENT, AgentStatus::Ready),
+        ]
+        .into_iter()
+        .map(|(id, status)| AgentRuntimeStatus {
+            agent_ref: id.into(),
+            status,
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(
+            candidates(statuses.clone(), Some("b"), "a"),
+            vec!["a", CODE_AGENT, "b", "a"]
+        );
+        for choice in [AUTO, "disabled", "missing"] {
+            assert_eq!(
+                candidates(statuses.clone(), Some("b"), choice),
+                vec![CODE_AGENT, "b", "a"]
+            );
+        }
+        assert_eq!(candidates(Vec::new(), None, "unknown"), vec!["unknown"]);
+        assert!(candidates(Vec::new(), None, AUTO).is_empty());
+    }
+}

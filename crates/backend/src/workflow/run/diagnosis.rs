@@ -136,7 +136,8 @@ pub(super) fn load_input(
     };
     Ok((
         input,
-        config.executor.clone(),
+        AgentExecutor::from_attempt(node_run.payload.as_deref())
+            .unwrap_or_else(|| config.executor.clone()),
         context.workspace.id,
         node_run.id,
     ))

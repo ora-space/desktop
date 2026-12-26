@@ -229,6 +229,9 @@ pub trait WorkflowRunInvalidationPublisher: Send + Sync {
     /// Signals that the persisted state of one run changed; observers should re-query it.
     fn publish_run_invalidated(&self, run_id: &WorkflowRunId);
 
+    /// Reports a fallback after admission, independently of run-state invalidation.
+    fn publish_model_switch(&self, _run: &WorkflowRunId, _agent: &str, _model: &str) {}
+
     /// Announces a run end the engine decided to publish: the transition that committed it moved
     /// the run out of `Pending`/`Running`, and it did not happen during the boot sweep.
     fn publish_run_ended(&self, ended: &WorkflowRunEnded);

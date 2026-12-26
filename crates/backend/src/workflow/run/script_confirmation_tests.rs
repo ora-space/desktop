@@ -177,6 +177,8 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .expect("create run")
@@ -297,6 +299,8 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create base run")
@@ -354,6 +358,8 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
                 snapshot_id: Some(unchanged_pub.snapshot.id),
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create unchanged run")
@@ -479,6 +485,8 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
                     snapshot_id: Some(published.snapshot.id),
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .expect("create mutated run")
@@ -562,6 +570,8 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
                 snapshot_id: Some(snapshot.id),
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run from copy")
@@ -691,6 +701,8 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create workspaceFile run")
@@ -961,6 +973,8 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap()
@@ -1179,6 +1193,8 @@ fn snapshot_switch_resume_preserves_unconfirmed_changed_inline_prefix() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -1297,6 +1313,8 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run")
@@ -1427,6 +1445,8 @@ fn external_imported_workflows_without_script_nodes_pass_gate_without_confirmati
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .expect("create run")
@@ -1518,6 +1538,8 @@ fn non_local_custom_env_is_rejected_at_preview_confirm_start_and_dispatch() {
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap()
@@ -1629,6 +1651,8 @@ fn local_script_receives_custom_environment() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -1670,6 +1694,8 @@ fn archived_failed_run_refuses_both_rollback_modes_without_worktree_changes() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -1766,6 +1792,8 @@ fn deleting_workflow_removes_script_confirmations() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -1942,6 +1970,8 @@ fn deleting_workflow_removes_script_confirmations() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap_err()
@@ -1982,6 +2012,8 @@ fn unknown_origin_script_is_rejected_at_dispatch_time() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -2033,6 +2065,8 @@ fn unknown_origin_script_is_rejected_at_dispatch_time() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -2088,6 +2122,8 @@ fn non_utf8_workspace_file_is_rejected_at_preview_confirm_start_and_dispatch() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -2206,6 +2242,8 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap()
@@ -2244,6 +2282,8 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap()
@@ -2327,6 +2367,8 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap()
@@ -2427,6 +2469,8 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
                 snapshot_id: None,
                 kickoff_input: Some("selected".into()),
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()

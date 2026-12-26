@@ -618,7 +618,19 @@ async fn await_session_new<T: AcpTransport>(
     tokio::pin!(inactivity);
     loop {
         tokio::select! {
-            response = &mut request => return response.map_err(map_acp_error),
+            response = &mut request => return response.map_err(|error| {
+                // A rejected session/new has no allocated session or prompt to retire.
+                if let ora_acp::AcpError::RequestFailed(ref refusal) = error
+                    && crate::support::authentication_required(refusal)
+                {
+                    return RuntimeError::with_source(
+                        ErrorClassification::Unprocessable,
+                        ora_contracts::PublicError::AgentAuthenticationRequired(ora_contracts::EmptyErrorParams {}),
+                        "agent authentication is required", error,
+                    ).before_provider_session();
+                }
+                map_acp_error(error)
+            }),
             () = activity.wait() => {
                 inactivity.as_mut().reset(tokio::time::Instant::now() + window);
             }

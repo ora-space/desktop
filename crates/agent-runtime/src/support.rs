@@ -338,6 +338,15 @@ pub(super) fn map_acp_error(error: ora_acp::AcpError) -> RuntimeError {
     )
 }
 
+/// Recognize an explicit ACP login refusal during either session creation or a turn.
+pub(super) fn authentication_required(request: &ora_acp::AcpRequestError) -> bool {
+    request.code == -32000
+        || matches!(
+            request.message.trim(),
+            "Authentication required" | "Not logged in"
+        )
+}
+
 /// Maps a failed `session/prompt` (its send, or its answer) onto a stable public error carrying the
 /// turn's failure: the Agent's own ACP error, a lost Agent, or an Ora-side protocol failure.
 ///
@@ -347,11 +356,7 @@ pub(super) fn map_acp_error(error: ora_acp::AcpError) -> RuntimeError {
 pub(super) fn map_prompt_error(error: ora_acp::AcpError) -> RuntimeError {
     match &error {
         ora_acp::AcpError::RequestFailed(request) => {
-            let auth = request.code == -32000
-                || matches!(
-                    request.message.trim(),
-                    "Authentication required" | "Not logged in"
-                );
+            let auth = authentication_required(request);
             let failure = crate::turn_failure::acp_failure(
                 request.code,
                 &request.message,

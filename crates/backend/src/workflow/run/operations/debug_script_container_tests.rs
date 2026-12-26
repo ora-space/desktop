@@ -32,6 +32,8 @@ fn debug_candidate_deduplicates_container_breakpoints_and_rejects_stale_entry_by
                 snapshot_id: None,
                 kickoff_input: Some("go".into()),
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -645,6 +647,8 @@ require('fs').writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({val:'or
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()

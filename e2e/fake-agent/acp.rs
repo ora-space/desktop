@@ -604,6 +604,9 @@ pub(super) fn models() -> Vec<AgentModel> {
 
 /// Builds the ACP model selector with the current session value highlighted.
 fn config_options(current_model: &str) -> Vec<SessionConfigOption> {
+    if std::path::Path::new("no_session_models").exists() {
+        return Vec::new();
+    }
     let choices = models()
         .into_iter()
         .map(|model| SessionConfigSelectOption::new(model.id, model.display_name))

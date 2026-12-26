@@ -144,6 +144,8 @@ fn late_script_stop_evidence_releases_other_runs_public_rollback() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -287,6 +289,8 @@ fn reopened_backend_preserves_old_reaper_generation_gate() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()

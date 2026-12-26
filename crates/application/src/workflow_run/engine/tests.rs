@@ -303,6 +303,7 @@ fn parses_agent_config_into_the_model() {
         agent_config: Some(AgentConfig {
             mcps: Vec::new(),
             executor: AgentExecutor {
+                only_agent: None,
                 agent_cli: "open_code".to_string(),
                 model_id: "model-1".to_string(),
             },

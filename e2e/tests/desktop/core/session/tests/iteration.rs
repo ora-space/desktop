@@ -112,6 +112,8 @@ fn run_case(
             let run = backend
                 .workflow_runs()
                 .create(CreateWorkflowRunRequest {
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                     workspace_id,
                     workflow_id: workflow.id,

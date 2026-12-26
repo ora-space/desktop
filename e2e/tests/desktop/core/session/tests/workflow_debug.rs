@@ -8,6 +8,71 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
 
+/// Each graph binds once, even when it came from a different installation.
+#[test]
+fn workflow_routes_portable_models_before_prompt() -> Result<(), TestError> {
+    run_case(async {
+        for (agent, model, expected) in [
+            ("@auto".to_owned(), "@auto", "anthropic/claude-sonnet-4"),
+            (
+                agent_ref().to_string(),
+                "retired",
+                "anthropic/claude-sonnet-4",
+            ),
+            (
+                "foreign/missing".to_owned(),
+                "retired",
+                "anthropic/claude-sonnet-4",
+            ),
+            (agent_ref().to_string(), "openai/gpt-5", "openai/gpt-5"),
+        ] {
+            let setup = DesktopTestSetup::new()?;
+            let graph = single_agent_graph(json!({
+                "executor":{"agentCli":agent,"modelId":model},"prompt":"check routing"
+            }));
+            let published = Published::new(&setup, graph)?;
+            let run = published.start_run(None)?;
+            let detail = published.settle(&run, WorkflowRunStatus::Succeeded).await?;
+            assert_eq!(
+                worker(&detail)?.1["effectiveExecutor"],
+                json!({"agentCli":agent_ref(),"modelId":expected})
+            );
+            let route = worker(&detail)?.1["executorRoute"].clone();
+            assert_eq!(
+                route["requested"],
+                json!({"agentCli":agent,"modelId":model})
+            );
+            assert_eq!(
+                route["skipped"].as_array().unwrap().len(),
+                usize::from(model == "retired")
+            );
+            assert_eq!(prompt_texts(&published.package_root)?.len(), 1);
+        }
+        Ok(())
+    })
+}
+
+/// An author's explicit restriction prevents even a ready local fallback from receiving data.
+#[test]
+fn workflow_routes_respect_agent_restrictions() -> Result<(), TestError> {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let graph = single_agent_graph(json!({
+            "executor":{"agentCli":"foreign/missing","modelId":"retired","onlyAgent":true},
+            "prompt":"must not be sent"
+        }));
+        let published = Published::new(&setup, graph)?;
+        let run = published.start_run(None)?;
+        let detail = published.settle(&run, WorkflowRunStatus::Failed).await?;
+        assert_eq!(
+            worker(&detail)?.1["executorRoute"]["reason"],
+            json!("unavailable")
+        );
+        assert!(prompt_texts(&published.package_root)?.is_empty());
+        Ok(())
+    })
+}
+
 /// A provider can confirm the original close after the first cleanup grace has elapsed.
 #[test]
 fn late_provider_close_releases_the_original_cancel_fence() -> Result<(), TestError> {
@@ -100,6 +165,7 @@ fn setup_failure_is_reported_even_while_provider_cleanup_remains_unconfirmed()
             "prompt": "must not reach the provider"
         }));
         let published = Published::new(&setup, graph)?;
+        fs::write(published.package_root.join("no_session_models"), "")?;
         fs::write(published.package_root.join("observe_session_close"), "")?;
         fs::write(published.package_root.join("reject_session_cleanup"), "")?;
         let run = published.start_run(None)?;
@@ -268,6 +334,7 @@ fn failed_startup_recovers_local_cleanup(delete_externally: bool) -> Result<(), 
             "prompt": "must not reach the provider"
         }));
         let published = Published::new(&setup, graph)?;
+        fs::write(published.package_root.join("no_session_models"), "")?;
         fs::write(published.package_root.join("observe_session_close"), "")?;
         let database = rusqlite::Connection::open(
             setup.backend_paths().app_data_directory.join("ora.sqlite3"),

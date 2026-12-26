@@ -6,7 +6,6 @@
 
 use super::first_turn_park::{FirstTurnPark, park_first_interactive_turn};
 use super::payload::parse_workflow_run_payload;
-use super::session::match_model_value;
 use super::*;
 
 /// The result of one driven agent node turn.
@@ -111,7 +110,6 @@ pub(super) async fn drive_agent_node(
             .ok_or_else(|| NodeExecutionError::MissingAgentConfig {
                 node_id: node.id.clone(),
             })?;
-    let agent_ref = resolve_agent_ref(&config.executor.agent_cli)?;
     let run_payload = parse_workflow_run_payload(context.run.payload.as_deref())?;
 
     // Start the session without publishing it to the node yet. The owning prompt must win
@@ -135,38 +133,55 @@ pub(super) async fn drive_agent_node(
         // Automatic sessions never persist their one-shot host tools; a restored row keeps none.
         host_capabilities = host_capabilities.union(SessionHostCapabilities::RuntimeOnly);
     }
-    driver.mark_starting();
-    let started = agent_runtime
-        .start_workflow_node_session_with_startup_cancellation(
-            StartSessionRequest {
-                workspace_id: context.run.workspace_id.to_string(),
-                agent_ref: agent_ref.clone(),
-                model: Some(config.executor.model_id.clone()),
-            },
-            crate::session_setup::SessionMcpSelection::Explicit(
-                config
-                    .mcps
-                    .iter()
-                    .filter(|mcp| mcp.enabled)
-                    .map(|mcp| mcp.mcp_id.clone())
-                    .collect(),
-            ),
-            host_capabilities,
-            Some(driver.startup_cancellation()),
-        )
-        .await;
-    let started = match started {
-        Err(error) if error.is_workflow_start_cancelled() => {
-            driver.mark_isolated();
-            return Err(NodeExecutionError::SessionBindingRejected);
+    let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    let attempt = repository.find_node_run_by_id(node_run_id)?;
+    let chain = ora_application::retry_chain_from_payload(
+        attempt.as_ref().and_then(|row| row.payload.as_deref()),
+    );
+    // A retry is not proof that the prior prompt had no effects. Once admitted,
+    // every subsequent attempt in the same budget must retain the same destination.
+    let mut pinned = None;
+    if !chain.is_empty() {
+        let history = repository.list_node_run_history_in_scope(scope_id)?;
+        for id in &chain {
+            let row = history
+                .iter()
+                .find(|row| row.node_id == node.id && row.id.as_ref() == id)
+                .ok_or(NodeExecutionError::SessionBindingRejected)?;
+            if row.session_id.is_some() {
+                let previous = ora_application::AgentExecutor::from_attempt(row.payload.as_deref())
+                    .unwrap_or_else(|| config.executor.clone());
+                if previous.agent_cli == super::routing::AUTO
+                    || pinned.as_ref().is_some_and(|prior| prior != &previous)
+                {
+                    return Err(NodeExecutionError::SessionBindingRejected);
+                }
+                pinned = Some(previous);
+            }
         }
-        Err(error) if error.is_before_provider_session() => {
-            driver.mark_isolated();
-            return Err(error.into());
+    }
+    let mut route = super::routing::Route::default();
+    let result = super::routing::start_routed_session(
+        &mut route,
+        agent_runtime,
+        config,
+        &context.run.workspace_id.to_string(),
+        &run_payload,
+        pinned.as_ref(),
+        host_capabilities,
+        driver,
+    )
+    .await;
+    let evidence = route.evidence(config);
+    let (session_id, agent_ref, active_model) = match result {
+        Ok(session) => session,
+        Err(error) => {
+            if !matches!(error, NodeExecutionError::SessionBindingRejected) {
+                repository.record_executor_route(node_run_id, &evidence)?;
+            }
+            return Err(error);
         }
-        result => result?,
     };
-    let session_id = SessionId::new(started.session.id);
     let handoff_enabled = config.handoff;
 
     // Kept outside the attempt block so a failed or abandoned attempt still revokes its token.
@@ -175,7 +190,6 @@ pub(super) async fn drive_agent_node(
     let mut handoff_meta: Option<HandoffAttemptMeta> = None;
     let mut handoff_started = false;
     let outcome: Result<AgentNodeOutcome, NodeExecutionError> = async {
-        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
         // Provider readiness and session creation can outlive cancellation, when no session
         // was yet published to the node. Take the ordinary cleanup path before any checkpoint,
         // attempt token or prompt can be created for that retired node.
@@ -184,6 +198,11 @@ pub(super) async fn drive_agent_node(
         }) {
             return Err(NodeExecutionError::SessionBindingRejected);
         }
+        repository.record_executor_route(node_run_id, &evidence)?;
+        let active_model = active_model.ok_or_else(|| NodeExecutionError::WorkflowModelNotFound {
+            agent_ref: agent_ref.clone(),
+            model_id: config.executor.model_id.clone(),
+        })?;
         // The agent connection's HTTP MCP support decides whether the handoff tool was delivered.
         // A lookup failure is a node error inside this block so the started session is cleaned up.
         let http_mcp_supported = if config.handoff {
@@ -191,26 +210,6 @@ pub(super) async fn drive_agent_node(
         } else {
             None
         };
-
-        // Confirm the graph-declared model is both offered and active; no silent fallback.
-        let (config_id, model_value) = match_model_value(
-            &started.config_options,
-            &config.executor.agent_cli,
-            &config.executor.model_id,
-        )?;
-        let selected = started.config_options.iter().any(|option| {
-            option.id.0.as_ref() == config_id
-                && matches!(
-                    &option.kind,
-                    SessionConfigKind::Select(select) if select.current_value.0.as_ref() == model_value
-                )
-        });
-        if !selected {
-            return Err(NodeExecutionError::WorkflowModelNotFound {
-                agent_ref: config.executor.agent_cli.clone(),
-                model_id: config.executor.model_id.clone(),
-            });
-        }
 
         // Resolve the role's system instructions from the agents catalog; an empty role means no
         // system-instructions block is sent. Name is preferred; the id is a legacy fallback.
@@ -229,7 +228,6 @@ pub(super) async fn drive_agent_node(
         };
 
         // Assemble one explicit workflow handoff while preserving leading slash-command parsing.
-        let attempt = repository.find_node_run_by_id(node_run_id)?;
         let iteration = attempt.as_ref().and_then(|row| row.iteration);
         let previous =
             repository.find_last_failed_attempt(&context.run.id, &node.id, iteration, scope_id)?;
@@ -344,7 +342,7 @@ pub(super) async fn drive_agent_node(
             handoff_meta = Some(HandoffAttemptMeta {
                 attempt_id: handoff_attempt_id,
                 attempt: attempt_number,
-                agent_cli: config.executor.agent_cli.clone(),
+                agent_cli: agent_ref.clone(),
                 supported,
             });
         }
@@ -420,12 +418,17 @@ pub(super) async fn drive_agent_node(
             let binding_session = session_id.clone();
             let binding_runtime = agent_runtime.clone();
             let binding_clock = *clock;
+            let executor = ora_application::AgentExecutor {
+                only_agent: None,
+                agent_cli: agent_ref.clone(), model_id: active_model.clone(),
+            };
             match agent_runtime.prompt_workflow_session_with_admission(
                 request.clone(), &context.run.id, config.prompt_inactivity, attempt_instruction, move || {
                     match binding_transitions.bind_agent_session(
                         &binding_run,
                         &binding_node,
                         &binding_session,
+                        &executor,
                         binding_clock.now_timestamp_millis(),
                     ).map_err(|source| RuntimeError::internal("failed to bind workflow node session", source))? {
                         BindWorkflowNodeSessionResult::Bound => binding_runtime.publish_workflow_node_session(&binding_session),
@@ -445,6 +448,11 @@ pub(super) async fn drive_agent_node(
                 Err(error) => return Err(error.into()),
             }
         };
+        if pinned.is_none() && (config.executor.agent_cli != super::routing::AUTO
+            && (config.executor.agent_cli != agent_ref || config.executor.model_id != active_model))
+        {
+            transitions.model_switched(&context.run.id, &agent_ref, &active_model);
+        }
         // Only an attempt that actually entered a model send contributes a handoff observation.
         handoff_started = handoff_meta.is_some();
 

@@ -14,6 +14,7 @@ pub(super) fn bind_node_run_session(
     pool: &RepositoryPool,
     node_run_id: &WorkflowNodeRunId,
     session_id: &SessionId,
+    executor: Option<&ora_application::AgentExecutor>,
     now: i64,
 ) -> Result<BindWorkflowNodeSessionResult, RepositoryError> {
     pool.with_connection_mut(|connection| {
@@ -44,9 +45,16 @@ pub(super) fn bind_node_run_session(
             return Ok(BindWorkflowNodeSessionResult::NotRunning);
         }
         transaction.execute(
-            "UPDATE workflow_node_runs SET session_id = ?2, updated_at = ?3
+            "UPDATE workflow_node_runs SET session_id = ?2, updated_at = ?3,
+             payload = CASE WHEN ?4 IS NULL THEN payload ELSE
+               json_set(COALESCE(payload, '{}'), '$.effectiveExecutor', json(?4)) END
              WHERE id = ?1 AND is_deleted = 0",
-            params![node_run_id.as_ref(), session_id.as_ref(), now],
+            params![
+                node_run_id.as_ref(),
+                session_id.as_ref(),
+                now,
+                executor.map(|value| serde_json::json!(value).to_string())
+            ],
         )?;
         transaction.commit()?;
         Ok(BindWorkflowNodeSessionResult::Bound)
