@@ -69,10 +69,10 @@ export function RunOverviewIterationNode({
       data-workflow-stage-surface={stageSurfaceColor ? "container" : undefined}
       aria-label={`${data.title}: ${t(unused ? "workflowNode.unused" : tone.labelKey)}`}
       className={cn(
-        "relative size-full overflow-visible rounded-2xl border bg-card/70 shadow-sm ring-1 transition-[border-color,box-shadow,ring-color]",
+        "relative size-full overflow-visible rounded-[var(--wf-radius-container)] border bg-[var(--wf-surface-card)]/75 shadow-[var(--wf-shadow-card)] ring-1 transition-[border-color,box-shadow,ring-color]",
         unused && "opacity-60",
         tone.ring,
-        focused && "shadow-md ring-2",
+        focused && "shadow-[var(--wf-shadow-card-hover)] ring-2",
         state.status === "running" && "ring-sky-500/35 theater-live-breathe",
         (state.status === "awaiting_input" ||
           state.status === "task_blocked") &&
@@ -105,33 +105,35 @@ export function RunOverviewIterationNode({
       />
 
       <header
-        className="relative z-20 flex items-center gap-2 border-b border-border/70 px-3"
+        className="relative z-20 flex items-center gap-2 border-b border-border/60 px-3"
         style={{ height: WORKFLOW_ITERATION_HEADER_HEIGHT }}
       >
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-violet-500/12 text-violet-700 dark:text-violet-300">
+        <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] border border-violet-500/25 bg-violet-500/12 text-violet-700 dark:border-violet-400/26 dark:bg-violet-500/15 dark:text-violet-300">
           <IconStack2 className="size-4" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-sm font-semibold">{data.title}</span>
-            <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[9px] text-muted-foreground">
+            <span className="truncate text-[13px] font-semibold">
+              {data.title}
+            </span>
+            <span className="shrink-0 rounded-[var(--wf-radius-chip)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-1.5 py-0.5 text-[10.5px] leading-tight font-medium text-muted-foreground">
               {kindLabel}
             </span>
           </div>
           {hasTiming ? (
-            <p className="font-mono text-[9px] tabular-nums text-muted-foreground">
+            <p className="font-mono text-[10.5px] tabular-nums text-muted-foreground">
               {startedLabel ?? "—"}
               {" — "}
               {finishedLabel ?? "—"}
             </p>
           ) : undefined}
         </div>
-        <span className="shrink-0 text-[9px] text-muted-foreground">
+        <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">
           {t("workflowRun.overview.regionSummary", { total: memberCount })}
         </span>
         {artifactCount > 0 ? (
           <span
-            className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-medium text-muted-foreground"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] font-medium text-muted-foreground"
             title={t("workflowRun.artifacts.countBadge", {
               count: artifactCount,
             })}
@@ -146,7 +148,7 @@ export function RunOverviewIterationNode({
           <RunStatusBadge
             status={state.status}
             live={isNodeWorking(state.status)}
-            className="px-1.5 py-0 text-[9px]"
+            className="px-1.5 py-0 text-[10.5px]"
           />
         )}
       </header>
@@ -155,7 +157,7 @@ export function RunOverviewIterationNode({
         data-workflow-run-iteration-start=""
         role="img"
         aria-label={t("workflowRun.overview.internalStart")}
-        className="absolute z-20 flex items-center justify-center rounded-xl border border-border bg-card shadow-xs"
+        className="absolute z-20 flex items-center justify-center rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] shadow-xs"
         style={{
           left: ITERATION_START_LEFT,
           top: WORKFLOW_ITERATION_ENTRY_HANDLE_Y - ITERATION_START_SIZE / 2,
@@ -163,7 +165,7 @@ export function RunOverviewIterationNode({
           height: ITERATION_START_SIZE,
         }}
       >
-        <span className="flex size-6 items-center justify-center rounded-full bg-blue-600 text-white">
+        <span className="flex size-6 items-center justify-center rounded-full bg-violet-600 text-white dark:bg-violet-500">
           <IconHomeFilled className="size-3" aria-hidden="true" />
         </span>
         <Handle

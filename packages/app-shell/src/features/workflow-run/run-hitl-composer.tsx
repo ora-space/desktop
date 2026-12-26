@@ -298,21 +298,20 @@ export function RunHitlComposer({
       <div
         className={cn(
           "flex items-center gap-2",
-          !embedded && "mx-auto w-full max-w-xl",
+          !embedded && "mx-auto w-full max-w-2xl",
         )}
       >
         <button
           type="button"
           className={cn(
             "group flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left",
-            "transition-[background-color,border-color,box-shadow] duration-200",
+            "transition-[background-color,border-color,box-shadow] duration-150",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/25",
             embedded
-              ? "rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2.5 hover:border-amber-500/45 hover:bg-amber-500/[0.08]"
+              ? "rounded-[var(--wf-radius-card)] border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2.5 hover:border-amber-500/45 hover:bg-amber-500/[0.09]"
               : cn(
-                  "rounded-2xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-3",
-                  "shadow-[0_1px_2px_rgba(180,83,9,0.04)]",
-                  "hover:border-amber-500/45 hover:bg-amber-500/[0.08]",
+                  "rounded-[var(--wf-radius-container)] border border-amber-500/30 bg-[var(--wf-surface-card)] px-3.5 py-3 shadow-[var(--wf-shadow-card)]",
+                  "hover:border-amber-500/45 hover:bg-amber-500/[0.06]",
                 ),
           )}
           aria-expanded={false}
@@ -350,28 +349,23 @@ export function RunHitlComposer({
     <div
       className={cn(
         "animate-in fade-in slide-in-from-bottom-1 duration-200 fill-mode-both motion-reduce:animate-none",
-        !embedded && "mx-auto w-full max-w-xl",
+        !embedded && "mx-auto w-full max-w-2xl",
       )}
       onPointerDown={engageOverlay}
     >
       <section
         className={cn(
           embedded
-            ? "rounded-xl border border-amber-500/25 bg-amber-500/[0.05] p-3 dark:bg-amber-400/[0.07]"
-            : cn(
-                "rounded-2xl border border-amber-500/20 bg-card p-4",
-                "shadow-[0_1px_2px_rgba(180,83,9,0.04),0_8px_24px_rgba(0,0,0,0.04)]",
-                "dark:shadow-[0_1px_2px_rgba(0,0,0,0.28),0_10px_28px_rgba(0,0,0,0.16)]",
-              ),
+            ? "rounded-[var(--wf-radius-card)] border border-amber-500/25 bg-amber-500/[0.05] p-3.5 dark:bg-amber-400/[0.07]"
+            : "rounded-[var(--wf-radius-container)] border border-amber-500/25 bg-[var(--wf-surface-card)] p-4 shadow-[var(--wf-shadow-card)]",
         )}
       >
         <div className="flex items-start gap-3">
           <span
-            className="relative mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-amber-500/10"
+            className="relative mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-amber-500/12"
             aria-hidden
           >
-            <span className="absolute inset-0 animate-ping rounded-full bg-amber-500/25 motion-reduce:animate-none" />
-            <span className="relative size-2.5 animate-pulse rounded-full bg-amber-500 motion-reduce:animate-none" />
+            <span className="size-2.5 animate-pulse rounded-full bg-amber-500 ring-4 ring-amber-500/20 motion-reduce:animate-none" />
           </span>
           <div className="min-w-0 flex-1 pt-0.5">
             {multi ? (
