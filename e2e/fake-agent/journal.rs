@@ -25,7 +25,8 @@ pub(super) fn record_acp_call(method: &str, session_id: &str) {
 
 /// Records one served prompt so tests can assert prompt-level content that never belongs in a
 /// node's output (injected context blocks, required-skill invocations).
-pub(super) fn record_prompt(session_id: &str, prompt: &str, recovery: Option<&serde_json::Value>) {
+pub(super) fn record_prompt(session_id: &str, prompt: &str, meta: Option<&Meta>) {
+    let recovery = meta.and_then(|meta| meta.get("ora/workflowRecovery"));
     assert!(
         recovery.is_none_or(serde_json::Value::is_boolean),
         "ora/workflowRecovery must be a boolean when present"

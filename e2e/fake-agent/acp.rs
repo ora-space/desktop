@@ -455,14 +455,7 @@ impl FakeAcpAgent {
         }
 
         let prompt = prompt_text(&request.prompt);
-        record_prompt(
-            &session_id,
-            &prompt,
-            request
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.get("ora/workflowRecovery")),
-        );
+        record_prompt(&session_id, &prompt, request.meta.as_ref());
         // Provider-side cancellation has no preceding user cancel request.
         if prompt.contains("[provider-cancelled]") {
             return success(PromptResponse::new(StopReason::Cancelled));
