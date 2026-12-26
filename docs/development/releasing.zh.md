@@ -97,3 +97,22 @@ task package:desktop -- --tag v0.7.0
 
 tag 还没有推送、想先试用安装包时，在候选提交上用预发布版本号构建，例如 `--tag v<版本>-rc.1`。它使用正式版的日志，所以日志要先合入 `main`。
 还没有合入时，回到第 2 步，不要在本地临时加一个文件。
+
+### 内部包
+
+内部发行版从自己的 Ora Cloud server 升级，而不是 GitHub。构建时传入 server 的更新地址，以及新安装要带的初始数据：
+
+```sh
+ORA_DEFAULT_CLOUD_SERVER=https://ora.example.com \
+task package:desktop -- --tag v0.9.1 \
+  --update-endpoint "https://ora.example.com/api/v2/desktop-updates/latest?target={{target}}&arch={{arch}}&current={{current_version}}&install={{install_id}}" \
+  --first-install-sql first-install.sql
+```
+
+- `--update-endpoint` 把 `tauri.conf.json` 里的更新地址换成只有这一个。再留一个公开地址的话，能上外网的电脑可能把公开包装到内部安装上。
+  这个地址在构建时写死，不跟随设置里选的 Cloud server，所以用户清空那个设置后仍然能升级；代价是 server 换域名时，要先用旧域名发一个带新地址的版本。
+  `{{target}}`、`{{arch}}`、`{{current_version}}` 由更新器填写；`{{install_id}}` 由 Ora 在每次检查前换成本机编号（见 [Desktop 更新](../desktop/desktop-host.zh.md#desktop-更新)）。
+- `--first-install-sql` 在这次构建里把文件内容写进 `crates/db/src/migration/schema.rs` 的 `FIRST_INSTALL_SQL`。只有新建的数据库会执行它，且只执行一次。
+- `ORA_DEFAULT_CLOUD_SERVER` 是新安装默认连接的 Cloud 地址。
+
+两个参数和版本号一样只临时修改工作区，结束后还原，构建失败时也会还原。没有用 `--update-endpoint` 构建过的旧安装仍然去问 GitHub，要先手动装一次内部包，之后才会从 server 升级。

@@ -130,3 +130,30 @@ Without `--tag`, the package keeps the version in the source and skips the notes
 To try a package before the tag exists, build the candidate commit with a prerelease version such as
 `--tag v<version>-rc.1`. It uses the notes of the stable version, so they must be on `main` first. If they
 are not, go back to step 2 instead of adding a local file.
+
+### Internal packages
+
+An internal distribution updates from its own Ora Cloud server instead of GitHub. Build it with the
+server's update endpoint, and with any data a new installation should start with:
+
+```sh
+ORA_DEFAULT_CLOUD_SERVER=https://ora.example.com \
+task package:desktop -- --tag v0.9.1 \
+  --update-endpoint "https://ora.example.com/api/v2/desktop-updates/latest?target={{target}}&arch={{arch}}&current={{current_version}}&install={{install_id}}" \
+  --first-install-sql first-install.sql
+```
+
+- `--update-endpoint` replaces the updater endpoints in `tauri.conf.json` with exactly this one URL. A
+  second, public endpoint would let a computer with Internet access install the public package over the
+  internal one. The address is fixed at build time and does not follow the Cloud server chosen in
+  Settings, so an installation can still update after that setting is cleared; moving the server to
+  another domain therefore needs one release from the old domain that carries the new endpoint. The
+  updater fills in `{{target}}`, `{{arch}}` and `{{current_version}}`; Ora replaces `{{install_id}}`
+  with the installation id before each check (see [Desktop updates](../desktop/desktop-host.md#desktop-updates)).
+- `--first-install-sql` embeds the file into `FIRST_INSTALL_SQL` in `crates/db/src/migration/schema.rs`
+  for this build. Only a newly created database runs it, once.
+- `ORA_DEFAULT_CLOUD_SERVER` is the Cloud address a new installation starts with.
+
+Both flags edit the working copy temporarily and are restored afterwards, also when the build fails,
+like the version. An installation built before it had `--update-endpoint` still asks GitHub; install
+one internal package by hand to move it to the server.

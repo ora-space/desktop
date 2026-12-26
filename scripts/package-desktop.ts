@@ -7,11 +7,16 @@
 //
 // Usage:
 //   deno run -A scripts/package-desktop.ts [--tag v0.1.0] [--signing-key <path-or-key>]
-//     [--signing-key-password <password>] [--keep-config]
+//     [--signing-key-password <password>] [--update-endpoint <url>]
+//     [--first-install-sql <file>] [--keep-config]
 //
 // Signed updater artifacts are produced when a signing key is supplied, via
 // --signing-key or the TAURI_SIGNING_PRIVATE_KEY environment variable it
 // mirrors, exactly like the CI job.
+//
+// --update-endpoint and --first-install-sql build an internal distribution:
+// the updater asks only that endpoint, and a new database runs the given SQL
+// once. Both edits are restored afterwards like the version.
 import { fileURLToPath } from "node:url";
 import { readFile, writeFile } from "node:fs/promises";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -20,6 +25,11 @@ import process from "node:process";
 import { replaceCargoPackageVersion } from "./package-desktop-version.ts";
 import { checkToolchain } from "./check-toolchain.ts";
 import { requireReleaseNotes } from "./release-notes.ts";
+import {
+  embedFirstInstallSql,
+  parseUpdateEndpoint,
+  replaceUpdateEndpoints,
+} from "./package-desktop-distribution.ts";
 
 export interface PackageOptions {
   root?: string;
@@ -67,6 +77,14 @@ export async function packageDesktop(
     "package.json",
   );
   const cargoLockPath = path.join(repositoryRoot, "Cargo.lock");
+  const schemaSourcePath = path.join(
+    repositoryRoot,
+    "crates",
+    "db",
+    "src",
+    "migration",
+    "schema.rs",
+  );
 
   const args = options.args ?? Deno.args;
   const keepConfig = args.includes("--keep-config");
@@ -80,6 +98,12 @@ export async function packageDesktop(
     signingKeyPasswordIndex !== -1
       ? args[signingKeyPasswordIndex + 1]
       : undefined;
+  const updateEndpointIndex = args.indexOf("--update-endpoint");
+  const updateEndpointArgument =
+    updateEndpointIndex !== -1 ? args[updateEndpointIndex + 1] : undefined;
+  const firstInstallSqlIndex = args.indexOf("--first-install-sql");
+  const firstInstallSqlPath =
+    firstInstallSqlIndex !== -1 ? args[firstInstallSqlIndex + 1] : undefined;
   if (args.includes("--help") || args.includes("-h")) {
     console.log(
       "Usage: deno run -A scripts/package-desktop.ts [options]\n\n" +
@@ -100,8 +124,16 @@ export async function packageDesktop(
         "  --signing-key-password <pass>  Password for an encrypted --signing-key.\n" +
         "                                 Same as TAURI_SIGNING_PRIVATE_KEY_PASSWORD;\n" +
         "                                 the flag wins if both are set.\n" +
+        "  --update-endpoint <url>        Make the updater ask only this https URL\n" +
+        "                                 (an internal update server) instead of the\n" +
+        "                                 public GitHub manifest. The updater fills in\n" +
+        "                                 {{target}}, {{arch}} and {{current_version}};\n" +
+        "                                 Ora fills in {{install_id}}.\n" +
+        "  --first-install-sql <file>     SQL that a newly created database runs once,\n" +
+        "                                 embedded into crates/db for this build only.\n" +
         "  --keep-config                  Leave the working-copy edits (tauri.conf.json,\n" +
-        "                                 Cargo.toml, package.json, Cargo.lock) in place\n" +
+        "                                 Cargo.toml, package.json, Cargo.lock, and the\n" +
+        "                                 schema source with first-install SQL) in place\n" +
         "                                 afterward instead of restoring them.\n" +
         "  --help, -h                     Show this message.",
     );
@@ -117,6 +149,26 @@ export async function packageDesktop(
   }
   if (signingKeyPasswordIndex !== -1 && !signingKeyPassword) {
     throw new Error("--signing-key-password requires a value");
+  }
+  if (updateEndpointIndex !== -1 && !updateEndpointArgument) {
+    throw new Error(
+      "--update-endpoint requires a value, e.g. --update-endpoint https://ora.example.com/api/v2/desktop-updates/latest?…",
+    );
+  }
+  if (firstInstallSqlIndex !== -1 && !firstInstallSqlPath) {
+    throw new Error("--first-install-sql requires a value (a SQL file path)");
+  }
+  const updateEndpoint =
+    updateEndpointArgument === undefined
+      ? undefined
+      : parseUpdateEndpoint(updateEndpointArgument);
+  // Read before any file is touched, so a missing file cannot leave a half-edited checkout.
+  const firstInstallSql =
+    firstInstallSqlPath === undefined
+      ? undefined
+      : await readFile(path.resolve(firstInstallSqlPath), "utf8");
+  if (firstInstallSql !== undefined && firstInstallSql.trim() === "") {
+    throw new Error("--first-install-sql file is empty");
   }
   const version = tag === undefined ? undefined : parseVersionTag(tag);
   // Checked before any file is touched, so a version without notes cannot leave a package behind.
@@ -202,9 +254,10 @@ export async function packageDesktop(
     for (const [filePath, contents] of originalFiles) {
       await writeFile(filePath, contents);
     }
-    console.log(
-      "Restored tauri.conf.json, Cargo.toml, package.json, and Cargo.lock.",
+    const restored = [...originalFiles.keys()].map((filePath) =>
+      path.relative(repositoryRoot, filePath),
     );
+    console.log(`Restored ${restored.join(", ")}.`);
   }
 
   // Sets the desktop app version across tauri.conf.json, Cargo.toml, and
@@ -248,6 +301,10 @@ export async function packageDesktop(
       environment.TAURI_SIGNING_PRIVATE_KEY?.trim(),
     );
     config.bundle.createUpdaterArtifacts = hasSigningKey;
+    if (updateEndpoint !== undefined) {
+      replaceUpdateEndpoints(config, updateEndpoint);
+      console.log(`Set the updater endpoint to ${updateEndpoint}.`);
+    }
     if (!hasSigningKey) {
       console.log(
         "TAURI_SIGNING_PRIVATE_KEY is not set; building without updater artifacts.",
@@ -264,10 +321,21 @@ export async function packageDesktop(
     // Changing a workspace package version makes Cargo update this generated
     // entry during the build, so it belongs to the same temporary transaction.
     await snapshot(cargoLockPath);
+    if (firstInstallSql !== undefined) await snapshot(schemaSourcePath);
 
     throwIfInterrupted();
     if (version) await applyVersion(version);
     await configureBundle();
+    if (firstInstallSql !== undefined) {
+      await writeFile(
+        schemaSourcePath,
+        embedFirstInstallSql(
+          originalFiles.get(schemaSourcePath)!,
+          firstInstallSql,
+        ),
+      );
+      console.log("Embedded first-install SQL into the database catalog.");
+    }
 
     throwIfInterrupted();
     if (options.runBuild) await options.runBuild(environment);
