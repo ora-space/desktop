@@ -94,6 +94,8 @@ Desktop application self-update orchestration around Tauri's signed updater plug
   the catch-up after waking, manual checks, and the retry of a queued download; each of them still
   chooses the next due time when it ends. A queued check is retried by the same tick, at the
   server's time even when that is hours away, and never earlier by a periodic check.
+- A check that needs a ticket from an endpoint without `{{install_id}}` fails as a configuration
+  error; the id is never created or sent for an endpoint that did not ask for it.
 - Runtime status and installable data occupy one `RuntimeUpdateState`; `Ready` cannot exist without
   the matching installer handle, fresh manifest descriptor, and verified artifact reference.
 - A wait for a download slot is never "no update": it neither withdraws a ready package nor clears

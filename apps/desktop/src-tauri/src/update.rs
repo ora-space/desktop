@@ -148,4 +148,6 @@ pub enum UpdateError {
     TicketTransport(#[source] updater_http::Error),
     #[error("the update server refused the download ticket request: {0}")]
     TicketAnswer(String),
+    #[error("the update endpoint cannot request download tickets: {0}")]
+    TicketEndpoint(String),
 }

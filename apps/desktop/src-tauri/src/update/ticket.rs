@@ -205,7 +205,7 @@ fn tickets_url(endpoint: &Url) -> Result<Url, UpdateError> {
 
 /// The update endpoint gives no place for the ticket resource.
 fn no_ticket_resource() -> UpdateError {
-    UpdateError::TicketAnswer("the update endpoint path does not end with /latest".to_owned())
+    UpdateError::TicketEndpoint("its path does not end with /latest".to_owned())
 }
 
 impl TicketClient {

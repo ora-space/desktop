@@ -324,7 +324,10 @@ async fn check_routed_update<R: Runtime>(
     install_id: &InstallId,
 ) -> Result<Option<RoutedUpdate>, UpdateError> {
     let config = updater_config(app)?;
-    let endpoints = expand_install_id(&config.endpoints, install_id)?;
+    let ExpandedEndpoints {
+        endpoints,
+        install_id,
+    } = expand_install_id(&config.endpoints, install_id)?;
     preflight_proxy_targets(&policy, &endpoints)?;
     // An internal build has exactly one endpoint, whose server also issues the tickets.
     let ticket_endpoint = endpoints.first().cloned();
@@ -354,11 +357,18 @@ async fn check_routed_update<R: Runtime>(
         return Ok(None);
     };
     redirects.clear();
-    let tickets = match ticket_endpoint {
-        Some(endpoint) if requires_ticket(&update.raw_json) => {
-            Some(TicketClient::new(&endpoint, install_id.get(), &policy)?)
-        }
-        Some(_) | None => None,
+    let tickets = if requires_ticket(&update.raw_json) {
+        // The id is sent only where the endpoint asked for it; a build that never asked cannot
+        // take part in admission, which is a packaging mistake rather than a reason to send it.
+        let install_id = install_id.ok_or_else(|| {
+            UpdateError::TicketEndpoint("the update endpoint has no {{install_id}}".to_owned())
+        })?;
+        let endpoint = ticket_endpoint.ok_or(UpdateError::Updater(
+            tauri_plugin_updater::Error::EmptyEndpoints,
+        ))?;
+        Some(TicketClient::new(&endpoint, install_id, &policy)?)
+    } else {
+        None
     };
     Ok(Some(RoutedUpdate {
         update,
@@ -372,8 +382,12 @@ async fn check_routed_update<R: Runtime>(
 ///
 /// The id is read, and created on first use, only when an endpoint carries the placeholder, so
 /// builds that check the public manifest never create it.
-fn expand_install_id(endpoints: &[Url], install_id: &InstallId) -> Result<Vec<Url>, UpdateError> {
-    endpoints
+fn expand_install_id(
+    endpoints: &[Url],
+    install_id: &InstallId,
+) -> Result<ExpandedEndpoints, UpdateError> {
+    let mut resolved: Option<String> = None;
+    let endpoints = endpoints
         .iter()
         .map(|endpoint| {
             let text = endpoint.as_str();
@@ -382,13 +396,24 @@ fn expand_install_id(endpoints: &[Url], install_id: &InstallId) -> Result<Vec<Ur
             {
                 return Ok(endpoint.clone());
             }
-            let id = install_id.get();
-            text.replace(ENCODED_INSTALL_ID_PLACEHOLDER, &id)
-                .replace(INSTALL_ID_PLACEHOLDER, &id)
+            let id = resolved.get_or_insert_with(|| install_id.get());
+            text.replace(ENCODED_INSTALL_ID_PLACEHOLDER, id)
+                .replace(INSTALL_ID_PLACEHOLDER, id)
                 .parse()
                 .map_err(|error: url::ParseError| UpdateError::Updater(error.into()))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(ExpandedEndpoints {
+        endpoints,
+        install_id: resolved,
+    })
+}
+
+/// The endpoints of one check, and the installation id they carry, if any asked for it.
+#[derive(Debug, PartialEq, Eq)]
+struct ExpandedEndpoints {
+    endpoints: Vec<Url>,
+    install_id: Option<String>,
 }
 
 /// Reads the release transport configuration from its Tauri source of truth.
@@ -716,7 +741,13 @@ mod proxy_tests {
         );
         assert_eq!(
             (expanded.unwrap(), home.path().join("install-id").exists()),
-            (vec![endpoint], false)
+            (
+                ExpandedEndpoints {
+                    endpoints: vec![endpoint],
+                    install_id: None,
+                },
+                false
+            )
         );
     }
 
@@ -727,15 +758,55 @@ mod proxy_tests {
         let install_id = InstallId::new(home.path());
         let endpoint = Url::parse("https://updates.example.com/{{install_id}}/latest").unwrap();
         let expanded = expand_install_id(&[endpoint], &install_id).unwrap();
+        let id = install_id.get();
         assert_eq!(
             expanded,
-            vec![
-                Url::parse(&format!(
-                    "https://updates.example.com/{}/latest",
-                    install_id.get()
-                ))
-                .unwrap()
-            ]
+            ExpandedEndpoints {
+                endpoints: vec![
+                    Url::parse(&format!("https://updates.example.com/{id}/latest")).unwrap()
+                ],
+                install_id: Some(id),
+            }
+        );
+    }
+
+    /// A manifest that requires a ticket from an endpoint without `{{install_id}}` fails the
+    /// check as a configuration error, without creating or sending an id.
+    #[tokio::test]
+    async fn a_ticket_without_an_install_id_placeholder_fails_without_creating_one() {
+        let manifest = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", manifest.local_addr().unwrap());
+        let body = json!({
+            "version": "9.9.9",
+            "url": format!("{origin}/package.bin"),
+            "signature": "fixture",
+            "download": { "ticket": true },
+        })
+        .to_string();
+        let request = tokio::spawn(proxy_exchange(
+            manifest,
+            http_response("200 OK", "application/json", &body),
+        ));
+        let home = tempfile::tempdir().unwrap();
+        let published = published_statuses_in(
+            home.path(),
+            &format!("{origin}/api/v2/desktop-updates/latest"),
+            HostProxy::direct(),
+        )
+        .await;
+        request.await.unwrap();
+        assert_eq!(
+            (published, home.path().join("install-id").exists()),
+            (
+                vec![
+                    DesktopUpdateStatus::Checking,
+                    DesktopUpdateStatus::Failed {
+                        operation: FailedOperation::Check,
+                        message: "the update endpoint cannot request download tickets: the update endpoint has no {{install_id}}".to_owned(),
+                    },
+                ],
+                false,
+            )
         );
     }
 

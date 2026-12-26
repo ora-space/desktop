@@ -160,7 +160,8 @@ no installation id, and the public manifest has no ticket field, so they request
   each check; the updater fills in `{{target}}`, `{{arch}}` and `{{current_version}}`. The id is a
   random UUID created on first need in `~/.ora/install-id`. It is unrelated to any account and
   survives reinstalling Desktop; deleting that one file resets it, and the next check creates a new
-  one without restarting Desktop. Builds whose endpoint has no placeholder never create it.
+  one without restarting Desktop. Builds whose endpoint has no placeholder never create it, and a
+  manifest that requires a ticket from such an endpoint fails the check.
 - A manifest with `"download": {"ticket": true}` makes Desktop ask for a ticket right before it would
   download, never when it reuses a cached package. The ticket resource sits beside the manifest
   resource: the first configured endpoint without its query, with its last path segment `latest`
