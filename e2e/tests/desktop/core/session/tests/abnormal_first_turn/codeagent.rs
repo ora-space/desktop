@@ -94,8 +94,18 @@ fn codeagent_cancelled_opening_turn_parks() -> TestResult {
             node.status == WorkflowNodeStatus::Pending
         })
         .await?;
-        assert_eq!(parked.session_id, Some(session_id));
+        assert_eq!(parked.session_id.as_ref(), Some(&session_id));
         assert_eq!(grants(&package)?, vec![Some(false)]);
+        // A human follow-up is still part of the disabled-retry workflow, not ordinary chat.
+        drain_prompt(backend.sessions().prompt(PromptSessionRequest {
+            session_id,
+            prompt: vec![ContentBlock::Text(TextContent::new("continue"))],
+            record_prompt: None,
+            selected_skills: Vec::new(),
+            model: None,
+        }))
+        .await?;
+        assert_eq!(grants(&package)?, vec![Some(false), Some(false)]);
         Ok(())
     })
 }

@@ -253,6 +253,13 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if let HistoryState::Degraded { .. } = session.history_state {
             return Err(history_degraded());
         }
+        // CodeAgent treats an absent flag as ordinary chat. A human workflow turn
+        // must not inherit chat recovery, even if the host may rebuild a stale session.
+        if matches!(source, PromptSource::WorkflowFollowUp { .. })
+            && session.agent_ref.as_str() == "official/ora-space.codeagent"
+        {
+            record_prompt.workflow_recovery = WorkflowRecovery::Forbidden;
+        }
         record_prompt.reservation = self.inner.directory.admit_prompt(
             &session,
             match source {
