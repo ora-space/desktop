@@ -25,7 +25,8 @@ impl SqliteWorkflowRunEngineRepository {
                      LEFT JOIN workflow_node_runs prior_owner ON prior_owner.id = s.parent_loop_node_run_id
                      WHERE current_scope.id = ?4 AND current_scope.run_id = ?5
                        AND (s.id = current_scope.id OR
-                            (s.round_index = current_scope.round_index AND prior_owner.node_id = owner.node_id))",
+                            (s.round_index = current_scope.round_index AND prior_owner.node_id = owner.node_id
+                             AND prior_owner.scope_id = owner.scope_id))",
                     params![row.id.as_ref(), row.node_id, row.iteration, row.scope_id.as_ref(), row.run_id.as_ref()],
                     |record| record.get(0),
                 )?)

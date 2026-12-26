@@ -258,6 +258,17 @@ fn codeagent_loop_resume_preserves_the_logical_round() -> TestResult {
             })?;
         published.settle(&run, WorkflowRunStatus::Failed).await?;
         assert_eq!(grants(&package)?, vec![Some(true), Some(false), Some(true)]);
+        published
+            .backend
+            .workflow_runs()
+            .restart(RestartWorkflowRunRequest {
+                run_id: run.clone(),
+            })?;
+        published.settle(&run, WorkflowRunStatus::Failed).await?;
+        assert_eq!(
+            grants(&package)?,
+            vec![Some(true), Some(false), Some(true), Some(true), Some(true)]
+        );
         Ok(())
     })
 }
