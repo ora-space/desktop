@@ -507,7 +507,8 @@ impl FakeAcpAgent {
         }
         if prompt.contains("[unknown-once]") && planned_prompt_failure("[fail-times:1]").is_some() {
             if prompt.contains("[reject-rebuild]") {
-                std::fs::write("reject_model_selection", "").map_err(|e| AcpError::invalid_params(method,e))?;
+                std::fs::write("reject_model_selection", "")
+                    .map_err(|e| AcpError::invalid_params(method, e))?;
             }
             return Err(AcpError {
                 code: INTERNAL_ERROR_CODE,
