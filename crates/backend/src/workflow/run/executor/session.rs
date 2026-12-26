@@ -68,12 +68,12 @@ pub(super) fn workflow_recovery(
     agent: &str,
     retry: &ora_application::AgentRetryPolicy,
     interactive: bool,
-    first: bool,
+    first: impl FnOnce() -> bool,
 ) -> ora_agent_runtime::WorkflowRecovery {
     use ora_agent_runtime::WorkflowRecovery::*;
     if agent != "official/ora-space.codeagent" {
         NotApplicable
-    } else if retry.enabled && retry.max_retries > 0 && !interactive && first {
+    } else if retry.enabled && retry.max_retries > 0 && !interactive && first() {
         Allowed
     } else {
         Forbidden
@@ -108,23 +108,32 @@ pub(super) fn opening_failure(
     }
 }
 
-/// A manual resume creates a fresh row without retry metadata. The history
-/// includes retired attempts and other runs sharing this workspace. Only one
-/// matching row, the current one, proves this is the first send at this position.
+/// A manual resume may have no retry markers. Ordinary positions need no extra
+/// lookup. When the node also ran in another scope, compare logical Loop rounds.
 pub(super) fn first_attempt(
     current: Option<&ora_domain::WorkflowNodeRun>,
     history: &[ora_domain::WorkflowNodeRun],
+    repository: &ora_db::SqliteWorkflowRunEngineRepository,
 ) -> bool {
     let Some(row) = current else { return false };
-    let mut position = history.iter().filter(|prior| {
+    if !no_retry_marker(row.payload.as_deref()) {
+        return false;
+    }
+    let mut found = false;
+    for prior in history.iter().filter(|prior| {
         prior.run_id == row.run_id
-            && prior.scope_id == row.scope_id
             && prior.node_id == row.node_id
             && prior.iteration == row.iteration
-    });
-    no_retry_marker(row.payload.as_deref())
-        && position.next().is_some_and(|only| only.id == row.id)
-        && position.next().is_none()
+    }) {
+        if prior.scope_id != row.scope_id {
+            return repository.is_only_attempt_at_position(row).unwrap_or(false);
+        }
+        if prior.id != row.id || found || prior.audit_fields.is_deleted {
+            return false;
+        }
+        found = true;
+    }
+    found
 }
 
 /// Malformed history cannot establish eligibility for another continuation.
@@ -216,7 +225,7 @@ mod tests {
                 initial_delay_seconds: 0,
             };
             assert_eq!(
-                workflow_recovery(agent, &retry, interactive, first),
+                workflow_recovery(agent, &retry, interactive, || first),
                 expected
             );
         }

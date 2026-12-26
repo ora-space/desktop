@@ -210,3 +210,54 @@ fn codeagent_manual_resume_never_renews_recovery() -> TestResult {
         Ok(())
     })
 }
+
+/// Resuming round one replaces its scope row. Round two still has a fresh position.
+#[test]
+fn codeagent_loop_resume_preserves_the_logical_round() -> TestResult {
+    run_case(async {
+        use super::super::workflow_retry::Published;
+        let setup = DesktopTestSetup::new()?;
+        let package =
+            install_fake_agent(&setup.backend_paths().home_directory, "ora-space.codeagent")?;
+        let mut config = agent_config("[fail-times:1] write");
+        config["executor"]["agentCli"] = json!(CODE);
+        config["interactive"] = json!(false);
+        config["retry"] = json!({"enabled":true,"maxRetries":2,"initialDelaySeconds":0});
+        let graph = json!({
+            "schemaVersion":2,
+            "nodes":[
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"loop","data":{"kind":"loop","loopConfig":{
+                    "maxIterations":2,"variables":[],
+                    "until":{"logic":"and","conditions":[
+                        {"variableSelector":["writer","output"],"operator":"equals","value":"never"}
+                    ]},
+                    "outputs":[{"name":"result","variableSelector":["writer","output"]}]
+                }}},
+                {"id":"entry","parentId":"loop","data":{"kind":"start","containerId":"loop"}},
+                {"id":"writer","parentId":"loop","data":{"kind":"agent","containerId":"loop","agentConfig":config}},
+                {"id":"out","data":{"kind":"output","outputs":[
+                    {"name":"result","variableSelector":["loop","result"]}
+                ]}}
+            ],
+            "edges":[{"source":"start","target":"loop"},{"source":"entry","target":"writer"},{"source":"loop","target":"out"}]
+        });
+        let published = Published::new(&setup, graph.to_string())?;
+        let run = published.start_run(None)?;
+        published.settle(&run, WorkflowRunStatus::Failed).await?;
+        assert_eq!(grants(&package)?, vec![Some(true)]);
+        published
+            .backend
+            .workflow_runs()
+            .resume_from_failure(ResumeWorkflowRunRequest {
+                run_id: run.clone(),
+                rollback_confirmation: None,
+                rollback: None,
+                snapshot_id: None,
+                script_confirmation_fingerprint: None,
+            })?;
+        published.settle(&run, WorkflowRunStatus::Failed).await?;
+        assert_eq!(grants(&package)?, vec![Some(true), Some(false), Some(true)]);
+        Ok(())
+    })
+}

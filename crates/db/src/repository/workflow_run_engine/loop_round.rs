@@ -5,6 +5,35 @@ use super::payload_json::merge_complete_payload;
 use super::*;
 use ora_application::LoopCompletionReason;
 
+impl SqliteWorkflowRunEngineRepository {
+    /// Compare logical positions across physical scopes, including retired attempts.
+    /// Resuming a Loop creates a new parent attempt and a new scope for the same round.
+    pub fn is_only_attempt_at_position(
+        &self,
+        row: &WorkflowNodeRun,
+    ) -> Result<bool, RepositoryError> {
+        self.pool
+            .with_connection(|db| {
+                Ok(db.query_row(
+                    "SELECT COUNT(*) = 1 AND MAX(n.id = ?1 AND n.is_deleted = 0)
+                     FROM workflow_execution_scopes current_scope
+                     LEFT JOIN workflow_node_runs owner
+                       ON owner.id = current_scope.parent_loop_node_run_id
+                     JOIN workflow_node_runs n
+                       ON n.run_id = current_scope.run_id AND n.node_id = ?2 AND n.iteration IS ?3
+                     JOIN workflow_execution_scopes s ON s.id = n.scope_id AND s.run_id = n.run_id
+                     LEFT JOIN workflow_node_runs prior_owner ON prior_owner.id = s.parent_loop_node_run_id
+                     WHERE current_scope.id = ?4 AND current_scope.run_id = ?5
+                       AND (s.id = current_scope.id OR
+                            (s.round_index = current_scope.round_index AND prior_owner.node_id = owner.node_id))",
+                    params![row.id.as_ref(), row.node_id, row.iteration, row.scope_id.as_ref(), row.run_id.as_ref()],
+                    |record| record.get(0),
+                )?)
+            })
+            .map_err(RepositoryError::new)
+    }
+}
+
 /// Creates a round scope and its Start node in one transaction.
 pub(super) fn start(
     repository: &SqliteWorkflowRunEngineRepository,
