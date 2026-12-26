@@ -178,6 +178,25 @@ where
                 self.run_events.publish_run_invalidated(run_id);
                 return Ok(());
             }
+            BeginNodeRetryResult::InvalidWait(previous) => {
+                let Some(row) = self.repository.find_node_run_by_id(node_run_id)? else {
+                    return Ok(());
+                };
+                if &row.run_id != run_id
+                    || row.status != WorkflowNodeStatus::Running
+                    || row.started_at.is_some()
+                {
+                    return Ok(());
+                }
+                let failure = previous.map(|f| *f).unwrap_or_else(|| {
+                    NodeFailure::new(
+                        NodeFailureKind::InvalidRunPayload,
+                        "cannot recover the failed attempt for a corrupt retry wait",
+                    )
+                });
+                // No runtime ran. Never submit the restored failure for another retry.
+                return self.settle_failed_attempt(run_id, row, failure, now);
+            }
             BeginNodeRetryResult::NotWaiting | BeginNodeRetryResult::NotFound => return Ok(()),
         };
         self.dispatch_committed_retry(run_id, &node_run)
