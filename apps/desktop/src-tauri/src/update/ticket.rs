@@ -15,12 +15,12 @@ use std::time::{Duration, SystemTime};
 use updater_http::StatusCode;
 use url::Url;
 
-/// Where the update server answers ticket requests, relative to the manifest endpoint's origin.
-const TICKETS_PATH: &str = "/api/v2/desktop-updates/tickets";
+/// The last path segment of the manifest endpoint, which the ticket resource sits beside.
+const MANIFEST_SEGMENT: &str = "latest";
+/// The ticket resource's segment, replacing `MANIFEST_SEGMENT`.
+const TICKETS_SEGMENT: &str = "tickets";
 /// Ticket calls are small; a server that does not answer within this time is treated as failed.
 const TICKET_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// How soon a client whose release was just replaced on the server checks again.
-const REPLACED_RELEASE_RETRY: Duration = Duration::from_secs(30);
 /// A queued download waits the server's `retryAfter` stretched by a random factor from this
 /// range, so clients told the same delay come back apart.
 const QUEUE_MIN_FACTOR: f64 = 0.9;
@@ -174,16 +174,49 @@ enum TicketResponse {
     },
 }
 
+/// Places the ticket resource beside the manifest resource: `…/latest?…` becomes `…/tickets`.
+///
+/// Deriving it from the path rather than the origin keeps a server mounted under a path prefix
+/// working. An endpoint whose path does not end in `/latest` has no ticket resource the client
+/// can name, so the ticket step fails instead of guessing.
+fn tickets_url(endpoint: &Url) -> Result<Url, UpdateError> {
+    let mut tickets = endpoint.clone();
+    tickets.set_query(None);
+    tickets.set_fragment(None);
+    let mut segments = tickets
+        .path_segments_mut()
+        .map_err(|()| no_ticket_resource())?;
+    segments.pop_if_empty();
+    drop(segments);
+    if tickets
+        .path_segments()
+        .and_then(|mut path| path.next_back())
+        != Some(MANIFEST_SEGMENT)
+    {
+        return Err(no_ticket_resource());
+    }
+    tickets
+        .path_segments_mut()
+        .map_err(|()| no_ticket_resource())?
+        .pop()
+        .push(TICKETS_SEGMENT);
+    Ok(tickets)
+}
+
+/// The update endpoint gives no place for the ticket resource.
+fn no_ticket_resource() -> UpdateError {
+    UpdateError::TicketAnswer("the update endpoint path does not end with /latest".to_owned())
+}
+
 impl TicketClient {
-    /// Binds ticket calls to the origin of `endpoint`, routed like the manifest request was.
+    /// Binds ticket calls to the resource beside `endpoint`, routed like the manifest request
+    /// was, through the same proxy policy.
     pub(super) fn new(
         endpoint: &Url,
         install: String,
         policy: &HostProxy,
     ) -> Result<Self, UpdateError> {
-        let tickets = endpoint
-            .join(TICKETS_PATH)
-            .map_err(|error| UpdateError::TicketAnswer(error.to_string()))?;
+        let tickets = tickets_url(endpoint)?;
         let client = crate::network_proxy::configure_client(
             updater_http::Client::builder().timeout(TICKET_REQUEST_TIMEOUT),
             policy,
@@ -199,8 +232,8 @@ impl TicketClient {
 
     /// Asks for a ticket to download `version` for `target`.
     ///
-    /// A `409` means the server no longer offers this release; the client checks again shortly to
-    /// learn the new one instead of failing.
+    /// Any non-success answer fails the check, including a `409` for a release the server no
+    /// longer offers: the next scheduled check learns the new one.
     pub(super) async fn request(
         &self,
         version: &str,
@@ -221,11 +254,6 @@ impl TicketClient {
             .await
             .map_err(|error| UpdateError::TicketTransport(error.without_url()))?;
         let status = response.status();
-        if status == StatusCode::CONFLICT {
-            return Ok(TicketAnswer::Wait {
-                retry_at: SystemTime::now() + queue_delay(REPLACED_RELEASE_RETRY, random_unit()),
-            });
-        }
         if !status.is_success() {
             return Err(UpdateError::TicketAnswer(format!("status {status}")));
         }
@@ -365,18 +393,92 @@ mod tests {
         );
     }
 
-    /// The ticket endpoint sits at the manifest endpoint's origin, whatever its path and query.
+    /// The ticket resource replaces the manifest's `latest` segment, with or without a path
+    /// prefix; a path without it has no ticket resource.
     #[test]
-    fn tickets_live_at_the_endpoint_origin() {
-        let endpoint = Url::parse(
-            "https://ora.example.com/api/v2/desktop-updates/latest?target={{target}}&install={{install_id}}",
-        )
+    fn tickets_sit_beside_the_manifest_resource() {
+        let tickets = |endpoint: &str| {
+            tickets_url(&Url::parse(endpoint).expect("endpoint")).map(|url| url.to_string())
+        };
+        assert_eq!(
+            [
+                tickets("https://ora.example.com/latest?install={{install_id}}").ok(),
+                tickets(
+                    "https://ora.example.com/api/v2/desktop-updates/latest?target={{target}}&install={{install_id}}"
+                )
+                .ok(),
+                tickets("https://example.com/ora/api/v2/desktop-updates/latest/").ok(),
+                tickets("https://ora.example.com/releases/latest.json").ok(),
+                tickets("https://ora.example.com/").ok(),
+            ],
+            [
+                Some("https://ora.example.com/tickets".to_owned()),
+                Some("https://ora.example.com/api/v2/desktop-updates/tickets".to_owned()),
+                Some("https://example.com/ora/api/v2/desktop-updates/tickets".to_owned()),
+                None,
+                None,
+            ],
+        );
+        assert!(
+            TicketClient::new(
+                &Url::parse("https://ora.example.com/latest.json").expect("endpoint"),
+                "id".to_owned(),
+                &HostProxy::direct(),
+            )
+            .is_err()
+        );
+    }
+
+    /// A `409` for a release the server no longer offers fails the check rather than queueing it.
+    #[tokio::test]
+    async fn a_conflict_fails_the_ticket_request() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let endpoint = Url::parse(&format!(
+            "http://{}/api/v2/desktop-updates/latest",
+            listener.local_addr().expect("address")
+        ))
         .expect("endpoint");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut request = vec![0; 4096];
+            let read = socket.read(&mut request).await.expect("read");
+            let body = r#"{"code":"version_not_active","params":{}}"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .expect("write");
+            String::from_utf8_lossy(&request[..read])
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        });
         let client =
             TicketClient::new(&endpoint, "id".to_owned(), &HostProxy::direct()).expect("client");
+
+        let answer = client.request("0.3.0", "windows-x86_64").await;
+
         assert_eq!(
-            client.tickets.as_str(),
-            "https://ora.example.com/api/v2/desktop-updates/tickets"
+            (
+                answer.map_err(|error| error.to_string()),
+                server.await.expect("server"),
+            ),
+            (
+                Err(
+                    "the update server refused the download ticket request: status 409 Conflict"
+                        .to_owned()
+                ),
+                "POST /api/v2/desktop-updates/tickets HTTP/1.1".to_owned(),
+            )
         );
     }
 }

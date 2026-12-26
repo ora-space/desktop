@@ -373,7 +373,7 @@ async fn check_routed_update<R: Runtime>(
     let endpoints = expand_install_id(&config.endpoints, install_id)?;
     preflight_proxy_targets(&policy, &endpoints)?;
     // An internal build has exactly one endpoint, whose server also issues the tickets.
-    let ticket_origin = endpoints.first().cloned();
+    let ticket_endpoint = endpoints.first().cloned();
     let route = policy.clone();
     let redirects = UpdateRedirects::default();
     let observed_redirects = redirects.clone();
@@ -400,7 +400,7 @@ async fn check_routed_update<R: Runtime>(
         return Ok(None);
     };
     redirects.clear();
-    let tickets = match ticket_origin {
+    let tickets = match ticket_endpoint {
         Some(endpoint) if requires_ticket(&update.raw_json) => {
             Some(TicketClient::new(&endpoint, install_id.get(), &policy)?)
         }
@@ -820,8 +820,10 @@ mod proxy_tests {
     }
 
     /// Against a real updater, a manifest that requires a ticket makes Desktop ask the endpoint's
-    /// origin for one before downloading, then report the download it admitted. The fixture's
-    /// package fails the updater's signature check, which the report names as such.
+    /// server for one before downloading, then report the download it admitted. The package URL
+    /// points at the server, which redirects to the stored package as an update server does after
+    /// checking the ticket. The fixture's package fails the updater's signature check, which the
+    /// report names as such.
     #[tokio::test]
     async fn a_ticket_is_requested_before_the_download_and_reported_after_it() {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -829,7 +831,7 @@ mod proxy_tests {
         let endpoint = format!("{origin}/api/v2/desktop-updates/latest?install={{{{install_id}}}}");
         let manifest = json!({
             "version": "9.9.9",
-            "url": format!("{origin}/package.bin"),
+            "url": format!("{origin}/api/v2/desktop-updates/download?version=9.9.9"),
             "signature": "fixture",
             "download": { "ticket": true },
         })
@@ -843,6 +845,9 @@ mod proxy_tests {
                     "200 OK",
                     "application/json",
                     r#"{"status":"granted","ticket":"t_1","expiresAt":"2026-12-26T10:10:00Z"}"#,
+                ),
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {origin}/package.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 ),
                 http_response("200 OK", "application/octet-stream", &package),
                 "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned(),
@@ -861,12 +866,12 @@ mod proxy_tests {
         let requests = serve.await.unwrap();
         let id = std::fs::read_to_string(home.path().join("install-id")).unwrap();
         let target = tauri_plugin_updater::target().unwrap();
-        let report: Value = serde_json::from_str(&requests[3].1).unwrap();
+        let report: Value = serde_json::from_str(&requests[4].1).unwrap();
 
         assert_eq!(
             (
-                requests[..3].to_vec(),
-                requests[3].0.clone(),
+                requests[..4].to_vec(),
+                requests[4].0.clone(),
                 report["result"].clone(),
                 report["bytes"].clone(),
                 report["error"].clone(),
@@ -881,6 +886,10 @@ mod proxy_tests {
                     (
                         "POST /api/v2/desktop-updates/tickets HTTP/1.1".to_owned(),
                         json!({ "install": id, "version": "9.9.9", "target": target }).to_string(),
+                    ),
+                    (
+                        "GET /api/v2/desktop-updates/download?version=9.9.9 HTTP/1.1".to_owned(),
+                        String::new(),
                     ),
                     ("GET /package.bin HTTP/1.1".to_owned(), String::new()),
                 ],
