@@ -105,9 +105,6 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         saw_output,
                     );
                     followers.finish(StopReason::Cancelled);
-                    if !record_prompt.workflow {
-                        self.load_restoration = LoadRestoration::NotRestored;
-                    }
                     let _ = events.try_send(Err(failure));
                     return;
                 }

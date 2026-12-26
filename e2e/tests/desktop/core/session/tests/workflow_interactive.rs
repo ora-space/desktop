@@ -573,6 +573,15 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
 /// Failure after load does not authorize a second send of a workflow message.
 #[test]
 fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
+    verify_rejected_rebuild(/*automatic*/ false)
+}
+
+#[test]
+fn a_failed_automatic_rebuild_keeps_the_model_for_the_next_manual_input() -> TestResult {
+    verify_rejected_rebuild(/*automatic*/ true)
+}
+
+fn verify_rejected_rebuild(automatic: bool) -> TestResult {
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let package_root: PathBuf =
@@ -580,7 +589,10 @@ fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
         let (run_id, session_id) = {
             let backend = open_ready_backend(&setup)?;
             let workspace_id = seed_workspace(&setup, &backend)?;
-            let run_id = start_interactive_run(&backend, &workspace_id)?;
+            let mut graph = interactive_graph("review the plan");
+            graph["nodes"][1]["data"]["agentConfig"]["retry"] =
+                serde_json::json!({"enabled":automatic,"maxRetries":1,"initialDelaySeconds":0});
+            let run_id = start_interactive_graph(&backend, &workspace_id, graph)?;
             let parked = wait_for_node(&backend, &run_id, "agent", |node| {
                 node.status == WorkflowNodeStatus::Pending
             })
@@ -598,9 +610,11 @@ fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
             .sessions()
             .prompt(PromptSessionRequest {
                 session_id: session_id.clone(),
-                prompt: vec![ContentBlock::Text(TextContent::new(
-                    "[unknown-once] carry on",
-                ))],
+                prompt: vec![ContentBlock::Text(TextContent::new(if automatic {
+                    "[unknown-once] carry on [reject-rebuild]"
+                } else {
+                    "[unknown-once] carry on"
+                }))],
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: Some("openai/gpt-5".to_owned()),
@@ -636,7 +650,10 @@ fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
         );
 
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
-        assert_eq!(calls.matches("session/new").count(), 1);
+        assert_eq!(
+            calls.matches("session/new").count(),
+            1 + usize::from(automatic)
+        );
         assert!(calls.contains("session/load"));
         let prompts = std::fs::read_to_string(package_root.join("acp_prompts.jsonl"))?;
         assert_eq!(prompts.matches("[unknown-once]").count(), 1);
@@ -644,6 +661,7 @@ fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
         // instruction against its default. A later manual input can try again.
         let reject = package_root.join("reject_model_selection");
         std::fs::write(&reject, "")?;
+        std::fs::write(package_root.join("refuse_session_load"), "")?;
         assert!(
             say(&backend, &session_id, "blocked [observe-model]")
                 .await
@@ -663,7 +681,12 @@ fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
             "the next manual prompt should retain the model of the invalidated session"
         );
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
-        assert_eq!(calls.matches("session/new").count(), 3, "{calls}");
+        assert_eq!(
+            calls.matches("session/new").count(),
+            3 + usize::from(automatic),
+            "{calls}"
+        );
+        assert_eq!(calls.matches("session/load").count(), 1, "{calls}");
         assert_eq!(
             calls.matches("session/prompt").count(),
             3,
