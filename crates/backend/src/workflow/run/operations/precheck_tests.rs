@@ -251,11 +251,16 @@ struct Fixture {
 impl Fixture {
     /// Opens a composed backend and seeds a project, workflow, and published snapshot.
     fn open(graph: &str) -> Self {
+        Self::open_with_graph(|_| graph.to_owned())
+    }
+
+    /// Builds the graph after installing dependencies whose catalog IDs are generated locally.
+    fn open_with_graph(build_graph: impl FnOnce(&Backend) -> String) -> Self {
         let temporary = TempDir::new().expect("run fixture");
         let backend = Backend::open(backend_paths(temporary.path(), temporary.path()))
             .expect("backend composition");
         let runs = backend.workflow_runs();
-        let seeded = seeded_workflow(&temporary, &runs.pool, graph);
+        let seeded = seeded_workflow(&temporary, &runs.pool, &build_graph(&backend));
         Self {
             temporary,
             backend,
@@ -965,21 +970,44 @@ async fn unavailable_frozen_local_skill_reports_catalog_id_on_restart_and_resume
 
 /// A switched snapshot and a legacy receipt both lack an applicable frozen catalog ID.
 #[tokio::test]
-async fn unavailable_local_skill_without_frozen_id_reports_portable_reference() {
-    let graph = SKILL_GRAPH.replace("code_review", "local:code_review");
-    let fixture = Fixture::open(&graph);
-    fixture
-        .backend
-        .skills()
-        .create(ora_contracts::CreateSkillRequest {
-            name: "code_review".into(),
-            description: "Local review".into(),
-            content: Some("Review instructions".into()),
-        })
-        .unwrap();
+async fn unavailable_local_skill_without_frozen_id_reports_original_reference() {
+    for (reference, expected_name) in [
+        (Some("local:code_review"), Some("code_review")),
+        (Some("code_review"), None),
+        (Some("ns:code_review"), None),
+        (None, Some("code_review")),
+    ] {
+        let mut skill_ref = String::new();
+        let fixture = Fixture::open_with_graph(|backend| {
+            let local = backend
+                .skills()
+                .create(ora_contracts::CreateSkillRequest {
+                    name: "code_review".into(),
+                    description: "Local review".into(),
+                    content: Some("Review instructions".into()),
+                })
+                .unwrap()
+                .skill;
+            skill_ref = reference.unwrap_or(&local.id).to_owned();
+            SKILL_GRAPH.replace("code_review", &skill_ref)
+        });
+        assert_unfrozen_skill_errors(fixture, &skill_ref, expected_name).await;
+    }
+}
+
+/// Exercises both the target graph and a legacy receipt with the same original spelling.
+async fn assert_unfrozen_skill_errors(
+    fixture: Fixture,
+    skill_ref: &str,
+    expected_name: Option<&str>,
+) {
     let run_id = fixture.create_run();
     fixture.start_and_settle(&run_id).await;
-    fixture.publish_target(&graph.replace("Code review", "Target review"));
+    fixture.publish_target(
+        &SKILL_GRAPH
+            .replace("code_review", skill_ref)
+            .replace("Code review", "Target review"),
+    );
     std::fs::remove_file(
         fixture
             .temporary
@@ -1006,8 +1034,8 @@ async fn unavailable_local_skill_without_frozen_id_reports_portable_reference() 
         PublicError::WorkflowSkillNotFound(Box::new(WorkflowSkillNotFoundParams {
             node_id: "reviewer".into(),
             node_title: title.into(),
-            skill_id: "local:code_review".into(),
-            local_skill_name: Some("code_review".into()),
+            skill_id: skill_ref.into(),
+            local_skill_name: expected_name.map(str::to_owned),
         }))
     };
     // The target must not inherit the original receipt's ID even for the same reference.
