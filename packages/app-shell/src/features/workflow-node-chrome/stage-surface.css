@@ -1,68 +1,86 @@
-/* At the canvas minimum zoom (0.4), the inset stripe still spans 1.6px.
-   Keep the outer border and focus ring available for execution state. */
+@import "./workflow-tokens.css";
+
+/* Soft stage-colored surface tint + rounded inset pill indicator.
+   Uses ::before (never ::after) and oklab color-mix so status rings and
+   outer borders stay crisp in both light and dark modes. */
 [data-workflow-stage-surface="editor"],
 [data-workflow-stage-surface="run"] {
-  background-image: linear-gradient(
-    var(--workflow-stage-color),
-    var(--workflow-stage-color)
+  position: relative;
+}
+
+[data-workflow-stage-surface="editor"]::before,
+[data-workflow-stage-surface="run"]::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 9999px;
+  background-color: color-mix(
+    in oklab,
+    var(--workflow-stage-color) 78%,
+    transparent
   );
-  background-position: left 3px center;
-  background-size: 4px calc(100% - 20px);
-  background-repeat: no-repeat;
+  pointer-events: none;
 }
 
 [data-workflow-stage-surface="editor"] {
   background-color: color-mix(
-    in srgb,
-    var(--workflow-stage-color) 15%,
-    var(--card)
+    in oklab,
+    var(--workflow-stage-color) 7%,
+    var(--wf-surface-card)
   ) !important;
 }
 
 [data-workflow-stage-surface="run"] {
   background-color: color-mix(
-    in srgb,
-    var(--workflow-stage-color) 12%,
-    var(--card)
+    in oklab,
+    var(--workflow-stage-color) 6%,
+    var(--wf-surface-card)
   ) !important;
 }
 
 [data-workflow-stage-surface="container"] {
   background-color: color-mix(
-    in srgb,
-    var(--workflow-stage-color) 6%,
+    in oklab,
+    var(--workflow-stage-color) 5%,
     transparent
   ) !important;
 }
 
 .dark [data-workflow-stage-surface="editor"] {
   background-color: color-mix(
-    in srgb,
-    var(--workflow-stage-color) 20%,
-    var(--card)
+    in oklab,
+    var(--workflow-stage-color) 11%,
+    var(--wf-surface-card)
   ) !important;
 }
 
 .dark [data-workflow-stage-surface="run"] {
   background-color: color-mix(
-    in srgb,
-    var(--workflow-stage-color) 16%,
-    var(--card)
+    in oklab,
+    var(--workflow-stage-color) 10%,
+    var(--wf-surface-card)
   ) !important;
 }
 
 .dark [data-workflow-stage-surface="container"] {
   background-color: color-mix(
-    in srgb,
-    var(--workflow-stage-color) 8%,
+    in oklab,
+    var(--workflow-stage-color) 7%,
     transparent
   ) !important;
 }
 
 @media (prefers-contrast: more), (forced-colors: active) {
+  [data-workflow-stage-surface]::before,
+  .dark [data-workflow-stage-surface]::before {
+    display: none;
+  }
+
   [data-workflow-stage-surface],
   .dark [data-workflow-stage-surface] {
-    background-image: none;
-    background-color: var(--card) !important;
+    background-color: var(--wf-surface-card) !important;
   }
 }

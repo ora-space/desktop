@@ -63,7 +63,7 @@ describe("workflow demo", () => {
     const [node] = createMockWorkflow("en-US").nodes;
 
     expect(node).toMatchObject({
-      initialWidth: 230,
+      initialWidth: 248,
       initialHeight: 98,
       handles: [
         {
@@ -77,7 +77,7 @@ describe("workflow demo", () => {
         {
           type: "source",
           position: "right",
-          x: 225,
+          x: 243,
           y: 56,
           width: 10,
           height: 10,

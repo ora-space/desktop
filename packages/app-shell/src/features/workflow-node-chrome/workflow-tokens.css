@@ -1,0 +1,56 @@
+/* Workflow-scoped design tokens shared across editor canvas, node inspector,
+   and workflow runtime (theater + overview).
+   Avoid color-mix(in oklch, ...) with neutrals (Chromium powerless-hue pink bug);
+   use oklab or explicit values instead. */
+
+:root {
+  --wf-radius-container: 16px;
+  --wf-radius-card: 12px;
+  --wf-radius-control: 8px;
+  --wf-radius-chip: 6px;
+
+  --wf-surface-canvas: #f4f5f7;
+  --wf-surface-card: #ffffff;
+  --wf-surface-inset: #f6f7f9;
+  --wf-surface-floating: #ffffff;
+
+  --wf-border-subtle: rgba(15, 23, 42, 0.08);
+  --wf-border-control: rgba(15, 23, 42, 0.16);
+  --wf-border-hover: rgba(15, 23, 42, 0.26);
+
+  --wf-shadow-card:
+    0 1px 2px rgba(15, 23, 42, 0.04), 0 3px 10px -2px rgba(15, 23, 42, 0.05);
+  --wf-shadow-card-hover:
+    0 2px 6px rgba(15, 23, 42, 0.06), 0 8px 20px -4px rgba(15, 23, 42, 0.08);
+  --wf-shadow-floating:
+    0 8px 24px -4px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+
+  --wf-accent: var(--selection-wash, #3b6ef5);
+  --wf-accent-soft: color-mix(in oklab, var(--wf-accent) 11%, transparent);
+  --wf-accent-ring: color-mix(in oklab, var(--wf-accent) 22%, transparent);
+
+  --wf-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --wf-ease-in: cubic-bezier(0.55, 0, 1, 0.45);
+}
+
+.dark {
+  --wf-surface-canvas: #111318;
+  --wf-surface-card: #181b22;
+  --wf-surface-inset: #1f232d;
+  --wf-surface-floating: #232834;
+
+  --wf-border-subtle: rgba(255, 255, 255, 0.08);
+  --wf-border-control: rgba(255, 255, 255, 0.15);
+  --wf-border-hover: rgba(255, 255, 255, 0.24);
+
+  --wf-shadow-card:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 4px 16px rgba(0, 0, 0, 0.36);
+  --wf-shadow-card-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 8px 24px rgba(0, 0, 0, 0.48);
+  --wf-shadow-floating:
+    0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.3);
+
+  --wf-accent: var(--selection-wash, #5b8af7);
+  --wf-accent-soft: color-mix(in oklab, var(--wf-accent) 16%, transparent);
+  --wf-accent-ring: color-mix(in oklab, var(--wf-accent) 28%, transparent);
+}

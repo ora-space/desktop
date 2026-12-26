@@ -5,8 +5,8 @@
   overscroll-behavior: contain;
   outline: none;
   caret-color: var(--foreground);
-  font-size: 15px;
-  line-height: 1.5;
+  font-size: var(--composer-font-size, 15px);
+  line-height: var(--composer-line-height, 1.5);
   white-space: pre-wrap;
 }
 
