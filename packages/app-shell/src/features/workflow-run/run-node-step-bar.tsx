@@ -81,23 +81,27 @@ export function RunNodeStepBar({
         TONE_STRIP[tone],
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <span
-          aria-hidden="true"
-          className={cn(
-            "size-1.5 shrink-0 rounded-full ring-4",
-            TONE_DOT[tone],
-            tone === "waiting" && "animate-pulse motion-reduce:animate-none",
-          )}
-        />
-        <p
-          className="min-w-0 flex-1 truncate pl-0.5 text-[13px] font-medium text-foreground/85"
-          title={summary}
-        >
-          {summary}
-        </p>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {/* The label carries its own basis so a crowded narrow bar wraps the action group onto
+            the next line instead of squeezing the state text down to nothing. */}
+        <div className="flex min-w-0 flex-1 basis-48 items-center gap-2">
+          <span
+            aria-hidden="true"
+            className={cn(
+              "size-1.5 shrink-0 rounded-full ring-4",
+              TONE_DOT[tone],
+              tone === "waiting" && "animate-pulse motion-reduce:animate-none",
+            )}
+          />
+          <p
+            className="min-w-0 flex-1 truncate pl-0.5 text-[13px] font-medium text-foreground/85"
+            title={summary}
+          >
+            {summary}
+          </p>
+        </div>
         {(secondary.length > 0 || primary !== undefined) && (
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
+          <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
             {secondary.map((action) => (
               <Button
                 key={action.testId}
@@ -135,7 +139,13 @@ export function RunNodeStepBar({
         )}
       </div>
       {noteGroups.length > 0 && (
-        <div className="space-y-0.5 pl-3.5">
+        // Long reason lists stay inside a bounded, scrollable region: the transcript and the
+        // composer's input and actions must remain reachable even when a verdict lists dozens
+        // of unmet criteria. The summary and actions above never scroll out of sight.
+        <div
+          data-testid="node-step-bar-notes"
+          className="max-h-24 min-w-0 space-y-0.5 overflow-y-auto overscroll-contain pl-3.5 pr-1"
+        >
           {noteGroups.map((group, groupIndex) => (
             <div key={group.title ?? `group-${groupIndex}`}>
               {group.title !== undefined && (
