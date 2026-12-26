@@ -256,6 +256,9 @@ jobs:
       - uses: arduino/setup-task@v3.0.0
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version-file: .deno-version
       - name: Install pinned Rust toolchain
         run: |
           rustup show active-toolchain || rustup toolchain install

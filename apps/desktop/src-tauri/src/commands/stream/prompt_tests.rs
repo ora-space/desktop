@@ -52,6 +52,11 @@ fn install_fixture(home: &Path) {
 /// Emulates channel delivery continuing while the WebView sends no credit acknowledgements.
 #[test]
 fn prompt_stream_finishes_during_consumer_pause_and_can_still_be_cancelled() {
+    let deno = std::process::Command::new("deno")
+        .arg("--version")
+        .output()
+        .expect("Deno on PATH is required to launch the ACP fixture");
+    assert!(deno.status.success(), "Deno failed to launch");
     ora_logging::with_trace_logging(|| {
         tauri::async_runtime::block_on(async {
             tokio::time::timeout(Duration::from_secs(30), async {
