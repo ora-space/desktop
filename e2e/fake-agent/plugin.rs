@@ -139,6 +139,23 @@ impl FakePlugin {
                     return Err(PluginError::invalid_params(method, "cwd must not be empty"));
                 }
                 record_agent_call("agent_start_calls.txt");
+                for (marker, code) in [
+                    ("missing_cli", ora_plugin_protocol::AGENT_NOT_INSTALLED_CODE),
+                    ("broken_cli", ora_plugin_protocol::AGENT_UNUSABLE_CODE),
+                ] {
+                    if Path::new(marker).exists() {
+                        return Err(PluginError {
+                            code,
+                            message: marker.into(),
+                        });
+                    }
+                }
+                if std::fs::remove_file("restart_once").is_ok() {
+                    return Err(PluginError {
+                        code: INTERNAL_ERROR_CODE,
+                        message: "restart".into(),
+                    });
+                }
                 self.running = true;
                 serde_json::to_value(AgentStartResult::acp_v1()).map_err(PluginError::internal)
             }

@@ -15,6 +15,7 @@ fn candidates(
         .into_iter()
         .filter(|entry| {
             entry.agent_ref == CODE_AGENT
+                || (entry.agent_ref == requested && entry.status != AgentStatus::Failing)
                 || matches!(entry.status, AgentStatus::Ready | AgentStatus::Starting)
         })
         .map(|entry| entry.agent_ref)
@@ -125,7 +126,7 @@ pub(super) async fn start_routed_session(
     driver: &mut super::loop_exit::DriverGuard,
 ) -> Result<(SessionId, String, Option<String>), NodeExecutionError> {
     let preference = pinned.unwrap_or(&config.executor);
-    let preferred = payload.preferred_agent.as_deref();
+    let preferred = payload.preferred_agent.as_deref().map(str::trim);
     let requested = resolve_agent_ref(preference.agent_cli.trim())?;
     let model = &preference.model_id;
     let missing = || NodeExecutionError::WorkflowModelNotFound {
@@ -154,6 +155,7 @@ pub(super) async fn start_routed_session(
         route.skip(&requested, "notReady");
     }
     let mut agents = agents.into_iter().enumerate().peekable();
+    let mut last_failure = None;
     let mut unavailable = HashSet::new();
     while let Some((index, agent)) = agents.next() {
         if unavailable.contains(&agent) {
@@ -211,20 +213,32 @@ pub(super) async fn start_routed_session(
             }
             Err(error) if error.is_before_provider_session() => {
                 driver.mark_isolated();
-                route.skip(&agent, "startup");
-                if (agent != CODE_AGENT
-                    || matches!(error.public_error(), PublicError::AgentNotInstalled(_)))
-                    && !error.is_mcp_admission()
-                    && agents.peek().is_some()
-                    && matches!(
-                        error.public_error(),
-                        PublicError::AgentNotInstalled(_)
-                            | PublicError::AgentRuntimeUnavailable(_)
-                            | PublicError::AgentAuthenticationRequired(_)
-                            | PublicError::AgentStartFailed(_)
-                            | PublicError::AgentTimedOut(_)
-                    )
+                // A missing transport belongs to this provider. A missing plugin or
+                // incomplete configuration is shared by every candidate.
+                let capability = match error.public_error() {
+                    PublicError::SessionLoadUnsupported(_) => true,
+                    PublicError::SessionMcpSetupFailed(params) => {
+                        params.error_code
+                            == ora_agent_runtime::SessionMcpErrorCode::HttpCapabilityMissing
+                                .as_str()
+                    }
+                    _ => false,
+                };
+                route.skip(&agent, if capability { "capability" } else { "startup" });
+                if capability
+                    || ((agent != CODE_AGENT
+                        || matches!(error.public_error(), PublicError::AgentNotInstalled(_)))
+                        && !error.is_mcp_admission()
+                        && matches!(
+                            error.public_error(),
+                            PublicError::AgentNotInstalled(_)
+                                | PublicError::AgentRuntimeUnavailable(_)
+                                | PublicError::AgentAuthenticationRequired(_)
+                                | PublicError::AgentStartFailed(_)
+                                | PublicError::AgentTimedOut(_)
+                        ))
                 {
+                    last_failure = Some(NodeExecutionError::from(error));
                     unavailable.insert(agent);
                     continue;
                 }
@@ -262,6 +276,7 @@ pub(super) async fn start_routed_session(
             });
             return Ok((session_id, agent, Some(active)));
         }
+        last_failure = Some(missing());
         route.skip(&agent, "model");
         // A stale current ID with a selector can still be corrected by discovery.
         if ora_agent_runtime::model_selector(&started.config_options).is_none()
@@ -288,7 +303,7 @@ pub(super) async fn start_routed_session(
             return Err(missing());
         }
     }
-    Err(missing())
+    Err(last_failure.unwrap_or_else(missing))
 }
 
 #[cfg(test)]
@@ -345,7 +360,11 @@ mod tests {
             candidates(statuses.clone(), Some("b"), "a"),
             vec!["a", CODE_AGENT, "b", "a"]
         );
-        for choice in [AUTO, "disabled", "missing"] {
+        assert_eq!(
+            candidates(statuses.clone(), Some("b"), "disabled"),
+            ["disabled", CODE_AGENT, "b", "a", "disabled"]
+        );
+        for choice in [AUTO, "dead", "missing"] {
             assert_eq!(
                 candidates(statuses.clone(), Some("b"), choice),
                 vec![CODE_AGENT, "b", "a"]

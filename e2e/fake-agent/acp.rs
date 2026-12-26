@@ -230,7 +230,7 @@ impl FakeAcpAgent {
                 session_capabilities = with_cap;
             }
             let capabilities = AgentCapabilities::new()
-                .load_session(true)
+                .load_session(!Path::new("disable_load").exists())
                 .mcp_capabilities(
                     McpCapabilities::new().http(!Path::new("disable_http_mcp").exists()),
                 )
