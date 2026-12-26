@@ -117,7 +117,7 @@ export const workspaceTranslations = {
     "update.checking": "正在检查更新…",
     "update.downloading": "正在下载 Ora {{version}}（{{progress}}）",
     "update.downloadingUnknownSize": "正在下载 Ora {{version}}",
-    "update.queued": "Ora {{version}} 排队中，约 {{count}} 分钟后自动开始下载",
+    "update.queued": "Ora {{version}} 排队中，约 {{count}} 分钟后再试",
     "update.notice": "发现新版本 Ora {{version}}",
     "update.workEndedNotice": "工作已结束，可以更新 Ora {{version}}",
     "update.activeTitle": "还有工作正在进行",
@@ -300,9 +300,9 @@ export const workspaceTranslations = {
     "update.downloading": "Downloading Ora {{version}} ({{progress}})",
     "update.downloadingUnknownSize": "Downloading Ora {{version}}",
     "update.queued_one":
-      "Ora {{version}} is queued; the download starts automatically in about {{count}} minute",
+      "Ora {{version}} is queued, retrying in about {{count}} minute",
     "update.queued_other":
-      "Ora {{version}} is queued; the download starts automatically in about {{count}} minutes",
+      "Ora {{version}} is queued, retrying in about {{count}} minutes",
     "update.notice": "Ora {{version}} is available",
     "update.workEndedNotice":
       "Work finished. Ora {{version}} is ready to update",
