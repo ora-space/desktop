@@ -189,7 +189,7 @@ export const RunOverviewNode = memo(function RunOverviewNode({
           <div className="flex shrink-0 items-center gap-1">
             {state.iteration !== undefined && (
               <span
-                className="inline-flex items-center rounded bg-violet-500/12 px-1 py-0.5 text-[9px] font-medium tabular-nums text-violet-700 dark:text-violet-300"
+                className="inline-flex items-center rounded-[var(--wf-radius-chip)] bg-violet-500/12 px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums text-violet-700 dark:text-violet-300"
                 title={t("workflowRun.overview.roundBadge", {
                   round: state.iteration + 1,
                 })}
@@ -199,7 +199,7 @@ export const RunOverviewNode = memo(function RunOverviewNode({
             )}
             {artifactCount > 0 && (
               <span
-                className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-medium text-muted-foreground"
+                className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] font-medium text-muted-foreground"
                 title={t("workflowRun.artifacts.countBadge", {
                   count: artifactCount,
                 })}
@@ -214,18 +214,18 @@ export const RunOverviewNode = memo(function RunOverviewNode({
               <RunStatusBadge
                 status={state.status}
                 live={isNodeWorking(state.status)}
-                className="px-1.5 py-0 text-[9px]"
+                className="px-1.5 py-0 text-[10.5px]"
               />
             )}
           </div>
         }
         footer={
           retryWait !== undefined ? (
-            <p className="text-[9px] font-medium tabular-nums text-orange-700 dark:text-orange-300">
+            <p className="text-[10.5px] font-medium tabular-nums text-orange-700 dark:text-orange-300">
               <RunRetryWaitLabel wait={retryWait} />
             </p>
           ) : hasTiming ? (
-            <p className="font-mono text-[9px] tabular-nums text-muted-foreground">
+            <p className="font-mono text-[10.5px] tabular-nums text-muted-foreground">
               {startedLabel ?? "—"}
               {" — "}
               {finishedLabel ?? "—"}

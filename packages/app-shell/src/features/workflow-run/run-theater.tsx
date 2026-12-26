@@ -82,6 +82,8 @@ interface RunTheaterProps {
    * Diff and the inspector can coexist on the stage.
    */
   reviewPanelOpen?: boolean;
+  /** True when the floating Changes/Files pill sits over the top-right corner of the rail. */
+  reserveReviewControls?: boolean;
   /** Result act CTA — return to Overview path map. */
   onShowOverview: () => void;
   /** Which node's session dock is open — lifted across Overview remounts. */
@@ -116,6 +118,7 @@ export function RunTheater({
   openInspectorOnMount = false,
   onOpenInspectorOnMountConsumed,
   reviewPanelOpen = false,
+  reserveReviewControls = false,
   onShowOverview,
   sessionConversationNodeId = null,
   onSessionConversationNodeIdChange,
@@ -746,27 +749,26 @@ export function RunTheater({
         onShowResultAct={
           isTerminalRunStatus(run.status) ? onClearFocus : undefined
         }
+        reserveReviewControls={reserveReviewControls}
       />
 
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--wf-surface-canvas)]">
         <div className="relative min-h-0 flex-1 overflow-hidden">
           <div
             className={cn(
-              "absolute inset-0 flex flex-col p-6",
-              primaryConversationOpen ? "overflow-hidden" : "overflow-auto",
+              "absolute inset-0 flex flex-col",
+              primaryConversationOpen
+                ? "overflow-hidden px-4 py-3"
+                : "overflow-auto px-6 pt-5 pb-10 [scrollbar-color:color-mix(in_oklab,var(--muted-foreground)_45%,transparent)_transparent] [scrollbar-width:thin] dark:scheme-dark",
             )}
             style={{ right: inspectorVisualWidth }}
           >
-            <div
-              className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_30%,color-mix(in_oklch,var(--muted)_55%,transparent),transparent_65%)]"
-              aria-hidden
-            />
             <div
               className={cn(
                 "relative w-full",
                 primaryConversationOpen
                   ? "flex h-full min-h-0 max-w-none flex-1 flex-col"
-                  : "mx-auto my-auto w-full max-w-4xl shrink-0",
+                  : "mx-auto w-full max-w-4xl shrink-0",
               )}
             >
               {showResultAct ? (
@@ -826,19 +828,34 @@ export function RunTheater({
                 <div
                   key={primaryNode.id}
                   className={cn(
-                    "animate-in fade-in zoom-in-95 slide-in-from-bottom-2 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] fill-mode-both motion-reduce:animate-none",
+                    "animate-in fade-in zoom-in-95 slide-in-from-bottom-2 duration-300 ease-[var(--wf-ease-out)] fill-mode-both motion-reduce:animate-none",
                     primaryConversationOpen &&
                       "flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden",
                   )}
                 >
                   {primaryLoopId !== null && primaryLoopRound !== undefined && (
-                    <p className="mb-2 text-xs text-muted-foreground">
-                      {nodeById.get(primaryLoopId)?.data.title} /{" "}
-                      {t("workflowRun.loopRounds.round", {
-                        round: primaryLoopRound.roundIndex,
-                      })}{" "}
-                      / {primaryNode.data.title}
-                    </p>
+                    <nav
+                      aria-label={t("workflowRun.theater.executionContext")}
+                      className="mb-2.5 flex min-w-0 items-center gap-1.5 overflow-hidden px-1 text-[11.5px] leading-snug text-muted-foreground"
+                    >
+                      <span className="truncate">
+                        {nodeById.get(primaryLoopId)?.data.title}
+                      </span>
+                      <span aria-hidden className="text-muted-foreground/50">
+                        /
+                      </span>
+                      <span className="shrink-0 tabular-nums">
+                        {t("workflowRun.loopRounds.round", {
+                          round: primaryLoopRound.roundIndex,
+                        })}
+                      </span>
+                      <span aria-hidden className="text-muted-foreground/50">
+                        /
+                      </span>
+                      <span className="truncate font-medium text-foreground">
+                        {primaryNode.data.title}
+                      </span>
+                    </nav>
                   )}
                   {primaryRegion !== null &&
                     primaryRegionNode !== undefined &&
@@ -910,19 +927,21 @@ export function RunTheater({
                 </p>
               )}
 
-              {!showResultAct && !primaryConversationOpen && (
-                <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-                  {parallel && primaryNode?.parentId === undefined && (
+              {!showResultAct &&
+                !primaryConversationOpen &&
+                parallel &&
+                primaryNode?.parentId === undefined &&
+                !showParallelCarousel && (
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                     <Badge variant="secondary" className="tabular-nums">
                       {t("workflowRun.theater.parallelCount", {
                         count: focus.activeIds.length,
                       })}
                     </Badge>
-                  )}
-                </div>
-              )}
+                  </div>
+                )}
               {!showResultAct && !primaryConversationOpen && (
-                <p className="mt-3 text-center text-[10px] text-muted-foreground/70">
+                <p className="mt-3 text-center text-[11px] text-muted-foreground/75">
                   {hitlExpanded
                     ? t("workflowRun.theater.hitlHint")
                     : inspectorCollapsed
@@ -948,9 +967,9 @@ export function RunTheater({
               title={t("workflowRun.inspector.resize")}
               tabIndex={inspectorCollapsed ? -1 : 0}
               className={cn(
-                "relative z-20 flex w-px shrink-0 cursor-col-resize items-center justify-center bg-transparent transition-colors",
+                "relative z-20 flex w-px shrink-0 cursor-col-resize items-center justify-center bg-border/80 transition-colors",
                 "after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2",
-                "hover:bg-ring/60 focus-visible:bg-ring focus-visible:outline-none",
+                "hover:bg-[var(--wf-accent)] focus-visible:bg-[var(--wf-accent)] focus-visible:outline-none",
                 "hover:[&>span]:opacity-100 focus-visible:[&>span]:opacity-100",
                 inspectorVisualWidth < 1 && "opacity-0",
               )}
@@ -983,12 +1002,12 @@ export function RunTheater({
               }}
             >
               <span
-                className="pointer-events-none z-10 h-5 w-0.5 rounded-full bg-muted-foreground/35 opacity-0 transition-opacity"
+                className="pointer-events-none z-10 h-5 w-0.5 rounded-full bg-muted-foreground/45 opacity-0 transition-opacity"
                 aria-hidden
               />
             </div>
             <div
-              className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
+              className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--wf-surface-card)] shadow-[-6px_0_24px_-8px_rgba(15,23,42,0.10)] dark:shadow-[-8px_0_28px_-6px_rgba(0,0,0,0.45)]"
               style={{
                 opacity: Math.max(
                   0,

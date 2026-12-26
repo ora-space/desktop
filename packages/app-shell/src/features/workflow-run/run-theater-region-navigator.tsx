@@ -122,7 +122,12 @@ export function RunTheaterRegionNavigator({
 
   return (
     <section
-      className="rounded-xl border border-violet-500/20 bg-violet-500/[0.035] px-3 py-2.5"
+      className={cn(
+        "rounded-[var(--wf-radius-card)] border px-3 py-2.5",
+        isLoop
+          ? "border-sky-500/22 bg-sky-500/[0.04]"
+          : "border-violet-500/22 bg-violet-500/[0.04]",
+      )}
       role="region"
       aria-label={regionLabel}
       data-iteration-region={isLoop ? undefined : region.nodeId}
@@ -198,7 +203,12 @@ export function RunTheaterRegionNavigator({
         {isLoop && (
           <button
             type="button"
-            className="rounded-md border px-2.5 py-1.5 text-xs"
+            className={cn(
+              "shrink-0 cursor-pointer rounded-[var(--wf-radius-control)] border px-2.5 py-1 text-xs font-medium transition-colors",
+              loopResultSelected
+                ? "border-sky-500/50 bg-sky-500/15 text-sky-900 shadow-2xs dark:text-sky-100"
+                : "border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] text-muted-foreground hover:border-[color:var(--wf-border-hover)] hover:text-foreground",
+            )}
             aria-pressed={loopResultSelected}
             onClick={onLoopResult}
           >
@@ -213,7 +223,7 @@ export function RunTheaterRegionNavigator({
           >
             <button
               type="button"
-              className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground disabled:opacity-35"
+              className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground disabled:cursor-default disabled:opacity-35"
               aria-label={t("workflowRun.theater.previousRound")}
               disabled={roundPosition <= 0}
               onClick={() => {
@@ -228,7 +238,7 @@ export function RunTheaterRegionNavigator({
                 render={
                   <button
                     type="button"
-                    className="min-w-[4.5rem] rounded-md px-2 py-1 text-center text-xs font-semibold tabular-nums text-violet-700 hover:bg-background dark:text-violet-300"
+                    className="min-w-[4.5rem] cursor-pointer rounded-md px-2 py-1 text-center text-xs font-semibold tabular-nums text-violet-700 hover:bg-background dark:text-violet-300"
                     aria-label={t("workflowRun.theater.selectRound")}
                   />
                 }
@@ -240,7 +250,7 @@ export function RunTheaterRegionNavigator({
               </PopoverTrigger>
               <PopoverContent align="end" className="w-40 p-1.5">
                 <div
-                  className="flex max-h-56 flex-col gap-0.5 overflow-y-auto"
+                  className="flex max-h-56 flex-col gap-0.5 overflow-y-auto [scrollbar-color:color-mix(in_oklab,var(--muted-foreground)_45%,transparent)_transparent] [scrollbar-width:thin] dark:scheme-dark"
                   role="listbox"
                   aria-label={t("workflowRun.inspector.rounds")}
                 >
@@ -251,7 +261,7 @@ export function RunTheaterRegionNavigator({
                       role="option"
                       aria-selected={round === effectiveRound}
                       className={cn(
-                        "rounded-md px-2.5 py-1.5 text-left text-xs tabular-nums hover:bg-muted",
+                        "cursor-pointer rounded-md px-2.5 py-1.5 text-left text-xs tabular-nums hover:bg-muted",
                         round === effectiveRound &&
                           "bg-violet-500/10 font-medium text-violet-700 dark:text-violet-300",
                       )}
@@ -270,7 +280,7 @@ export function RunTheaterRegionNavigator({
             </Popover>
             <button
               type="button"
-              className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground disabled:opacity-35"
+              className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground disabled:cursor-default disabled:opacity-35"
               aria-label={t("workflowRun.theater.nextRound")}
               disabled={roundPosition >= rounds.length - 1}
               onClick={() => {
@@ -286,7 +296,7 @@ export function RunTheaterRegionNavigator({
 
       {isLoop && (
         <div
-          className="mb-3 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto"
+          className="mb-3 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto [scrollbar-color:color-mix(in_oklab,var(--muted-foreground)_45%,transparent)_transparent] [scrollbar-width:thin] dark:scheme-dark"
           role="group"
           aria-label={t("workflowRun.inspector.rounds")}
         >
@@ -310,10 +320,10 @@ export function RunTheaterRegionNavigator({
                 title={t(loopRoundOutcome(run, round))}
                 onClick={() => onLoopRoundChange?.(round.id)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs",
-                  !loopResultSelected &&
-                    loopRound?.id === round.id &&
-                    "border-violet-500/45 bg-violet-500/10",
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--wf-radius-control)] border px-2.5 py-1 text-xs font-medium transition-colors",
+                  !loopResultSelected && loopRound?.id === round.id
+                    ? "border-sky-500/50 bg-sky-500/15 text-sky-900 shadow-2xs dark:text-sky-100"
+                    : "border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] text-muted-foreground hover:border-[color:var(--wf-border-hover)] hover:text-foreground",
                 )}
               >
                 <RunStatusMark status={round.status} quiet />
@@ -330,7 +340,7 @@ export function RunTheaterRegionNavigator({
           </span>
           <button
             type="button"
-            className="mb-2 rounded-md border px-2 py-1 text-xs"
+            className="shrink-0 cursor-pointer rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-[color:var(--wf-border-hover)] hover:text-foreground"
             onClick={onLoopOverview}
           >
             {t("workflowRun.loopView.overview")}
@@ -347,7 +357,7 @@ export function RunTheaterRegionNavigator({
         />
       )}
       {!isLoop && (
-        <div className="overflow-x-auto pb-0.5">
+        <div className="scrollbar-hide overflow-x-auto pb-0.5">
           <ol
             className="flex w-max items-stretch gap-2"
             aria-label={regionLabel}
@@ -355,12 +365,10 @@ export function RunTheaterRegionNavigator({
             {region.phases.map((phase, phaseIndex) => (
               <li key={phase.id} className="flex items-center gap-2">
                 {phaseIndex > 0 && (
-                  <span
-                    className="text-sm text-muted-foreground/55"
-                    aria-hidden
-                  >
-                    →
-                  </span>
+                  <IconChevronRight
+                    className="size-3.5 shrink-0 text-muted-foreground/50"
+                    aria-hidden="true"
+                  />
                 )}
                 <div
                   className={cn(
@@ -414,7 +422,7 @@ export function RunTheaterRegionNavigator({
                         aria-label={`${node.data.title}: ${stateLabel}`}
                         onClick={() => onFocusNode(nodeId)}
                         className={cn(
-                          "flex min-w-36 max-w-48 items-center gap-2 rounded-lg border bg-background/80 px-2.5 py-2 text-left transition-colors",
+                          "flex min-w-36 max-w-48 cursor-pointer items-center gap-2 rounded-lg border bg-[var(--wf-surface-card)]/90 px-2.5 py-2 text-left transition-colors",
                           selected
                             ? "border-violet-500/45 shadow-sm"
                             : retryWait !== undefined

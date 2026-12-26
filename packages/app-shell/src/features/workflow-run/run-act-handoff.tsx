@@ -112,15 +112,15 @@ export function RunActHandoff({ handoff }: { handoff?: WorkflowNodeHandoff }) {
         </div>
       )}
       {handoff.variableValue !== undefined && (
-        <details>
-          <summary className="text-[11px] font-medium text-muted-foreground">
+        <details className="rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/60 px-3 py-2">
+          <summary className="cursor-pointer text-[11.5px] font-medium text-foreground/85 hover:text-foreground">
             {t("workflowRun.handoff.variableLabel")}
           </summary>
           <RunTextBlock
             label={t("workflowRun.handoff.variableLabel")}
             showLabel={false}
             text={handoff.variableValue}
-            className="mt-1 max-h-64 font-mono text-[11px] leading-5"
+            className="mt-2 max-h-64 font-mono text-[11px] leading-5"
           />
         </details>
       )}
