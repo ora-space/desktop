@@ -25,6 +25,7 @@ fn workflow_routes_portable_models_before_prompt() -> Result<(), TestError> {
                 "anthropic/claude-sonnet-4",
             ),
             (agent_ref().to_string(), "openai/gpt-5", "openai/gpt-5"),
+            (format!(" {} ", agent_ref()), "openai/gpt-5", "openai/gpt-5"),
         ] {
             let setup = DesktopTestSetup::new()?;
             let graph = single_agent_graph(json!({
@@ -51,6 +52,42 @@ fn workflow_routes_portable_models_before_prompt() -> Result<(), TestError> {
             );
             assert_eq!(prompt_texts(&published.package_root)?.len(), 1);
         }
+        Ok(())
+    })
+}
+
+/// Managed defaults can run even if the agent rejects every external model change.
+#[test]
+fn workflow_routes_leave_an_already_selected_model_untouched() -> Result<(), TestError> {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let graph = single_agent_graph(json!({
+            "executor":{"agentCli":agent_ref(),"modelId":"anthropic/claude-sonnet-4"},
+            "prompt":"use the current model"
+        }));
+        let published = Published::new(&setup, graph)?;
+        fs::write(published.package_root.join("reject_model_selection"), "")?;
+        let run = published.start_run(None)?;
+        published.settle(&run, WorkflowRunStatus::Succeeded).await?;
+        assert_eq!(prompt_texts(&published.package_root)?.len(), 1);
+        Ok(())
+    })
+}
+
+/// A listed model rejected during setup must never fall back to the old current value.
+#[test]
+fn workflow_routes_stop_on_rejected_selection() -> Result<(), TestError> {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let graph = single_agent_graph(
+            json!({"executor":{"agentCli":agent_ref(),"modelId":"openai/gpt-5"},"prompt":"must not send"}),
+        );
+        let published = Published::new(&setup, graph)?;
+        fs::write(published.package_root.join("reject_model_selection"), "")?;
+        let run = published.start_run(None)?;
+        let detail = published.settle(&run, WorkflowRunStatus::Failed).await?;
+        assert!(worker(&detail)?.1["effectiveExecutor"].is_null());
+        assert!(prompt_texts(&published.package_root)?.is_empty());
         Ok(())
     })
 }

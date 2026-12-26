@@ -40,6 +40,7 @@ describe("marketplace workflow local preview", () => {
       .get(request.agentCli)
       ?.push({ ...request, label: "Original" });
     expect(resolve(request)).toBeUndefined();
+    expect(resolve({ ...request, agentCli: " other/author " })).toBeUndefined();
     expect(resolve(automaticExecutor)).toBeUndefined();
   });
   it("honors agent boundaries and personal preference", () => {

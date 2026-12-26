@@ -29,24 +29,23 @@ export function localModelPreview(
     ]),
   ];
   return (request) => {
+    const agent = request.agentCli.trim();
     if (
       followsRunner(request) ||
-      !request.agentCli ||
+      !agent ||
       !request.modelId ||
       catalog.isLoading ||
       catalog.previewBlocked
     )
       return;
-    const original = cliStatus[request.agentCli];
+    const original = cliStatus[agent];
     if (
       original?.isError ||
       original?.isLoading ||
-      modelsByCli
-        .get(request.agentCli)
-        ?.some((m) => m.modelId === request.modelId)
+      modelsByCli.get(agent)?.some((m) => m.modelId === request.modelId)
     )
       return;
-    for (const id of request.onlyAgent ? [request.agentCli] : order) {
+    for (const id of request.onlyAgent ? [agent] : order) {
       const status = cliStatus[id];
       if (status?.isLoading || status?.isError) return;
       const models = modelsByCli.get(id);

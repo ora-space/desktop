@@ -3,10 +3,49 @@
 //! Starting a session checks whether the requested value is offered; rebuilding reads the current
 //! value. Both must identify the same selector without making their different value checks equal.
 
+use crate::config_changes::ask_during_setup;
+use crate::routing::SessionChannel;
 use agent_client_protocol_schema::v1::{
     SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelect, SessionConfigSelectOptions,
+    SessionConfigOptionValue, SessionConfigSelect, SessionConfigSelectOptions, SessionNotification,
 };
+use ora_domain::AgentRef;
+use ora_logging::ora_warn;
+
+/// Applies a model only when the session authoritatively offers that value.
+///
+/// Returns the configuration the provider answered with, or nothing when none was applied. Updates
+/// that come before the answer are given to `observe`.
+pub(super) async fn apply_model_intent(
+    channel: &mut SessionChannel,
+    agent_ref: &AgentRef,
+    agent_session_id: &str,
+    model: &str,
+    config_options: &[SessionConfigOption],
+    observe: impl FnMut(&mut SessionChannel, SessionNotification),
+) -> Option<Vec<SessionConfigOption>> {
+    let config_id = model_config_id(config_options, model)?;
+    match ask_during_setup(
+        channel,
+        agent_session_id,
+        &config_id,
+        &SessionConfigOptionValue::value_id(model.to_string()),
+        observe,
+    )
+    .await
+    {
+        Ok(updated) => Some(updated),
+        Err(error) => {
+            ora_warn!(
+                agent = %agent_ref,
+                model,
+                error = %error,
+                "provider rejected pre-session model intent",
+            );
+            None
+        }
+    }
+}
 
 /// Preserves the provider's first Model category, falling back only to a single select option.
 pub fn model_selector(
@@ -26,6 +65,12 @@ pub fn model_selector(
         return None;
     };
     Some((&option.id, select))
+}
+
+/// Managed agents may prohibit external changes even to their own current model.
+pub(super) fn confirms_model(options: &[SessionConfigOption], model: &str) -> bool {
+    model_selector(options).is_some_and(|(_, select)| select.current_value.0.as_ref() == model)
+        && model_config_id(options, model).is_some()
 }
 
 /// Finds a configuration target only when this handshake explicitly offers the requested model.

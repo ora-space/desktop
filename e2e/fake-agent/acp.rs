@@ -364,6 +364,9 @@ impl FakeAcpAgent {
             return success(DeleteSessionResponse::new());
         }
         if method == AGENT_METHOD_NAMES.session_set_config_option {
+            if Path::new("reject_model_selection").exists() {
+                return Err(AcpError::invalid_params(method, "model denied"));
+            }
             let request: SetSessionConfigOptionRequest = parse_params(method, params)?;
             let session_id = request.session_id.to_string();
             let model = request

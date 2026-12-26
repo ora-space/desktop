@@ -126,7 +126,7 @@ pub(super) async fn start_routed_session(
 ) -> Result<(SessionId, String, Option<String>), NodeExecutionError> {
     let preference = pinned.unwrap_or(&config.executor);
     let preferred = payload.preferred_agent.as_deref();
-    let requested = resolve_agent_ref(&preference.agent_cli)?;
+    let requested = resolve_agent_ref(preference.agent_cli.trim())?;
     let model = &preference.model_id;
     let missing = || NodeExecutionError::WorkflowModelNotFound {
         agent_ref: requested.clone(),
@@ -237,6 +237,10 @@ pub(super) async fn start_routed_session(
             Ok(started) => started,
         };
         let session_id = SessionId::new(started.session.id);
+        if runtime.workflow_model_unconfirmed(&session_id) {
+            route.skip(&agent, "startup");
+            return Ok((session_id, agent, None));
+        }
         if let Some(active) = active_model(&started.config_options)
             && (!explicit
                 || active == *model
@@ -259,7 +263,10 @@ pub(super) async fn start_routed_session(
             return Ok((session_id, agent, Some(active)));
         }
         route.skip(&agent, "model");
-        if agents.peek().is_some_and(|(_, next)| *next == agent) {
+        // A stale current ID with a selector can still be corrected by discovery.
+        if ora_agent_runtime::model_selector(&started.config_options).is_none()
+            && agents.peek().is_some_and(|(_, next)| *next == agent)
+        {
             agents.next();
         }
         if agents.peek().is_none() {
