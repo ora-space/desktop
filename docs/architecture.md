@@ -70,7 +70,7 @@ Ora Cloud ◀── mTLS gRPC, dialed out ── ora-controller ── Substrate
 
 | Path                | Contents                                                                                                                                             |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/`             | Executables: `desktop/src-tauri`, `ora-controller`, `ora-node`, `ora-reaper`                                                                         |
+| `apps/`             | Executables: `desktop/src-tauri`, `ora-controller`, `ora-node`, `ora-reaper`, `ora-remote-helper`                                                    |
 | `crates/`           | Shared Rust crates, all prefixed `ora-` (domain, contracts, application, db, backend, agent-runtime, plugin-_, node-_, process, gitlancer, utils, …) |
 | `packages/`         | TypeScript packages: `app-shell`, `contracts`, `chat`, `editor`, `ui`, `plugin-sdk`, `workflow-runtime`, `workflow-mock`                             |
 | `xtask/`            | Contract export, migration reconciliation and the Rust size gate                                                                                     |

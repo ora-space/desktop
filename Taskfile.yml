@@ -94,6 +94,16 @@ tasks:
     cmds:
       - cargo build --locked --workspace
 
+  build:remote-helper:
+    desc: Build the statically linked remote helper for every supported server architecture
+    cmds:
+      - for: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+        cmd: rustup target add {{.ITEM}} && cargo build --release -p ora-remote-helper --target {{.ITEM}}
+    env:
+      # The linker of the Rust toolchain links both architectures on any system.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+
   build:test:
     desc: Precompile Rust workspace checks and test targets
     env:
