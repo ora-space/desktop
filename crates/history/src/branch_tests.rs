@@ -1,7 +1,8 @@
 use crate::branch::{
     BRANCH_TRANSCRIPT_MAX_BYTES, BranchError, BranchForkKind, SourceRange, create_branch_snapshot,
-    has_tool_calls_after_seq, render_branch_transcript, render_branch_transcript_with,
-    resolve_origin_session, user_message_blocks_at, validate_branch_anchor,
+    has_tool_calls_after_seq, mark_branch_snapshot_committed, render_branch_transcript,
+    render_branch_transcript_with, resolve_origin_session, user_message_blocks_at,
+    validate_branch_anchor,
 };
 use crate::clock::FixedHistoryClock;
 use crate::handoff::{HandoffReason, pending_handoff_reason_for_session};
@@ -473,6 +474,69 @@ fn detects_tool_calls_after_fork_seq() {
     std::fs::write(&path, content).unwrap();
     assert!(!has_tool_calls_after_seq(&root, "s1", 4).unwrap());
     assert!(has_tool_calls_after_seq(&root, "s1", 3).unwrap());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn branch_snapshot_pending_marker_tracks_commit_and_removal() {
+    let root = unique_temp_dir("pending");
+    let parent_path = crate::path::history_path(&root, "parent-pending").unwrap();
+    std::fs::create_dir_all(parent_path.parent().unwrap()).unwrap();
+    let lines = [
+        meta("parent-pending", "provider"),
+        user_chunk(1, "hello"),
+        turn_end(2),
+    ];
+    let content: String = lines
+        .iter()
+        .map(|line| format!("{}\n", serde_json::to_string(line).unwrap()))
+        .collect();
+    std::fs::write(&parent_path, content).unwrap();
+    let child_meta = |child_id: &str| SessionMeta {
+        schema_version: SCHEMA_VERSION,
+        session_id: child_id.to_string(),
+        workspace_id: "ws-1".to_string(),
+        agent_ref: agent_ref(),
+        agent_session_id: "provider-child".to_string(),
+        cwd: PathBuf::from("/tmp/ws"),
+    };
+    let clock = FixedHistoryClock::new(time::OffsetDateTime::from_unix_timestamp(0).unwrap());
+
+    let first_meta = child_meta("child-pending-first");
+    create_branch_snapshot(&root, &first_meta, "parent-pending", &[], 3, clock)
+        .expect("snapshot succeeds");
+    let first_path = crate::path::history_path(&root, "child-pending-first").unwrap();
+    let first_marker = first_path.with_extension("jsonl.pending");
+    assert!(first_path.is_file(), "snapshot must be renamed into place");
+    assert!(
+        first_marker.is_file(),
+        "snapshot must stay pending until its row commits"
+    );
+    crate::writer::remove_session_history(&root, "child-pending-first")
+        .expect("remove pending snapshot");
+    assert!(!first_path.exists(), "pending snapshot must be removed");
+    assert!(!first_marker.exists(), "pending marker must be removed");
+
+    let second_meta = child_meta("child-pending-second");
+    create_branch_snapshot(&root, &second_meta, "parent-pending", &[], 3, clock)
+        .expect("snapshot succeeds");
+    let second_path = crate::path::history_path(&root, "child-pending-second").unwrap();
+    let second_marker = second_path.with_extension("jsonl.pending");
+    mark_branch_snapshot_committed(&root, "child-pending-second").expect("mark snapshot committed");
+    assert!(
+        !second_marker.exists(),
+        "commit must clear the pending marker"
+    );
+    assert!(
+        second_path.is_file(),
+        "commit must keep the committed snapshot"
+    );
+    crate::writer::remove_session_history(&root, "child-pending-second")
+        .expect("remove committed snapshot");
+    assert!(
+        !second_path.exists(),
+        "committed snapshot must be removable"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

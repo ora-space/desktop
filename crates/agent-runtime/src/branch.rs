@@ -296,6 +296,18 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 error,
             ));
         }
+        // The row commits this snapshot as visible history; clearing the pending marker keeps
+        // startup cleanup from reclaiming it if the database is later restored to an older copy.
+        if let Err(error) = ora_history::mark_branch_snapshot_committed(
+            &self.inner.sessions_root,
+            child_id.as_ref(),
+        ) {
+            ora_warn!(
+                session_id = %child_id,
+                error = %error,
+                "failed to clear pending branch snapshot marker",
+            );
+        }
 
         let handoff = if snapshot.has_prefix {
             HandoffDebt::Recorded(HandoffReason::Branch)

@@ -1,8 +1,9 @@
 use ora_application::SessionRepository;
 use ora_db::{RepositoryPool, SqliteSessionRepository, SqliteWorkspaceRepository};
 use ora_domain::{ProjectId, Session, SessionId, WorkspaceId};
-use ora_history::remove_session_history;
-use ora_logging::ora_warn;
+use ora_history::{remove_session_history, remove_uncommitted_history_files};
+use ora_logging::{ora_info, ora_warn};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Deletes the history files of sessions whose records were removed.
@@ -21,6 +22,53 @@ pub(crate) fn remove_session_histories(
                 session_id = %session_id,
                 error = %error,
                 "failed to remove session history file",
+            );
+        }
+    }
+}
+
+/// Reclaims history artifacts from a branch creation that crashed before committing a session row.
+///
+/// Branch creation writes a `<session-id>.jsonl.pending` marker, stages the snapshot as
+/// `<session-id>.jsonl.tmp`, renames it into place, commits the child session row, and only then
+/// clears the marker. Startup removes leftover staging files and deletes a `.jsonl` snapshot only
+/// while its pending marker exists and its session id has no visible row, so a missing database or
+/// one restored from an older backup cannot delete committed histories. If the visible session set
+/// cannot be read, cleanup fails closed and removes nothing.
+pub(crate) fn cleanup_uncommitted_session_history(pool: &RepositoryPool, sessions_root: &Path) {
+    let committed: BTreeSet<String> = match SqliteSessionRepository::new(pool.clone())
+        .list_sessions()
+    {
+        Ok(sessions) => sessions
+            .into_iter()
+            .map(|session| session.id.to_string())
+            .collect(),
+        Err(error) => {
+            ora_warn!(
+                error = %error,
+                "skipping uncommitted session history cleanup because sessions could not be read"
+            );
+            return;
+        }
+    };
+    match remove_uncommitted_history_files(sessions_root, &committed) {
+        Ok(report)
+            if report.removed_snapshots > 0
+                || report.removed_temp_files > 0
+                || report.removed_pending_markers > 0 =>
+        {
+            ora_info!(
+                removed_snapshots = report.removed_snapshots,
+                removed_temp_files = report.removed_temp_files,
+                removed_pending_markers = report.removed_pending_markers,
+                "removed interrupted branch snapshot artifacts"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            ora_warn!(
+                error = %error,
+                "failed to remove uncommitted session history artifacts"
             );
         }
     }

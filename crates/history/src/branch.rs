@@ -4,7 +4,7 @@ use crate::handoff::{
     CLOSE_MARKER, collect_turns, render_branch_preamble, render_turn_summary_with_number,
     render_turn_with_number,
 };
-use crate::path::history_path;
+use crate::path::{history_path, pending_history_path, temp_history_path};
 use crate::reader::{HistoryIntegrity, SessionHistory, read_session_history};
 use crate::record::{HistoryLine, HistoryRecord, SessionMeta};
 use agent_client_protocol_schema::v1::{ContentBlock, SessionUpdate};
@@ -399,7 +399,26 @@ fn push_range(
     });
 }
 
+/// Clears the pending marker after the branch snapshot's session row has been committed.
+///
+/// Once the row exists the snapshot is authoritative history and startup cleanup must keep it,
+/// even if the database is later replaced by an older copy. A missing marker is already committed;
+/// other removal failures are returned to the caller.
+pub fn mark_branch_snapshot_committed(root: &Path, session_id: &str) -> Result<(), HistoryError> {
+    let path = pending_history_path(root, session_id)?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(HistoryError::Remove { path, source }),
+    }
+}
+
 /// Writes `lines` as newline-delimited JSON into a new child history file atomically.
+///
+/// The pending marker is created before the snapshot becomes visible so startup cleanup can
+/// distinguish an interrupted branch creation from a committed history left behind by a missing
+/// or restored database. Callers clear the marker with [`mark_branch_snapshot_committed`] after
+/// the child session row commits.
 fn write_snapshot_atomic(
     root: &Path,
     child_session_id: &str,
@@ -418,7 +437,15 @@ fn write_snapshot_atomic(
     std::fs::create_dir_all(parent).map_err(|_| {
         BranchError::Write(format!("failed to create history directory {parent:?}"))
     })?;
-    let temp_path = path.with_extension("jsonl.tmp");
+    let pending_path = pending_history_path(root, child_session_id)
+        .map_err(|error| BranchError::Write(error.to_string()))?;
+    let temp_path = temp_history_path(root, child_session_id)
+        .map_err(|error| BranchError::Write(error.to_string()))?;
+    if let Err(source) = std::fs::write(&pending_path, b"") {
+        return Err(BranchError::Write(format!(
+            "failed to create pending marker {pending_path:?}: {source}"
+        )));
+    }
     let write_result = (|| -> Result<(), HistoryError> {
         let mut file: File = OpenOptions::new()
             .create(true)
@@ -443,10 +470,12 @@ fn write_snapshot_atomic(
     })();
     if let Err(error) = write_result {
         let _ = std::fs::remove_file(&temp_path);
+        let _ = std::fs::remove_file(&pending_path);
         return Err(BranchError::Write(error.to_string()));
     }
     if let Err(source) = std::fs::rename(&temp_path, &path) {
         let _ = std::fs::remove_file(&temp_path);
+        let _ = std::fs::remove_file(&pending_path);
         return Err(BranchError::Write(format!(
             "failed to rename snapshot into {path:?}: {source}"
         )));
