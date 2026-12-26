@@ -129,7 +129,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             saw_output,
         );
         followers.finish(StopReason::Cancelled);
-        self.load_restoration = LoadRestoration::NotRestored;
+        // A disabled retry budget stops this input. Remember the explicit rejection
+        // so a later, manually submitted input does not reuse the invalid session.
+        self.load_restoration = if record_prompt.workflow && session_invalid {
+            LoadRestoration::RebuildRequired
+        } else {
+            LoadRestoration::NotRestored
+        };
         let end = TurnChannelEnd::of(
             SessionAfterTurn::after(reusable, session_invalid),
             TurnReceiver::from_send(&events.try_send(Err(failure))),

@@ -38,6 +38,8 @@ pub(crate) enum LoadRestoration {
     #[default]
     NotRestored,
     Restored,
+    /// The provider explicitly rejected this session. Do not trust a second load.
+    RebuildRequired,
 }
 
 /// Outcome of attempting to persist a pending rebuilt provider binding after prompt acceptance.
@@ -170,6 +172,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             let error = RuntimeError::mcp_retry_required();
             self.session_mcp.mcp_failed(&error);
             return Err(error);
+        }
+        if self.load_restoration == LoadRestoration::RebuildRequired
+            && !self.session_mcp.preserve_provider_identity()
+        {
+            self.reported_config_options.clear();
+            return self.rebuild_provider_session(model).await;
         }
         let channel = self
             .connection
