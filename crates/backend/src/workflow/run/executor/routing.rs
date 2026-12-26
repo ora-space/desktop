@@ -13,9 +13,13 @@ fn candidates(
 ) -> Vec<String> {
     let mut agents: Vec<_> = statuses
         .into_iter()
-        .filter(|entry| matches!(entry.status, AgentStatus::Ready | AgentStatus::Starting))
+        .filter(|entry| {
+            entry.agent_ref == CODE_AGENT
+                || matches!(entry.status, AgentStatus::Ready | AgentStatus::Starting)
+        })
         .map(|entry| entry.agent_ref)
         .collect();
+    agents.sort();
     agents.sort_by_key(|agent| (agent != CODE_AGENT, Some(agent.as_str()) != preferred));
     if requested != AUTO && (agents.is_empty() || agents.iter().any(|agent| agent == requested)) {
         agents.insert(0, requested.to_owned());
@@ -65,6 +69,42 @@ impl Route {
     }
 }
 
+/// Preserve any destination that may have received a prompt during this retry budget.
+pub(super) fn retry_binding(
+    repository: &SqliteWorkflowRunEngineRepository,
+    attempt: Option<&ora_domain::WorkflowNodeRun>,
+    scope_id: &ora_domain::WorkflowScopeId,
+    node: &WorkflowGraphNode,
+    config: &AgentConfig,
+) -> Result<Option<ora_application::AgentExecutor>, NodeExecutionError> {
+    let chain =
+        ora_application::retry_chain_from_payload(attempt.and_then(|row| row.payload.as_deref()));
+    // A retry is not proof that the prior prompt had no effects. Once admitted,
+    // every subsequent attempt in the same budget must retain the same destination.
+    let mut pinned = None;
+    if !chain.is_empty() {
+        let history = repository.list_node_run_history_in_scope(scope_id)?;
+        for id in &chain {
+            let row = history
+                .iter()
+                .find(|row| row.node_id == node.id && row.id.as_ref() == id)
+                .ok_or(NodeExecutionError::SessionBindingRejected)?;
+            if row.session_id.is_some() {
+                let previous = ora_application::AgentExecutor::from_attempt(row.payload.as_deref())
+                    .unwrap_or_else(|| config.executor.clone());
+                if previous.agent_cli == AUTO
+                    || pinned.as_ref().is_some_and(|prior| prior != &previous)
+                {
+                    return Err(NodeExecutionError::SessionBindingRejected);
+                }
+                pinned = Some(previous);
+            }
+        }
+    }
+
+    Ok(pinned)
+}
+
 /// Resolve each candidate against its own handshake, never a stale editor catalog.
 /// The loop ends before any attempt token, checkpoint, tool or user prompt exists.
 #[allow(clippy::too_many_arguments)]
@@ -86,7 +126,7 @@ pub(super) async fn start_routed_session(
         agent_ref: requested.clone(),
         model_id: model.clone(),
     };
-    if model.trim().is_empty() || (requested == AUTO && model != AUTO) {
+    if model.trim().is_empty() || ((requested == AUTO) != (model == AUTO)) {
         return Err(missing());
     }
     let mut agents = candidates(
@@ -166,7 +206,8 @@ pub(super) async fn start_routed_session(
             Err(error) if error.is_before_provider_session() => {
                 driver.mark_isolated();
                 route.skip(&agent, "startup");
-                if agent != CODE_AGENT
+                if (agent != CODE_AGENT
+                    || matches!(error.public_error(), PublicError::AgentNotInstalled(_)))
                     && !error.is_mcp_admission()
                     && agents.peek().is_some()
                     && matches!(
@@ -215,7 +256,7 @@ pub(super) async fn start_routed_session(
         if agents.peek().is_some_and(|(_, next)| *next == agent) {
             agents.next();
         }
-        if agents.peek().is_none() || agent == CODE_AGENT {
+        if agents.peek().is_none() {
             // Let the owning driver report failure while its teardown fence remains live.
             return Ok((session_id, agent, None));
         }

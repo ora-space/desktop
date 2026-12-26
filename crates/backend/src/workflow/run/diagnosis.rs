@@ -99,6 +99,16 @@ pub(super) fn load_input(
         .agent_config
         .as_ref()
         .ok_or(ApplicationError::WorkflowNodeNotDiagnosable)?;
+    if node_run.session_id.is_none()
+        && (config.executor.agent_cli == "@auto"
+            || node_run
+                .payload
+                .as_deref()
+                .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+                .is_some_and(|p| p.get("executorRoute").is_some()))
+    {
+        return Err(ApplicationError::WorkflowNodeNotDiagnosable.into());
+    }
     let locale = context
         .run
         .payload

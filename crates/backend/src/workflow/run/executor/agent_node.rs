@@ -135,37 +135,14 @@ pub(super) async fn drive_agent_node(
     }
     let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
     let attempt = repository.find_node_run_by_id(node_run_id)?;
-    let chain = ora_application::retry_chain_from_payload(
-        attempt.as_ref().and_then(|row| row.payload.as_deref()),
-    );
-    // A retry is not proof that the prior prompt had no effects. Once admitted,
-    // every subsequent attempt in the same budget must retain the same destination.
-    let mut pinned = None;
-    if !chain.is_empty() {
-        let history = repository.list_node_run_history_in_scope(scope_id)?;
-        for id in &chain {
-            let row = history
-                .iter()
-                .find(|row| row.node_id == node.id && row.id.as_ref() == id)
-                .ok_or(NodeExecutionError::SessionBindingRejected)?;
-            if row.session_id.is_some() {
-                let previous = ora_application::AgentExecutor::from_attempt(row.payload.as_deref())
-                    .unwrap_or_else(|| config.executor.clone());
-                if previous.agent_cli == super::routing::AUTO
-                    || pinned.as_ref().is_some_and(|prior| prior != &previous)
-                {
-                    return Err(NodeExecutionError::SessionBindingRejected);
-                }
-                pinned = Some(previous);
-            }
-        }
-    }
+    let pinned =
+        super::routing::retry_binding(&repository, attempt.as_ref(), scope_id, node, config)?;
     let mut route = super::routing::Route::default();
     let result = super::routing::start_routed_session(
         &mut route,
         agent_runtime,
         config,
-        &context.run.workspace_id.to_string(),
+        context.run.workspace_id.as_ref(),
         &run_payload,
         pinned.as_ref(),
         host_capabilities,

@@ -338,8 +338,27 @@ pub(super) fn map_acp_error(error: ora_acp::AcpError) -> RuntimeError {
     )
 }
 
+/// Distinguish authentication rejection from a transport loss with uncertain allocation.
+pub(super) fn map_session_new_error(error: ora_acp::AcpError) -> RuntimeError {
+    // A rejected session/new has no allocated session or prompt to retire.
+    if let ora_acp::AcpError::RequestFailed(ref refusal) = error
+        && authentication_required(refusal)
+    {
+        return RuntimeError::with_source(
+            ErrorClassification::Unprocessable,
+            ora_contracts::PublicError::AgentAuthenticationRequired(
+                ora_contracts::EmptyErrorParams {},
+            ),
+            "agent authentication is required",
+            error,
+        )
+        .before_provider_session();
+    }
+    map_acp_error(error)
+}
+
 /// Recognize an explicit ACP login refusal during either session creation or a turn.
-pub(super) fn authentication_required(request: &ora_acp::AcpRequestError) -> bool {
+fn authentication_required(request: &ora_acp::AcpRequestError) -> bool {
     request.code == -32000
         || matches!(
             request.message.trim(),
