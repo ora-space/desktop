@@ -1,12 +1,18 @@
 import type * as acp from "@agentclientprotocol/sdk";
-import { RemoteContractError } from "@ora/contracts";
+import { LocalTransportError, RemoteContractError } from "@ora/contracts";
 import type { SkillPicks } from "@ora/editor/composer";
 import {
   IconAlertTriangle,
   IconCheck,
   IconPlayerSkipForward,
 } from "@tabler/icons-react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import {
@@ -49,6 +55,8 @@ import {
 } from "./run-node-completion";
 
 const RUNNING_SESSION_RELOAD_DELAY_MS = 250;
+const STREAM_OVERFLOW_MAX_AUTO_RETRIES = 2;
+const STREAM_OVERFLOW_RETRY_BASE_MS = 250;
 const NODE_SESSION_CONVERSATION_NAVIGATION = {
   placement: "container",
   minAnchors: 2,
@@ -243,6 +251,58 @@ export function RunNodeSessionChat({
     !taskVerdictBlocker &&
     (completionReady || completionAgentConfirmation || !hasCompletionSnapshot);
 
+  const overflowRetriesRef = useRef(0);
+  const overflowRetryTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    overflowRetriesRef.current = 0;
+    return () => {
+      if (overflowRetryTimerRef.current !== null) {
+        window.clearTimeout(overflowRetryTimerRef.current);
+        overflowRetryTimerRef.current = null;
+      }
+    };
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (conversation?.isLoaded === true) {
+      overflowRetriesRef.current = 0;
+    }
+  }, [conversation?.isLoaded]);
+
+  const loadWithOverflowRecovery = useCallback(
+    (targetSessionId: string) => {
+      const attemptLoad = () => {
+        void chatStore
+          .getState()
+          .loadSession(targetSessionId)
+          .catch((error: unknown) => {
+            if (
+              !(error instanceof LocalTransportError) ||
+              error.kind !== "stream_queue_overflow" ||
+              overflowRetriesRef.current >= STREAM_OVERFLOW_MAX_AUTO_RETRIES
+            ) {
+              return;
+            }
+            const attempt = overflowRetriesRef.current;
+            overflowRetriesRef.current += 1;
+            if (overflowRetryTimerRef.current !== null) {
+              window.clearTimeout(overflowRetryTimerRef.current);
+            }
+            overflowRetryTimerRef.current = window.setTimeout(
+              () => {
+                overflowRetryTimerRef.current = null;
+                attemptLoad();
+              },
+              STREAM_OVERFLOW_RETRY_BASE_MS * 2 ** attempt,
+            );
+          });
+      };
+      attemptLoad();
+    },
+    [chatStore],
+  );
+
   useEffect(() => {
     const existing = chatStore.getState().conversations[sessionId];
     // Plugin / runtime faults must not retry forever: each load toggles
@@ -254,10 +314,7 @@ export function RunNodeSessionChat({
     // Workflow attachment can seed an empty, "loaded" conversation before its automatic prompt
     // is published. A missing or incomplete conversation loads immediately.
     if (existing === undefined || (!existing.isLoading && !existing.isLoaded)) {
-      void chatStore
-        .getState()
-        .loadSession(sessionId)
-        .catch(() => {});
+      loadWithOverflowRecovery(sessionId);
       return;
     }
     if (
@@ -272,10 +329,7 @@ export function RunNodeSessionChat({
     // always find it. If the first replay wins that race, retry only while the node is still
     // running and empty; the first recorded prompt or terminal status ends the loop.
     const retry = window.setTimeout(() => {
-      void chatStore
-        .getState()
-        .loadSession(sessionId)
-        .catch(() => {});
+      loadWithOverflowRecovery(sessionId);
     }, RUNNING_SESSION_RELOAD_DELAY_MS);
     return () => window.clearTimeout(retry);
   }, [
@@ -285,6 +339,7 @@ export function RunNodeSessionChat({
     conversation?.isLoading,
     conversation?.isResponding,
     conversation?.turns.length,
+    loadWithOverflowRecovery,
     sessionId,
     status,
   ]);
@@ -1080,10 +1135,8 @@ export function RunNodeSessionChat({
         onRetry={
           loadFailed
             ? () => {
-                void chatStore
-                  .getState()
-                  .loadSession(sessionId)
-                  .catch(() => {});
+                overflowRetriesRef.current = 0;
+                loadWithOverflowRecovery(sessionId);
               }
             : undefined
         }

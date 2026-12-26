@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { ChatTurn, SessionConversation } from "@ora/chat";
 import { createChatStore } from "@ora/chat";
-import { RemoteContractError } from "@ora/contracts";
+import { LocalTransportError, RemoteContractError } from "@ora/contracts";
 import { toast } from "@ora/ui";
 import type {
   GraphWorkflowNodeStatus,
@@ -2015,5 +2015,50 @@ describe("RunNodeSessionChat", () => {
 
     expect(await screen.findByText("已恢复的首轮结果")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("automatically recovers from transient stream_queue_overflow with bounded retries", async () => {
+    let attempts = 0;
+    const { chatStore, handlers } = renderDock("awaiting_input", false, []);
+    vi.spyOn(handlers, "loadSession").mockImplementation(() => {
+      attempts += 1;
+      if (attempts === 1) {
+        return {
+          [Symbol.asyncIterator]: () => ({
+            next: () =>
+              Promise.reject(
+                new LocalTransportError(
+                  "stream_queue_overflow",
+                  "transient overflow",
+                ),
+              ),
+          }),
+        };
+      }
+      return (async function* () {
+        yield {
+          type: "session_update" as const,
+          update: {
+            sessionUpdate: "agent_message_chunk" as const,
+            content: { type: "text" as const, text: "自动恢复后的对话" },
+          },
+        };
+        yield {
+          type: "turn_ended" as const,
+          stopReason: "end_turn" as const,
+        };
+        yield { type: "completed" as const };
+      })();
+    });
+
+    await act(async () => {
+      chatStore.getState().removeConversation(sessionId);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("自动恢复后的对话")).toBeInTheDocument();
+      expect(attempts).toBe(2);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
   });
 });

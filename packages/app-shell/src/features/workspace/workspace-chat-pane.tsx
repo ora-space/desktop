@@ -287,6 +287,19 @@ export function WorkspaceChatPane({
       isStreaming={isStreaming}
       isLoading={isLoadingHistory}
       error={chatError}
+      onRetry={
+        session !== undefined &&
+        sessionId !== null &&
+        conversation?.isLoaded !== true &&
+        conversation?.error != null
+          ? () => {
+              void chatStore
+                .getState()
+                .loadSession(sessionId)
+                .catch(() => {});
+            }
+          : undefined
+      }
       pendingPermissions={conversation?.pendingPermissions ?? []}
       skills={skills}
       roles={roles}
