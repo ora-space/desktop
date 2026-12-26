@@ -31,6 +31,15 @@ describe("RunMarkdown", () => {
     expect(screen.getByText(/原始标签/)).toBeInTheDocument();
   });
 
+  it("keeps the start number of an ordered list that resumes after a code block", () => {
+    render(
+      <RunMarkdown
+        text={"```sh\ngo test ./...\n```\n\n3. 第三步\n4. 第四步"}
+      />,
+    );
+    expect(screen.getByRole("list")).toHaveAttribute("start", "3");
+  });
+
   it("renders GitHub tables as a table", () => {
     render(
       <RunMarkdown text={"| 步骤 | 状态 |\n| --- | --- |\n| 构建 | 通过 |"} />,

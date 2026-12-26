@@ -316,14 +316,14 @@ export function RunTheaterActCard({
               <RunTextBlock
                 label={t("workflowRun.inspector.output")}
                 labelClassName={STAGE_LABEL_CLASS}
-                text={formatWorkflowNodeOutput(outputSummary)}
-                className="mt-1 max-h-80 font-mono text-xs leading-5 text-foreground/90"
+                text={outputSummary}
+                className="mt-1 max-h-none overflow-y-visible font-mono text-xs leading-5 text-foreground/90"
               />
             ) : (
               <RunMarkdownBlock
                 label={t("workflowRun.inspector.output")}
                 labelClassName={STAGE_LABEL_CLASS}
-                text={formatWorkflowNodeOutput(outputSummary)}
+                text={outputSummary}
               />
             )
           ) : (
@@ -342,7 +342,7 @@ export function RunTheaterActCard({
           )}
         </section>
       )}
-      {state.errorMessage !== undefined && (
+      {data.kind !== "condition" && state.errorMessage !== undefined && (
         <section className="rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3">
           <p className={STAGE_LABEL_CLASS}>{t("workflowRun.text.error")}</p>
           <RunSelectableText className="mt-1 whitespace-pre-wrap break-words text-sm text-destructive">

@@ -166,13 +166,15 @@ describe("RunTheaterActCard stage detail", () => {
   });
 
   it("keeps structured output verbatim in a monospace block", () => {
+    // A 64-bit id must survive display and copy untouched: the stage never parses JSON.
     renderCard(AGENT_NODE, {
       status: "succeeded",
-      output: { summary: JSON.stringify({ files: 2 }) },
+      output: { summary: '{"files":2,"id":9223372036854775807}' },
     });
     const output = screen.getByRole("group", { name: "输出" });
-    expect(output.textContent).toContain('"files": 2');
+    expect(output.textContent).toBe('{"files":2,"id":9223372036854775807}');
     expect(output.querySelector("code")).toBeNull();
+    expect(output.className).not.toContain("overflow-y-auto");
   });
 
   it("surfaces a failed node's error next to its instruction", () => {

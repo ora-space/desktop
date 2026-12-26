@@ -54,8 +54,10 @@ const runMarkdownComponents: Components = {
   hr: () => <hr className="my-3 border-border/60" />,
   img: ({ alt }) => <span>{alt}</span>,
   li: ({ children }) => <li className="pl-0.5">{children}</li>,
-  ol: ({ children }) => (
-    <ol className="my-2 list-decimal space-y-1 pl-5">{children}</ol>
+  ol: ({ children, start }) => (
+    <ol start={start} className="my-2 list-decimal space-y-1 pl-5">
+      {children}
+    </ol>
   ),
   p: ({ children }) => <p className="my-2 first:mt-0 last:mb-0">{children}</p>,
   pre: ({ children }) => (
