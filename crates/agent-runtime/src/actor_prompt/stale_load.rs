@@ -46,9 +46,9 @@ pub(super) fn stale_load_retry_allowed(
     reusable: bool,
     produced_output: bool,
     has_context: bool,
-    restoration: LoadRestoration,
+    restoration: &LoadRestoration,
 ) -> bool {
-    reusable && !produced_output && has_context && restoration == LoadRestoration::Restored
+    reusable && !produced_output && has_context && restoration == &LoadRestoration::Restored
 }
 
 /// Whether an update describes the provider session rather than the turn running on it.

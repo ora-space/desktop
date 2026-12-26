@@ -33,13 +33,15 @@ use tokio::time::{Instant, sleep};
 ///
 /// `Restored` means it came from `session/load` and has not served a successful prompt yet;
 /// a successful prompt clears it back to `NotRestored`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum LoadRestoration {
     #[default]
     NotRestored,
     Restored,
     /// The provider explicitly rejected this session. Do not trust a second load.
-    RebuildRequired,
+    RebuildRequired {
+        model: Option<String>,
+    },
 }
 
 /// Outcome of attempting to persist a pending rebuilt provider binding after prompt acceptance.
@@ -173,11 +175,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             self.session_mcp.mcp_failed(&error);
             return Err(error);
         }
-        if self.load_restoration == LoadRestoration::RebuildRequired
+        if let LoadRestoration::RebuildRequired { model: saved } = &self.load_restoration
             && !self.session_mcp.preserve_provider_identity()
         {
+            // Isolation clears the old options. A new explicit pick still takes precedence.
+            let model = model.or(saved.as_deref()).map(str::to_owned);
             self.reported_config_options.clear();
-            return self.rebuild_provider_session(model).await;
+            return self.rebuild_provider_session(model.as_deref()).await;
         }
         let channel = self
             .connection

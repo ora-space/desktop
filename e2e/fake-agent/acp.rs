@@ -449,6 +449,10 @@ impl FakeAcpAgent {
 
         let prompt = prompt_text(&request.prompt);
         record_prompt(&session_id, &prompt);
+        if prompt.contains("[observe-model]") {
+            std::fs::write("observed-model.txt", &session.model)
+                .map_err(|error| AcpError::invalid_params(method, error))?;
+        }
         // A non-idempotent write with no corresponding session/update.
         if prompt.contains("[silent-write]") {
             let mut effects = OpenOptions::new()

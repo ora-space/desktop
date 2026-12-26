@@ -40,7 +40,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             reusable,
             saw_output,
             retry_blocks.is_some(),
-            self.load_restoration,
+            &self.load_restoration,
         );
         if retry_stale_load && !self.session_mcp.preserve_provider_identity() {
             ora_debug!(
@@ -132,7 +132,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // A disabled retry budget stops this input. Remember the explicit rejection
         // so a later, manually submitted input does not reuse the invalid session.
         self.load_restoration = if record_prompt.workflow && session_invalid {
-            LoadRestoration::RebuildRequired
+            LoadRestoration::RebuildRequired {
+                model: crate::model_config::current_model(&self.reported_config_options),
+            }
         } else {
             LoadRestoration::NotRestored
         };

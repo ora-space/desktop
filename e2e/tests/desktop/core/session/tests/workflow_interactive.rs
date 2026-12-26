@@ -603,7 +603,7 @@ fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
                 ))],
                 record_prompt: None,
                 selected_skills: Vec::new(),
-                model: None,
+                model: Some("openai/gpt-5".to_owned()),
             })
             .await?;
         let mut failed = false;
@@ -640,7 +640,17 @@ fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
         assert!(calls.contains("session/load"));
         let prompts = std::fs::read_to_string(package_root.join("acp_prompts.jsonl"))?;
         assert_eq!(prompts.matches("[unknown-once]").count(), 1);
-        say(&backend, &session_id, "new user instruction").await?;
+        say(
+            &backend,
+            &session_id,
+            "new user instruction [observe-model]",
+        )
+        .await?;
+        assert_eq!(
+            std::fs::read_to_string(package_root.join("observed-model.txt"))?,
+            "openai/gpt-5",
+            "the next manual prompt should retain the model of the invalidated session"
+        );
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
         assert_eq!(calls.matches("session/new").count(), 2, "{calls}");
         assert_eq!(
