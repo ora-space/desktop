@@ -290,7 +290,7 @@ export function WorkspaceChatPane({
       onRetry={
         session !== undefined &&
         sessionId !== null &&
-        conversation?.isLoaded !== true &&
+        conversation?.errorSource === "load" &&
         conversation?.error != null
           ? () => {
               void chatStore

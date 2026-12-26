@@ -2492,6 +2492,7 @@ test("rolls back staged load updates when replay fails before completion", async
       lastTurnTokens: { status: "none" },
     },
     error: "load failed",
+    errorSource: "load",
   });
 });
 
@@ -2546,6 +2547,7 @@ test("adopts the agent's answer to a model selection over the requested value", 
       lastTurnTokens: { status: "none" },
     },
     error: null,
+    errorSource: undefined,
   });
 });
 
@@ -2588,6 +2590,7 @@ test("reports an unreachable model selection instead of silently keeping the old
       lastTurnTokens: { status: "none" },
     },
     error: "session is gone",
+    errorSource: "action",
   });
 });
 
@@ -2980,7 +2983,10 @@ test("tracks activeTurnId across live prompt and load follow streams and clears 
   );
   releaseLoad();
   await loading;
-  assert.equal(store.getState().conversations["ora-1"]?.activeTurnId, undefined);
+  assert.equal(
+    store.getState().conversations["ora-1"]?.activeTurnId,
+    undefined,
+  );
 
   const sending = store
     .getState()
@@ -2992,7 +2998,10 @@ test("tracks activeTurnId across live prompt and load follow streams and clears 
   );
   releasePrompt();
   await sending;
-  assert.equal(store.getState().conversations["ora-1"]?.activeTurnId, undefined);
+  assert.equal(
+    store.getState().conversations["ora-1"]?.activeTurnId,
+    undefined,
+  );
 });
 
 test("loadSessionConversation treats turn_started as a live boundary, not completion", async () => {

@@ -333,12 +333,13 @@ export function RunNodeSessionChat({
 
   const turns = conversation?.turns ?? [];
   const isResponding = conversation?.isResponding ?? false;
-  const loadFailed = (conversation?.error ?? null) !== null;
+  const hasError = (conversation?.error ?? null) !== null;
+  const loadFailed = hasError && conversation?.errorSource === "load";
   // The session id is persisted before the workflow-owned first prompt is recorded. Empty replay
   // attempts during that gap must remain one stable loading state; otherwise each retry briefly
   // exposes ChatView's empty-history state and makes the node session appear to flash.
   const isWaitingForFirstTurn =
-    status === "running" && turns.length === 0 && !loadFailed;
+    status === "running" && turns.length === 0 && !hasError;
   const lastTurn = turns.at(-1);
   const isStreaming = isResponding && (lastTurn?.items.length ?? 0) > 0;
   // Loading a running node follows the workflow-owned first turn. Keep the short
@@ -818,7 +819,7 @@ export function RunNodeSessionChat({
         isResponding={isResponding}
         isStreaming={isStreaming}
         isLoading={
-          !loadFailed &&
+          !hasError &&
           turns.length === 0 &&
           (conversation === undefined ||
             conversation.isLoading ||

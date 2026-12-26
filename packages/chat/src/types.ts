@@ -214,4 +214,6 @@ export interface SessionConversation {
   /** Volatile agent telemetry; intentionally absent from Ora's session history. */
   usage: SessionUsage;
   error: string | null;
+  /** Identifies whether reloading the transcript is an appropriate recovery action. */
+  errorSource?: "load" | "action" | undefined;
 }

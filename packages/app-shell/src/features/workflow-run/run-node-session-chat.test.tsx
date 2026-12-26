@@ -2009,14 +2009,37 @@ describe("RunNodeSessionChat", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("对话数据流同步中断，请点击重试重新加载。");
-    expect(alert).toHaveTextContent(
-      "这仅影响对话记录加载，后台节点已正常推进并处于当前状态。",
-    );
+    expect(alert).toHaveTextContent("对话记录加载失败不影响节点当前状态。");
 
     await userEvent.click(within(alert).getByRole("button", { name: "重试" }));
 
     expect(await screen.findByText("已恢复的首轮结果")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a failed follow-up visible without offering to reload the transcript", async () => {
+    const { chatStore, handlers } = renderDock("awaiting_input", false);
+    const load = vi.spyOn(handlers, "loadSession");
+    const error = new Error("发送追问失败");
+    vi.spyOn(handlers, "promptSession").mockReturnValue({
+      [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(error) }),
+    });
+
+    await act(async () => {
+      await expect(
+        chatStore.getState().sendMessage({
+          oraSessionId: sessionId,
+          text: "请继续分析",
+        }),
+      ).rejects.toThrow(error);
+    });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(error.message);
+    expect(alert).not.toHaveTextContent("对话记录加载失败不影响节点当前状态。");
+    expect(within(alert).queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.getByText("请继续分析")).toBeInTheDocument();
+    expect(load).not.toHaveBeenCalled();
   });
 
   it("automatically recovers from transient stream_queue_overflow with bounded retries", async () => {
