@@ -4,8 +4,14 @@ use ora_backend::{BackendError, ErrorClassification};
 use ora_contracts::{EmptyErrorParams, PublicError};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
+
+/// Initial per-stream credit window (in events) granted before the frontend sends its first ack.
+pub(crate) const INITIAL_STREAM_CREDITS: usize = 512;
+
+/// Upper bound on accumulated credits so a misbehaving caller cannot grow permits without bound.
+const MAX_STREAM_CREDITS: usize = 2048;
 
 /// Shares cancellation with the command, its startup work, and the eventual forwarding task.
 #[derive(Clone, Default)]
@@ -15,9 +21,15 @@ pub(crate) struct StreamRegistry {
 
 type CleanupReceipt = watch::Receiver<Option<Result<(), BackendError>>>;
 
+struct RegistrationEntry {
+    cancellation: CancellationToken,
+    completion: CleanupReceipt,
+    credits: Arc<Semaphore>,
+}
+
 #[derive(Default)]
 struct RegistryState {
-    registrations: Mutex<HashMap<String, (CancellationToken, CleanupReceipt)>>,
+    registrations: Mutex<HashMap<String, RegistrationEntry>>,
     shutdown: CancellationToken,
 }
 
@@ -25,6 +37,7 @@ struct RegistryState {
 pub(crate) struct StreamRegistration {
     cancellation: CancellationToken,
     completion: watch::Sender<Option<Result<(), BackendError>>>,
+    credits: Arc<Semaphore>,
 }
 
 impl StreamRegistry {
@@ -45,7 +58,7 @@ impl StreamRegistry {
         }
         if registrations
             .get(&id)
-            .is_some_and(|(_, result)| result.borrow().is_none())
+            .is_some_and(|entry| entry.completion.borrow().is_none())
         {
             // The id names a live registration, so the caller must retry under a fresh one; the
             // public code has to say that rather than claim the request itself was malformed.
@@ -58,14 +71,50 @@ impl StreamRegistry {
         let cancellation = self.inner.shutdown.child_token();
         // Keep a bounded receipt cache. Evicted and unknown ids cannot claim cleanup success.
         if registrations.len() >= 256 {
-            registrations.retain(|_, (_, result)| result.borrow().is_none());
+            registrations.retain(|_, entry| entry.completion.borrow().is_none());
         }
         let (completion, result) = watch::channel(None);
-        registrations.insert(id.clone(), (cancellation.clone(), result));
+        let credits = Arc::new(Semaphore::new(INITIAL_STREAM_CREDITS));
+        registrations.insert(
+            id.clone(),
+            RegistrationEntry {
+                cancellation: cancellation.clone(),
+                completion: result,
+                credits: credits.clone(),
+            },
+        );
         Ok(StreamRegistration {
             cancellation,
             completion,
+            credits,
         })
+    }
+
+    /// Replenishes consumer credits for a live stream so forwarding can resume sending events.
+    pub(crate) fn grant_credits(&self, id: &str, credits: u32) -> Result<(), BackendError> {
+        if credits == 0 {
+            return Ok(());
+        }
+        let registrations = self.inner.registrations.lock().map_err(|_poisoned| {
+            BackendError::internal(
+                "stream registry is unavailable",
+                std::io::Error::other("registry lock poisoned"),
+            )
+        })?;
+        // A late credit ack racing with natural stream completion or cancellation is harmless.
+        let Some(entry) = registrations.get(id) else {
+            return Ok(());
+        };
+        if entry.completion.borrow().is_some() {
+            return Ok(());
+        }
+        let available = entry.credits.available_permits();
+        let headroom = MAX_STREAM_CREDITS.saturating_sub(available);
+        let grant = (credits as usize).min(headroom);
+        if grant > 0 {
+            entry.credits.add_permits(grant);
+        }
+        Ok(())
     }
 
     /// Signals cancellation without releasing the id while older startup or forwarding still owns it.
@@ -77,8 +126,8 @@ impl StreamRegistry {
                 std::io::Error::other("registry lock poisoned"),
             )
         })?;
-        if let Some((cancellation, _)) = registrations.get(id) {
-            cancellation.cancel();
+        if let Some(entry) = registrations.get(id) {
+            entry.cancellation.cancel();
         }
         Ok(())
     }
@@ -93,14 +142,14 @@ impl StreamRegistry {
                     std::io::Error::other("poisoned"),
                 )
             })?;
-            let (cancellation, completion) = registrations.get(id).ok_or_else(|| {
+            let entry = registrations.get(id).ok_or_else(|| {
                 BackendError::internal(
                     "stream cleanup cannot be confirmed",
                     std::io::Error::other("unknown or expired stream id"),
                 )
             })?;
-            cancellation.cancel();
-            completion.clone()
+            entry.cancellation.cancel();
+            entry.completion.clone()
         };
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
@@ -136,6 +185,11 @@ impl StreamRegistration {
     /// Lets startup and forwarding observe the same cancellation, including application shutdown.
     pub(crate) fn cancellation(&self) -> &CancellationToken {
         &self.cancellation
+    }
+
+    /// Shares the per-stream credit semaphore between forwarding and frontend credit acks.
+    pub(crate) fn credits(&self) -> Arc<Semaphore> {
+        self.credits.clone()
     }
 }
 

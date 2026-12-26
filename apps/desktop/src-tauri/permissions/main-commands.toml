@@ -3,6 +3,7 @@
 identifier = "allow-main-commands"
 description = "Allows the trusted main Webview to invoke Ora application commands."
 commands.allow = [
+    "ack_contract_stream",
     "activate_plugin",
     "activate_workflow",
     "add_marketplace_source",

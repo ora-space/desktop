@@ -19,28 +19,129 @@ use serde::Serialize;
 use std::time::Duration;
 use tauri::ipc::Channel;
 
-/// Forwards ordered data/error/end frames and drops the backend stream on channel failure.
+/// Maximum number of ready events coalesced into one IPC batch frame.
+const MAX_BATCH_EVENTS: usize = 64;
+
+/// Abstracts an ordered backend event stream so forwarding can be tested in isolation.
+trait ContractEventSource<Event>: Send {
+    /// Receives the next ordered event or terminal error.
+    fn recv(
+        &mut self,
+    ) -> impl std::future::Future<Output = Option<Result<Event, BackendError>>> + Send;
+
+    /// Returns an already-buffered event without awaiting.
+    fn try_recv(&mut self) -> Option<Result<Event, BackendError>>;
+
+    /// Cancels the underlying source and waits for cleanup confirmation.
+    fn cancel_and_wait(
+        &mut self,
+    ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send;
+}
+
+impl<Event: Send + 'static> ContractEventSource<Event> for ora_backend::SessionEventStream<Event> {
+    fn recv(
+        &mut self,
+    ) -> impl std::future::Future<Output = Option<Result<Event, BackendError>>> + Send {
+        ora_backend::SessionEventStream::recv(self)
+    }
+
+    fn try_recv(&mut self) -> Option<Result<Event, BackendError>> {
+        ora_backend::SessionEventStream::try_recv(self)
+    }
+
+    fn cancel_and_wait(
+        &mut self,
+    ) -> impl std::future::Future<Output = Result<(), BackendError>> + Send {
+        ora_backend::SessionEventStream::cancel_and_wait(self)
+    }
+}
+
+/// Forwards ordered data/batch/error/end frames with credit-based backpressure.
 pub(crate) async fn forward_contract_stream<Event>(
-    mut stream: ora_backend::SessionEventStream<Event>,
+    stream: ora_backend::SessionEventStream<Event>,
     registration: StreamRegistration,
     on_event: Channel<serde_json::Value>,
     lifecycle: RequestLifecycle,
 ) where
     Event: Serialize + Send + 'static,
 {
+    forward_event_source(stream, registration, on_event, lifecycle).await;
+}
+
+/// Drives credit-gated batch forwarding for any ordered contract event source.
+async fn forward_event_source<Event, Source>(
+    mut stream: Source,
+    registration: StreamRegistration,
+    on_event: Channel<serde_json::Value>,
+    lifecycle: RequestLifecycle,
+) where
+    Event: Serialize + Send + 'static,
+    Source: ContractEventSource<Event>,
+{
     let cancellation = registration.cancellation().clone();
+    let credits = registration.credits();
     let outcome = loop {
-        tokio::select! {
+        // Wait for at least one consumer credit before pulling from the backend stream so
+        // backpressure propagates naturally into bounded Rust channels and replay workers.
+        let first_permit = tokio::select! {
             () = cancellation.cancelled() => break StreamEnd::Cancelled,
-            event = stream.recv() => match event {
-                Some(Ok(data)) => {
-                    if on_event.send(serde_json::json!({ "type": "data", "data": data })).is_err() {
-                        break StreamEnd::Cancelled;
-                    }
-                }
-                Some(Err(error)) => break StreamEnd::Failed(error),
-                None => break StreamEnd::Finished,
+            permit = credits.clone().acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => break StreamEnd::Cancelled,
             }
+        };
+        let first_event = tokio::select! {
+            () = cancellation.cancelled() => break StreamEnd::Cancelled,
+            event = stream.recv() => event,
+        };
+        let mut batch = match first_event {
+            Some(Ok(data)) => {
+                first_permit.forget();
+                vec![data]
+            }
+            Some(Err(error)) => {
+                drop(first_permit);
+                break StreamEnd::Failed(error);
+            }
+            None => {
+                drop(first_permit);
+                break StreamEnd::Finished;
+            }
+        };
+        // Greedily drain already-buffered events without adding latency to low-rate streams,
+        // while staying strictly within the remaining credit window.
+        let mut terminal = None;
+        while batch.len() < MAX_BATCH_EVENTS {
+            let Ok(permit) = credits.clone().try_acquire_owned() else {
+                break;
+            };
+            match stream.try_recv() {
+                Some(Ok(data)) => {
+                    permit.forget();
+                    batch.push(data);
+                }
+                Some(Err(error)) => {
+                    drop(permit);
+                    terminal = Some(StreamEnd::Failed(error));
+                    break;
+                }
+                None => {
+                    drop(permit);
+                    break;
+                }
+            }
+        }
+        let frame = if batch.len() == 1 {
+            let data = batch.pop().expect("single-item batch");
+            serde_json::json!({ "type": "data", "data": data })
+        } else {
+            serde_json::json!({ "type": "batch", "items": batch })
+        };
+        if on_event.send(frame).is_err() {
+            break StreamEnd::Cancelled;
+        }
+        if let Some(end) = terminal {
+            break end;
         }
     };
     let cleanup = stream.cancel_and_wait().await;
@@ -359,6 +460,310 @@ mod tests {
             assert_eq!(*frames.lock().unwrap(), vec![serde_json::json!({"type":"error", "error":{"code":"session_history_degraded", "params":{}, "requestId":request_id}})]);
             assert_eq!(registry.cancel_and_wait("both-failed").await.unwrap_err().public_error(), &ora_contracts::PublicError::AgentRuntimeUnavailable(ora_contracts::EmptyErrorParams {}));
         })
+        });
+    }
+
+    /// Channel-backed event source for testing credit backpressure and high-concurrency forwarding.
+    struct TestEventSource<Event> {
+        receiver: tokio::sync::mpsc::Receiver<Result<Event, ora_backend::BackendError>>,
+        producer: Option<tokio::task::JoinHandle<()>>,
+    }
+
+    impl<Event: Send + 'static> super::ContractEventSource<Event> for TestEventSource<Event> {
+        async fn recv(&mut self) -> Option<Result<Event, ora_backend::BackendError>> {
+            self.receiver.recv().await
+        }
+
+        fn try_recv(&mut self) -> Option<Result<Event, ora_backend::BackendError>> {
+            self.receiver.try_recv().ok()
+        }
+
+        async fn cancel_and_wait(&mut self) -> Result<(), ora_backend::BackendError> {
+            self.receiver.close();
+            if let Some(handle) = self.producer.take() {
+                let _ = handle.await;
+            }
+            Ok(())
+        }
+    }
+
+    /// Forwarding must pause strictly at the credit window, resume on grant, and batch ready items.
+    #[test]
+    fn credit_backpressure_pauses_at_window_and_resumes_on_grant() {
+        ora_logging::with_trace_logging(|| {
+            runtime().block_on(async {
+                let registry = StreamRegistry::default();
+                let id = "credit-window".to_string();
+                let registration = registry.register(id.clone()).unwrap();
+                let total_events = crate::stream_registry::INITIAL_STREAM_CREDITS + 300;
+                let (tx, rx) = tokio::sync::mpsc::channel(64);
+                let producer = tokio::spawn(async move {
+                    for index in 0..total_events {
+                        if tx.send(Ok(index)).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+                let stream = TestEventSource {
+                    receiver: rx,
+                    producer: Some(producer),
+                };
+                let received = Arc::new(Mutex::new(Vec::<usize>::new()));
+                let frame_count = Arc::new(AtomicUsize::new(0));
+                let ended = Arc::new(AtomicUsize::new(0));
+                let received_cb = received.clone();
+                let frames_cb = frame_count.clone();
+                let ended_cb = ended.clone();
+                let channel = Channel::new(move |body| {
+                    if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+                        frames_cb.fetch_add(1, Ordering::SeqCst);
+                        match value.get("type").and_then(serde_json::Value::as_str) {
+                            Some("data") => {
+                                let item = value["data"].as_u64().unwrap() as usize;
+                                received_cb.lock().unwrap().push(item);
+                            }
+                            Some("batch") => {
+                                for item in value["items"].as_array().unwrap() {
+                                    received_cb
+                                        .lock()
+                                        .unwrap()
+                                        .push(item.as_u64().unwrap() as usize);
+                                }
+                            }
+                            Some("end") => {
+                                ended_cb.fetch_add(1, Ordering::SeqCst);
+                            }
+                            other => panic!("unexpected frame type: {other:?}"),
+                        }
+                    }
+                    Ok(())
+                });
+
+                let forwarding = tokio::spawn(super::forward_event_source(
+                    stream,
+                    registration,
+                    channel,
+                    RequestLifecycle::start("credit_window", &UuidRequestIdGenerator),
+                ));
+
+                // Wait until the initial credit window is exhausted; forwarding must pause cleanly.
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while received.lock().unwrap().len()
+                        < crate::stream_registry::INITIAL_STREAM_CREDITS
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("initial window delivered");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                assert_eq!(
+                    received.lock().unwrap().len(),
+                    crate::stream_registry::INITIAL_STREAM_CREDITS
+                );
+                assert_eq!(ended.load(Ordering::SeqCst), 0);
+
+                // Replenish credits so the remaining events and terminal end frame drain completely.
+                registry.grant_credits(&id, 512).unwrap();
+                tokio::time::timeout(Duration::from_secs(5), forwarding)
+                    .await
+                    .expect("forwarding completes after credit grant")
+                    .unwrap();
+
+                let expected: Vec<usize> = (0..total_events).collect();
+                assert_eq!(*received.lock().unwrap(), expected);
+                assert_eq!(ended.load(Ordering::SeqCst), 1);
+                assert!(
+                    frame_count.load(Ordering::SeqCst) < total_events,
+                    "batching should emit fewer IPC frames than individual events"
+                );
+            })
+        });
+    }
+
+    /// Cancelling a stream paused at zero credits must unwind immediately without deadlocking.
+    #[test]
+    fn zero_credit_wait_cancels_immediately_without_deadlock() {
+        ora_logging::with_trace_logging(|| {
+            runtime().block_on(async {
+                let registry = StreamRegistry::default();
+                let id = "zero-credit-cancel".to_string();
+                let registration = registry.register(id.clone()).unwrap();
+                let (tx, rx) = tokio::sync::mpsc::channel(64);
+                let producer = tokio::spawn(async move {
+                    for index in 0..(crate::stream_registry::INITIAL_STREAM_CREDITS + 100) {
+                        if tx.send(Ok(index)).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+                let stream = TestEventSource {
+                    receiver: rx,
+                    producer: Some(producer),
+                };
+                let delivered = Arc::new(AtomicUsize::new(0));
+                let delivered_cb = delivered.clone();
+                let channel = Channel::new(move |body| {
+                    if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+                        match value.get("type").and_then(serde_json::Value::as_str) {
+                            Some("data") => {
+                                delivered_cb.fetch_add(1, Ordering::SeqCst);
+                            }
+                            Some("batch") => {
+                                delivered_cb.fetch_add(
+                                    value["items"].as_array().unwrap().len(),
+                                    Ordering::SeqCst,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(())
+                });
+                let forwarding = tokio::spawn(super::forward_event_source(
+                    stream,
+                    registration,
+                    channel,
+                    RequestLifecycle::start("zero_credit_cancel", &UuidRequestIdGenerator),
+                ));
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while delivered.load(Ordering::SeqCst)
+                        < crate::stream_registry::INITIAL_STREAM_CREDITS
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("reached zero credits");
+
+                tokio::time::timeout(Duration::from_secs(2), registry.cancel_and_wait(&id))
+                    .await
+                    .expect("cancel must not deadlock at zero credits")
+                    .unwrap();
+                tokio::time::timeout(Duration::from_secs(2), forwarding)
+                    .await
+                    .expect("forwarding task exits promptly")
+                    .unwrap();
+            })
+        });
+    }
+
+    /// High-concurrency stress test: 50 concurrent streams x 1,000 events with credit flow control.
+    #[test]
+    fn stress_fifty_concurrent_high_throughput_streams_preserve_order_and_backpressure() {
+        ora_logging::with_trace_logging(|| {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                const STREAM_COUNT: usize = 50;
+                const EVENTS_PER_STREAM: usize = 1_000;
+                let registry = StreamRegistry::default();
+                let mut handles = Vec::with_capacity(STREAM_COUNT);
+
+                for stream_idx in 0..STREAM_COUNT {
+                    let registry = registry.clone();
+                    handles.push(tokio::spawn(async move {
+                        let id = format!("stress-stream-{stream_idx}");
+                        let registration = registry.register(id.clone()).unwrap();
+                        let (tx, rx) = tokio::sync::mpsc::channel(64);
+                        let producer = tokio::spawn(async move {
+                            for seq in 0..EVENTS_PER_STREAM {
+                                if tx.send(Ok(seq)).await.is_err() {
+                                    return;
+                                }
+                            }
+                        });
+                        let stream = TestEventSource {
+                            receiver: rx,
+                            producer: Some(producer),
+                        };
+                        let received = Arc::new(Mutex::new(Vec::with_capacity(EVENTS_PER_STREAM)));
+                        let frames = Arc::new(AtomicUsize::new(0));
+                        let ended = Arc::new(AtomicUsize::new(0));
+                        let received_cb = received.clone();
+                        let frames_cb = frames.clone();
+                        let ended_cb = ended.clone();
+                        let ack_registry = registry.clone();
+                        let ack_id = id.clone();
+                        let unacked = Arc::new(AtomicUsize::new(0));
+                        let channel = Channel::new(move |body| {
+                            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                                let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+                                frames_cb.fetch_add(1, Ordering::SeqCst);
+                                let mut count = 0usize;
+                                match value.get("type").and_then(serde_json::Value::as_str) {
+                                    Some("data") => {
+                                        received_cb
+                                            .lock()
+                                            .unwrap()
+                                            .push(value["data"].as_u64().unwrap() as usize);
+                                        count = 1;
+                                    }
+                                    Some("batch") => {
+                                        let items = value["items"].as_array().unwrap();
+                                        let mut guard = received_cb.lock().unwrap();
+                                        for item in items {
+                                            guard.push(item.as_u64().unwrap() as usize);
+                                        }
+                                        count = items.len();
+                                    }
+                                    Some("end") => {
+                                        ended_cb.fetch_add(1, Ordering::SeqCst);
+                                    }
+                                    other => panic!("unexpected frame: {other:?}"),
+                                }
+                                if count > 0 {
+                                    let total_unacked =
+                                        unacked.fetch_add(count, Ordering::SeqCst) + count;
+                                    if total_unacked >= 128 {
+                                        let grant = unacked.swap(0, Ordering::SeqCst);
+                                        if grant > 0 {
+                                            ack_registry
+                                                .grant_credits(&ack_id, grant as u32)
+                                                .unwrap();
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(())
+                        });
+
+                        super::forward_event_source(
+                            stream,
+                            registration,
+                            channel,
+                            RequestLifecycle::start(
+                                format!("stress_{stream_idx}"),
+                                &UuidRequestIdGenerator,
+                            ),
+                        )
+                        .await;
+
+                        let expected: Vec<usize> = (0..EVENTS_PER_STREAM).collect();
+                        assert_eq!(*received.lock().unwrap(), expected);
+                        assert_eq!(ended.load(Ordering::SeqCst), 1);
+                        frames.load(Ordering::SeqCst)
+                    }));
+                }
+
+                let mut total_frames = 0usize;
+                for handle in handles {
+                    total_frames += tokio::time::timeout(Duration::from_secs(15), handle)
+                        .await
+                        .expect("concurrent stress stream completed in time")
+                        .unwrap();
+                }
+                // 50,000 events should be compressed substantially by batching.
+                assert!(
+                    total_frames < STREAM_COUNT * EVENTS_PER_STREAM / 2,
+                    "expected significant IPC frame batching, got {total_frames} frames"
+                );
+            });
         });
     }
 

@@ -7,9 +7,16 @@ document describes how Desktop runs them over Tauri and what a cancellation actu
 
 ## Stream lifecycle
 
-Streams use the shared `stream_contract` command, which forwards ordered `data`, `error` and `end`
-frames over a Tauri Channel. A private call id lets an `AbortSignal` cancel exactly that stream,
-while one separate request id correlates the whole stream for logging.
+Streams use the shared `stream_contract` command, which forwards ordered `data`, `batch`, `error`
+and `end` frames over a Tauri Channel. High-throughput bursts coalesce ready events into `batch`
+frames (up to 64 events per IPC message) without adding latency to low-rate streams.
+
+To prevent IPC queue overflow under heavy replays or concurrent workflows, each stream has a
+per-stream credit window (512 events initially). Forwarding pauses when credits reach zero, letting
+backpressure propagate naturally into bounded Rust channels and replay workers; the frontend
+replenishes credits via `ack_contract_stream` as events are consumed. Cancelling a paused stream
+wakes forwarding immediately without deadlocking. A private call id lets an `AbortSignal` cancel
+exactly that stream, while one separate request id correlates the whole stream for logging.
 
 The stream registry (`apps/desktop/src-tauri/src/stream_registry.rs`) claims the call id before
 domain startup and keeps it until the owning registration is dropped; cancellation signals the

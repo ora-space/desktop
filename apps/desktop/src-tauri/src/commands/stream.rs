@@ -182,6 +182,22 @@ pub async fn cancel_contract_stream(
     Ok(())
 }
 
+/// Replenishes consumer credits for a running contract stream to apply IPC backpressure.
+#[tauri::command]
+pub async fn ack_contract_stream(
+    state: State<'_, DesktopState>,
+    stream_call_id: String,
+    credits: u32,
+) -> Result<(), CommandError> {
+    let lifecycle = RequestLifecycle::start("ack_contract_stream", &UuidRequestIdGenerator);
+    state
+        .streams
+        .grant_credits(&stream_call_id, credits)
+        .map_err(|error| CommandError::from_backend_with_lifecycle(error, &lifecycle))?;
+    lifecycle.complete_success();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::stream_routes::StreamOperation;

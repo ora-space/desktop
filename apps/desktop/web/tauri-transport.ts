@@ -22,7 +22,24 @@ type TauriInvoke = <TResponse>(
 type ChannelLike<TEvent> = { onmessage: (event: TEvent) => void };
 type ChannelFactory = <TEvent>() => ChannelLike<TEvent>;
 
-const MAX_QUEUED_FRAMES = 256;
+type TauriStreamFrame<TEvent> =
+  ContractStreamFrame<TEvent> | { type: "batch"; items: TEvent[] };
+
+/**
+ * Safety ceiling on queued events if a producer ignores credit backpressure.
+ * Set well above the backend's 512-event credit window so normal credit-controlled
+ * streams never overflow while still bounding memory against runaway producers.
+ */
+const MAX_QUEUED_EVENTS = 4096;
+
+/** Replenish backend stream credits after this many events have been consumed. */
+const CREDIT_REFILL_THRESHOLD = 128;
+
+function frameEventCount<TEvent>(frame: TauriStreamFrame<TEvent>): number {
+  if (frame.type === "batch") return frame.items.length;
+  if (frame.type === "data") return 1;
+  return 0;
+}
 
 /** Creates the Desktop contracts transport backed by unary commands and Tauri IPC channels. */
 export function createTauriTransport(
@@ -106,18 +123,44 @@ async function* streamFromChannel<TEvent>(
       `Unknown stream operation ${request.operationName}`,
     );
   const streamCallId = crypto.randomUUID();
-  const channel = createChannel<ContractStreamFrame<TEvent>>();
-  const frames: ContractStreamFrame<TEvent>[] = [];
+  const channel = createChannel<TauriStreamFrame<TEvent>>();
+  // Head-pointer queue keeps dequeue amortized O(1) under high-throughput bursts.
+  const queue: TauriStreamFrame<TEvent>[] = [];
+  let head = 0;
+  let queuedEvents = 0;
+  let consumedEvents = 0;
   let overflowed = false;
   let wake: (() => void) | undefined;
+  const dequeue = (): TauriStreamFrame<TEvent> | undefined => {
+    if (head >= queue.length) return undefined;
+    const frame = queue[head]!;
+    head += 1;
+    if (head >= 64 && head * 2 >= queue.length) {
+      queue.splice(0, head);
+      head = 0;
+    }
+    return frame;
+  };
+  const ackConsumed = (count: number) => {
+    consumedEvents += count;
+    if (consumedEvents < CREDIT_REFILL_THRESHOLD) return;
+    const credits = consumedEvents;
+    consumedEvents = 0;
+    void invokeCommand<void>("ack_contract_stream", {
+      streamCallId,
+      credits,
+    }).catch(() => undefined);
+  };
   channel.onmessage = (frame) => {
-    if (frames.length >= MAX_QUEUED_FRAMES) {
+    const incoming = frameEventCount(frame);
+    if (incoming > 0 && queuedEvents + incoming > MAX_QUEUED_EVENTS) {
       overflowed = true;
       wake?.();
       wake = undefined;
       return;
     }
-    frames.push(frame);
+    queue.push(frame);
+    queuedEvents += incoming;
     wake?.();
     wake = undefined;
   };
@@ -147,18 +190,30 @@ async function* streamFromChannel<TEvent>(
           "contract stream consumer could not keep up with the backend",
         );
       }
-      const frame = frames.shift();
+      const frame = dequeue();
       if (frame === undefined) {
         await new Promise<void>((resolve) => {
           wake = resolve;
         });
         continue;
       }
-      if (frame.type === "data") yield frame.data;
-      if (frame.type === "error") {
+      if (frame.type === "data") {
+        queuedEvents = Math.max(0, queuedEvents - 1);
+        yield frame.data;
+        ackConsumed(1);
+      } else if (frame.type === "batch") {
+        queuedEvents = Math.max(0, queuedEvents - frame.items.length);
+        for (const item of frame.items) {
+          if (isSignalAborted(options?.signal))
+            throw abortError(options?.signal?.reason);
+          yield item;
+          ackConsumed(1);
+        }
+      } else if (frame.type === "error") {
         throw decodeRemoteError(frame.error);
+      } else if (frame.type === "end") {
+        return;
       }
-      if (frame.type === "end") return;
     }
   } catch (error) {
     if (
