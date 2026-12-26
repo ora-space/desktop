@@ -465,11 +465,7 @@ impl FakeAcpAgent {
         );
         // Provider-side cancellation has no preceding user cancel request.
         if prompt.contains("[provider-cancelled]") {
-            return Ok(AcpCallResult {
-                notifications: Vec::new(),
-                result: serde_json::to_value(PromptResponse::new(StopReason::Cancelled))
-                    .map_err(|error| AcpError::invalid_params(method, error))?,
-            });
+            return success(PromptResponse::new(StopReason::Cancelled));
         }
         let late_tool = prompt.contains("[late-child-tool]");
         let mut notifications = Vec::new();
