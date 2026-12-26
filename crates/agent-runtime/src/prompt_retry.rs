@@ -304,6 +304,14 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
         };
     }
     ora_warn!(session_id = %actor.session.id, retry = retry.retry, max_retries = retry.max_retries, "prompt inactive; re-sending prompt");
+    // The grant belongs only to the first physical send. Never add it to chat.
+    if let Some(grant) = request
+        .meta
+        .as_mut()
+        .and_then(|meta| meta.get_mut(crate::prompt::RECOVERY_KEY))
+    {
+        *grant = serde_json::Value::Bool(false);
+    }
     let outcome = actor.recorder.record_retry();
     let failed = matches!(outcome, super::RecordOutcome::JustFailed { .. });
     actor.settle_record(outcome);
