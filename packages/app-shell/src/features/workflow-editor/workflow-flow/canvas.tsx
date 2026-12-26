@@ -280,6 +280,7 @@ function WorkflowCanvasInner({
 }: WorkflowCanvasProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLDivElement>(null);
+  const [flowElement, setFlowElement] = useState<HTMLDivElement | null>(null);
   const inspectorOpen = inspectorAvailable && !inspectorCollapsed;
   const [interactionMode, setInteractionMode] =
     useState<CanvasInteractionMode>("pointer");
@@ -1068,6 +1069,7 @@ function WorkflowCanvasInner({
               <WorkflowEdgeHoverBridge>
                 {(edgeHover) => (
                   <ReactFlow
+                    ref={setFlowElement}
                     className="workflow-flow bg-muted/25"
                     data-workflow-graph=""
                     tabIndex={-1}
@@ -1153,7 +1155,10 @@ function WorkflowCanvasInner({
                       color="color-mix(in oklch, var(--foreground) 18%, transparent)"
                     />
                     <WorkflowAlignmentGuides guides={alignmentGuides} />
-                    <WorkflowFlowOverview nodeCount={nodes.length} />
+                    <WorkflowFlowOverview
+                      flowElement={flowElement}
+                      nodeCount={nodes.length}
+                    />
                   </ReactFlow>
                 )}
               </WorkflowEdgeHoverBridge>

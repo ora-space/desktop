@@ -1079,6 +1079,35 @@ describe("WorkflowEditor", () => {
     expect(select(overview).on("wheel.zoom")).toBeUndefined();
   });
 
+  it("zooms the active canvas from the minimap after switching workflows", async () => {
+    const { container } = renderEditor();
+    await screen.findByLabelText("工作流画布");
+
+    for (const name of ["发布准备检查", "代码审查工作流", "发布准备检查"]) {
+      const previous = container.querySelector(".react-flow__minimap-svg");
+      const label = (await screen.findAllByText(name)).find((element) =>
+        element.closest("button"),
+      );
+      await userEvent.click(label!.closest("button")!);
+      expect(await screen.findByDisplayValue(name)).toBeInTheDocument();
+      await waitFor(() => {
+        const overview = container.querySelector(".react-flow__minimap-svg");
+        expect(overview).not.toBeNull();
+        expect(overview).not.toBe(previous);
+        expect(select(overview!).on("wheel.zoom")).toBeTypeOf("function");
+      });
+
+      const transform = flowViewport()?.style.transform;
+      fireEvent.wheel(container.querySelector(".react-flow__minimap-svg")!, {
+        deltaY: -120,
+        clientX: 20,
+        clientY: 20,
+        cancelable: true,
+      });
+      expect(flowViewport()?.style.transform).not.toBe(transform);
+    }
+  });
+
   it("exposes canvas zoom controls and resets the React Flow viewport", async () => {
     const user = userEvent.setup();
     renderEditor();
