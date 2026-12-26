@@ -166,7 +166,7 @@ describe("RunTheaterActCard stage detail", () => {
   });
 
   it("keeps structured output verbatim in a monospace block", () => {
-    // A 64-bit id must survive display and copy untouched: the stage never parses JSON.
+    // The displayed and copied JSON must preserve integers beyond JavaScript's safe range.
     renderCard(AGENT_NODE, {
       status: "succeeded",
       output: { summary: '{"files":2,"id":9223372036854775807}' },
@@ -193,6 +193,28 @@ describe("RunTheaterActCard stage detail", () => {
     );
     expect(screen.queryByRole("group", { name: "指令" })).toBeNull();
     expect(screen.queryByText("指令")).toBeNull();
+  });
+
+  it("keeps a running draft out of the copyable output section", () => {
+    renderCard(AGENT_NODE, {
+      status: "running",
+      output: { summary: "尚未提交的草稿" },
+    });
+    expect(screen.queryByRole("group", { name: "输出" })).toBeNull();
+    expect(screen.queryByText("尚未提交的草稿")).toBeNull();
+  });
+
+  it("shows the pending placeholder for a running loop round with a draft", () => {
+    renderCard(
+      AGENT_NODE,
+      { status: "running", output: { summary: "尚未提交的草稿" } },
+      { showCompletedOutput: true },
+    );
+    expect(screen.getByText("输出")).toBeInTheDocument();
+    expect(
+      screen.getByText("尚未产生最终输出，可通过对话查看执行过程。"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("尚未提交的草稿")).toBeNull();
   });
 
   it("keeps the loop-round output placeholder when the round produced nothing", () => {

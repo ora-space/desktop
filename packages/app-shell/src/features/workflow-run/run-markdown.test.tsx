@@ -40,6 +40,18 @@ describe("RunMarkdown", () => {
     expect(screen.getByRole("list")).toHaveAttribute("start", "3");
   });
 
+  it("keeps the column alignment a table header requests", () => {
+    render(
+      <RunMarkdown text={"| 步骤 | 数量 |\n| --- | ---: |\n| 构建 | 12 |"} />,
+    );
+    expect(screen.getByRole("columnheader", { name: "数量" })).toHaveStyle({
+      textAlign: "right",
+    });
+    expect(screen.getByRole("cell", { name: "12" })).toHaveStyle({
+      textAlign: "right",
+    });
+  });
+
   it("renders GitHub tables as a table", () => {
     render(
       <RunMarkdown text={"| 步骤 | 状态 |\n| --- | --- |\n| 构建 | 通过 |"} />,

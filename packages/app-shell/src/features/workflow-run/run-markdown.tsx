@@ -72,13 +72,19 @@ const runMarkdownComponents: Components = {
       </table>
     </div>
   ),
-  td: ({ children }) => (
-    <td className="border-b border-border/40 px-2 py-1.5 align-top">
+  td: ({ children, style }) => (
+    <td
+      style={style}
+      className="border-b border-border/40 px-2 py-1.5 align-top"
+    >
       {children}
     </td>
   ),
-  th: ({ children }) => (
-    <th className="border-b border-border/70 px-2 py-1.5 font-medium text-muted-foreground">
+  th: ({ children, style }) => (
+    <th
+      style={style}
+      className="border-b border-border/70 px-2 py-1.5 font-medium text-muted-foreground"
+    >
       {children}
     </th>
   ),

@@ -291,7 +291,10 @@ export function RunTheaterActCard({
     data.kind !== "condition" &&
     data.kind !== "output" &&
     instruction.trim() !== "";
-  const outputSummary = state.output?.summary;
+  // Only a succeeded node has committed output; a running draft stays out of the copyable
+  // output section so it cannot be mistaken for the finished result.
+  const outputSummary =
+    state.status === "succeeded" ? state.output?.summary : undefined;
   const showsOutput =
     !compact &&
     data.kind !== "condition" &&
