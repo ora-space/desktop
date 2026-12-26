@@ -40,6 +40,8 @@ export interface ConversationNavigationResult {
   isAtTail: boolean;
   handleScroll: () => void;
   handleWheel: (deltaY: number) => void;
+  /** Records a key press that scrolls the viewport away from the tail (PageUp, ArrowUp, Home, Shift+Space). */
+  handleKeyDown: (key: string, shiftKey: boolean) => void;
   beginPointerScroll: () => void;
   endPointerScroll: () => void;
   navigateToAnchor: (anchorId: string) => void;
@@ -60,6 +62,10 @@ export function useConversationNavigation({
 }: ConversationNavigationOptions): ConversationNavigationResult {
   const followTailRef = useRef(true);
   const pointerScrollRef = useRef(false);
+  // Scroll events alone cannot tell a reader's keyboard scroll from the component's own tail
+  // correction, so the latest keyboard scroll direction is remembered until another gesture
+  // replaces it or the component writes the tail position itself.
+  const keyboardScrollRef = useRef(false);
   const pendingNavigationRef = useRef<{ scrollTop: number } | null>(null);
   const [isAtTail, setIsAtTail] = useState(true);
   const [navigation, setNavigation] = useState<{
@@ -80,6 +86,7 @@ export function useConversationNavigation({
 
   const pauseFollowing = useCallback(() => {
     cancelPendingNavigation();
+    keyboardScrollRef.current = false;
     followTailRef.current = false;
   }, [cancelPendingNavigation]);
 
@@ -110,8 +117,11 @@ export function useConversationNavigation({
       return;
     }
 
-    if (nextIsAtTail) followTailRef.current = true;
-    else if (pointerScrollRef.current) followTailRef.current = false;
+    if (nextIsAtTail) {
+      followTailRef.current = true;
+    } else if (pointerScrollRef.current || keyboardScrollRef.current) {
+      followTailRef.current = false;
+    }
     const nextAnchorId = findActiveAnchorId(element);
     setNavigation((current) =>
       current.activeAnchorId === nextAnchorId &&
@@ -124,13 +134,38 @@ export function useConversationNavigation({
   const handleWheel = useCallback(
     (deltaY: number) => {
       cancelPendingNavigation();
+      keyboardScrollRef.current = false;
       if (deltaY < 0) followTailRef.current = false;
+    },
+    [cancelPendingNavigation],
+  );
+
+  const handleKeyDown = useCallback(
+    (key: string, shiftKey: boolean) => {
+      // Browsers animate PageUp/PageDown over several frames, and the first frames of a page up
+      // can still sit inside the tail proximity. Keep the keyboard gesture recorded until the
+      // reader starts another gesture (wheel, pointer, or a downward key), so the intermediate
+      // near-tail frames cannot re-arm tail following mid-scroll.
+      const scrollsUp =
+        key === "PageUp" ||
+        key === "ArrowUp" ||
+        key === "Home" ||
+        (key === " " && shiftKey);
+      const scrollsDown =
+        key === "PageDown" ||
+        key === "ArrowDown" ||
+        key === "End" ||
+        (key === " " && !shiftKey);
+      if (!scrollsUp && !scrollsDown) return;
+      cancelPendingNavigation();
+      keyboardScrollRef.current = scrollsUp;
     },
     [cancelPendingNavigation],
   );
 
   const beginPointerScroll = useCallback(() => {
     cancelPendingNavigation();
+    keyboardScrollRef.current = false;
     pointerScrollRef.current = true;
   }, [cancelPendingNavigation]);
 
@@ -140,6 +175,7 @@ export function useConversationNavigation({
 
   useLayoutEffect(() => {
     followTailRef.current = true;
+    keyboardScrollRef.current = false;
     const element = scrollRef.current;
     if (!element) return;
     element.style.scrollBehavior = "auto";
@@ -159,7 +195,11 @@ export function useConversationNavigation({
     const observer = new ResizeObserver(() => {
       const element = scrollRef.current;
       if (!element) return;
-      if (followTailRef.current) element.scrollTop = element.scrollHeight;
+      if (followTailRef.current) {
+        // This write is ours, not a reader gesture that arrived late.
+        keyboardScrollRef.current = false;
+        element.scrollTop = element.scrollHeight;
+      }
       // A resize never fires a scroll event on its own, so the tail state the navigator renders
       // from has to be refreshed here as well.
       setIsAtTail(
@@ -185,6 +225,7 @@ export function useConversationNavigation({
         );
         if (!anchor) return false;
 
+        keyboardScrollRef.current = false;
         followTailRef.current = false;
         const top = Math.max(
           0,
@@ -218,6 +259,7 @@ export function useConversationNavigation({
     const element = scrollRef.current;
     if (!element) return;
     followTailRef.current = true;
+    keyboardScrollRef.current = false;
     pendingNavigationRef.current = { scrollTop: element.scrollHeight };
     setNavigation({ activeAnchorId: lastAnchorId, lastAnchorId });
     const behavior = window.matchMedia("(prefers-reduced-motion: reduce)")
@@ -234,6 +276,7 @@ export function useConversationNavigation({
     isAtTail,
     handleScroll,
     handleWheel,
+    handleKeyDown,
     beginPointerScroll,
     endPointerScroll,
     navigateToAnchor,

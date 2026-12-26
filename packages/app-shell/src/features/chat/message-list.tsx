@@ -324,6 +324,9 @@ export function MessageList({
                 ref={scrollRef}
                 onScroll={navigation.handleScroll}
                 onWheel={(event) => navigation.handleWheel(event.deltaY)}
+                onKeyDown={(event) =>
+                  navigation.handleKeyDown(event.key, event.shiftKey)
+                }
                 onPointerDown={navigation.beginPointerScroll}
                 onPointerUp={navigation.endPointerScroll}
                 onPointerCancel={navigation.endPointerScroll}

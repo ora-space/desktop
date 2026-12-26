@@ -4266,6 +4266,103 @@ describe("MessageList", () => {
     expect(list.scrollTop).toBe(120);
   });
 
+  it("pauses following after a keyboard page up and resumes after returning to the tail", () => {
+    const observers = new Map<Element, ResizeObserverCallback[]>();
+    class TestResizeObserver implements ResizeObserver {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+
+      observe(target: Element) {
+        observers.set(target, [
+          ...(observers.get(target) ?? []),
+          this.callback,
+        ]);
+      }
+
+      /** Every observer in this test lives for the whole render. */
+      unobserve() {}
+
+      /** Testing Library owns unmount cleanup after the assertion. */
+      disconnect() {}
+
+      /** This test drives the callbacks directly, so no queued records exist. */
+      takeRecords() {
+        return [];
+      }
+    }
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+    const resize = (target: Element) =>
+      act(() => {
+        for (const callback of observers.get(target) ?? []) {
+          callback([], {} as ResizeObserver);
+        }
+      });
+
+    renderWithI18n(
+      <MessageList
+        turns={[
+          turn(
+            "turn-1",
+            "hello",
+            100,
+            [assistantItem("assistant-1", "Mock", 200)],
+            "completed",
+          ),
+        ]}
+        userName="Eric"
+        isResponding={false}
+      />,
+    );
+    const list = screen.getByTestId("message-list");
+    const content = list.firstElementChild as HTMLElement;
+    Object.defineProperty(list, "scrollHeight", {
+      configurable: true,
+      value: 900,
+    });
+    Object.defineProperty(list, "clientHeight", {
+      configurable: true,
+      value: 400,
+    });
+    // The reader starts parked on the live tail.
+    list.scrollTop = 500;
+    fireEvent.scroll(list);
+
+    // No pointer or wheel gesture: the keyboard alone scrolls up. Browsers animate the page up,
+    // and an early frame can still sit inside the tail tolerance before the next ones leave it.
+    fireEvent.keyDown(list, { key: "PageUp" });
+    list.scrollTop = 490;
+    fireEvent.scroll(list);
+    list.scrollTop = 325;
+    fireEvent.scroll(list);
+
+    // The step bar then takes 30px from the viewport. A keyboard reader must stay where they
+    // are, exactly like the wheel/pointer reader covered above.
+    Object.defineProperty(list, "clientHeight", {
+      configurable: true,
+      value: 370,
+    });
+    resize(list);
+    expect(list.scrollTop).toBe(325);
+
+    // Returning to the bottom brings the live tail back into view and resumes following.
+    fireEvent.keyDown(list, { key: "End" });
+    list.scrollTop = 530;
+    fireEvent.scroll(list);
+    Object.defineProperty(list, "clientHeight", {
+      configurable: true,
+      value: 340,
+    });
+    resize(list);
+    expect(list.scrollTop).toBe(900);
+
+    // A reader still parked on the tail also keeps following when the viewport shrinks again.
+    Object.defineProperty(list, "scrollHeight", {
+      configurable: true,
+      value: 960,
+    });
+    resize(content);
+    expect(list.scrollTop).toBe(960);
+  });
+
   it("stops chasing the tail once the reader scrolls up mid-stream", () => {
     const view = renderWithI18n(
       <MessageList
