@@ -223,6 +223,8 @@ pub enum BeginNodeRetryResult {
     /// The row is not a waiting attempt any more (started, cancelled, failed, interrupted).
     NotWaiting,
     NotFound,
+    /// An unstarted wait cannot be decoded. Settle without retrying under the run gate.
+    InvalidWait(Option<Box<NodeFailure>>),
 }
 
 /// Persistence of automatic retries. Every method is one immediate transaction.
