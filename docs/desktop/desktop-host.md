@@ -266,6 +266,12 @@ plugin webviews get neither.
   token. The
   token is checked with `GET /api/v1/me` at startup and when the main window regains focus (at most
   once a minute).
+- **Shared entry**: the secure-store entry belongs to the OS user and the origin, so another local
+  client of the same server can sign in or out through it while Desktop runs. When the window
+  regains focus while signed out or `needsSignIn`, Desktop re-reads the entry (at most once a minute)
+  and adopts a token it finds, then checks it. Before deleting a rejected token, and before writing a
+  changed display name back, it re-reads the entry: if it holds another token by then, that token is
+  adopted and checked instead, and the entry is left as the other client wrote it.
 - **Back to the front**: a completed sign-in restores, shows and focuses the main window; when the
   system refuses to move it to the front (Windows foreground rules, some Wayland compositors), the
   window requests attention and its taskbar entry flashes.
