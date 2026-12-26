@@ -378,7 +378,9 @@ export function RunWorkflowDialog({
     activeAttempt.current?.abort();
     activeAttempt.current = null;
     setSubmitting(false);
+    setSeedKey(null);
     setName("");
+    setAllowAgentSwitch(true);
     setInjectLastFailure(true);
     setAttemptedSubmit(false);
     setError(null);

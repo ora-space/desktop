@@ -725,7 +725,7 @@ export const workflowRunTranslations = {
     "workflowRun.route.startup": "会话启动失败",
     "workflowRun.route.model": "原模型不可用",
     "workflowRun.route.unavailable": "没有可用组合",
-    "workflowRun.allowAgentSwitch": "允许工作流切换到其他已启用的 Agent",
+    "workflowRun.allowAgentSwitch": "本次运行允许切换到其他已启用的 Agent",
     "workflowRun.modelSwitched": "原模型不可用，已切换到 {{agent}} · {{model}}",
     "workflowRun.injectLastFailure": "节点重跑时把上次失败原因告诉智能体",
     "workflowRun.kickoffInput": "启动输入（可选）",
@@ -1666,7 +1666,8 @@ export const workflowRunTranslations = {
     "workflowRun.route.startup": "Session startup failed",
     "workflowRun.route.model": "Requested model unavailable",
     "workflowRun.route.unavailable": "No available combination",
-    "workflowRun.allowAgentSwitch": "Allow switching to other enabled agents",
+    "workflowRun.allowAgentSwitch":
+      "Allow switching to other enabled agents for this run",
     "workflowRun.modelSwitched":
       "Model unavailable. Switched to {{agent}} · {{model}}",
     "workflowRun.injectLastFailure":
