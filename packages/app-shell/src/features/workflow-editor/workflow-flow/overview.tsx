@@ -2,7 +2,7 @@ import { useStageMap } from "../workflow-stage-context";
 import { stageColor } from "../workflow-stages";
 import { memo } from "react";
 import { useTranslation } from "react-i18next";
-import { MiniMap, type Node } from "@xyflow/react";
+import { MiniMap, useStore, type Node } from "@xyflow/react";
 import type { WorkflowNodeData } from "@ora/workflow-mock";
 
 /** Resolves minimap node color without allocating a new callback on canvas renders. */
@@ -15,14 +15,21 @@ function workflowOverviewNodeColor(node: Node<WorkflowNodeData>): string {
 
 /** Shows an interactive graph overview when multiple nodes benefit from spatial navigation. */
 export const WorkflowFlowOverview = memo(function WorkflowFlowOverview({
+  flowElement,
   nodeCount,
 }: {
+  flowElement: HTMLDivElement | null;
   nodeCount: number;
 }) {
   const { t } = useTranslation();
   const stages = useStageMap();
 
-  if (nodeCount < 2) {
+  // The shared store can still contain the previous canvas's zoom controller
+  // during a workflow switch. Mount the overview only once this canvas owns it.
+  const initialized = useStore(
+    (state) => flowElement !== null && state.domNode === flowElement,
+  );
+  if (nodeCount < 2 || !initialized) {
     return null;
   }
 

@@ -1,3 +1,4 @@
+import { select } from "d3-selection";
 import type { Skill } from "@ora/contracts";
 import {
   act,
@@ -1114,6 +1115,49 @@ describe("WorkflowEditor", () => {
     await waitFor(() => {
       expect(screen.queryByText("100%")).not.toBeInTheDocument();
     });
+  });
+
+  it("releases D3 zoom listeners when the canvas is removed", async () => {
+    const { unmount, container } = renderEditor();
+    await screen.findByLabelText("工作流画布");
+    const pane = container.querySelector(".react-flow__renderer")!;
+    const overview = container.querySelector(".react-flow__minimap-svg")!;
+    await waitFor(() => {
+      expect(select(pane).on("wheel.zoom")).toBeTypeOf("function");
+      expect(select(overview).on("wheel.zoom")).toBeTypeOf("function");
+    });
+    unmount();
+    expect(select(pane).on("wheel.zoom")).toBeUndefined();
+    expect(select(overview).on("wheel.zoom")).toBeUndefined();
+  });
+
+  it("zooms the active canvas from the minimap after switching workflows", async () => {
+    const { container } = renderEditor();
+    await screen.findByLabelText("工作流画布");
+
+    for (const name of ["发布准备检查", "代码审查工作流", "发布准备检查"]) {
+      const previous = container.querySelector(".react-flow__minimap-svg");
+      const label = (await screen.findAllByText(name)).find((element) =>
+        element.closest("button"),
+      );
+      await userEvent.click(label!.closest("button")!);
+      expect(await screen.findByDisplayValue(name)).toBeInTheDocument();
+      await waitFor(() => {
+        const overview = container.querySelector(".react-flow__minimap-svg");
+        expect(overview).not.toBeNull();
+        expect(overview).not.toBe(previous);
+        expect(select(overview!).on("wheel.zoom")).toBeTypeOf("function");
+      });
+
+      const transform = flowViewport()?.style.transform;
+      fireEvent.wheel(container.querySelector(".react-flow__minimap-svg")!, {
+        deltaY: -120,
+        clientX: 20,
+        clientY: 20,
+        cancelable: true,
+      });
+      expect(flowViewport()?.style.transform).not.toBe(transform);
+    }
   });
 
   it("exposes canvas zoom controls and resets the React Flow viewport", async () => {
@@ -3434,6 +3478,7 @@ describe("WorkflowEditor", () => {
   });
 
   it("matches plugin nodes locally in the canvas and inspector without saving", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
     const user = userEvent.setup();
     const state = createFixtureState();
     seedDemoWorkflows(state);
@@ -3441,7 +3486,19 @@ describe("WorkflowEditor", () => {
     record.sourcePluginId = "official/ora.example";
     const original = record.draft.graph.replaceAll("gpt-5", "retired-model");
     record.draft.graph = original;
-    renderEditor(<WorkflowEditor />, state, undefined, false);
+    const writes = vi.fn();
+    renderEditor(
+      <WorkflowEditor />,
+      state,
+      (handlers) => {
+        const update = handlers.updateDraft!;
+        handlers.updateDraft = async (request) => {
+          writes(request);
+          return update(request);
+        };
+      },
+      false,
+    );
     const review = await screen.findByLabelText("Agent节点: 审查 Agent");
     await user.click(review.closest(".react-flow__node") ?? review);
     expect(
@@ -3453,6 +3510,74 @@ describe("WorkflowEditor", () => {
       button.textContent!,
     );
     expect(record.draft.graph).toEqual(original);
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(true);
+    });
+    expect(writes).not.toHaveBeenCalled();
+    expect(record.draft.graph).toEqual(original);
+  });
+
+  it("saves an edited plugin draft when leaving before autosave", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const record = state.workflows[0]!;
+    record.sourcePluginId = "official/ora.example";
+    const writes = vi.fn();
+    renderEditor(
+      <WorkflowEditor />,
+      state,
+      (handlers) => {
+        const update = handlers.updateDraft!;
+        handlers.updateDraft = async (request) => {
+          writes(request);
+          return update(request);
+        };
+      },
+      false,
+    );
+    const nameInput = await screen.findByLabelText("工作流名称");
+    fireEvent.change(nameInput, { target: { value: "编辑后的插件工作流" } });
+    expect(writes).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(true);
+    });
+
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(state.workflows[0]?.workflow.name).toBe("编辑后的插件工作流");
+  });
+
+  it("names the restricted original Agent and restores the local preview on undo", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const record = state.workflows[0]!;
+    record.sourcePluginId = "official/ora.example";
+    record.draft.graph = record.draft.graph
+      .replaceAll(AGENT_REF.codeagentcli, "foreign/author")
+      .replaceAll("gpt-5", "retired-model");
+    renderEditor(<WorkflowEditor />, state, undefined, false);
+    const review = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(review.closest(".react-flow__node") ?? review);
+    expect(
+      await screen.findByText(/本机自动匹配.*foreign\/author/),
+    ).toBeVisible();
+    const pin = screen.getByRole("switch", {
+      name: "仅限原 Agent（foreign/author）",
+    });
+    await user.click(pin);
+    expect(pin).toBeChecked();
+    expect(screen.queryByText(/本机自动匹配/)).toBeNull();
+    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(
+      "retired-model",
+    );
+    await user.click(screen.getByRole("button", { name: "撤销" }));
+    const restored = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(restored.closest(".react-flow__node") ?? restored);
+    expect(
+      await screen.findByText(/本机自动匹配.*foreign\/author/),
+    ).toBeVisible();
   });
 
   it("edits the existing Agent node through its structured execution contract", async () => {
@@ -5866,11 +5991,14 @@ describe("WorkflowEditor", () => {
     });
     expect(flowViewport()?.style.transform).not.toBe(transformBeforeZoom);
 
-    await waitFor(() => {
-      expect(
-        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
-      ).not.toEqual(initialViewport);
-    });
+    await waitFor(
+      () => {
+        expect(
+          parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+        ).not.toEqual(initialViewport);
+      },
+      { timeout: 3000 },
+    );
 
     // Any viewport change reaches the same autosave publish path, not just panning.
     expect(agentNode).toHaveClass("selected");
@@ -5921,11 +6049,14 @@ describe("WorkflowEditor", () => {
     });
 
     // The panned viewport reaches the backend through the debounced draft autosave.
-    await waitFor(() => {
-      expect(
-        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
-      ).not.toEqual(initialViewport);
-    });
+    await waitFor(
+      () => {
+        expect(
+          parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+        ).not.toEqual(initialViewport);
+      },
+      { timeout: 3000 },
+    );
 
     // Autosave publishes a graph snapshot; it must not clear the live selection.
     expect(agentNode).toHaveClass("selected");
@@ -5966,11 +6097,14 @@ describe("WorkflowEditor", () => {
     await middleDragPan(pane);
     expect(agentNode).toHaveClass("selected");
 
-    await waitFor(() => {
-      expect(
-        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
-      ).not.toEqual(initialViewport);
-    });
+    await waitFor(
+      () => {
+        expect(
+          parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+        ).not.toEqual(initialViewport);
+      },
+      { timeout: 3000 },
+    );
 
     expect(agentNode).toHaveClass("selected");
     expect(

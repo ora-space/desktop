@@ -503,6 +503,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.condition": "分支条件",
     "settings.workflow.field.aggregation": "聚合候选",
     "settings.workflow.field.instruction": "执行指令",
+    "settings.workflow.onlyOriginalAgent": "仅限原 Agent（{{agent}}）",
     "settings.workflow.onlyAgent": "仅限此 Agent",
     "settings.workflow.localModelPreview": "本机自动匹配 · 原配置 {{original}}",
     "settings.workflow.automaticModel": "自动 · 跟随运行者",
@@ -1309,6 +1310,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.condition": "Branch condition",
     "settings.workflow.field.aggregation": "Aggregation candidates",
     "settings.workflow.field.instruction": "Instructions",
+    "settings.workflow.onlyOriginalAgent":
+      "Only use the original agent ({{agent}})",
     "settings.workflow.onlyAgent": "Only use this agent",
     "settings.workflow.localModelPreview":
       "Matched locally · Original {{original}}",

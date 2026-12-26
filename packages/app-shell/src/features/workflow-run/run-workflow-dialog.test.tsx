@@ -1,3 +1,4 @@
+import { useSettingsStore } from "../../state/stores/settings-store";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -67,17 +68,23 @@ function renderDialog(
     runtime,
   );
   const onOpenChange = vi.fn();
-  render(
+  const dialog = (open: boolean) => (
     <Wrapper>
       <RunWorkflowDialog
-        open
+        open={open}
         workflow={{ id: "workflow-1", name: "Review" }}
         target={{ projectId: "project-1", workspaceId: "workspace-1" }}
         onOpenChange={onOpenChange}
       />
-    </Wrapper>,
+    </Wrapper>
   );
-  return { createWorkflowRun, onOpenChange, runtime };
+  const view = render(dialog(true));
+  return {
+    createWorkflowRun,
+    onOpenChange,
+    runtime,
+    show: (open: boolean) => view.rerender(dialog(open)),
+  };
 }
 
 describe("RunWorkflowDialog", () => {
@@ -85,6 +92,43 @@ describe("RunWorkflowDialog", () => {
     await appI18n.changeLanguage("zh-CN");
   });
 
+  it("uses the launch preference without opening settings and scopes the opt-out to this run", async () => {
+    const user = userEvent.setup();
+    const previous = useSettingsStore.getState().settings.agentCli;
+    const { createWorkflowRun, runtime, onOpenChange, show } = renderDialog();
+    try {
+      const checkbox = () =>
+        screen.getByRole("checkbox", {
+          name: appI18n.t("workflowRun.allowAgentSwitch"),
+        });
+      expect(checkbox()).toBeChecked();
+      const name = screen.getByDisplayValue("Review");
+      await user.clear(name);
+      await user.type(name, "Only for this launch");
+      await user.click(checkbox());
+      expect(checkbox()).not.toBeChecked();
+      useSettingsStore
+        .getState()
+        .updateSettings({ agentCli: "personal/example" });
+      await user.click(screen.getByRole("button", { name: "创建运行" }));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(createWorkflowRun).toHaveBeenCalledTimes(1);
+      expect(createWorkflowRun.mock.calls[0]?.[0]).toMatchObject({
+        name: "Only for this launch",
+        preferredAgent: "personal/example",
+        allowAgentSwitch: false,
+        snapshotId: "snap-1",
+      });
+      show(false);
+      show(true);
+      expect(checkbox()).toBeChecked();
+      expect(screen.getByDisplayValue("Review")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "创建运行" })).toBeEnabled();
+    } finally {
+      useSettingsStore.getState().updateSettings({ agentCli: previous });
+      runtime.dispose();
+    }
+  });
   it("submits injectLastFailure true by default", async () => {
     const user = userEvent.setup();
     const { createWorkflowRun, runtime } = renderDialog();

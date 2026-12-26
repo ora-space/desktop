@@ -1,4 +1,4 @@
-import { waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import "../../i18n/i18n-instance";
 import { AGENT_REF } from "../../test/agent-identity";
@@ -47,6 +47,8 @@ function surfaces() {
   queryClient.setDefaultOptions({ queries: { staleTime: 30_000 } });
   return {
     queryClient,
+    client,
+    discover,
     /** Whether each OpenCode discovery so far asked for commands. */
     asked: () =>
       discover.mock.calls
@@ -84,6 +86,54 @@ function surfaces() {
 }
 
 describe("the editor's model catalog and a chat's discovery", () => {
+  it("keeps the current catalog visible through a slow background refresh then replaces it", async () => {
+    const { client, queryClient, discover } = surfaces();
+    const { result, unmount, rerender } = renderHookWithClient(
+      useWorkflowAgentModels,
+      client,
+      queryClient,
+    );
+    const agent = AGENT_REF.opencode;
+    await waitFor(() =>
+      expect(result.current.modelsByCli.get(agent)?.length).toBeGreaterThan(0),
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    const before = result.current.modelsByCli.get(agent);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    discover.mockImplementationOnce(async () => {
+      await pending;
+      return {
+        models: [{ id: "replacement", displayName: "New", default: true }],
+      };
+    });
+    const calls = discover.mock.calls.length;
+    let done: Promise<unknown> | undefined;
+    try {
+      act(() => {
+        done = invalidateAgentModels(queryClient, agent);
+      });
+      await waitFor(() => expect(discover).toHaveBeenCalledTimes(calls + 1));
+      rerender();
+      expect(result.current.modelsByCli.get(agent)).toEqual(before);
+      expect(result.current.isLoading).toBe(false);
+      await act(async () => {
+        release();
+        await done;
+      });
+      await waitFor(() =>
+        expect(result.current.defaultIds?.get(agent)).toBe("replacement"),
+      );
+      expect(
+        result.current.modelsByCli.get(agent)?.map((m) => m.modelId),
+      ).toEqual(["replacement"]);
+    } finally {
+      release();
+      unmount();
+    }
+  });
   it("never lets a models-only answer hide the commands", async () => {
     const { editor, chat, asked } = surfaces();
 

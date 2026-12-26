@@ -154,6 +154,28 @@ function renderInspector(
   };
 }
 
+it("does not flash a retired model before the first routing event", () => {
+  renderInspector({ status: "running" }, { data: AGENT_DATA });
+  expect(screen.queryByText(/deepseek\/deepseek-v4-pro/)).toBeNull();
+});
+
+it("keeps an unbound request in the route details only", () => {
+  renderInspector(
+    {
+      status: "running",
+      executorRoute: {
+        requested: AGENT_DATA.agentConfig!.executor,
+        reason: "code",
+        skipped: [],
+      },
+    },
+    { data: AGENT_DATA },
+  );
+  const matches = screen.getAllByText(/deepseek\/deepseek-v4-pro/);
+  expect(matches).toHaveLength(1);
+  expect(matches[0]!.closest("details")).not.toBeNull();
+});
+
 describe("RunActInspector archived execution", () => {
   it("keeps a cancelled attempt readable and hides edit-and-resume only when archived", async () => {
     await appI18n.changeLanguage("en-US");
@@ -523,6 +545,29 @@ describe("RunActInspector frozen inactivity setting", () => {
 });
 
 describe("RunActInspector failure detail", () => {
+  it("explains recovery when automatic routing exhausted the catalog", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    renderInspector({
+      status: "failed",
+      executorRoute: {
+        requested: { agentCli: "@auto", modelId: "@auto" },
+        reason: "unavailable",
+        skipped: [],
+      },
+      errorMessage: "model @auto is not advertised by agent @auto",
+      errorDetail: {
+        kind: "workflow_model_not_found",
+        message: "unavailable",
+        sourceChain: [],
+        attempt: 1,
+        resumable: true,
+        injectsPreviousFailure: false,
+        recordedAt: 50,
+      },
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("安装或启用");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("@auto");
+  });
   it("renders the kind title, hint, and attempt line for a failed node", async () => {
     await appI18n.changeLanguage("zh-CN");
     renderInspector({

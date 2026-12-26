@@ -5771,6 +5771,64 @@ async fn marketplace_install_imports_workflow_documents() {
     );
 }
 
+/// Installing requires no local agent and must preserve the author preference.
+#[tokio::test]
+async fn marketplace_install_preserves_foreign_model_in_both_snapshots() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const IDENTIFIER: &str = "ora-space.cdase-workflow";
+    const PLUGIN_ID: &str = "official/ora-space.cdase-workflow";
+
+    let executor = serde_json::json!({"agentCli":"other/author","modelId":"retired"});
+    let mut doc: serde_json::Value = serde_json::from_str(WORKFLOW_DOCUMENT).expect("fixture");
+    doc["nodes"].as_array_mut().expect("fixture nodes").push(serde_json::json!({"id":"worker","type":"workflow","position":{"x":300,"y":0},"data":{"kind":"agent","title":"Review","agentConfig":{"executor":executor,"prompt":"review"}}}));
+    doc["edges"] = serde_json::json!([{"id":"start-review","source":"start","target":"worker","type":"workflow"}]);
+    let (artifact, sha) = build_workflow_artifact(
+        data_dir.path(),
+        IDENTIFIER,
+        "0.1.0",
+        &[("1.0.0.json", &doc.to_string())],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[(IDENTIFIER, workflow_listing(IDENTIFIER, "0.1.0", &sha))],
+    );
+    host.use_local_marketplace_release(PLUGIN_ID, artifact);
+
+    let installed = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PLUGIN_ID.to_owned(),
+        })
+        .await
+        .expect("install the workflow package from the marketplace");
+
+    assert_eq!(installed.outcome, InstallOutcome::Installed);
+    let workflows = crate::workflow::WorkflowApi::new(pool, SystemClock);
+    let listed = workflows
+        .list(ora_contracts::ListWorkflowsRequest {})
+        .expect("installed workflows");
+    let [item] = listed.workflows.as_slice() else {
+        panic!("missing installed workflow: {:?}", installed.workflows)
+    };
+    assert_eq!(item.source_plugin_id.as_deref(), Some(PLUGIN_ID));
+    assert_eq!(item.published_version.as_deref(), Some("1.0.0"));
+    let detail = workflows
+        .get(ora_contracts::GetWorkflowRequest {
+            workflow_id: item.id.clone(),
+        })
+        .expect("installed workflow");
+    for snapshot in [detail.draft, detail.published.expect("already published")] {
+        let graph: serde_json::Value = serde_json::from_str(&snapshot.graph).expect("stored graph");
+        assert_eq!(
+            graph["nodes"][1]["data"]["agentConfig"]["executor"],
+            executor
+        );
+    }
+}
+
 /// circus#1010 repro promoted to a regression: the local `.orax` import keeps refusing a second
 /// workflow of the same name, which is what makes a repeated import observable.
 ///

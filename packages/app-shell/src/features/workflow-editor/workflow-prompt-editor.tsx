@@ -345,7 +345,8 @@ export function WorkflowPromptEditor({
         onSubmit={() => undefined}
         onTextChange={(text) => {
           setCharacterCount(text.length);
-          onChange(text);
+          // Token decoration can emit an update while mounting the inspector.
+          if (text !== value) onChange(text);
         }}
         onQueryChange={(query) => {
           setSlashQuery(query.slashQuery);

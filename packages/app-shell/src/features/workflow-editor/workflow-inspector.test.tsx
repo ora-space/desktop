@@ -148,7 +148,7 @@ describe("WorkflowInspector layout", () => {
       </AppI18nProvider>,
     );
     const user = userEvent.setup();
-    await user.click(screen.getByRole("switch", { name: "仅限此 Agent" }));
+    await user.click(screen.getByRole("switch", { name: /仅限原 Agent/ }));
     expect(updates.at(-1)).toMatchObject({
       data: {
         agentConfig: {

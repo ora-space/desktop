@@ -4,6 +4,7 @@ import { StageNavigation } from "../workflow-stage-navigation";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,6 +12,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { select } from "d3-selection";
 import { useTranslation } from "react-i18next";
 import {
   applyNodeChanges,
@@ -235,6 +237,7 @@ function WorkflowCanvasInner({
   edges,
   initialViewport,
   temporarilyExpandedIterationIds: externalExpansion,
+  onViewportEdit,
   onNodesChange,
   onEdgesChange,
   onAddNode,
@@ -280,6 +283,7 @@ function WorkflowCanvasInner({
 }: WorkflowCanvasProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLDivElement>(null);
+  const [flowElement, setFlowElement] = useState<HTMLDivElement | null>(null);
   const inspectorOpen = inspectorAvailable && !inspectorCollapsed;
   const [interactionMode, setInteractionMode] =
     useState<CanvasInteractionMode>("pointer");
@@ -308,6 +312,16 @@ function WorkflowCanvasInner({
     getViewport,
   } = useReactFlow<WorkflowCanvasNode, Edge>();
   const store = useStoreApi();
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    return () => {
+      // React Flow 12.11.2 leaves D3's namespaced DOM listeners attached.
+      // A detached SVG overview can then retain the old canvas in WebView2.
+      canvas
+        ?.querySelectorAll(".react-flow__renderer, .react-flow__minimap-svg")
+        .forEach((element) => select(element).on(".zoom", null));
+    };
+  }, []);
   const stages = useStageMap();
   const [manualFolds, setManualFolds] = useState<{
     stage: string;
@@ -1106,11 +1120,13 @@ function WorkflowCanvasInner({
               <WorkflowEdgeHoverBridge>
                 {(edgeHover) => (
                   <ReactFlow
+                    ref={setFlowElement}
                     className="workflow-flow bg-muted/25"
                     data-workflow-graph=""
                     tabIndex={-1}
                     data-interaction-mode={interactionMode}
                     nodes={renderedNodes}
+                    onlyRenderVisibleElements={renderedNodes.length >= 80}
                     edges={canvasEdges}
                     nodeTypes={nodeTypes}
                     edgeTypes={edgeTypes}
@@ -1155,6 +1171,9 @@ function WorkflowCanvasInner({
                     selectionOnDrag={!readOnly && interactionMode === "pointer"}
                     selectNodesOnDrag={false}
                     isValidConnection={isValidConnection}
+                    onMoveEnd={(event) => {
+                      if (event && !readOnly) onViewportEdit?.();
+                    }}
                     onNodesChange={handleNodesChange}
                     onEdgesChange={onEdgesChange}
                     onBeforeDelete={onBeforeDelete}
@@ -1187,7 +1206,10 @@ function WorkflowCanvasInner({
                       color="color-mix(in oklch, var(--foreground) 18%, transparent)"
                     />
                     <WorkflowAlignmentGuides guides={alignmentGuides} />
-                    <WorkflowFlowOverview nodeCount={nodes.length} />
+                    <WorkflowFlowOverview
+                      flowElement={flowElement}
+                      nodeCount={nodes.length}
+                    />
                   </ReactFlow>
                 )}
               </WorkflowEdgeHoverBridge>

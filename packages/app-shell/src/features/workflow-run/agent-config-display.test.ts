@@ -48,6 +48,7 @@ describe("agent-config-display", () => {
         prompt: "梳理现状与风险。",
       },
     };
+    expect(resolveTheaterActDetail(data, AGENTS, null)).toBeUndefined();
     expect(resolveTheaterActDetail(data, AGENTS)).toBe(
       "OpenCode · deepseek/deepseek-v4-flash",
     );
@@ -127,7 +128,11 @@ describe("agent-config-display", () => {
       },
     };
     expect(resolveTheaterActDetail(data, AGENTS)).toBe("Terminal");
+    expect(resolveTheaterActDetail(data, AGENTS, null)).toBe("Terminal");
     expect(resolveTheaterActDetailKind(data)).toBe("tool");
+    expect(
+      resolveTheaterActDetail({ ...data, tool: "   " }, AGENTS, null),
+    ).toBe("contains source changes");
     expect(resolveTheaterActInstruction(data)).toBe("Find regressions.");
   });
 
