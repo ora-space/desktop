@@ -39,8 +39,29 @@ export function formatAgentExecutorLabel(
   return `${cliLabel} · ${modelLabel}`;
 }
 
+/** Which node field the Theater detail line reports, so the stage can name it. */
+export type TheaterActDetailKind = "tool" | "condition" | "executor";
+
+function trimmedField(value: unknown): string | undefined {
+  const trimmed = typeof value === "string" ? value.trim() : undefined;
+  return trimmed === undefined || trimmed === "" ? undefined : trimmed;
+}
+
 /**
- * Theater mono detail line: flat tool/condition first, else agent executor.
+ * Resolves which field carries the Theater detail line: flat tool or condition first, else the
+ * Agent executor. `resolveTheaterActDetail` reads the value through this one precedence.
+ */
+export function resolveTheaterActDetailKind(
+  data: WorkflowNodeData,
+): TheaterActDetailKind | undefined {
+  if (trimmedField(data.tool) !== undefined) return "tool";
+  if (trimmedField(data.condition) !== undefined) return "condition";
+  if (data.agentConfig != null) return "executor";
+  return undefined;
+}
+
+/**
+ * Theater detail value: flat tool/condition first, else agent executor.
  * Keeps the stage glance to one quiet line.
  */
 export function resolveTheaterActDetail(
@@ -48,14 +69,10 @@ export function resolveTheaterActDetail(
   agents: readonly AgentEntry[],
   effective?: WorkflowAgentConfig["executor"],
 ): string | undefined {
-  for (const candidate of [data.tool, data.condition]) {
-    const trimmed =
-      typeof candidate === "string" ? candidate.trim() : undefined;
-    if (trimmed !== undefined && trimmed !== "") {
-      return trimmed;
-    }
-  }
-  if (data.agentConfig != null) {
+  const kind = resolveTheaterActDetailKind(data);
+  if (kind === "tool") return trimmedField(data.tool);
+  if (kind === "condition") return trimmedField(data.condition);
+  if (kind === "executor" && data.agentConfig != null) {
     return formatAgentExecutorLabel(
       effective ?? data.agentConfig.executor,
       agents,

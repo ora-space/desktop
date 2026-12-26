@@ -343,6 +343,11 @@ export const workflowRunTranslations = {
     "workflowRun.theater.contextConditional": "条件分支 {{index}}/{{count}}",
     "workflowRun.theater.contextSequential": "串行阶段",
     "workflowRun.theater.instruction": "指令",
+    "workflowRun.theater.executor": "执行器",
+    "workflowRun.theater.tool": "工具",
+    "workflowRun.theater.condition": "条件",
+    "workflowRun.theater.timing": "时间",
+    "workflowRun.theater.duration": "用时",
     "workflowRun.theater.empty": "此运行没有可展示的节点。",
     "workflowRun.theater.parallelHint":
       "{{count}} 个节点并行 · 当前 {{index}}/{{count}}，可拖拽或点选切换",
@@ -1251,6 +1256,11 @@ export const workflowRunTranslations = {
       "Conditional branch {{index}}/{{count}}",
     "workflowRun.theater.contextSequential": "Sequential stage",
     "workflowRun.theater.instruction": "Instruction",
+    "workflowRun.theater.executor": "Executor",
+    "workflowRun.theater.tool": "Tool",
+    "workflowRun.theater.condition": "Condition",
+    "workflowRun.theater.timing": "Time",
+    "workflowRun.theater.duration": "Duration",
     "workflowRun.theater.empty": "This run has no nodes to show.",
     "workflowRun.theater.parallelHint":
       "{{count}} in parallel · {{index}}/{{count}} — drag or pick to switch",
