@@ -59,9 +59,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             match control {
                 SessionControl::QueueOverflow => {
                     end_report.record(PromptEndCause::Unknown);
-                    let _ = events.try_send(Err(session_event_overflow(
-                        "session event queue overflowed",
-                    )));
+                    let _ = end_report.send_terminal(
+                        &events,
+                        Err(session_event_overflow("session event queue overflowed")),
+                    );
                     self.isolate_channel(channel).await;
                     // A rebuild resend continues a recorded turn, which fails on Ora's side (D2).
                     if attempt.skip_record {
@@ -73,7 +74,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
                 SessionControl::ConnectionLost(error) => {
                     end_report.record(PromptEndCause::SessionCrashed);
-                    self.fail_prompt(&events, error);
+                    self.fail_prompt(&events, &end_report, error);
                     // The Agent was lost before the rebuild resend of a recorded turn (D2).
                     if attempt.skip_record {
                         let failure = crate::turn_failure::agent_unavailable_failure();
@@ -139,7 +140,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 Ok(prompt) => prompt,
                 Err(error) => {
                     end_report.record(PromptEndCause::Unknown);
-                    let _ = events.try_send(Err(error));
+                    let _ = end_report.send_terminal(&events, Err(error));
                     self.channel = Some(channel);
                     followers.finish(StopReason::Cancelled);
                     return;
@@ -190,7 +191,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 .is_some_and(|bytes| bytes > ora_history::BRANCH_TRANSCRIPT_MAX_BYTES)
         {
             end_report.record(PromptEndCause::Unknown);
-            let _ = events.try_send(Err(branch_transcript_too_large()));
+            let _ = end_report.send_terminal(&events, Err(branch_transcript_too_large()));
             self.channel = Some(channel);
             followers.finish(StopReason::Cancelled);
             return;
@@ -215,7 +216,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             // started: nothing is lost by refusing it, and running it would put
             // the conversation somewhere the record cannot follow.
             end_report.record(PromptEndCause::Unknown);
-            let _ = events.try_send(Err(history_degraded()));
+            let _ = end_report.send_terminal(&events, Err(history_degraded()));
             self.channel = Some(channel);
             followers.finish(StopReason::Cancelled);
             return;
@@ -239,7 +240,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 error.turn_failure().cloned(),
                 false,
             );
-            let _ = events.try_send(Err(error));
+            let _ = end_report.send_terminal(&events, Err(error));
             self.channel = Some(channel);
             followers.finish(StopReason::Cancelled);
             return;
@@ -288,7 +289,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     error.turn_failure().cloned(),
                     false,
                 );
-                let _ = events.try_send(Err(error));
+                let _ = end_report.send_terminal(&events, Err(error));
                 self.isolate_channel(channel).await;
                 followers.finish(StopReason::Cancelled);
                 return;
@@ -431,7 +432,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             saw_output,
                         );
                         followers.finish(StopReason::Cancelled);
-                        let _ = events.try_send(Err(error));
+                        let _ = end_report.send_terminal(&events, Err(error));
                         self.isolate_channel(channel).await;
                         return;
                     }
@@ -602,7 +603,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         saw_output,
                     );
                     followers.finish(StopReason::Cancelled);
-                    self.fail_prompt(&events, error);
+                    self.fail_prompt(&events, &end_report, error);
                     return;
                 }
                 ActiveInput::Control(SessionControl::QueueOverflow) => {

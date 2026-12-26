@@ -307,9 +307,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     fn fail_prompt(
         &mut self,
         events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
+        end_report: &crate::PromptEndReport,
         error: RuntimeError,
     ) {
-        let _ = events.try_send(Err(error));
+        let _ = end_report.send_terminal(events, Err(error));
         self.mark_stopped();
     }
 

@@ -105,7 +105,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         saw_output,
                     );
                     followers.finish(StopReason::Cancelled);
-                    let _ = events.try_send(Err(failure));
+                    let _ = end_report.send_terminal(&events, Err(failure));
                     return;
                 }
             }
@@ -142,7 +142,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         };
         let end = TurnChannelEnd::of(
             SessionAfterTurn::after(reusable, session_invalid),
-            TurnReceiver::from_send(&events.try_send(Err(failure))),
+            TurnReceiver::from_send(&end_report.send_terminal(&events, Err(failure))),
         );
         self.end_on_channel(channel, end).await;
     }
