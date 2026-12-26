@@ -61,7 +61,7 @@ pub(super) enum TicketAnswer {
 pub(super) struct DownloadReport {
     result: DownloadResult,
     bytes: u64,
-    /// From the start of the download to its last byte, excluding verification and storage.
+    /// From the start of the download through signature verification, excluding writing to disk.
     duration_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,

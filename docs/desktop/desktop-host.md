@@ -173,8 +173,8 @@ no installation id, and the public manifest has no ticket field, so they request
 - Such a manifest's package `url` points at the update server, which checks the ticket and redirects
   to a short-lived object-storage link; the updater follows the redirect as for any package. Without
   a valid ticket the server refuses the download.
-- With a ticket, Desktop downloads and then reports `result`, `bytes`, `durationMs` (the download
-  alone, without verification and storage) and, for a failure, an `error` word (`timeout`, `network`,
+- With a ticket, Desktop downloads and then reports `result`, `bytes`, `durationMs` (download and
+  signature verification time, excluding writing to disk) and, for a failure, an `error` word (`timeout`, `network`,
   `http_<status>`, `signature`) to `<tickets>/<ticket>/report`. The report is best effort and retried
   once. A download that is under way when its ticket expires still finishes and is reported. A
   reported ticket is spent: another download needs a new ticket.

@@ -68,7 +68,8 @@ Desktop application self-update orchestration around Tauri's signed updater plug
    verifies a package. When the manifest requires a ticket, it is requested only now, right before
    the download. Granted, the download runs — the package URL points at the update server, which
    checks the ticket and redirects to a short-lived object-storage link that the updater follows —
-   and its result, byte count and duration (download only) are reported to
+   and its result, byte count and duration (download and signature verification, excluding writing
+   to disk) are reported to
    `<tickets>/<ticket>/report`, retried once and otherwise dropped. A reported ticket is spent. Asked to wait, the check ends `Queued` with the retry time —
    the server's `retryAfter` stretched by 0.9–1.1 and kept within 30 seconds and 6 hours — and the
    timer's next due time becomes that retry time instead of the hourly interval, so no periodic

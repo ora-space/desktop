@@ -153,6 +153,9 @@ task package:desktop -- --tag v0.9.1 \
 - `--first-install-sql` embeds the file into `FIRST_INSTALL_SQL` in `crates/db/src/migration/schema.rs`
   for this build. Only a newly created database runs it, once.
 - `ORA_DEFAULT_CLOUD_SERVER` is the Cloud address a new installation starts with.
+- The update server's object-storage endpoint must use https. When downloads need a ticket, the
+  package URL redirects to a presigned object-storage link; Desktop refuses an https→http redirect,
+  and the Cloud server rejects a storage endpoint that is not https unless it is a loopback address.
 
 Both flags edit the working copy temporarily and are restored afterwards, also when the build fails,
 like the version. An installation built before it had `--update-endpoint` still asks GitHub; install

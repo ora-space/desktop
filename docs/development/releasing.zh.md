@@ -114,5 +114,6 @@ task package:desktop -- --tag v0.9.1 \
   `{{target}}`、`{{arch}}`、`{{current_version}}` 由更新器填写；`{{install_id}}` 由 Ora 在每次检查前换成本机编号（见 [Desktop 更新](../desktop/desktop-host.zh.md#desktop-更新)）。
 - `--first-install-sql` 在这次构建里把文件内容写进 `crates/db/src/migration/schema.rs` 的 `FIRST_INSTALL_SQL`。只有新建的数据库会执行它，且只执行一次。
 - `ORA_DEFAULT_CLOUD_SERVER` 是新安装默认连接的 Cloud 地址。
+- 更新 server 用的对象存储地址必须是 https。下载需要凭证时，包地址会重定向到对象存储的预签名链接；Desktop 拒绝从 https 重定向到 http，Cloud server 也拒绝非 https 的存储地址（本机回环地址除外）。
 
 两个参数和版本号一样只临时修改工作区，结束后还原，构建失败时也会还原。没有用 `--update-endpoint` 构建过的旧安装仍然去问 GitHub，要先手动装一次内部包，之后才会从 server 升级。
