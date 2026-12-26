@@ -156,8 +156,9 @@ export function AgentExecutionFields({
                 className="h-9 w-full min-w-0 shrink justify-between overflow-hidden px-3 font-normal"
                 disabled={
                   !allowAutomatic &&
-                  capabilities.agentModels.length === 0 &&
-                  !selectedCliLoading
+                  (automatic ||
+                    (capabilities.agentModels.length === 0 &&
+                      !selectedCliLoading))
                 }
                 aria-label={t("settings.workflow.field.agentModel")}
               />

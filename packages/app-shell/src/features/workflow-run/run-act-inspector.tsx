@@ -923,6 +923,7 @@ function RunActInspectorPanel({
               )}
             {state.status === "failed" &&
             data.kind === "agent" &&
+            (!state.executorRoute || state.effectiveExecutor) &&
             runId != null ? (
               <div className="space-y-2">
                 {state.aiDiagnosis != null ? (
