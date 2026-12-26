@@ -371,7 +371,10 @@ export function MessageList({
               className="mx-auto w-full max-w-[760px] px-3 pb-6 pt-5 sm:px-5 sm:pt-8"
               style={
                 windowed
-                  ? { height: virtualizer.getTotalSize(), position: "relative" }
+                  ? {
+                      height: `calc(${virtualizer.getTotalSize()}px + var(--spacing) * 6)`,
+                      position: "relative",
+                    }
                   : undefined
               }
             >

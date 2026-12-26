@@ -97,7 +97,7 @@ export function RunNodeStepBar({
           {summary}
         </p>
         {(secondary.length > 0 || primary !== undefined) && (
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
             {secondary.map((action) => (
               <Button
                 key={action.testId}
@@ -119,7 +119,8 @@ export function RunNodeStepBar({
                 data-testid={primary.testId}
                 disabled={primary.disabled}
                 aria-busy={primary.busy}
-                className="h-7 gap-1 px-2.5 text-xs"
+                className="h-7 max-w-full gap-1 px-2.5 text-xs"
+                title={primary.label}
                 onClick={primary.onClick}
               >
                 {primary.busy ? (
@@ -127,7 +128,7 @@ export function RunNodeStepBar({
                 ) : (
                   primary.icon
                 )}
-                {primary.label}
+                <span className="min-w-0 truncate">{primary.label}</span>
               </Button>
             )}
           </div>
