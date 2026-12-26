@@ -12,8 +12,8 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 - Admit a download through the update server's tickets when the fresh manifest carries
   `"download": {"ticket": true}`, report how the admitted download ended, and retry once after a
   server-requested wait.
-- Fill this installation's id (`~/.ora/install-id`, created on first need) into an endpoint's
-  `{{install_id}}` placeholder before each check.
+- Fill this installation's id (`~/.ora/install-id`, created on first need; deleting only that file
+  resets it) into an endpoint's `{{install_id}}` placeholder before each check.
 - Persist a downloaded package in the identity-addressed `~/.ora/cache/desktop-updates/v2/`
   store, recover it after a process restart, and drop it once the running build supersedes it.
 - Read the unsigned release notes a manifest may carry, apart from the check, so they are only ever
@@ -32,8 +32,14 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 
 ## Boundaries
 
-- The ticket endpoints sit at the origin of the first configured updater endpoint; an internal build
-  is packaged with exactly one.
+- The ticket resource sits beside the manifest resource of the first configured updater endpoint:
+  its query is dropped and its last path segment, which must be `latest`, becomes `tickets`; a
+  report goes to `<tickets>/<ticket>/report`. This keeps a server mounted under a path prefix
+  working. An endpoint whose path does not end in `/latest` fails the ticket step and so the check.
+  An internal build is packaged with exactly one endpoint. Ticket and report requests are routed by
+  the same proxy policy as the manifest request.
+- Public builds neither send an installation id (their endpoint has no placeholder, and the id is
+  never created) nor request tickets (the public manifest has no ticket field).
 - `UpdateService` is the only public entry point besides the Tauri commands for status, work
   impact and confirmation, install, and an on-demand check. `DesktopUpdateStatus` and
   `ManualUpdateReason` are the wire contract shared with
@@ -60,9 +66,10 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 3. A fresh manifest identity is matched against committed artifacts. Matching bytes are checked
    against their record and the fresh signature and reused; otherwise the plugin downloads and
    verifies a package. When the manifest requires a ticket, it is requested only now, right before
-   the download. Granted, the download runs and its result, byte count and duration (download
-   only) are reported to `<endpoint origin>/api/v2/desktop-updates/tickets/{ticket}/report`, retried
-   once and otherwise dropped. Asked to wait, the check ends `Queued` with the retry time —
+   the download. Granted, the download runs — the package URL points at the update server, which
+   checks the ticket and redirects to a short-lived object-storage link that the updater follows —
+   and its result, byte count and duration (download only) are reported to
+   `<tickets>/<ticket>/report`, retried once and otherwise dropped. A reported ticket is spent. Asked to wait, the check ends `Queued` with the retry time —
    the server's `retryAfter` stretched by 0.9–1.1 and kept within 30 seconds and 6 hours — and the
    service schedules one retry; a later check of any origin replaces it.
 4. A new package and record are prepared below `staging/` and the whole directory is renamed into
@@ -81,6 +88,9 @@ Desktop application self-update orchestration around Tauri's signed updater plug
   is running, so checks do not queue up behind a long download.
 - The timer counts a check as ended when its future ends, including when it is dropped, so a
   cancelled check never holds later ticks back. Failures do not shorten the interval.
+- Scheduled checks are at least 48 minutes apart. The exceptions are the first check after start,
+  the catch-up after waking, manual checks, and the one retry of a queued download; each of them
+  still restarts the interval when it ends.
 - Runtime status and installable data occupy one `RuntimeUpdateState`; `Ready` cannot exist without
   the matching installer handle, fresh manifest descriptor, and verified artifact reference.
 - A wait for a download slot is never "no update": it neither withdraws a ready package nor clears
@@ -100,9 +110,9 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 - `Failed` names the operation that failed: `check` for fetching, downloading, or verifying a
   release before it is offered, and `install` with the confirmed version for its last
   verification. The webview titles a failure from this field and keeps no history of its own.
-- A failed ticket request (transport, unexpected status or body) fails the check like a failed
-  manifest request; a `409` from a server that replaced the release meanwhile is treated as a wait
-  of about 30 seconds instead. A download that fails after admission is reported as failed with an
+- A failed ticket request (transport, any non-success status, or an unexpected body) fails the check
+  like a failed manifest request, including `409 version_not_active` from a server that replaced the
+  release meanwhile; the next scheduled check learns the new release. A download that fails after admission is reported as failed with an
   `error` word (`timeout`, `network`, `http_<status>`, `signature`) before the check fails.
 - A failed check is logged and surfaced as a failed `check` only when nothing installable in the
   current process still verifies. A persisted candidate is retained for a later reconciliation

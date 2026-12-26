@@ -144,34 +144,46 @@ server in the same second nor start downloading a new release together:
 | The computer wakes, or the network returns, after the next check fell due | 0 to 5 minutes later            |
 
 Each interval is drawn afresh, so computers that started together drift apart within a few rounds.
-The due time is kept in wall-clock time and compared every minute, because a monotonic timer may stop
-while Windows sleeps. A failed check does not shorten the interval: after a server outage every
-client returns at its own pace. A package that is already `Ready` keeps being checked hourly, to learn
-of a newer release.
+Scheduled checks are therefore at least 48 minutes apart, with four exceptions: the first check after
+start, the catch-up after waking, a manual check, and the one retry of a queued download (each still
+restarts the interval when it ends). The due time is kept in wall-clock time and compared every
+minute, because a monotonic timer may stop while Windows sleeps. A failed check does not shorten the
+interval: after a server outage every client returns at its own pace. A package that is already
+`Ready` keeps being checked hourly, to learn of a newer release.
 
 An internal update server may admit downloads, so that hundreds of clients do not saturate its
-storage at once:
+storage at once. Public builds do none of this: their endpoint has no `{{install_id}}`, so they send
+no installation id, and the public manifest has no ticket field, so they request no tickets.
 
 - An endpoint may contain `{{install_id}}`, which Desktop replaces with this installation's id before
   each check; the updater fills in `{{target}}`, `{{arch}}` and `{{current_version}}`. The id is a
-  random UUID created on first need in `~/.ora/install-id`. It is unrelated to any account, survives
-  reinstalling Desktop, and changes only when `~/.ora` is removed. Builds whose endpoint has no
-  placeholder never create it.
+  random UUID created on first need in `~/.ora/install-id`. It is unrelated to any account and
+  survives reinstalling Desktop; deleting that one file resets it, and the next check creates a new
+  one. Builds whose endpoint has no placeholder never create it.
 - A manifest with `"download": {"ticket": true}` makes Desktop ask for a ticket right before it would
-  download, never when it reuses a cached package: `POST /api/v2/desktop-updates/tickets` at the
-  endpoint's origin with the installation id, version and target. A manual check goes through the
-  same admission.
+  download, never when it reuses a cached package. The ticket resource sits beside the manifest
+  resource: the first configured endpoint without its query, with its last path segment `latest`
+  replaced by `tickets` (so `https://ora.example.com/api/v2/desktop-updates/latest?…` asks
+  `…/desktop-updates/tickets`, and a server under a path prefix works the same way). An endpoint whose
+  path does not end in `/latest` fails the ticket step, and with it the check. Desktop posts the
+  installation id, version and target. A manual check goes through the same admission. Ticket and
+  report requests use the same proxy policy as the manifest request.
+- Such a manifest's package `url` points at the update server, which checks the ticket and redirects
+  to a short-lived object-storage link; the updater follows the redirect as for any package. Without
+  a valid ticket the server refuses the download.
 - With a ticket, Desktop downloads and then reports `result`, `bytes`, `durationMs` (the download
   alone, without verification and storage) and, for a failure, an `error` word (`timeout`, `network`,
-  `http_<status>`, `signature`) to `/tickets/{ticket}/report`. The report is best effort and retried
-  once; a ticket that expired meanwhile is still downloaded and reported.
+  `http_<status>`, `signature`) to `<tickets>/<ticket>/report`. The report is best effort and retried
+  once. A download that is under way when its ticket expires still finishes and is reported. A
+  reported ticket is spent: another download needs a new ticket.
 - Asked to wait, Desktop publishes `Queued` with the time it asks again, and checks again after the
   server's `retryAfter` stretched by a random 0.9 to 1.1 and kept within 30 seconds and 6 hours. This
   is not "no update": a package that is already `Ready` stays `Ready` and installable meanwhile. The
-  settings sidebar says that the download starts by itself in about N minutes.
+  settings sidebar says that the queued release is retried in about N minutes; the queue keeps no
+  order, so the retry may be asked to wait again.
 - A ticket request that fails fails the check, which waits for the next scheduled one; Desktop never
-  downloads without the ticket. A `409` (the server replaced the release meanwhile) is a wait of
-  about 30 seconds, after which the next check learns the new release.
+  downloads without the ticket. This includes `409 version_not_active`, which the server answers when
+  it replaced the release meanwhile: the next scheduled check learns the new release.
 
 - A package already downloaded stays installable when a later check fails; `Failed` is reported only
   when nothing was installable. `Failed` names whether the check or the installation failed (with
