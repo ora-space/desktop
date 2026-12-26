@@ -474,7 +474,7 @@ fn restart_sweep_fails_in_flight_script_without_retry_but_resumes_scheduled_scri
                 )
                 .unwrap();
 
-            // Backdate `due_at` to the past so boot reconcile wakes it immediately.
+            // Backdate the waiting row and its deadline so boot reconcile wakes it immediately.
             let waiting = repo
                 .list_node_runs(&run_id)
                 .unwrap()
@@ -485,12 +485,14 @@ fn restart_sweep_fails_in_flight_script_without_retry_but_resumes_scheduled_scri
             let conn = open_db(&temp);
             let mut payload: Value =
                 serde_json::from_str(waiting.payload.as_deref().unwrap()).unwrap();
-            payload["retry_wait"]["scheduled_at"] = json!(1);
+            let scheduled_at = 1_i64;
+            payload["retry_wait"]["scheduled_at"] = json!(scheduled_at);
             payload["retry_wait"]["due_at"] =
-                json!(1 + payload["retry_wait"]["delay_ms"].as_i64().unwrap());
+                json!(scheduled_at + payload["retry_wait"]["delay_ms"].as_i64().unwrap());
             conn.execute(
-                "UPDATE workflow_node_runs SET payload = ?1 WHERE id = ?2",
-                rusqlite::params![payload.to_string(), waiting.id.as_ref()],
+                "UPDATE workflow_node_runs SET payload = ?1, created_at = ?2, updated_at = ?2
+                 WHERE id = ?3",
+                rusqlite::params![payload.to_string(), scheduled_at, waiting.id.as_ref()],
             )
             .unwrap();
 
@@ -1307,7 +1309,7 @@ fn restart_sweep_preserves_scheduled_script_retry_inside_while_loop() {
             )
             .unwrap();
 
-        // Backdate `due_at` so boot reconcile immediately wakes the scheduled retry inside the Loop.
+        // Backdate the waiting row and its deadline so boot reconcile wakes the Loop retry.
         let waiting = repo
             .list_node_runs(&run_id)
             .unwrap()
@@ -1317,12 +1319,14 @@ fn restart_sweep_preserves_scheduled_script_retry_inside_while_loop() {
         assert!(waiting.started_at.is_none());
         let conn = open_db(&temp);
         let mut payload: Value = serde_json::from_str(waiting.payload.as_deref().unwrap()).unwrap();
-        payload["retry_wait"]["scheduled_at"] = json!(1);
+        let scheduled_at = 1_i64;
+        payload["retry_wait"]["scheduled_at"] = json!(scheduled_at);
         payload["retry_wait"]["due_at"] =
-            json!(1 + payload["retry_wait"]["delay_ms"].as_i64().unwrap());
+            json!(scheduled_at + payload["retry_wait"]["delay_ms"].as_i64().unwrap());
         conn.execute(
-            "UPDATE workflow_node_runs SET payload = ?1 WHERE id = ?2",
-            rusqlite::params![payload.to_string(), waiting.id.as_ref()],
+            "UPDATE workflow_node_runs SET payload = ?1, created_at = ?2, updated_at = ?2
+             WHERE id = ?3",
+            rusqlite::params![payload.to_string(), scheduled_at, waiting.id.as_ref()],
         )
         .unwrap();
 

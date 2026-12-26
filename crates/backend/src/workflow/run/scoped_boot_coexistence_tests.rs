@@ -275,16 +275,22 @@ fn scoped_parked_verdict_coexists_with_scheduled_script_retry_across_boot_sweep(
                 .expect("scheduled script retry");
             assert!(waiting_script.started_at.is_none());
 
-            // Backdate due_at so boot reconcile wakes the script retry immediately.
+            // Backdate the waiting row and its deadline so boot reconcile wakes it immediately.
             let conn = rusqlite::Connection::open(temp.path().join("repository.sqlite3")).unwrap();
             let mut wait_payload: Value =
                 serde_json::from_str(waiting_script.payload.as_deref().unwrap()).unwrap();
-            wait_payload["retry_wait"]["scheduled_at"] = json!(1);
+            let scheduled_at = 1_i64;
+            wait_payload["retry_wait"]["scheduled_at"] = json!(scheduled_at);
             wait_payload["retry_wait"]["due_at"] =
-                json!(1 + wait_payload["retry_wait"]["delay_ms"].as_i64().unwrap());
+                json!(scheduled_at + wait_payload["retry_wait"]["delay_ms"].as_i64().unwrap());
             conn.execute(
-                "UPDATE workflow_node_runs SET payload = ?1 WHERE id = ?2",
-                rusqlite::params![wait_payload.to_string(), waiting_script.id.as_ref()],
+                "UPDATE workflow_node_runs SET payload = ?1, created_at = ?2, updated_at = ?2
+                 WHERE id = ?3",
+                rusqlite::params![
+                    wait_payload.to_string(),
+                    scheduled_at,
+                    waiting_script.id.as_ref()
+                ],
             )
             .unwrap();
 
