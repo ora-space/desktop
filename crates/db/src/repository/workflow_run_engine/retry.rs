@@ -49,10 +49,10 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                 if crate::workflow_debug::attempt_fenced(&transaction, failed_node_run_id.as_ref())? {
                     return Ok(ScheduleNodeRetryResult::NotRunning);
                 }
-                let Some((run_id, node_id, node_type, status, scope_id, input, iteration, payload, run_status)) = transaction
+                let Some((run_id, node_id, node_type, status, scope_id, input, iteration, payload, run_status, bound)) = transaction
                     .query_row(
                         "SELECT nr.run_id, nr.node_id, nr.node_type, nr.status, nr.scope_id, nr.input,
-                                nr.iteration, nr.payload, wr.run_status
+                                nr.iteration, nr.payload, wr.run_status, nr.session_id IS NOT NULL
                          FROM workflow_node_runs nr
                          JOIN workflow_runs wr ON wr.id = nr.run_id
                          WHERE nr.id = ?1 AND nr.is_deleted = 0 AND wr.is_deleted = 0",
@@ -68,6 +68,7 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                                 row.get::<_, Option<u32>>(6)?,
                                 row.get::<_, Option<String>>(7)?,
                                 row.get::<_, i64>(8)?,
+                                row.get::<_, bool>(9)?,
                             ))
                         },
                     )
@@ -81,6 +82,7 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                 if WorkflowRunStatus::from_database_value(run_status)? != WorkflowRunStatus::Running {
                     return Ok(ScheduleNodeRetryResult::RunNotActive);
                 }
+                if node_type == "agent" && bound { return Ok(ScheduleNodeRetryResult::AlreadyBound); }
                 // The failed attempt keeps its full failure record and leaves the live set the
                 // same way a resume clears it, so attempt numbering and the previous-failure
                 // lookup treat both paths alike.
@@ -237,7 +239,7 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                     super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)?
                         .ok_or(crate::DatabaseError::IncompleteWorkflowRunContext)?;
                 transaction.commit()?;
-                Ok(BeginNodeRetryResult::Started(Box::new(started)))
+                Ok(BeginNodeRetryResult::Started(Box::new(started), wait))
             })
             .map_err(engine_repository_error_from_database)
     }

@@ -74,6 +74,86 @@ impl Default for AgentRetryPolicy {
 }
 
 impl AgentRetryPolicy {
+    /// Binding commits before the first possible prompt write. A missing event or a
+    /// confirmed cancellation cannot prove the provider did nothing after that point.
+    /// Recheck persisted waits on dispatch too, including ones created by older versions.
+    pub fn permits_agent_attempt(
+        &self,
+        repository: &impl super::ports::WorkflowRunEngineRepository,
+        row: &WorkflowNodeRun,
+    ) -> Result<bool, RepositoryError> {
+        if row.session_id.is_some() {
+            return Ok(false);
+        }
+        let Some(raw) = row.payload.as_deref() else {
+            return Ok(true);
+        };
+        let Ok(payload) = serde_json::from_str::<Map<String, Value>>(raw) else {
+            return Ok(false);
+        };
+        if payload.contains_key("effectiveExecutor") {
+            return Ok(false);
+        }
+        if !payload.contains_key(AUTO_RETRY_KEY) && !payload.contains_key(RETRY_CHAIN_KEY) {
+            return Ok(true);
+        }
+        let chain = retry_chain_from_payload(Some(raw));
+        // A user retry of a parked task retains rollback ancestry but starts a new budget.
+        // Only a durable task verdict can attest to this boundary.
+        let retries = if payload.contains_key(AUTO_RETRY_KEY) {
+            let Some(marker) = NodeAutoRetry::from_payload(Some(raw)) else {
+                return Ok(false);
+            };
+            if !self.enabled
+                || marker.retry == 0
+                || marker.retry > self.max_retries
+                || marker.retry > marker.max_retries
+            {
+                return Ok(false);
+            }
+            marker.retry as usize
+        } else {
+            0
+        };
+        if chain.is_empty() || retries > chain.len() {
+            return Ok(false);
+        }
+        let boundary = chain.len() - retries;
+        let history = repository.list_node_run_history_in_scope(&row.scope_id)?;
+        for (index, id) in chain.iter().enumerate() {
+            let Some(prior) = history.iter().find(|candidate| candidate.id.as_ref() == id) else {
+                return Ok(false);
+            };
+            let Some(previous) = prior
+                .payload
+                .as_deref()
+                .and_then(|p| serde_json::from_str::<Map<String, Value>>(p).ok())
+            else {
+                return Ok(false);
+            };
+            if prior.run_id != row.run_id
+                || prior.scope_id != row.scope_id
+                || prior.iteration != row.iteration
+                || prior.node_id != row.node_id
+                || prior.node_type != "agent"
+                || !prior.audit_fields.is_deleted
+                || prior.status != ora_domain::WorkflowNodeStatus::Failed
+                || (index >= boundary
+                    && (prior.session_id.is_some() || previous.contains_key("effectiveExecutor")))
+                || (index + 1 == boundary
+                    && super::task_verdict::BlockedTaskVerdict::from_payload(
+                        prior.payload.as_deref(),
+                    )
+                    .is_none())
+                || chain[..index].contains(id)
+                || retry_chain_from_payload(prior.payload.as_deref()) != chain[..index]
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The wait before retry number `retry` (1-based): `initial × 2^(retry-1)`, capped at
     /// [`MAX_RETRY_WAIT_SECONDS`].
     pub fn wait_seconds(&self, retry: u32) -> u64 {
@@ -202,6 +282,8 @@ pub struct NodeRetryToSchedule {
 pub enum ScheduleNodeRetryResult {
     /// The failed attempt is recorded and soft-deleted, and the waiting row is live.
     Scheduled,
+    /// Admission won a race with scheduling. Settle the original failure normally.
+    AlreadyBound,
     /// The run is no longer `Running`; nothing changed, so the failure takes the normal path.
     RunNotActive,
     /// The attempt is no longer `Running` (a late or duplicate callback); nothing changed.
@@ -213,7 +295,7 @@ pub enum ScheduleNodeRetryResult {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BeginNodeRetryResult {
     /// The wait elapsed: the row is now a started attempt and must be dispatched.
-    Started(Box<WorkflowNodeRun>),
+    Started(Box<WorkflowNodeRun>, NodeRetryWait),
     /// The wake came early (for example after a wall-clock change); wake again at `due_at`.
     NotDue {
         due_at: i64,

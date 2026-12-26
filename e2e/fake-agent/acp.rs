@@ -243,6 +243,15 @@ impl FakeAcpAgent {
         }
         if method == AGENT_METHOD_NAMES.session_new {
             let request: NewSessionRequest = parse_params(method, params)?;
+            // Exercise the scheduler before admission, without sending any user prompt.
+            if let Ok(count) = std::fs::read_to_string("fail_setup_count")
+                && let Ok(remaining) = count.parse::<usize>()
+                && remaining > 0
+            {
+                std::fs::write("fail_setup_count", (remaining - 1).to_string())
+                    .map_err(|error| AcpError::invalid_params(method, error))?;
+                return Err(AcpError::invalid_params(method, "planned setup refusal"));
+            }
             self.next_session_id += 1;
             let session_id = format!("fake-session-{}", self.next_session_id);
             // A test-only provider refusal after receiving the actual host MCP injection.
@@ -459,6 +468,16 @@ impl FakeAcpAgent {
 
         let prompt = prompt_text(&request.prompt);
         record_prompt(&session_id, &prompt);
+        // A non-idempotent write with no corresponding session/update.
+        if prompt.contains("[silent-write]") {
+            let mut effects = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open("silent-writes.txt")
+                .map_err(|error| AcpError::invalid_params(method, error))?;
+            writeln!(effects, "{session_id}")
+                .map_err(|error| AcpError::invalid_params(method, error))?;
+        }
         let late_tool = prompt.contains("[late-child-tool]");
         let mut notifications = Vec::new();
         if prompt.contains("[fake-empty-retry]") {
@@ -500,6 +519,12 @@ impl FakeAcpAgent {
         // alive for drop mode and produces no update or terminal end for silent mode.
         if let Some(delay) = prompt_delay(&prompt) {
             std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+        if prompt.contains("[unknown-once]") && planned_prompt_failure("[fail-times:1]").is_some() {
+            return Err(AcpError {
+                code: INTERNAL_ERROR_CODE,
+                message: "unknown session".into(),
+            });
         }
         if let Some(error) = planned_prompt_failure(&prompt) {
             return Err(error);

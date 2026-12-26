@@ -103,16 +103,16 @@ fn persist_failed_node_run_with_evidence(
     // `injects_previous_failure` must say what a later attempt will actually be told, and a run
     // created with `injectLastFailure` off tells it nothing. Payloads without the key (older
     // runs) inject, matching `WorkflowRunPayload`'s default.
-    let (iteration, scope_id, run_injects_failures): (Option<u32>, String, bool) = transaction
+    let (iteration, scope_id, run_injects_failures, bound_agent): (Option<u32>, String, bool, bool) = transaction
         .query_row(
             "SELECT node.iteration, node.scope_id,
                     json_type(CASE WHEN json_valid(run.payload) THEN run.payload END,
-                              '$.injectLastFailure') IS NOT 'false'
+                              '$.injectLastFailure') IS NOT 'false', node.node_type = 'agent' AND node.session_id IS NOT NULL
              FROM workflow_node_runs node
              LEFT JOIN workflow_runs run ON run.id = node.run_id
              WHERE node.id = ?1 AND node.is_deleted = 0",
             params![node_run_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
     let attempt = deleted_attempt_count(transaction, run_id, node_id, iteration, &scope_id)?
         .saturating_add(1);
@@ -137,7 +137,7 @@ fn persist_failed_node_run_with_evidence(
         injects_previous_failure: run_injects_failures
             && !preserve_evidence
             && (failure.kind.inject_into_prompt() || submitted_handoff),
-        auto_retryable: Some(failure.kind.auto_retry()),
+        auto_retryable: Some(!failure.replay_blocked && !bound_agent && failure.kind.auto_retry()),
         recorded_at: now,
     };
     let mut keys = vec![("error_detail", serde_json::to_value(detail)?)];

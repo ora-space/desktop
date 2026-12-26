@@ -55,9 +55,36 @@ fn exhaust(h: &Harness, node_id: &str, mut now: i64) -> (Vec<(u32, u32, u32, u32
     }
 }
 
-/// A waiting retry has no selected route; exhausting it makes the fallback runnable.
+/// Revalidate the whole budget even when the immediate predecessor looks safe.
 #[test]
-fn fail_branch_dispatches_fallback_only_after_exhausting_retry() {
+fn an_earlier_binding_blocks_a_wait_and_preserves_the_original_error() {
+    let h = Harness::start(&linear(retry(true, 3, 0)));
+    let first = h.running("a");
+    h.fail(&first.id, NodeFailureKind::Session, 1000);
+    let second = h.running("a");
+    h.wake(&second.id, 1000);
+    h.fail_with(
+        &second.id,
+        NodeFailure::new(NodeFailureKind::Session, "setup failed")
+            .with_source_chain(vec!["setup diagnostic".to_owned()]),
+        2000,
+    );
+    let waiting = h.running("a");
+    let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+    db.execute("UPDATE workflow_node_runs SET payload=json_set(payload,'$.effectiveExecutor',json('{}')) WHERE id=?1",[first.id.as_ref()]).unwrap();
+    h.wake(&waiting.id, 2000);
+    assert_eq!(h.run().status, WorkflowRunStatus::Failed);
+    let row = &h.rows_of("a")[0];
+    let payload: Value = serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+    assert_eq!(payload["error_detail"]["message"], "setup failed");
+    assert_eq!(
+        payload["error_detail"]["source_chain"],
+        json!(["setup diagnostic"])
+    );
+    assert_eq!(payload["error_detail"]["auto_retryable"], false);
+}
+
+fn retry_failure_branch() -> String {
     let mut graph: Value = serde_json::from_str(&linear(retry(true, 1, 10))).unwrap();
     graph["nodes"][1]["data"]["failureStrategy"] = json!("failBranch");
     let mut fallback = graph["nodes"][1].clone();
@@ -70,7 +97,31 @@ fn fail_branch_dispatches_fallback_only_after_exhausting_retry() {
     graph["edges"].as_array_mut().unwrap().push(json!({
         "source": "a", "target": "fallback", "sourceHandle": "fail",
     }));
-    let document = json!({"schemaVersion":3, "graph":graph}).to_string();
+    json!({"schemaVersion":3, "graph":graph}).to_string()
+}
+
+/// The retry timer must never turn corrupt ancestry into a fresh budget.
+#[test]
+fn a_missing_retry_marker_routes_the_saved_failure_without_sending() {
+    let h = Harness::start(&retry_failure_branch());
+    h.fail(&h.running("a").id, NodeFailureKind::Session, 1000);
+    let waiting = h.running("a");
+    let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE workflow_node_runs SET payload=json_remove(payload,'$.auto_retry') WHERE id=?1",
+        [waiting.id.as_ref()],
+    )
+    .unwrap();
+    h.wake(&waiting.id, 11000);
+    assert_eq!(h.dispatched("a").len(), 1);
+    assert_eq!(h.rows_of("a")[0].status, WorkflowNodeStatus::FailedHandled);
+    assert_eq!(h.dispatched("fallback").len(), 1);
+}
+
+/// A waiting retry has no selected route; exhausting it makes the fallback runnable.
+#[test]
+fn fail_branch_dispatches_fallback_only_after_exhausting_retry() {
+    let document = retry_failure_branch();
     let harness = Harness::start(&document);
     harness.fail(&harness.running("a").id, NodeFailureKind::Session, 1_000);
     let waiting = harness.running("a");
