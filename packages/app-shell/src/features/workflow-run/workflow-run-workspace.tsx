@@ -682,18 +682,19 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       const workflowId = run?.definitionId;
       const nodeId = error.payload.params.nodeId;
       const differentLocalSkill = recovery === "different-local-id";
-      const guidance =
-        recovery === "different-local-id"
-          ? t("workflowRun.resume.localSkillGuidance")
-          : recovery === "read-failed"
-          ? t("workflowRun.resume.localSkillReadFailedGuidance", {
-              name: error.payload.params.localSkillName,
-            })
-          : t("workflowRun.resume.localSkillReimportGuidance", {
-              name: error.payload.params.localSkillName,
-            });
+      const description =
+        recovery === "read-failed"
+          ? t("errors.workflow_local_skill_read_failed", error.payload.params)
+          : [
+              localizeContractError(error, t),
+              differentLocalSkill
+                ? t("workflowRun.resume.localSkillGuidance")
+                : t("workflowRun.resume.localSkillReimportGuidance", {
+                    name: error.payload.params.localSkillName,
+                  }),
+            ].join("\n");
       toast.error(title, {
-        description: [localizeContractError(error, t), guidance].join("\n"),
+        description,
         ...(workflowId === undefined || !differentLocalSkill
           ? {}
           : {

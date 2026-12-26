@@ -190,6 +190,17 @@ pub struct WorkflowSkillNotFoundParams {
     pub local_skill_name: Option<String>,
 }
 
+/// Names the node and the local Skill whose package could not be read.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct WorkflowLocalSkillReadFailedParams {
+    pub node_id: String,
+    /// Node label to show; equal to `node_id` when the node carries no title.
+    pub node_title: String,
+    pub local_skill_name: String,
+}
+
 /// Names the workflow node, ambiguous bare Skill reference, and matching catalog candidates.
 ///
 /// Raised when a workflow declares a bare Skill name matching multiple Skill catalog entries
@@ -570,6 +581,7 @@ pub enum PublicError {
     WorkflowRunValidation(EmptyErrorParams),
     WorkflowRunInputInvalid(WorkflowRunInputInvalidParams),
     WorkflowSkillNotFound(Box<WorkflowSkillNotFoundParams>),
+    WorkflowLocalSkillReadFailed(Box<WorkflowLocalSkillReadFailedParams>),
     WorkflowSkillAmbiguous(Box<WorkflowSkillAmbiguousParams>),
     WorkflowMcpNotFound(Box<WorkflowMcpNotFoundParams>),
     WorkflowScriptInterpreterNotFound(Box<WorkflowScriptInterpreterNotFoundParams>),
@@ -765,6 +777,7 @@ impl PublicError {
             Self::WorkflowRunValidation(_) => "workflow_run_validation",
             Self::WorkflowRunInputInvalid(_) => "workflow_run_input_invalid",
             Self::WorkflowSkillNotFound(_) => "workflow_skill_not_found",
+            Self::WorkflowLocalSkillReadFailed(_) => "workflow_local_skill_read_failed",
             Self::WorkflowSkillAmbiguous(_) => "workflow_skill_ambiguous",
             Self::WorkflowMcpNotFound(_) => "workflow_mcp_not_found",
             Self::WorkflowScriptInterpreterNotFound(_) => "workflow_script_interpreter_not_found",
@@ -835,6 +848,7 @@ pub(crate) fn export(config: &Config) -> Result<(), ExportError> {
     PluginConfigurationValidationParams::export_all(config)?;
     PluginPackageInvalidParams::export_all(config)?;
     MarketplaceArtifactRetrievalFieldInvalidParams::export_all(config)?;
+    WorkflowLocalSkillReadFailedParams::export_all(config)?;
     WorkflowSkillAmbiguousParams::export_all(config)?;
     PublicError::export_all(config)?;
     ContractError::export_all(config)?;
@@ -850,13 +864,14 @@ mod tests {
         PublicError, RecoveryGitUnsupportedParams, RequestId, SelectedSkillUnavailableParams,
         SessionMcpSetupFailedParams, SkillFolderConflictParams, TaskBaseBranchNotFoundParams,
         WorkflowDebugPatchInvalidParams, WorkflowDebugTargetRejectedParams,
-        WorkflowMcpNotFoundParams, WorkflowNodeCompletionBlocker,
-        WorkflowNodeCompletionBlockerKind, WorkflowNodeIncompleteParams,
-        WorkflowNodeOutputChangedParams, WorkflowNodeSignalChangedParams,
-        WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey, WorkflowRunInputInvalidParams,
-        WorkflowRunWorkflowDeletedParams, WorkflowScriptInterpreterNotFoundParams,
-        WorkflowSkillAmbiguousParams, WorkflowSkillNotFoundParams,
-        WorkflowSnapshotIncompatibleWithResumeParams, WorkspaceBusyParams, WorktreeHolder,
+        WorkflowLocalSkillReadFailedParams, WorkflowMcpNotFoundParams,
+        WorkflowNodeCompletionBlocker, WorkflowNodeCompletionBlockerKind,
+        WorkflowNodeIncompleteParams, WorkflowNodeOutputChangedParams,
+        WorkflowNodeSignalChangedParams, WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey,
+        WorkflowRunInputInvalidParams, WorkflowRunWorkflowDeletedParams,
+        WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
+        WorkflowSkillNotFoundParams, WorkflowSnapshotIncompatibleWithResumeParams,
+        WorkspaceBusyParams, WorktreeHolder,
     };
     use pretty_assertions::assert_eq;
     use serde_json::json;
@@ -1098,6 +1113,13 @@ mod tests {
                 skill_id: "code_review".to_string(),
                 local_skill_name: None,
             })),
+            PublicError::WorkflowLocalSkillReadFailed(Box::new(
+                WorkflowLocalSkillReadFailedParams {
+                    node_id: "review".to_string(),
+                    node_title: "Review".to_string(),
+                    local_skill_name: "code_review".to_string(),
+                },
+            )),
             PublicError::WorkflowSkillAmbiguous(Box::new(WorkflowSkillAmbiguousParams {
                 node_id: "review".to_string(),
                 node_title: "Review".to_string(),
@@ -1320,6 +1342,7 @@ mod tests {
                 | PublicError::WorkflowRunValidation(_)
                 | PublicError::WorkflowRunInputInvalid(_)
                 | PublicError::WorkflowSkillNotFound(_)
+                | PublicError::WorkflowLocalSkillReadFailed(_)
                 | PublicError::WorkflowSkillAmbiguous(_)
                 | PublicError::WorkflowMcpNotFound(_)
                 | PublicError::WorkflowScriptInterpreterNotFound(_)

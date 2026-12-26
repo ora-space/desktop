@@ -2288,7 +2288,11 @@ describe("WorkflowRunWorkspace", () => {
 
   it.each([
     {
-      scenario: "read-failed",
+      scenario: "backend-read-failed",
+      skills: [],
+    },
+    {
+      scenario: "catalog-unknown",
       skills: [
         {
           id: "old-local-uuid",
@@ -2343,13 +2347,24 @@ describe("WorkflowRunWorkspace", () => {
           throw new RemoteContractError(
             {
               requestId: "req-restart-skill",
-              code: "workflow_skill_not_found",
-              params: {
-                nodeId: "agent-1",
-                nodeTitle: "评审节点",
-                skillId: "old-local-uuid",
-                localSkillName: "review",
-              },
+              ...(scenario === "backend-read-failed"
+                ? {
+                    code: "workflow_local_skill_read_failed" as const,
+                    params: {
+                      nodeId: "agent-1",
+                      nodeTitle: "评审节点",
+                      localSkillName: "review",
+                    },
+                  }
+                : {
+                    code: "workflow_skill_not_found" as const,
+                    params: {
+                      nodeId: "agent-1",
+                      nodeTitle: "评审节点",
+                      skillId: "old-local-uuid",
+                      localSkillName: "review",
+                    },
+                  }),
             },
             "restartWorkflowRun",
           );
@@ -2390,28 +2405,31 @@ describe("WorkflowRunWorkspace", () => {
         await waitFor(() =>
           expect(
             errorToast.mock.calls.some(([title]) => title === "重新运行失败。"),
-          ).toBe(true)
+          ).toBe(true),
         );
 
         const call = errorToast.mock.calls.find(
           ([title]) => title === "重新运行失败。",
         )!;
         const options = call[1] as
-          | { description?: string; action?: unknown }
-          | undefined;
+          { description?: string; action?: unknown } | undefined;
         const description = options?.description ?? "";
-        expect(description).toContain("review（本地）");
         expect(description).not.toContain("old-local-uuid");
-        if (scenario === "read-failed") {
-          expect(description).toContain(
-            "同名本地 Skill「review」读取失败，请先恢复该 Skill 包的可读取状态后再重试。",
+        if (
+          scenario === "backend-read-failed" ||
+          scenario === "catalog-unknown"
+        ) {
+          expect(description).toBe(
+            "节点「评审节点」需要的本地 Skill「review」读取失败。请检查磁盘或权限，恢复读取后再重试。",
           );
-          expect(description).not.toContain("重新导入");
+          expect(description).not.toMatch(/重新导入|不可用|安装/);
         } else if (scenario === "different-local-id") {
+          expect(description).toContain("review（本地）");
           expect(description).toContain(
             "当前运行冻结了旧的本地 Skill 绑定；即使已重新导入同名本地 Skill 也不会自动切换。请在编辑器中更新该节点后启动新运行。",
           );
         } else {
+          expect(description).toContain("review（本地）");
           expect(description).toContain(
             "重新导入同名本地 Skill「review」后即可继续本次运行。",
           );

@@ -271,12 +271,7 @@ export function ResumeRunDialog({
         if (recovery === "read-failed") {
           setEditorNodeIds(null);
           setError(
-            [
-              localizeContractError(cause, t),
-              t("workflowRun.resume.localSkillReadFailedGuidance", {
-                name: cause.payload.params.localSkillName,
-              }),
-            ].join("\n"),
+            t("errors.workflow_local_skill_read_failed", cause.payload.params),
           );
           return;
         }

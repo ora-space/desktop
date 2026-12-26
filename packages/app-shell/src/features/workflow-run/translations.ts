@@ -45,6 +45,8 @@ export const workflowRunTranslations = {
     "errors.workflow_run_input_invalid":
       "启动变量 {{variable}} 的输入无效：{{reason}}",
     "workflowRun.localSkillName": "{{name}}（本地）",
+    "errors.workflow_local_skill_read_failed":
+      "节点「{{nodeTitle}}」需要的本地 Skill「{{localSkillName}}」读取失败。请检查磁盘或权限，恢复读取后再重试。",
     "errors.workflow_skill_not_found":
       "节点「{{nodeTitle}}」需要的技能 {{skillId}} 不可用，请安装或恢复该技能后重试。",
     "errors.workflow_skill_ambiguous":
@@ -711,8 +713,6 @@ export const workflowRunTranslations = {
       "当前运行冻结了旧的本地 Skill 绑定；即使已重新导入同名本地 Skill 也不会自动切换。请在编辑器中更新该节点后启动新运行。",
     "workflowRun.resume.localSkillReimportGuidance":
       "重新导入同名本地 Skill「{{name}}」后即可继续本次运行。",
-    "workflowRun.resume.localSkillReadFailedGuidance":
-      "同名本地 Skill「{{name}}」读取失败，请先恢复该 Skill 包的可读取状态后再重试。",
     "workflowRun.runRequiredName": "请填写运行名称。",
     "workflowRun.injectLastFailure": "节点重跑时把上次失败原因告诉智能体",
     "workflowRun.kickoffInput": "启动输入（可选）",
@@ -917,6 +917,8 @@ export const workflowRunTranslations = {
     "errors.workflow_run_input_invalid":
       "Invalid input for start variable '{{variable}}': {{reason}}",
     "workflowRun.localSkillName": "{{name}} (local)",
+    "errors.workflow_local_skill_read_failed":
+      'Could not read the local Skill "{{localSkillName}}" required by node "{{nodeTitle}}". Check the disk or permissions, then retry once the Skill is readable.',
     "errors.workflow_skill_not_found":
       "The skill {{skillId}} required by node '{{nodeTitle}}' is unavailable. Install or restore the skill, then retry.",
     "errors.workflow_skill_ambiguous":
@@ -1638,9 +1640,7 @@ export const workflowRunTranslations = {
     "workflowRun.resume.localSkillGuidance":
       "This run is frozen on the old local Skill binding, so re-importing a same-named local Skill does not switch it automatically. Update the node in the editor, then start a new run.",
     "workflowRun.resume.localSkillReimportGuidance":
-      "Re-import the same-named local Skill \"{{name}}\" to continue this run.",
-    "workflowRun.resume.localSkillReadFailedGuidance":
-      "The same-named local Skill \"{{name}}\" could not be read. Restore read access to its package, then retry.",
+      'Re-import the same-named local Skill "{{name}}" to continue this run.',
     "workflowRun.runRequiredName": "Enter a run name.",
     "workflowRun.injectLastFailure":
       "Tell the agent why the previous attempt failed when a step runs again",
