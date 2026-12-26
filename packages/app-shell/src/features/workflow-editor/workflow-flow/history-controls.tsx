@@ -36,7 +36,7 @@ function LucideUndo(props: SVGProps<SVGSVGElement>) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2"
+      strokeWidth="1.75"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -55,7 +55,7 @@ function LucideRedo(props: SVGProps<SVGSVGElement>) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2"
+      strokeWidth="1.75"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -76,7 +76,7 @@ function LucideListClock(props: SVGProps<SVGSVGElement>) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2"
+      strokeWidth="1.75"
       strokeLinecap="round"
       strokeLinejoin="round"
       className={`lucide lucide-list-clock-icon lucide-list-clock ${props.className ?? ""}`}
@@ -210,11 +210,12 @@ export function WorkflowHistoryControls({
   return (
     <div
       ref={historyRef}
-      className="pointer-events-auto relative flex items-center rounded-lg border border-border bg-background/95 p-1 shadow-sm backdrop-blur"
+      className="pointer-events-auto relative flex h-10 items-center gap-0.5 rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 p-1 shadow-[var(--wf-shadow-floating)] backdrop-blur-md"
     >
       <Button
         variant="ghost"
         size="icon-sm"
+        className="size-8 rounded-[var(--wf-radius-control)]"
         disabled={readOnly || !canUndo}
         aria-label={t("settings.workflow.undo")}
         title={t("settings.workflow.undo")}
@@ -225,6 +226,7 @@ export function WorkflowHistoryControls({
       <Button
         variant="ghost"
         size="icon-sm"
+        className="size-8 rounded-[var(--wf-radius-control)]"
         disabled={readOnly || !canRedo}
         aria-label={t("settings.workflow.redo")}
         title={t("settings.workflow.redo")}
@@ -232,10 +234,11 @@ export function WorkflowHistoryControls({
       >
         <LucideRedo className="size-4" />
       </Button>
-      <div className="mx-1 h-5 w-px bg-border" aria-hidden />
+      <div className="mx-0.5 h-5 w-px bg-border/70" aria-hidden />
       <Button
         variant={open ? "secondary" : "ghost"}
         size="icon-sm"
+        className="size-8 rounded-[var(--wf-radius-control)]"
         disabled={readOnly && past.length === 0 && future.length === 0}
         aria-label={t("settings.workflow.changeHistory")}
         title={t("settings.workflow.changeHistory")}
@@ -244,13 +247,13 @@ export function WorkflowHistoryControls({
         <LucideListClock className="size-4" />
       </Button>
       {open && (
-        <div className="absolute bottom-11 left-0 z-50 w-72 overflow-hidden rounded-xl border border-border bg-background shadow-xl">
-          <div className="border-b border-border px-3 py-2">
-            <h3 className="text-xs font-medium">
+        <div className="absolute bottom-12 left-0 z-50 w-76 overflow-hidden rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-popover text-popover-foreground shadow-[var(--wf-shadow-floating)]">
+          <div className="border-b border-border/70 px-3 py-2.5">
+            <h3 className="text-[12.5px] font-semibold">
               {t("settings.workflow.changeHistory")}
             </h3>
           </div>
-          <div className="max-h-72 overflow-y-auto p-1.5">
+          <div className="max-h-72 space-y-0.5 overflow-y-auto p-1.5">
             {rows.map((row) => {
               const current = row.direction === "current";
               const label = eventLabel(row.event, row.meta);
@@ -268,8 +271,10 @@ export function WorkflowHistoryControls({
                 <button
                   key={row.id}
                   type="button"
-                  className={`flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
-                    current ? "bg-muted font-medium" : "hover:bg-muted/70"
+                  className={`flex min-h-[30px] w-full items-center rounded-[var(--wf-radius-chip)] px-2.5 py-1.5 text-left text-[12px] transition-colors ${
+                    current
+                      ? "bg-[var(--wf-accent-soft)] font-medium text-foreground"
+                      : "hover:bg-accent hover:text-accent-foreground"
                   }`}
                   disabled={readOnly || current}
                   onClick={() => selectRow(row)}
@@ -280,7 +285,7 @@ export function WorkflowHistoryControls({
               );
             })}
           </div>
-          <div className="border-t border-border p-1.5">
+          <div className="border-t border-border/70 p-1.5">
             <Button
               variant="ghost"
               size="sm"
@@ -290,7 +295,7 @@ export function WorkflowHistoryControls({
             >
               {t("settings.workflow.historyClear")}
             </Button>
-            <p className="px-2 pb-1 pt-2 text-[10px] leading-4 text-muted-foreground">
+            <p className="px-2 pb-1 pt-1.5 text-[11px] leading-4 text-muted-foreground">
               {t("settings.workflow.historyHint")}
             </p>
           </div>

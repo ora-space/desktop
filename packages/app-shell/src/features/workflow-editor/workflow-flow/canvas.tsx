@@ -128,15 +128,15 @@ const DEFAULT_EDGE_OPTIONS = {
   ariaRole: "button",
   markerEnd: {
     type: MarkerType.ArrowClosed,
-    width: 28,
-    height: 28,
+    width: 18,
+    height: 18,
     markerUnits: "userSpaceOnUse",
-    color: "color-mix(in oklch, var(--foreground) 64%, transparent)",
+    color: "color-mix(in oklab, var(--foreground) 44%, transparent)",
   },
 } satisfies DefaultEdgeOptions;
 const CONNECTION_LINE_STYLE = {
-  stroke: "var(--ring)",
-  strokeWidth: 2,
+  stroke: "var(--wf-accent)",
+  strokeWidth: 2.25,
   strokeDasharray: "5 4",
 } satisfies CSSProperties;
 const WORKFLOW_ANNOTATION_WIDTH = 240;
@@ -1106,7 +1106,7 @@ function WorkflowCanvasInner({
               <WorkflowEdgeHoverBridge>
                 {(edgeHover) => (
                   <ReactFlow
-                    className="workflow-flow bg-muted/25"
+                    className="workflow-flow bg-[var(--wf-surface-canvas)]"
                     data-workflow-graph=""
                     tabIndex={-1}
                     data-interaction-mode={interactionMode}
@@ -1183,8 +1183,8 @@ function WorkflowCanvasInner({
                       id="workflow-dots"
                       variant={BackgroundVariant.Dots}
                       gap={20}
-                      size={1}
-                      color="color-mix(in oklch, var(--foreground) 18%, transparent)"
+                      size={1.25}
+                      color="color-mix(in oklab, var(--foreground) 14%, transparent)"
                     />
                     <WorkflowAlignmentGuides guides={alignmentGuides} />
                     <WorkflowFlowOverview nodeCount={nodes.length} />
@@ -1195,30 +1195,30 @@ function WorkflowCanvasInner({
           </WorkflowIterationActionsProvider>
         </WorkflowConnectionStateProvider>
 
-        {/* Version state remains top-right while viewport controls stay independently bottom-right. */}
-        <div className="pointer-events-none absolute inset-x-2 top-2 z-40 flex flex-col items-start gap-2">
-          <div className="flex w-full items-center gap-2">
-            {inspectorCollapsed && inspectorAvailable && (
-              <div className="pointer-events-auto">
-                <WorkflowCanvasInspectorRestore
-                  onExpandInspector={onExpandInspector}
-                />
-              </div>
-            )}
-            <div className="pointer-events-auto ml-auto flex min-w-0 shrink-0 items-center gap-2">
-              <WorkflowVersionHistory
-                versions={versionHistory}
-                previewedVersion={previewedVersion}
-                activeVersion={activeVersion}
-                draftUpdatedAt={draftUpdatedAt}
-                onPreviewVersion={onPreviewVersion}
-                onActivateVersion={onActivateVersion}
-                onPublishDraft={onPublishDraft}
-                onDeleteVersion={onDeleteVersion}
+        {/* Keep inspector restore, stage nav, and version history on one top strip clear of the minimap below. */}
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-40 flex items-center gap-2">
+          {inspectorCollapsed && inspectorAvailable && (
+            <div className="pointer-events-auto shrink-0">
+              <WorkflowCanvasInspectorRestore
+                onExpandInspector={onExpandInspector}
               />
             </div>
+          )}
+          <div className="min-w-0 flex-1">
+            <StageNavigation />
           </div>
-          <StageNavigation />
+          <div className="pointer-events-auto ml-auto flex min-w-0 shrink-0 items-center gap-2">
+            <WorkflowVersionHistory
+              versions={versionHistory}
+              previewedVersion={previewedVersion}
+              activeVersion={activeVersion}
+              draftUpdatedAt={draftUpdatedAt}
+              onPreviewVersion={onPreviewVersion}
+              onActivateVersion={onActivateVersion}
+              onPublishDraft={onPublishDraft}
+              onDeleteVersion={onDeleteVersion}
+            />
+          </div>
         </div>
         <WorkflowCanvasTools
           mode={interactionMode}
@@ -1324,8 +1324,9 @@ function WorkflowAlignmentGuides({ guides }: { guides: AlignmentGuide[] }) {
             y1={guide.orientation === "vertical" ? guide.start : guide.position}
             x2={guide.orientation === "vertical" ? guide.position : guide.end}
             y2={guide.orientation === "vertical" ? guide.end : guide.position}
-            stroke="var(--ring)"
+            stroke="var(--wf-accent)"
             strokeWidth={1}
+            strokeDasharray="3 3"
             vectorEffect="non-scaling-stroke"
           />
         ))}
