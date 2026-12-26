@@ -1,6 +1,14 @@
 // Pure translation data: safe to compose without importing feature implementation.
 export const workflowRunTranslations = {
   "zh-CN": {
+    "workflowRun.stage.empty": "无节点",
+    "workflowRun.stage.skipped": "已跳过",
+    "workflowRun.stage.unknown": "尚未确定",
+    "workflowRun.stage.settled": "已结算",
+    "workflowRun.stage.item": "项",
+    "workflowRun.stage.round": "轮",
+    "workflowRun.stage.root": "主图",
+    "workflowRun.stage.unstarted": "未开始",
     "workflowRun.loopExit.completed": "通过退出节点结束循环",
     "workflowRun.loopView.result": "循环结果",
     "workflowRun.loopView.overview": "本轮概览",
@@ -343,6 +351,11 @@ export const workflowRunTranslations = {
     "workflowRun.theater.contextConditional": "条件分支 {{index}}/{{count}}",
     "workflowRun.theater.contextSequential": "串行阶段",
     "workflowRun.theater.instruction": "指令",
+    "workflowRun.theater.executor": "执行器",
+    "workflowRun.theater.tool": "工具",
+    "workflowRun.theater.condition": "条件",
+    "workflowRun.theater.timing": "时间",
+    "workflowRun.theater.duration": "用时",
     "workflowRun.theater.empty": "此运行没有可展示的节点。",
     "workflowRun.theater.parallelHint":
       "{{count}} 个节点并行 · 当前 {{index}}/{{count}}，可拖拽或点选切换",
@@ -483,38 +496,23 @@ export const workflowRunTranslations = {
     "workflowRun.status.awaiting_input": "等待参与",
     "workflowRun.status.retry_waiting": "等待重试",
     "workflowRun.status.failed_handled": "失败已处理",
-    "workflowRun.completeNode.action": "完成当前节点",
-    "workflowRun.completeNode.disabledHint":
-      "请等待节点回复完成后再完成当前节点。",
-    "workflowRun.completeNode.blockedHint":
-      "本轮没有正常结束，请在步骤卡片里继续当前步骤或仍然完成。",
-    "workflowRun.completeNode.unconfirmedHint":
-      "首轮结果尚未确认，请在步骤卡片里继续当前步骤或确认完成。",
-    "workflowRun.completeNode.userStoppedHint":
-      "你已停止本轮，请在步骤卡片里继续当前步骤或仍然完成。",
-    "workflowRun.completeNode.abnormalHint":
-      "上一轮异常结束，请在步骤卡片里继续当前步骤或仍然完成。",
-    "workflowRun.stepCard.title": "当前步骤",
-    "workflowRun.stepCard.readyHint": "本轮已正常结束，可以完成当前步骤。",
+    "workflowRun.stepBar.ready": "本轮已完成，可以完成本步骤",
+    "workflowRun.stepBar.unconfirmed":
+      "首轮已结束，确认后进入下一步；也可直接在下方回复",
+    "workflowRun.stepBar.agentConfirmation": "智能体已标记完成，等待你的确认",
+    "workflowRun.stepBar.awaitingAgentSignal": "智能体还没标记完成",
+    "workflowRun.stepBar.provisional": "本轮仍在收尾，完成时会重新校验",
+    "workflowRun.stepBar.userStopped": "你已停止本轮",
+    "workflowRun.stepBar.abnormal": "上一轮异常结束",
+    "workflowRun.stepBar.blocked": "本轮未完成",
+    "workflowRun.stepBar.legacy": "本步骤还没有完成快照",
     "workflowRun.stepCard.readyAction": "完成并进入下一步：{{next}}",
     "workflowRun.stepCard.readyLastAction": "完成当前步骤",
     "workflowRun.stepCard.continueChat": "继续对话",
-    "workflowRun.stepCard.blockedTitle": "本轮未完成",
-    "workflowRun.stepCard.blockedHint":
-      "需要继续当前步骤，或显式采用当前产出。",
     "workflowRun.stepCard.unconfirmedTitle": "等待你的确认",
     "workflowRun.stepCard.unconfirmedReason": "首轮结果尚未确认",
     "workflowRun.stepCard.unconfirmedHint":
       "本次停靠来自 workflow 的首轮自动回合，不代表本步骤已完成。如果智能体在等你回答，请直接在下方回复；也可以继续当前步骤，或确认完成。",
-    "workflowRun.stepCard.agentConfirmationTitle": "等待你确认完成",
-    "workflowRun.stepCard.agentConfirmationReason": "智能体已上报本步骤完成",
-    "workflowRun.stepCard.agentConfirmationHint":
-      "确认后会采用当前产出并进入下一步。如果智能体还在等你回答，请直接在下方回复或继续当前步骤。",
-    "workflowRun.stepCard.agentSignalTitle": "等待智能体上报完成",
-    "workflowRun.stepCard.agentSignalReason":
-      "本步骤需要智能体的显式完成信号，当前回合还没有收到",
-    "workflowRun.stepCard.agentSignalHint":
-      "可以继续当前步骤；如果确认产出已经完整，也可以强制完成。",
     "workflowRun.stepCard.confirmAgentAction": "确认并完成",
     "workflowRun.stepCard.confirmInitialAction": "确认并完成：{{next}}",
     "workflowRun.stepCard.confirmInitialLastAction": "确认并完成",
@@ -596,9 +594,6 @@ export const workflowRunTranslations = {
       "请继续对话，暂时不要结束当前步骤。我需要补充信息后，再在工作流界面完成这一步。",
     "workflowRun.stepCard.continueUnconfirmedPrompt":
       "请继续当前步骤。首轮结果尚未确认：本轮自动回合已经结束，但还没有我的确认；如果还需要我提供信息，请直接问我。只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
-    "workflowRun.stepCard.legacyTitle": "本步骤还没有完成快照",
-    "workflowRun.stepCard.legacyHint":
-      "升级前停靠的节点没有记录本轮状态。完成后端会先读取会话历史再判定：本轮未正常结束时返回原因，需要继续或显式强制完成。",
     "workflowRun.stepCard.legacyAction": "完成当前步骤",
     "workflowRun.stepCard.blocker.turn_stopped": "已停止：本轮生成被中断。",
     "workflowRun.stepCard.blocker.turn_truncated": "被截断：本轮达到输出上限。",
@@ -880,9 +875,19 @@ export const workflowRunTranslations = {
     "workflowRun.retry.exhausted_other": "已自动重试 {{count}} 次，仍然失败",
     "workflowRun.retry.abandoned": "运行在等待自动重试时结束，这次重试没有开始",
     "workflowRun.retry.notStarted": "这次自动重试已安排，但没有开始",
+    "workflowRun.retry.bound":
+      "指令可能已发送，不再自动重试。续跑前请核对执行结果。",
     "workflowRun.retry.kindNotRetried": "这类失败不会自动重试",
   },
   "en-US": {
+    "workflowRun.stage.empty": "No nodes",
+    "workflowRun.stage.skipped": "Skipped",
+    "workflowRun.stage.unknown": "Undetermined",
+    "workflowRun.stage.settled": "Settled",
+    "workflowRun.stage.item": "Item",
+    "workflowRun.stage.round": "Round",
+    "workflowRun.stage.root": "Root",
+    "workflowRun.stage.unstarted": "Not started",
     "workflowRun.loopExit.completed": "Loop ended through an exit node",
     "workflowRun.loopView.result": "Loop results",
     "workflowRun.loopView.overview": "Round overview",
@@ -1253,6 +1258,11 @@ export const workflowRunTranslations = {
       "Conditional branch {{index}}/{{count}}",
     "workflowRun.theater.contextSequential": "Sequential stage",
     "workflowRun.theater.instruction": "Instruction",
+    "workflowRun.theater.executor": "Executor",
+    "workflowRun.theater.tool": "Tool",
+    "workflowRun.theater.condition": "Condition",
+    "workflowRun.theater.timing": "Time",
+    "workflowRun.theater.duration": "Duration",
     "workflowRun.theater.empty": "This run has no nodes to show.",
     "workflowRun.theater.parallelHint":
       "{{count}} in parallel · {{index}}/{{count}} — drag or pick to switch",
@@ -1404,43 +1414,28 @@ export const workflowRunTranslations = {
     "workflowRun.status.awaiting_input": "Awaiting input",
     "workflowRun.status.retry_waiting": "Waiting to retry",
     "workflowRun.status.failed_handled": "Failure handled",
-    "workflowRun.completeNode.action": "Complete current node",
-    "workflowRun.completeNode.disabledHint":
-      "Wait for the node to finish replying before completing it.",
-    "workflowRun.completeNode.blockedHint":
-      "This turn did not end normally. Continue it or complete it anyway from the step card.",
-    "workflowRun.completeNode.unconfirmedHint":
-      "The opening turn is not confirmed yet; continue the current step or confirm completion from the step card.",
-    "workflowRun.completeNode.userStoppedHint":
-      "You stopped this turn; continue the current step or complete it anyway from the step card.",
-    "workflowRun.completeNode.abnormalHint":
-      "The previous turn ended abnormally; continue the current step or complete it anyway from the step card.",
-    "workflowRun.stepCard.title": "Current step",
-    "workflowRun.stepCard.readyHint":
-      "This turn ended normally. You can complete it.",
+    "workflowRun.stepBar.ready":
+      "This turn is complete and this step can be finished",
+    "workflowRun.stepBar.unconfirmed":
+      "The opening turn ended; confirm to move on, or reply below",
+    "workflowRun.stepBar.agentConfirmation":
+      "The agent marked completion, waiting for you",
+    "workflowRun.stepBar.awaitingAgentSignal":
+      "The agent has not marked this step complete yet",
+    "workflowRun.stepBar.provisional":
+      "This turn is still settling; completing re-checks it",
+    "workflowRun.stepBar.userStopped": "You stopped this turn",
+    "workflowRun.stepBar.abnormal": "The previous turn ended abnormally",
+    "workflowRun.stepBar.blocked": "This turn is not complete",
+    "workflowRun.stepBar.legacy": "This step has no completion snapshot",
     "workflowRun.stepCard.readyAction": "Complete and continue to: {{next}}",
     "workflowRun.stepCard.readyLastAction": "Complete current step",
     "workflowRun.stepCard.continueChat": "Continue chatting",
-    "workflowRun.stepCard.blockedTitle": "This turn is not complete",
-    "workflowRun.stepCard.blockedHint":
-      "Continue this step, or explicitly accept the current output.",
     "workflowRun.stepCard.unconfirmedTitle": "Waiting for your confirmation",
     "workflowRun.stepCard.unconfirmedReason":
       "The opening turn is not confirmed yet",
     "workflowRun.stepCard.unconfirmedHint":
       "This park came from the workflow's opening turn, so the step is not complete yet. If the agent is waiting for your answer, reply below; you can also continue the current step or confirm completion.",
-    "workflowRun.stepCard.agentConfirmationTitle":
-      "Waiting for your confirmation",
-    "workflowRun.stepCard.agentConfirmationReason":
-      "The agent reported this step as complete",
-    "workflowRun.stepCard.agentConfirmationHint":
-      "Confirming adopts the current output and advances the workflow. If the agent is still waiting for your answer, reply below or continue the current step.",
-    "workflowRun.stepCard.agentSignalTitle":
-      "Waiting for the agent to report completion",
-    "workflowRun.stepCard.agentSignalReason":
-      "This step needs the agent's explicit completion signal, which this turn has not received",
-    "workflowRun.stepCard.agentSignalHint":
-      "Continue the current step, or complete anyway if the output is already complete.",
     "workflowRun.stepCard.confirmAgentAction": "Confirm and complete",
     "workflowRun.stepCard.confirmInitialAction":
       "Confirm and complete: {{next}}",
@@ -1531,9 +1526,6 @@ export const workflowRunTranslations = {
       "Please continue the conversation for now and do not finish this step. I will confirm completion in the workflow view after adding what is needed.",
     "workflowRun.stepCard.continueUnconfirmedPrompt":
       "Please continue the current step. The opening turn is not confirmed yet: it has ended, but I have not confirmed this step; if you still need information from me, ask for it directly. Only finish this step and do not run later nodes; tell me the result and I will confirm completion in the workflow view.",
-    "workflowRun.stepCard.legacyTitle": "This step has no completion snapshot",
-    "workflowRun.stepCard.legacyHint":
-      "A node parked before snapshots existed recorded nothing about its turn. Completing reads the session history and applies the same gate: an unfinished turn comes back with its reason unless you force the completion.",
     "workflowRun.stepCard.legacyAction": "Complete current step",
     "workflowRun.stepCard.blocker.turn_stopped":
       "Stopped: generation was interrupted.",
@@ -1848,6 +1840,8 @@ export const workflowRunTranslations = {
       "The run ended while this node was waiting to retry, so the retry never started",
     "workflowRun.retry.notStarted":
       "This automatic retry was scheduled but never started",
+    "workflowRun.retry.bound":
+      "The prompt may have been sent. Automatic retries stopped. Check the result before resuming.",
     "workflowRun.retry.kindNotRetried":
       "This kind of failure is not retried automatically",
   },

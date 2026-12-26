@@ -47,6 +47,10 @@ pub struct GetWorkflowRunResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub iteration_total_items: Option<BTreeMap<String, u32>>,
+    /// Settled foreach branches keyed by live condition node-run ID, absent on older hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub iteration_condition_decisions: Option<BTreeMap<String, String>>,
     /// Loop round identities; internal variable pools and branch decisions remain private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

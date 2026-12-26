@@ -3,6 +3,7 @@ import {
   formatAgentExecutorLabel,
   resolveAgentRetryDisplay,
   resolveTheaterActDetail,
+  resolveTheaterActDetailKind,
   resolveTheaterActInstruction,
 } from "./agent-config-display";
 import type {
@@ -127,7 +128,46 @@ describe("agent-config-display", () => {
       },
     };
     expect(resolveTheaterActDetail(data, AGENTS)).toBe("Terminal");
+    expect(resolveTheaterActDetail(data, AGENTS, null)).toBe("Terminal");
+    expect(resolveTheaterActDetailKind(data)).toBe("tool");
+    expect(
+      resolveTheaterActDetail({ ...data, tool: "   " }, AGENTS, null),
+    ).toBe("contains source changes");
     expect(resolveTheaterActInstruction(data)).toBe("Find regressions.");
+  });
+
+  it("names the field behind the detail line so the stage can label it", () => {
+    expect(
+      resolveTheaterActDetailKind({
+        kind: "agent",
+        title: "Review",
+        description: "",
+        condition: "contains source changes",
+      }),
+    ).toBe("condition");
+    expect(
+      resolveTheaterActDetailKind({
+        kind: "agent",
+        title: "Review",
+        description: "",
+        agentConfig: {
+          schemaVersion: 3,
+          executor: { agentCli: AGENT_REF.opencode, modelId: "m1" },
+          roleId: "reviewer",
+          skills: [],
+          mcps: [],
+          prompt: "prompt",
+        },
+      }),
+    ).toBe("executor");
+    expect(
+      resolveTheaterActDetailKind({
+        kind: "agent",
+        title: "Review",
+        description: "",
+        tool: "   ",
+      }),
+    ).toBeUndefined();
   });
 });
 

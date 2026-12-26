@@ -126,7 +126,7 @@ describe("Agent prompt inactivity settings", () => {
       expect(savedConfig()).toEqual({ ...before, promptInactivity: "wait" }),
     );
     expect(
-      screen.getByRole("switch", { name: "Retry on failure" }),
+      screen.getByRole("switch", { name: "Retry before sending" }),
     ).not.toBeChecked();
 
     await user.click(screen.getByRole("button", { name: "Undo" }));
@@ -159,13 +159,13 @@ describe("Agent prompt inactivity settings", () => {
     expect(select).toBeEnabled();
     expect(select).toHaveTextContent("Keep waiting");
     expect(
-      screen.queryByRole("switch", { name: "Retry on failure" }),
+      screen.queryByRole("switch", { name: "Retry before sending" }),
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("switch", { name: "Interactive mode" }));
     expect(savedConfig().promptInactivity).toBe("wait");
     expect(
-      screen.getByRole("switch", { name: "Retry on failure" }),
+      screen.getByRole("switch", { name: "Retry before sending" }),
     ).toBeChecked();
   });
 

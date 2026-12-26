@@ -37,7 +37,7 @@
 
 对每个使用 Skill 的节点，创建运行只冻结按节点的回执 `{ node_id, skill_id, invocation_name }`——不冻结内容、版本或路径。节点派发时按 `skill_id` 重新解析当前正式存储中的 `SKILL.md` 绝对路径（本地 Skill 在 `<数据根目录>/atoms/skills/<name>/SKILL.md`，插件 Skill 在行记录校验后的 `package_root` 内），并忽略升级前旧运行里冻结的工作树相对 `packagePaths`。运行中途升级 Skill 后，后续节点读到新版本路径；若中途卸载，被派发的节点直接以 `workflow_skill_not_found` 失败，不回退到其他同名 Skill 或旧路径。
 
-启动、重启在派发节点前检查整张图。续跑则检查目标图中恢复后仍可能派发的节点，包括可能再次执行的复合节点及其成员。两者均用当前角色与 Skill 目录（要求各 `skill_id` 能解析为正式存储 `SKILL.md` 存在且可解析的 Available Skill）、已安装的 MCP 包以及脚本节点所需的本机解释器检查依赖。创建运行时校验角色和 Skill；启用的 MCP 绑定在开始调度时需要有效的 MCP 包。Skill、MCP 或脚本解释器不可用时，`workflow_skill_not_found`、`workflow_mcp_not_found` 或 `workflow_script_interpreter_not_found` 指出节点及其缺失的依赖或解释器，恢复依赖后同一运行可继续。对本地 Skill 引用（含已删除本地目录 ID 和 `local:<名称>`），`workflow_skill_not_found` 还附带可选 `localSkillName`，界面按名称而非原始 UUID 显示。冻结运行保留精确 Catalog ID，不会自动切换到重新导入的本地 Skill：若当前存在不同 ID 的同名本地 Skill，续跑和重启会以该本地名称拒绝，界面说明冻结绑定并定位受影响节点到编辑器，由用户更新后启动新运行；若当前没有同名本地 Skill，或同名本地 Skill 就是该 ID 但不可用，则提示重新导入同名本地 Skill 后继续本次运行（若冻结 ID 是更早删除的同名记录，重新导入只恢复最近删除的一条，首次提示后导入恢复另一个 ID，再次续跑即转为引导编辑器启动新运行）。如果冻结绑定的本地 Skill 包读取失败，预检返回带节点和本地 Skill 名称的 `workflow_local_skill_read_failed`。界面提示检查磁盘或权限，恢复读取后再重试。对运行中的工作流再次启动会返回当前运行，重启则返回 `workflow_run_not_restartable`。Agent 是否安装不属于这项预检：runtime 在节点打开会话时解析冻结的 Agent 身份，缺失时以 `agent_not_installed` 失败。
+启动、重启在派发节点前检查整张图。续跑则检查目标图中恢复后仍可能派发的节点，包括可能再次执行的复合节点及其成员。两者均用当前角色与 Skill 目录（要求各 `skill_id` 能解析为正式存储 `SKILL.md` 存在且可解析的 Available Skill）、已安装的 MCP 包以及脚本节点所需的本机解释器检查依赖。创建运行时校验角色和 Skill；启用的 MCP 绑定在开始调度时需要有效的 MCP 包。Skill、MCP 或脚本解释器不可用时，`workflow_skill_not_found`、`workflow_mcp_not_found` 或 `workflow_script_interpreter_not_found` 指出节点及其缺失的依赖或解释器，恢复依赖后同一运行可继续。对本地 Skill 引用（含已删除本地目录 ID 和 `local:<名称>`），`workflow_skill_not_found` 还附带可选 `localSkillName`，界面按名称而非原始 UUID 显示。冻结运行保留精确 Catalog ID，不会自动切换到重新导入的本地 Skill：若当前存在不同 ID 的同名本地 Skill，续跑和重启会以该本地名称拒绝，界面说明冻结绑定并定位受影响节点到编辑器，由用户更新后启动新运行；若当前没有同名本地 Skill，或同名本地 Skill 就是该 ID 但不可用，则提示重新导入同名本地 Skill 后继续本次运行（若冻结 ID 是更早删除的同名记录，重新导入只恢复最近删除的一条，首次提示后导入恢复另一个 ID，再次续跑即转为引导编辑器启动新运行）。切换快照或回执没有冻结 ID 时，若缺失错误返回 `local:<名称>`，界面按名称查找本地 Skill。缺失或不可用时提示重新导入，读取失败时提示恢复读取。如果冻结绑定的本地 Skill 包读取失败，预检返回带节点和本地 Skill 名称的 `workflow_local_skill_read_failed`。界面提示检查磁盘或权限，恢复读取后再重试。对运行中的工作流再次启动会返回当前运行，重启则返回 `workflow_run_not_restartable`。Agent 是否安装不属于这项预检：runtime 在节点打开会话时解析冻结的 Agent 身份，缺失时以 `agent_not_installed` 失败。
 
 保留或切换快照的续跑均在恢复检查点、改动工作树前检查实际恢复范围。恢复事务重新计算并核对已预检范围，计划发生变化时，旧预检结果不授权扩大派发范围。保留快照时沿用已有冻结的 Skill 身份；切换快照时为仍可能派发的节点冻结精确目录 ID，保留历史节点仍引用的既有绑定，仅供保留历史使用的新 Skill 引用可延迟解析。之后重启、续跑或局部调试确认再次需要这些节点时，在派发前检查并冻结。派发后，节点会话建立时处理已移除或配置不完整的 MCP 以及 Agent 能力不足等情况，拒绝交付不完整的选择。任何 Agent 都可执行带 Skill 的节点而无需声明 Skill 交付能力；只有同一运行中两个不同 Skill 解析出相同调用名时仍在启动时拒绝。
 
@@ -69,7 +69,7 @@ Agent 节点可以开启可选的**交接说明**（`agentConfig.handoff`，仅 
 
 ### prompt 无活动
 
-工作流 Agent 选择「持续等待」后，连续 30 分钟无进展时本轮失败。节点可显式选择无限等待。非空输出、同来源计划变化、工具状态或输出变化，以及已写入的父工具权限应答会重新计时。工具一直处于执行中也会到期。静默不会触发重发。取消已确认或旧通道已隔离后，非交互节点按策略重试。交互自动首轮直接失败，人类回合保留会话和历史并异常停靠。冻结的限时用于各次节点尝试、循环和交互追问。见[Agent 运行时](../agents/agent-runtime.zh.md#prompt-无活动与重试)。
+工作流 Agent 选择「持续等待」后，连续 30 分钟无进展时本轮失败。节点可显式选择无限等待。非空输出、同来源计划变化、工具状态或输出变化，以及已写入的父工具权限应答会重新计时。工具一直处于执行中也会到期。静默不会触发重发。取消已确认或旧通道已隔离后，非交互节点按失败处理。交互自动首轮直接失败，人类回合保留会话和历史并异常停靠。冻结的限时用于各次节点尝试、循环和交互追问。见[Agent 运行时](../agents/agent-runtime.zh.md#prompt-无活动与重试)。
 
 ### 交互节点
 
@@ -79,7 +79,7 @@ Agent 节点可以开启可选的**交接说明**（`agentConfig.handoff`，仅 
 
 交互的 Agent 节点在第一个回合之后停下等待输入。后续消息作为人工回合在同一会话上运行，`completeWorkflowNode` 手动完成节点；一个完成认领防止后续回合与手动完成竞争。外层 `foreach`（Iteration）与 `while`（Loop）区域成员同样支持交互模式：`foreach` 交互成员（无论是否开启 `failureBlock`）以及 `while` 开启 `failureBlock` 的交互成员要求 Desktop Agent 配置版本 9，未开启 `failureBlock` 的历史 `while` 交互图（缺省或版本 3–8）继续兼容解析并在重新保存时升至版本 9。容器内交互等待绑定当前活动项或活动轮，在有效图、执行位置、会话能力列与完成快照均合法时跨重启保留；若 `foreach` 同项兄弟失败或 `while` 提交 `loopExit`，受影响的交互等待会取消并保全证据。
 
-每个停靠回合都会写入完成快照：turn key、stop reason、blockers 和最终 assistant 文本的 digest。新建或重新保存的交互 Agent 节点默认 `completionSignal: agent`：host 向该节点会话注入 loopback 完成工具，只有 agent 为结算的 attempt 调用它、并且用户确认（或节点配置了 `autoAcceptAgentCompletion`）后节点才完成。本轮没有信号时快照带 `agent_signal_pending`，有信号但未确认时带 `agent_confirmation_pending`，两者与其他 blocker 一起物化进停靠快照。`completionSignal: end_turn` 的遗留图仍按旧规则：只有 `EndTurn` 且没有 blocker 的回合才能正常完成。停止、截断、拒答或未知终态会保持等待输入，`completeWorkflowNode` 返回 `workflow_node_incomplete`（带上全部 blocker），除非显式传 `force`；turn key 或 digest 变化分别返回 `workflow_node_turn_changed` / `workflow_node_output_changed`，并给出 expected 与 actual。会话末尾的步骤卡片和右下角按钮是两个显式推进入口：继续、二次确认后的强制完成，或卡片 ready 时的完成并推进。确认请求携带用户看到的 `signalId`；过期 id 返回 `workflow_node_signal_changed`，不会落到新的回合上。attempt 失败、节点完成和运行取消都会撤销对应的 token；Desktop 重启后完成工具随持久化会话一起恢复。
+每个停靠回合都会写入完成快照：turn key、stop reason、blockers 和最终 assistant 文本的 digest。新建或重新保存的交互 Agent 节点默认 `completionSignal: agent`：host 向该节点会话注入 loopback 完成工具，只有 agent 为结算的 attempt 调用它、并且用户确认（或节点配置了 `autoAcceptAgentCompletion`）后节点才完成。本轮没有信号时快照带 `agent_signal_pending`，有信号但未确认时带 `agent_confirmation_pending`，两者与其他 blocker 一起物化进停靠快照。`completionSignal: end_turn` 的遗留图仍按旧规则：只有 `EndTurn` 且没有 blocker 的回合才能正常完成。停止、截断、拒答或未知终态会保持等待输入，`completeWorkflowNode` 返回 `workflow_node_incomplete`（带上全部 blocker），除非显式传 `force`；turn key 或 digest 变化分别返回 `workflow_node_turn_changed` / `workflow_node_output_changed`，并给出 expected 与 actual。贴在输入框卡片顶部内侧的单行状态条是显式推进入口：继续、二次确认后的强制完成，或本轮 ready 时的完成并推进。确认请求携带用户看到的 `signalId`；过期 id 返回 `workflow_node_signal_changed`，不会落到新的回合上。attempt 失败、节点完成和运行取消都会撤销对应的 token；Desktop 重启后完成工具随持久化会话一起恢复。
 
 自动重试的最后一次尝试没有产生可用结果时，步骤显示「节点运行失败」。普通完成与自动完成都会被拦住，后继保持未启动。点击「重试本步」可在原会话继续，恢复后仍保留先前的失败记录。空重试的警告为 `retry_without_result`，失败记录保存在 `payload.promptFailures`。确认强制完成时覆盖原因写入 `completion_forced.retry_reason`。停靠、普通完成、自动接受与强制完成均采用最终尝试的同一产出窗口。
 
@@ -93,9 +93,9 @@ Agent 节点可以开启可选的**交接说明**（`agentConfig.handoff`，仅 
 
 文件检查在每次点击完成时按现场 workspace 执行，不写入 `payload.completion`：每个声明至少要有一个匹配的普通文件存在，`mustChange: true` 还要求至少一个匹配文件相对节点启动时持久化的 worktree 基线发生变化。缺失或未变更分别返回 `file_missing` / `file_unchanged`，blocker 的 `params.path` 是原始声明；补齐或修改文件后可以直接重试，不需要重新停靠；`force` 可以覆盖这些 blocker 并写入 `completion_forced` 审计。基线缺失或损坏时，存在性仍然检查，`mustChange` 无法判定而降级为 `file_check_unavailable` warning，随完成快照投影可见并在完成后保留。Git 忽略的文件或内容快照超出预算时，存在性仍按 workspace 内的实际普通文件判定；旧基线用 `null` 记录、无法证明二进制文件是否变更时，同样只产生这个 warning。
 
-workflow 自己发起的首轮回合本身从不读作 ready：它的 `EndTurn` 只表示 agent 结束了这次回复，而这次回复可能在向用户提问。快照因此带 `turn_unconfirmed` blocker。步骤卡片提供「确认并完成」（发送 `confirmInitialTurn` 的普通完成，不写强制审计）与「继续当前步骤」，右下角推进按钮在该回合 ready 之前不可用。由用户回复开启的回合仍按上面的规则：`EndTurn` 且没有 blocker 时正常完成，卡片重新给出「完成并进入下一步」。`agent` 策略的首轮有信号时，确认必须同时带 `confirmInitialTurn` 与 `confirmAgentCompletion`，一个字段不能解除另一个 gate；首轮没有信号时，用户仍可通过二次确认路径同时发送 `confirmInitialTurn` 与 `force` 推进并写入强制审计，单独 `force` 会被 `turn_unconfirmed` 拒绝；其余同时设置两个字段的请求返回 `invalid_request`。
+workflow 自己发起的首轮回合本身从不读作 ready：它的 `EndTurn` 只表示 agent 结束了这次回复，而这次回复可能在向用户提问。快照因此带 `turn_unconfirmed` blocker。输入框顶部的状态条提供「确认并完成」（发送 `confirmInitialTurn` 的普通完成，不写强制审计）与「继续当前步骤」，主操作在该回合 ready 之前不可用。由用户回复开启的回合仍按上面的规则：`EndTurn` 且没有 blocker 时正常完成，状态条重新给出「完成并进入下一步」。`agent` 策略的首轮有信号时，确认必须同时带 `confirmInitialTurn` 与 `confirmAgentCompletion`，一个字段不能解除另一个 gate；首轮没有信号时，用户仍可通过二次确认路径同时发送 `confirmInitialTurn` 与 `force` 推进并写入强制审计，单独 `force` 会被 `turn_unconfirmed` 拒绝；其余同时设置两个字段的请求返回 `invalid_request`。
 
-每次停靠都在写入处分类：`parkKind` 为 `awaiting_user` 的包括首轮未确认、等待 agent 信号或确认、用户主动停止和 provisional 快照，超时、截断、拒答、未知终态、会话崩溃、流断开与输出契约失败都是 `abnormal`；`stopCause` 记录 owning prompt 的结束原因（`user_stopped`、`prompt_timed_out`、`stream_dropped`、`session_crashed`、`unknown`）。异常停靠的卡片显示原因，只提供继续或二次确认后的强制完成；右下角按钮只对 ready 的回合启用。缺这些字段的旧快照沿用原来的「已暂停／状态未知」展示，provisional 快照被修复时保留它停靠时的 origin 与 stop cause。
+每次停靠都在写入处分类：`parkKind` 为 `awaiting_user` 的包括首轮未确认、等待 agent 信号或确认、用户主动停止和 provisional 快照，超时、截断、拒答、未知终态、会话崩溃、流断开与输出契约失败都是 `abnormal`；`stopCause` 记录 owning prompt 的结束原因（`user_stopped`、`prompt_timed_out`、`stream_dropped`、`session_crashed`、`unknown`）。异常停靠的状态条显示原因，只提供继续或二次确认后的强制完成；主操作只对 ready 的回合启用。缺这些字段的旧快照沿用原来的「已暂停／状态未知」展示，provisional 快照被修复时保留它停靠时的 origin 与 stop cause。
 
 停靠提交后还会为该节点发布一条 `AttentionRequired` 事实：`abnormal` 停靠为 `node_parked_abnormally`，其他停靠（包括用户主动停止）为 `node_awaiting_input`。key 为 `node:{nodeRunId}:turn{endedSeq}`，指向停靠它的已定型回合；快照没有已定型回合时为 `node:{nodeRunId}:at{updatedAt}`。被拒绝的停靠，以及恢复一个从未开始的回合，都不发布。首轮从不自动接受，所以立即发布。可能自动接受的节点，其人工回合的事实会先暂存，等这次尝试给出结果：节点已完成就不提醒；其他结果都会提醒，但只在节点仍以同一次停靠处于 `pending` 时发布，期间发生取消、手动完成或下一轮回合都会丢弃它。
 
@@ -136,9 +136,9 @@ Start 输入把表单控件与变量池类型分开：文本、段落和下拉�
 
 ### 自动重试
 
-只有 Agent 节点会重试，包括 Iteration 区域和 Loop 体内的 Agent，交互节点从不重试。第 `n` 次重试等待 `initialDelaySeconds × 2^(n-1)` 秒，上限 600 秒；默认策略等待 10 秒和 20 秒，所以一个节点最多运行三次尝试。
+非交互 Agent 节点（含 Iteration 和 Loop 内的节点）仅在上次人工操作后的整条尝试链都能确认尚未绑定时，才可自动重试启动失败。关闭重试或次数为零时也不重试启动。绑定发生在发送前，此后即使超时、断连、输出格式错误，Desktop 也不会自动重派节点。交互追问仅在允许重试、有预算、加载后首次请求明确被拒绝为会话已失效且本轮无输出、工具或权限活动时，才可重建并重发一次。人工续跑前请先核对文件和外部操作。第 `n` 次重试等待 `initialDelaySeconds × 2^(n-1)` 秒，上限 600 秒；默认策略等待 10 秒和 20 秒，所以一个节点最多运行三次尝试。
 
-被覆盖的失败会记录失败尝试的 `error_detail`，软删除那次尝试，并在同一个运行、作用域和轮次中插入下一次尝试，作为等待中的行（`Running`，没有 `started_at`，`payload.retry_wait` 中带有尝试序号、延迟和 `due_at`）。因为这一行是 `Running`，运行保持运行中，独立的分支继续，后继节点等待。`due_at` 到达时，一个计时器在运行锁下唤醒引擎，引擎重新读取标记，并在原来失败的作用域中派发这次尝试；过早或过期的唤醒什么也不做。重试之前不回滚，这次尝试会自己做检查点。会话内因沉默触发的 prompt 重发是另一回事；`"wait"` 只关闭那个，不关闭真实失败之后的重试。
+被覆盖的失败会记录失败尝试的 `error_detail`，软删除那次尝试，并在同一个运行、作用域和轮次中插入下一次尝试，作为等待中的行（`Running`，没有 `started_at`，`payload.retry_wait` 中带有尝试序号、延迟和 `due_at`）。因为这一行是 `Running`，运行保持运行中，独立的分支继续，后继节点等待。`due_at` 到达时，一个计时器在运行锁下唤醒引擎，引擎重新读取标记，并在原来失败的作用域中派发这次尝试；过早或过期的唤醒什么也不做。重试之前不回滚，这次尝试会自己做检查点。默认超时和持续等待都不会因静默重发工作流指令。等待策略不改变启动失败的重试条件。
 
 `payload.auto_retry = { retry, max_retries }` 计算预算；第一次尝试、恢复的尝试或重启之后的尝试重新开始计算，而 `error_detail.attempt` 继续计数（三次失败后恢复，接下来运行第 4、5、6 次尝试）。在 Loop 中，两者在每一轮都重新开始。等待会在以下情况提前结束：取消（行变为 `Cancelled`）、运行失败（行变为 `Cancelled`，带 `{"reason":"retry_abandoned"}`）、重启（启动扫尾让外层的等待行以 `interrupted_by_restart` 失败；运行中的 Iteration 内的行让它的轮次以失败结算）。
 

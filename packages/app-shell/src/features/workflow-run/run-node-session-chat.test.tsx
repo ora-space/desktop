@@ -716,13 +716,25 @@ describe("RunNodeSessionChat", () => {
     );
   });
 
-  it("right-aligns completion and return actions without shifting the composer", () => {
+  it("docks the step bar inside the composer and leaves the composer slot to the caller", () => {
     renderDock(
       "awaiting_input",
       false,
       [],
       <button type="button">返回阶段摘要</button>,
     );
+
+    // The pending decision lives inside the composer card as its top strip, so it cannot float
+    // over the transcript the way a separate panel did.
+    const composer = document.querySelector('[data-slot="composer"]');
+    const banner = document.querySelector('[data-slot="composer-banner"]');
+    const bar = screen.getByTestId("node-step-bar");
+    expect(composer).not.toBeNull();
+    expect(composer?.contains(bar)).toBe(true);
+    expect(banner?.contains(bar)).toBe(true);
+
+    // One completion entry only: the bar's own primary action, never a second floating button.
+    expect(screen.queryByTestId("complete-current-node")).toBeNull();
 
     const actions = document.querySelector('[data-slot="composer-actions"]');
     const composerContainer = actions?.parentElement?.firstElementChild;
@@ -741,7 +753,7 @@ describe("RunNodeSessionChat", () => {
         .map(
           (button) => button.getAttribute("aria-label") ?? button.textContent,
         ),
-    ).toEqual(["完成当前节点", "返回阶段摘要"]);
+    ).toEqual(["返回阶段摘要"]);
   });
 
   it("completes the node when the button is clicked while awaiting input", async () => {
@@ -756,7 +768,7 @@ describe("RunNodeSessionChat", () => {
     );
     const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
 
-    const button = screen.getByTestId("complete-current-node");
+    const button = screen.getByTestId("complete-ready-node");
     expect(button).toBeEnabled();
     await userEvent.click(button);
 
@@ -808,7 +820,7 @@ describe("RunNodeSessionChat", () => {
       };
     });
 
-    const button = screen.getByTestId("complete-current-node");
+    const button = screen.getByTestId("complete-ready-node");
     await userEvent.click(button);
 
     await waitFor(() => expect(button).toHaveAttribute("aria-busy", "true"));
@@ -834,8 +846,9 @@ describe("RunNodeSessionChat", () => {
     );
     const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
 
-    const card = screen.getByTestId("node-step-card");
-    expect(within(card).getByText("等待参与")).toBeInTheDocument();
+    const bar = screen.getByTestId("node-step-bar");
+    expect(bar).toHaveAttribute("data-tone", "ready");
+    expect(bar).toHaveTextContent("本轮已完成，可以完成本步骤");
     const action = screen.getByTestId("complete-ready-node");
     expect(action).toHaveTextContent("完成并进入下一步：Review changes");
     expect(screen.getByTestId("continue-chat")).toHaveTextContent("继续对话");
@@ -872,9 +885,9 @@ describe("RunNodeSessionChat", () => {
     const { client } = renderDock("awaiting_input", false, []);
     const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
 
-    const card = screen.getByTestId("node-step-card");
-    expect(card).toHaveTextContent("本步骤还没有完成快照");
-    expect(within(card).getByText("已暂停")).toBeInTheDocument();
+    const bar = screen.getByTestId("node-step-bar");
+    expect(bar).toHaveTextContent("本步骤还没有完成快照");
+    expect(bar).toHaveAttribute("data-tone", "paused");
 
     await userEvent.click(screen.getByTestId("complete-legacy-node"));
 
@@ -998,15 +1011,13 @@ describe("RunNodeSessionChat", () => {
         blockedCompletion(kind),
       );
 
-      const card = screen.getByTestId("node-step-card");
-      expect(within(card).getByText("已暂停")).toBeInTheDocument();
-      expect(card).not.toHaveTextContent("异常停靠");
-      expect(card).not.toHaveTextContent("等待参与");
-      expect(card).toHaveTextContent("本轮未完成");
-      expect(card).toHaveTextContent(reason);
+      const bar = screen.getByTestId("node-step-bar");
+      expect(bar).toHaveAttribute("data-tone", "paused");
+      expect(bar).toHaveTextContent("本轮未完成");
+      expect(bar).toHaveTextContent(reason);
       expect(screen.getByTestId("continue-current-step")).toBeInTheDocument();
       expect(screen.getByTestId("force-complete-node")).toBeInTheDocument();
-      expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+      expect(screen.queryByTestId("complete-current-node")).toBeNull();
     },
   );
 
@@ -1025,13 +1036,11 @@ describe("RunNodeSessionChat", () => {
     );
     const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
 
-    const card = screen.getByTestId("node-step-card");
-    expect(card).toHaveTextContent("等待参与");
-    expect(card).toHaveTextContent(
-      "本轮仍在收尾；点完成时会按本轮重新校验，未结束会给出原因。",
-    );
-    expect(within(card).getByTestId("force-complete-node")).toBeInTheDocument();
-    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+    const bar = screen.getByTestId("node-step-bar");
+    expect(bar).toHaveAttribute("data-tone", "waiting");
+    expect(bar).toHaveTextContent("本轮仍在收尾，完成时会重新校验");
+    expect(within(bar).getByTestId("force-complete-node")).toBeInTheDocument();
+    expect(screen.queryByTestId("complete-current-node")).toBeNull();
 
     await userEvent.click(screen.getByTestId("complete-ready-node"));
 
@@ -1098,22 +1107,18 @@ describe("RunNodeSessionChat", () => {
       ["Review changes"],
     );
 
-    const card = screen.getByTestId("node-step-card");
-    expect(within(card).getByText("等待参与")).toBeInTheDocument();
-    expect(card).toHaveTextContent("等待你的确认");
-    expect(card).toHaveTextContent("首轮结果尚未确认");
-    expect(card).toHaveTextContent(
-      "本次停靠来自 workflow 的首轮自动回合，不代表本步骤已完成。",
+    const bar = screen.getByTestId("node-step-bar");
+    expect(bar).toHaveAttribute("data-tone", "waiting");
+    expect(bar).toHaveTextContent(
+      "首轮已结束，确认后进入下一步；也可直接在下方回复",
     );
-    expect(card).not.toHaveTextContent("完成并进入下一步");
-    expect(card).not.toHaveTextContent("异常停靠");
     expect(screen.queryByTestId("complete-ready-node")).toBeNull();
     expect(screen.queryByTestId("force-complete-node")).toBeNull();
     expect(screen.getByTestId("confirm-initial-turn")).toHaveTextContent(
       "确认并完成：Review changes",
     );
     expect(screen.getByTestId("continue-current-step")).toBeInTheDocument();
-    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+    expect(screen.queryByTestId("complete-current-node")).toBeNull();
   });
 
   it("sends the unconfirmed scoped turn when continuing the opening step", async () => {
@@ -1332,12 +1337,10 @@ describe("RunNodeSessionChat", () => {
       }),
     );
     const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
-    expect(screen.getByTestId("node-step-card")).toHaveTextContent(
-      "任务未达标",
-    );
+    expect(screen.getByTestId("node-step-bar")).toHaveTextContent("任务未达标");
     expect(screen.queryByTestId("confirm-agent-completion")).toBeNull();
     expect(screen.getByTestId("continue-current-step")).toBeEnabled();
-    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+    expect(screen.queryByTestId("complete-current-node")).toBeNull();
     expect(completeSpy).not.toHaveBeenCalled();
     await userEvent.click(screen.getByTestId("force-complete-node"));
     const dialog = await screen.findByRole("alertdialog");
@@ -1391,13 +1394,13 @@ describe("RunNodeSessionChat", () => {
     const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
     await userEvent.click(screen.getByTestId("confirm-agent-completion"));
     await waitFor(() =>
-      expect(screen.getByTestId("node-step-card")).toHaveTextContent(
+      expect(screen.getByTestId("node-step-bar")).toHaveTextContent(
         "产出物已变化或无法复核",
       ),
     );
     expect(screen.queryByTestId("confirm-agent-completion")).toBeNull();
     expect(screen.getByTestId("continue-current-step")).toBeEnabled();
-    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+    expect(screen.queryByTestId("complete-current-node")).toBeNull();
     await userEvent.click(screen.getByTestId("force-complete-node"));
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent("本轮任务判定已过期");
@@ -1436,7 +1439,7 @@ describe("RunNodeSessionChat", () => {
       completedRunResponse(),
     );
     const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
-    const card = screen.getByTestId("node-step-card");
+    const card = screen.getByTestId("node-step-bar");
     expect(card).toHaveTextContent("任务未达标");
     expect(card).toHaveTextContent("结构化输出不符合");
     expect(card).toHaveTextContent("没有输出");
@@ -1518,8 +1521,9 @@ describe("RunNodeSessionChat", () => {
     );
     const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
 
-    const card = screen.getByTestId("node-step-card");
-    expect(card).toHaveTextContent("异常停靠");
+    const bar = screen.getByTestId("node-step-bar");
+    expect(bar).toHaveAttribute("data-tone", "danger");
+    expect(bar).toHaveTextContent("上一轮异常结束：超时");
     expect(screen.queryByTestId("confirm-agent-completion")).toBeNull();
     expect(screen.getByTestId("force-complete-node")).toBeInTheDocument();
     expect(completeSpy).not.toHaveBeenCalled();
@@ -1540,16 +1544,14 @@ describe("RunNodeSessionChat", () => {
       }),
     );
 
-    const card = screen.getByTestId("node-step-card");
-    expect(within(card).getByText("等待参与")).toBeInTheDocument();
-    expect(card).toHaveTextContent("你已停止本轮");
-    expect(card).not.toHaveTextContent("异常停靠");
-    expect(card).not.toHaveTextContent("上一轮异常结束");
+    const bar = screen.getByTestId("node-step-bar");
+    expect(bar).toHaveAttribute("data-tone", "waiting");
+    expect(bar).toHaveTextContent("你已停止本轮");
+    expect(bar).not.toHaveTextContent("上一轮异常结束");
     expect(screen.queryByTestId("complete-ready-node")).toBeNull();
     expect(screen.queryByTestId("confirm-initial-turn")).toBeNull();
     expect(screen.getByTestId("continue-current-step")).toBeInTheDocument();
     expect(screen.getByTestId("force-complete-node")).toBeInTheDocument();
-    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
   });
 
   it("sends a scoped turn that does not frame a user stop as a system failure", async () => {
@@ -1605,18 +1607,17 @@ describe("RunNodeSessionChat", () => {
         }),
       );
 
-      const card = screen.getByTestId("node-step-card");
-      expect(within(card).getByText("异常停靠")).toBeInTheDocument();
+      const bar = screen.getByTestId("node-step-bar");
+      expect(bar).toHaveAttribute("data-tone", "danger");
       expect(
-        within(card).queryByRole("button", { name: "重试本步" }),
+        within(bar).queryByRole("button", { name: "重试本步" }),
       ).toBeNull();
-      expect(card).toHaveTextContent(reason);
+      expect(bar).toHaveTextContent(reason);
       // An abnormal stop never offers the ordinary completion: only continue or force.
       expect(screen.queryByTestId("complete-ready-node")).toBeNull();
       expect(screen.queryByTestId("confirm-initial-turn")).toBeNull();
       expect(screen.getByTestId("continue-current-step")).toBeInTheDocument();
       expect(screen.getByTestId("force-complete-node")).toBeInTheDocument();
-      expect(screen.getByTestId("complete-current-node")).toBeDisabled();
     },
   );
 
@@ -1635,14 +1636,11 @@ describe("RunNodeSessionChat", () => {
         warnings: ["retry_without_result"],
       }),
     );
-    const card = screen.getByTestId("node-step-card");
-    expect(card).toHaveTextContent("节点运行失败");
-    expect(card).toHaveTextContent("自动重试未返回可用结果");
-    expect(
-      within(card).getByRole("button", { name: "重试本步" }),
-    ).toBeEnabled();
+    const bar = screen.getByTestId("node-step-bar");
+    expect(bar).toHaveAttribute("data-tone", "danger");
+    expect(bar).toHaveTextContent("自动重试未返回可用结果");
+    expect(within(bar).getByRole("button", { name: "重试本步" })).toBeEnabled();
     expect(screen.getByTestId("continue-current-step")).toBeEnabled();
-    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
   });
 
   it("shows non-blocking warnings from a ready turn", () => {
@@ -1651,11 +1649,11 @@ describe("RunNodeSessionChat", () => {
       warnings: ["empty_output"],
     });
 
-    const card = screen.getByTestId("node-step-card");
-    expect(card).toHaveTextContent(
+    const bar = screen.getByTestId("node-step-bar");
+    expect(bar).toHaveTextContent(
       "本轮没有文本输出；该节点未声明输出契约，仍可完成。",
     );
-    expect(card).toHaveTextContent("等待参与");
+    expect(bar).toHaveAttribute("data-tone", "ready");
   });
 
   it("sends a scoped human turn when continuing an incomplete step", async () => {
@@ -1838,9 +1836,10 @@ describe("RunNodeSessionChat", () => {
     );
     const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
 
-    expect(
-      within(screen.getByTestId("node-step-card")).getByText("异常停靠"),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("node-step-bar")).toHaveAttribute(
+      "data-tone",
+      "danger",
+    );
     await userEvent.click(screen.getByTestId("force-complete-node"));
     expect(completeSpy).not.toHaveBeenCalled();
 
@@ -1858,12 +1857,14 @@ describe("RunNodeSessionChat", () => {
     );
   });
 
-  it("disables the complete button while the agent is responding", () => {
+  it("disables every step action while the agent is responding", () => {
     renderDock("awaiting_input", true);
-    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+    expect(screen.getByTestId("complete-legacy-node")).toBeDisabled();
+    expect(screen.getByTestId("continue-current-step")).toBeDisabled();
+    expect(screen.getByTestId("force-complete-node")).toBeDisabled();
   });
 
-  it("disables the bottom-right completion action while blockers remain", () => {
+  it("offers no ordinary completion while blockers remain", () => {
     renderDock(
       "awaiting_input",
       false,
@@ -1874,7 +1875,10 @@ describe("RunNodeSessionChat", () => {
       blockedCompletion("turn_truncated"),
     );
 
-    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+    expect(screen.queryByTestId("complete-ready-node")).toBeNull();
+    expect(screen.queryByTestId("complete-current-node")).toBeNull();
+    expect(screen.getByTestId("continue-current-step")).toBeEnabled();
+    expect(screen.getByTestId("force-complete-node")).toBeEnabled();
   });
 
   it("hides the complete button once the node is terminal", () => {
@@ -1934,10 +1938,8 @@ describe("RunNodeSessionChat", () => {
     );
     const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
 
-    expect(screen.getByTestId("node-step-card")).toHaveTextContent(
-      "任务未达标",
-    );
-    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+    expect(screen.getByTestId("node-step-bar")).toHaveTextContent("任务未达标");
+    expect(screen.queryByTestId("complete-current-node")).toBeNull();
     const continueButton = screen.getByTestId("continue-current-step");
     const forceButton = screen.getByTestId("force-complete-node");
     expect(continueButton).toBeEnabled();

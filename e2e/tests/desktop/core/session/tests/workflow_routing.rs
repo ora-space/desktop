@@ -1,8 +1,6 @@
 //! Exercise the real scheduler with independently journaled providers.
 use super::workflow_resume::run_case;
-use super::workflow_retry::{
-    Published, TestError, prompted_sessions, single_agent_graph, wait_for_retry, worker,
-};
+use super::workflow_retry::{Published, TestError, prompted_sessions, single_agent_graph, worker};
 use super::{agent_ref, install_fake_agent, install_mcp_plugin};
 use crate::setup::DesktopTestSetup;
 use ora_contracts::WorkflowRunStatus::{Failed, Succeeded};
@@ -67,9 +65,9 @@ fn startup_admission_obeys_provider_and_run_policy() -> Result<(), TestError> {
     Ok(())
 }
 
-/// Restoring the preferred model during backoff must not redirect the retry.
+/// Neither the preferred nor the fallback provider may repeat an admitted task.
 #[test]
-fn retries_stay_with_the_provider_that_received_the_first_prompt() -> Result<(), TestError> {
+fn an_admitted_fallback_failure_stops_without_a_retry() -> Result<(), TestError> {
     run_case(async {
         let setup = DesktopTestSetup::new()?;
         let first = install_fake_agent(&setup.backend_paths().home_directory, "test.other")?;
@@ -83,15 +81,13 @@ fn retries_stay_with_the_provider_that_received_the_first_prompt() -> Result<(),
             })),
         )?;
         let run = published.start_run(None)?;
-        wait_for_retry(&published, &run).await?;
-        fs::remove_file(marker)?;
-        let detail = published.settle(&run, Succeeded).await?;
+        let detail = published.settle(&run, Failed).await?;
         assert_eq!(
             worker(&detail)?.1["effectiveExecutor"],
             json!({"agentCli":agent_ref(),"modelId":MODEL})
         );
         assert_eq!(prompted_sessions(&first), Vec::<String>::new());
-        assert_eq!(prompted_sessions(&published.package_root).len(), 2);
+        assert_eq!(prompted_sessions(&published.package_root).len(), 1);
         Ok(())
     })
 }

@@ -40,14 +40,17 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             reusable,
             saw_output,
             retry_blocks.is_some(),
-            self.load_restoration,
+            &self.load_restoration,
         );
         if retry_stale_load && !self.session_mcp.preserve_provider_identity() {
             ora_debug!(
                 session_id = %self.session.id,
                 "first prompt after session/load failed without output; rebuilding and retrying",
             );
-            match self.replace_stale_session(channel).await {
+            match self
+                .replace_stale_session(channel, record_prompt.workflow)
+                .await
+            {
                 Ok(setup) => {
                     for update in &setup {
                         followers.send_update(update, None);
@@ -102,7 +105,6 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         saw_output,
                     );
                     followers.finish(StopReason::Cancelled);
-                    self.load_restoration = LoadRestoration::NotRestored;
                     let _ = events.try_send(Err(failure));
                     return;
                 }
@@ -129,7 +131,15 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             saw_output,
         );
         followers.finish(StopReason::Cancelled);
-        self.load_restoration = LoadRestoration::NotRestored;
+        // A disabled retry budget stops this input. Remember the explicit rejection
+        // so a later, manually submitted input does not reuse the invalid session.
+        self.load_restoration = if record_prompt.workflow && session_invalid {
+            LoadRestoration::RebuildRequired {
+                model: crate::model_config::current_model(&self.reported_config_options),
+            }
+        } else {
+            LoadRestoration::NotRestored
+        };
         let end = TurnChannelEnd::of(
             SessionAfterTurn::after(reusable, session_invalid),
             TurnReceiver::from_send(&events.try_send(Err(failure))),

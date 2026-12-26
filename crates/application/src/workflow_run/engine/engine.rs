@@ -367,6 +367,17 @@ where
         if self.schedule_retry(run_id, &node_run, &failure, now) {
             return Ok(());
         }
+        self.settle_failed_attempt(run_id, node_run, failure, now)
+    }
+
+    fn settle_failed_attempt(
+        &self,
+        run_id: &WorkflowRunId,
+        node_run: WorkflowNodeRun,
+        failure: NodeFailure,
+        now: i64,
+    ) -> Result<(), EngineError> {
+        let node_run_id = &node_run.id;
         let propagation = if failure.kind.can_route()
             && self.routes_failure(run_id, &node_run).unwrap_or_else(|error| {
                 ora_logging::ora_warn!(%error, %node_run_id, "could not resolve the failure route");

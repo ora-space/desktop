@@ -1,3 +1,6 @@
+import { useStageMap } from "../workflow-stage-context";
+import { collapsedIterationAncestorIds } from "./scroll-geometry";
+import { StageNavigation } from "../workflow-stage-navigation";
 import {
   useCallback,
   useEffect,
@@ -233,7 +236,7 @@ function WorkflowCanvasInner({
   annotations,
   edges,
   initialViewport,
-  temporarilyExpandedIterationIds,
+  temporarilyExpandedIterationIds: externalExpansion,
   onViewportEdit,
   onNodesChange,
   onEdgesChange,
@@ -319,6 +322,43 @@ function WorkflowCanvasInner({
         .forEach((element) => select(element).on(".zoom", null));
     };
   }, []);
+  const stages = useStageMap();
+  const [manualFolds, setManualFolds] = useState<{
+    stage: string;
+    ids: ReadonlySet<string>;
+  } | null>(null);
+  if (manualFolds && manualFolds.stage !== stages?.active) {
+    setManualFolds(null);
+  }
+  const stageAncestors = useMemo(() => {
+    if (!stages?.active) return new Set<string>();
+    const members = nodes
+      .filter((node) => stages.marks.get(node.id)?.stage.id === stages.active)
+      .map((node) => node.id);
+    return new Set(collapsedIterationAncestorIds(members, nodes));
+  }, [nodes, stages]);
+  const temporarilyExpandedIterationIds = useMemo(() => {
+    if (!stageAncestors.size) return externalExpansion;
+    const expanded = new Set(externalExpansion);
+    for (const id of stageAncestors) {
+      if (!manualFolds?.ids.has(id)) expanded.add(id);
+    }
+    return expanded;
+  }, [stageAncestors, manualFolds, externalExpansion]);
+
+  // Folding a temporary reveal must not flip the authored collapsed flag.
+  function toggleIteration(id: string) {
+    if (!stages?.active || !stageAncestors.has(id)) {
+      onToggleIterationCollapsed(id);
+      return;
+    }
+    // External focus can reveal the same container at the same time.
+    if (externalExpansion?.has(id)) onToggleIterationCollapsed(id);
+    const ids = new Set(manualFolds?.ids);
+    if (temporarilyExpandedIterationIds?.has(id)) ids.add(id);
+    else ids.delete(id);
+    setManualFolds({ stage: stages.active, ids });
+  }
   // Collapsed iteration frames hide their region members: the members stay in the
   // graph (the frozen structure is authoritative); only the canvas presentation folds.
   const collapsedIterations = useMemo(() => {
@@ -495,7 +535,18 @@ function WorkflowCanvasInner({
     WorkflowCanvasNode[] | null
   >(null);
   const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
-  const renderedNodes = liveDragNodes ?? canvasNodes;
+  const renderedNodes = useMemo(() => {
+    const all = liveDragNodes ?? canvasNodes;
+    if (!stages?.active) return all;
+    const visible = new Set(
+      all
+        .filter((n) => stages.marks.get(n.id)?.stage.id === stages.active)
+        .flatMap((n) => [n.id, n.parentId]),
+    );
+    return all.map((n) =>
+      visible.has(n.id) ? n : { ...n, style: { ...n.style, opacity: 0.28 } },
+    );
+  }, [liveDragNodes, canvasNodes, stages]);
   const reconnectingEdgeIdRef = useRef<string | null>(null);
 
   /** Rejects self-loops, duplicate directed edges, and edges that cross an iteration
@@ -1063,7 +1114,7 @@ function WorkflowCanvasInner({
             edges={edges}
             readOnly={readOnly}
             onInsert={onInsertContainerNode}
-            onToggleCollapsed={onToggleIterationCollapsed}
+            onToggleCollapsed={toggleIteration}
           >
             <WorkflowEdgeHoverProvider>
               <WorkflowEdgeHoverBridge>
@@ -1167,26 +1218,29 @@ function WorkflowCanvasInner({
         </WorkflowConnectionStateProvider>
 
         {/* Version state remains top-right while viewport controls stay independently bottom-right. */}
-        <div className="pointer-events-none absolute inset-x-2 top-2 z-40 flex items-center gap-2">
-          {inspectorCollapsed && inspectorAvailable && (
-            <div className="pointer-events-auto">
-              <WorkflowCanvasInspectorRestore
-                onExpandInspector={onExpandInspector}
+        <div className="pointer-events-none absolute inset-x-2 top-2 z-40 flex flex-col items-start gap-2">
+          <div className="flex w-full items-center gap-2">
+            {inspectorCollapsed && inspectorAvailable && (
+              <div className="pointer-events-auto">
+                <WorkflowCanvasInspectorRestore
+                  onExpandInspector={onExpandInspector}
+                />
+              </div>
+            )}
+            <div className="pointer-events-auto ml-auto flex min-w-0 shrink-0 items-center gap-2">
+              <WorkflowVersionHistory
+                versions={versionHistory}
+                previewedVersion={previewedVersion}
+                activeVersion={activeVersion}
+                draftUpdatedAt={draftUpdatedAt}
+                onPreviewVersion={onPreviewVersion}
+                onActivateVersion={onActivateVersion}
+                onPublishDraft={onPublishDraft}
+                onDeleteVersion={onDeleteVersion}
               />
             </div>
-          )}
-          <div className="pointer-events-auto ml-auto flex min-w-0 shrink-0 items-center gap-2">
-            <WorkflowVersionHistory
-              versions={versionHistory}
-              previewedVersion={previewedVersion}
-              activeVersion={activeVersion}
-              draftUpdatedAt={draftUpdatedAt}
-              onPreviewVersion={onPreviewVersion}
-              onActivateVersion={onActivateVersion}
-              onPublishDraft={onPublishDraft}
-              onDeleteVersion={onDeleteVersion}
-            />
           </div>
+          <StageNavigation />
         </div>
         <WorkflowCanvasTools
           mode={interactionMode}

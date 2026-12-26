@@ -70,8 +70,9 @@ interface ChatViewProps {
   /** Actions overlaid at the lower-right of the composer slot so the composer stays centered. */
   composerActions?: ReactNode;
   /**
-   * Optional content pinned after the transcript and above the composer. Features that need a
-   * current-step surface own its contents, so ordinary chat stays unaware of workspace entities.
+   * Optional content docked to the top of the composer shell (inside its card), so a pending
+   * decision for the next message reads as part of the input instead of a panel over the thread.
+   * Falls back to a slot above the composer when the composer itself is hidden.
    */
   trailing?: ReactNode;
   /** Optional placement and visibility threshold for the shared conversation navigator. */
@@ -207,7 +208,7 @@ export function ChatView({
   return (
     <main
       data-session-transcript={sessionId}
-      className={`flex min-h-0 flex-1 flex-col bg-background ${isEmpty ? "overflow-y-auto" : ""}`}
+      className={`flex min-h-0 min-w-0 flex-1 flex-col bg-background ${isEmpty ? "overflow-y-auto" : ""}`}
       // Right-click stays inside Ora: suppress the browser/OS context menu (Refresh,
       // Back, Inspect) across the whole pane. Per-item menus like the chat file link's
       // are opened by their own inner triggers before this bubbles, so they keep working.
@@ -248,7 +249,7 @@ export function ChatView({
         />
       )}
 
-      {trailing && (
+      {trailing && !composerVisible && (
         <div data-slot="chat-trailing" className="shrink-0 px-3 pb-1 sm:px-5">
           <div className="mx-auto w-full max-w-[760px]">{trailing}</div>
         </div>
@@ -342,6 +343,7 @@ export function ChatView({
               <TooltipTrigger render={<div />}>
                 <Composer
                   allowDocuments={allowDocuments}
+                  banner={trailing}
                   taskId={taskId}
                   projectId={projectId}
                   autoFocus

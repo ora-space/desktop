@@ -1,3 +1,5 @@
+import { StageBadge } from "../workflow-stage-navigation";
+import { useStageSurfaceColor } from "../workflow-stage-context";
 import { Fragment, memo, useEffect, useState } from "react";
 import {
   Handle,
@@ -57,6 +59,7 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
 }: NodeProps<Node<WorkflowNodeData, "workflow">>) {
   const { i18n, t } = useTranslation();
   const unused = useWorkflowNodeUnused(id);
+  const stageSurfaceColor = useStageSurfaceColor(id);
   const { deleteElements } = useReactFlow<Node<WorkflowNodeData, "workflow">>();
   const { connectionCandidateEndpoint, connectionCandidateNodeId } =
     useWorkflowConnectionState();
@@ -81,17 +84,21 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
 
   if (data.kind === "iteration") {
     return (
-      <IterationNodeFrame
-        id={id}
-        data={data}
-        selected={selected}
-        deletable={deletable}
-        isInputCandidate={isInputCandidate}
-        isOutputCandidate={isOutputCandidate}
-        positionAbsoluteX={positionAbsoluteX}
-        positionAbsoluteY={positionAbsoluteY}
-        nodeKindLabel={nodeKindLabel}
-      />
+      <>
+        <StageBadge id={id} />
+        <IterationNodeFrame
+          id={id}
+          data={data}
+          selected={selected}
+          deletable={deletable}
+          isInputCandidate={isInputCandidate}
+          isOutputCandidate={isOutputCandidate}
+          positionAbsoluteX={positionAbsoluteX}
+          positionAbsoluteY={positionAbsoluteY}
+          nodeKindLabel={nodeKindLabel}
+          stageSurfaceColor={stageSurfaceColor}
+        />
+      </>
     );
   }
 
@@ -106,6 +113,7 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
           lineClassName="!border-ring/60"
         />
       )}
+      <StageBadge id={id} />
       <WorkflowNodeCardShell
         data-workflow-node=""
         data-workflow-node-id={id}
@@ -144,6 +152,14 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
           isConnectionCandidate &&
             "border-ring/60 shadow-md ring-2 ring-ring/10",
         )}
+        stageSurface={
+          stageSurfaceColor
+            ? {
+                color: stageSurfaceColor,
+                tone: data.kind === "loop" ? "container" : "editor",
+              }
+            : undefined
+        }
         details={
           data.kind === "condition" ? (
             <ConditionNodeDetails data={data} locale={locale} />

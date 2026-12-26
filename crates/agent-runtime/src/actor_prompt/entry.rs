@@ -4,6 +4,31 @@ use super::stale_load::PromptAttempt;
 use super::*;
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
+    /// Choose deadlines at turn entry. A workflow gets one window even when
+    /// the host supplies a multi-attempt test schedule for ordinary chat.
+    pub(super) fn prompt_liveness(
+        &self,
+        record_prompt: &RecordedTurn,
+        inactivity_policy: PromptInactivityPolicy,
+    ) -> PromptLiveness {
+        // Keep the same total inactivity allowance for workflows without granting
+        // another physical send. A test schedule overrides the first deadline only.
+        let windows: &'static [_] = if record_prompt.workflow {
+            &crate::limits::WORKFLOW_INACTIVITY_WINDOW
+        } else {
+            &PROMPT_INACTIVITY_WINDOWS
+        };
+        #[cfg(feature = "test-support")]
+        let windows = self.test_prompt_inactivity_windows.map_or(windows, |test| {
+            if record_prompt.workflow {
+                &test[..1]
+            } else {
+                test
+            }
+        });
+        PromptLiveness::for_policy(windows, inactivity_policy)
+    }
+
     /// Streams one prompt while routing only events that belong to this provider session.
     pub(crate) async fn run_prompt(
         &mut self,
