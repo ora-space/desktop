@@ -1,6 +1,13 @@
 import { useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  IconArrowDown,
+  IconArrowUp,
+  IconPlus,
+  IconX,
+} from "@tabler/icons-react";
+import { Button, Input, NativeSelect, NativeSelectOption } from "@ora/ui";
+import {
   assignStage,
   removeStage,
   nextStageColor,
@@ -20,8 +27,6 @@ export function StageDot({ stage }: { stage: Stage }) {
   );
 }
 
-const control =
-  "rounded border bg-background px-2 py-1 text-xs hover:bg-muted disabled:opacity-40";
 export function StageControls() {
   const context = useContext(StageEditContext);
   const { t } = useTranslation();
@@ -38,11 +43,18 @@ export function StageControls() {
   const { stages, byNode } = layout;
   if (invalid)
     return (
-      <div className="text-xs text-destructive">
-        {t("settings.workflow.stageInvalid")} · {warnings.join(", ")}{" "}
-        <button type="button" className={control} onClick={() => change()}>
+      <div className="mt-2 flex flex-wrap items-center gap-2 rounded-[var(--wf-radius-control)] border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-[11.5px] text-destructive">
+        <span className="min-w-0 flex-1">
+          {t("settings.workflow.stageInvalid")} · {warnings.join(", ")}
+        </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          onClick={() => change()}
+        >
           {t("settings.workflow.stageClear")}
-        </button>
+        </Button>
       </div>
     );
   const values = new Set(
@@ -84,15 +96,16 @@ export function StageControls() {
     change({ ...layout, stages: ordered });
   }
   return (
-    <div className="mt-2 space-y-2 text-xs">
+    <div className="mt-2.5 space-y-2 text-[12px]">
       <div className="flex items-center gap-2">
-        <span className="shrink-0 text-muted-foreground">
+        <span className="shrink-0 text-[11.5px] font-medium text-muted-foreground">
           {t("settings.workflow.stage")}
         </span>
         {!mixed && current && <StageDot stage={current} />}
-        <select
+        <NativeSelect
+          size="sm"
           aria-label={t("settings.workflow.stage")}
-          className="min-w-0 flex-1 truncate rounded border bg-background p-1"
+          className="min-w-0 flex-1"
           value={mixed ? "mixed" : current ? "s:" + current.id : ""}
           onChange={(ev) => {
             const v = ev.target.value;
@@ -101,41 +114,49 @@ export function StageControls() {
           }}
         >
           {mixed && (
-            <option disabled value="mixed">
+            <NativeSelectOption disabled value="mixed">
               {t("settings.workflow.stageMixed")}
-            </option>
+            </NativeSelectOption>
           )}
-          <option value="">{t("settings.workflow.stageNone")}</option>
+          <NativeSelectOption value="">
+            {t("settings.workflow.stageNone")}
+          </NativeSelectOption>
           {stages.map((s, i) => (
-            <option key={s.id} value={"s:" + s.id}>
+            <NativeSelectOption key={s.id} value={"s:" + s.id}>
               {i + 1} · {s.name}
-            </option>
+            </NativeSelectOption>
           ))}
-          <option value="new">+ {t("settings.workflow.stageNew")}</option>
-        </select>
-        <button
+          <NativeSelectOption value="new">
+            + {t("settings.workflow.stageNew")}
+          </NativeSelectOption>
+        </NativeSelect>
+        <Button
           type="button"
-          className={control}
+          variant="outline"
+          size="sm"
+          className="h-7 shrink-0 px-2.5 text-[12px]"
           aria-expanded={open}
           onClick={() => (open ? setOpen(false) : start(current))}
         >
           {t("settings.workflow.stageManage")}
-        </button>
+        </Button>
       </div>
       {ids.length > 1 && (
-        <span>{t("settings.workflow.stageCount", { count: ids.length })}</span>
+        <span className="block text-[11.5px] text-muted-foreground">
+          {t("settings.workflow.stageCount", { count: ids.length })}
+        </span>
       )}
       {warnings.length > 0 && (
-        <p className="break-all text-muted-foreground">
+        <p className="break-all text-[11.5px] text-muted-foreground">
           {t("settings.workflow.stageWarning")} · {warnings.join(", ")}
         </p>
       )}
       {open && (
-        <div className="max-h-64 space-y-2 overflow-auto rounded-md border bg-muted/30 p-2">
-          <div className="flex gap-1">
-            <input
+        <div className="max-h-64 space-y-2.5 overflow-auto rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-2.5">
+          <div className="flex items-center gap-1.5">
+            <Input
               autoFocus
-              className="min-w-0 flex-1 rounded border bg-background px-2"
+              className="h-7 min-w-0 flex-1 bg-background text-[12px]"
               aria-label={t("settings.workflow.stageName")}
               placeholder={t("settings.workflow.stageName")}
               value={name}
@@ -147,18 +168,20 @@ export function StageControls() {
                 }
               }}
             />
-            <button
+            <Button
               type="button"
+              variant="default"
+              size="sm"
+              className="h-7 shrink-0 px-2.5 text-[12px]"
               disabled={!name.trim()}
-              className={control}
               onClick={save}
             >
               {target
                 ? t("settings.workflow.stageEdit")
                 : t("settings.workflow.stageNew")}
-            </button>
+            </Button>
           </div>
-          <div className="grid grid-cols-8 gap-1">
+          <div className="grid grid-cols-8 gap-1.5 py-0.5">
             {Object.entries(stageColors).map(([key, color]) => {
               const reuse = stages.some((s) => s !== target && s.color === key);
               const label =
@@ -167,7 +190,7 @@ export function StageControls() {
                 <button
                   key={key}
                   type="button"
-                  className="mx-auto size-5 rounded-full border border-background aria-pressed:ring-2 aria-pressed:ring-foreground"
+                  className="mx-auto size-5 rounded-full border border-background transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-pressed:ring-2 aria-pressed:ring-foreground aria-pressed:ring-offset-1 aria-pressed:ring-offset-background"
                   aria-pressed={key === selectedColor}
                   title={label}
                   aria-label={label}
@@ -189,57 +212,77 @@ export function StageControls() {
           {stages.some((s) => s !== target && s.color === selectedColor) && (
             <p
               role="status"
-              className="rounded bg-yellow-50 px-2 py-1 font-semibold text-yellow-700 dark:bg-yellow-950/40 dark:text-yellow-300"
+              className="rounded-[var(--wf-radius-chip)] bg-amber-500/12 px-2.5 py-1.5 text-[11.5px] font-medium text-amber-800 dark:text-amber-300"
             >
               {t("settings.workflow.stageReuse")}
             </p>
           )}
-          {stages.map((s, i) => (
-            <div key={s.id} className="flex items-center gap-1">
-              <StageDot stage={s} />
-              <button
-                type="button"
-                className="min-w-0 flex-1 truncate text-left hover:underline"
-                title={s.name}
-                onClick={() => start(s)}
-              >
-                {i + 1} · {s.name}
-              </button>
-              <button
-                type="button"
-                className={control}
-                disabled={!i}
-                aria-label={t("settings.workflow.stageUp") + " " + s.name}
-                onClick={() => move(i, -1)}
-              >
-                ↑
-              </button>
-              <button
-                type="button"
-                className={control}
-                disabled={i === stages.length - 1}
-                aria-label={t("settings.workflow.stageDown") + " " + s.name}
-                onClick={() => move(i, 1)}
-              >
-                ↓
-              </button>
-              <button
-                type="button"
-                className={control}
-                aria-label={t("settings.workflow.stageDelete") + " " + s.name}
-                onClick={() => {
-                  change(removeStage(layout, s.id));
-                  if (target === s) start();
-                }}
-              >
-                ×
-              </button>
+          {stages.length > 0 && (
+            <div className="space-y-1">
+              {stages.map((s, i) => (
+                <div
+                  key={s.id}
+                  className="flex items-center gap-1.5 rounded-[var(--wf-radius-chip)] px-1.5 py-1 hover:bg-background/70"
+                >
+                  <StageDot stage={s} />
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 truncate text-left text-[12px] text-foreground hover:underline"
+                    title={s.name}
+                    onClick={() => start(s)}
+                  >
+                    {i + 1} · {s.name}
+                  </button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={!i}
+                    aria-label={t("settings.workflow.stageUp") + " " + s.name}
+                    onClick={() => move(i, -1)}
+                  >
+                    <IconArrowUp className="size-3.5" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={i === stages.length - 1}
+                    aria-label={t("settings.workflow.stageDown") + " " + s.name}
+                    onClick={() => move(i, 1)}
+                  >
+                    <IconArrowDown className="size-3.5" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                    aria-label={
+                      t("settings.workflow.stageDelete") + " " + s.name
+                    }
+                    onClick={() => {
+                      change(removeStage(layout, s.id));
+                      if (target === s) start();
+                    }}
+                  >
+                    <IconX className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
           {target && (
-            <button type="button" className={control} onClick={() => start()}>
-              + {t("settings.workflow.stageNew")}
-            </button>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="gap-1"
+              onClick={() => start()}
+            >
+              <IconPlus className="size-3" />
+              {t("settings.workflow.stageNew")}
+            </Button>
           )}
         </div>
       )}

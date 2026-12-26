@@ -46,6 +46,11 @@ import {
   workflowVariableValueExample,
   type WorkflowVariableValueType,
 } from "@ora/workflow-mock";
+import {
+  WORKFLOW_FIELD_ERROR_CLASS,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WorkflowAddItemButton,
+} from "./workflow-form-fields";
 
 interface WorkflowStartVariablesProps {
   variables: WorkflowInputVariable[];
@@ -93,9 +98,9 @@ export function WorkflowStartVariables({
 
   return (
     <>
-      <section className="space-y-2">
+      <section className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <h4 className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">
+          <h4 className="text-[12px] font-semibold text-foreground">
             {t("settings.workflow.section.inputVariables")}
           </h4>
           <Button
@@ -111,7 +116,7 @@ export function WorkflowStartVariables({
         {variables.length === 0 ? (
           <button
             type="button"
-            className="w-full rounded-lg border border-dashed border-border px-3 py-4 text-center text-[11px] text-muted-foreground transition-colors hover:bg-muted/30"
+            className="w-full rounded-[var(--wf-radius-control)] border border-dashed border-[var(--wf-border-control)] bg-[var(--wf-surface-inset)] px-3 py-4 text-center text-xs text-muted-foreground transition-colors hover:border-[var(--wf-border-hover)] hover:text-foreground"
             onClick={openNewVariable}
           >
             {t("settings.workflow.start.emptyVariables")}
@@ -121,22 +126,22 @@ export function WorkflowStartVariables({
             {variables.map((variable, index) => (
               <div
                 key={`${variable.name}:${index}`}
-                className="group flex min-w-0 items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 shadow-sm"
+                className="group flex min-w-0 items-center gap-2 rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-card)] px-2.5 py-2 shadow-xs transition-colors hover:border-[var(--wf-border-hover)]"
               >
-                <IconGripVertical className="size-3.5 shrink-0 text-muted-foreground/60" />
-                <IconVariable className="size-4 shrink-0 text-blue-600" />
+                <IconGripVertical className="size-3.5 shrink-0 text-muted-foreground/55" />
+                <IconVariable className="size-4 shrink-0 text-[var(--wf-accent)]" />
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-baseline gap-1">
-                    <code className="truncate text-xs font-semibold text-foreground">
+                    <code className="truncate text-[12.5px] font-semibold text-foreground">
                       {variable.name}
                     </code>
                     {variable.displayName && (
-                      <span className="truncate text-[11px] text-muted-foreground">
+                      <span className="truncate text-[11.5px] text-muted-foreground">
                         · {variable.displayName}
                       </span>
                     )}
                   </div>
-                  <p className="truncate text-[10px] text-muted-foreground">
+                  <p className="truncate text-[11px] text-muted-foreground">
                     {t(
                       `settings.workflow.start.fieldTypes.${resolveWorkflowInputFieldType(
                         variable,
@@ -303,9 +308,12 @@ function WorkflowStartVariableDialog({
               : t("settings.workflow.start.editVariableTitle")}
           </DialogTitle>
         </DialogHeader>
-        <div className="space-y-5 py-2">
+        <div className="space-y-4 py-2">
           <div className="space-y-1.5">
-            <Label htmlFor="workflow-start-variable-type">
+            <Label
+              htmlFor="workflow-start-variable-type"
+              className="text-[12.5px] font-medium"
+            >
               {t("settings.workflow.start.fieldType")}
             </Label>
             <Select
@@ -327,7 +335,7 @@ function WorkflowStartVariableDialog({
             >
               <SelectTrigger
                 id="workflow-start-variable-type"
-                className="w-full bg-muted/45"
+                className="h-8 w-full"
               >
                 <SelectValue />
               </SelectTrigger>
@@ -342,7 +350,7 @@ function WorkflowStartVariableDialog({
                         />
                         {t(`settings.workflow.start.fieldTypes.${candidate}`)}
                       </span>
-                      <code className="text-[10px] text-muted-foreground">
+                      <code className="text-[11px] text-muted-foreground">
                         {workflowInputFieldValueType(candidate)}
                       </code>
                     </span>
@@ -353,7 +361,10 @@ function WorkflowStartVariableDialog({
           </div>
           {fieldType === "json" && (
             <div className="space-y-1.5">
-              <Label htmlFor="workflow-start-variable-value-type">
+              <Label
+                htmlFor="workflow-start-variable-value-type"
+                className="text-[12.5px] font-medium"
+              >
                 {t("settings.workflow.start.valueType")}
               </Label>
               <Select
@@ -369,30 +380,33 @@ function WorkflowStartVariableDialog({
               >
                 <SelectTrigger
                   id="workflow-start-variable-value-type"
-                  className="w-full bg-muted/45"
+                  className="h-8 w-full"
                 >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {WORKFLOW_JSON_FIELD_VALUE_TYPES.map((candidate) => (
                     <SelectItem key={candidate} value={candidate}>
-                      <code className="text-[10px]">{candidate}</code>
+                      <code className="text-[11px]">{candidate}</code>
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-[10px] leading-4 text-muted-foreground">
+              <p className={WORKFLOW_FIELD_HELPER_CLASS}>
                 {t("settings.workflow.start.valueTypeHint")}
               </p>
             </div>
           )}
           <div className="space-y-1.5">
-            <Label htmlFor="workflow-start-variable-name">
+            <Label
+              htmlFor="workflow-start-variable-name"
+              className="text-[12.5px] font-medium"
+            >
               {t("settings.workflow.start.variableName")}
             </Label>
             <Input
               id="workflow-start-variable-name"
-              className="bg-muted/45"
+              className="h-8"
               value={name}
               aria-invalid={attemptedSave && nameInvalid}
               placeholder={t(
@@ -401,13 +415,16 @@ function WorkflowStartVariableDialog({
               onChange={(event) => setName(event.target.value)}
             />
             {attemptedSave && nameInvalid && (
-              <p className="text-[11px] text-destructive" role="status">
+              <p className={WORKFLOW_FIELD_ERROR_CLASS} role="status">
                 {t("settings.workflow.start.variableNameInvalid")}
               </p>
             )}
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="workflow-start-variable-display-name">
+            <Label
+              htmlFor="workflow-start-variable-display-name"
+              className="text-[12.5px] font-medium"
+            >
               {t("settings.workflow.start.displayName")}
               <span className="ml-1 font-normal text-muted-foreground">
                 {t("settings.workflow.start.optional")}
@@ -415,7 +432,7 @@ function WorkflowStartVariableDialog({
             </Label>
             <Input
               id="workflow-start-variable-display-name"
-              className="bg-muted/45"
+              className="h-8"
               value={displayName}
               placeholder={t("settings.workflow.start.displayNamePlaceholder")}
               onChange={(event) => setDisplayName(event.target.value)}
@@ -423,7 +440,10 @@ function WorkflowStartVariableDialog({
           </div>
           {supportsMaxLength && (
             <div className="space-y-1.5">
-              <Label htmlFor="workflow-start-variable-max-length">
+              <Label
+                htmlFor="workflow-start-variable-max-length"
+                className="text-[12.5px] font-medium"
+              >
                 {t("settings.workflow.start.maxLength")}
                 <span className="ml-1 font-normal text-muted-foreground">
                   {t("settings.workflow.start.optional")}
@@ -431,7 +451,7 @@ function WorkflowStartVariableDialog({
               </Label>
               <Input
                 id="workflow-start-variable-max-length"
-                className="bg-muted/45"
+                className="h-8 tabular-nums"
                 type="number"
                 min={1}
                 step={1}
@@ -441,7 +461,7 @@ function WorkflowStartVariableDialog({
                 onChange={(event) => setMaxLengthText(event.target.value)}
               />
               {attemptedSave && maxLengthInvalid && (
-                <p className="text-[11px] text-destructive" role="status">
+                <p className={WORKFLOW_FIELD_ERROR_CLASS} role="status">
                   {t("settings.workflow.start.maxLengthInvalid")}
                 </p>
               )}
@@ -449,11 +469,13 @@ function WorkflowStartVariableDialog({
           )}
           {fieldType === "select" && (
             <div className="space-y-2">
-              <Label>{t("settings.workflow.start.options")}</Label>
+              <Label className="text-[12.5px] font-medium">
+                {t("settings.workflow.start.options")}
+              </Label>
               {options.map((option, index) => (
                 <div key={index} className="flex items-center gap-2">
                   <Input
-                    className="bg-muted/45"
+                    className="h-8"
                     value={option}
                     aria-label={t("settings.workflow.start.option", {
                       index: index + 1,
@@ -472,6 +494,7 @@ function WorkflowStartVariableDialog({
                     type="button"
                     variant="ghost"
                     size="icon-sm"
+                    className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                     aria-label={t("settings.workflow.start.deleteOption", {
                       index: index + 1,
                     })}
@@ -487,31 +510,31 @@ function WorkflowStartVariableDialog({
                   </Button>
                 </div>
               ))}
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
+              <WorkflowAddItemButton
                 onClick={() => setOptions((current) => [...current, ""])}
               >
                 <IconPlus className="size-3.5" />
                 {t("settings.workflow.start.addOption")}
-              </Button>
+              </WorkflowAddItemButton>
               {attemptedSave && optionsInvalid && (
-                <p className="text-[11px] text-destructive" role="status">
+                <p className={WORKFLOW_FIELD_ERROR_CLASS} role="status">
                   {t("settings.workflow.start.optionsInvalid")}
                 </p>
               )}
             </div>
           )}
           <div className="space-y-1.5">
-            <Label htmlFor="workflow-start-variable-value">
+            <Label
+              htmlFor="workflow-start-variable-value"
+              className="text-[12.5px] font-medium"
+            >
               {t("settings.workflow.start.initialValue")}
               <span className="ml-1 font-normal text-muted-foreground">
                 {t("settings.workflow.start.optional")}
               </span>
             </Label>
             {fieldType === "checkbox" ? (
-              <label className="flex h-10 items-center gap-2 rounded-md bg-muted/45 px-3 text-sm">
+              <label className="flex h-8 items-center gap-2 rounded-[var(--wf-radius-control)] border border-foreground/18 bg-background px-2.5 text-[13px] dark:border-white/15 dark:bg-input/30">
                 <Checkbox
                   checked={valueText === "true"}
                   onCheckedChange={(checked) =>
@@ -525,7 +548,7 @@ function WorkflowStartVariableDialog({
             ) : usesMultilineValue ? (
               <Textarea
                 id="workflow-start-variable-value"
-                className="min-h-20 bg-muted/45"
+                className="min-h-20"
                 value={valueText}
                 aria-invalid={
                   attemptedSave && (!parsedValue.valid || valueExceedsMaxLength)
@@ -540,7 +563,7 @@ function WorkflowStartVariableDialog({
               >
                 <SelectTrigger
                   id="workflow-start-variable-value"
-                  className="w-full bg-muted/45"
+                  className="h-8 w-full"
                 >
                   <SelectValue
                     placeholder={t("settings.workflow.start.noInitialValue")}
@@ -557,7 +580,7 @@ function WorkflowStartVariableDialog({
             ) : (
               <Input
                 id="workflow-start-variable-value"
-                className="bg-muted/45"
+                className="h-8"
                 type={fieldType === "number" ? "number" : "text"}
                 value={valueText}
                 aria-invalid={
@@ -568,29 +591,29 @@ function WorkflowStartVariableDialog({
               />
             )}
             {attemptedSave && !parsedValue.valid && (
-              <p className="text-[11px] text-destructive" role="status">
+              <p className={WORKFLOW_FIELD_ERROR_CLASS} role="status">
                 {t("settings.workflow.variableValueInvalid", {
                   type: valueType,
                 })}
               </p>
             )}
             {attemptedSave && selectedValueInvalid && (
-              <p className="text-[11px] text-destructive" role="status">
+              <p className={WORKFLOW_FIELD_ERROR_CLASS} role="status">
                 {t("settings.workflow.start.initialOptionInvalid")}
               </p>
             )}
             {attemptedSave && valueExceedsMaxLength && (
-              <p className="text-[11px] text-destructive" role="status">
+              <p className={WORKFLOW_FIELD_ERROR_CLASS} role="status">
                 {t("settings.workflow.start.valueTooLong", {
                   count: parsedMaxLength,
                 })}
               </p>
             )}
-            <p className="text-[10px] leading-4 text-muted-foreground">
+            <p className={WORKFLOW_FIELD_HELPER_CLASS}>
               {t("settings.workflow.start.initialValueHint")}
             </p>
           </div>
-          <label className="flex items-center gap-2 text-sm font-medium">
+          <label className="flex items-center gap-2 text-[13px] font-medium">
             <Checkbox
               checked={required}
               onCheckedChange={(checked) => setRequired(checked === true)}

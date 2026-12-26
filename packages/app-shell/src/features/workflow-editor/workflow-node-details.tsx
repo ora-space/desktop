@@ -30,7 +30,6 @@ import {
 import {
   Button,
   Input,
-  Label,
   Select,
   SelectContent,
   SelectItem,
@@ -40,6 +39,15 @@ import {
 } from "@ora/ui";
 import type { Node } from "@xyflow/react";
 import { getNodeMetadata } from "./workflow-node-metadata";
+import {
+  InspectorField,
+  WORKFLOW_FIELD_ERROR_CLASS,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WorkflowAddItemButton,
+  WorkflowNodeSection,
+} from "./workflow-form-fields";
+
+export { InspectorField };
 import { WorkflowVariableDisplay } from "./workflow-variable-display";
 import {
   WorkflowConditionRules,
@@ -147,14 +155,16 @@ export function WorkflowNodeDetailsLayout({
       );
     case "loopExit":
       return (
-        <div className="space-y-4 p-4">
+        <>
           <WorkflowNodeDetailsHeader
             {...{ node, nodeType, onUpdate, onClose }}
           />
-          <p className="text-xs leading-5 text-muted-foreground">
-            {nodeType.description}
-          </p>
-        </div>
+          <WorkflowNodeBody>
+            <p className="rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-3 py-2.5 text-[12px] leading-5 text-muted-foreground">
+              {nodeType.description}
+            </p>
+          </WorkflowNodeBody>
+        </>
       );
     case "loop":
       return (
@@ -236,24 +246,24 @@ export function WorkflowNodeDetailsHeader({
   }
 
   return (
-    <header className="min-w-0 border-b border-border px-4 py-3">
+    <header className="min-w-0 shrink-0 border-b border-border/80 bg-background px-4 py-3.5">
       <div className="flex min-w-0 items-center gap-2.5">
         <span
-          className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${metadata.tone}`}
+          className={`flex size-8 shrink-0 items-center justify-center rounded-[var(--wf-radius-control)] ${metadata.tone}`}
           title={nodeType.label}
         >
-          <Icon className="size-4" />
+          <Icon className="size-4" stroke={1.9} />
         </span>
         {editingTitle ? (
           <Input
             autoFocus
             aria-label={t("settings.workflow.field.name")}
-            className="h-9 min-w-0 flex-1 px-2 font-sans text-base font-bold"
+            className="h-8 min-w-0 flex-1 px-2 font-sans text-[14px] font-semibold"
             value={titleDraft}
             onChange={(event) => setTitleDraft(event.target.value)}
             onBlur={commitTitle}
             onKeyDown={(event) => {
-              if (event.key === "Enter") {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                 event.currentTarget.blur();
               } else if (event.key === "Escape") {
                 setTitleDraft(node.data.title);
@@ -262,10 +272,10 @@ export function WorkflowNodeDetailsHeader({
             }}
           />
         ) : (
-          <h3 className="min-w-0 flex-1 font-sans text-base font-bold">
+          <h3 className="min-w-0 flex-1 font-sans text-[14px] font-semibold tracking-[-0.01em] text-foreground">
             <button
               type="button"
-              className="block w-full truncate rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="-mx-1.5 block w-[calc(100%+0.75rem)] truncate rounded-[var(--wf-radius-chip)] px-1.5 py-0.5 text-left transition-colors outline-none hover:bg-muted/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring/45"
               title={t("settings.workflow.editNodeTitle")}
               onDoubleClick={() => {
                 setTitleDraft(node.data.title);
@@ -279,17 +289,17 @@ export function WorkflowNodeDetailsHeader({
         <Button
           variant="ghost"
           size="icon-sm"
-          className="shrink-0"
+          className="shrink-0 text-muted-foreground hover:text-foreground"
           aria-label={t("settings.workflow.closeConfiguration")}
           onClick={onClose}
         >
-          <IconLayoutSidebarRightCollapse />
+          <IconLayoutSidebarRightCollapse className="size-4" />
         </Button>
       </div>
-      <div className="mt-1 flex min-w-0 items-center gap-2">
+      <div className="mt-1.5 flex min-w-0 items-center gap-2">
         <Input
           aria-label={t("settings.workflow.field.description")}
-          className="h-7 min-w-0 flex-1 border-0 bg-transparent px-0 text-[11px] text-muted-foreground shadow-none focus-visible:ring-0"
+          className="-ml-1.5 h-7 min-w-0 flex-1 rounded-[var(--wf-radius-chip)] border-transparent bg-transparent px-1.5 text-[12px] text-muted-foreground shadow-none transition-colors hover:border-[var(--wf-border-subtle)] hover:bg-[var(--wf-surface-inset)]/60 focus-visible:border-ring focus-visible:bg-background dark:border-transparent dark:bg-transparent dark:hover:border-white/12 dark:hover:bg-input/25 dark:focus-visible:bg-input/30"
           placeholder={t("settings.workflow.addDescription")}
           value={node.data.description}
           maxLength={NODE_DESCRIPTION_MAX_LENGTH}
@@ -306,7 +316,7 @@ export function WorkflowNodeDetailsHeader({
             })
           }
         />
-        <span className="shrink-0 text-[10px] text-muted-foreground">
+        <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/80">
           {t("settings.workflow.characterCount", {
             count: node.data.description.length,
             max: NODE_DESCRIPTION_MAX_LENGTH,
@@ -321,7 +331,7 @@ export function WorkflowNodeDetailsHeader({
 /** Scrollable field body shared by every kind-specific panel. */
 function WorkflowNodeBody({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-4">
+    <div className="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-4 py-4">
       {children}
     </div>
   );
@@ -358,7 +368,7 @@ function StartNodeDetails({
         >
           <Textarea
             id="workflow-node-initial-prompt"
-            className="min-h-24 resize-none text-xs leading-5"
+            className="min-h-24 resize-none text-[13px] leading-5"
             value={node.data.input ?? ""}
             onChange={(event) =>
               onUpdate({
@@ -426,14 +436,14 @@ function ConditionNodeDetails({
         {cases.map((conditionCase, caseIndex) => (
           <section
             key={conditionCase.id}
-            className="space-y-2 border-b border-border/70 pb-4"
+            className="space-y-2.5 border-b border-border/60 pb-4"
           >
             {caseIndex > 0 && (
               <div className="flex justify-end">
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon-sm"
+                  size="icon-xs"
                   className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                   aria-label={t("settings.workflow.condition.removeBranch")}
                   onClick={() => removeCase(caseIndex)}
@@ -455,19 +465,15 @@ function ConditionNodeDetails({
             />
           </section>
         ))}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="w-full justify-center bg-muted/70 font-semibold"
-          onClick={addCase}
-        >
-          <IconPlus />
+        <WorkflowAddItemButton onClick={addCase}>
+          <IconPlus className="size-3.5" />
           {t("settings.workflow.condition.addElif")}
-        </Button>
-        <div className="space-y-1 border-t border-border/70 pt-4">
-          <span className="text-[11px] font-medium">ELSE</span>
-          <p className="text-[11px] leading-5 text-muted-foreground">
+        </WorkflowAddItemButton>
+        <div className="space-y-1 rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-3 py-2.5">
+          <span className="text-[12px] font-semibold text-foreground">
+            ELSE
+          </span>
+          <p className={WORKFLOW_FIELD_HELPER_CLASS}>
             {t("settings.workflow.condition.elseDescription")}
           </p>
         </div>
@@ -535,117 +541,118 @@ function AggregatorNodeDetails({
         onClose={onClose}
       />
       <WorkflowNodeBody>
-        <p className="text-[11px] leading-5 text-muted-foreground">
+        <p className={WORKFLOW_FIELD_HELPER_CLASS}>
           {t("settings.workflow.aggregation.description")}
         </p>
-        {selectors.map((selector, index) => {
-          const valueType = selectorType(selector);
-          return (
-            <div key={index} className="flex items-start gap-1.5">
-              <div className="min-w-0 flex-1 space-y-1">
-                <Select
-                  value={selectorToText(selector)}
-                  onValueChange={(value) => {
-                    if (value !== null) {
-                      setSelector(index, textToSelector(value));
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    className="h-8 w-full bg-background"
-                    aria-label={t(
-                      "settings.workflow.aggregation.selectorLabel",
-                      {
-                        index: index + 1,
-                      },
-                    )}
-                  >
-                    <VariableSelectValue
-                      catalog={variableCatalog}
-                      selector={selector}
-                      placeholder={t(
-                        "settings.workflow.aggregation.variablePlaceholder",
-                      )}
-                    />
-                  </SelectTrigger>
-                  <SelectContent
-                    alignItemWithTrigger={false}
-                    align="start"
-                    className="w-70 min-w-70 max-w-70"
-                  >
-                    <WorkflowVariableSelectGroups
-                      variables={variableCatalog}
-                      globalVariablesLabel={t(
-                        "settings.workflow.globalVariables",
-                      )}
-                    />
-                  </SelectContent>
-                </Select>
-                {valueType !== undefined && (
-                  <span className="text-[10px] text-muted-foreground">
-                    {valueType}
-                  </span>
-                )}
-              </div>
-              <div className="mt-0.5 flex shrink-0 flex-col gap-0.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  className="size-6 text-muted-foreground"
-                  aria-label={t("settings.workflow.aggregation.moveUp")}
-                  disabled={index === 0}
-                  onClick={() => moveSelector(index, -1)}
-                >
-                  <IconArrowUp className="size-3" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  className="size-6 text-muted-foreground"
-                  aria-label={t("settings.workflow.aggregation.moveDown")}
-                  disabled={index === selectors.length - 1}
-                  onClick={() => moveSelector(index, 1)}
-                >
-                  <IconArrowDown className="size-3" />
-                </Button>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="mt-1 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                aria-label={t("settings.workflow.aggregation.removeSelector")}
-                onClick={() => removeSelector(index)}
+        <div className="space-y-2">
+          {selectors.map((selector, index) => {
+            const valueType = selectorType(selector);
+            return (
+              <div
+                key={index}
+                className="flex items-start gap-1.5 rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-2"
               >
-                <IconTrash className="size-3.5" />
-              </Button>
-            </div>
-          );
-        })}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <Select
+                    value={selectorToText(selector)}
+                    onValueChange={(value) => {
+                      if (value !== null) {
+                        setSelector(index, textToSelector(value));
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      className="h-8 w-full bg-background"
+                      aria-label={t(
+                        "settings.workflow.aggregation.selectorLabel",
+                        {
+                          index: index + 1,
+                        },
+                      )}
+                    >
+                      <VariableSelectValue
+                        catalog={variableCatalog}
+                        selector={selector}
+                        placeholder={t(
+                          "settings.workflow.aggregation.variablePlaceholder",
+                        )}
+                      />
+                    </SelectTrigger>
+                    <SelectContent
+                      alignItemWithTrigger={false}
+                      align="start"
+                      className="w-[min(18rem,calc(100vw-2rem))] min-w-0"
+                    >
+                      <WorkflowVariableSelectGroups
+                        variables={variableCatalog}
+                        globalVariablesLabel={t(
+                          "settings.workflow.globalVariables",
+                        )}
+                      />
+                    </SelectContent>
+                  </Select>
+                  {valueType !== undefined && (
+                    <span className="inline-block rounded-[var(--wf-radius-chip)] bg-background px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                      {valueType}
+                    </span>
+                  )}
+                </div>
+                <div className="flex shrink-0 flex-col gap-0.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="size-6 text-muted-foreground"
+                    aria-label={t("settings.workflow.aggregation.moveUp")}
+                    disabled={index === 0}
+                    onClick={() => moveSelector(index, -1)}
+                  >
+                    <IconArrowUp className="size-3" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="size-6 text-muted-foreground"
+                    aria-label={t("settings.workflow.aggregation.moveDown")}
+                    disabled={index === selectors.length - 1}
+                    onClick={() => moveSelector(index, 1)}
+                  >
+                    <IconArrowDown className="size-3" />
+                  </Button>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="mt-0.5 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  aria-label={t("settings.workflow.aggregation.removeSelector")}
+                  onClick={() => removeSelector(index)}
+                >
+                  <IconTrash className="size-3.5" />
+                </Button>
+              </div>
+            );
+          })}
+        </div>
         {selectors.length === 0 && (
-          <p className="text-[11px] leading-5 text-muted-foreground">
+          <p className="rounded-[var(--wf-radius-control)] border border-dashed border-[var(--wf-border-control)] px-3 py-3 text-center text-[12px] text-muted-foreground">
             {t("settings.workflow.aggregation.emptyHint")}
           </p>
         )}
         {mixedTypes && (
-          <p className="text-[11px] leading-5 text-destructive">
+          <p className={WORKFLOW_FIELD_ERROR_CLASS}>
             {t("settings.workflow.aggregation.typeMismatch")}
           </p>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="w-full justify-center bg-muted/70 font-semibold"
+        <WorkflowAddItemButton
           onClick={() => updateSelectors([...selectors, []])}
         >
-          <IconPlus />
+          <IconPlus className="size-3.5" />
           {t("settings.workflow.aggregation.addSelector")}
-        </Button>
-        <div className="space-y-1 border-t border-border/70 pt-4">
-          <p className="text-[11px] leading-5 text-muted-foreground">
+        </WorkflowAddItemButton>
+        <div className="rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-3 py-2.5">
+          <p className={WORKFLOW_FIELD_HELPER_CLASS}>
             {t("settings.workflow.aggregation.outputHint")}
           </p>
         </div>
@@ -787,7 +794,7 @@ function ToolNodeDetails({
             </Select>
           </InspectorField>
         ) : (
-          <p className="text-[11px] text-muted-foreground">
+          <p className={WORKFLOW_FIELD_HELPER_CLASS}>
             {t("settings.workflow.tool.noOperations")}
           </p>
         )}
@@ -850,18 +857,14 @@ function ToolNodeDetails({
                 </Button>
               </div>
             ))}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="w-full justify-start"
+            <WorkflowAddItemButton
               onClick={() =>
                 updateParameters([...toolParameters, { key: "", value: "" }])
               }
             >
-              <IconPlus />
+              <IconPlus className="size-3.5" />
               {t("settings.workflow.tool.addParameter")}
-            </Button>
+            </WorkflowAddItemButton>
           </div>
         </WorkflowNodeSection>
       </WorkflowNodeBody>
@@ -1027,7 +1030,7 @@ function HumanNodeDetails({
         >
           <Textarea
             id="workflow-node-instruction"
-            className="min-h-32 resize-none text-xs leading-5"
+            className="min-h-32 resize-none text-[13px] leading-5"
             value={node.data.instruction ?? ""}
             onChange={(event) =>
               onUpdate({
@@ -1144,10 +1147,10 @@ function LoopNodeDetails({
         </InspectorField>
         {loopConfig !== undefined && (
           <section
-            className="space-y-3"
+            className="space-y-3 border-t border-border/60 pt-5"
             aria-label={t("settings.workflow.loop.until")}
           >
-            <h3 className="text-xs font-semibold">
+            <h3 className="text-[12px] font-semibold text-foreground">
               {t("settings.workflow.loop.until")}
             </h3>
             <WorkflowConditionRules
@@ -1190,7 +1193,7 @@ function LoopNodeDetails({
             onUpdate({ ...node, data: { ...node.data, loopConfig: config } })
           }
         />
-        <p className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-[11px] leading-5 text-muted-foreground">
+        <p className="rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-3 py-2.5 text-[11.5px] leading-[1.45] text-muted-foreground">
           {loopConfig === undefined
             ? t("settings.workflow.loop.legacyUnsupported")
             : t("settings.workflow.loop.defaultBehavior")}
@@ -1263,7 +1266,7 @@ function IterationNodeDetails({
         onClose={onClose}
       />
       <WorkflowNodeBody>
-        <p className="text-xs leading-relaxed text-muted-foreground">
+        <p className="rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-3 py-2.5 text-[11.5px] leading-[1.45] text-muted-foreground">
           {t("settings.workflow.iteration.hint")}
         </p>
         <IterationSelectorFields
@@ -1281,6 +1284,7 @@ function IterationNodeDetails({
             id="workflow-node-iteration-max"
             type="number"
             min={1}
+            className="h-8 tabular-nums"
             value={config.maxIterations}
             onChange={(event) => {
               const parsed = Number(event.target.value);
@@ -1316,49 +1320,11 @@ function SubflowNodeDetails({
         onClose={onClose}
       />
       <WorkflowNodeBody>
-        <p className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-[11px] leading-5 text-muted-foreground">
+        <p className="rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-3 py-2.5 text-[11.5px] leading-[1.45] text-muted-foreground">
           {t("settings.workflow.subflow.hint")}
         </p>
       </WorkflowNodeBody>
     </>
-  );
-}
-
-/** Dify-style section: a small heading above a stacked group of fields. */
-function WorkflowNodeSection({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="space-y-2.5">
-      <h4 className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">
-        {title}
-      </h4>
-      <div className="space-y-3">{children}</div>
-    </section>
-  );
-}
-
-/** Keeps field labels visible and consistently spaced for scanning and accessibility. */
-export function InspectorField({
-  label,
-  htmlFor,
-  children,
-}: {
-  label: string;
-  htmlFor: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="min-w-0 space-y-1.5">
-      <Label htmlFor={htmlFor} className="text-[11px]">
-        {label}
-      </Label>
-      {children}
-    </div>
   );
 }
 
@@ -1396,7 +1362,7 @@ export function IterationSelectorFields({
           onPick={(selector) => updateConfig({ iteratorSelector: selector })}
         />
         {config.iteratorSelector.length === 0 && (
-          <p className="text-xs text-amber-600 dark:text-amber-400">
+          <p className="text-[11.5px] leading-[1.45] text-amber-700 dark:text-amber-400">
             {t("settings.workflow.iteration.iteratorEmpty")}
           </p>
         )}
@@ -1415,7 +1381,7 @@ export function IterationSelectorFields({
           onPick={(selector) => updateConfig({ collectSelector: selector })}
         />
         {config.collectSelector.length === 0 && (
-          <p className="text-xs text-amber-600 dark:text-amber-400">
+          <p className="text-[11.5px] leading-[1.45] text-amber-700 dark:text-amber-400">
             {t("settings.workflow.iteration.collectEmpty")}
           </p>
         )}
@@ -1522,7 +1488,7 @@ export function SelectorField({
       <SelectContent
         alignItemWithTrigger={false}
         align="start"
-        className="w-70 min-w-70 max-w-70"
+        className="w-[min(18rem,calc(100vw-2rem))] min-w-0"
       >
         <WorkflowVariableSelectGroups
           variables={choices}

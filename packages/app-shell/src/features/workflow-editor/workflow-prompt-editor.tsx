@@ -223,16 +223,16 @@ export function WorkflowPromptEditor({
       }
       className={
         compact
-          ? "relative"
+          ? "relative [--composer-font-size:12.5px] [--composer-line-height:1.45]"
           : expanded
-            ? "relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-input bg-background"
-            : "relative rounded-lg border border-input bg-background"
+            ? "relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--wf-radius-control)] border border-foreground/18 bg-background transition-colors [--composer-font-size:13px] [--composer-line-height:1.55] focus-within:border-ring focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-ring/45 aria-invalid:border-destructive dark:border-white/15 dark:bg-input/30"
+            : "relative overflow-hidden rounded-[var(--wf-radius-control)] border border-foreground/18 bg-background transition-colors [--composer-font-size:13px] [--composer-line-height:1.55] hover:border-foreground/30 focus-within:border-ring focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-ring/45 aria-invalid:border-destructive dark:border-white/15 dark:bg-input/30 dark:hover:border-white/28"
       }
     >
       {!compact && (
-        <div className="flex h-9 shrink-0 items-center justify-end gap-0.5 border-b border-border bg-muted/35 px-1.5">
+        <div className="flex h-8 shrink-0 items-center justify-end gap-0.5 border-b border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/75 px-2">
           <span
-            className="mr-auto px-1.5 text-[11px] tabular-nums text-muted-foreground"
+            className="mr-auto text-[11.5px] tabular-nums text-muted-foreground"
             aria-label={t("settings.workflow.field.promptCharacterCount", {
               count: characterCount,
             })}
@@ -242,8 +242,8 @@ export function WorkflowPromptEditor({
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
-            className="size-7"
+            size="icon-xs"
+            className="size-6.5 rounded-[var(--wf-radius-chip)] text-muted-foreground hover:text-foreground"
             disabled={variableCatalog.length === 0}
             aria-label={insertVariableLabel}
             title={insertVariableLabel}
@@ -262,13 +262,13 @@ export function WorkflowPromptEditor({
               preservedSelectionRef.current = null;
             }}
           >
-            <IconVariable className="size-4" />
+            <IconVariable className="size-3.5" />
           </Button>
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
-            className="size-7"
+            size="icon-xs"
+            className="size-6.5 rounded-[var(--wf-radius-chip)] text-muted-foreground hover:text-foreground"
             aria-label={t("settings.workflow.field.copyPrompt")}
             title={t("settings.workflow.field.copyPrompt")}
             onClick={() => {
@@ -277,19 +277,19 @@ export function WorkflowPromptEditor({
               );
             }}
           >
-            <IconCopy className="size-4" />
+            <IconCopy className="size-3.5" />
           </Button>
           {!expanded && (
             <Button
               type="button"
               variant="ghost"
-              size="icon-sm"
-              className="size-7"
+              size="icon-xs"
+              className="size-6.5 rounded-[var(--wf-radius-chip)] text-muted-foreground hover:text-foreground"
               aria-label={t("settings.workflow.field.expandPrompt")}
               title={t("settings.workflow.field.expandPrompt")}
               onClick={() => setExpanded(true)}
             >
-              <IconArrowsMaximize className="size-4" />
+              <IconArrowsMaximize className="size-3.5" />
             </Button>
           )}
         </div>
@@ -298,8 +298,8 @@ export function WorkflowPromptEditor({
         <Button
           type="button"
           variant="ghost"
-          size="icon-sm"
-          className="absolute top-0.5 right-0.5 z-10 size-6"
+          size="icon-xs"
+          className="absolute top-1 right-1 z-10 size-6 rounded-[var(--wf-radius-chip)] text-muted-foreground hover:text-foreground"
           disabled={variableCatalog.length === 0}
           aria-label={insertVariableLabel}
           title={insertVariableLabel}
@@ -328,11 +328,11 @@ export function WorkflowPromptEditor({
         enterKey={compact ? "submit" : "newline"}
         className={
           compact
-            ? "workflow-compact-value h-8 min-h-8 overflow-hidden border-0 bg-transparent pr-7 text-xs leading-5 [&_.composer-editor-content]:!px-1.5 [&_.composer-editor-content]:!py-0"
+            ? "workflow-compact-value h-8 min-h-8 overflow-hidden border-0 bg-transparent pr-7 text-[12.5px] leading-5 [&_.composer-editor-content]:!px-1.5 [&_.composer-editor-content]:!py-0"
             : expanded
               ? // Shell scrolls; tip tap must not keep overflow:auto or it swallows the wheel.
-                "min-h-0 flex-1 overflow-y-auto border-0 bg-transparent text-xs leading-5 [&_.tiptap]:min-h-full [&_.tiptap]:!max-h-none [&_.tiptap]:!overflow-y-visible"
-              : "min-h-32 border-0 bg-transparent text-xs leading-5 [&_.tiptap]:min-h-32 [&_.tiptap]:!max-h-64"
+                "min-h-0 flex-1 overflow-y-auto border-0 bg-transparent text-[13px] leading-[1.55] [&_.tiptap]:min-h-full [&_.tiptap]:!max-h-none [&_.tiptap]:!overflow-y-visible"
+              : "min-h-32 border-0 bg-transparent text-[13px] leading-[1.55] [&_.tiptap]:min-h-32 [&_.tiptap]:!max-h-64"
         }
         ariaLabel={ariaLabel}
         ariaAutoComplete="list"
@@ -357,42 +357,48 @@ export function WorkflowPromptEditor({
             id={menuId}
             role="listbox"
             aria-label={insertVariableLabel}
-            className="fixed z-[200] max-h-56 w-64 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+            className="fixed z-[200] flex max-h-56 w-64 flex-col gap-0.5 overflow-y-auto rounded-[10px] border border-border/80 bg-popover p-1 text-popover-foreground shadow-[var(--wf-shadow-floating)] ring-1 ring-foreground/5 dark:border-white/12 dark:ring-0"
             style={{ left: menuPosition.left, top: menuPosition.top }}
           >
             {variableGroups.map((group) => (
-              <section key={group.label} aria-label={group.label}>
-                <p className="px-2 pt-1.5 pb-0.5 text-[11px] font-medium text-muted-foreground">
+              <section
+                key={group.label}
+                aria-label={group.label}
+                className="[&+&]:mt-1 [&+&]:border-t [&+&]:border-border/60 [&+&]:pt-1"
+              >
+                <p className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-muted-foreground">
                   {group.label}
                 </p>
-                {group.variables.map((variable) => {
-                  const optionIndex = visibleVariables.findIndex(
-                    (candidate) =>
-                      candidate.selector.join(".") ===
-                      variable.selector.join("."),
-                  );
-                  const selected = optionIndex === highlightedIndex;
-                  return (
-                    <button
-                      key={variable.selector.join(".")}
-                      id={`${menuId}-option-${optionIndex}`}
-                      type="button"
-                      role="option"
-                      aria-label={workflowVariableLabel(variable)}
-                      aria-selected={selected}
-                      className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs shadow-none aria-selected:bg-background aria-selected:shadow-sm"
-                      onMouseDown={(event) => event.preventDefault()}
-                      onMouseEnter={() => setHighlightedIndex(optionIndex)}
-                      onClick={() => insertVariable(variable)}
-                    >
-                      <WorkflowVariableRowContent variable={variable} />
-                    </button>
-                  );
-                })}
+                <div className="flex flex-col gap-0.5">
+                  {group.variables.map((variable) => {
+                    const optionIndex = visibleVariables.findIndex(
+                      (candidate) =>
+                        candidate.selector.join(".") ===
+                        variable.selector.join("."),
+                    );
+                    const selected = optionIndex === highlightedIndex;
+                    return (
+                      <button
+                        key={variable.selector.join(".")}
+                        id={`${menuId}-option-${optionIndex}`}
+                        type="button"
+                        role="option"
+                        aria-label={workflowVariableLabel(variable)}
+                        aria-selected={selected}
+                        className="flex min-h-[30px] w-full items-center justify-between gap-3 rounded-[var(--wf-radius-chip)] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-accent/70 aria-selected:bg-accent aria-selected:text-accent-foreground"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseEnter={() => setHighlightedIndex(optionIndex)}
+                        onClick={() => insertVariable(variable)}
+                      >
+                        <WorkflowVariableRowContent variable={variable} />
+                      </button>
+                    );
+                  })}
+                </div>
               </section>
             ))}
             {visibleVariables.length === 0 && (
-              <p className="px-2 py-3 text-center text-xs text-muted-foreground">
+              <p className="px-2.5 py-3 text-center text-[12px] text-muted-foreground">
                 {insertVariableLabel}
               </p>
             )}

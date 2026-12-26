@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import type {
@@ -7,6 +7,7 @@ import type {
 } from "@ora/workflow-mock";
 import {
   Button,
+  Checkbox,
   Input,
   Label,
   Select,
@@ -18,6 +19,11 @@ import {
 } from "@ora/ui";
 import { selectorToText, textToSelector } from "./workflow-selector-text";
 import { WorkflowVariableSelectGroups } from "./workflow-variable-list";
+import {
+  InspectorField,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WorkflowAddItemButton,
+} from "./workflow-form-fields";
 import {
   DEFAULT_SCRIPT_RETRY,
   type EditableScriptConfig,
@@ -43,6 +49,7 @@ export function RunScriptConfigFields({
   onChange,
 }: RunScriptConfigFieldsProps) {
   const { t } = useTranslation();
+  const fieldId = useId();
   const [argsDraft, setArgsDraft] = useState(
     config.source.kind === "workspaceFile"
       ? (config.source.args ?? []).join(" ")
@@ -58,74 +65,76 @@ export function RunScriptConfigFields({
 
   return (
     <div className="space-y-4">
-      {/* Runtime */}
-      <div className="space-y-1.5">
-        <Label htmlFor="run-debug-script-runtime" className="text-xs">
-          {t("settings.workflow.script.runtime")}
-        </Label>
-        <Select
-          value={config.runtime}
-          onValueChange={(value) => {
-            if (!value) return;
-            patch({ runtime: value as WorkflowScriptRuntime });
-          }}
+      <div className="grid grid-cols-2 gap-2.5">
+        {/* Runtime */}
+        <InspectorField
+          label={t("settings.workflow.script.runtime")}
+          htmlFor="run-debug-script-runtime"
         >
-          <SelectTrigger id="run-debug-script-runtime" className="h-8 text-xs">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {SCRIPT_RUNTIMES.map((rt) => (
-              <SelectItem key={rt.value} value={rt.value} className="text-xs">
-                {rt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-
-      {/* Source kind */}
-      <div className="space-y-1.5">
-        <Label htmlFor="run-debug-script-source-kind" className="text-xs">
-          {t("settings.workflow.script.sourceKind")}
-        </Label>
-        <Select
-          value={config.source.kind}
-          onValueChange={(value) => {
-            if (!value || value === config.source.kind) return;
-            if (value === "inline") {
-              setArgsDraft("");
-              patch({ source: { kind: "inline", code: "" } });
-            } else {
-              setArgsDraft("");
-              patch({
-                source: { kind: "workspaceFile", path: "", args: [] },
-              });
-            }
-          }}
-        >
-          <SelectTrigger
-            id="run-debug-script-source-kind"
-            className="h-8 text-xs"
+          <Select
+            value={config.runtime}
+            onValueChange={(value) => {
+              if (!value) return;
+              patch({ runtime: value as WorkflowScriptRuntime });
+            }}
           >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="inline" className="text-xs">
-              {t("settings.workflow.script.sourceInline")}
-            </SelectItem>
-            <SelectItem value="workspaceFile" className="text-xs">
-              {t("settings.workflow.script.sourceWorkspaceFile")}
-            </SelectItem>
-          </SelectContent>
-        </Select>
+            <SelectTrigger id="run-debug-script-runtime" className="h-8 w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SCRIPT_RUNTIMES.map((rt) => (
+                <SelectItem key={rt.value} value={rt.value}>
+                  {rt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </InspectorField>
+
+        {/* Source kind */}
+        <InspectorField
+          label={t("settings.workflow.script.sourceKind")}
+          htmlFor="run-debug-script-source-kind"
+        >
+          <Select
+            value={config.source.kind}
+            onValueChange={(value) => {
+              if (!value || value === config.source.kind) return;
+              if (value === "inline") {
+                setArgsDraft("");
+                patch({ source: { kind: "inline", code: "" } });
+              } else {
+                setArgsDraft("");
+                patch({
+                  source: { kind: "workspaceFile", path: "", args: [] },
+                });
+              }
+            }}
+          >
+            <SelectTrigger
+              id="run-debug-script-source-kind"
+              className="h-8 w-full"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="inline">
+                {t("settings.workflow.script.sourceInline")}
+              </SelectItem>
+              <SelectItem value="workspaceFile">
+                {t("settings.workflow.script.sourceWorkspaceFile")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </InspectorField>
       </div>
 
       {/* Inline code OR workspaceFile path + args */}
       {config.source.kind === "inline" ? (
-        <div className="space-y-1.5">
-          <Label htmlFor="run-debug-script-code" className="text-xs">
-            {t("settings.workflow.script.code")}
-          </Label>
+        <InspectorField
+          label={t("settings.workflow.script.code")}
+          htmlFor="run-debug-script-code"
+        >
           <Textarea
             id="run-debug-script-code"
             value={config.source.code}
@@ -134,16 +143,16 @@ export function RunScriptConfigFields({
                 source: { kind: "inline", code: event.target.value },
               })
             }
-            className="min-h-[140px] font-mono text-xs"
+            className="min-h-[140px] font-mono text-[12.5px] leading-5"
             spellCheck={false}
           />
-        </div>
+        </InspectorField>
       ) : (
         <div className="space-y-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="run-debug-script-file-path" className="text-xs">
-              {t("settings.workflow.script.filePath")}
-            </Label>
+          <InspectorField
+            label={t("settings.workflow.script.filePath")}
+            htmlFor="run-debug-script-file-path"
+          >
             <Input
               id="run-debug-script-file-path"
               value={config.source.path}
@@ -159,14 +168,14 @@ export function RunScriptConfigFields({
                   },
                 })
               }
-              className="h-8 font-mono text-xs"
+              className="h-8 font-mono text-[12.5px]"
               placeholder="scripts/process.py"
             />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="run-debug-script-file-args" className="text-xs">
-              {t("settings.workflow.script.fileArgs")}
-            </Label>
+          </InspectorField>
+          <InspectorField
+            label={t("settings.workflow.script.fileArgs")}
+            htmlFor="run-debug-script-file-args"
+          >
             <Input
               id="run-debug-script-file-args"
               value={argsDraft}
@@ -188,37 +197,18 @@ export function RunScriptConfigFields({
                   },
                 });
               }}
-              className="h-8 font-mono text-xs"
+              className="h-8 font-mono text-[12.5px]"
               placeholder="--verbose"
             />
-          </div>
+          </InspectorField>
         </div>
       )}
 
       {/* Inputs */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <Label className="text-xs">
-            {t("settings.workflow.script.inputs")}
-          </Label>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-6 px-2 text-xs"
-            onClick={() =>
-              patch({
-                inputs: [
-                  ...(config.inputs ?? []),
-                  { name: "", variableSelector: [] },
-                ],
-              })
-            }
-          >
-            <IconPlus className="mr-1 size-3" />
-            {t("settings.workflow.script.addInput")}
-          </Button>
-        </div>
+        <Label className="text-[12.5px] font-medium text-foreground/90">
+          {t("settings.workflow.script.inputs")}
+        </Label>
         {(config.inputs ?? []).map((input, idx) => (
           <div key={idx} className="flex items-center gap-1.5">
             <Input
@@ -229,7 +219,7 @@ export function RunScriptConfigFields({
                 next[idx] = { ...input, name: event.target.value };
                 patch({ inputs: next });
               }}
-              className="h-7 w-28 font-mono text-xs"
+              className="h-7 w-28 font-mono text-[12px]"
               placeholder="param"
             />
             <Select
@@ -244,12 +234,18 @@ export function RunScriptConfigFields({
                 patch({ inputs: next });
               }}
             >
-              <SelectTrigger className="h-7 flex-1 text-xs">
+              <SelectTrigger
+                size="sm"
+                className="h-7 min-w-0 flex-1 text-[12px]"
+              >
                 <SelectValue
                   placeholder={t("settings.workflow.script.selectVariable")}
                 />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent
+                align="start"
+                className="w-[min(18rem,calc(100vw-2rem))] min-w-0"
+              >
                 <WorkflowVariableSelectGroups
                   variables={variables}
                   globalVariablesLabel={t("settings.workflow.globalVariables")}
@@ -259,8 +255,8 @@ export function RunScriptConfigFields({
             <Button
               type="button"
               variant="ghost"
-              size="icon"
-              className="size-7 shrink-0"
+              size="icon-sm"
+              className="size-7 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
               aria-label={t("settings.workflow.script.removeItem")}
               onClick={() => {
                 const next = (config.inputs ?? []).filter((_, i) => i !== idx);
@@ -271,28 +267,41 @@ export function RunScriptConfigFields({
             </Button>
           </div>
         ))}
+        <WorkflowAddItemButton
+          onClick={() =>
+            patch({
+              inputs: [
+                ...(config.inputs ?? []),
+                { name: "", variableSelector: [] },
+              ],
+            })
+          }
+        >
+          <IconPlus className="size-3.5" />
+          {t("settings.workflow.script.addInput")}
+        </WorkflowAddItemButton>
       </div>
 
       {/* Working dir & Timeout */}
-      <div className="grid grid-cols-2 gap-3">
-        <div className="space-y-1.5">
-          <Label htmlFor="run-debug-script-working-dir" className="text-xs">
-            {t("settings.workflow.script.workingDir")}
-          </Label>
+      <div className="grid grid-cols-2 gap-2.5">
+        <InspectorField
+          label={t("settings.workflow.script.workingDir")}
+          htmlFor="run-debug-script-working-dir"
+        >
           <Input
             id="run-debug-script-working-dir"
             value={config.workingDir ?? ""}
             onChange={(event) =>
               patch({ workingDir: event.target.value || undefined })
             }
-            className="h-8 font-mono text-xs"
+            className="h-8 font-mono text-[12.5px]"
             placeholder="."
           />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="run-debug-script-timeout" className="text-xs">
-            {t("settings.workflow.script.timeoutMs")}
-          </Label>
+        </InspectorField>
+        <InspectorField
+          label={t("settings.workflow.script.timeoutMs")}
+          htmlFor="run-debug-script-timeout"
+        >
           <Input
             id="run-debug-script-timeout"
             type="number"
@@ -303,27 +312,35 @@ export function RunScriptConfigFields({
               const parsed = Number(event.target.value);
               patch({ timeoutMs: Number.isNaN(parsed) ? 60_000 : parsed });
             }}
-            className="h-8 font-mono text-xs"
+            className="h-8 font-mono text-[12.5px] tabular-nums"
           />
-        </div>
+        </InspectorField>
       </div>
 
       {/* Retry */}
-      <div className="space-y-2 rounded-md border border-border/70 p-2.5">
-        <label className="flex items-center gap-2 text-xs">
-          <input
-            type="checkbox"
+      <div className="space-y-2.5 rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-3">
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id={`${fieldId}-retry-enabled`}
             checked={retry.enabled}
-            onChange={(event) =>
-              patch({ retry: { ...retry, enabled: event.target.checked } })
+            onCheckedChange={(checked) =>
+              patch({ retry: { ...retry, enabled: checked === true } })
             }
           />
-          {t("settings.workflow.script.retryEnabled")}
-        </label>
+          <Label
+            htmlFor={`${fieldId}-retry-enabled`}
+            className="cursor-pointer text-[12.5px] font-medium text-foreground/90"
+          >
+            {t("settings.workflow.script.retryEnabled")}
+          </Label>
+        </div>
         {retry.enabled && (
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <Label htmlFor="run-debug-script-retry-max" className="text-xs">
+          <div className="grid grid-cols-2 gap-2.5 pt-0.5">
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="run-debug-script-retry-max"
+                className="text-[11.5px] text-muted-foreground"
+              >
                 {t("settings.workflow.script.retryMax")}
               </Label>
               <Input
@@ -340,11 +357,14 @@ export function RunScriptConfigFields({
                     },
                   })
                 }
-                className="h-7 font-mono text-xs"
+                className="h-7 bg-background font-mono text-[12px] tabular-nums"
               />
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="run-debug-script-retry-delay" className="text-xs">
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="run-debug-script-retry-delay"
+                className="text-[11.5px] text-muted-foreground"
+              >
                 {t("settings.workflow.script.retryDelay")}
               </Label>
               <Input
@@ -361,7 +381,7 @@ export function RunScriptConfigFields({
                     },
                   })
                 }
-                className="h-7 font-mono text-xs"
+                className="h-7 bg-background font-mono text-[12px] tabular-nums"
               />
             </div>
           </div>
@@ -370,26 +390,30 @@ export function RunScriptConfigFields({
 
       {/* Environment variables with debug history persistence notice (ADR D1) */}
       <div className="space-y-2">
-        <Label className="text-xs">{t("settings.workflow.script.env")}</Label>
-        <p className="text-[11px] text-muted-foreground">
+        <Label className="text-[12.5px] font-medium text-foreground/90">
+          {t("settings.workflow.script.env")}
+        </Label>
+        <p className={WORKFLOW_FIELD_HELPER_CLASS}>
           {t("settings.workflow.script.debugEnvHistoryNotice")}
         </p>
         {Object.entries(env).map(([key, value]) => (
           <div key={key} className="flex items-center gap-1.5">
-            <span className="w-28 truncate font-mono text-xs">{key}</span>
+            <span className="w-28 truncate font-mono text-[12px] text-foreground/85">
+              {key}
+            </span>
             <Input
               aria-label={t("settings.workflow.script.envValue", { key })}
               value={value}
               onChange={(event) =>
                 patch({ env: { ...env, [key]: event.target.value } })
               }
-              className="h-7 flex-1 font-mono text-xs"
+              className="h-7 min-w-0 flex-1 font-mono text-[12px]"
             />
             <Button
               type="button"
               variant="ghost"
-              size="icon"
-              className="size-7 shrink-0"
+              size="icon-sm"
+              className="size-7 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
               aria-label={t("settings.workflow.script.removeEnv", { key })}
               onClick={() => {
                 const next = { ...env };
@@ -406,14 +430,14 @@ export function RunScriptConfigFields({
             aria-label={t("settings.workflow.script.envName")}
             value={newEnvKey}
             onChange={(event) => setNewEnvKey(event.target.value)}
-            className="h-7 flex-1 font-mono text-xs"
+            className="h-7 min-w-0 flex-1 font-mono text-[12px]"
             placeholder="KEY"
           />
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="h-7 px-2 text-xs"
+            className="h-7 shrink-0 px-2.5 text-[12px]"
             onClick={() => {
               const key = newEnvKey.trim();
               if (

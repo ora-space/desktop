@@ -220,8 +220,11 @@ function Draft({
         invalidField = t("settings.workflow.field.maxIterations");
       fields = (
         <>
-          <section aria-label={t("settings.workflow.loop.until")}>
-            <h3 className="text-xs font-semibold">
+          <section
+            className="space-y-3"
+            aria-label={t("settings.workflow.loop.until")}
+          >
+            <h3 className="text-[12px] font-semibold text-foreground">
               {t("settings.workflow.loop.until")}
             </h3>
             <WorkflowConditionRules
@@ -334,16 +337,25 @@ function Draft({
     >
       {fields}
       {attempted && invalidField && (
-        <p role="alert">
+        <p
+          role="alert"
+          className="rounded-[var(--wf-radius-control)] border border-destructive/30 bg-destructive/5 px-3 py-2 text-[12px] leading-5 text-destructive"
+        >
           {t("settings.workflow.debug.invalid", { field: invalidField })}
         </p>
       )}
-      <Button type="button" variant="outline" onClick={onCancel}>
-        {t("common.cancel")}
-      </Button>
-      <Button type="submit" disabled={previewDisabled || !patch.length}>
-        {t("settings.workflow.debug.review")}
-      </Button>
+      <div className="flex items-center justify-end gap-2 border-t border-border/60 pt-3">
+        <Button type="button" variant="outline" size="sm" onClick={onCancel}>
+          {t("common.cancel")}
+        </Button>
+        <Button
+          type="submit"
+          size="sm"
+          disabled={previewDisabled || !patch.length}
+        >
+          {t("settings.workflow.debug.review")}
+        </Button>
+      </div>
     </form>
   );
 }

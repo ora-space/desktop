@@ -27,6 +27,7 @@ import {
 import { WorkflowVariableDisplay } from "./workflow-variable-display";
 import { WorkflowVariableSelectGroups } from "./workflow-variable-list";
 import { WorkflowPromptEditor } from "./workflow-prompt-editor";
+import { WorkflowAddItemButton } from "./workflow-form-fields";
 
 /** Edits one condition group shared by branch routing and Loop termination. */
 export function WorkflowConditionRules({
@@ -89,8 +90,8 @@ export function WorkflowConditionRules({
   return (
     <div
       className={cn(
-        "grid min-w-0 items-stretch gap-x-1.5 gap-y-1.5 overflow-hidden",
-        showRail ? "grid-cols-[2rem_minmax(0,1fr)]" : "grid-cols-1",
+        "grid min-w-0 items-stretch gap-x-2 gap-y-2 overflow-hidden",
+        showRail ? "grid-cols-[2.25rem_minmax(0,1fr)]" : "grid-cols-1",
       )}
     >
       {conditions.map((comparison, comparisonIndex) => {
@@ -117,7 +118,7 @@ export function WorkflowConditionRules({
             {comparisonIndex > 0 && showRail && (
               <>
                 <div className="relative">
-                  <span className="absolute inset-y-[-0.35rem] left-1/2 w-px -translate-x-1/2 bg-border" />
+                  <span className="absolute inset-y-[-0.5rem] left-1/2 w-px -translate-x-1/2 bg-border" />
                 </div>
                 <div className="flex min-w-0 items-center">
                   <Select
@@ -131,7 +132,7 @@ export function WorkflowConditionRules({
                     <SelectTrigger
                       size="sm"
                       aria-label={`${logicLabel} · ${comparisonIndex}`}
-                      className="h-5 min-h-5 w-auto shrink-0 justify-center gap-0 rounded-md border-blue-200 bg-background px-1.5 py-0 pr-1.5 text-[10px] font-semibold text-blue-600 shadow-sm dark:border-blue-800 dark:text-blue-400 [&_svg]:hidden"
+                      className="h-6 min-h-6 w-auto shrink-0 justify-center gap-0 rounded-[var(--wf-radius-chip)] border-[var(--wf-accent)]/35 bg-[var(--wf-accent-soft)] px-2 py-0 pr-2 text-[11px] font-semibold text-[var(--wf-accent)] shadow-none hover:border-[var(--wf-accent)]/55 dark:border-[var(--wf-accent)]/40 dark:bg-[var(--wf-accent-soft)] [&_svg]:hidden"
                     >
                       <span>{logic.toUpperCase()}</span>
                     </SelectTrigger>
@@ -157,14 +158,14 @@ export function WorkflowConditionRules({
                   <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border" />
                 )}
                 {comparisonIndex === 0 && branchLabel !== undefined && (
-                  <span className="relative z-10 mt-1.5 bg-background px-0.5 text-[11px] font-semibold leading-4">
+                  <span className="relative z-10 mt-1.5 bg-background px-0.5 text-[11.5px] font-semibold leading-4 text-foreground">
                     {branchLabel}
                   </span>
                 )}
               </div>
             )}
-            <div className="min-w-0 overflow-hidden rounded-lg border border-border/60 bg-muted/40">
-              <div className="flex min-w-0 items-center gap-0.5 px-1 py-0.5">
+            <div className="min-w-0 overflow-hidden rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] transition-colors focus-within:border-[var(--wf-border-hover)]">
+              <div className="flex min-w-0 items-center gap-1 px-1.5 py-1">
                 <Select
                   value={selectorToText(comparison.variableSelector)}
                   onValueChange={(value) => {
@@ -182,7 +183,8 @@ export function WorkflowConditionRules({
                   }}
                 >
                   <SelectTrigger
-                    className="h-7 w-auto max-w-[min(100%,11.5rem)] min-w-0 shrink justify-start gap-0.5 overflow-hidden border-0 bg-transparent px-1 pr-0.5 shadow-none dark:bg-transparent [&_[data-slot=select-value]]:flex-none [&_svg]:size-3"
+                    size="sm"
+                    className="h-7 w-auto max-w-[min(100%,11.5rem)] min-w-0 shrink justify-start gap-1 overflow-hidden border-0 bg-transparent px-1.5 pr-1 text-[12px] shadow-none hover:bg-background/70 dark:bg-transparent dark:hover:bg-background/40 [&_[data-slot=select-value]]:flex-none [&_svg]:size-3"
                     aria-invalid={
                       showValidation ? invalid === "variable" : undefined
                     }
@@ -204,7 +206,7 @@ export function WorkflowConditionRules({
                   <SelectContent
                     alignItemWithTrigger={false}
                     align="start"
-                    className="w-[min(17.5rem,calc(100vw-2rem))] min-w-0 max-w-[min(17.5rem,var(--available-width))]"
+                    className="w-[min(18rem,calc(100vw-2rem))] min-w-0 max-w-[min(18rem,var(--available-width))]"
                   >
                     <WorkflowVariableSelectGroups
                       variables={variableCatalog}
@@ -237,7 +239,7 @@ export function WorkflowConditionRules({
                     aria-label={t("settings.workflow.field.operator", {
                       index: comparisonIndex + 1,
                     })}
-                    className="h-7 w-fit max-w-[6rem] shrink-0 rounded-md border-0 bg-transparent px-1 text-xs shadow-none [&_[data-slot=select-value]]:flex-none [&_svg]:size-3"
+                    className="h-7 w-fit max-w-[6.5rem] shrink-0 rounded-[var(--wf-radius-chip)] border-0 bg-transparent px-1.5 text-[12px] shadow-none hover:bg-background/70 dark:bg-transparent dark:hover:bg-background/40 [&_[data-slot=select-value]]:flex-none [&_svg]:size-3"
                   >
                     <LocalizedSelectValue
                       options={operators}
@@ -261,7 +263,7 @@ export function WorkflowConditionRules({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon-sm"
+                  size="icon-xs"
                   className="ml-auto size-7 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                   disabled={
                     !!fixedRules || conditions.length <= minimumConditions
@@ -279,7 +281,7 @@ export function WorkflowConditionRules({
                     showValidation ? invalid === "value" : undefined
                   }
                   aria-describedby={invalid === "value" ? errorId : undefined}
-                  className="min-w-0 border-t border-border/70 px-1 py-0.5"
+                  className="min-w-0 border-t border-[var(--wf-border-subtle)] bg-background/75 px-1.5 py-0.5 dark:bg-background/40"
                 >
                   {variableType === "boolean" ? (
                     <Select
@@ -296,7 +298,8 @@ export function WorkflowConditionRules({
                       }}
                     >
                       <SelectTrigger
-                        className="h-8 w-full min-w-0 border-0 bg-transparent px-1.5 shadow-none dark:bg-transparent"
+                        size="sm"
+                        className="h-7 w-full min-w-0 border-0 bg-transparent px-1.5 text-[12.5px] shadow-none dark:bg-transparent"
                         aria-invalid={
                           showValidation ? invalid === "value" : undefined
                         }
@@ -313,7 +316,7 @@ export function WorkflowConditionRules({
                           )}
                         />
                       </SelectTrigger>
-                      <SelectContent>
+                      <SelectContent alignItemWithTrigger={false} align="start">
                         <SelectItem value="true">true</SelectItem>
                         <SelectItem value="false">false</SelectItem>
                       </SelectContent>
@@ -369,22 +372,19 @@ export function WorkflowConditionRules({
         );
       })}
       {showRail && conditions.length === 0 && (
-        <span className="pt-1.5 text-center text-[11px] font-semibold">
+        <span className="pt-1.5 text-center text-[11.5px] font-semibold text-foreground">
           {branchLabel}
         </span>
       )}
       {showRail && conditions.length > 0 && <div />}
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="w-fit justify-start border border-border bg-background shadow-sm"
+      <WorkflowAddItemButton
+        className="w-fit px-3"
         disabled={!!fixedRules}
         onClick={addComparison}
       >
-        <IconPlus />
+        <IconPlus className="size-3.5" />
         {t("settings.workflow.condition.addRule")}
-      </Button>
+      </WorkflowAddItemButton>
     </div>
   );
 }

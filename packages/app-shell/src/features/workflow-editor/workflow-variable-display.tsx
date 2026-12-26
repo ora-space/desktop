@@ -39,11 +39,11 @@ export function WorkflowVariableDisplay({
   const kind = variableSourceKind(variable);
   const Icon = kind !== undefined ? getNodeMetadata(kind).icon : IconVariable;
   return (
-    <span className="inline-flex max-w-full min-w-0 items-center gap-0.5 align-middle text-xs">
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1 align-middle text-[12px]">
       <Icon
         aria-hidden="true"
         data-workflow-variable-part="node-icon"
-        className="size-3.5 shrink-0 text-foreground"
+        className="size-3.5 shrink-0 text-foreground/80"
       />
       <span
         data-workflow-variable-part="node-name"
@@ -51,13 +51,13 @@ export function WorkflowVariableDisplay({
       >
         {nodeName}
       </span>
-      <span aria-hidden="true" className="shrink-0 text-muted-foreground">
+      <span aria-hidden="true" className="shrink-0 text-muted-foreground/70">
         /
       </span>
       <span
         aria-hidden="true"
         data-workflow-variable-part="variable-mark"
-        className="shrink-0 font-medium text-blue-600 dark:text-blue-400"
+        className="shrink-0 font-mono text-[11px] font-medium text-blue-600 dark:text-blue-400"
       >
         {"{x}"}
       </span>

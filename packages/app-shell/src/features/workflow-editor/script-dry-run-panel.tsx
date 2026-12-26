@@ -311,9 +311,9 @@ export function ScriptDryRunPanel({
   }
 
   return (
-    <div className="space-y-3 rounded-md border border-border/70 bg-muted/20 p-3">
+    <div className="space-y-3.5 rounded-[var(--wf-radius-card)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-3.5">
       <div className="flex items-center justify-between gap-2">
-        <Label className="text-xs font-semibold">
+        <Label className="text-[12.5px] font-semibold text-foreground">
           {t("settings.workflow.script.dryRunTitle")}
         </Label>
         <div className="flex items-center gap-1.5">
@@ -322,10 +322,10 @@ export function ScriptDryRunPanel({
               type="button"
               variant="destructive"
               size="sm"
-              className="h-7 px-2.5 text-xs"
+              className="h-7 gap-1 px-2.5 text-[12px]"
               onClick={() => void handleStop()}
             >
-              <IconPlayerStop className="mr-1 size-3.5" />
+              <IconPlayerStop className="size-3.5" />
               {t("settings.workflow.script.dryRunStop")}
             </Button>
           ) : (
@@ -333,14 +333,14 @@ export function ScriptDryRunPanel({
               type="button"
               variant="default"
               size="sm"
-              className="h-7 px-2.5 text-xs"
+              className="h-7 gap-1 px-2.5 text-[12px]"
               disabled={
                 client === null ||
                 (requiresWorkspace && resolvedWorkspaceId === undefined)
               }
               onClick={() => void handleRun()}
             >
-              <IconPlayerPlay className="mr-1 size-3.5" />
+              <IconPlayerPlay className="size-3.5" />
               {t("settings.workflow.script.dryRunRun")}
             </Button>
           )}
@@ -351,7 +351,7 @@ export function ScriptDryRunPanel({
       <div className="space-y-1.5">
         <Label
           htmlFor={workspaceSelectId}
-          className="text-[11px] text-muted-foreground"
+          className="text-[12px] font-medium text-muted-foreground"
         >
           {t("settings.workflow.script.dryRunWorkspace")}
         </Label>
@@ -361,7 +361,10 @@ export function ScriptDryRunPanel({
             if (value !== null) setSelectedWorkspaceId(value);
           }}
         >
-          <SelectTrigger id={workspaceSelectId} className="h-8 text-xs">
+          <SelectTrigger
+            id={workspaceSelectId}
+            className="h-8 w-full bg-background"
+          >
             <SelectValue>
               {resolvedWorkspaceId === undefined
                 ? t("settings.workflow.script.dryRunTemporaryDirectory")
@@ -382,7 +385,7 @@ export function ScriptDryRunPanel({
           </SelectContent>
         </Select>
         {requiresWorkspace && resolvedWorkspaceId === undefined ? (
-          <p className="text-[11px] text-amber-700 dark:text-amber-300">
+          <p className="text-[11.5px] leading-[1.45] text-amber-700 dark:text-amber-300">
             {t("settings.workflow.script.dryRunWorkspaceRequired")}
           </p>
         ) : null}
@@ -390,18 +393,18 @@ export function ScriptDryRunPanel({
 
       {/* Mock JSON inputs */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between">
-          <Label className="text-[11px] text-muted-foreground">
+        <div className="flex items-center justify-between gap-2">
+          <Label className="text-[12px] font-medium text-muted-foreground">
             {t("settings.workflow.script.dryRunMockInputs")}
           </Label>
           <Button
             type="button"
             variant="ghost"
-            size="sm"
-            className="h-6 px-1.5 text-[11px]"
+            size="xs"
+            className="gap-1 text-[11.5px] text-muted-foreground hover:text-foreground"
             onClick={() => setMockInputsDraft(defaultTemplate)}
           >
-            <IconRefresh className="mr-1 size-3" />
+            <IconRefresh className="size-3" />
             {t("settings.workflow.script.dryRunResetInputs")}
           </Button>
         </div>
@@ -411,12 +414,12 @@ export function ScriptDryRunPanel({
           onChange={(event) => setMockInputsDraft(event.target.value)}
           rows={4}
           spellCheck={false}
-          className="font-mono text-xs leading-5"
+          className="bg-background font-mono text-[12px] leading-5"
         />
       </div>
 
       {running ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-[12px] text-muted-foreground">
           {t("settings.workflow.script.dryRunRunning")}
         </p>
       ) : null}
@@ -424,35 +427,35 @@ export function ScriptDryRunPanel({
       {errorMessage !== null ? (
         <p
           role="alert"
-          className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+          className="rounded-[var(--wf-radius-control)] border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12px] leading-5 text-destructive"
         >
           {errorMessage}
         </p>
       ) : null}
 
       {result !== null ? (
-        <div className="space-y-2.5 border-t border-border/60 pt-2.5">
+        <div className="space-y-3 border-t border-border/60 pt-3">
           {/* Status + exitCode + duration */}
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
             <span
-              className={`rounded px-2 py-0.5 font-medium ${statusBadgeStyle(result.status)}`}
+              className={`rounded-[var(--wf-radius-chip)] px-2 py-0.5 font-medium ${statusBadgeStyle(result.status)}`}
             >
               {statusLabel(result.status)}
             </span>
             {result.exitCode !== null ? (
-              <span className="font-mono text-muted-foreground">
+              <span className="font-mono tabular-nums text-muted-foreground">
                 {t("settings.workflow.script.dryRunExitCode")}:{" "}
                 {result.exitCode}
               </span>
             ) : null}
-            <span className="font-mono text-muted-foreground">
+            <span className="font-mono tabular-nums text-muted-foreground">
               {t("settings.workflow.script.dryRunDuration")}:{" "}
               {String(result.durationMs)} ms
             </span>
           </div>
 
           {result.failureMessage !== null ? (
-            <p className="rounded border border-destructive/30 bg-destructive/5 px-2 py-1.5 font-mono text-[11px] text-destructive">
+            <p className="rounded-[var(--wf-radius-control)] border border-destructive/30 bg-destructive/5 px-2.5 py-2 font-mono text-[11.5px] leading-4 text-destructive">
               {result.failureMessage}
             </p>
           ) : null}
@@ -460,13 +463,13 @@ export function ScriptDryRunPanel({
           {/* stdout */}
           {result.stdout.length > 0 ? (
             <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">
+              <Label className="text-[11.5px] text-muted-foreground">
                 {t("settings.workflow.script.dryRunStdout")}
                 {result.stdoutTruncated
                   ? t("settings.workflow.script.dryRunTruncated")
                   : ""}
               </Label>
-              <pre className="max-h-32 overflow-auto rounded bg-background p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap break-all">
+              <pre className="max-h-32 overflow-auto rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-background p-2.5 font-mono text-[11.5px] leading-4 whitespace-pre-wrap break-all">
                 {result.stdout}
               </pre>
             </div>
@@ -475,13 +478,13 @@ export function ScriptDryRunPanel({
           {/* stderr */}
           {result.stderr.length > 0 ? (
             <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">
+              <Label className="text-[11.5px] text-muted-foreground">
                 {t("settings.workflow.script.dryRunStderr")}
                 {result.stderrTruncated
                   ? t("settings.workflow.script.dryRunTruncated")
                   : ""}
               </Label>
-              <pre className="max-h-32 overflow-auto rounded bg-background p-2 font-mono text-[11px] leading-4 text-destructive whitespace-pre-wrap break-all">
+              <pre className="max-h-32 overflow-auto rounded-[var(--wf-radius-control)] border border-destructive/25 bg-background p-2.5 font-mono text-[11.5px] leading-4 text-destructive whitespace-pre-wrap break-all">
                 {result.stderr}
               </pre>
             </div>
@@ -490,22 +493,22 @@ export function ScriptDryRunPanel({
           {/* Raw ORA_OUTPUT_FILE JSON */}
           {result.rawOutput !== null ? (
             <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">
+              <Label className="text-[11.5px] text-muted-foreground">
                 {t("settings.workflow.script.dryRunRawOutput")}
               </Label>
-              <pre className="max-h-40 overflow-auto rounded bg-background p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap break-all">
+              <pre className="max-h-40 overflow-auto rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-background p-2.5 font-mono text-[11.5px] leading-4 whitespace-pre-wrap break-all">
                 {result.rawOutput}
               </pre>
             </div>
           ) : null}
 
           {/* Schema comparison & one-click sync */}
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <Label className="text-[11px] font-medium">
+              <Label className="text-[12px] font-medium">
                 {t("settings.workflow.script.dryRunSchemaCheck")}
               </Label>
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-[11.5px] text-muted-foreground">
                 {result.schemaValidation.status === "valid"
                   ? t("settings.workflow.script.dryRunSchemaValid")
                   : result.schemaValidation.status === "invalid"
@@ -515,11 +518,11 @@ export function ScriptDryRunPanel({
             </div>
 
             {result.schemaValidation.fields.length > 0 ? (
-              <div className="divide-y divide-border/50 rounded border border-border/60 bg-background text-[11px]">
+              <div className="divide-y divide-border/60 rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-background text-[11.5px]">
                 {result.schemaValidation.fields.map((field) => (
                   <div
                     key={field.name}
-                    className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1"
+                    className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5"
                   >
                     <span className="font-mono font-medium">{field.name}</span>
                     <div className="flex items-center gap-2">
@@ -546,24 +549,24 @@ export function ScriptDryRunPanel({
                 type="button"
                 variant="secondary"
                 size="sm"
-                className="h-7 w-full text-xs"
+                className="h-8 w-full gap-1.5 text-[12px]"
                 disabled={!canSyncResult}
                 onClick={handleSyncOutputs}
               >
-                <IconSparkles className="mr-1 size-3.5" />
+                <IconSparkles className="size-3.5" />
                 {t("settings.workflow.script.dryRunSyncOutputs")}
               </Button>
             ) : null}
 
             {syncNotice !== null ? (
-              <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+              <p className="text-[11.5px] leading-[1.45] text-emerald-700 dark:text-emerald-300">
                 {syncNotice}
               </p>
             ) : null}
             {syncNotice === null &&
             syncableFields.length > 0 &&
             resultState?.revision !== draft.revision ? (
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-[11.5px] leading-[1.45] text-muted-foreground">
                 {t("settings.workflow.script.dryRunStaleResult")}
               </p>
             ) : null}
