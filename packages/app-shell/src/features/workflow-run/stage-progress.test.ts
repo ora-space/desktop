@@ -248,3 +248,21 @@ describe("foreach stage progress from persisted run detail", () => {
     }
   });
 });
+
+describe("terminal and uncertain stage detail", () => {
+  it("marks terminal idle members for the navigation to hide as unstarted", () => {
+    const run = fixture();
+    run.status = "cancelled";
+    run.nodeStates = { route: { status: "cancelled" } };
+    const group = stageProgress(run).get("s")![0];
+    expect(group.position.terminal).toBe("cancelled");
+    expect(group.members.every((m) => m.status === "idle")).toBe(true);
+    expect(group.uncertain).toBe(false);
+  });
+  it("does not combine an unresolved route with unstarted detail", () => {
+    const run = fixture();
+    run.nodeStates = { route: { status: "running" } };
+    const group = stageProgress(run).get("s")![0];
+    expect(group.uncertain).toBe(true);
+  });
+});

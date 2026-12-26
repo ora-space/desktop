@@ -108,47 +108,55 @@ export function RunStageNavigation({
               {p.terminal && counts.has("idle") && (
                 <span>{t(runStatusTone(p.terminal).labelKey)}</span>
               )}
-              {[...counts].map(([status, members]) => {
-                const tone = runStatusTone(
-                  status === "skipped" ? "inactive" : status,
-                );
-                const label =
-                  status === "skipped"
-                    ? t("workflowRun.stage.skipped")
-                    : status === "idle"
-                      ? t("workflowRun.stage.unstarted")
-                      : t(tone.labelKey);
-                return (
-                  <span
-                    key={status}
-                    className="flex w-full flex-wrap items-center gap-1"
-                  >
-                    <span aria-hidden="true" className={"size-2 " + tone.dot} />
-                    {label} {members.length}
-                    {members.map((m) => (
-                      <button
-                        type="button"
-                        key={m.id}
-                        className="max-w-full truncate rounded border px-2 py-1 hover:bg-muted"
-                        title={m.title}
-                        aria-label={label + " · " + m.title}
-                        onClick={() =>
-                          onFocus(
-                            m.id,
-                            p.kind === "round" && p.established
-                              ? { kind: "loop", roundId: p.key }
-                              : p.kind === "item" && p.index !== undefined
-                                ? { kind: "iteration", iteration: p.index }
-                                : undefined,
-                          )
-                        }
-                      >
-                        {m.title}
-                      </button>
-                    ))}
-                  </span>
-                );
-              })}
+              {[...counts]
+                .filter(
+                  ([status]) =>
+                    status !== "idle" || (!p.terminal && !g.uncertain),
+                )
+                .map(([status, members]) => {
+                  const tone = runStatusTone(
+                    status === "skipped" ? "inactive" : status,
+                  );
+                  const label =
+                    status === "skipped"
+                      ? t("workflowRun.stage.skipped")
+                      : status === "idle"
+                        ? t("workflowRun.stage.unstarted")
+                        : t(tone.labelKey);
+                  return (
+                    <span
+                      key={status}
+                      className="flex w-full flex-wrap items-center gap-1"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={"size-2 " + tone.dot}
+                      />
+                      {label} {members.length}
+                      {members.map((m) => (
+                        <button
+                          type="button"
+                          key={m.id}
+                          className="max-w-full truncate rounded border px-2 py-1 hover:bg-muted"
+                          title={m.title}
+                          aria-label={label + " · " + m.title}
+                          onClick={() =>
+                            onFocus(
+                              m.id,
+                              p.kind === "round" && p.established
+                                ? { kind: "loop", roundId: p.key }
+                                : p.kind === "item" && p.index !== undefined
+                                  ? { kind: "iteration", iteration: p.index }
+                                  : undefined,
+                            )
+                          }
+                        >
+                          {m.title}
+                        </button>
+                      ))}
+                    </span>
+                  );
+                })}
             </div>
           );
         }) ?? <span>{t("workflowRun.stage.empty")}</span>
