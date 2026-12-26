@@ -360,7 +360,9 @@ export function RunNodeSessionChat({
     void client.session
       .cancelPrompt({
         sessionId,
-        ...(interaction === undefined ? {} : { nodeRunId: interaction.nodeRunId }),
+        ...(interaction === undefined
+          ? {}
+          : { nodeRunId: interaction.nodeRunId }),
         ...(turnId == null ? {} : { turnId }),
       })
       .catch(() => {});
@@ -1069,6 +1071,22 @@ export function RunNodeSessionChat({
             isWaitingForFirstTurn)
         }
         error={conversation?.error ?? null}
+        errorHint={
+          loadFailed &&
+          (status === "awaiting_input" || status === "task_blocked")
+            ? t("workflowRun.nodeSession.loadErrorHint")
+            : undefined
+        }
+        onRetry={
+          loadFailed
+            ? () => {
+                void chatStore
+                  .getState()
+                  .loadSession(sessionId)
+                  .catch(() => {});
+              }
+            : undefined
+        }
         pendingPermissions={conversation?.pendingPermissions ?? []}
         roles={agentsQuery.data ?? []}
         availableCommands={conversation?.availableCommands ?? null}

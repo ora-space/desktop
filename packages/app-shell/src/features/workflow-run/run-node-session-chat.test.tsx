@@ -1969,4 +1969,51 @@ describe("RunNodeSessionChat", () => {
     expect(screen.queryByTestId("complete-current-node")).toBeNull();
     expect(screen.queryByTestId("force-complete-node")).toBeNull();
   });
+
+  it("explains transcript load failures separately from parked node state and lets the user retry", async () => {
+    let attempts = 0;
+    const { chatStore, handlers } = renderDock("awaiting_input", false, []);
+    vi.spyOn(handlers, "loadSession").mockImplementation(() => {
+      attempts += 1;
+      if (attempts === 1) {
+        return {
+          [Symbol.asyncIterator]: () => ({
+            next: () =>
+              Promise.reject(
+                new Error("对话数据流同步中断，请点击重试重新加载。"),
+              ),
+          }),
+        };
+      }
+      return (async function* () {
+        yield {
+          type: "session_update" as const,
+          update: {
+            sessionUpdate: "agent_message_chunk" as const,
+            content: { type: "text" as const, text: "已恢复的首轮结果" },
+          },
+        };
+        yield {
+          type: "turn_ended" as const,
+          stopReason: "end_turn" as const,
+        };
+        yield { type: "completed" as const };
+      })();
+    });
+
+    await act(async () => {
+      chatStore.getState().removeConversation(sessionId);
+    });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("对话数据流同步中断，请点击重试重新加载。");
+    expect(alert).toHaveTextContent(
+      "这仅影响对话记录加载，后台节点已正常推进并处于当前状态。",
+    );
+
+    await userEvent.click(within(alert).getByRole("button", { name: "重试" }));
+
+    expect(await screen.findByText("已恢复的首轮结果")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

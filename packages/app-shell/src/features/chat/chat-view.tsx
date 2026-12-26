@@ -1,6 +1,10 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { IconLoader2 } from "@tabler/icons-react";
+import {
+  IconAlertTriangle,
+  IconLoader2,
+  IconRefresh,
+} from "@tabler/icons-react";
 import type { AgentDiscoveryScope } from "../../state/data/agent-runtime";
 import type { DiscoveredCommands } from "./agent-commands";
 import { Composer } from "./composer";
@@ -41,6 +45,10 @@ interface ChatViewProps {
    */
   isLoading?: boolean;
   error: string | null;
+  /** Optional calm context shown beneath `error` when a transcript failure does not mean execution failed. */
+  errorHint?: string;
+  /** Optional recovery action rendered inside the error banner. */
+  onRetry?: () => void;
   pendingPermissions?: SessionPermissionRequest[];
   disabled?: boolean;
   /** Overrides composer disablement for the agent/model picker. */
@@ -133,6 +141,8 @@ export function ChatView({
   isStreaming = false,
   isLoading = false,
   error,
+  errorHint,
+  onRetry,
   pendingPermissions = [],
   disabled = false,
   modelSelectorDisabled = disabled,
@@ -272,13 +282,38 @@ export function ChatView({
           }`}
         >
           {error && (
-            <p
+            <div
               role="alert"
               data-selectable
-              className="mb-2 px-1 text-xs text-destructive"
+              className="mb-2.5 flex items-start justify-between gap-3 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2.5 text-xs"
             >
-              {error}
-            </p>
+              <div className="flex min-w-0 items-start gap-2">
+                <IconAlertTriangle
+                  className="mt-0.5 size-3.5 shrink-0 text-destructive"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-medium text-destructive">{error}</p>
+                  {errorHint && (
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {errorHint}
+                    </p>
+                  )}
+                </div>
+              </div>
+              {onRetry && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 gap-1.5 border-destructive/25 bg-background/80 px-2.5 text-xs hover:bg-destructive/10"
+                  onClick={onRetry}
+                >
+                  <IconRefresh className="size-3" aria-hidden="true" />
+                  {t("common.retry")}
+                </Button>
+              )}
+            </div>
           )}
           <SessionInformation key={sessionId ?? "new"} sessionId={sessionId} />
           {pendingPermissions.map((request) => (

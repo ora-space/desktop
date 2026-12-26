@@ -524,6 +524,8 @@ export const workflowRunTranslations = {
     "workflowRun.stepCard.confirmInitialAction": "确认并完成：{{next}}",
     "workflowRun.stepCard.confirmInitialLastAction": "确认并完成",
     "workflowRun.stepCard.continueStep": "继续当前步骤",
+    "workflowRun.nodeSession.loadErrorHint":
+      "这仅影响对话记录加载，后台节点已正常推进并处于当前状态。",
     "workflowRun.stepCard.forceAction": "仍然完成（采用当前产出）",
     "workflowRun.stepCard.forceTitle": "仍然完成当前步骤？",
     "workflowRun.stepCard.forceDescription":
@@ -1454,6 +1456,8 @@ export const workflowRunTranslations = {
       "Confirm and complete: {{next}}",
     "workflowRun.stepCard.confirmInitialLastAction": "Confirm and complete",
     "workflowRun.stepCard.continueStep": "Continue this step",
+    "workflowRun.nodeSession.loadErrorHint":
+      "This only affects loading the transcript; the node itself has already reached its current state.",
     "workflowRun.stepCard.forceAction": "Complete anyway (use current output)",
     "workflowRun.stepCard.forceTitle": "Complete this step anyway?",
     "workflowRun.stepCard.forceDescription":
