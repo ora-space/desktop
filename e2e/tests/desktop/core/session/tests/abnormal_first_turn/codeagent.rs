@@ -56,6 +56,9 @@ fn codeagent_wire_grant_is_single_use() -> TestResult {
             vec![None, Some(true), Some(false), Some(false), Some(false)]
         );
         let (_, payload) = worker(&detail)?;
+        assert_eq!(payload["error_detail"]["kind"], "agent_interrupted");
+        assert_eq!(payload["error_detail"]["auto_retryable"], false);
+        assert_eq!(payload["error_detail"]["resumable"], true);
         assert!(
             payload["error_detail"]["source_chain"]
                 .to_string()
@@ -98,4 +101,75 @@ fn codeagent_cancelled_opening_turn_parks() -> TestResult {
         assert_eq!(grants(&package)?, vec![Some(false)]);
         Ok(())
     })
+}
+
+/// A real provider error must reach the configured branch on the first attempt.
+#[test]
+fn codeagent_error_routes_without_replaying_the_prompt() -> TestResult {
+    for prompt in [
+        "[fail-times:1] run once",
+        "[provider-cancelled]",
+        "[hold-for-cancel]",
+    ] {
+        run_case(async {
+            use super::super::workflow_retry::Published;
+            let setup = DesktopTestSetup::new()?;
+            let package =
+                install_fake_agent(&setup.backend_paths().home_directory, "ora-space.codeagent")?;
+            let mut config = agent_config(prompt);
+            config["executor"]["agentCli"] = json!(CODE);
+            config["interactive"] = json!(false);
+            config["retry"] = json!({"enabled":true,"maxRetries":2,"initialDelaySeconds":0});
+            let mut graph: Value = serde_json::from_str(&single_agent_graph(config))?;
+            graph["nodes"][1]["data"]["failureStrategy"] = json!("failBranch");
+            let mut fallback = agent_config("recover");
+            fallback["interactive"] = json!(false);
+            graph["nodes"]
+                .as_array_mut()
+                .ok_or("nodes")?
+                .push(json!({"id":"fallback","data":{"kind":"agent","agentConfig":fallback}}));
+            graph["edges"]
+                .as_array_mut()
+                .ok_or("edges")?
+                .push(json!({"source":"worker","target":"fallback","sourceHandle":"fail"}));
+            let published =
+                Published::new(&setup, json!({"schemaVersion":3,"graph":graph}).to_string())?;
+            let run = published.start_run(None)?;
+            if prompt == "[hold-for-cancel]" {
+                wait_for_prompt_marker(&package, prompt).await?;
+                published
+                    .backend
+                    .workflow_runs()
+                    .cancel(ora_contracts::CancelWorkflowRunRequest {
+                        run_id: run.clone(),
+                    })
+                    .await?;
+                let detail = published.settle(&run, WorkflowRunStatus::Cancelled).await?;
+                assert!(
+                    detail.nodes.iter().any(|row| row.node_id == "worker"
+                        && row.status == WorkflowNodeStatus::Cancelled)
+                );
+                assert_eq!(grants(&package)?, vec![Some(true)]);
+                assert!(detail.nodes.iter().all(|row| row.node_id != "fallback"));
+                return Ok(());
+            }
+            let detail = published.settle(&run, WorkflowRunStatus::Succeeded).await?;
+            let (node, payload) = worker(&detail)?;
+            assert_eq!(node.status, WorkflowNodeStatus::FailedHandled);
+            assert_eq!(grants(&package)?, vec![Some(true)]);
+            assert_eq!(payload["error_detail"]["kind"], "agent_interrupted");
+            if prompt.starts_with("[fail-times:") {
+                assert!(
+                    payload["error_detail"]["source_chain"]
+                        .to_string()
+                        .contains("fake agent failed prompt"),
+                    "{payload}"
+                );
+            }
+            assert!(detail.nodes.iter().any(|row| row.node_id == "fallback"));
+            assert!(detail.nodes.iter().all(|row| row.node_id != "output"));
+            Ok(())
+        })?;
+    }
+    Ok(())
 }

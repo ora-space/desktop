@@ -284,6 +284,9 @@ official CodeAgent to continue once in the same session on the first send of the
 This grant does not authorize a change of model or billing source. An interactive opening turn
 that ends with a confirmed cancellation keeps the session open for user input.
 
+Once the opening prompt of an attempt is sent, an interrupted CodeAgent node does not retry or switch
+models, even with retries remaining. It takes the configured failure branch unless the user stopped it.
+
 Inactivity has a separate policy. After a confirmed cancellation, the default policy can resend
 the prompt in the same session even when node retries are disabled. Each resend explicitly
 disables plugin continuation. After an interruption, check the session, workspace and external

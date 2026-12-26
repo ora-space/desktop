@@ -521,7 +521,9 @@ pub(super) async fn drive_agent_node(
             None
         };
         *handoff_out = handoff_record.clone();
-        let stream_error = super::session::opening_failure(recovery, accepted, config.interactive, stop_reason.as_ref(), stream_error);
+        // PromptAccepted is best-effort and can be dropped when updates fill the queue.
+        let accepted = accepted || stream.end_report().is_some_and(|report| report.was_written());
+        let stream_error = super::session::opening_failure(recovery, accepted, config.interactive, stop_reason.as_ref(), stream.end_cause(), stream_error);
         if let Some(error) = stream_error {
             let current = capture_worktree_snapshot(&workspace_root);
             *file_observation_out = Some(compute_file_changes_with_status(

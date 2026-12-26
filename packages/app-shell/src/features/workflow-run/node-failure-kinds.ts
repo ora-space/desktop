@@ -12,6 +12,7 @@ export const NODE_FAILURE_KINDS = [
   "baseline_persist",
   "repository",
   "session",
+  "agent_interrupted",
   "agent_refusal",
   "unknown_stop_reason",
   "interrupted_by_restart",

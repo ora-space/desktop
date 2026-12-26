@@ -26,3 +26,37 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         }
     }
 }
+
+/// The owner must know about the write even when the event queue is saturated.
+pub(super) fn notify_written(
+    report: &PromptEndReport,
+    events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
+    turn_id: String,
+    user_message_seq: Option<u32>,
+    handoff_settled: bool,
+) {
+    report.mark_written();
+    let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
+        turn_id,
+        user_message_seq,
+        handoff_settled,
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_queue_does_not_hide_a_written_prompt() {
+        let (events, mut reader) = mpsc::channel(1);
+        let report = PromptEndReport::new();
+        let owner = report.clone();
+        assert!(!owner.was_written());
+        let slot = events.try_reserve().expect("empty channel");
+        notify_written(&report, &events, "turn".into(), None, false);
+        drop(slot);
+        assert!(reader.try_recv().is_err());
+        assert!(owner.was_written());
+    }
+}

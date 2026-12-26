@@ -363,10 +363,12 @@ mechanical classification, never inferred by a model), `message`, `source_chain`
 | Kind                                                                                                                                          | Resumable | Retried automatically |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | --------- | --------------------- |
 | `session`, `session_ended_without_stop_reason`, `session_binding_rejected`                                                                    | yes       | yes                   |
-| `workflow_model_not_found`, `missing_agent_config`, `interrupted_by_restart`, `repository`, `baseline_persist`                                | yes       | no                    |
+| `agent_interrupted`, `workflow_model_not_found`, `missing_agent_config`, `interrupted_by_restart`, `repository`, `baseline_persist`           | yes       | no                    |
 | `structured_output`, `agent_refusal`, `unknown_stop_reason`                                                                                   | no        | yes                   |
 | `multiple_outputs`                                                                                                                            | no        | no                    |
 | `prompt_template`, `missing_agent_ref`, `missing_skill_materialization`, `invalid_run_payload`, `condition_evaluation`, `aggregator_no_match` | no        | no                    |
+
+After Desktop writes the opening prompt of any attempt to the official CodeAgent, a provider error, disconnect, exhausted inactivity policy or missing terminal response ends the attempt without a node retry. A configured failure edge runs immediately. Otherwise, the enclosing scope handles the failure as usual. If the run fails, check completed actions before resuming manually. After upgrading, check conditions that expect `errorType` to be `session` because the new value for an interruption is `agent_interrupted`. Explicit user stops do not activate a failure edge. An interactive opening turn parks on confirmed cancellation unless the wait has already expired. A late cancellation response cannot undo that timeout.
 
 `resumable` predicts whether re-running the same snapshot is a sensible first move; resume is always
 offered for a failed or cancelled idle run. Only agent-behavior failures (`structured_output`,

@@ -739,6 +739,9 @@ export const workflowRunTranslations = {
     "workflowRun.errorKind.missing_agent_config": "智能体配置缺失",
     "workflowRun.errorHint.missing_agent_config":
       "检查该智能体是否仍然存在并已配置",
+    "workflowRun.errorKind.agent_interrupted": "CodeAgent 执行中断",
+    "workflowRun.errorHint.agent_interrupted":
+      "指令已发出，节点不会自动重试。续跑前请核对会话、文件变更和外部操作。",
     "workflowRun.errorKind.invalid_run_payload": "运行的冻结数据无效",
     "workflowRun.errorHint.invalid_run_payload":
       "该运行的快照已损坏，请从头重新运行",
@@ -1670,6 +1673,9 @@ export const workflowRunTranslations = {
     "workflowRun.errorKind.missing_agent_config": "Agent configuration missing",
     "workflowRun.errorHint.missing_agent_config":
       "Check that the agent still exists and is configured",
+    "workflowRun.errorKind.agent_interrupted": "CodeAgent interrupted",
+    "workflowRun.errorHint.agent_interrupted":
+      "The prompt was sent. The node will not retry automatically. Check the session, file changes and external actions before resuming.",
     "workflowRun.errorKind.invalid_run_payload": "Frozen run data invalid",
     "workflowRun.errorHint.invalid_run_payload":
       "The run snapshot is corrupt; run again from start",

@@ -691,6 +691,7 @@ fn failure_kind_label(kind: NodeFailureKind, locale: WorkflowRunLocale) -> &'sta
         (WorkflowRunLocale::ZhCn, NodeFailureKind::PromptTemplate) => "提示词模板无法渲染",
         (WorkflowRunLocale::ZhCn, NodeFailureKind::StructuredOutput) => "结构化输出不合格",
         (WorkflowRunLocale::ZhCn, NodeFailureKind::MissingRequiredSkill) => "技能未就绪",
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::AgentInterrupted) => "CodeAgent 执行中断",
         (WorkflowRunLocale::ZhCn, NodeFailureKind::SessionEndedWithoutStopReason) => "会话异常结束",
         (WorkflowRunLocale::ZhCn, NodeFailureKind::SessionBindingRejected) => "会话未能建立",
         (WorkflowRunLocale::ZhCn, NodeFailureKind::BaselinePersist) => "工作区基线保存失败",
@@ -730,6 +731,7 @@ fn failure_kind_label(kind: NodeFailureKind, locale: WorkflowRunLocale) -> &'sta
         }
         (WorkflowRunLocale::EnUs, NodeFailureKind::StructuredOutput) => "Structured output invalid",
         (WorkflowRunLocale::EnUs, NodeFailureKind::MissingRequiredSkill) => "Skill unavailable",
+        (WorkflowRunLocale::EnUs, NodeFailureKind::AgentInterrupted) => "CodeAgent interrupted",
         (WorkflowRunLocale::EnUs, NodeFailureKind::SessionEndedWithoutStopReason) => {
             "Session ended unexpectedly"
         }

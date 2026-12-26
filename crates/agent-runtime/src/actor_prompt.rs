@@ -259,11 +259,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         {
             Ok(pending) => {
                 self.prompt_accepted = true;
-                let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
-                    turn_id: turn_id.clone(),
+                acceptance::notify_written(
+                    &end_report,
+                    &events,
+                    turn_id.clone(),
                     user_message_seq,
-                    handoff_settled: settles_handoff,
-                }));
+                    settles_handoff,
+                );
                 // Commit announced skill paths only once the ACP request is accepted on the wire:
                 // any failure before admission or send leaves the next prompt free to re-emit.
                 // A catalog read error skips both injection and commit so the next turn retries

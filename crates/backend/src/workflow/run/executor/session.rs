@@ -87,6 +87,7 @@ pub(super) fn opening_failure(
     accepted: bool,
     interactive: bool,
     stop: Option<&StopReason>,
+    end: Option<ora_agent_runtime::PromptEndCause>,
     error: Option<NodeExecutionError>,
 ) -> Option<NodeExecutionError> {
     if accepted
@@ -94,7 +95,14 @@ pub(super) fn opening_failure(
         && (stop.is_none() || (!interactive && stop == Some(&StopReason::Cancelled)))
         && !matches!(error, Some(NodeExecutionError::SessionBindingRejected))
     {
-        Some(NodeExecutionError::ModelStopped(error.map(Box::new)))
+        let cause = error.or_else(|| {
+            stop.is_none()
+                .then_some(NodeExecutionError::SessionEndedWithoutStopReason)
+        });
+        Some(NodeExecutionError::AgentInterrupted {
+            source: cause.map(Box::new),
+            user_stopped: matches!(end, Some(ora_agent_runtime::PromptEndCause::UserStopped)),
+        })
     } else {
         error
     }
@@ -127,6 +135,7 @@ mod tests {
                     accepted,
                     /*interactive*/ false,
                     /*stop*/ None,
+                    /*end*/ None,
                     Some(NodeExecutionError::SessionEndedWithoutStopReason)
                 ),
                 Some(NodeExecutionError::SessionEndedWithoutStopReason)
@@ -138,6 +147,7 @@ mod tests {
                 /*accepted*/ true,
                 /*interactive*/ true,
                 Some(&StopReason::Cancelled),
+                /*end*/ None,
                 /*error*/ None
             )
             .is_none()
@@ -148,9 +158,13 @@ mod tests {
                 /*accepted*/ true,
                 /*interactive*/ false,
                 Some(&StopReason::Cancelled),
+                /*end*/ None,
                 /*error*/ None
             ),
-            Some(NodeExecutionError::ModelStopped(_))
+            Some(NodeExecutionError::AgentInterrupted {
+                user_stopped: false,
+                ..
+            })
         ));
     }
 
@@ -201,10 +215,16 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_model_requires_explicit_resume() {
-        let kind = NodeExecutionError::ModelStopped(None)
-            .into_failure_report()
-            .kind;
+    fn interrupted_agent_allows_manual_resume_and_failure_routing() {
+        let kind = NodeExecutionError::AgentInterrupted {
+            source: None,
+            user_stopped: false,
+        }
+        .into_failure_report()
+        .kind;
+        assert_eq!(kind.as_str(), "agent_interrupted");
+        assert!(kind.can_route());
+        assert!(!kind.inject_into_prompt());
         assert!(kind.resumable());
         assert!(!kind.auto_retry());
     }

@@ -463,6 +463,14 @@ impl FakeAcpAgent {
                 .as_ref()
                 .and_then(|meta| meta.get("ora/workflowRecovery")),
         );
+        // Provider-side cancellation has no preceding user cancel request.
+        if prompt.contains("[provider-cancelled]") {
+            return Ok(AcpCallResult {
+                notifications: Vec::new(),
+                result: serde_json::to_value(PromptResponse::new(StopReason::Cancelled))
+                    .map_err(|error| AcpError::invalid_params(method, error))?,
+            });
+        }
         let late_tool = prompt.contains("[late-child-tool]");
         let mut notifications = Vec::new();
         if prompt.contains("[fake-empty-retry]") {

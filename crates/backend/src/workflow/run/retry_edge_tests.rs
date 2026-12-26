@@ -71,6 +71,30 @@ fn fail_branch_dispatches_fallback_only_after_exhausting_retry() {
         "source": "a", "target": "fallback", "sourceHandle": "fail",
     }));
     let document = json!({"schemaVersion":3, "graph":graph}).to_string();
+    let stopped = Harness::start(&document);
+    stopped.fail_with(
+        &stopped.running("a").id,
+        NodeFailure::new(NodeFailureKind::AgentInterrupted, "user stop").stopped_by_user(),
+        1_000,
+    );
+    assert!(stopped.rows_of("fallback").is_empty());
+    assert_eq!(stopped.run().status, WorkflowRunStatus::Failed);
+    // An accepted interruption routes immediately even with the same positive budget.
+    let interrupted = Harness::start(&document);
+    interrupted.fail(
+        &interrupted.running("a").id,
+        NodeFailureKind::AgentInterrupted,
+        1_000,
+    );
+    assert_eq!(
+        interrupted.rows_of("a")[0].status,
+        WorkflowNodeStatus::FailedHandled
+    );
+    assert!(interrupted.armed().is_empty());
+    assert!(interrupted.rows_of("out").is_empty());
+    interrupted.complete(&interrupted.running("fallback").id, "handled", 2_000);
+    assert_eq!(interrupted.run().status, WorkflowRunStatus::Succeeded);
+
     let harness = Harness::start(&document);
     harness.fail(&harness.running("a").id, NodeFailureKind::Session, 1_000);
     let waiting = harness.running("a");

@@ -12,8 +12,12 @@ use thiserror::Error;
 pub enum NodeExecutionError {
     #[error("agent node names no agent")]
     MissingAgentRef,
-    #[error("Model stopped. Check completed actions and credentials or quota before resuming.")]
-    ModelStopped(#[source] Option<Box<Self>>),
+    #[error("CodeAgent turn cancelled after acceptance. Check completed actions before resuming.")]
+    AgentInterrupted {
+        #[source]
+        source: Option<Box<Self>>,
+        user_stopped: bool,
+    },
     #[error("model {model_id} is not advertised by agent {agent_ref}")]
     WorkflowModelNotFound { agent_ref: String, model_id: String },
     #[error("agent node {node_id} has no agent configuration")]
@@ -68,6 +72,26 @@ impl From<RuntimeError> for NodeExecutionError {
 impl NodeExecutionError {
     /// Classifies a terminal failure into the structured report persisted on the node run.
     pub(super) fn into_failure_report(self) -> NodeFailure {
+        if let Self::AgentInterrupted {
+            source,
+            user_stopped,
+        } = self
+        {
+            // Change the policy without rewriting the recorded message or its source chain.
+            let mut report = match source {
+                Some(original) => original.into_failure_report(),
+                None => NodeFailure::new(
+                    NodeFailureKind::AgentInterrupted,
+                    "CodeAgent turn cancelled after acceptance",
+                ),
+            };
+            report.kind = NodeFailureKind::AgentInterrupted;
+            return if user_stopped {
+                report.stopped_by_user()
+            } else {
+                report
+            };
+        }
         let mut source_chain = Vec::new();
         let mut current = std::error::Error::source(&self);
         while let Some(source) = current {
@@ -76,9 +100,8 @@ impl NodeExecutionError {
         }
         let kind = match &self {
             Self::MissingAgentRef => NodeFailureKind::MissingAgentRef,
-            Self::ModelStopped(_) | Self::WorkflowModelNotFound { .. } => {
-                NodeFailureKind::WorkflowModelNotFound
-            }
+            Self::AgentInterrupted { .. } => NodeFailureKind::AgentInterrupted,
+            Self::WorkflowModelNotFound { .. } => NodeFailureKind::WorkflowModelNotFound,
             Self::MissingAgentConfig { .. } => NodeFailureKind::MissingAgentConfig,
             Self::InvalidRunPayload => NodeFailureKind::InvalidRunPayload,
             Self::PromptTemplate { .. } => NodeFailureKind::PromptTemplate,
@@ -93,7 +116,7 @@ impl NodeExecutionError {
         let output = match &self {
             Self::StructuredOutput { output, .. } => output.clone(),
             Self::MissingAgentRef
-            | Self::ModelStopped(_)
+            | Self::AgentInterrupted { .. }
             | Self::WorkflowModelNotFound { .. }
             | Self::MissingAgentConfig { .. }
             | Self::InvalidRunPayload
