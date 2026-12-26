@@ -57,10 +57,12 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 1. `UpdateService::start` opens the versioned artifact store, removes interrupted staging entries,
    discards releases the running build already includes, and — in `Enabled` mode — starts the tick
    loop. The first check falls due one to five minutes after start; every check that ends, whether
-   scheduled or manual, successful or not, draws the next one 48 to 72 minutes later. A tick that
-   finds a check overdue by more than two minutes (the computer slept) moves it to a random point in
-   the next five minutes instead of running it at once, and a due time further ahead than any drawn
-   interval (the clock was set back) is drawn again.
+   scheduled or manual, successful or not, draws the next one 48 to 72 minutes later — except a
+   check the server asked to wait, whose next check is the retry time it was given (30 seconds to 6
+   hours). A tick that finds a check overdue by more than two minutes (the computer slept) moves it
+   to a random point in the next five minutes instead of running it at once, and a clock that reads
+   more than two minutes earlier than when the due time was chosen (the clock was set back) draws
+   it again.
 2. Each check rebuilds the updater so a proxy the user changed since the last check is picked up,
    then asks the plugin for an update.
 3. A fresh manifest identity is matched against committed artifacts. Matching bytes are checked

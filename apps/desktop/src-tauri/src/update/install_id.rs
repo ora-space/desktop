@@ -32,8 +32,8 @@ impl InstallId {
     /// Returns the persisted identifier, creating it when the file is missing or damaged.
     ///
     /// The file is read on every call, so deleting it resets the identifier without restarting
-    /// Desktop. When a new identifier cannot be written, it is still used, and kept for the rest
-    /// of this process so the server does not see a new client on every check.
+    /// Desktop. When a new identifier cannot be written, it is still used, kept in memory and
+    /// written again on later calls, so the server does not see a new client on every check.
     pub(super) fn get(&self) -> String {
         let mut fallback = self
             .fallback
@@ -46,10 +46,9 @@ impl InstallId {
             *fallback = None;
             return stored.hyphenated().to_string();
         }
-        if let Some(unwritten) = fallback.as_ref() {
-            return unwritten.clone();
-        }
-        let id = Uuid::new_v4().hyphenated().to_string();
+        let id = fallback
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().hyphenated().to_string());
         let written = self
             .path
             .parent()
@@ -62,6 +61,8 @@ impl InstallId {
                 error = %error,
             );
             *fallback = Some(id.clone());
+        } else {
+            *fallback = None;
         }
         id
     }
@@ -126,7 +127,7 @@ mod tests {
 
     /// An identifier that cannot be written is still used, and stays the same within the process.
     #[test]
-    fn an_unwritable_identifier_is_kept_for_the_process() {
+    fn an_unwritable_identifier_is_kept_until_it_can_be_written() {
         let root = TempDir::new().expect("temp root");
         let blocker = root.path().join("not-a-directory");
         std::fs::write(&blocker, "file").expect("write");
@@ -134,7 +135,15 @@ mod tests {
         let first = install_id.get();
         assert_eq!(
             (Uuid::parse_str(&first).is_ok(), install_id.get()),
-            (true, first)
+            (true, first.clone())
+        );
+        std::fs::remove_file(&blocker).expect("unblock");
+        assert_eq!(
+            (
+                install_id.get(),
+                std::fs::read_to_string(blocker.join(".ora").join(INSTALL_ID_FILE)).expect("file")
+            ),
+            (first.clone(), first)
         );
     }
 
