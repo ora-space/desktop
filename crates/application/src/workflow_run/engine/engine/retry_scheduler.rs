@@ -175,8 +175,8 @@ where
             return Ok(());
         }
         let now = self.clock.now_timestamp_millis();
-        let (node_run, wait) = match self.repository.begin_node_retry(node_run_id, now)? {
-            BeginNodeRetryResult::Started(node_run, wait) => (*node_run, wait),
+        let (node_run, wait, prior) = match self.repository.begin_node_retry(node_run_id, now)? {
+            BeginNodeRetryResult::Started(node_run, wait, prior) => (*node_run, wait, prior),
             BeginNodeRetryResult::NotDue { due_at } => {
                 self.retry_timer.arm(run_id, node_run_id, due_at);
                 return Ok(());
@@ -195,12 +195,13 @@ where
                 {
                     return Ok(());
                 }
-                let failure = previous.map(|f| *f).unwrap_or_else(|| {
+                let mut failure = previous.map(|f| *f).unwrap_or_else(|| {
                     NodeFailure::new(
                         NodeFailureKind::InvalidRunPayload,
                         "cannot recover the failed attempt for a corrupt retry wait",
                     )
                 });
+                failure.replay_blocked = true;
                 // No runtime ran. Never submit the restored failure for another retry.
                 return self.settle_failed_attempt(run_id, row, failure, now);
             }
@@ -220,29 +221,11 @@ where
                         ),
                     );
                 }
-                let verification_error = allowed.err().map(|error| {
-                    ora_logging::ora_warn!(
-                        node_run_id = %node_run.id,
-                        error = %error,
-                        "could not verify workflow retry",
-                    );
-                    let kind = if matches!(error, EngineError::Repository(_)) {
-                        NodeFailureKind::Repository
-                    } else {
-                        NodeFailureKind::InvalidRunPayload
-                    };
-                    NodeFailure::new(kind, format!("could not verify workflow retry: {error}"))
-                });
-                // Preserve the original failure route even if a graph lookup failed.
-                let mut failure = self
-                    .prior_failure(&node_run, &wait.previous_node_run_id)
-                    .or(verification_error)
-                    .unwrap_or_else(|| {
-                        NodeFailure::new(
-                            NodeFailureKind::InvalidRunPayload,
-                            "cannot verify the previous workflow attempt",
-                        )
-                    });
+                if let Err(error) = allowed {
+                    ora_logging::ora_warn!(node_run_id = %node_run.id, error = %error,
+                        "could not verify workflow retry");
+                }
+                let mut failure = *prior;
                 failure.replay_blocked = true;
                 return self.fail_node(run_id, &node_run.id, failure);
             }
@@ -285,31 +268,6 @@ where
             return Ok(false);
         };
         Ok(policy.permits_agent_attempt(&self.repository, row)?)
-    }
-
-    fn prior_failure(&self, row: &WorkflowNodeRun, previous: &str) -> Option<NodeFailure> {
-        let prior = self
-            .repository
-            .list_node_run_history_in_scope(&row.scope_id)
-            .ok()?
-            .into_iter()
-            .find(|prior| {
-                prior.id.as_ref() == previous
-                    && prior.node_id == row.node_id
-                    && prior.run_id == row.run_id
-                    && prior.scope_id == row.scope_id
-                    && prior.iteration == row.iteration
-                    && prior.audit_fields.is_deleted
-                    && prior.status == WorkflowNodeStatus::Failed
-            })?;
-        let payload: serde_json::Value = serde_json::from_str(prior.payload.as_deref()?).ok()?;
-        let detail: super::super::failure::NodeFailureDetail =
-            serde_json::from_value(payload.get("error_detail")?.clone()).ok()?;
-        Some(
-            NodeFailure::new(detail.kind, detail.message)
-                .with_source_chain(detail.source_chain)
-                .with_output(prior.output),
-        )
     }
 
     /// Dispatches a replacement already committed by the repository.

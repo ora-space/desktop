@@ -1041,3 +1041,44 @@ fn committed_foreach_task_retry_with_unreadable_graph_fails_without_dispatch() {
     assert!(h.armed().is_empty());
     assert!(h.rows_of("out").is_empty());
 }
+
+/// Both rounds have a genuine first failure. Attempt numbers alone cannot prove ownership.
+#[test]
+fn corrupt_wait_rejects_another_loop_scope_or_iteration() {
+    for (h, node) in [
+        (
+            Harness::start(&loop_graph(retry(true, 2, 1), None)),
+            "writer",
+        ),
+        (
+            iteration_run(&iteration_graph("fail", retry(true, 2, 1), None)),
+            "fix",
+        ),
+    ] {
+        let first = h.running(node);
+        h.fail(&first.id, NodeFailureKind::Session, 1000);
+        let retry = h.running(node);
+        h.wake(&retry.id, 2000);
+        h.complete(&retry.id, "again", 3000);
+        let second = h.running(node);
+        assert_ne!(
+            (&first.scope_id, first.iteration),
+            (&second.scope_id, second.iteration)
+        );
+        h.fail(&second.id, NodeFailureKind::Session, 4000);
+        let waiting = h.running(node);
+        rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap()
+            .execute("UPDATE workflow_node_runs SET payload=json_set(json_remove(payload,'$.retry_wait'),'$.retry_chain[0]',?2) WHERE id=?1",
+                [waiting.id.as_ref(),first.id.as_ref()]).unwrap();
+        h.wake(&waiting.id, 5000);
+        let row = h
+            .rows_of(node)
+            .into_iter()
+            .find(|r| r.id == waiting.id)
+            .unwrap();
+        assert_eq!(
+            Harness::error_detail(&row)["kind"],
+            json!(NodeFailureKind::InvalidRunPayload)
+        );
+    }
+}

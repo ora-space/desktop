@@ -254,6 +254,16 @@ pub struct NodeRetryWait {
     pub previous_node_run_id: String,
 }
 
+impl NodeRetryWait {
+    /// Checks that a persisted wait still fits the scheduler's backoff and row creation time.
+    pub fn has_valid_deadline(&self, created_at: i64) -> bool {
+        self.scheduled_at == created_at
+            && u64::try_from(self.delay_ms)
+                .is_ok_and(|delay| delay <= MAX_RETRY_WAIT_SECONDS * 1000)
+            && created_at.checked_add(self.delay_ms) == Some(self.due_at)
+    }
+}
+
 /// Persisted under `payload.auto_retry` of every attempt started by an automatic retry.
 ///
 /// It survives the attempt's own failure, which is how the engine counts the retries already
@@ -300,8 +310,8 @@ pub enum ScheduleNodeRetryResult {
 /// Outcome of waking one waiting attempt.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BeginNodeRetryResult {
-    /// The wait elapsed: the row is now a started attempt and must be dispatched.
-    Started(Box<WorkflowNodeRun>, NodeRetryWait),
+    /// The wait elapsed: the row is now a started attempt and carries the verified prior failure for admission checks.
+    Started(Box<WorkflowNodeRun>, NodeRetryWait, Box<NodeFailure>),
     /// The wake came early (for example after a wall-clock change); wake again at `due_at`.
     NotDue {
         due_at: i64,

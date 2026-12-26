@@ -142,6 +142,9 @@ fn persist_failed_node_run_with_evidence(
     };
     let mut keys = vec![("error_detail", serde_json::to_value(detail)?)];
     if !preserve_evidence {
+        if let Some(outputs) = &failure.script_system_outputs {
+            keys.push(("script_system_outputs", serde_json::to_value(outputs)?));
+        }
         if !failure.file_changes.is_empty() {
             keys.push(("file_changes", file_changes_json(&failure.file_changes)));
         }
