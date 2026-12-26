@@ -1,7 +1,8 @@
 //! A random identifier of this installation, for update servers that admit downloads per client.
 //!
 //! It is unrelated to any account and carries no personal data: a UUID drawn on first need and
-//! kept in the Ora home, so reinstalling Desktop keeps it and only removing `~/.ora` changes it.
+//! kept in the Ora home, so reinstalling Desktop keeps it and deleting `~/.ora/install-id` resets
+//! it.
 //! Builds that update from the public manifest never ask for it, so the file never appears there.
 
 use ora_logging::ora_warn;
@@ -12,10 +13,11 @@ use uuid::Uuid;
 /// The file below the Ora home that holds the identifier as hyphenated UUID text.
 const INSTALL_ID_FILE: &str = "install-id";
 
-/// Loads the identifier once and hands out the same value for the rest of the process.
+/// Reads the identifier from its file, and creates it there when it is missing or damaged.
 pub(super) struct InstallId {
     path: PathBuf,
-    value: Mutex<Option<String>>,
+    /// A new identifier that could not be written, reused until a write succeeds.
+    fallback: Mutex<Option<String>>,
 }
 
 impl InstallId {
@@ -23,41 +25,44 @@ impl InstallId {
     pub(super) fn new(home_directory: &Path) -> Self {
         Self {
             path: home_directory.join(INSTALL_ID_FILE),
-            value: Mutex::new(None),
+            fallback: Mutex::new(None),
         }
     }
 
-    /// Returns the persisted identifier, creating it on first use.
+    /// Returns the persisted identifier, creating it when the file is missing or damaged.
     ///
-    /// A missing or unreadable file is replaced with a new identifier. When the new one cannot be
-    /// written, it is still used for this process: admission works, and the server only counts
-    /// this installation again after the next start.
+    /// The file is read on every call, so deleting it resets the identifier without restarting
+    /// Desktop. When a new identifier cannot be written, it is still used, and kept for the rest
+    /// of this process so the server does not see a new client on every check.
     pub(super) fn get(&self) -> String {
-        let mut value = self.value.lock().expect("install id mutex is not poisoned");
-        if let Some(value) = value.as_ref() {
-            return value.clone();
-        }
-        let loaded = std::fs::read_to_string(&self.path)
+        let mut fallback = self
+            .fallback
+            .lock()
+            .expect("install id mutex is not poisoned");
+        if let Some(stored) = std::fs::read_to_string(&self.path)
             .ok()
             .and_then(|text| Uuid::parse_str(text.trim()).ok())
-            .map(|id| id.hyphenated().to_string());
-        let id = loaded.unwrap_or_else(|| {
-            let id = Uuid::new_v4().hyphenated().to_string();
-            let written = self
-                .path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| ora_utils::atomic::write(&self.path, id.as_bytes()));
-            if let Err(error) = written {
-                ora_warn!(
-                    message = "failed to persist the Desktop installation id",
-                    path = %self.path.display(),
-                    error = %error,
-                );
-            }
-            id
-        });
-        *value = Some(id.clone());
+        {
+            *fallback = None;
+            return stored.hyphenated().to_string();
+        }
+        if let Some(unwritten) = fallback.as_ref() {
+            return unwritten.clone();
+        }
+        let id = Uuid::new_v4().hyphenated().to_string();
+        let written = self
+            .path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| ora_utils::atomic::write(&self.path, id.as_bytes()));
+        if let Err(error) = written {
+            ora_warn!(
+                message = "failed to persist the Desktop installation id",
+                path = %self.path.display(),
+                error = %error,
+            );
+            *fallback = Some(id.clone());
+        }
         id
     }
 }
@@ -97,6 +102,39 @@ mod tests {
                 std::fs::read_to_string(&path).expect("file"),
             ),
             (true, id),
+        );
+    }
+
+    /// Deleting the file resets the identifier at the next call, without a new process.
+    #[test]
+    fn deleting_the_file_resets_the_identifier_in_the_same_process() {
+        let home = TempDir::new().expect("temp home");
+        let install_id = InstallId::new(home.path());
+        let first = install_id.get();
+        std::fs::remove_file(home.path().join(INSTALL_ID_FILE)).expect("delete");
+        let second = install_id.get();
+        assert_eq!(
+            (
+                second != first,
+                Uuid::parse_str(&second).is_ok(),
+                std::fs::read_to_string(home.path().join(INSTALL_ID_FILE)).expect("file"),
+                install_id.get(),
+            ),
+            (true, true, second.clone(), second),
+        );
+    }
+
+    /// An identifier that cannot be written is still used, and stays the same within the process.
+    #[test]
+    fn an_unwritable_identifier_is_kept_for_the_process() {
+        let root = TempDir::new().expect("temp root");
+        let blocker = root.path().join("not-a-directory");
+        std::fs::write(&blocker, "file").expect("write");
+        let install_id = InstallId::new(&blocker.join(".ora"));
+        let first = install_id.get();
+        assert_eq!(
+            (Uuid::parse_str(&first).is_ok(), install_id.get()),
+            (true, first)
         );
     }
 

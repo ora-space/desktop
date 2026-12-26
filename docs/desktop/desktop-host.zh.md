@@ -94,7 +94,7 @@ worktree 根目录是非敏感配置，在 设置 → 数据与隐私 中选择�
 
 内部更新 server 可以控制下载人数，免得几百台客户端同时把存储挤满。公开构建不做这些：它的地址里没有 `{{install_id}}`，所以不发送本机编号；公开清单没有凭证字段，所以也不领凭证。
 
-- 地址里可以写 `{{install_id}}`，Desktop 每次检查前把它换成本机编号；`{{target}}`、`{{arch}}`、`{{current_version}}` 由更新器填写。本机编号是第一次需要时生成的随机 UUID，存在 `~/.ora/install-id`。它和账号无关，重装 Desktop 不变；只删掉这一个文件就能重置，下次检查会生成新的。地址里没有这个占位符的构建不会生成它。
+- 地址里可以写 `{{install_id}}`，Desktop 每次检查前把它换成本机编号；`{{target}}`、`{{arch}}`、`{{current_version}}` 由更新器填写。本机编号是第一次需要时生成的随机 UUID，存在 `~/.ora/install-id`。它和账号无关，重装 Desktop 不变；只删掉这一个文件就能重置，下次检查会生成新的，不用重启 Desktop。地址里没有这个占位符的构建不会生成它。
 - 清单里写了 `"download": {"ticket": true}` 时，Desktop 在真正要下载之前先领凭证，复用缓存时不领。凭证资源和清单资源并列：取第一个配置的地址，去掉查询参数，把路径最后一段 `latest` 换成 `tickets`（`https://ora.example.com/api/v2/desktop-updates/latest?…` 对应 `…/desktop-updates/tickets`，server 挂在路径前缀下也一样）。路径不以 `/latest` 结尾时，领凭证这一步失败，这次检查也随之失败。Desktop 提交本机编号、版本和平台。手动检查也同样要领凭证。领凭证和交回请求与查清单使用同一套代理策略。
 - 这类清单里安装包的 `url` 指向更新 server，server 核对凭证后重定向到一个短时有效的对象存储链接；更新器像下载任何包一样跟随重定向。没有有效凭证时 server 拒绝下载。
 - 领到凭证就下载，下完向 `<tickets>/<ticket>/report` 交回 `result`、`bytes`、`durationMs`（只算下载，不含验签和写盘），失败时再带一个 `error` 短词（`timeout`、`network`、`http_<状态码>`、`signature`）。交回尽力而为，失败重试一次。下载进行中凭证过期，也照常下完、照常交回。交回后凭证就用掉了，再下载要领新的。

@@ -12,8 +12,8 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 - Admit a download through the update server's tickets when the fresh manifest carries
   `"download": {"ticket": true}`, report how the admitted download ended, and check again at the time a
   server-requested wait ends.
-- Fill this installation's id (`~/.ora/install-id`, created on first need; deleting only that file
-  resets it) into an endpoint's `{{install_id}}` placeholder before each check.
+- Fill this installation's id (`~/.ora/install-id`, read on every use and created when missing or
+  damaged, so deleting only that file resets it without a restart) into an endpoint's `{{install_id}}` placeholder before each check.
 - Persist a downloaded package in the identity-addressed `~/.ora/cache/desktop-updates/v2/`
   store, recover it after a process restart, and drop it once the running build supersedes it.
 - Read the unsigned release notes a manifest may carry, apart from the check, so they are only ever
