@@ -865,7 +865,13 @@ function RunActInspectorPanel({
                         })}
                       </p>
                       {failureKindNotRetried && (
-                        <p>{t("workflowRun.retry.kindNotRetried")}</p>
+                        <p>
+                          {t(
+                            state.effectiveExecutor
+                              ? "workflowRun.retry.bound"
+                              : "workflowRun.retry.kindNotRetried",
+                          )}
+                        </p>
                       )}
                       {state.errorDetail.resumable === false &&
                         state.errorDetail.injectsPreviousFailure === true && (

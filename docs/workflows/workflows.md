@@ -192,9 +192,7 @@ a usable default before the first prompt and shows a quiet notice after a switch
 the actual binding and selection history. The graph, release and personal preferences stay intact.
 Other providers may receive project context and apply their own rates.
 
-After a prompt, existing retries retain their binding, including after authentication or quota
-errors. Interactive conversations also retain their provider. Restore access before resuming.
-This avoids adding a replay when a tool may already have executed.
+Once a session is bound, Desktop does not automatically replay a failed workflow prompt. Check access, files and external effects before manually resuming.
 
 The Agent inspector edits the node's executor and model, role, prompt, Skill and MCP bindings,
 structured output, interactivity, retry and prompt inactivity. The runtime meaning of each is in
