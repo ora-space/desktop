@@ -1,13 +1,13 @@
 //! Shared stream startup, cancellation, and forwarding; domain routing is generated.
 
 use super::stream_routes::{self, StreamOperation};
-use crate::stream_forwarding::{forward_contract_stream, forward_workspace_watch};
+use crate::stream_forwarding::{EventFlow, forward_contract_stream, forward_workspace_watch};
 use crate::stream_registry::StreamRegistration;
 use crate::{error::CommandError, state::DesktopState};
 use ora_backend::{
     BackendError, ErrorClassification, RequestLifecycle, SessionEventStream, UuidRequestIdGenerator,
 };
-use ora_contracts::{EmptyErrorParams, PublicError};
+use ora_contracts::{EmptyErrorParams, PromptSessionRequest, PublicError};
 use std::future::Future;
 use tauri::{State, ipc::Channel};
 use tokio_util::sync::CancellationToken;
@@ -26,10 +26,22 @@ enum Startup<T> {
 }
 
 impl StreamStart {
+    /// Drains prompt output independently of acknowledgements because a full actor queue
+    /// cancels the active turn.
+    pub(super) async fn prompt(
+        self,
+        sessions: &ora_backend::Sessions,
+        request: PromptSessionRequest,
+    ) -> Result<(), CommandError> {
+        self.events(sessions.prompt(request), EventFlow::Eager)
+            .await
+    }
+
     /// Starts an ordered backend event source and transfers exactly one lifecycle to forwarding.
     pub(super) async fn events<T: serde::Serialize + Send + 'static>(
         self,
         source: impl Future<Output = Result<SessionEventStream<T>, BackendError>>,
+        flow: EventFlow,
     ) -> Result<(), CommandError> {
         match settle_startup(
             source,
@@ -53,6 +65,7 @@ impl StreamStart {
                     self.registration,
                     self.channel,
                     self.lifecycle,
+                    flow,
                 ));
             }
         }
@@ -97,6 +110,9 @@ impl StreamStart {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod prompt_tests;
 
 /// Lets started domain work settle before dropping its resource; arbitrary startup futures may
 /// already have committed actor side effects and are not safe to abandon midway through creation.
@@ -179,6 +195,23 @@ pub async fn cancel_contract_stream(
         .await
         .map_err(|error| CommandError::from_backend_with_lifecycle(error, &lifecycle))?;
     lifecycle.complete_success();
+    Ok(())
+}
+
+/// Replenishes consumer credits for a running contract stream to apply IPC backpressure.
+///
+/// This is a high-frequency flow-control signal: the happy path skips request-lifecycle
+/// logging so dozens of concurrent high-throughput streams cannot flood diagnostic logs.
+#[tauri::command]
+pub async fn ack_contract_stream(
+    state: State<'_, DesktopState>,
+    stream_call_id: String,
+    credits: u32,
+) -> Result<(), CommandError> {
+    if let Err(error) = state.streams.grant_credits(&stream_call_id, credits) {
+        let lifecycle = RequestLifecycle::start("ack_contract_stream", &UuidRequestIdGenerator);
+        return Err(CommandError::from_backend_with_lifecycle(error, &lifecycle));
+    }
     Ok(())
 }
 

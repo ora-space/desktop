@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { ChatTurn, SessionConversation } from "@ora/chat";
 import { createChatStore } from "@ora/chat";
-import { RemoteContractError } from "@ora/contracts";
+import { LocalTransportError, RemoteContractError } from "@ora/contracts";
 import { toast } from "@ora/ui";
 import type {
   GraphWorkflowNodeStatus,
@@ -189,7 +189,7 @@ function renderDock(
       [sessionId]: seededConversation(isResponding, turns, configOptions),
     },
   });
-  render(
+  const view = render(
     <RunNodeSessionChat
       sessionId={sessionId}
       status={status}
@@ -208,7 +208,7 @@ function renderDock(
       wrapper: createHookWrapper(client, createTestQueryClient(), chatStore),
     },
   );
-  return { client, handlers: clientHandlers, chatStore };
+  return { client, handlers: clientHandlers, chatStore, unmount: view.unmount };
 }
 
 /** Renders the same session surface without granting node interaction controls. */
@@ -1970,5 +1970,182 @@ describe("RunNodeSessionChat", () => {
     expect(textbox).toHaveAttribute("contenteditable", "false");
     expect(screen.queryByTestId("complete-current-node")).toBeNull();
     expect(screen.queryByTestId("force-complete-node")).toBeNull();
+  });
+
+  it("explains transcript load failures separately from parked node state and lets the user retry", async () => {
+    let attempts = 0;
+    const { chatStore, handlers } = renderDock("awaiting_input", false, []);
+    vi.spyOn(handlers, "loadSession").mockImplementation(() => {
+      attempts += 1;
+      if (attempts === 1) {
+        return {
+          [Symbol.asyncIterator]: () => ({
+            next: () =>
+              Promise.reject(
+                new Error("对话数据流同步中断，请点击重试重新加载。"),
+              ),
+          }),
+        };
+      }
+      return (async function* () {
+        yield {
+          type: "session_update" as const,
+          update: {
+            sessionUpdate: "agent_message_chunk" as const,
+            content: { type: "text" as const, text: "已恢复的首轮结果" },
+          },
+        };
+        yield {
+          type: "turn_ended" as const,
+          stopReason: "end_turn" as const,
+        };
+        yield { type: "completed" as const };
+      })();
+    });
+
+    await act(async () => {
+      chatStore.getState().removeConversation(sessionId);
+    });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("对话数据流同步中断，请点击重试重新加载。");
+    expect(alert).toHaveTextContent("对话记录加载失败不影响节点当前状态。");
+
+    await userEvent.click(within(alert).getByRole("button", { name: "重试" }));
+
+    expect(await screen.findByText("已恢复的首轮结果")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a failed follow-up visible without offering to reload the transcript", async () => {
+    const { chatStore, handlers } = renderDock("awaiting_input", false);
+    const load = vi.spyOn(handlers, "loadSession");
+    const error = new Error("发送追问失败");
+    vi.spyOn(handlers, "promptSession").mockReturnValue({
+      [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(error) }),
+    });
+
+    await act(async () => {
+      await expect(
+        chatStore.getState().sendMessage({
+          oraSessionId: sessionId,
+          text: "请继续分析",
+        }),
+      ).rejects.toThrow(error);
+    });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(error.message);
+    expect(alert).not.toHaveTextContent("对话记录加载失败不影响节点当前状态。");
+    expect(within(alert).queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.getByText("请继续分析")).toBeInTheDocument();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("automatically recovers from transient stream_queue_overflow with bounded retries", async () => {
+    let attempts = 0;
+    const { chatStore, handlers } = renderDock("awaiting_input", false, []);
+    vi.spyOn(handlers, "loadSession").mockImplementation(() => {
+      attempts += 1;
+      if (attempts === 1) {
+        return {
+          [Symbol.asyncIterator]: () => ({
+            next: () =>
+              Promise.reject(
+                new LocalTransportError(
+                  "stream_queue_overflow",
+                  "transient overflow",
+                ),
+              ),
+          }),
+        };
+      }
+      return (async function* () {
+        yield {
+          type: "session_update" as const,
+          update: {
+            sessionUpdate: "agent_message_chunk" as const,
+            content: { type: "text" as const, text: "自动恢复后的对话" },
+          },
+        };
+        yield {
+          type: "turn_ended" as const,
+          stopReason: "end_turn" as const,
+        };
+        yield { type: "completed" as const };
+      })();
+    });
+
+    await act(async () => {
+      chatStore.getState().removeConversation(sessionId);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("自动恢复后的对话")).toBeInTheDocument();
+      expect(attempts).toBe(2);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
+
+  it("stops after two overflow retries even when replay restores a loaded transcript", async () => {
+    vi.useFakeTimers();
+    try {
+      const { handlers, unmount } = renderDock("running", false);
+      const load = vi
+        .spyOn(handlers, "loadSession")
+        .mockImplementation(async function* () {
+          yield { type: "turn_started", turnId: "replaying" };
+          yield {
+            type: "session_update",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "partial replay" },
+            },
+          };
+          await new Promise<void>((resolve) => setTimeout(resolve, 20));
+          throw new LocalTransportError("stream_queue_overflow", "overflow");
+        });
+      await act(() => vi.advanceTimersByTimeAsync(280));
+      expect(load).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(280));
+      expect(load).toHaveBeenCalledTimes(2);
+      await act(() => vi.advanceTimersByTimeAsync(530));
+      expect(load).toHaveBeenCalledTimes(3);
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(load).toHaveBeenCalledTimes(3);
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores an overflow that arrives after closing the panel", async () => {
+    vi.useFakeTimers();
+    try {
+      const { chatStore, handlers, unmount } = renderDock(
+        "awaiting_input",
+        false,
+      );
+      let rejectLoad!: (error: Error) => void;
+      const failure = new Promise<never>((_resolve, reject) => {
+        rejectLoad = reject;
+      });
+      const load = vi.spyOn(handlers, "loadSession").mockReturnValue({
+        [Symbol.asyncIterator]: () => ({ next: () => failure }),
+      });
+      await act(async () => chatStore.getState().removeConversation(sessionId));
+      expect(load).toHaveBeenCalledTimes(1);
+      unmount();
+      await act(async () => {
+        rejectLoad(
+          new LocalTransportError("stream_queue_overflow", "overflow"),
+        );
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

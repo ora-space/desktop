@@ -1,8 +1,14 @@
 import type * as acp from "@agentclientprotocol/sdk";
-import { RemoteContractError } from "@ora/contracts";
+import { LocalTransportError, RemoteContractError } from "@ora/contracts";
 import type { SkillPicks } from "@ora/editor/composer";
 import { IconCheck } from "@tabler/icons-react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import {
@@ -44,6 +50,8 @@ import {
 } from "./run-node-step-bar";
 
 const RUNNING_SESSION_RELOAD_DELAY_MS = 250;
+const STREAM_OVERFLOW_MAX_AUTO_RETRIES = 2;
+const STREAM_OVERFLOW_RETRY_BASE_MS = 250;
 const NODE_SESSION_CONVERSATION_NAVIGATION = {
   placement: "container",
   minAnchors: 2,
@@ -227,6 +235,61 @@ export function RunNodeSessionChat({
       ),
   );
 
+  const overflowRecoveryRef = useRef<{
+    timer: number | null;
+    load: object | null;
+  } | null>(null);
+
+  useEffect(() => {
+    const scope: NonNullable<typeof overflowRecoveryRef.current> = {
+      timer: null,
+      load: null,
+    };
+    overflowRecoveryRef.current = scope;
+    return () => {
+      overflowRecoveryRef.current = null;
+      if (scope.timer !== null) window.clearTimeout(scope.timer);
+    };
+  }, [chatStore, sessionId]);
+
+  const loadWithOverflowRecovery = useCallback(
+    (targetSessionId: string) => {
+      const scope = overflowRecoveryRef.current;
+      if (scope === null) return;
+      if (scope.timer !== null) {
+        window.clearTimeout(scope.timer);
+        scope.timer = null;
+      }
+      const load = {};
+      scope.load = load;
+      const attemptLoad = (retries: number) => {
+        void chatStore
+          .getState()
+          .loadSession(targetSessionId)
+          .catch((error: unknown) => {
+            if (
+              overflowRecoveryRef.current !== scope ||
+              scope.load !== load ||
+              !(error instanceof LocalTransportError) ||
+              error.kind !== "stream_queue_overflow" ||
+              retries >= STREAM_OVERFLOW_MAX_AUTO_RETRIES
+            ) {
+              return;
+            }
+            scope.timer = window.setTimeout(
+              () => {
+                scope.timer = null;
+                attemptLoad(retries + 1);
+              },
+              STREAM_OVERFLOW_RETRY_BASE_MS * 2 ** retries,
+            );
+          });
+      };
+      attemptLoad(0);
+    },
+    [chatStore],
+  );
+
   useEffect(() => {
     const existing = chatStore.getState().conversations[sessionId];
     // Plugin / runtime faults must not retry forever: each load toggles
@@ -238,10 +301,7 @@ export function RunNodeSessionChat({
     // Workflow attachment can seed an empty, "loaded" conversation before its automatic prompt
     // is published. A missing or incomplete conversation loads immediately.
     if (existing === undefined || (!existing.isLoading && !existing.isLoaded)) {
-      void chatStore
-        .getState()
-        .loadSession(sessionId)
-        .catch(() => {});
+      loadWithOverflowRecovery(sessionId);
       return;
     }
     if (
@@ -256,10 +316,7 @@ export function RunNodeSessionChat({
     // always find it. If the first replay wins that race, retry only while the node is still
     // running and empty; the first recorded prompt or terminal status ends the loop.
     const retry = window.setTimeout(() => {
-      void chatStore
-        .getState()
-        .loadSession(sessionId)
-        .catch(() => {});
+      loadWithOverflowRecovery(sessionId);
     }, RUNNING_SESSION_RELOAD_DELAY_MS);
     return () => window.clearTimeout(retry);
   }, [
@@ -269,18 +326,20 @@ export function RunNodeSessionChat({
     conversation?.isLoading,
     conversation?.isResponding,
     conversation?.turns.length,
+    loadWithOverflowRecovery,
     sessionId,
     status,
   ]);
 
   const turns = conversation?.turns ?? [];
   const isResponding = conversation?.isResponding ?? false;
-  const loadFailed = (conversation?.error ?? null) !== null;
+  const hasError = (conversation?.error ?? null) !== null;
+  const loadFailed = hasError && conversation?.errorSource === "load";
   // The session id is persisted before the workflow-owned first prompt is recorded. Empty replay
   // attempts during that gap must remain one stable loading state; otherwise each retry briefly
   // exposes ChatView's empty-history state and makes the node session appear to flash.
   const isWaitingForFirstTurn =
-    status === "running" && turns.length === 0 && !loadFailed;
+    status === "running" && turns.length === 0 && !hasError;
   const lastTurn = turns.at(-1);
   const isStreaming = isResponding && (lastTurn?.items.length ?? 0) > 0;
   // Loading a running node follows the workflow-owned first turn. Keep the short
@@ -760,13 +819,22 @@ export function RunNodeSessionChat({
         isResponding={isResponding}
         isStreaming={isStreaming}
         isLoading={
-          !loadFailed &&
+          !hasError &&
           turns.length === 0 &&
           (conversation === undefined ||
             conversation.isLoading ||
             isWaitingForFirstTurn)
         }
         error={conversation?.error ?? null}
+        errorHint={
+          loadFailed &&
+          (status === "awaiting_input" || status === "task_blocked")
+            ? t("workflowRun.nodeSession.loadErrorHint")
+            : undefined
+        }
+        onRetry={
+          loadFailed ? () => loadWithOverflowRecovery(sessionId) : undefined
+        }
         pendingPermissions={conversation?.pendingPermissions ?? []}
         roles={agentsQuery.data ?? []}
         availableCommands={conversation?.availableCommands ?? null}
