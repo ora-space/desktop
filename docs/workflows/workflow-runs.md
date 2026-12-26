@@ -404,8 +404,8 @@ the next one in the same run, scope and round as a waiting row (`Running`, no `s
 stays running, independent branches continue and successors wait. When `due_at` passes, a timer
 wakes the engine under the run lock, which re-reads the marker and dispatches the attempt in the
 scope it failed in; an early or stale wake is a no-op. There is no rollback before a retry, and the
-attempt takes its own checkpoint. The silence-triggered prompt resend inside a session is separate;
-`"wait"` disables only that, not retries after real failures.
+attempt takes its own checkpoint. Neither `"timeout"` nor `"wait"` resends a silent workflow prompt.
+The waiting policy does not change which startup failures qualify for retry.
 
 `payload.auto_retry = { retry, max_retries }` counts the budget; a first attempt, a resumed attempt
 or one after a restart starts fresh, while `error_detail.attempt` keeps counting (a resume after three
