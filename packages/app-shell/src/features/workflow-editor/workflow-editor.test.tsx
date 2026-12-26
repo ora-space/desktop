@@ -3517,6 +3517,37 @@ describe("WorkflowEditor", () => {
     expect(record.draft.graph).toEqual(original);
   });
 
+  it("saves an edited plugin draft when leaving before autosave", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const record = state.workflows[0]!;
+    record.sourcePluginId = "official/ora.example";
+    const writes = vi.fn();
+    renderEditor(
+      <WorkflowEditor />,
+      state,
+      (handlers) => {
+        const update = handlers.updateDraft!;
+        handlers.updateDraft = async (request) => {
+          writes(request);
+          return update(request);
+        };
+      },
+      false,
+    );
+    const nameInput = await screen.findByLabelText("工作流名称");
+    fireEvent.change(nameInput, { target: { value: "编辑后的插件工作流" } });
+    expect(writes).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(true);
+    });
+
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(state.workflows[0]?.workflow.name).toBe("编辑后的插件工作流");
+  });
+
   it("names the restricted original Agent and restores the local preview on undo", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
