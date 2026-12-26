@@ -28,7 +28,12 @@ fn startup_admission_obeys_provider_and_run_policy() -> Result<(), TestError> {
         run_case(async {
             let setup = DesktopTestSetup::new()?;
             let home = &setup.backend_paths().home_directory;
-            let first = install_fake_agent(home, agent.strip_prefix("official/").unwrap())?;
+            let first = install_fake_agent(
+                home,
+                agent
+                    .strip_prefix("official/")
+                    .ok_or("expected official fixture")?,
+            )?;
             fs::write(first.join(marker), "")?;
             let mut config = json!({"executor":{"agentCli":agent,"modelId":MODEL},"prompt":"check","retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0}});
             if agent == CODE {
