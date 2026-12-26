@@ -9,6 +9,7 @@ pub mod commands;
 mod engine;
 #[cfg(test)]
 mod engine_tests;
+mod install_id;
 mod job;
 mod platform;
 mod release_notes;

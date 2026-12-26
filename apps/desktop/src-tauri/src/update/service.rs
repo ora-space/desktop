@@ -2,6 +2,7 @@
 
 use super::artifact_store::UpdateArtifactStore;
 use super::engine::{OfferedPackage, UpdateEngine, UpdateHost};
+use super::install_id::InstallId;
 use super::job::UpdateJob;
 use super::platform::{InstallSupport, install_support};
 use super::verifier::UpdateVerifier;
@@ -22,6 +23,11 @@ use url::Url;
 
 const UPDATE_EVENT: &str = "desktop-update-status-changed";
 const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(60);
+/// The endpoint placeholder Ora fills in itself; the updater substitutes its own placeholders
+/// (`{{target}}`, `{{arch}}`, `{{current_version}}`) afterwards.
+const INSTALL_ID_PLACEHOLDER: &str = "{{install_id}}";
+/// `Url` percent-encodes braces in a path, so a placeholder there has this spelling.
+const ENCODED_INSTALL_ID_PLACEHOLDER: &str = "%7B%7Binstall_id%7D%7D";
 
 /// Selects whether the Desktop composition root should register release update work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +83,15 @@ impl UpdateService {
         let scheduler = Scheduler::new(timezone);
         let service = Self {
             inner: Arc::new(UpdateServiceInner {
-                engine: UpdateEngine::new(TauriUpdateHost { app, settings }, artifacts, verifier),
+                engine: UpdateEngine::new(
+                    TauriUpdateHost {
+                        app,
+                        settings,
+                        install_id: InstallId::new(home_directory),
+                    },
+                    artifacts,
+                    verifier,
+                ),
                 _scheduler: scheduler.clone(),
                 _initial_check: Mutex::new(None),
                 _cron: Mutex::new(None),
@@ -207,6 +221,7 @@ impl UpdateService {
 struct TauriUpdateHost {
     app: AppHandle,
     settings: Settings,
+    install_id: InstallId,
 }
 
 impl UpdateHost for TauriUpdateHost {
@@ -226,7 +241,7 @@ impl UpdateHost for TauriUpdateHost {
             .network_proxy_policy()
             .await
             .map_err(|error| UpdateError::ProxySettings(error.to_string()))?;
-        check_routed_update(&self.app, policy).await
+        check_routed_update(&self.app, policy, &self.install_id).await
     }
 
     fn publish(&self, status: DesktopUpdateStatus) {
@@ -240,14 +255,18 @@ impl UpdateHost for TauriUpdateHost {
 async fn check_routed_update<R: Runtime>(
     app: &AppHandle<R>,
     policy: HostProxy,
+    install_id: &InstallId,
 ) -> Result<Option<RoutedUpdate>, UpdateError> {
     let config = updater_config(app)?;
-    preflight_proxy_targets(&policy, &config.endpoints)?;
+    let endpoints = expand_install_id(&config.endpoints, install_id)?;
+    preflight_proxy_targets(&policy, &endpoints)?;
     let route = policy.clone();
     let redirects = UpdateRedirects::default();
     let observed_redirects = redirects.clone();
     let updater = app
         .updater_builder()
+        .endpoints(endpoints)
+        .map_err(UpdateError::Updater)?
         .no_proxy()
         .configure_client(move |builder| {
             let observed_redirects = observed_redirects.clone();
@@ -273,6 +292,29 @@ async fn check_routed_update<R: Runtime>(
                 }
             })
         })
+}
+
+/// Fills this installation's id into endpoints that ask for it.
+///
+/// The id is read, and created on first use, only when an endpoint carries the placeholder, so
+/// builds that check the public manifest never create it.
+fn expand_install_id(endpoints: &[Url], install_id: &InstallId) -> Result<Vec<Url>, UpdateError> {
+    endpoints
+        .iter()
+        .map(|endpoint| {
+            let text = endpoint.as_str();
+            if !text.contains(INSTALL_ID_PLACEHOLDER)
+                && !text.contains(ENCODED_INSTALL_ID_PLACEHOLDER)
+            {
+                return Ok(endpoint.clone());
+            }
+            let id = install_id.get();
+            text.replace(ENCODED_INSTALL_ID_PLACEHOLDER, &id)
+                .replace(INSTALL_ID_PLACEHOLDER, &id)
+                .parse()
+                .map_err(|error: url::ParseError| UpdateError::Updater(error.into()))
+        })
+        .collect()
 }
 
 /// Reads the release transport configuration from its Tauri source of truth.
@@ -447,6 +489,7 @@ mod proxy_tests {
     struct ProxyTestHost {
         app: AppHandle<MockRuntime>,
         policy: HostProxy,
+        install_id: InstallId,
         published: Mutex<Vec<DesktopUpdateStatus>>,
     }
 
@@ -465,7 +508,7 @@ mod proxy_tests {
 
         /// Runs the production manifest transport with the fixture's proxy policy.
         async fn check(&self) -> Result<Option<RoutedUpdate>, UpdateError> {
-            check_routed_update(&self.app, self.policy.clone()).await
+            check_routed_update(&self.app, self.policy.clone(), &self.install_id).await
         }
 
         /// Captures the same status values the Desktop host forwards to its webview.
@@ -476,6 +519,16 @@ mod proxy_tests {
 
     /// Runs a genuine Tauri manifest check and returns what the update engine published.
     async fn published_proxy_statuses(
+        manifest_url: &str,
+        policy: HostProxy,
+    ) -> Vec<DesktopUpdateStatus> {
+        let home = tempfile::tempdir().unwrap();
+        published_statuses_in(home.path(), manifest_url, policy).await
+    }
+
+    /// Runs `published_proxy_statuses` with the Ora home at `home`.
+    async fn published_statuses_in(
+        home: &Path,
         manifest_url: &str,
         policy: HostProxy,
     ) -> Vec<DesktopUpdateStatus> {
@@ -493,14 +546,14 @@ mod proxy_tests {
             .plugin(tauri_plugin_updater::Builder::new().build())
             .build(context)
             .unwrap();
-        let home = tempfile::tempdir().unwrap();
         let engine = UpdateEngine::new(
             ProxyTestHost {
                 app: app.handle().clone(),
                 policy,
+                install_id: InstallId::new(home),
                 published: Mutex::default(),
             },
-            open_store(home.path()),
+            open_store(home),
             TestVerifier,
         );
         engine.check_and_download().await;
@@ -521,6 +574,63 @@ mod proxy_tests {
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    /// The manifest request carries the persisted installation id in place of its placeholder,
+    /// next to the updater's own placeholders.
+    #[tokio::test]
+    async fn manifest_request_carries_the_installation_id() {
+        let manifest = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/latest?install={{{{install_id}}}}&current={{{{current_version}}}}",
+            manifest.local_addr().unwrap()
+        );
+        let request = tokio::spawn(proxy_exchange(
+            manifest,
+            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned(),
+        ));
+        let home = tempfile::tempdir().unwrap();
+        let published = published_statuses_in(home.path(), &url, HostProxy::direct()).await;
+        let id = std::fs::read_to_string(home.path().join("install-id")).unwrap();
+        let request_line = request.await.unwrap().lines().next().unwrap().to_owned();
+        assert_eq!(
+            (published, request_line),
+            (
+                vec![DesktopUpdateStatus::Checking, DesktopUpdateStatus::Current],
+                format!("GET /latest?install={id}&current=0.1.0 HTTP/1.1"),
+            )
+        );
+    }
+
+    /// Endpoints without the placeholder are left alone and never create the id.
+    #[test]
+    fn endpoints_without_the_placeholder_do_not_create_an_id() {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = Url::parse("https://updates.example.com/latest.json").unwrap();
+        let expanded = expand_install_id(&[endpoint.clone()], &InstallId::new(home.path()));
+        assert_eq!(
+            (expanded.unwrap(), home.path().join("install-id").exists()),
+            (vec![endpoint], false)
+        );
+    }
+
+    /// An encoded placeholder in a path is filled in like a query placeholder.
+    #[test]
+    fn a_path_placeholder_is_filled_in() {
+        let home = tempfile::tempdir().unwrap();
+        let install_id = InstallId::new(home.path());
+        let endpoint = Url::parse("https://updates.example.com/{{install_id}}/latest").unwrap();
+        let expanded = expand_install_id(&[endpoint], &install_id).unwrap();
+        assert_eq!(
+            expanded,
+            vec![
+                Url::parse(&format!(
+                    "https://updates.example.com/{}/latest",
+                    install_id.get()
+                ))
+                .unwrap()
+            ]
+        );
     }
 
     /// An unroutable manifest publishes the specific cause without announcing a download.
