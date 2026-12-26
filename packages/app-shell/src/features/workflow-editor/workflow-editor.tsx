@@ -1,3 +1,6 @@
+import { StageProvider } from "./workflow-stage-navigation";
+import { StageEditContext } from "./workflow-stage-context";
+import { readStages, copyStages, type StageLayout } from "./workflow-stages";
 import {
   LocalModelPreview,
   localModelPreview,
@@ -22,7 +25,11 @@ import {
   type LocalSkillReplacement,
 } from "./workflow-skill-replacement";
 import type { WorkflowContainerInsertion } from "./workflow-container-insertion";
-import { insertOnCanvasEdge } from "./workflow-canvas-graph";
+import {
+  insertOnCanvasEdge,
+  nextNodeSequence,
+  occupiedNodeIds,
+} from "./workflow-canvas-graph";
 import { insertLoopMember } from "./workflow-loop-graph";
 import {
   excludedWorkflowNodeIds,
@@ -102,7 +109,7 @@ import {
 } from "@ora/workflow-mock";
 import {
   normalizeWorkflowDocument,
-  parseWorkflowGraph,
+  WorkflowExtensionConflict,
   parseWorkflowGraphWithReport,
   serializeWorkflowGraph,
   workflowTimestampToIso,
@@ -308,9 +315,7 @@ function workflowFromCanvasSnapshot(
 ): DemoWorkflow {
   // React Flow carries a temporary collapse override to render focused iteration members.
   // The authored graph still owns the collapse flag, including whether it was absent.
-  const authoredNodeData = new Map(
-    workflow.nodes.map((node) => [node.id, node.data]),
-  );
+  const authoredNodes = new Map(workflow.nodes.map((node) => [node.id, node]));
   const annotationDataById = new Map(
     (workflow.annotations ?? []).map((annotation) => [
       annotation.id,
@@ -325,7 +330,10 @@ function workflowFromCanvasSnapshot(
           !isWorkflowAnnotationNode(node),
       )
       .map((node) =>
-        stripDerivedWorkflowNodeFields(node, authoredNodeData.get(node.id)),
+        stripDerivedWorkflowNodeFields(
+          { ...node, style: authoredNodes.get(node.id)?.style },
+          authoredNodes.get(node.id)?.data,
+        ),
       ),
     annotations: graph.nodes
       .filter(isWorkflowAnnotationNode)
@@ -643,7 +651,8 @@ function WorkflowEditorContent({
   const editGenerationRef = useRef(0);
   const workflowRef = useRef<DemoWorkflow | null>(null);
   const [clipboard, setClipboard] = useState<
-    (WorkflowSelectionCopy & { workflowId: string }) | null
+    | (WorkflowSelectionCopy & { workflowId: string; stageLayout?: unknown })
+    | null
   >(null);
   const cutPendingRef = useRef(false);
   const deleteConfirmationPendingRef = useRef(false);
@@ -812,6 +821,8 @@ function WorkflowEditorContent({
       viewport: envelope.viewport,
       nodes,
       edges: envelope.edges,
+      stageLayout: envelope.stageLayout,
+      graphExtensions: parsed.extensions,
       annotations: envelope.annotations,
       globalVariables: normalizeWorkflowGlobalVariables(
         envelope.globalVariables,
@@ -898,11 +909,14 @@ function WorkflowEditorContent({
         skillsQuery.localSkillNamesForExport,
       );
     if (exportVersionQuery.data === undefined) return null;
-    const envelope = parseWorkflowGraph(exportVersionQuery.data.graph);
+    const { envelope, extensions } = parseWorkflowGraphWithReport(
+      exportVersionQuery.data.graph,
+    );
     return workflowExportDocument(
       workflow,
       {
         ...envelope,
+        graphExtensions: extensions,
         globalVariables: normalizeWorkflowGlobalVariables(
           envelope.globalVariables,
         ),
@@ -938,13 +952,18 @@ function WorkflowEditorContent({
     [exportDependencies],
   );
   const exportSkillDigests = useLocalSkillDigests(exportSkillNames);
-  const exportPreviewJson = useMemo(
-    () =>
-      exportDocument === null
-        ? null
-        : serializeWorkflowExport(exportDocument, exportSkillDigests),
-    [exportDocument, exportSkillDigests],
-  );
+  const exportPreviewJson = useMemo(() => {
+    if (!exportDocument) return null;
+    try {
+      return serializeWorkflowExport(exportDocument, exportSkillDigests);
+    } catch (error) {
+      if (error instanceof WorkflowExtensionConflict)
+        return (
+          t("settings.workflow.stageConflict") + " · " + error.paths.join(", ")
+        );
+      throw error;
+    }
+  }, [exportDocument, exportSkillDigests, t]);
   /** Plugin references of the previewed import file. */
   const importDependencies = useMemo(
     () =>
@@ -1295,6 +1314,16 @@ function WorkflowEditorContent({
     if (current === null) {
       return;
     }
+    if (options.history?.event === "workflow.stages") {
+      const dangling = readStages(
+        current.stageLayout,
+        current.nodes,
+      ).warnings.filter((path) => path.startsWith("stageLayout.byNode."));
+      if (dangling.length)
+        toast.warning(
+          t("settings.workflow.stageClean") + " · " + dangling.join(", "),
+        );
+    }
     const before =
       options.history === undefined
         ? null
@@ -1347,6 +1376,8 @@ function WorkflowEditorContent({
       return "skipped";
     }
     const snapshot = workflowFromCanvasSnapshot(current, toObject());
+    // Autosave must preserve unknown and dangling stage references. They are
+    // cleaned only by an explicit node deletion or stage edit.
     // Avoid re-rendering from autosave when only live React Flow probes moved;
     // a needless setWorkflow mid-save bumps measurement and can stale-loop drafts.
     if (
@@ -1354,6 +1385,8 @@ function WorkflowEditorContent({
       current.viewport.x !== snapshot.viewport.x ||
       current.viewport.y !== snapshot.viewport.y ||
       current.viewport.zoom !== snapshot.viewport.zoom ||
+      JSON.stringify(current.stageLayout) !==
+        JSON.stringify(snapshot.stageLayout) ||
       JSON.stringify(current.annotations ?? []) !==
         JSON.stringify(snapshot.annotations ?? []) ||
       JSON.stringify(current.edges) !== JSON.stringify(snapshot.edges)
@@ -1384,6 +1417,8 @@ function WorkflowEditorContent({
           nodes: definition.nodes,
           edges: definition.edges,
           viewport: definition.viewport,
+          stageLayout: snapshot.stageLayout,
+          graphExtensions: snapshot.graphExtensions,
           annotations: snapshot.annotations ?? [],
           globalVariables: definition.globalVariables,
           description: definition.description,
@@ -1403,7 +1438,13 @@ function WorkflowEditorContent({
       }
       return "saved";
     } catch (cause) {
-      setManagerError(localizeContractError(cause, t));
+      setManagerError(
+        cause instanceof WorkflowExtensionConflict
+          ? t("settings.workflow.stageConflict") +
+              " · " +
+              cause.paths.join(", ")
+          : localizeContractError(cause, t),
+      );
       return "failed";
     }
   }, [
@@ -1506,6 +1547,7 @@ function WorkflowEditorContent({
               const ids = new Set(deletedNodes.map((node) => node.id));
               setClipboard({
                 ...captured,
+                stageLayout: current.stageLayout,
                 workflowId: current.id,
                 nodes: captured.nodes.filter((node) => ids.has(node.id)),
                 edges: captured.edges.filter(
@@ -1535,7 +1577,11 @@ function WorkflowEditorContent({
         if (captured.nodes.length === 0) {
           return false;
         }
-        setClipboard({ ...captured, workflowId: current.id });
+        setClipboard({
+          ...captured,
+          workflowId: current.id,
+          stageLayout: current.stageLayout,
+        });
         return true;
       }
       const source =
@@ -1561,11 +1607,7 @@ function WorkflowEditorContent({
       const targetStartId = workflowRootStartId(current.nodes);
       const created = materializeCopy(
         source,
-        [
-          ...current.nodes.map((node) => node.id),
-          ...(current.annotations ?? []).map((annotation) => annotation.id),
-          ...current.edges.map((edge) => edge.id),
-        ],
+        occupiedNodeIds(current),
         selectionPasteOffset(source, [
           ...current.nodes,
           ...(current.annotations ?? []),
@@ -1580,6 +1622,16 @@ function WorkflowEditorContent({
       const before = captureWorkflowHistorySnapshot(current);
       const next = expandIterationFrames({
         ...current,
+        stageLayout: sameWorkflow
+          ? copyStages(
+              current.stageLayout,
+              mode === "duplicate"
+                ? current.stageLayout
+                : clipboard?.stageLayout,
+              current.nodes,
+              created.idMap,
+            )
+          : current.stageLayout,
         nodes: [...current.nodes.map(deselectCanvasElement), ...created.nodes],
         annotations: current.annotations?.map(deselectCanvasElement),
         edges: [...current.edges.map(deselectCanvasElement), ...created.edges],
@@ -1863,6 +1915,22 @@ function WorkflowEditorContent({
       return;
     }
     const parsed = parseWorkflowImportFile(text);
+    if (parsed.ok) {
+      const { warnings, invalid } = readStages(
+        parsed.workflow.stageLayout,
+        parsed.workflow.nodes,
+      );
+      if (warnings.length)
+        toast.warning(
+          t(
+            invalid
+              ? "settings.workflow.stageInvalid"
+              : "settings.workflow.stageWarning",
+          ) +
+            " · " +
+            warnings.join(", "),
+        );
+    }
     setImportState(
       parsed.ok
         ? {
@@ -2005,6 +2073,8 @@ function WorkflowEditorContent({
           nodes: definition.nodes,
           edges: definition.edges,
           viewport: definition.viewport,
+          stageLayout: imported.stageLayout,
+          graphExtensions: imported.graphExtensions,
           annotations: imported.annotations ?? [],
           globalVariables: definition.globalVariables,
           description: definition.description,
@@ -2084,7 +2154,7 @@ function WorkflowEditorContent({
         }
         exported = snapshot;
       } else {
-        const envelope = parseWorkflowGraph(
+        const { envelope, extensions } = parseWorkflowGraphWithReport(
           exportVersionQuery.data?.graph ??
             (
               await client.workflow.getVersion({
@@ -2095,6 +2165,7 @@ function WorkflowEditorContent({
         );
         exported = workflowExportDocument(workflow, {
           ...envelope,
+          graphExtensions: extensions,
           globalVariables: normalizeWorkflowGlobalVariables(
             envelope.globalVariables,
           ),
@@ -2166,6 +2237,8 @@ function WorkflowEditorContent({
           nodes: envelope.nodes,
           edges: envelope.edges,
           viewport: envelope.viewport,
+          stageLayout: envelope.stageLayout,
+          graphExtensions: parsed.extensions,
           annotations: envelope.annotations,
           globalVariables: normalizeWorkflowGlobalVariables(
             envelope.globalVariables,
@@ -2262,11 +2335,7 @@ function WorkflowEditorContent({
     ) {
       return;
     }
-    const { sequence } = uniqueGraphId(kind, [
-      ...currentWorkflow.nodes.map((node) => node.id),
-      ...(currentWorkflow.annotations ?? []).map((node) => node.id),
-      ...currentWorkflow.edges.map((edge) => edge.id),
-    ]);
+    const sequence = nextNodeSequence(kind, currentWorkflow);
     if (kind === "loop") {
       const group = createMockWorkflowLoopGroup({
         sequence,
@@ -2363,11 +2432,7 @@ function WorkflowEditorContent({
     ) {
       return;
     }
-    const { sequence } = uniqueGraphId(kind, [
-      ...currentWorkflow.nodes.map((node) => node.id),
-      ...(currentWorkflow.annotations ?? []).map((node) => node.id),
-      ...currentWorkflow.edges.map((edge) => edge.id),
-    ]);
+    const sequence = nextNodeSequence(kind, currentWorkflow);
     const node = {
       ...createMockWorkflowNode({
         kind,
@@ -2426,11 +2491,7 @@ function WorkflowEditorContent({
     if (currentWorkflow === null) {
       return;
     }
-    const { sequence } = uniqueGraphId(kind, [
-      ...currentWorkflow.nodes.map((node) => node.id),
-      ...(currentWorkflow.annotations ?? []).map((node) => node.id),
-      ...currentWorkflow.edges.map((edge) => edge.id),
-    ]);
+    const sequence = nextNodeSequence(kind, currentWorkflow);
     if (kind === "loop") {
       const group = createMockWorkflowLoopGroup({
         sequence,
@@ -3102,7 +3163,16 @@ function WorkflowEditorContent({
         );
         clearedCollectSelectorIterationIds =
           repaired.clearedCollectSelectorIterationIds;
-        return repaired.graph;
+        // Delete only assignments of nodes removed by this operation.
+        const raw = current.stageLayout;
+        if (!raw || readStages(raw, current.nodes).invalid)
+          return repaired.graph;
+        const layout = raw as StageLayout;
+        const byNode = { ...layout.byNode };
+        const remaining = new Set(repaired.graph.nodes.map((node) => node.id));
+        for (const node of current.nodes)
+          if (!remaining.has(node.id)) delete byNode[node.id];
+        return { ...repaired.graph, stageLayout: { ...layout, byNode } };
       },
       { persist: persistable },
     );
@@ -3468,81 +3538,89 @@ function WorkflowEditorContent({
                     />
                   </div>
                 </div>
-                <WorkflowCanvas
+                <StageProvider
                   key={displayedWorkflow.id}
-                  capabilities={capabilities}
+                  raw={displayedWorkflow.stageLayout}
                   nodes={displayedWorkflow.nodes}
-                  annotations={displayedWorkflow.annotations ?? []}
-                  edges={displayedWorkflow.edges}
-                  initialViewport={displayedWorkflow.viewport}
-                  temporarilyExpandedIterationIds={
-                    previewedVersion === null &&
-                    focusExpansion?.workflowId === displayedWorkflow.id
-                      ? focusExpansion.iterationIds
-                      : undefined
-                  }
-                  onNodesChange={changeNodes}
-                  onEdgesChange={changeEdges}
-                  onAddNode={addNode}
-                  onInsertContainerNode={insertContainerNode}
-                  onToggleIterationCollapsed={toggleIterationCollapsed}
-                  onAddAnnotation={addAnnotation}
-                  onUpdateAnnotation={updateAnnotation}
-                  onOrganize={organizeNodes}
-                  onConnect={connectNodes}
-                  onReconnect={reconnectEdge}
-                  onBeforeDelete={beforeDelete}
-                  onDelete={completeDelete}
-                  onNodeDragStart={startNodeDrag}
-                  onNodeDragStop={stopNodeDrag}
-                  onDeleteAnnotation={deleteAnnotation}
-                  canPasteSelection={
-                    clipboard !== null &&
-                    selectionFitsWorkflow(
-                      clipboard,
-                      displayedWorkflow.nodes,
-                      clipboard.workflowId === displayedWorkflow.id,
-                    )
-                  }
-                  onCutSelection={(ids) => applySelectionShortcut("cut", ids)}
-                  onCopySelection={(ids) => applySelectionShortcut("copy", ids)}
-                  onPasteSelection={() => applySelectionShortcut("paste")}
-                  onDuplicateSelection={(ids) =>
-                    applySelectionShortcut("duplicate", ids)
-                  }
-                  onAlignSelection={alignSelection}
-                  canUndo={workflowHistory.canUndo}
-                  canRedo={workflowHistory.canRedo}
-                  historyPast={workflowHistory.past}
-                  historyFuture={workflowHistory.future}
-                  historyCurrentEvent={workflowHistory.currentEvent}
-                  historyCurrentMeta={workflowHistory.currentMeta}
-                  onUndo={undoWorkflow}
-                  onRedo={redoWorkflow}
-                  onHistoryJump={jumpWorkflowHistory}
-                  onClearHistory={workflowHistory.clear}
-                  inspectorCollapsed={inspectorCollapsed}
-                  inspectorAvailable={inspectorAvailable}
-                  onExpandInspector={expandInspector}
-                  onConfigureGlobalVariables={() =>
-                    setGlobalVariablesDialogOpen(true)
-                  }
-                  versionHistory={versionHistory}
-                  previewedVersion={previewedVersion}
-                  activeVersion={draftQuery.data?.published?.version ?? null}
-                  draftUpdatedAt={draftUpdatedAt}
-                  onPreviewVersion={(version) =>
-                    void previewWorkflowVersion(version)
-                  }
-                  onActivateVersion={(version) =>
-                    void activateWorkflowVersion(version)
-                  }
-                  onPublishDraft={() => void openPublishDialog()}
-                  onDeleteVersion={(version) =>
-                    void deleteWorkflowVersion(version)
-                  }
-                  readOnly={previewedVersion !== null}
-                />
+                >
+                  <WorkflowCanvas
+                    key={displayedWorkflow.id}
+                    capabilities={capabilities}
+                    nodes={displayedWorkflow.nodes}
+                    annotations={displayedWorkflow.annotations ?? []}
+                    edges={displayedWorkflow.edges}
+                    initialViewport={displayedWorkflow.viewport}
+                    temporarilyExpandedIterationIds={
+                      previewedVersion === null &&
+                      focusExpansion?.workflowId === displayedWorkflow.id
+                        ? focusExpansion.iterationIds
+                        : undefined
+                    }
+                    onNodesChange={changeNodes}
+                    onEdgesChange={changeEdges}
+                    onAddNode={addNode}
+                    onInsertContainerNode={insertContainerNode}
+                    onToggleIterationCollapsed={toggleIterationCollapsed}
+                    onAddAnnotation={addAnnotation}
+                    onUpdateAnnotation={updateAnnotation}
+                    onOrganize={organizeNodes}
+                    onConnect={connectNodes}
+                    onReconnect={reconnectEdge}
+                    onBeforeDelete={beforeDelete}
+                    onDelete={completeDelete}
+                    onNodeDragStart={startNodeDrag}
+                    onNodeDragStop={stopNodeDrag}
+                    onDeleteAnnotation={deleteAnnotation}
+                    canPasteSelection={
+                      clipboard !== null &&
+                      selectionFitsWorkflow(
+                        clipboard,
+                        displayedWorkflow.nodes,
+                        clipboard.workflowId === displayedWorkflow.id,
+                      )
+                    }
+                    onCutSelection={(ids) => applySelectionShortcut("cut", ids)}
+                    onCopySelection={(ids) =>
+                      applySelectionShortcut("copy", ids)
+                    }
+                    onPasteSelection={() => applySelectionShortcut("paste")}
+                    onDuplicateSelection={(ids) =>
+                      applySelectionShortcut("duplicate", ids)
+                    }
+                    onAlignSelection={alignSelection}
+                    canUndo={workflowHistory.canUndo}
+                    canRedo={workflowHistory.canRedo}
+                    historyPast={workflowHistory.past}
+                    historyFuture={workflowHistory.future}
+                    historyCurrentEvent={workflowHistory.currentEvent}
+                    historyCurrentMeta={workflowHistory.currentMeta}
+                    onUndo={undoWorkflow}
+                    onRedo={redoWorkflow}
+                    onHistoryJump={jumpWorkflowHistory}
+                    onClearHistory={workflowHistory.clear}
+                    inspectorCollapsed={inspectorCollapsed}
+                    inspectorAvailable={inspectorAvailable}
+                    onExpandInspector={expandInspector}
+                    onConfigureGlobalVariables={() =>
+                      setGlobalVariablesDialogOpen(true)
+                    }
+                    versionHistory={versionHistory}
+                    previewedVersion={previewedVersion}
+                    activeVersion={draftQuery.data?.published?.version ?? null}
+                    draftUpdatedAt={draftUpdatedAt}
+                    onPreviewVersion={(version) =>
+                      void previewWorkflowVersion(version)
+                    }
+                    onActivateVersion={(version) =>
+                      void activateWorkflowVersion(version)
+                    }
+                    onPublishDraft={() => void openPublishDialog()}
+                    onDeleteVersion={(version) =>
+                      void deleteWorkflowVersion(version)
+                    }
+                    readOnly={previewedVersion !== null}
+                  />
+                </StageProvider>
               </WorkflowMembershipProvider>
             ) : loadCause !== null ? (
               <WorkflowLoadError
@@ -3641,119 +3719,140 @@ function WorkflowEditorContent({
                 }),
               }}
             >
-              <WorkflowInspector
-                node={selectedNode}
-                workflowOrigin={
-                  draftQuery.data?.workflow.id === workflow?.id
-                    ? draftQuery.data?.workflow.origin
-                    : undefined
-                }
-                workflowId={workflow?.id}
-                capabilities={capabilities}
-                variableCatalog={variableCatalog}
-                graphNodes={workflow?.nodes ?? []}
-                executionNodes={
-                  analysis.data === undefined
-                    ? []
-                    : (workflow?.nodes ?? []).filter(
-                        (node) => !excludedNodeIds.includes(node.id),
-                      )
-                }
-                globalVariables={normalizeWorkflowGlobalVariables(
-                  workflow?.globalVariables,
-                )}
-                workspaces={dryRunWorkspaces}
-                mcpCatalog={
-                  capabilitiesOverride === undefined
+              <StageEditContext.Provider
+                value={
+                  workflow && selectedNode
                     ? {
-                        isLoading: pluginsQuery.isPending,
-                        isError: pluginsQuery.isError,
-                        onRetry: () => {
-                          void pluginsQuery.refetch();
-                        },
+                        projection: readStages(
+                          workflow.stageLayout,
+                          workflow.nodes,
+                        ),
+                        ids: workflow.nodes
+                          .filter((n) => n.selected)
+                          .map((n) => n.id),
+                        change: (stageLayout) =>
+                          updateWorkflow(
+                            (current) => ({ ...current, stageLayout }),
+                            { history: { event: "workflow.stages" } },
+                          ),
                       }
-                    : undefined
+                    : null
                 }
-                agentModelsLoading={agentModelsLoading}
-                agentModelsError={agentModelsError}
-                onRetryAgentModels={agentModelsCatalog.refetch}
-                agents={agentModelsCatalog.agents}
-                modelsByCli={agentModelsCatalog.modelsByCli}
-                cliStatus={agentModelsCatalog.cliStatus}
-                agentCatalogsLoading={agentCatalogsLoading}
-                agentCatalogsError={agentCatalogsError}
-                onRetryAgentCatalogs={() => {
-                  void agentsQuery.refetch();
-                  void skillsQuery.refetch();
-                }}
-                onUpdate={(updatedNode) =>
-                  updateWorkflow(
-                    (current) => ({
-                      ...current,
-                      nodes: current.nodes.map((node) =>
-                        node.id === updatedNode.id ? updatedNode : node,
-                      ),
-                      edges:
-                        current.nodes.some(
-                          (node) =>
-                            node.id === updatedNode.id &&
-                            node.data.failureStrategy === "failBranch",
-                        ) && updatedNode.data.failureStrategy !== "failBranch"
-                          ? current.edges.filter(
-                              (edge) =>
-                                edge.source !== updatedNode.id ||
-                                edge.sourceHandle !== "fail",
-                            )
-                          : current.edges,
-                    }),
-                    {
-                      history: {
-                        event: "node.edit",
-                        meta: {
-                          nodeIds: [updatedNode.id],
-                          subject: updatedNode.data.title,
-                          nodeTitle: updatedNode.data.title,
-                          nodeKind: updatedNode.data.kind,
+              >
+                <WorkflowInspector
+                  node={selectedNode}
+                  workflowOrigin={
+                    draftQuery.data?.workflow.id === workflow?.id
+                      ? draftQuery.data?.workflow.origin
+                      : undefined
+                  }
+                  workflowId={workflow?.id}
+                  capabilities={capabilities}
+                  variableCatalog={variableCatalog}
+                  graphNodes={workflow?.nodes ?? []}
+                  executionNodes={
+                    analysis.data === undefined
+                      ? []
+                      : (workflow?.nodes ?? []).filter(
+                          (node) => !excludedNodeIds.includes(node.id),
+                        )
+                  }
+                  globalVariables={normalizeWorkflowGlobalVariables(
+                    workflow?.globalVariables,
+                  )}
+                  workspaces={dryRunWorkspaces}
+                  mcpCatalog={
+                    capabilitiesOverride === undefined
+                      ? {
+                          isLoading: pluginsQuery.isPending,
+                          isError: pluginsQuery.isError,
+                          onRetry: () => {
+                            void pluginsQuery.refetch();
+                          },
+                        }
+                      : undefined
+                  }
+                  agentModelsLoading={agentModelsLoading}
+                  agentModelsError={agentModelsError}
+                  onRetryAgentModels={agentModelsCatalog.refetch}
+                  agents={agentModelsCatalog.agents}
+                  modelsByCli={agentModelsCatalog.modelsByCli}
+                  cliStatus={agentModelsCatalog.cliStatus}
+                  agentCatalogsLoading={agentCatalogsLoading}
+                  agentCatalogsError={agentCatalogsError}
+                  onRetryAgentCatalogs={() => {
+                    void agentsQuery.refetch();
+                    void skillsQuery.refetch();
+                  }}
+                  onUpdate={(updatedNode) =>
+                    updateWorkflow(
+                      (current) => ({
+                        ...current,
+                        nodes: current.nodes.map((node) =>
+                          node.id === updatedNode.id ? updatedNode : node,
+                        ),
+                        edges:
+                          current.nodes.some(
+                            (node) =>
+                              node.id === updatedNode.id &&
+                              node.data.failureStrategy === "failBranch",
+                          ) && updatedNode.data.failureStrategy !== "failBranch"
+                            ? current.edges.filter(
+                                (edge) =>
+                                  edge.source !== updatedNode.id ||
+                                  edge.sourceHandle !== "fail",
+                              )
+                            : current.edges,
+                      }),
+                      {
+                        history: {
+                          event: "node.edit",
+                          meta: {
+                            nodeIds: [updatedNode.id],
+                            subject: updatedNode.data.title,
+                            nodeTitle: updatedNode.data.title,
+                            nodeKind: updatedNode.data.kind,
+                          },
+                          group: `node:${updatedNode.id}`,
                         },
-                        group: `node:${updatedNode.id}`,
                       },
-                    },
-                  )
-                }
-                skillReplacement={{
-                  isMissing: (reference) =>
-                    skillsQuery.data !== undefined &&
-                    isMissingLocalSkill(
-                      reference,
-                      skillsQuery.data,
-                      skillsQuery.retiredSkillIds,
-                      skillsQuery.localSkillNamesForExport,
-                    ),
-                  candidates: (reference) =>
-                    localSkillReplacementCandidates(
-                      reference,
-                      skillsQuery.data ?? [],
-                      skillsQuery.retiredSkillIds,
-                      skillsQuery.localSkillNamesForExport,
-                    ),
-                  localUpdate: (reference) =>
-                    currentLocalSkillReplacement(
-                      reference,
-                      skillsQuery.data ?? [],
-                      skillsQuery.retiredSkillIds,
-                      skillsQuery.localSkillNamesForExport,
-                    ),
-                  nodeCount: (reference) =>
-                    (workflow?.nodes ?? []).filter((node) =>
-                      bindsLocalSkill(node, reference),
-                    ).length,
-                  onReplace: replaceMissingSkill,
-                }}
-                onDelete={(nodeId) => {
-                  void deleteElements({ nodes: [{ id: nodeId }] });
-                }}
-                onCloseNode={closeNodeInspector}
-              />
+                    )
+                  }
+                  skillReplacement={{
+                    isMissing: (reference) =>
+                      skillsQuery.data !== undefined &&
+                      isMissingLocalSkill(
+                        reference,
+                        skillsQuery.data,
+                        skillsQuery.retiredSkillIds,
+                        skillsQuery.localSkillNamesForExport,
+                      ),
+                    candidates: (reference) =>
+                      localSkillReplacementCandidates(
+                        reference,
+                        skillsQuery.data ?? [],
+                        skillsQuery.retiredSkillIds,
+                        skillsQuery.localSkillNamesForExport,
+                      ),
+                    localUpdate: (reference) =>
+                      currentLocalSkillReplacement(
+                        reference,
+                        skillsQuery.data ?? [],
+                        skillsQuery.retiredSkillIds,
+                        skillsQuery.localSkillNamesForExport,
+                      ),
+                    nodeCount: (reference) =>
+                      (workflow?.nodes ?? []).filter((node) =>
+                        bindsLocalSkill(node, reference),
+                      ).length,
+                    onReplace: replaceMissingSkill,
+                  }}
+                  onDelete={(nodeId) => {
+                    void deleteElements({ nodes: [{ id: nodeId }] });
+                  }}
+                  onCloseNode={closeNodeInspector}
+                />
+              </StageEditContext.Provider>
             </div>
           </ResizablePanel>
         </ResizablePanelGroup>

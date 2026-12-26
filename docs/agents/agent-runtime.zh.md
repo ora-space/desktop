@@ -81,7 +81,7 @@ ACP 的 stdout 是按行分隔的 JSON-RPC。连接读取器把帧无界、有�
 | `initialize` | 15 秒 |
 | 插件发现 | 60 秒 |
 | `session/new` / `session/load` 无活动 | 30 秒；交付 MCP server 时为 120 秒；setup 通知会重置 |
-| prompt 无活动窗口 | 45 秒，之后最多三次重试依次为 60、90、120 秒；工具运行、`execute` 工具未决和等待权限时暂停；未结束的 CodeAgent 委托由其子代理帧续期 |
+| prompt 无活动窗口 | 工作流单次 315 秒。聊天 45 秒，之后最多三次重试依次为 60、90、120 秒；工具运行、`execute` 工具未决和等待权限时暂停；未结束的 CodeAgent 委托由其子代理帧续期 |
 | 未决工具无活动窗口 | 有 `kind` 既非 `execute` 也非 `think` 的父工具处于 `pending` 时为 10 分钟；每次重试相同 |
 | 取消结算宽限期 | 5 秒 |
 | 重发前等待 | Agent 回应看门狗的取消后 2 秒 |
@@ -97,7 +97,7 @@ setup 按无活动计时，而不是总时长。交付 MCP server 的请求有 1
 
 ### prompt 无活动与重试
 
-每个 prompt 有一个 `PromptInactivityPolicy`。`Timeout`（普通聊天和默认值）应用无活动窗口；`Wait` 每轮只发送一次，达到工作流静默上限（固定 30 分钟）时本轮失败。有限等待在工具运行和权限应答期间持续计时，只有可归属的有效进展才能续期。长时间静默的节点可显式选择 `Unbounded`。见[工作流运行](../workflows/workflow-runs.zh.md#prompt-无活动)。
+每个 prompt 有一个 `PromptInactivityPolicy`。`Timeout`（普通聊天和默认值）应用无活动窗口。工作流静默时不重发。加载成功后，仅当提供方明确拒绝已关闭或不存在的会话、本轮没有输出、工具或权限活动，且重试已开启并有预算时，才允许交互追问重建重发一次。聊天恢复策略不变。`Wait` 每轮只发送一次，达到工作流静默上限（固定 30 分钟）时本轮失败。有限等待在工具运行和权限应答期间持续计时，只有可归属的有效进展才能续期。长时间静默的节点可显式选择 `Unbounded`。见[工作流运行](../workflows/workflow-runs.zh.md#prompt-无活动)。
 
 在 `Timeout` 策略下，Agent 消息、思考、计划和工具生命周期更新会重置窗口；会话外围的通知（`available_commands_update`、`current_mode_update`、`config_option_update`、`session_info_update`、`usage_update`）不会。运行中的工具会暂停窗口直到最后一个并行工具结束，等待权限也会暂停到得到答复，所以一个长工具可以运行数小时。prompt 没有绝对时长上限。
 

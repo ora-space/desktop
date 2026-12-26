@@ -38,7 +38,7 @@ const ICON_GLYPH = "size-2.5";
  * - `live`: spinner (working cue on the focused card only)
  * - terminal + not quiet: check / x glyph
  * - waiting to retry + not quiet: a still retry glyph, never a spinner (nothing runs yet)
- * - otherwise: pure color dot (path, header, inspector, idle/pending)
+ * - otherwise: square status mark (path, header, inspector, idle/pending)
  */
 export function RunStatusMark({
   status,
@@ -57,7 +57,7 @@ export function RunStatusMark({
     return (
       <span
         className={cn(
-          "inline-flex shrink-0 items-center justify-center rounded-full text-white",
+          "inline-flex shrink-0 items-center justify-center rounded-[2px] text-white",
           ICON_BOX,
           status === "awaiting_input" ? "bg-amber-500" : "bg-sky-500",
           className,
@@ -76,7 +76,7 @@ export function RunStatusMark({
     return (
       <span
         className={cn(
-          "inline-flex shrink-0 items-center justify-center rounded-full text-white",
+          "inline-flex shrink-0 items-center justify-center rounded-[2px] text-white",
           ICON_BOX,
           terminalSurface(status),
           className,
@@ -92,7 +92,7 @@ export function RunStatusMark({
     return (
       <span
         className={cn(
-          "inline-flex shrink-0 items-center justify-center rounded-full bg-orange-500 text-white",
+          "inline-flex shrink-0 items-center justify-center rounded-[2px] bg-orange-500 text-white",
           ICON_BOX,
           className,
         )}
@@ -107,7 +107,7 @@ export function RunStatusMark({
   return (
     <span
       className={cn(
-        "inline-flex size-1.5 shrink-0 rounded-full",
+        "inline-flex size-1.5 shrink-0 rounded-[2px]",
         tone.dot,
         className,
       )}

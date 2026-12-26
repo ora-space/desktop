@@ -276,6 +276,10 @@ export type GetWorkflowRunResponse = {
    */
   iterationTotalItems?: { [key in string]: number };
   /**
+   * Settled foreach branches keyed by live condition node-run ID, absent on older hosts.
+   */
+  iterationConditionDecisions?: { [key in string]: string };
+  /**
    * Loop round identities; internal variable pools and branch decisions remain private.
    */
   scopes?: Array<WorkflowExecutionScope>;

@@ -221,6 +221,39 @@ describe("frozen local Skill recovery guidance", () => {
     ...overrides,
   });
 
+  it("resolves a portable reference by local name without inferring a conflicting ID", () => {
+    expect(frozenLocalSkillRecovery("local:Review", "Review", [])).toBe(
+      "reimport-to-continue",
+    );
+    expect(
+      frozenLocalSkillRecovery("local:Review", "Review", [
+        localReview({ availability: "unavailable" }),
+        localReview({ id: "other", name: "other", availability: "unknown" }),
+      ]),
+    ).toBe("reimport-to-continue");
+    expect(
+      frozenLocalSkillRecovery("local:Review", "Review", [
+        localReview({ availability: "unknown" }),
+      ]),
+    ).toBe("read-failed");
+  });
+
+  it("ignores a same-named unreadable plugin for a missing local reference", () => {
+    expect(
+      frozenLocalSkillRecovery("local:review", "review", [
+        localReview({
+          id: "plugin:official/review-pack:review",
+          source: {
+            kind: "plugin",
+            pluginId: "official/review-pack",
+            origin: { kind: "official" },
+          },
+          availability: "unknown",
+        }),
+      ]),
+    ).toBe("reimport-to-continue");
+  });
+
   it("keeps the editor guidance when a different-ID local Skill exists", () => {
     expect(
       frozenLocalSkillRecovery("old-local-uuid", "review", [

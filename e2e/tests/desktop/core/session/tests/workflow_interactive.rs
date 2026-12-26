@@ -455,7 +455,7 @@ fn a_stopped_step_blocks_completion_and_continues_after_a_restart() -> TestResul
 }
 
 /// A load can succeed against a provider session that is actually gone; the first prompt then
-/// fails before producing output, so the runtime rebuilds and retries it once.
+/// explicitly reports an unknown session before producing output, so the runtime rebuilds and retries it once.
 #[test]
 fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult {
     current_thread_runtime()?.block_on(async {
@@ -465,7 +465,9 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
         let (run_id, session_id) = {
             let backend = open_ready_backend(&setup)?;
             let workspace_id = seed_workspace(&setup, &backend)?;
-            let run_id = start_interactive_run(&backend, &workspace_id)?;
+            let mut graph = interactive_graph("review the plan");
+            graph["nodes"][1]["data"]["agentConfig"]["retry"]=serde_json::json!({"enabled":true,"maxRetries":1,"initialDelaySeconds":0});
+            let run_id=start_interactive_graph(&backend,&workspace_id,graph)?;
             let parked = wait_for_node(&backend, &run_id, "agent", |node| {
                 node.status == WorkflowNodeStatus::Pending
             })
@@ -484,7 +486,7 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
             .prompt(PromptSessionRequest {
                 session_id: session_id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new(
-                    "[fail-times:1] carry on",
+                    "[unknown-once] carry on",
                 ))],
                 record_prompt: None,
                 selected_skills: Vec::new(),
@@ -544,7 +546,7 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
         );
         let prompts = std::fs::read_to_string(package_root.join("acp_prompts.jsonl"))?;
         assert!(
-            prompts.matches("[fail-times:1]").count() >= 2,
+            prompts.matches("[unknown-once]").count() >= 2,
             "the retry resends the same prompt after the rebuild: {prompts}"
         );
         // A stale-`session/load` retry rebuild is a same-agent rebuild: the handoff still carries
@@ -568,9 +570,135 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
     })
 }
 
-/// A failed retry returns the retry's error and never attempts a second rebuild.
+/// Failure after load does not authorize a second send of a workflow message.
 #[test]
-fn a_stale_loaded_session_returns_the_retry_error_without_a_second_rebuild() -> TestResult {
+fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
+    verify_rejected_rebuild(/*automatic*/ false)
+}
+
+#[test]
+fn a_failed_automatic_rebuild_keeps_the_model_for_the_next_manual_input() -> TestResult {
+    verify_rejected_rebuild(/*automatic*/ true)
+}
+
+fn verify_rejected_rebuild(automatic: bool) -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let setup = DesktopTestSetup::new()?;
+        let package_root: PathBuf =
+            install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+        let (run_id, session_id) = {
+            let backend = open_ready_backend(&setup)?;
+            let workspace_id = seed_workspace(&setup, &backend)?;
+            let mut graph = interactive_graph("review the plan");
+            graph["nodes"][1]["data"]["agentConfig"]["retry"] =
+                serde_json::json!({"enabled":automatic,"maxRetries":1,"initialDelaySeconds":0});
+            let run_id = start_interactive_graph(&backend, &workspace_id, graph)?;
+            let parked = wait_for_node(&backend, &run_id, "agent", |node| {
+                node.status == WorkflowNodeStatus::Pending
+            })
+            .await?;
+            (run_id, parked.session_id.ok_or("the node owns a session")?)
+        };
+
+        let backend = open_ready_backend(&setup)?;
+        drain_load(backend.sessions().load(LoadSessionRequest {
+            session_id: session_id.clone(),
+        }))
+        .await?;
+
+        let mut stream = backend
+            .sessions()
+            .prompt(PromptSessionRequest {
+                session_id: session_id.clone(),
+                prompt: vec![ContentBlock::Text(TextContent::new(if automatic {
+                    "[unknown-once] carry on [reject-rebuild]"
+                } else {
+                    "[unknown-once] carry on"
+                }))],
+                record_prompt: None,
+                selected_skills: Vec::new(),
+                model: Some("openai/gpt-5".to_owned()),
+            })
+            .await?;
+        let mut failed = false;
+        while let Some(event) = stream.recv().await {
+            failed |= event.is_err();
+        }
+        drop(stream);
+        assert!(failed);
+        wait_for_node(&backend, &run_id, "agent", |node| {
+            node.status == WorkflowNodeStatus::Pending
+        })
+        .await?;
+        let sessions_root = setup.backend_paths().app_data_directory.join("sessions");
+        let history = read_session_history(&sessions_root, &session_id)?;
+        let user_messages = history
+            .lines
+            .iter()
+            .filter(|line| match &line.record {
+                HistoryRecord::Update { update, .. } => {
+                    matches!(update.as_ref(), SessionUpdate::UserMessageChunk(_))
+                        && serde_json::to_string(update)
+                            .is_ok_and(|record| record.contains("carry on"))
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(
+            user_messages, 1,
+            "the retry must not record the same human prompt twice"
+        );
+
+        let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
+        assert_eq!(
+            calls.matches("session/new").count(),
+            1 + usize::from(automatic)
+        );
+        assert!(calls.contains("session/load"));
+        let prompts = std::fs::read_to_string(package_root.join("acp_prompts.jsonl"))?;
+        assert_eq!(prompts.matches("[unknown-once]").count(), 1);
+        // If the replacement refuses the previous model, do not run the new
+        // instruction against its default. A later manual input can try again.
+        let reject = package_root.join("reject_model_selection");
+        std::fs::write(&reject, "")?;
+        std::fs::write(package_root.join("refuse_session_load"), "")?;
+        assert!(
+            say(&backend, &session_id, "blocked [observe-model]")
+                .await
+                .is_err()
+        );
+        assert!(!package_root.join("observed-model.txt").exists());
+        std::fs::remove_file(reject)?;
+        say(
+            &backend,
+            &session_id,
+            "new user instruction [observe-model]",
+        )
+        .await?;
+        assert_eq!(
+            std::fs::read_to_string(package_root.join("observed-model.txt"))?,
+            "openai/gpt-5",
+            "the next manual prompt should retain the model of the invalidated session"
+        );
+        let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
+        assert_eq!(
+            calls.matches("session/new").count(),
+            3 + usize::from(automatic),
+            "{calls}"
+        );
+        assert_eq!(calls.matches("session/load").count(), 1, "{calls}");
+        assert_eq!(
+            calls.matches("session/prompt").count(),
+            3,
+            "one opening, one rejection and one manual follow-up"
+        );
+        Ok(())
+    })
+}
+
+/// Return the original error without a rebuild.
+#[test]
+fn a_stale_loaded_workflow_returns_the_original_error() -> TestResult {
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let package_root: PathBuf =
@@ -618,24 +746,24 @@ fn a_stale_loaded_session_returns_the_retry_error_without_a_second_rebuild() -> 
         let failures = std::fs::read_to_string(package_root.join("prompt_failures.txt"))?;
         assert_eq!(
             failures.matches("[fail-times:2]").count(),
-            2,
-            "both the first attempt and the retry failed: {failures}"
+            1,
+            "only the initial prompt may fail: {failures}"
         );
 
         let _ = run_id;
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
         assert_eq!(
             calls.matches("session/new").count(),
-            2,
-            "the retry rebuilds once and does not rebuild again after failing: {calls}"
+            1,
+            "the workflow must not rebuild after an ambiguous failure: {calls}"
         );
         Ok(())
     })
 }
 
-/// A load follower attached during the first attempt follows the retry to exactly one ending.
+/// A follower sees the original failed turn settle without output.
 #[test]
-fn a_load_follower_follows_the_stale_load_retry_to_one_terminal_end() -> TestResult {
+fn a_load_follower_observes_one_failed_turn_without_replay() -> TestResult {
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let package_root = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
@@ -688,25 +816,21 @@ fn a_load_follower_follows_the_stale_load_retry_to_one_terminal_end() -> TestRes
                 _ => {}
             }
         }
+        let mut failed = false;
         while let Some(event) = stream.recv().await {
-            event?;
+            failed |= event.is_err();
         }
-
+        assert!(failed);
         assert_eq!(
             (live_stop_reasons, completed),
-            (vec![StopReason::EndTurn], 1),
-            "the follower must receive exactly one live terminal boundary for the logical turn"
+            (vec![StopReason::Cancelled], 1)
         );
-        assert!(
-            live_updates > 0,
-            "the follower must receive the retry's live output"
+        assert_eq!(
+            live_updates, 1,
+            "the follower sees setup but no repeated response"
         );
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
-        assert_eq!(
-            calls.matches("session/new").count(),
-            2,
-            "the initial session and the single retry rebuild are both recorded: {calls}"
-        );
+        assert_eq!(calls.matches("session/new").count(), 1);
         Ok(())
     })
 }

@@ -77,7 +77,10 @@ update it and start a new run; when no same-named local Skill exists or the same
 unavailable, the UI prompts re-importing the same-named local Skill to continue this run (when the
 frozen ID is an earlier deleted same-named row, re-import restores only the latest deleted row, so
 the first prompt asks for re-import and after importing another ID the next attempt switches to
-the editor guidance). If the bound local Skill package cannot be read, precheck returns
+the editor guidance). When switching snapshots or using a receipt without a frozen ID,
+a missing `local:<name>` reference is checked by name in the local library. An absent or
+unavailable entry prompts re-import. An unreadable entry prompts restoring read access.
+If the bound local Skill package cannot be read, precheck returns
 `workflow_local_skill_read_failed` with the node and local Skill name. Desktop asks the operator
 to check the disk or permissions and retry once the package is readable. A repeated
 start of a running run returns that run; restart of a running run returns
@@ -217,7 +220,7 @@ parsing or validation fails. The session history is the only source of the full 
 
 A workflow Agent configured with `promptInactivity: "wait"` fails its turn after 30 consecutive
 minutes without progress. Select unbounded waiting explicitly to disable the silence deadline. Nonempty output, changes to a source’s plan, tool status or output, and completed parent-tool permission replies renew the window. A tool stalled in progress
-still reaches the deadline. Silence never resends the prompt. A noninteractive node applies its retry policy after cancellation settles or the old channel is isolated. An interactive first turn fails directly. A human follow-up parks with its session and history. The frozen setting covers all node attempts, loop rounds, and interactive follow-ups.
+still reaches the deadline. Silence never resends the prompt. A timeout fails the attempt after cancellation settles or the old channel is isolated. An interactive first turn fails directly. A human follow-up parks with its session and history. The frozen setting covers all node attempts, loop rounds, and interactive follow-ups.
 See [Agent runtime](../agents/agent-runtime.md#prompt-inactivity-and-retries).
 
 ### Interactive nodes
@@ -249,9 +252,8 @@ blockers completes normally. A stopped, truncated, refused or unknown turn keeps
 input, and `completeWorkflowNode` rejects it with `workflow_node_incomplete` (carrying every blocker)
 unless `force` is requested; a changed turn or output digest returns
 `workflow_node_turn_changed` or `workflow_node_output_changed`, naming the expected and actual
-identity. The step card at the end of the conversation and the bottom-right action are the two
-explicit ways to advance: continue, a confirmed forced completion, or complete-and-advance when the
-card is ready. A confirmation names the `signalId` the user saw; a stale id returns
+identity. The single-line step bar docked at the top of the composer card is the explicit way to
+advance: continue, a confirmed forced completion, or complete-and-advance when the step is ready. A confirmation names the `signalId` the user saw; a stale id returns
 `workflow_node_signal_changed` instead of confirming a newer turn. A failed attempt, a completed node
 and a cancelled run all revoke their attempt tokens, and a restarted Desktop restores the completion
 tool with the persisted session.
@@ -276,10 +278,10 @@ The file check runs against the live workspace on every completion click and is 
 
 The opening, workflow-owned turn never reads as ready on its own. Its `EndTurn` only means the
 agent finished that reply, which may be a question for the user, so the snapshot carries a
-`turn_unconfirmed` blocker. The step card offers "confirm and complete" — a normal completion sent
-with `confirmInitialTurn`, never audited as forced — beside "continue this step", and the
-bottom-right action stays disabled until the turn is ready. A turn opened by the user's reply keeps
-the rule above: an `EndTurn` without blockers completes normally and the card names the next step.
+`turn_unconfirmed` blocker. The step bar offers "confirm and complete" — a normal completion sent
+with `confirmInitialTurn`, never audited as forced — beside "continue this step", and its primary
+action stays disabled until the turn is ready. A turn opened by the user's reply keeps the rule
+above: an `EndTurn` without blockers completes normally and the step bar names the next step.
 For an `agent`-policy opening turn with a signal, the confirmation must carry both
 `confirmInitialTurn` and `confirmAgentCompletion`; one field cannot lift the other gate. Without a
 signal, the user can still advance through the second-confirm path, which sends
@@ -291,8 +293,8 @@ opening turn, a turn waiting for the agent signal or the user's confirmation, th
 or a provisional snapshot, and `abnormal` for a timeout,
 truncation, refusal, unknown end, session crash, stream drop, or output-contract failure; `stopCause`
 names why the owning prompt ended (`user_stopped`, `prompt_timed_out`, `stream_dropped`,
-`session_crashed`, `unknown`). The card shows an abnormal stop with its reason and offers only
-continue or a confirmed forced completion; the bottom-right action is enabled only for a ready turn.
+`session_crashed`, `unknown`). The step bar shows an abnormal stop with its reason and offers only
+continue or a confirmed forced completion; its primary action is enabled only for a ready turn.
 Older snapshots without these fields keep their previous paused/unknown display, and a repaired
 provisional snapshot keeps the turn origin and stop cause it was parked with.
 
@@ -391,8 +393,11 @@ stop guard remains and Desktop restart is still the recovery path.
 
 ### Automatic retry
 
-Only Agent nodes retry, including agents inside Iteration regions and Loop bodies, and never
-interactive ones. Retry `n` waits `initialDelaySeconds × 2^(n-1)` seconds, capped at 600; the default
+Noninteractive Agent nodes can retry setup failures, including inside Iteration regions and Loop bodies.
+Every attempt since the last manual action must be verifiably unbound. Binding happens before sending.
+After binding, even a timeout, disconnect or invalid response can follow a tool call. Desktop stops
+instead of dispatching the node again. On a restored session, only an explicit rejection of a missing or closed session without output, tools or permission activity allows one rebuild of a human follow-up, subject to the retry switch and budget. Check files and external actions before resuming.
+Disabling retries or setting the budget to zero also disables automatic setup retries. Retry `n` waits `initialDelaySeconds × 2^(n-1)` seconds, capped at 600; the default
 policy waits 10 s and 20 s, so a node runs at most three attempts.
 
 A covered failure records the failed attempt's `error_detail`, soft-deletes that attempt and inserts
@@ -401,8 +406,8 @@ the next one in the same run, scope and round as a waiting row (`Running`, no `s
 stays running, independent branches continue and successors wait. When `due_at` passes, a timer
 wakes the engine under the run lock, which re-reads the marker and dispatches the attempt in the
 scope it failed in; an early or stale wake is a no-op. There is no rollback before a retry, and the
-attempt takes its own checkpoint. The silence-triggered prompt resend inside a session is separate;
-`"wait"` disables only that, not retries after real failures.
+attempt takes its own checkpoint. Neither `"timeout"` nor `"wait"` resends a silent workflow prompt.
+The waiting policy does not change which startup failures qualify for retry.
 
 `payload.auto_retry = { retry, max_retries }` counts the budget; a first attempt, a resumed attempt
 or one after a restart starts fresh, while `error_detail.attempt` keeps counting (a resume after three

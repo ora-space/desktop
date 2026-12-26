@@ -273,7 +273,7 @@ describe("ResumeRunDialog", () => {
     runtime.dispose();
   });
 
-  it.each(["missing", "same-id-unavailable"] as const)(
+  it.each(["missing", "same-id-unavailable", "portable-unavailable"] as const)(
     "guides re-importing the same local Skill when recovery is %s",
     async (scenario) => {
       const user = userEvent.setup();
@@ -285,7 +285,10 @@ describe("ResumeRunDialog", () => {
             params: {
               nodeId: "agent-1",
               nodeTitle: "评审节点",
-              skillId: "old-local-uuid",
+              skillId:
+                scenario === "portable-unavailable"
+                  ? "local:review"
+                  : "old-local-uuid",
               localSkillName: "review",
             },
           },
@@ -328,7 +331,7 @@ describe("ResumeRunDialog", () => {
     },
   );
 
-  it.each(["backend-error", "catalog-unknown"] as const)(
+  it.each(["backend-error", "catalog-unknown", "portable-unknown"] as const)(
     "explains a local Skill read failure on resume from %s",
     async (scenario) => {
       const user = userEvent.setup();
@@ -350,7 +353,10 @@ describe("ResumeRunDialog", () => {
                   params: {
                     nodeId: "agent-1",
                     nodeTitle: "评审节点",
-                    skillId: "old-local-uuid",
+                    skillId:
+                      scenario === "portable-unknown"
+                        ? "local:review"
+                        : "old-local-uuid",
                     localSkillName: "review",
                   },
                 }),

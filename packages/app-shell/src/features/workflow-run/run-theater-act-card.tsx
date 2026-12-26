@@ -300,8 +300,65 @@ export function RunTheaterActCard({
     data.kind !== "condition" &&
     data.kind !== "output" &&
     (outputSummary !== undefined || showCompletedOutput);
+  function renderSessionDock(dockTone: ActSessionDockTone): ReactNode {
+    if (!canUseConversation) {
+      return null;
+    }
+    return (
+      <RunActSessionDock
+        open={isConversationOpen}
+        messageCount={conversationMessageCount}
+        onOpenChange={setConversationOpen}
+        tone={dockTone}
+      />
+    );
+  }
+
+  const stageDock = renderSessionDock("stage");
+  const hitlDock = renderSessionDock("hitl");
+
+  const hitlPanel = (() => {
+    if (!hasHitl) {
+      return undefined;
+    }
+    const accessory = hitlDock;
+    const body =
+      typeof interaction === "function" ? (
+        interaction({ accessory })
+      ) : (
+        <div className="overflow-hidden rounded-xl border border-amber-500/25 bg-amber-500/[0.04]">
+          <div className="flex items-center justify-between gap-2 border-b border-amber-500/15 px-2.5 py-1.5">
+            <p className="truncate text-[11px] font-medium text-amber-950/75 dark:text-amber-100/75">
+              {t("workflowRun.hitl.panelLabel")}
+            </p>
+            {accessory}
+          </div>
+          <div className="p-2.5 pt-2">{interaction}</div>
+        </div>
+      );
+    return (
+      <div
+        className="pt-1"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        {body}
+      </div>
+    );
+  })();
+
+  // A pending gate belongs beside the card title: the instruction below may run for
+  // several screens, and its length must never bury the controls that unblock the run.
+  // Only the conversation view and compact cards keep the panel in the footer, where
+  // they already share space with the session dock.
+  const hitlNearHeader =
+    hitlPanel !== undefined && !compact && !isConversationOpen;
+  const hitlInFooter = hitlPanel !== undefined && !hitlNearHeader;
+
   const stageSections = (
     <div className="space-y-4">
+      {hitlNearHeader ? hitlPanel : null}
       {stageFacts}
       {showsInstruction && (
         <section className={STAGE_SECTION_CLASS}>
@@ -355,54 +412,6 @@ export function RunTheaterActCard({
       )}
     </div>
   );
-
-  function renderSessionDock(dockTone: ActSessionDockTone): ReactNode {
-    if (!canUseConversation) {
-      return null;
-    }
-    return (
-      <RunActSessionDock
-        open={isConversationOpen}
-        messageCount={conversationMessageCount}
-        onOpenChange={setConversationOpen}
-        tone={dockTone}
-      />
-    );
-  }
-
-  const stageDock = renderSessionDock("stage");
-  const hitlDock = renderSessionDock("hitl");
-
-  const hitlFooter = (() => {
-    if (!hasHitl) {
-      return undefined;
-    }
-    const accessory = hitlDock;
-    const body =
-      typeof interaction === "function" ? (
-        interaction({ accessory })
-      ) : (
-        <div className="overflow-hidden rounded-xl border border-amber-500/25 bg-amber-500/[0.04]">
-          <div className="flex items-center justify-between gap-2 border-b border-amber-500/15 px-2.5 py-1.5">
-            <p className="truncate text-[11px] font-medium text-amber-950/75 dark:text-amber-100/75">
-              {t("workflowRun.hitl.panelLabel")}
-            </p>
-            {accessory}
-          </div>
-          <div className="p-2.5 pt-2">{interaction}</div>
-        </div>
-      );
-    return (
-      <div
-        className="pt-1"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-        onPointerDown={(event) => event.stopPropagation()}
-      >
-        {body}
-      </div>
-    );
-  })();
 
   return (
     <WorkflowNodeCardShell
@@ -538,7 +547,7 @@ export function RunTheaterActCard({
                 interaction={sessionInteraction}
                 onNodeCompleted={onNodeCompleted}
                 sessionActions={
-                  sessionInteraction !== undefined || hitlFooter === undefined
+                  sessionInteraction !== undefined || hitlPanel === undefined
                     ? stageDock
                     : undefined
                 }
@@ -560,10 +569,10 @@ export function RunTheaterActCard({
         )
       }
       footer={
-        sessionInteraction !== undefined ? undefined : hitlFooter !==
-          undefined ? (
-          hitlFooter
-        ) : sessionChatIdentity !== null ? undefined : isConversationOpen ? (
+        sessionInteraction !== undefined ? undefined : hitlInFooter ? (
+          hitlPanel
+        ) : hitlNearHeader ? undefined : sessionChatIdentity !==
+          null ? undefined : isConversationOpen ? (
           <div className="flex items-center">{stageDock}</div>
         ) : compact ? (
           <div className="flex items-end gap-3">

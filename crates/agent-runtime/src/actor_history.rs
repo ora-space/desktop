@@ -46,7 +46,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let seq = self.end_turn_with(stop_reason, ended_by, failure, saw_output);
         // Any terminal prompt consumes the restored channel's one automatic-retry eligibility,
         // including a user cancellation the agent confirmed.
-        self.load_restoration = Default::default();
+        // A rejected workflow rebuild is different: the next manual input
+        // still needs a replacement that confirms the previously selected model.
+        if self.load_restoration == crate::attach::LoadRestoration::Restored {
+            self.load_restoration = Default::default();
+        }
         seq
     }
 

@@ -1,11 +1,7 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import { LocalTransportError, RemoteContractError } from "@ora/contracts";
 import type { SkillPicks } from "@ora/editor/composer";
-import {
-  IconAlertTriangle,
-  IconCheck,
-  IconPlayerSkipForward,
-} from "@tabler/icons-react";
+import { IconCheck } from "@tabler/icons-react";
 import {
   useCallback,
   useEffect,
@@ -24,13 +20,6 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  Badge,
-  Button,
-  Spinner,
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-  cn,
 } from "@ora/ui";
 import type {
   GraphWorkflowNodeStatus,
@@ -53,6 +42,12 @@ import {
   abnormalParkBadge,
   isAwaitingConfirmation,
 } from "./run-node-completion";
+import {
+  RunNodeStepBar,
+  type StepBarAction,
+  type StepBarNote,
+  type StepBarNoteGroup,
+} from "./run-node-step-bar";
 
 const RUNNING_SESSION_RELOAD_DELAY_MS = 250;
 const STREAM_OVERFLOW_MAX_AUTO_RETRIES = 2;
@@ -193,14 +188,6 @@ export function RunNodeSessionChat({
     !completionProvisional &&
     !completionNeedsConfirmation &&
     completionParkKind === undefined;
-  /** Badges that mean the node still belongs to the user's participation. */
-  const completionAwaitingUser =
-    completionReady ||
-    completionProvisional ||
-    completionNeedsConfirmation ||
-    completionAgentConfirmation ||
-    completionAwaitingAgentSignal ||
-    completionUserStopped;
   // A new turn or another node makes the previous rejection stale; keep it while the same turn
   // is polled again so a ready snapshot still explains why the last click was refused.
   const completionTurnIdentity = `${interaction?.nodeRunId ?? ""}:${completion.turnKey?.userSeq ?? ""}:${completion.turnKey?.endedSeq ?? ""}`;
@@ -247,9 +234,6 @@ export function RunNodeSessionChat({
           other.params?.path === blocker.params?.path,
       ),
   );
-  const completionActionable =
-    !taskVerdictBlocker &&
-    (completionReady || completionAgentConfirmation || !hasCompletionSnapshot);
 
   const overflowRecoveryRef = useRef<{
     timer: number | null;
@@ -369,12 +353,6 @@ export function RunNodeSessionChat({
       status === "task_blocked" ||
       status === "running");
   const composerDisabled = !active || firstTurnInProgress;
-  const completeEnabled =
-    interactive &&
-    status === "awaiting_input" &&
-    !isResponding &&
-    !complete.isPending &&
-    completionActionable;
 
   const handleSend = async (
     text: string,
@@ -550,7 +528,12 @@ export function RunNodeSessionChat({
     completionTurnIdentity,
   ]);
 
-  const stepCard = (() => {
+  /**
+   * The parked step's pending decision, rendered as a slim bar docked inside the composer shell.
+   * It states the situation in one line, offers at most two quiet actions plus one solid action,
+   * and lists reasons only when something actually blocks completion.
+   */
+  const stepBar = (() => {
     if (
       !interactive ||
       (status !== "awaiting_input" && status !== "task_blocked")
@@ -571,544 +554,257 @@ export function RunNodeSessionChat({
             next: nextNodeLabel,
           })
         : t("workflowRun.stepCard.confirmInitialLastAction");
-    const blockedKindSet = new Set(
-      completion.blockers.map((blocker) => blocker.kind),
-    );
-    const blockedKinds = [...blockedKindSet];
-    const warningTexts = [...new Set(completion.warnings)].map((warning) =>
-      completionWarningText(warning, t),
-    );
-    /** Stop cause / contract reasons shown by the classified park states. */
-    const parkReasonTexts = completionParkReasonTexts(completion, t);
     const actionDisabled = isResponding || complete.isPending;
     // A provisional workflow-origin snapshot still asks for the explicit confirmation; a
     // provisional human turn keeps the ordinary completion it has always offered.
     const provisionalNeedsConfirmation =
       completionProvisional && completion.turnOrigin === "workflow";
-    return (
-      <section
-        data-testid="node-step-card"
-        aria-label={t("workflowRun.stepCard.title")}
-        className="rounded-xl border border-border/80 bg-card px-3 py-2.5 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">
-            {t("workflowRun.stepCard.title")}
-          </p>
-          <Badge
-            variant="outline"
-            data-paused={
-              completionAwaitingUser || completionAbnormal ? undefined : ""
-            }
-            data-abnormal={completionAbnormal ? "" : undefined}
-            className={cn(
-              "text-[10px]",
-              completionAbnormal
-                ? "border-destructive/35 bg-destructive/10 text-destructive"
-                : completionAwaitingUser
-                  ? "border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200"
-                  : "border-border bg-muted/60 text-muted-foreground",
-            )}
-          >
-            {t(
-              completionAbnormal
-                ? abnormalParkBadge(completion)
-                : completionAwaitingUser
-                  ? "workflowRun.stepCard.waitingBadge"
-                  : "workflowRun.stepCard.pausedBadge",
-            )}
-          </Badge>
-        </div>
-        {interaction?.handoffPending === true && (
-          <p
-            data-testid="handoff-pending-warning"
-            role="status"
-            className="mt-1.5 text-xs font-medium text-amber-700 dark:text-amber-300"
-          >
-            {t("workflowRun.stepCard.handoffPending")}
-          </p>
-        )}
-        {taskVerdictBlocker ? (
-          <div className="mt-1.5 space-y-1 text-xs">
-            <p className="font-medium">
-              {t(completionBlockerReasonKey(taskVerdictBlocker.kind))}
-            </p>
-            {interaction?.taskVerdict?.reason && (
-              <p className="break-words text-muted-foreground">
-                {interaction.taskVerdict.reason}
-              </p>
-            )}
-            {!!interaction?.taskVerdict?.unmetCriteria.length && (
-              <ul className="list-disc space-y-0.5 break-words ps-4 text-muted-foreground">
-                {interaction.taskVerdict.unmetCriteria.map(
-                  (criterion, index) => (
-                    <li key={index}>{criterion}</li>
-                  ),
-                )}
-              </ul>
-            )}
-            {interaction?.taskVerdict?.criteria && (
-              <p className="break-words text-muted-foreground">
-                {interaction.taskVerdict.criteria}
-              </p>
-            )}
-            {otherVerdictBlockers.length > 0 && (
-              <ul className="space-y-0.5">
-                {otherVerdictBlockers.map((blocker, index) => (
-                  <li
-                    key={`${blocker.kind}:${index}`}
-                    className="flex items-start gap-1.5 text-xs text-muted-foreground"
-                  >
-                    <IconAlertTriangle
-                      className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {t(completionBlockerReasonKey(blocker.kind), {
-                        path: blocker.params?.path ?? "",
-                      })}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {verdictForceLosesStructuredOutput && (
-              <p className="text-muted-foreground">
-                {t("workflowRun.stepCard.verdictForceStructuredOutputMissing")}
-              </p>
-            )}
-          </div>
-        ) : completionReady ? (
-          <p className="mt-1.5 text-xs text-muted-foreground">
-            {t("workflowRun.stepCard.readyHint")}
-          </p>
-        ) : completionProvisional ? (
-          <p className="mt-1.5 text-xs text-muted-foreground">
-            {t("workflowRun.stepCard.provisional")}
-          </p>
-        ) : completionNeedsConfirmation && !completionAgentConfirmation ? (
-          <>
-            <p className="mt-1.5 text-xs font-medium">
-              {t("workflowRun.stepCard.unconfirmedTitle")}
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {t("workflowRun.stepCard.unconfirmedReason")}
-            </p>
-            <p className="mt-1 text-[11px] text-muted-foreground/80">
-              {t("workflowRun.stepCard.unconfirmedHint")}
-            </p>
-          </>
-        ) : completionAgentConfirmation ? (
-          <>
-            <p className="mt-1.5 text-xs font-medium">
-              {t("workflowRun.stepCard.agentConfirmationTitle")}
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {t("workflowRun.stepCard.agentConfirmationReason")}
-            </p>
-            <p className="mt-1 text-[11px] text-muted-foreground/80">
-              {t("workflowRun.stepCard.agentConfirmationHint")}
-            </p>
-          </>
-        ) : completionAwaitingAgentSignal ? (
-          <>
-            <p className="mt-1.5 text-xs font-medium">
-              {t("workflowRun.stepCard.agentSignalTitle")}
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {t("workflowRun.stepCard.agentSignalReason")}
-            </p>
-            <p className="mt-1 text-[11px] text-muted-foreground/80">
-              {t("workflowRun.stepCard.agentSignalHint")}
-            </p>
-          </>
-        ) : completionUserStopped ? (
-          <>
-            <ul className="mt-1.5 space-y-0.5">
-              {(parkReasonTexts.length > 0
-                ? parkReasonTexts
-                : [t("workflowRun.stepCard.stopCause.user_stopped")]
-              ).map((reason) => (
-                <li key={reason} className="text-xs font-medium">
-                  {reason}
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1 text-[11px] text-muted-foreground/80">
-              {t("workflowRun.stepCard.userStoppedHint")}
-            </p>
-          </>
-        ) : completionAbnormal ? (
-          <>
-            <ul className="mt-1.5 space-y-0.5">
-              {parkReasonTexts.map((reason) => (
-                <li
-                  key={reason}
-                  className="flex items-start gap-1.5 text-xs text-muted-foreground"
-                >
-                  <IconAlertTriangle
-                    className="mt-0.5 size-3.5 shrink-0 text-destructive"
-                    aria-hidden="true"
-                  />
-                  <span>{reason}</span>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1.5 text-[11px] text-muted-foreground/80">
-              {t("workflowRun.stepCard.abnormalHint")}
-            </p>
-          </>
-        ) : completionLegacy ? (
-          <>
-            <p className="mt-1.5 text-xs font-medium">
-              {t("workflowRun.stepCard.blockedTitle")}
-            </p>
-            <ul className="mt-1 space-y-0.5">
-              {blockedKinds.map((kind) => (
-                <li
-                  key={kind}
-                  className="flex items-start gap-1.5 text-xs text-muted-foreground"
-                >
-                  <IconAlertTriangle
-                    className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-                    aria-hidden="true"
-                  />
-                  <span>{t(completionBlockerReasonKey(kind))}</span>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1.5 text-[11px] text-muted-foreground/80">
-              {t("workflowRun.stepCard.blockedHint")}
-            </p>
-          </>
-        ) : (
-          <>
-            <p className="mt-1.5 text-xs font-medium">
-              {t("workflowRun.stepCard.legacyTitle")}
-            </p>
-            <p className="mt-1 text-[11px] text-muted-foreground/80">
-              {t("workflowRun.stepCard.legacyHint")}
-            </p>
-          </>
-        )}
-        {warningTexts.length > 0 && (
-          <ul className="mt-1.5 space-y-0.5">
-            {warningTexts.map((warning) => (
-              <li
-                key={warning}
-                className="text-[11px] text-muted-foreground/80"
-              >
-                {warning}
-              </li>
-            ))}
-          </ul>
-        )}
-        {otherRejectionBlockers.length > 0 && (
-          <div className="mt-1.5">
-            <p className="text-xs font-medium">
-              {t("workflowRun.stepCard.completionRejectedTitle")}
-            </p>
-            <ul className="mt-1 space-y-0.5">
-              {otherRejectionBlockers.map((blocker, index) => (
-                <li
-                  key={`${blocker.kind}:${index}`}
-                  className="flex items-start gap-1.5 text-xs text-muted-foreground"
-                >
-                  <IconAlertTriangle
-                    className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {t(completionBlockerReasonKey(blocker.kind), {
-                      path:
-                        typeof blocker.params?.path === "string"
-                          ? blocker.params.path
-                          : "",
-                    })}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        <div className="mt-2.5 flex flex-wrap items-center gap-2">
-          {taskVerdictBlocker ? (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                data-testid="continue-current-step"
-                disabled={actionDisabled}
-                onClick={() => void handleContinue(false)}
-              >
-                {t("workflowRun.stepCard.continueStep")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="force-complete-node"
-                disabled={actionDisabled}
-                onClick={() => setForceOpen(true)}
-              >
-                {t("workflowRun.stepCard.forceAction")}
-              </Button>
-            </>
-          ) : completionReady ? (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                data-testid="complete-ready-node"
-                disabled={actionDisabled}
-                aria-busy={complete.isPending}
-                onClick={() => handleComplete(false)}
-              >
-                {complete.isPending ? (
-                  <Spinner className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <IconCheck className="size-3.5" aria-hidden="true" />
-                )}
-                {nextActionLabel}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="continue-chat"
-                disabled={actionDisabled}
-                onClick={() => void handleContinue(true)}
-              >
-                {t("workflowRun.stepCard.continueChat")}
-              </Button>
-            </>
-          ) : completionNeedsConfirmation &&
-            !completionAgentConfirmation &&
-            !completionAwaitingAgentSignal ? (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                data-testid="confirm-initial-turn"
-                disabled={actionDisabled}
-                aria-busy={complete.isPending}
-                onClick={() => handleComplete(false, true)}
-              >
-                {complete.isPending ? (
-                  <Spinner className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <IconCheck className="size-3.5" aria-hidden="true" />
-                )}
-                {confirmActionLabel}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="continue-current-step"
-                disabled={actionDisabled}
-                onClick={() => void handleContinue(false)}
-              >
-                {t("workflowRun.stepCard.continueStep")}
-              </Button>
-            </>
-          ) : completionAgentConfirmation ? (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                data-testid="confirm-agent-completion"
-                disabled={actionDisabled}
-                aria-busy={complete.isPending}
-                onClick={handleCompleteAgent}
-              >
-                {complete.isPending ? (
-                  <Spinner className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <IconCheck className="size-3.5" aria-hidden="true" />
-                )}
-                {t("workflowRun.stepCard.confirmAgentAction")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="continue-current-step"
-                disabled={actionDisabled}
-                onClick={() => void handleContinue(false)}
-              >
-                {t("workflowRun.stepCard.continueStep")}
-              </Button>
-            </>
-          ) : completionAwaitingAgentSignal ? (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                data-testid="continue-current-step"
-                disabled={actionDisabled}
-                onClick={() => void handleContinue(false)}
-              >
-                {t("workflowRun.stepCard.continueStep")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="force-complete-node"
-                disabled={actionDisabled}
-                onClick={() => setForceOpen(true)}
-              >
-                {t("workflowRun.stepCard.forceAction")}
-              </Button>
-            </>
-          ) : completionProvisional ? (
-            <>
-              {provisionalNeedsConfirmation ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  data-testid="confirm-initial-turn"
-                  disabled={actionDisabled}
-                  aria-busy={complete.isPending}
-                  onClick={() => handleComplete(false, true)}
-                >
-                  {complete.isPending ? (
-                    <Spinner className="size-3.5" aria-hidden="true" />
-                  ) : (
-                    <IconCheck className="size-3.5" aria-hidden="true" />
-                  )}
-                  {confirmActionLabel}
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  size="sm"
-                  data-testid="complete-ready-node"
-                  disabled={actionDisabled}
-                  aria-busy={complete.isPending}
-                  onClick={() => handleComplete(false)}
-                >
-                  {complete.isPending ? (
-                    <Spinner className="size-3.5" aria-hidden="true" />
-                  ) : (
-                    <IconCheck className="size-3.5" aria-hidden="true" />
-                  )}
-                  {nextActionLabel}
-                </Button>
-              )}
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="continue-current-step"
-                disabled={actionDisabled}
-                onClick={() => void handleContinue(false)}
-              >
-                {t("workflowRun.stepCard.continueStep")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="force-complete-node"
-                disabled={actionDisabled}
-                onClick={() => setForceOpen(true)}
-              >
-                {t("workflowRun.stepCard.forceAction")}
-              </Button>
-            </>
-          ) : completionUserStopped || completionAbnormal ? (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                data-testid="continue-current-step"
-                disabled={actionDisabled}
-                onClick={() => void handleContinue(false)}
-              >
-                {t(
-                  completionAbnormal &&
-                    abnormalParkBadge(completion) ===
-                      "workflowRun.stepCard.failedAttemptBadge"
-                    ? "workflowRun.stepCard.retryStep"
-                    : "workflowRun.stepCard.continueStep",
-                )}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="force-complete-node"
-                disabled={actionDisabled}
-                onClick={() => setForceOpen(true)}
-              >
-                {t("workflowRun.stepCard.forceAction")}
-              </Button>
-            </>
-          ) : completionLegacy ? (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                data-testid="continue-current-step"
-                disabled={actionDisabled}
-                onClick={() => void handleContinue(false)}
-              >
-                {t("workflowRun.stepCard.continueStep")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="force-complete-node"
-                disabled={actionDisabled}
-                onClick={() => setForceOpen(true)}
-              >
-                {t("workflowRun.stepCard.forceAction")}
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                data-testid="complete-legacy-node"
-                disabled={actionDisabled}
-                aria-busy={complete.isPending}
-                onClick={() => handleComplete(false)}
-              >
-                {complete.isPending ? (
-                  <Spinner className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <IconCheck className="size-3.5" aria-hidden="true" />
-                )}
-                {t("workflowRun.stepCard.legacyAction")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="continue-current-step"
-                disabled={actionDisabled}
-                onClick={() => void handleContinue(false)}
-              >
-                {t("workflowRun.stepCard.continueStep")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid="force-complete-node"
-                disabled={actionDisabled}
-                onClick={() => setForceOpen(true)}
-              >
-                {t("workflowRun.stepCard.forceAction")}
-              </Button>
-            </>
+    const checkIcon = <IconCheck className="size-3.5" aria-hidden="true" />;
+    const completeAction = (label: string): StepBarAction => ({
+      testId: "complete-ready-node",
+      label,
+      icon: checkIcon,
+      busy: complete.isPending,
+      disabled: actionDisabled,
+      onClick: () => handleComplete(false),
+    });
+    const confirmInitialAction = (): StepBarAction => ({
+      testId: "confirm-initial-turn",
+      label: confirmActionLabel,
+      icon: checkIcon,
+      busy: complete.isPending,
+      disabled: actionDisabled,
+      onClick: () => handleComplete(false, true),
+    });
+    const continueAction = (
+      label = t("workflowRun.stepCard.continueStep"),
+    ): StepBarAction => ({
+      testId: "continue-current-step",
+      label,
+      disabled: actionDisabled,
+      onClick: () => void handleContinue(false),
+    });
+    const forceAction: StepBarAction = {
+      testId: "force-complete-node",
+      label: t("workflowRun.stepCard.forceAction"),
+      disabled: actionDisabled,
+      onClick: () => setForceOpen(true),
+    };
+    const warningNotes: StepBarNote[] = [...new Set(completion.warnings)].map(
+      (warning) => ({ text: completionWarningText(warning, t) }),
+    );
+    const warningGroup: StepBarNoteGroup | undefined =
+      warningNotes.length > 0 ? { notes: warningNotes } : undefined;
+    // A handoff that downstream nodes already reference stays visible until it is submitted;
+    // it explains why the workflow cannot move on even when the turn itself looks finished.
+    const handoffGroup: StepBarNoteGroup | undefined =
+      interaction?.handoffPending === true
+        ? {
+            notes: [
+              {
+                text: t("workflowRun.stepCard.handoffPending"),
+                testId: "handoff-pending-warning",
+              },
+            ],
+          }
+        : undefined;
+    const rejectionGroup: StepBarNoteGroup | undefined =
+      otherRejectionBlockers.length > 0
+        ? {
+            title: t("workflowRun.stepCard.completionRejectedTitle"),
+            notes: otherRejectionBlockers.map((blocker) => ({
+              text: t(completionBlockerReasonKey(blocker.kind), {
+                path:
+                  typeof blocker.params?.path === "string"
+                    ? blocker.params.path
+                    : "",
+              }),
+            })),
+          }
+        : undefined;
+    /** Keeps only the groups that actually say something, warnings last. */
+    const noteGroups = (
+      ...groups: (StepBarNoteGroup | undefined)[]
+    ): StepBarNoteGroup[] =>
+      [...groups, handoffGroup, warningGroup].filter(
+        (group): group is StepBarNoteGroup =>
+          group !== undefined && group.notes.length > 0,
+      );
+
+    if (taskVerdictBlocker) {
+      const verdictNotes: StepBarNote[] = [];
+      if (interaction?.taskVerdict?.reason) {
+        verdictNotes.push({ text: interaction.taskVerdict.reason });
+      }
+      for (const criterion of interaction?.taskVerdict?.unmetCriteria ?? []) {
+        verdictNotes.push({ text: criterion });
+      }
+      if (interaction?.taskVerdict?.criteria) {
+        verdictNotes.push({ text: interaction.taskVerdict.criteria });
+      }
+      for (const blocker of otherVerdictBlockers) {
+        verdictNotes.push({
+          text: t(completionBlockerReasonKey(blocker.kind), {
+            path: blocker.params?.path ?? "",
+          }),
+        });
+      }
+      if (verdictForceLosesStructuredOutput) {
+        verdictNotes.push({
+          text: t("workflowRun.stepCard.verdictForceStructuredOutputMissing"),
+        });
+      }
+      return (
+        <RunNodeStepBar
+          tone="danger"
+          summary={t(completionBlockerReasonKey(taskVerdictBlocker.kind))}
+          noteGroups={noteGroups(
+            verdictNotes.length > 0 ? { notes: verdictNotes } : undefined,
+            rejectionGroup,
           )}
-        </div>
-      </section>
+          secondary={[forceAction]}
+          primary={continueAction()}
+        />
+      );
+    }
+    if (completionReady) {
+      return (
+        <RunNodeStepBar
+          tone="ready"
+          summary={t("workflowRun.stepBar.ready")}
+          noteGroups={noteGroups(rejectionGroup)}
+          secondary={[
+            {
+              testId: "continue-chat",
+              label: t("workflowRun.stepCard.continueChat"),
+              disabled: actionDisabled,
+              onClick: () => void handleContinue(true),
+            },
+          ]}
+          primary={completeAction(nextActionLabel)}
+        />
+      );
+    }
+    if (
+      completionNeedsConfirmation &&
+      !completionAgentConfirmation &&
+      !completionAwaitingAgentSignal
+    ) {
+      return (
+        <RunNodeStepBar
+          tone="waiting"
+          summary={t("workflowRun.stepBar.unconfirmed")}
+          noteGroups={noteGroups(rejectionGroup)}
+          secondary={[continueAction()]}
+          primary={confirmInitialAction()}
+        />
+      );
+    }
+    if (completionAgentConfirmation) {
+      return (
+        <RunNodeStepBar
+          tone="waiting"
+          summary={t("workflowRun.stepBar.agentConfirmation")}
+          noteGroups={noteGroups(rejectionGroup)}
+          secondary={[continueAction()]}
+          primary={{
+            testId: "confirm-agent-completion",
+            label: t("workflowRun.stepCard.confirmAgentAction"),
+            icon: checkIcon,
+            busy: complete.isPending,
+            disabled: actionDisabled,
+            onClick: handleCompleteAgent,
+          }}
+        />
+      );
+    }
+    if (completionAwaitingAgentSignal) {
+      return (
+        <RunNodeStepBar
+          tone="waiting"
+          summary={t("workflowRun.stepBar.awaitingAgentSignal")}
+          noteGroups={noteGroups(rejectionGroup)}
+          secondary={[forceAction]}
+          primary={continueAction()}
+        />
+      );
+    }
+    if (completionProvisional) {
+      return (
+        <RunNodeStepBar
+          tone="waiting"
+          summary={t("workflowRun.stepBar.provisional")}
+          noteGroups={noteGroups(rejectionGroup)}
+          secondary={[continueAction(), forceAction]}
+          primary={
+            provisionalNeedsConfirmation
+              ? confirmInitialAction()
+              : completeAction(nextActionLabel)
+          }
+        />
+      );
+    }
+    if (completionUserStopped || completionAbnormal) {
+      // The stop causes and contract failures are the message itself: one joined line keeps the
+      // bar compact while still naming every reason, and the summary's tooltip carries the rest.
+      const abnormalReasons = completionParkReasonTexts(completion, t);
+      return (
+        <RunNodeStepBar
+          tone={completionAbnormal ? "danger" : "waiting"}
+          summary={
+            completionAbnormal
+              ? abnormalReasons.length > 0
+                ? abnormalReasons.join(
+                    t("workflowRun.stepCard.reasonSeparator"),
+                  )
+                : t("workflowRun.stepBar.abnormal")
+              : t("workflowRun.stepBar.userStopped")
+          }
+          noteGroups={noteGroups(rejectionGroup)}
+          secondary={[forceAction]}
+          primary={continueAction(
+            completionAbnormal &&
+              abnormalParkBadge(completion) ===
+                "workflowRun.stepCard.failedAttemptBadge"
+              ? t("workflowRun.stepCard.retryStep")
+              : t("workflowRun.stepCard.continueStep"),
+          )}
+        />
+      );
+    }
+    if (completionLegacy) {
+      return (
+        <RunNodeStepBar
+          tone="paused"
+          summary={t("workflowRun.stepBar.blocked")}
+          noteGroups={noteGroups(
+            {
+              notes: [
+                ...new Set(completion.blockers.map((blocker) => blocker.kind)),
+              ].map((kind) => ({ text: t(completionBlockerReasonKey(kind)) })),
+            },
+            rejectionGroup,
+          )}
+          secondary={[forceAction]}
+          primary={continueAction()}
+        />
+      );
+    }
+    return (
+      <RunNodeStepBar
+        tone="paused"
+        summary={t("workflowRun.stepBar.legacy")}
+        noteGroups={noteGroups(rejectionGroup)}
+        secondary={[continueAction(), forceAction]}
+        primary={{
+          testId: "complete-legacy-node",
+          label: t("workflowRun.stepCard.legacyAction"),
+          icon: checkIcon,
+          busy: complete.isPending,
+          disabled: actionDisabled,
+          onClick: () => handleComplete(false),
+        }}
+      />
     );
   })();
 
@@ -1147,55 +843,11 @@ export function RunNodeSessionChat({
         modelSelectorSessionId={sessionId}
         discoveryScope="models"
         composerVisible={interactive}
-        trailing={stepCard}
-        composerActions={
-          active || sessionActions != null ? (
-            <>
-              {active && interaction !== undefined && (
-                <Tooltip disabled={completeEnabled || complete.isPending}>
-                  <TooltipTrigger render={<span />}>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      className="size-9 rounded-full border border-border/80 bg-background shadow-sm hover:border-primary/30 hover:bg-primary/5"
-                      data-testid="complete-current-node"
-                      aria-label={t("workflowRun.completeNode.action")}
-                      title={t("workflowRun.completeNode.action")}
-                      aria-busy={complete.isPending}
-                      disabled={!completeEnabled}
-                      onClick={() =>
-                        completionAgentConfirmation
-                          ? handleCompleteAgent()
-                          : handleComplete(false)
-                      }
-                    >
-                      {complete.isPending ? (
-                        <Spinner className="size-4" aria-hidden="true" />
-                      ) : (
-                        <IconPlayerSkipForward className="size-4" />
-                      )}
-                    </Button>
-                  </TooltipTrigger>
-                  {!completeEnabled && (
-                    <TooltipContent sideOffset={8}>
-                      {completionReady
-                        ? t("workflowRun.completeNode.disabledHint")
-                        : completionNeedsConfirmation
-                          ? t("workflowRun.completeNode.unconfirmedHint")
-                          : completionUserStopped
-                            ? t("workflowRun.completeNode.userStoppedHint")
-                            : completionAbnormal
-                              ? t("workflowRun.completeNode.abnormalHint")
-                              : t("workflowRun.completeNode.blockedHint")}
-                    </TooltipContent>
-                  )}
-                </Tooltip>
-              )}
-              {sessionActions}
-            </>
-          ) : undefined
-        }
+        trailing={stepBar}
+        // The parked step's own bar above carries the completion action, so the composer slot
+        // keeps only the caller's actions (the session dock toggle) instead of a second,
+        // duplicate round completion button.
+        composerActions={sessionActions}
         onSend={handleSend}
         onStop={handleStop}
         onRespondToPermission={(permissionRequestId, optionId) => {

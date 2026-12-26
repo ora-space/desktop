@@ -63,7 +63,7 @@ where
         failure: &NodeFailure,
         now: i64,
     ) -> Result<bool, EngineError> {
-        if node_run.status != WorkflowNodeStatus::Running {
+        if failure.replay_blocked || node_run.status != WorkflowNodeStatus::Running {
             return Ok(false);
         }
         let context = self.execution_context(run_id)?;
@@ -99,6 +99,11 @@ where
         let Some(retry) = policy.next_retry(failure.kind, retries_used) else {
             return Ok(false);
         };
+        if node_run.node_type == "agent"
+            && !policy.permits_agent_attempt(&self.repository, node_run)?
+        {
+            return Ok(false);
+        }
         let delay_ms =
             i64::try_from(policy.wait_seconds(retry).saturating_mul(1000)).unwrap_or(i64::MAX);
         let waiting = NodeRetryToSchedule {
@@ -119,7 +124,9 @@ where
                 Ok(true)
             }
             ScheduleNodeRetryResult::NotRunning | ScheduleNodeRetryResult::NotFound => Ok(true),
-            ScheduleNodeRetryResult::RunNotActive => Ok(false),
+            ScheduleNodeRetryResult::AlreadyBound | ScheduleNodeRetryResult::RunNotActive => {
+                Ok(false)
+            }
         }
     }
 
@@ -168,8 +175,8 @@ where
             return Ok(());
         }
         let now = self.clock.now_timestamp_millis();
-        let node_run = match self.repository.begin_node_retry(node_run_id, now)? {
-            BeginNodeRetryResult::Started(node_run) => *node_run,
+        let (node_run, wait) = match self.repository.begin_node_retry(node_run_id, now)? {
+            BeginNodeRetryResult::Started(node_run, wait) => (*node_run, wait),
             BeginNodeRetryResult::NotDue { due_at } => {
                 self.retry_timer.arm(run_id, node_run_id, due_at);
                 return Ok(());
@@ -178,9 +185,131 @@ where
                 self.run_events.publish_run_invalidated(run_id);
                 return Ok(());
             }
+            BeginNodeRetryResult::InvalidWait(previous) => {
+                let Some(row) = self.repository.find_node_run_by_id(node_run_id)? else {
+                    return Ok(());
+                };
+                if &row.run_id != run_id
+                    || row.status != WorkflowNodeStatus::Running
+                    || row.started_at.is_some()
+                {
+                    return Ok(());
+                }
+                let failure = previous.map(|f| *f).unwrap_or_else(|| {
+                    NodeFailure::new(
+                        NodeFailureKind::InvalidRunPayload,
+                        "cannot recover the failed attempt for a corrupt retry wait",
+                    )
+                });
+                // No runtime ran. Never submit the restored failure for another retry.
+                return self.settle_failed_attempt(run_id, row, failure, now);
+            }
             BeginNodeRetryResult::NotWaiting | BeginNodeRetryResult::NotFound => return Ok(()),
         };
+        if node_run.node_type == "agent" {
+            let allowed = self.retry_still_allowed(run_id, &node_run, &wait);
+            if !matches!(allowed, Ok(true)) {
+                // Without a readable frozen graph there is no safe failure edge to follow.
+                if let Err(EngineError::GraphParse(error)) = &allowed {
+                    return self.fail_node(
+                        run_id,
+                        &node_run.id,
+                        NodeFailure::new(
+                            NodeFailureKind::InvalidRunPayload,
+                            format!("could not verify workflow retry: {error}"),
+                        ),
+                    );
+                }
+                let verification_error = allowed.err().map(|error| {
+                    ora_logging::ora_warn!(
+                        node_run_id = %node_run.id,
+                        error = %error,
+                        "could not verify workflow retry",
+                    );
+                    let kind = if matches!(error, EngineError::Repository(_)) {
+                        NodeFailureKind::Repository
+                    } else {
+                        NodeFailureKind::InvalidRunPayload
+                    };
+                    NodeFailure::new(kind, format!("could not verify workflow retry: {error}"))
+                });
+                // Preserve the original failure route even if a graph lookup failed.
+                let mut failure = self
+                    .prior_failure(&node_run, &wait.previous_node_run_id)
+                    .or(verification_error)
+                    .unwrap_or_else(|| {
+                        NodeFailure::new(
+                            NodeFailureKind::InvalidRunPayload,
+                            "cannot verify the previous workflow attempt",
+                        )
+                    });
+                failure.replay_blocked = true;
+                return self.fail_node(run_id, &node_run.id, failure);
+            }
+        }
         self.dispatch_committed_retry(run_id, &node_run)
+    }
+
+    fn retry_still_allowed(
+        &self,
+        run_id: &WorkflowRunId,
+        row: &WorkflowNodeRun,
+        wait: &super::super::retry::NodeRetryWait,
+    ) -> Result<bool, EngineError> {
+        let raw = row.payload.as_deref();
+        if NodeAutoRetry::from_payload(raw)
+            != Some(NodeAutoRetry {
+                retry: wait.retry,
+                max_retries: wait.max_retries,
+            })
+            || super::super::retry::retry_chain_from_payload(raw).last()
+                != Some(&wait.previous_node_run_id)
+        {
+            return Ok(false);
+        }
+        let context = self.execution_context(run_id)?;
+        let graph = WorkflowGraph::parse(&context.graph_json)?;
+        let revised = self.repository.revised_graph(run_id, &row.id)?;
+        let Some(node) = revised
+            .as_ref()
+            .unwrap_or(&graph)
+            .execution_node(&row.node_id)
+        else {
+            return Ok(false);
+        };
+        let Some(RegisteredNodeRuntime::Async(runtime)) = self.runtimes.runtime(node.node_type)
+        else {
+            return Ok(false);
+        };
+        let Some(policy) = runtime.retry_policy(node) else {
+            return Ok(false);
+        };
+        Ok(policy.permits_agent_attempt(&self.repository, row)?)
+    }
+
+    fn prior_failure(&self, row: &WorkflowNodeRun, previous: &str) -> Option<NodeFailure> {
+        let prior = self
+            .repository
+            .list_node_run_history_in_scope(&row.scope_id)
+            .ok()?
+            .into_iter()
+            .find(|prior| {
+                prior.id.as_ref() == previous
+                    && prior.node_id == row.node_id
+                    && prior.run_id == row.run_id
+                    && prior.scope_id == row.scope_id
+                    && prior.iteration == row.iteration
+                    && prior.audit_fields.is_deleted
+                    && prior.status == WorkflowNodeStatus::Failed
+            })?;
+        let payload: serde_json::Value = serde_json::from_str(prior.payload.as_deref()?).ok()?;
+        let detail: super::super::failure::NodeFailureDetail =
+            serde_json::from_value(payload.get("error_detail")?.clone()).ok()?;
+        Some(
+            NodeFailure::new(detail.kind, detail.message)
+                .with_source_chain(detail.source_chain)
+                .with_output(prior.output),
+        )
     }
 
     /// Dispatches a replacement already committed by the repository.

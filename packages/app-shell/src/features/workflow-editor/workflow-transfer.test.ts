@@ -1114,9 +1114,15 @@ describe("serializeWorkflowExport", () => {
 
   it("preserves schemaVersion 2 when exporting a historical published Loop snapshot", () => {
     const workflow = withLoopContainer(createMockWorkflow("en-US"));
+    const stageLayout = {
+      stages: [{ id: "s1", name: "Review", color: "blue" }],
+      byNode: { "refine-agent": "s1", "removed-agent": "s1" },
+    };
+    workflow.stageLayout = stageLayout;
     const snapshot = parseWorkflowGraph(serializeWorkflowGraph(workflow));
     expect(snapshot.schemaVersion).toBe(2);
     // Edit the live draft after publication; exporting the snapshot must still carry Loop metadata.
+    workflow.stageLayout = { stages: [], byNode: {} };
     workflow.nodes = workflow.nodes.map((node) =>
       node.id === "refine-agent"
         ? { ...node, data: { ...node.data, title: "Draft edit" } }
@@ -1132,7 +1138,11 @@ describe("serializeWorkflowExport", () => {
           node.id === "refine-agent" && node.data.title === "Draft edit",
       ),
     ).toBe(false);
-    expect(parseWorkflowImportFile(text)).toMatchObject({ ok: true });
+    expect(document.stageLayout).toEqual(stageLayout);
+    expect(parseWorkflowImportFile(text)).toMatchObject({
+      ok: true,
+      workflow: { stageLayout },
+    });
   });
 
   it("keeps flat and foreach-only workflows free of Loop schemaVersion 2", () => {

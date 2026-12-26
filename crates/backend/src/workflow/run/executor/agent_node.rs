@@ -135,6 +135,12 @@ pub(super) async fn drive_agent_node(
     }
     let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
     let attempt = repository.find_node_run_by_id(node_run_id)?;
+    let current = attempt
+        .as_ref()
+        .ok_or(NodeExecutionError::SessionBindingRejected)?;
+    if !config.retry.permits_agent_attempt(&repository, current)? {
+        return Err(NodeExecutionError::SessionBindingRejected);
+    }
     let pinned =
         super::routing::retry_binding(&repository, attempt.as_ref(), scope_id, node, config)?;
     let mut route = super::routing::Route::default();
