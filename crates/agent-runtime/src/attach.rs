@@ -384,6 +384,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             channel,
             available_commands,
             config_options,
+            model_unconfirmed,
             mcp_revision,
             ..
         } = create_provider_session(
@@ -397,6 +398,21 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             model,
         )
         .await?;
+        // A workflow already has a bound executor. Do not publish the replacement
+        // or send the pending input if selection silently fell back to a different model.
+        if matches!(
+            self.load_restoration,
+            LoadRestoration::RebuildRequired { .. }
+        ) && let Some(requested) = model
+            && (model_unconfirmed
+                || !crate::model_config::confirms_model(&config_options, requested))
+        {
+            return Err(super::support::agent_model_discovery_failed(
+                std::io::Error::other(
+                    "rebuilt workflow session did not confirm the requested model",
+                ),
+            ));
+        }
         ora_debug!(
             session_id = %self.session.id,
             agent_session_id,

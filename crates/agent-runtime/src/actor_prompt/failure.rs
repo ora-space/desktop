@@ -47,7 +47,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 session_id = %self.session.id,
                 "first prompt after session/load failed without output; rebuilding and retrying",
             );
-            match self.replace_stale_session(channel).await {
+            match self
+                .replace_stale_session(channel, record_prompt.workflow)
+                .await
+            {
                 Ok(setup) => {
                     for update in &setup {
                         followers.send_update(update, None);
@@ -102,7 +105,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         saw_output,
                     );
                     followers.finish(StopReason::Cancelled);
-                    self.load_restoration = LoadRestoration::NotRestored;
+                    if !record_prompt.workflow {
+                        self.load_restoration = LoadRestoration::NotRestored;
+                    }
                     let _ = events.try_send(Err(failure));
                     return;
                 }

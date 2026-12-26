@@ -640,6 +640,17 @@ fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
         assert!(calls.contains("session/load"));
         let prompts = std::fs::read_to_string(package_root.join("acp_prompts.jsonl"))?;
         assert_eq!(prompts.matches("[unknown-once]").count(), 1);
+        // If the replacement refuses the previous model, do not run the new
+        // instruction against its default. A later manual input can try again.
+        let reject = package_root.join("reject_model_selection");
+        std::fs::write(&reject, "")?;
+        assert!(
+            say(&backend, &session_id, "blocked [observe-model]")
+                .await
+                .is_err()
+        );
+        assert!(!package_root.join("observed-model.txt").exists());
+        std::fs::remove_file(reject)?;
         say(
             &backend,
             &session_id,
@@ -652,7 +663,7 @@ fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
             "the next manual prompt should retain the model of the invalidated session"
         );
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
-        assert_eq!(calls.matches("session/new").count(), 2, "{calls}");
+        assert_eq!(calls.matches("session/new").count(), 3, "{calls}");
         assert_eq!(
             calls.matches("session/prompt").count(),
             3,
