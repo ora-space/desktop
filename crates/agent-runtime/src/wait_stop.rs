@@ -161,20 +161,22 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         stop.followers.finish(StopReason::Cancelled);
         if answer.reusable {
             self.record_cleanup(stop.operation_id, Ok(()));
-            let receiver =
-                TurnReceiver::from_send(&stop.events.try_send(Ok(PromptSessionEvent::Completed {
+            let receiver = TurnReceiver::from_send(&stop.end_report.send_terminal(
+                stop.events,
+                Ok(PromptSessionEvent::Completed {
                     stop_reason: StopReason::Cancelled,
                     token_usage: None,
                     turn_ended_seq,
-                })));
+                }),
+            ));
             // Reusable already: only an invalid session is lost.
             let session = SessionAfterTurn::after(/*reusable*/ true, answer.session_invalid);
             self.end_on_channel(channel, TurnChannelEnd::of(session, receiver))
                 .await;
         } else {
             let _ = stop
-                .events
-                .try_send(Err(RuntimeError::turn_cancel_unanswered()));
+                .end_report
+                .send_terminal(stop.events, Err(RuntimeError::turn_cancel_unanswered()));
             self.isolate_channel(channel).await;
         }
     }
@@ -258,11 +260,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             };
             crate::events::settle_idle_event(stop.client, event).await;
         }
-        let _ = stop
-            .events
-            .try_send(Err(crate::support::session_event_overflow(
+        let _ = stop.end_report.send_terminal(
+            stop.events,
+            Err(crate::support::session_event_overflow(
                 "session event queue overflowed",
-            )));
+            )),
+        );
         self.isolate_channel(channel).await;
     }
 }

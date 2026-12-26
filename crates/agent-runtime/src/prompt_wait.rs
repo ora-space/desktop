@@ -95,6 +95,6 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             *saw_output,
         );
         followers.finish_with_result(StopReason::Cancelled, Err(error.clone()));
-        let _ = events.try_send(Err(error));
+        let _ = end_report.send_terminal(events, Err(error));
     }
 }

@@ -35,12 +35,15 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         followers.finish(response.stop_reason);
         self.load_restoration = LoadRestoration::NotRestored;
         self.maybe_start_title_acquisition(response.stop_reason);
-        if events
-            .try_send(Ok(PromptSessionEvent::Completed {
-                stop_reason: response.stop_reason,
-                token_usage,
-                turn_ended_seq,
-            }))
+        if end_report
+            .send_terminal(
+                events,
+                Ok(PromptSessionEvent::Completed {
+                    stop_reason: response.stop_reason,
+                    token_usage,
+                    turn_ended_seq,
+                }),
+            )
             .is_ok()
         {
             self.channel = Some(channel);
