@@ -125,11 +125,14 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             false,
         );
         followers.finish(StopReason::Cancelled);
-        let _ = events.try_send(Ok(PromptSessionEvent::Completed {
-            stop_reason: StopReason::Cancelled,
-            token_usage: None,
-            turn_ended_seq,
-        }));
+        let _ = end_report.send_terminal(
+            events,
+            Ok(PromptSessionEvent::Completed {
+                stop_reason: StopReason::Cancelled,
+                token_usage: None,
+                turn_ended_seq,
+            }),
+        );
         self.channel = Some(channel);
     }
 
@@ -249,6 +252,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             operation_id,
             client,
             events,
+            end_report,
             followers,
             tool_timings,
             saw_output,
@@ -279,16 +283,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // `completion`, not the turn's stream, so its receiver counts as told.
         let owner_notified = !notify_owner
             || if turn_deadline.is_some() && !reusable {
-                events
-                    .try_send(Err(RuntimeError::turn_cancel_unanswered()))
+                end_report
+                    .send_terminal(events, Err(RuntimeError::turn_cancel_unanswered()))
                     .is_ok()
             } else {
-                events
-                    .try_send(Ok(PromptSessionEvent::Completed {
-                        stop_reason,
-                        token_usage: None,
-                        turn_ended_seq,
-                    }))
+                end_report
+                    .send_terminal(
+                        events,
+                        Ok(PromptSessionEvent::Completed {
+                            stop_reason,
+                            token_usage: None,
+                            turn_ended_seq,
+                        }),
+                    )
                     .is_ok()
             };
         let receiver = if owner_notified {
@@ -408,7 +415,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 followers.finish(StopReason::Cancelled);
                 let end = TurnChannelEnd::of(
                     SessionAfterTurn::after(reusable, session_invalid),
-                    TurnReceiver::from_send(&events.try_send(Err(failure))),
+                    TurnReceiver::from_send(&end_report.send_terminal(events, Err(failure))),
                 );
                 self.end_on_channel(channel, end).await;
             }

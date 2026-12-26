@@ -11,6 +11,7 @@ pub struct SessionEventStream<Event> {
     state: StreamState<Event>,
     /// How the runtime says the owning prompt ended; absent on non-prompt streams.
     end_report: Option<PromptEndReport>,
+    deferred: Option<crate::end_cause::DeferredEnd<Event>>,
 }
 
 /// Cleanup ownership moves once from the receiver to a worker, then to a retained receipt.
@@ -22,6 +23,15 @@ enum StreamState<Event> {
     },
     Stopping(tokio::task::JoinHandle<Result<(), RuntimeError>>),
     Completed(Result<(), RuntimeError>),
+}
+
+impl SessionEventStream<crate::PromptSessionEvent> {
+    /// Attach the owning prompt's report and its single overflow slot.
+    pub(super) fn with_end_report(mut self, report: PromptEndReport) -> Self {
+        self.deferred = Some(report.deferred.clone());
+        self.end_report = Some(report);
+        self
+    }
 }
 
 impl<Event: Send + 'static> SessionEventStream<Event> {
@@ -38,13 +48,19 @@ impl<Event: Send + 'static> SessionEventStream<Event> {
                 cleanup: None,
             },
             end_report: None,
+            deferred: None,
         }
     }
 
-    /// Attaches the report of how this prompt's turn ended, written by the actor.
-    pub(super) fn with_end_report(mut self, report: PromptEndReport) -> Self {
-        self.end_report = Some(report);
-        self
+    /// A sender writes the fallback before dropping the channel. Only disconnection,
+    /// never a temporarily empty queue, proves that every earlier item was drained.
+    fn take_deferred(&mut self) -> Option<Result<Event, RuntimeError>> {
+        self.deferred
+            .take()?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .map(|item| *item)
     }
 
     /// Returns how the runtime says this prompt ended, once its turn settled.
@@ -102,13 +118,16 @@ impl<Event: Send + 'static> SessionEventStream<Event> {
                 cleanup: Some(Box::new(move || Box::pin(cleanup()))),
             },
             end_report: None,
+            deferred: None,
         }
     }
 
     /// Receives the next ordered runtime event.
     pub async fn recv(&mut self) -> Option<Result<Event, RuntimeError>> {
         match &mut self.state {
-            StreamState::Active { receiver, .. } => receiver.recv().await,
+            StreamState::Active { receiver, .. } => {
+                receiver.recv().await.or_else(|| self.take_deferred())
+            }
             StreamState::Stopping(_) | StreamState::Completed(_) => None,
         }
     }
@@ -116,7 +135,11 @@ impl<Event: Send + 'static> SessionEventStream<Event> {
     /// Returns a buffered item without waiting during HTTP shutdown.
     pub fn try_recv(&mut self) -> Option<Result<Event, RuntimeError>> {
         match &mut self.state {
-            StreamState::Active { receiver, .. } => receiver.try_recv().ok(),
+            StreamState::Active { receiver, .. } => match receiver.try_recv() {
+                Ok(item) => Some(item),
+                Err(mpsc::error::TryRecvError::Empty) => None,
+                Err(mpsc::error::TryRecvError::Disconnected) => self.take_deferred(),
+            },
             StreamState::Stopping(_) | StreamState::Completed(_) => None,
         }
     }
@@ -230,6 +253,48 @@ mod tests {
     use super::SessionEventStream;
     use crate::RuntimeError;
     use tokio::sync::mpsc;
+
+    /// An empty but live receiver is not EOF. A later full queue must still retain its end.
+    #[tokio::test]
+    async fn try_recv_drains_updates_before_the_deferred_error_once() {
+        let (sender, receiver) = mpsc::channel(1);
+        let report = crate::PromptEndReport::new();
+        let mut stream = SessionEventStream::with_cleanup(receiver, || async { Ok(()) })
+            .with_end_report(report.clone());
+        assert!(stream.try_recv().is_none());
+        sender
+            .try_send(Ok(crate::PromptSessionEvent::PromptAccepted {
+                turn_id: "turn".into(),
+                user_message_seq: None,
+                handoff_settled: false,
+            }))
+            .unwrap();
+        let error = RuntimeError::internal("original", std::io::Error::other("source"));
+        assert!(report.send_terminal(&sender, Err(error)).is_err());
+        drop(sender);
+        assert!(matches!(
+            stream.try_recv(),
+            Some(Ok(crate::PromptSessionEvent::PromptAccepted { .. }))
+        ));
+        let error = stream.try_recv().unwrap().unwrap_err();
+        pretty_assertions::assert_eq!(error.to_string(), "original");
+        assert!(stream.try_recv().is_none());
+        assert!(stream.recv().await.is_none());
+    }
+
+    /// A closed owner is not a slow owner. Do not retain a result after it is gone.
+    #[tokio::test]
+    async fn closed_prompt_owner_never_buffers_an_error() {
+        let (sender, receiver) = mpsc::channel(1);
+        let report = crate::PromptEndReport::new();
+        let mut stream = SessionEventStream::with_cleanup(receiver, || async { Ok(()) })
+            .with_end_report(report.clone());
+        stream.cancel_and_wait().await.unwrap();
+        let error = RuntimeError::internal("original", std::io::Error::other("source"));
+        assert!(report.send_terminal(&sender, Err(error)).is_err());
+        assert!(stream.take_deferred().is_none());
+        assert!(stream.recv().await.is_none());
+    }
 
     /// Verifies a buffered terminal error is visible without waiting on `recv`.
     #[tokio::test]
