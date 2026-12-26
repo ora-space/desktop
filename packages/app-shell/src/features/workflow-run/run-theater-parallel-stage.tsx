@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -97,6 +98,12 @@ export function RunTheaterParallelStage({
   const [dragging, setDragging] = useState(false);
   /** Visual index while a programmed slide is in flight (chevron / chip). */
   const [slideIndex, setSlideIndex] = useState<number | null>(null);
+  /** Each act card keeps its own natural height; the viewport shows only the active one. */
+  const actElementsRef = useRef(new Map<string, HTMLDivElement>());
+  const [actHeights, setActHeights] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
+  const actIds = acts.map((act) => act.nodeId).join("\u0000");
 
   const committedIndex = Math.max(
     0,
@@ -133,6 +140,50 @@ export function RunTheaterParallelStage({
     },
     [],
   );
+
+  // Cards differ in height once instructions and outputs are unbounded. Tracking each
+  // card's layout height lets the viewport follow the active card instead of the tallest
+  // peer, which would leave blank space under a short card and push controls off-screen.
+  useLayoutEffect(() => {
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const record = (measured: ReadonlyArray<readonly [string, number]>) => {
+      setActHeights((previous) => {
+        let changed = false;
+        const next = new Map(previous);
+        for (const [nodeId, height] of measured) {
+          if (height > 0 && next.get(nodeId) !== height) {
+            next.set(nodeId, height);
+            changed = true;
+          }
+        }
+        return changed ? next : previous;
+      });
+    };
+    const elements = [...actElementsRef.current];
+    // Seed before the first paint so a short card never starts at its tallest peer's height.
+    record(
+      elements.map(([nodeId, element]) => [
+        nodeId,
+        element.getBoundingClientRect().height,
+      ]),
+    );
+    const observer = new ResizeObserver((entries) => {
+      record(
+        entries.flatMap((entry) => {
+          const nodeId = (entry.target as HTMLElement).dataset.parallelActId;
+          return nodeId === undefined
+            ? []
+            : [[nodeId, entry.contentRect.height] as const];
+        }),
+      );
+    });
+    for (const [, element] of elements) {
+      observer.observe(element);
+    }
+    return () => observer.disconnect();
+  }, [actIds]);
 
   function focusAt(nextIndex: number): void {
     const next = acts[nextIndex];
@@ -279,6 +330,28 @@ export function RunTheaterParallelStage({
     ? "none"
     : `transform ${SLIDE_MS}ms ${SNAP_EASE}`;
 
+  // The viewport height follows whatever card the reader currently sees. While dragging,
+  // it interpolates toward the peer being revealed so the edges move together with the track.
+  const activeActId = acts[index]?.nodeId;
+  const activeHeight =
+    activeActId !== undefined ? actHeights.get(activeActId) : undefined;
+  let viewportHeight = activeHeight;
+  if (dragging && activeHeight !== undefined && dragProgress !== 0) {
+    const neighbourId =
+      dragProgress < 0
+        ? acts[committedIndex + 1]?.nodeId
+        : acts[committedIndex - 1]?.nodeId;
+    const neighbourHeight =
+      neighbourId !== undefined ? actHeights.get(neighbourId) : undefined;
+    if (neighbourHeight !== undefined) {
+      viewportHeight =
+        activeHeight +
+        (neighbourHeight - activeHeight) * Math.min(1, Math.abs(dragProgress));
+    }
+  }
+  const viewportStyle =
+    viewportHeight !== undefined ? { height: viewportHeight } : undefined;
+
   return (
     <div className="w-full">
       <div className="relative">
@@ -288,7 +361,7 @@ export function RunTheaterParallelStage({
           disabled={!canGoPrev}
           aria-label={t("workflowRun.theater.parallelPrev")}
           className={cn(
-            "absolute left-0 top-1/2 z-20 hidden size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background/90 shadow-sm backdrop-blur-sm transition-[opacity,transform] duration-200 sm:flex",
+            "absolute left-0 top-8 z-20 hidden size-9 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background/90 shadow-sm backdrop-blur-sm transition-[opacity,transform] duration-200 sm:flex",
             canGoPrev
               ? "opacity-70 hover:scale-105 hover:opacity-100"
               : "pointer-events-none opacity-0",
@@ -304,7 +377,7 @@ export function RunTheaterParallelStage({
           disabled={!canGoNext}
           aria-label={t("workflowRun.theater.parallelNext")}
           className={cn(
-            "absolute right-0 top-1/2 z-20 hidden size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background/90 shadow-sm backdrop-blur-sm transition-[opacity,transform] duration-200 sm:flex",
+            "absolute right-0 top-8 z-20 hidden size-9 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background/90 shadow-sm backdrop-blur-sm transition-[opacity,transform] duration-200 sm:flex",
             canGoNext
               ? "opacity-70 hover:scale-105 hover:opacity-100"
               : "pointer-events-none opacity-0",
@@ -323,6 +396,9 @@ export function RunTheaterParallelStage({
           aria-label={t("workflowRun.theater.parallelSwitch")}
           className={cn(
             "relative touch-pan-y overflow-hidden rounded-2xl px-1 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            // Height tweens in step with the slide so both edges settle together.
+            !dragging &&
+              "transition-[height] duration-[480ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
             acts.length > 1 && "cursor-grab active:cursor-grabbing",
           )}
           onPointerDown={onPointerDown}
@@ -330,6 +406,7 @@ export function RunTheaterParallelStage({
           onPointerUp={finishPointer}
           onPointerCancel={finishPointer}
           onKeyDown={onKeyDown}
+          style={viewportStyle}
         >
           <div
             className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-background via-background/70 to-transparent"
@@ -342,7 +419,7 @@ export function RunTheaterParallelStage({
 
           <div
             className={cn(
-              "flex w-full will-change-transform",
+              "flex w-full items-start will-change-transform",
               !dragging && "motion-reduce:transition-none",
             )}
             style={{
@@ -366,6 +443,14 @@ export function RunTheaterParallelStage({
               return (
                 <div
                   key={act.nodeId}
+                  ref={(element) => {
+                    if (element === null) {
+                      actElementsRef.current.delete(act.nodeId);
+                    } else {
+                      actElementsRef.current.set(act.nodeId, element);
+                    }
+                  }}
+                  data-parallel-act-id={act.nodeId}
                   className="w-full shrink-0 px-2"
                   aria-hidden={act.nodeId !== primaryId}
                   // Peers stay mounted for the slide; inert keeps Tab and copy actions
