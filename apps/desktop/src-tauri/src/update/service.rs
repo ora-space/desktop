@@ -1,20 +1,23 @@
 //! Wires the Desktop update engine to the Tauri updater and runs the checks that drive it.
 
 use super::artifact_store::UpdateArtifactStore;
-use super::engine::{OfferedPackage, UpdateEngine, UpdateHost};
+use super::engine::{CheckOutcome, OfferedPackage, UpdateEngine, UpdateHost};
 use super::install_id::InstallId;
 use super::platform::{InstallSupport, install_support};
 use super::schedule::{CheckTimer, TICK_INTERVAL, TickDecision, random_unit};
+use super::ticket::{DownloadReport, TicketAnswer, TicketClient, requires_ticket};
 use super::verifier::UpdateVerifier;
 use super::{DesktopUpdateStatus, UpdateError};
 use ora_backend::{Backend, Settings, UpdateImpact, UpdateInstallAdmission};
-use ora_logging::ora_error;
+use ora_logging::{ora_error, ora_warn};
 use ora_scheduler::{DelayHandle, Scheduler};
 use ora_utils::http::{HostProxy, HostProxyError, is_proxy_auth_failure};
 use semver::Version;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::SystemTime;
 use tauri::{AppHandle, Emitter, Runtime};
@@ -45,9 +48,12 @@ pub struct UpdateService {
 
 struct UpdateServiceInner {
     engine: UpdateEngine<TauriUpdateHost, UpdateVerifier>,
-    _scheduler: Scheduler,
+    mode: DesktopUpdateMode,
+    scheduler: Scheduler,
     _ticks: Mutex<Option<DelayHandle>>,
     timer: Mutex<CheckTimer>,
+    /// The one-shot check after the update server asked this client to wait for a download slot.
+    queued_retry: Mutex<Option<DelayHandle>>,
     confirmation: Mutex<Option<ConfirmedWork>>,
     installation: Mutex<Option<UpdateInstallAdmission>>,
 }
@@ -91,9 +97,11 @@ impl UpdateService {
                     artifacts,
                     verifier,
                 ),
-                _scheduler: scheduler.clone(),
+                mode,
+                scheduler: scheduler.clone(),
                 _ticks: Mutex::new(None),
                 timer: Mutex::new(CheckTimer::starting_at(SystemTime::now(), random_unit())),
+                queued_retry: Mutex::new(None),
                 confirmation: Mutex::new(None),
                 installation: Mutex::new(None),
             }),
@@ -124,8 +132,50 @@ impl UpdateService {
                 TickDecision::Wait => None,
             }
         };
-        if let Some(_run) = run {
-            self.inner.engine.check_and_download().await;
+        if let Some(run) = run {
+            self.run_check(run).await;
+        }
+    }
+
+    /// Runs one check that `run` has already marked on the timer, then follows up on its outcome.
+    async fn run_check(&self, run: CheckRun<'_>) {
+        let outcome = self.inner.engine.check_and_download().await;
+        drop(run);
+        self.follow_up(outcome);
+    }
+
+    /// Schedules the one-shot retry a queued download asks for.
+    ///
+    /// Any check that ends supersedes a retry still pending from an earlier one, so at most one is
+    /// ever pending. The retry shares the operation lock with every other check, so it never runs
+    /// alongside one; if it cannot be scheduled, the next periodic check covers it.
+    fn follow_up(&self, outcome: CheckOutcome) {
+        let mut retry = self
+            .inner
+            .queued_retry
+            .lock()
+            .expect("update retry handle mutex is not poisoned");
+        // Dropping the handle cancels a pending retry; one that is running is not interrupted.
+        *retry = None;
+        let CheckOutcome::Queued { retry_at } = outcome else {
+            return;
+        };
+        if !matches!(self.inner.mode, DesktopUpdateMode::Enabled) {
+            return;
+        }
+        let delay = retry_at
+            .duration_since(SystemTime::now())
+            .unwrap_or_default();
+        match self
+            .inner
+            .scheduler
+            .schedule_after(delay, queued_retry(Arc::downgrade(&self.inner)))
+        {
+            Ok(handle) => *retry = Some(handle),
+            Err(error) => ora_warn!(
+                message = "failed to schedule the queued Desktop update check",
+                error = %error,
+            ),
         }
     }
 
@@ -147,8 +197,8 @@ impl UpdateService {
     /// A manual check restarts the periodic interval like any other, so the next scheduled check
     /// does not follow right after it.
     pub async fn check_and_download(&self) {
-        let _run = CheckRun::begin(&self.inner.timer, &mut self.lock_timer());
-        self.inner.engine.check_and_download().await;
+        let run = CheckRun::begin(&self.inner.timer, &mut self.lock_timer());
+        self.run_check(run).await;
     }
 
     /// Establishes a version-bound work confirmation without acquiring installation admission.
@@ -245,6 +295,15 @@ async fn tick_loop(service: Weak<UpdateServiceInner>) {
     }
 }
 
+/// The retry of a queued download, boxed so the check that schedules it can name its type.
+fn queued_retry(service: Weak<UpdateServiceInner>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        if let Some(inner) = service.upgrade() {
+            UpdateService { inner }.check_and_download().await;
+        }
+    })
+}
+
 /// Marks one check as running on the timer, and restarts the interval when it ends.
 ///
 /// Ending on drop keeps the timer counting correctly even if the check's future is dropped
@@ -313,6 +372,8 @@ async fn check_routed_update<R: Runtime>(
     let config = updater_config(app)?;
     let endpoints = expand_install_id(&config.endpoints, install_id)?;
     preflight_proxy_targets(&policy, &endpoints)?;
+    // An internal build has exactly one endpoint, whose server also issues the tickets.
+    let ticket_origin = endpoints.first().cloned();
     let route = policy.clone();
     let redirects = UpdateRedirects::default();
     let observed_redirects = redirects.clone();
@@ -331,20 +392,26 @@ async fn check_routed_update<R: Runtime>(
         })
         .build()
         .map_err(UpdateError::Updater)?;
-    updater
+    let Some(update) = updater
         .check()
         .await
-        .map_err(|error| redirects.request_error(error, None))
-        .map(|update| {
-            update.map(|update| {
-                redirects.clear();
-                RoutedUpdate {
-                    update,
-                    policy,
-                    redirects,
-                }
-            })
-        })
+        .map_err(|error| redirects.request_error(error, None))?
+    else {
+        return Ok(None);
+    };
+    redirects.clear();
+    let tickets = match ticket_origin {
+        Some(endpoint) if requires_ticket(&update.raw_json) => {
+            Some(TicketClient::new(&endpoint, install_id.get(), &policy)?)
+        }
+        Some(_) | None => None,
+    };
+    Ok(Some(RoutedUpdate {
+        update,
+        policy,
+        redirects,
+        tickets,
+    }))
 }
 
 /// Fills this installation's id into endpoints that ask for it.
@@ -447,6 +514,8 @@ struct RoutedUpdate {
     update: Update,
     policy: HostProxy,
     redirects: UpdateRedirects,
+    /// The offering server's ticket endpoints, present when its manifest requires a ticket.
+    tickets: Option<TicketClient>,
 }
 
 impl OfferedPackage for RoutedUpdate {
@@ -486,6 +555,32 @@ impl OfferedPackage for RoutedUpdate {
 
     fn install(&self, bytes: Vec<u8>) -> Result<(), UpdateError> {
         self.update.install(bytes).map_err(UpdateError::Updater)
+    }
+
+    async fn request_ticket(&self) -> Result<TicketAnswer, UpdateError> {
+        // The server names packages by OS and architecture (`windows-x86_64`), while the
+        // updater's own `target` is the OS alone.
+        let target = tauri_plugin_updater::target().unwrap_or_else(|| self.update.target.clone());
+        self.ticket_client()?
+            .request(&self.update.version, &target)
+            .await
+    }
+
+    async fn report_ticket(
+        &self,
+        ticket: &str,
+        report: &DownloadReport,
+    ) -> Result<(), UpdateError> {
+        self.ticket_client()?.report(ticket, report).await
+    }
+}
+
+impl RoutedUpdate {
+    /// The ticket endpoints, which a check sets up whenever the manifest requires a ticket.
+    fn ticket_client(&self) -> Result<&TicketClient, UpdateError> {
+        self.tickets.as_ref().ok_or_else(|| {
+            UpdateError::TicketAnswer("no ticket endpoint for this release".to_owned())
+        })
     }
 }
 
@@ -661,7 +756,10 @@ mod proxy_tests {
     fn endpoints_without_the_placeholder_do_not_create_an_id() {
         let home = tempfile::tempdir().unwrap();
         let endpoint = Url::parse("https://updates.example.com/latest.json").unwrap();
-        let expanded = expand_install_id(&[endpoint.clone()], &InstallId::new(home.path()));
+        let expanded = expand_install_id(
+            std::slice::from_ref(&endpoint),
+            &InstallId::new(home.path()),
+        );
         assert_eq!(
             (expanded.unwrap(), home.path().join("install-id").exists()),
             (vec![endpoint], false)
@@ -684,6 +782,114 @@ mod proxy_tests {
                 ))
                 .unwrap()
             ]
+        );
+    }
+
+    /// Reads one request with its body, answers it, and returns the request line and body.
+    async fn exchange_with_body(listener: &TcpListener, response: String) -> (String, String) {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(socket);
+        let head = read_request(&mut reader).await;
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).await.unwrap();
+        reader
+            .get_mut()
+            .write_all(response.as_bytes())
+            .await
+            .unwrap();
+        (
+            head.lines().next().unwrap().to_owned(),
+            String::from_utf8(body).unwrap(),
+        )
+    }
+
+    /// Frames a body as a complete HTTP response that closes its connection.
+    fn http_response(status: &str, content_type: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// Against a real updater, a manifest that requires a ticket makes Desktop ask the endpoint's
+    /// origin for one before downloading, then report the download it admitted. The fixture's
+    /// package fails the updater's signature check, which the report names as such.
+    #[tokio::test]
+    async fn a_ticket_is_requested_before_the_download_and_reported_after_it() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let endpoint = format!("{origin}/api/v2/desktop-updates/latest?install={{{{install_id}}}}");
+        let manifest = json!({
+            "version": "9.9.9",
+            "url": format!("{origin}/package.bin"),
+            "signature": "fixture",
+            "download": { "ticket": true },
+        })
+        .to_string();
+        let package = "x".repeat(2048);
+        let serve = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for response in [
+                http_response("200 OK", "application/json", &manifest),
+                http_response(
+                    "200 OK",
+                    "application/json",
+                    r#"{"status":"granted","ticket":"t_1","expiresAt":"2026-12-26T10:10:00Z"}"#,
+                ),
+                http_response("200 OK", "application/octet-stream", &package),
+                "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned(),
+            ] {
+                requests.push(exchange_with_body(&server, response).await);
+            }
+            requests
+        });
+        let home = tempfile::tempdir().unwrap();
+        let published = tokio::time::timeout(
+            Duration::from_secs(10),
+            published_statuses_in(home.path(), &endpoint, HostProxy::direct()),
+        )
+        .await
+        .unwrap();
+        let requests = serve.await.unwrap();
+        let id = std::fs::read_to_string(home.path().join("install-id")).unwrap();
+        let target = tauri_plugin_updater::target().unwrap();
+        let report: Value = serde_json::from_str(&requests[3].1).unwrap();
+
+        assert_eq!(
+            (
+                requests[..3].to_vec(),
+                requests[3].0.clone(),
+                report["result"].clone(),
+                report["bytes"].clone(),
+                report["error"].clone(),
+                matches!(published.last(), Some(DesktopUpdateStatus::Failed { .. })),
+            ),
+            (
+                vec![
+                    (
+                        format!("GET /api/v2/desktop-updates/latest?install={id} HTTP/1.1"),
+                        String::new(),
+                    ),
+                    (
+                        "POST /api/v2/desktop-updates/tickets HTTP/1.1".to_owned(),
+                        json!({ "install": id, "version": "9.9.9", "target": target }).to_string(),
+                    ),
+                    ("GET /package.bin HTTP/1.1".to_owned(), String::new()),
+                ],
+                "POST /api/v2/desktop-updates/tickets/t_1/report HTTP/1.1".to_owned(),
+                json!("failed"),
+                json!(2048),
+                json!("signature"),
+                true,
+            )
         );
     }
 

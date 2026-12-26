@@ -87,6 +87,11 @@ export type DesktopUpdateStatus =
   | { kind: "unchecked" }
   | { kind: "current" }
   | { kind: "checking" }
+  /**
+   * A newer release exists but the update server has no download slot free yet. The host checks
+   * again by itself at `retryAt` (milliseconds since the Unix epoch); nothing has failed.
+   */
+  | { kind: "queued"; version: string; retryAt: number }
   | {
       kind: "downloading";
       version: string;

@@ -104,6 +104,23 @@ describe("DesktopUpdateControl", () => {
     expect(screen.queryByTestId("desktop-update-badge")).toBeNull();
   });
 
+  it("says a queued download starts by itself, and still allows a manual check", async () => {
+    const { updates } = createUpdates({
+      kind: "queued",
+      version: "0.3.0",
+      retryAt: Date.now() + 4 * 60_000 + 1_000,
+    });
+    renderControl(updates);
+
+    const message = "Ora 0.3.0 排队中，约 5 分钟后自动开始下载";
+    expect((await screen.findByRole("status")).textContent).toBe(message);
+    expect(screen.getByRole("button", { name: message })).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "检查更新" }).hasAttribute("disabled"),
+    ).toBe(false);
+    expect(screen.queryByTestId("desktop-update-badge")).toBeNull();
+  });
+
   it("shows a failed check and leads to its reason without advertising a release", async () => {
     const user = userEvent.setup();
     const { updates } = createUpdates({
