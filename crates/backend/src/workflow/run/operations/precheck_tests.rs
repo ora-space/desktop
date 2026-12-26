@@ -274,6 +274,8 @@ impl Fixture {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run from the published snapshot")
@@ -1367,6 +1369,8 @@ async fn ambiguous_bare_skill_name_blocks_create_start_and_snapshot_switch() {
             snapshot_id: Some("snapshot-2".to_string()),
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })
         .expect_err("ambiguous bare skill name must block run creation");
@@ -1409,6 +1413,8 @@ async fn ambiguous_bare_skill_name_blocks_create_start_and_snapshot_switch() {
             snapshot_id: Some(fixture.seeded.snapshot_id.to_string()),
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })
         .expect("create pending run on snapshot-1")

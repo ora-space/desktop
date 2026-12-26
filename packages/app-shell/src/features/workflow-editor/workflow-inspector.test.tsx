@@ -18,6 +18,7 @@ import {
 } from "@ora/workflow-mock";
 import { appI18n } from "../../i18n/i18n-instance";
 import { AppI18nProvider } from "../../i18n/i18n";
+import { LocalModelPreview } from "./local-model-preview";
 import { WorkflowInspector } from "./workflow-inspector";
 import { AGENT_REF } from "../../test/agent-identity";
 
@@ -126,6 +127,66 @@ function renderNarrowInspector(): HTMLElement {
 }
 
 describe("WorkflowInspector layout", () => {
+  it("keeps the original executor when restricting an agent with a local preview", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const node = createAgentNode();
+    const updates: unknown[] = [];
+    render(
+      <AppI18nProvider>
+        <LocalModelPreview.Provider
+          value={() => ({ agentCli: "other", modelId: "new", label: "Other" })}
+        >
+          <WorkflowInspector
+            variableCatalog={[]}
+            node={node}
+            capabilities={createMockWorkflowCapabilities("zh-CN", [])}
+            onUpdate={(patch) => updates.push(patch)}
+            onDelete={() => undefined}
+            onCloseNode={() => undefined}
+          />
+        </LocalModelPreview.Provider>
+      </AppI18nProvider>,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: "仅限此 Agent" }));
+    expect(updates.at(-1)).toMatchObject({
+      data: {
+        agentConfig: {
+          executor: { ...node.data.agentConfig?.executor, onlyAgent: true },
+        },
+      },
+    });
+  });
+
+  it("allows returning to the runner default even when no models are discoverable", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const updates: unknown[] = [];
+    render(
+      <AppI18nProvider>
+        <WorkflowInspector
+          variableCatalog={[]}
+          node={createAgentNode()}
+          capabilities={createMockWorkflowCapabilities("zh-CN", [])}
+          onUpdate={(patch) => updates.push(patch)}
+          onDelete={() => undefined}
+          onCloseNode={() => undefined}
+        />
+      </AppI18nProvider>,
+    );
+    await user.click(screen.getByRole("switch", { name: "仅限此 Agent" }));
+    expect(updates.at(-1)).toMatchObject({
+      data: { agentConfig: { executor: { onlyAgent: true } } },
+    });
+    await user.click(screen.getByLabelText("Agent 模型"));
+    await user.click(await screen.findByText("自动 · 跟随运行者"));
+    expect(updates.at(-1)).toMatchObject({
+      data: {
+        agentConfig: { executor: { agentCli: "@auto", modelId: "@auto" } },
+      },
+    });
+  });
+
   it("keeps picker chevrons and skill controls inside a narrow clipped rail", async () => {
     await appI18n.changeLanguage("zh-CN");
     const host = renderNarrowInspector();

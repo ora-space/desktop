@@ -34,6 +34,12 @@ pub enum AppEvent {
     /// source of truth, and a lost or reordered event only leaves a stale view until the next
     /// event or refresh re-queries persistence.
     WorkflowRunInvalidated { run_id: String },
+    /// A workflow used a different executor than its explicit preference.
+    WorkflowModelSwitched {
+        run_id: String,
+        agent_ref: String,
+        model_id: String,
+    },
     /// Announces one Scheduled Task lifecycle fact; see `ScheduledTaskEvent` for payloads.
     ///
     /// Like the other invalidations, the event is best-effort: a missed announcement only

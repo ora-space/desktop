@@ -202,6 +202,7 @@ where
                 start_node_id,
                 variable_pool,
             )
+            .with_preferred_agent(request.preferred_agent, request.allow_agent_switch)
             .with_inject_last_failure(request.inject_last_failure.unwrap_or(true)),
         )
         .map_err(|error| ApplicationError::WorkflowRunStartFailed {

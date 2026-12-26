@@ -311,10 +311,14 @@ fn replace(
         let allowed = match (kind, parts.as_slice()) {
             (
                 "agent",
-                ["", "agentConfig", "prompt"]
-                | ["", "agentConfig", "executor", "modelId"]
-                | ["", "agentConfig", "failureBlock", "criteria"],
+                ["", "agentConfig", "prompt"] | ["", "agentConfig", "failureBlock", "criteria"],
             ) => true,
+            ("agent", ["", "agentConfig", "executor", "modelId"]) => {
+                data.pointer("/agentConfig/executor/agentCli")
+                    .and_then(Value::as_str)
+                    != Some("@auto")
+                    && value.as_str() != Some("@auto")
+            }
             ("condition", ["", "cases", i, "logic"]) => index(i),
             (
                 "condition",

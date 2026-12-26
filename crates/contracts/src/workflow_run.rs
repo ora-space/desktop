@@ -183,6 +183,14 @@ pub struct CreateWorkflowRunRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub name: Option<String>,
+    /// False confines the run to each explicit Agent or the runner's personal default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allow_agent_switch: Option<bool>,
+    /// Local runner preference, never part of a shared workflow definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub preferred_agent: Option<String>,
     /// `None` means inject last-failure context (the same as `Some(true)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -918,6 +926,8 @@ mod tests {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             },
             json!({

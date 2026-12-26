@@ -121,6 +121,23 @@ it("drops the pending member's draft when only its foreach index changes", async
   expect(input.onSubmit).not.toHaveBeenCalled();
 });
 
+it("keeps automatic routing intact when debugging a prompt", async () => {
+  const user = userEvent.setup();
+  const input = props({
+    kind: "agent",
+    config: {
+      prompt: "Original",
+      executor: { agentCli: "@auto", modelId: "@auto" },
+    },
+  });
+  render(<RunNodeConfigForm {...input} />);
+  expect(
+    screen.getByLabelText(appI18n.t("settings.workflow.field.agentModel")),
+  ).toBeDisabled();
+  await user.type(screen.getByLabelText("Custom prompt"), " edited");
+  expect(submit()).toBeEnabled();
+});
+
 it("blocks a model edit with an out-of-scope prompt token, then emits the corrected edit", async () => {
   const user = userEvent.setup();
   const input = props({
@@ -874,7 +891,9 @@ it("edits whitelisted script fields, shows env history notice, and clears workin
   expect(submit()).toBeDisabled();
 
   const user = userEvent.setup();
-  const code = screen.getByLabelText(appI18n.t("settings.workflow.script.code"));
+  const code = screen.getByLabelText(
+    appI18n.t("settings.workflow.script.code"),
+  );
   await user.clear(code);
   await user.click(code);
   await user.paste("function main() { return { ok: true }; }");

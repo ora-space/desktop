@@ -372,7 +372,13 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         session_id: &SessionId,
         now: i64,
     ) -> Result<BindWorkflowNodeSessionResult, RepositoryError> {
-        bind::bind_node_run_session(&self.pool, node_run_id, session_id, now)
+        bind::bind_node_run_session(
+            &self.pool,
+            node_run_id,
+            session_id,
+            /*executor*/ None,
+            now,
+        )
     }
 
     fn find_node_run_by_session_id(

@@ -78,6 +78,7 @@ pub(super) struct RuntimeConnection {
 enum ConnectionState {
     Starting,
     Ready(RuntimeConnection),
+    NotInstalled,
     Unavailable,
     Failing,
 }
@@ -352,7 +353,9 @@ impl ConnectionSupervisor {
         match &*self.state.borrow() {
             ConnectionState::Ready(_) => ConnectionStatus::Ready,
             ConnectionState::Starting => ConnectionStatus::Starting,
-            ConnectionState::Unavailable => ConnectionStatus::Unavailable,
+            ConnectionState::NotInstalled | ConnectionState::Unavailable => {
+                ConnectionStatus::Unavailable
+            }
             ConnectionState::Failing => ConnectionStatus::Failing,
         }
     }
@@ -362,6 +365,14 @@ impl ConnectionSupervisor {
     /// Startup and retries continue underneath, so `Starting` and `Unavailable` are waited
     /// through; only `Failing`, or a supervisor that exited, is final.
     pub async fn ready(&self) -> Result<(), RuntimeError> {
+        self.wait_ready(/*workflow*/ false).await
+    }
+    /// A workflow may fall back on a confirmed missing executable.
+    pub(crate) async fn workflow_ready(&self) -> Result<(), RuntimeError> {
+        self.wait_ready(/*workflow*/ true).await
+    }
+    /// Other callers still wait through installation changes.
+    async fn wait_ready(&self, workflow: bool) -> Result<(), RuntimeError> {
         let mut state = self.state.clone();
         loop {
             if self.is_retiring() {
@@ -375,7 +386,12 @@ impl ConnectionSupervisor {
                         label = self.label
                     )));
                 }
-                ConnectionState::Starting | ConnectionState::Unavailable => {}
+                ConnectionState::NotInstalled if workflow => {
+                    return Err(crate::support::agent_not_installed(self.label.to_string()));
+                }
+                ConnectionState::NotInstalled
+                | ConnectionState::Starting
+                | ConnectionState::Unavailable => {}
             }
             if state.changed().await.is_err() {
                 return Err(runtime_unavailable_because(format!(
@@ -393,12 +409,13 @@ impl ConnectionSupervisor {
         }
         match self.state.borrow().clone() {
             ConnectionState::Ready(connection) => Ok(connection),
-            ConnectionState::Starting | ConnectionState::Unavailable | ConnectionState::Failing => {
-                Err(runtime_unavailable_because(format!(
-                    "{label} runtime is unavailable",
-                    label = self.label
-                )))
-            }
+            ConnectionState::NotInstalled
+            | ConnectionState::Starting
+            | ConnectionState::Unavailable
+            | ConnectionState::Failing => Err(runtime_unavailable_because(format!(
+                "{label} runtime is unavailable",
+                label = self.label
+            ))),
         }
     }
 
@@ -624,13 +641,18 @@ async fn run_supervisor<H: AgentRuntimeHost>(context: SupervisorContext<H>) {
                     let _ = state.send(ConnectionState::Failing);
                     return;
                 }
-                let _ = state.send(ConnectionState::Unavailable);
+                let missing = matches!(error.public_error(), PublicError::AgentNotInstalled(_));
+                let _ = state.send(if missing {
+                    ConnectionState::NotInstalled
+                } else {
+                    ConnectionState::Unavailable
+                });
                 // An agent that is simply not installed is an expected local configuration, and
                 // the supervisor keeps retrying it for the whole process lifetime. Logging it
                 // would flood the runtime log with one line per retry while
-                // `ConnectionState::Unavailable` already carries that fact to the UI, so only
+                // `ConnectionStatus::Unavailable` already carries that fact to the UI, so only
                 // genuine startup failures are logged.
-                if !matches!(error.public_error(), PublicError::AgentNotInstalled(_)) {
+                if !missing {
                     ora_warn!(
                         agent = identifier,
                         error = %error,

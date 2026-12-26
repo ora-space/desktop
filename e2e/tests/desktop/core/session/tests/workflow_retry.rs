@@ -104,6 +104,15 @@ impl Published {
 
     /// Creates and starts one run of the workflow; returns its id.
     pub(super) fn start_run(&self, inject_last_failure: Option<bool>) -> Result<String, TestError> {
+        self.start_with_routing(inject_last_failure, None, None)
+    }
+    /// Supply the same per-run policy a user can set at launch.
+    pub(super) fn start_with_routing(
+        &self,
+        inject_last_failure: Option<bool>,
+        allow_agent_switch: Option<bool>,
+        preferred_agent: Option<String>,
+    ) -> Result<String, TestError> {
         let run = self
             .runs
             .create(CreateWorkflowRunRequest {
@@ -113,6 +122,8 @@ impl Published {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch,
+                preferred_agent,
                 inject_last_failure,
             })?
             .run;
@@ -308,6 +319,11 @@ fn a_failed_session_is_retried_automatically_and_the_run_succeeds() -> TestResul
         // Exactly the one planned prompt failure happened; the retry's prompt went through.
         assert_eq!(prompt_failures(package_root), "[fail-times:1]\n");
         let payload = worker_payload(&detail)?;
+        assert_eq!(payload["executorRoute"]["reason"], json!("retry"));
+        assert_eq!(
+            payload["effectiveExecutor"]["modelId"],
+            json!("anthropic/claude-sonnet-4")
+        );
         assert_eq!(
             (
                 &payload["auto_retry"],

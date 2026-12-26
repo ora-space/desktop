@@ -230,7 +230,7 @@ impl FakeAcpAgent {
                 session_capabilities = with_cap;
             }
             let capabilities = AgentCapabilities::new()
-                .load_session(true)
+                .load_session(!Path::new("disable_load").exists())
                 .mcp_capabilities(
                     McpCapabilities::new().http(!Path::new("disable_http_mcp").exists()),
                 )
@@ -364,6 +364,9 @@ impl FakeAcpAgent {
             return success(DeleteSessionResponse::new());
         }
         if method == AGENT_METHOD_NAMES.session_set_config_option {
+            if Path::new("reject_model_selection").exists() {
+                return Err(AcpError::invalid_params(method, "model denied"));
+            }
             let request: SetSessionConfigOptionRequest = parse_params(method, params)?;
             let session_id = request.session_id.to_string();
             let model = request
@@ -604,6 +607,9 @@ pub(super) fn models() -> Vec<AgentModel> {
 
 /// Builds the ACP model selector with the current session value highlighted.
 fn config_options(current_model: &str) -> Vec<SessionConfigOption> {
+    if std::path::Path::new("no_session_models").exists() {
+        return Vec::new();
+    }
     let choices = models()
         .into_iter()
         .map(|model| SessionConfigSelectOption::new(model.id, model.display_name))

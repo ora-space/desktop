@@ -1,3 +1,5 @@
+import { followsRunner } from "../../state/data/workflow-executor";
+import { appI18n } from "../../i18n/i18n-instance";
 import {
   resolveWorkflowAgentRetryPolicy,
   workflowAgentRetryApplies,
@@ -22,6 +24,8 @@ export function formatAgentExecutorLabel(
   agents: readonly AgentEntry[],
 ): string {
   if (!executor) return "—";
+  if (followsRunner(executor))
+    return appI18n.t("settings.workflow.automaticModel");
   // Runtime snapshots may predate the current executor contract, so each identity
   // component degrades to an em dash instead of rendering the string "undefined".
   const cliLabel =
@@ -42,6 +46,7 @@ export function formatAgentExecutorLabel(
 export function resolveTheaterActDetail(
   data: WorkflowNodeData,
   agents: readonly AgentEntry[],
+  effective?: WorkflowAgentConfig["executor"],
 ): string | undefined {
   for (const candidate of [data.tool, data.condition]) {
     const trimmed =
@@ -51,7 +56,10 @@ export function resolveTheaterActDetail(
     }
   }
   if (data.agentConfig != null) {
-    return formatAgentExecutorLabel(data.agentConfig.executor, agents);
+    return formatAgentExecutorLabel(
+      effective ?? data.agentConfig.executor,
+      agents,
+    );
   }
   return undefined;
 }

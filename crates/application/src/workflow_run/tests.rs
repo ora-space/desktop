@@ -348,6 +348,8 @@ fn creates_run_directly_in_workspace() {
             snapshot_id: None,
             kickoff_input: Some("Inspect".to_string()),
             name: Some("Manual review".to_string()),
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })
         .unwrap();
@@ -425,6 +427,8 @@ fn create_workflow_run_rejects_published_snapshot_with_unbound_named_output() {
             snapshot_id: None,
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })
         .unwrap_err();
