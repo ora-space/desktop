@@ -56,10 +56,18 @@ import { type AgentEntry } from "../../state/hooks/use-agent-catalog";
 import { AgentExecutionFields } from "./workflow-agent-execution-fields";
 import type { WorkflowAgentCliStatus } from "../../state/hooks/use-workflow-agent-models";
 import {
-  InspectorField,
   WorkflowNodeDetailsHeader,
   WorkflowNodeDetailsLayout,
 } from "./workflow-node-details";
+import {
+  InspectorField,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WORKFLOW_SWITCH_CLASS,
+  WorkflowAddItemButton,
+  WorkflowCollapsibleSection,
+  WorkflowFailureRouteSwitch,
+  WorkflowNodeSection,
+} from "./workflow-form-fields";
 import { WorkflowVariableDisplay } from "./workflow-variable-display";
 import { WorkflowVariableSelectGroups } from "./workflow-variable-list";
 import {
@@ -137,22 +145,22 @@ function WorkflowInspectorEmpty() {
   const { t } = useTranslation();
   return (
     <aside className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden border-l border-border bg-background">
-      <div className="border-b border-border px-4 py-3">
-        <h3 className="text-xs font-semibold">
+      <div className="border-b border-border/80 px-4 py-3.5">
+        <h3 className="text-[13px] font-semibold text-foreground">
           {t("settings.workflow.configuration")}
         </h3>
-        <p className="mt-1 text-[11px] text-muted-foreground">
+        <p className={`mt-1 ${WORKFLOW_FIELD_HELPER_CLASS}`}>
           {t("settings.workflow.selectNodeHint")}
         </p>
       </div>
       <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-        <span className="mb-3 flex size-10 items-center justify-center rounded-xl bg-muted">
+        <span className="mb-3 flex size-10 items-center justify-center rounded-[var(--wf-radius-card)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]">
           <IconSettings className="size-5 text-muted-foreground" />
         </span>
-        <p className="text-xs font-medium">
+        <p className="text-[13px] font-medium text-foreground">
           {t("settings.workflow.noSelection")}
         </p>
-        <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
+        <p className={`mt-1 max-w-56 ${WORKFLOW_FIELD_HELPER_CLASS}`}>
           {t("settings.workflow.noSelectionHint")}
         </p>
       </div>
@@ -246,25 +254,6 @@ function WorkflowNodeInspector({
       data-workflow-inspector=""
       className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden border-l border-border bg-background"
     >
-      {(node.data.kind === "agent" || node.data.kind === "script") && (
-        <label className="flex shrink-0 items-center gap-2 border-b px-4 py-2 text-xs">
-          <Switch
-            size="sm"
-            aria-label={t("settings.workflow.field.failureRoute")}
-            checked={node.data.failureStrategy === "failBranch"}
-            onCheckedChange={(enabled) =>
-              onUpdate({
-                ...node,
-                data: {
-                  ...node.data,
-                  failureStrategy: enabled ? "failBranch" : undefined,
-                },
-              })
-            }
-          />
-          {t("settings.workflow.field.failureRoute")}
-        </label>
-      )}
       {usesFlatLayout ? (
         <>
           <WorkflowNodeDetailsHeader
@@ -273,11 +262,21 @@ function WorkflowNodeInspector({
             onUpdate={onUpdate}
             onClose={onClose}
           />
-          <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-4">
+          <div className="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-4 py-4">
             {nodeType.configFields.includes("agent") && agentConfig != null && (
               <AgentConfigurationFields
                 key={node.id}
                 config={agentConfig}
+                failureRoute={node.data.failureStrategy === "failBranch"}
+                onFailureRouteChange={(enabled) =>
+                  onUpdate({
+                    ...node,
+                    data: {
+                      ...node.data,
+                      failureStrategy: enabled ? "failBranch" : undefined,
+                    },
+                  })
+                }
                 capabilities={capabilities}
                 mcpCatalog={mcpCatalog}
                 modelsLoading={agentModelsLoading}
@@ -308,7 +307,7 @@ function WorkflowNodeInspector({
                 label={t("settings.workflow.field.outputBindings")}
                 htmlFor="workflow-output-bindings"
               >
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {outputBindings.map((binding, bindingIndex) => {
                     const selectorInvalid =
                       (binding.name?.trim() ?? "") !== "" &&
@@ -320,7 +319,7 @@ function WorkflowNodeInspector({
                         className="flex items-start gap-1.5"
                         key={bindingIndex}
                       >
-                        <div className="min-w-0 flex-1 space-y-1.5 rounded-lg bg-muted/70 p-2">
+                        <div className="min-w-0 flex-1 space-y-2 rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-2.5">
                           <Input
                             value={binding.name}
                             aria-label={t(
@@ -388,7 +387,7 @@ function WorkflowNodeInspector({
                             <SelectContent
                               alignItemWithTrigger={false}
                               align="start"
-                              className="w-70 min-w-70 max-w-70"
+                              className="w-[min(18rem,calc(100vw-2rem))] min-w-0"
                             >
                               <WorkflowVariableSelectGroups
                                 variables={variableCatalog}
@@ -424,11 +423,7 @@ function WorkflowNodeInspector({
                       </div>
                     );
                   })}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="w-full justify-start"
+                  <WorkflowAddItemButton
                     onClick={() =>
                       updateOutputBindings([
                         ...outputBindings,
@@ -439,9 +434,9 @@ function WorkflowNodeInspector({
                       ])
                     }
                   >
-                    <IconPlus />
+                    <IconPlus className="size-3.5" />
                     {t("settings.workflow.field.outputBindingAdd")}
-                  </Button>
+                  </WorkflowAddItemButton>
                 </div>
               </InspectorField>
             )}
@@ -462,14 +457,15 @@ function WorkflowNodeInspector({
           workspaces={workspaces}
         />
       )}
-      <div className="border-t border-border p-3">
+      <div className="shrink-0 border-t border-border/80 px-4 py-3">
         <Button
           variant="ghost"
-          className="w-full justify-start text-destructive hover:bg-destructive/10 hover:text-destructive"
+          size="sm"
+          className="h-8 w-full justify-start gap-2 rounded-[var(--wf-radius-control)] text-[12.5px] text-destructive hover:bg-destructive/10 hover:text-destructive"
           onClick={() => onDelete(node.id)}
           disabled={node.data.kind === "start"}
         >
-          <IconTrash />
+          <IconTrash className="size-3.5" />
           {t("settings.workflow.deleteNode")}
         </Button>
       </div>
@@ -480,6 +476,8 @@ function WorkflowNodeInspector({
 /** Edits optional structured parsing without changing the node's persisted raw output. */
 function AgentConfigurationFields({
   config: rawConfig,
+  failureRoute,
+  onFailureRouteChange,
   capabilities,
   mcpCatalog,
   modelsLoading,
@@ -498,6 +496,8 @@ function AgentConfigurationFields({
   onChange,
 }: {
   config: WorkflowAgentConfig;
+  failureRoute: boolean;
+  onFailureRouteChange: (enabled: boolean) => void;
   capabilities: WorkflowCapabilities;
   mcpCatalog?: WorkflowMcpCatalogStatus;
   modelsLoading: boolean;
@@ -593,258 +593,317 @@ function AgentConfigurationFields({
     });
   }
 
+  const enabledMcpCount = config.mcps.filter((mcp) => mcp.enabled).length;
+  const capabilitiesSummary = [
+    enabledSkillCount > 0 ? `${enabledSkillCount} Skill` : null,
+    enabledMcpCount > 0 ? `${enabledMcpCount} MCP` : null,
+  ]
+    .filter((entry): entry is string => entry !== null)
+    .join(" · ");
+  const interactionSummary = [
+    config.interactive === true
+      ? t("settings.workflow.field.interactive")
+      : null,
+    config.handoff === true ? t("settings.workflow.handoff.toggle") : null,
+    structuredContract !== null
+      ? t("settings.workflow.field.structuredOutput")
+      : null,
+  ]
+    .filter((entry): entry is string => entry !== null)
+    .join(" · ");
+  const retryEnabled =
+    workflowAgentRetryApplies(config) && config.retry?.enabled !== false;
+  const reliabilitySummary = [
+    failureRoute ? t("settings.workflow.failurePort") : null,
+    retryEnabled ? t("settings.workflow.field.retry") : null,
+  ]
+    .filter((entry): entry is string => entry !== null)
+    .join(" · ");
+
   return (
     <>
-      <AgentExecutionFields
-        allowAutomatic
-        {...{
-          config,
-          capabilities,
-          modelsLoading,
-          modelsError,
-          onRetryModels,
-          agents,
-          modelsByCli,
-          cliStatus,
-          variableCatalog,
-        }}
-        onChange={(patch) => onChange({ ...config, ...patch })}
-      />
-      <InspectorField
-        label={t("settings.workflow.field.role")}
-        htmlFor="workflow-agent-role"
-      >
-        <Popover open={rolePickerOpen} onOpenChange={setRolePickerOpen}>
-          <PopoverTrigger
-            render={
-              <Button
-                id="workflow-agent-role"
-                type="button"
-                variant="outline"
-                className="h-9 w-full min-w-0 shrink justify-between overflow-hidden px-3 font-normal"
-                disabled={catalogsLoading && selectableRoles.length === 0}
-                aria-label={t("settings.workflow.field.role")}
-              />
-            }
-          >
-            <span className="flex w-full min-w-0 items-center justify-between gap-2">
-              <span className="min-w-0 flex-1 truncate text-left">
-                {selectedRole.label}
+      <WorkflowNodeSection title={t("settings.workflow.section.core")}>
+        <AgentExecutionFields
+          allowAutomatic
+          {...{
+            config,
+            capabilities,
+            modelsLoading,
+            modelsError,
+            onRetryModels,
+            agents,
+            modelsByCli,
+            cliStatus,
+            variableCatalog,
+          }}
+          onChange={(patch) => onChange({ ...config, ...patch })}
+        />
+        <InspectorField
+          label={t("settings.workflow.field.role")}
+          htmlFor="workflow-agent-role"
+        >
+          <Popover open={rolePickerOpen} onOpenChange={setRolePickerOpen}>
+            <PopoverTrigger
+              render={
+                <Button
+                  id="workflow-agent-role"
+                  type="button"
+                  variant="outline"
+                  className="h-8 w-full min-w-0 shrink justify-between overflow-hidden rounded-[var(--wf-radius-control)] border-foreground/18 bg-background px-2.5 text-[13px] font-normal hover:border-foreground/30 hover:bg-background dark:border-white/15 dark:bg-input/30 dark:hover:border-white/28 dark:hover:bg-input/45"
+                  disabled={catalogsLoading && selectableRoles.length === 0}
+                  aria-label={t("settings.workflow.field.role")}
+                />
+              }
+            >
+              <span className="flex w-full min-w-0 items-center justify-between gap-2">
+                <span className="min-w-0 flex-1 truncate text-left">
+                  {selectedRole.label}
+                </span>
+                <IconChevronDown
+                  data-testid="workflow-agent-role-chevron"
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
               </span>
-              <IconChevronDown
-                data-testid="workflow-agent-role-chevron"
-                className="size-3.5 shrink-0 opacity-50"
-              />
-            </span>
-          </PopoverTrigger>
-          <PopoverContent align="start" className="w-80 p-0">
-            <Command>
-              <CommandInput
-                aria-label={t("settings.workflow.searchAvailableRoles")}
-                placeholder={t("settings.workflow.searchAvailableRoles")}
-                className="text-sm"
-              />
-              <CommandList className="max-h-60">
-                <CommandEmpty className="py-6 text-center text-xs">
-                  <div className="space-y-2">
-                    <p>
-                      {catalogsLoading
-                        ? t("settings.roles.loading")
-                        : t("settings.workflow.noAvailableRoles")}
-                    </p>
-                    {catalogsError && onRetryCatalogs !== undefined && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        onClick={onRetryCatalogs}
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              className="w-[min(18rem,calc(100vw-2rem))] rounded-[10px] p-0"
+            >
+              <Command>
+                <CommandInput
+                  aria-label={t("settings.workflow.searchAvailableRoles")}
+                  placeholder={t("settings.workflow.searchAvailableRoles")}
+                  className="text-[13px]"
+                />
+                <CommandList className="max-h-60">
+                  <CommandEmpty className="py-6 text-center text-[12px]">
+                    <div className="space-y-2">
+                      <p>
+                        {catalogsLoading
+                          ? t("settings.roles.loading")
+                          : t("settings.workflow.noAvailableRoles")}
+                      </p>
+                      {catalogsError && onRetryCatalogs !== undefined && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={onRetryCatalogs}
+                        >
+                          {t("common.retry")}
+                        </Button>
+                      )}
+                    </div>
+                  </CommandEmpty>
+                  <CommandGroup>
+                    {selectableRoles.map((role) => (
+                      <CommandItem
+                        key={role.value}
+                        value={`${role.label} ${role.value}`}
+                        data-checked={
+                          role.value === config.roleId ? "true" : undefined
+                        }
+                        className="min-h-[30px] rounded-[6px] px-2.5 py-1.5 text-[12.5px]"
+                        onSelect={() => {
+                          onChange({ ...config, roleId: role.value });
+                          setRolePickerOpen(false);
+                        }}
                       >
-                        {t("common.retry")}
-                      </Button>
-                    )}
-                  </div>
-                </CommandEmpty>
-                <CommandGroup>
-                  {selectableRoles.map((role) => (
-                    <CommandItem
-                      key={role.value}
-                      value={`${role.label} ${role.value}`}
-                      onSelect={() => {
-                        onChange({ ...config, roleId: role.value });
-                        setRolePickerOpen(false);
-                      }}
-                    >
-                      {role.label}
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              </CommandList>
-            </Command>
-          </PopoverContent>
-        </Popover>
-      </InspectorField>
-      <fieldset className="min-w-0 space-y-2">
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <legend className="min-w-0 text-[11px] font-medium">
-            {t("settings.workflow.field.skills")}
-          </legend>
-          <div className="flex shrink-0 items-center gap-1">
-            <span className="whitespace-nowrap text-[10px] text-muted-foreground">
-              {t("settings.workflow.enabledSkillCount", {
-                enabled: enabledSkillCount,
-                total: config.skills.length,
-              })}
-            </span>
-            <Popover open={skillPickerOpen} onOpenChange={setSkillPickerOpen}>
-              <PopoverTrigger
-                render={
+                        <span className="min-w-0 flex-1 truncate">
+                          {role.label}
+                        </span>
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                </CommandList>
+              </Command>
+            </PopoverContent>
+          </Popover>
+        </InspectorField>
+      </WorkflowNodeSection>
+
+      <WorkflowCollapsibleSection
+        title={t("settings.workflow.section.capabilities")}
+        summary={capabilitiesSummary}
+        defaultOpen
+      >
+        <fieldset className="min-w-0 space-y-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <legend className="min-w-0 text-[12.5px] font-medium text-foreground/90">
+              {t("settings.workflow.field.skills")}
+            </legend>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="whitespace-nowrap text-[11px] tabular-nums text-muted-foreground">
+                {t("settings.workflow.enabledSkillCount", {
+                  enabled: enabledSkillCount,
+                  total: config.skills.length,
+                })}
+              </span>
+              <Popover open={skillPickerOpen} onOpenChange={setSkillPickerOpen}>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      id="workflow-add-skill"
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      disabled={
+                        catalogsLoading && capabilities.skills.length === 0
+                      }
+                      aria-label={t("settings.workflow.addSkill")}
+                    />
+                  }
+                >
+                  <IconPlus className="size-3.5" />
+                </PopoverTrigger>
+                <PopoverContent
+                  align="end"
+                  className="w-[min(18rem,calc(100vw-2rem))] rounded-[10px] p-0"
+                >
+                  <Command>
+                    <CommandInput
+                      aria-label={t("settings.workflow.searchAvailableSkills")}
+                      placeholder={t("settings.workflow.searchAvailableSkills")}
+                      className="text-[13px]"
+                    />
+                    <CommandList className="max-h-60">
+                      <CommandEmpty className="py-6 text-center text-[12px]">
+                        <div className="space-y-2">
+                          <p>
+                            {catalogsLoading
+                              ? t("settings.skills.loading")
+                              : t("settings.workflow.noAvailableSkills")}
+                          </p>
+                          {catalogsError && onRetryCatalogs !== undefined && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={onRetryCatalogs}
+                            >
+                              {t("common.retry")}
+                            </Button>
+                          )}
+                        </div>
+                      </CommandEmpty>
+                      <CommandGroup>
+                        {availableSkills.map((skill) => (
+                          <CommandItem
+                            key={skill.value}
+                            // Two lines would read as one run-on name; the label keeps them apart.
+                            aria-label={skill.label}
+                            value={`${skill.label} ${skill.value}`}
+                            className="rounded-[6px] px-2.5 py-1.5"
+                            onSelect={() => addSkill(skill.value)}
+                          >
+                            <WorkflowSkillName skill={skill} />
+                          </CommandItem>
+                        ))}
+                      </CommandGroup>
+                    </CommandList>
+                  </Command>
+                </PopoverContent>
+              </Popover>
+            </div>
+          </div>
+          <p className={WORKFLOW_FIELD_HELPER_CLASS}>
+            {t("settings.workflow.skillRequirementHint")}
+          </p>
+          <div className="min-w-0 divide-y divide-border/60 overflow-hidden rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/45">
+            {conflictingNames.length > 0 && (
+              <p
+                role="status"
+                className="bg-amber-500/10 px-3 py-2 text-[11.5px] leading-[1.45] text-amber-800 dark:text-amber-300"
+              >
+                {t("settings.workflow.skillInvocationConflict", {
+                  names: conflictingNames.join(", "),
+                })}
+              </p>
+            )}
+            {config.skills.map((configuredSkill) => {
+              const skill = capabilities.resolveSkill?.(
+                configuredSkill.skillId,
+              ) ??
+                capabilities.skills.find(
+                  (candidate) => candidate.value === configuredSkill.skillId,
+                ) ?? {
+                  value: configuredSkill.skillId,
+                  label: configuredSkill.skillId,
+                };
+              return (
+                <div
+                  key={configuredSkill.skillId}
+                  className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-3 py-2"
+                >
+                  <WorkflowSkillName skill={skill} />
+                  <Switch
+                    size="sm"
+                    className={WORKFLOW_SWITCH_CLASS}
+                    checked={configuredSkill.enabled}
+                    aria-label={t("settings.workflow.toggleSkill", {
+                      name: skill.label,
+                    })}
+                    onCheckedChange={(enabled) =>
+                      setSkillEnabled(configuredSkill.skillId, enabled)
+                    }
+                  />
                   <Button
-                    id="workflow-add-skill"
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    disabled={
-                      catalogsLoading && capabilities.skills.length === 0
-                    }
-                    aria-label={t("settings.workflow.addSkill")}
-                  />
-                }
-              >
-                <IconPlus />
-              </PopoverTrigger>
-              <PopoverContent align="end" className="w-72 p-0">
-                <Command>
-                  <CommandInput
-                    aria-label={t("settings.workflow.searchAvailableSkills")}
-                    placeholder={t("settings.workflow.searchAvailableSkills")}
-                    className="text-sm"
-                  />
-                  <CommandList className="max-h-60">
-                    <CommandEmpty className="py-6 text-center text-xs">
-                      <div className="space-y-2">
-                        <p>
-                          {catalogsLoading
-                            ? t("settings.skills.loading")
-                            : t("settings.workflow.noAvailableSkills")}
-                        </p>
-                        {catalogsError && onRetryCatalogs !== undefined && (
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            onClick={onRetryCatalogs}
-                          >
-                            {t("common.retry")}
-                          </Button>
-                        )}
-                      </div>
-                    </CommandEmpty>
-                    <CommandGroup>
-                      {availableSkills.map((skill) => (
-                        <CommandItem
-                          key={skill.value}
-                          // Two lines would read as one run-on name; the label keeps them apart.
-                          aria-label={skill.label}
-                          value={`${skill.label} ${skill.value}`}
-                          onSelect={() => addSkill(skill.value)}
-                        >
-                          <WorkflowSkillName skill={skill} />
-                        </CommandItem>
-                      ))}
-                    </CommandGroup>
-                  </CommandList>
-                </Command>
-              </PopoverContent>
-            </Popover>
+                    className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                    aria-label={t("settings.workflow.removeSkill", {
+                      name: skill.label,
+                    })}
+                    onClick={() => removeSkill(configuredSkill.skillId)}
+                  >
+                    <IconTrash className="size-3.5" />
+                  </Button>
+                  {skillReplacement !== undefined && (
+                    <WorkflowSkillNodeReplacement
+                      reference={configuredSkill.skillId}
+                      actions={skillReplacement}
+                    />
+                  )}
+                </div>
+              );
+            })}
+            {config.skills.length === 0 && (
+              <p className="px-3 py-3 text-[12px] text-muted-foreground">
+                {t("settings.workflow.noConfiguredSkills")}
+              </p>
+            )}
           </div>
-        </div>
-        <p className="text-[10px] leading-relaxed text-muted-foreground">
-          {t("settings.workflow.skillRequirementHint")}
-        </p>
-        <div className="min-w-0 divide-y overflow-hidden rounded-md border border-border">
-          {conflictingNames.length > 0 && (
-            <p
-              role="status"
-              className="text-xs text-amber-700 dark:text-amber-400"
-            >
-              {t("settings.workflow.skillInvocationConflict", {
-                names: conflictingNames.join(", "),
-              })}
-            </p>
-          )}
-          {config.skills.map((configuredSkill) => {
-            const skill = capabilities.resolveSkill?.(
-              configuredSkill.skillId,
-            ) ??
-              capabilities.skills.find(
-                (candidate) => candidate.value === configuredSkill.skillId,
-              ) ?? {
-                value: configuredSkill.skillId,
-                label: configuredSkill.skillId,
-              };
-            return (
-              <div
-                key={configuredSkill.skillId}
-                className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-2.5 py-2"
-              >
-                <WorkflowSkillName skill={skill} />
-                <Switch
-                  size="sm"
-                  className="shrink-0 data-checked:bg-blue-600 hover:data-checked:bg-blue-700"
-                  checked={configuredSkill.enabled}
-                  aria-label={t("settings.workflow.toggleSkill", {
-                    name: skill.label,
-                  })}
-                  onCheckedChange={(enabled) =>
-                    setSkillEnabled(configuredSkill.skillId, enabled)
-                  }
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                  aria-label={t("settings.workflow.removeSkill", {
-                    name: skill.label,
-                  })}
-                  onClick={() => removeSkill(configuredSkill.skillId)}
-                >
-                  <IconTrash />
-                </Button>
-                {skillReplacement !== undefined && (
-                  <WorkflowSkillNodeReplacement
-                    reference={configuredSkill.skillId}
-                    actions={skillReplacement}
-                  />
-                )}
-              </div>
-            );
-          })}
-          {config.skills.length === 0 && (
-            <p className="px-2.5 py-3 text-xs text-muted-foreground">
-              {t("settings.workflow.noConfiguredSkills")}
-            </p>
-          )}
-        </div>
-      </fieldset>
-      <WorkflowMcpFields
-        config={config}
-        choices={capabilities.mcps ?? []}
-        catalog={mcpCatalog}
-        onChange={onChange}
-      />
-      <InspectorField
-        label={t("settings.workflow.field.interactive")}
-        htmlFor="workflow-agent-interactive"
+        </fieldset>
+        <WorkflowMcpFields
+          config={config}
+          choices={capabilities.mcps ?? []}
+          catalog={mcpCatalog}
+          onChange={onChange}
+        />
+      </WorkflowCollapsibleSection>
+
+      <WorkflowCollapsibleSection
+        title={t("settings.workflow.section.interactionAndOutput")}
+        summary={interactionSummary}
+        defaultOpen
       >
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-xs text-muted-foreground">
-              {t("settings.workflow.field.interactiveDescription")}
-            </p>
+        <div className="min-w-0 space-y-2">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <Label
+                htmlFor="workflow-agent-interactive"
+                className="text-[12.5px] font-medium text-foreground/90"
+              >
+                {t("settings.workflow.field.interactive")}
+              </Label>
+              <p className={WORKFLOW_FIELD_HELPER_CLASS}>
+                {t("settings.workflow.field.interactiveDescription")}
+              </p>
+            </div>
             <Switch
               id="workflow-agent-interactive"
-              className="shrink-0 data-checked:bg-blue-600 hover:data-checked:bg-blue-700"
+              className={WORKFLOW_SWITCH_CLASS}
               checked={config.interactive ?? false}
               onCheckedChange={(interactive) => {
                 const next: WorkflowAgentConfig = {
@@ -878,93 +937,104 @@ function AgentConfigurationFields({
             />
           </div>
           {failureBlockUnavailable && config.interactive === true && (
-            <p
-              role="status"
-              className="text-[11px] leading-relaxed text-muted-foreground"
-            >
+            <p role="status" className={WORKFLOW_FIELD_HELPER_CLASS}>
               {t("settings.workflow.field.scopedInteractiveNotice")}
             </p>
           )}
         </div>
-      </InspectorField>
-      <WorkflowAgentFailureBlockField
-        config={config}
-        inContainer={failureBlockUnavailable}
-        onChange={onChange}
-      />
-      <WorkflowAgentHandoffField
-        config={config}
-        inContainer={failureBlockUnavailable}
-        onChange={onChange}
-      />
-      <WorkflowAgentInactivityField config={config} onChange={onChange} />
-      {config.interactive === true && (
-        <WorkflowAgentCompletionField
+        <WorkflowAgentFailureBlockField
           config={config}
           inContainer={failureBlockUnavailable}
           onChange={onChange}
         />
-      )}
-      <div className="min-w-0 space-y-1.5">
-        <div className="flex items-center justify-between gap-3">
-          <Label
-            htmlFor="workflow-agent-output-contract"
-            className="text-[11px]"
-          >
-            {t("settings.workflow.field.structuredOutput")}
-          </Label>
-          <Switch
-            id="workflow-agent-output-contract"
-            checked={structuredContract !== null}
-            onCheckedChange={(enabled) => {
-              if (!enabled) {
-                onChange({
-                  ...config,
-                  outputContract: undefined,
-                });
-                return;
-              }
-              const schema = structuredClone(
-                DEFAULT_WORKFLOW_STRUCTURED_OUTPUT_SCHEMA,
-              );
-              onChange({
-                ...config,
-                outputContract: { type: "structured", schema },
-              });
-            }}
+        <WorkflowAgentHandoffField
+          config={config}
+          inContainer={failureBlockUnavailable}
+          onChange={onChange}
+        />
+        <WorkflowAgentInactivityField config={config} onChange={onChange} />
+        {config.interactive === true && (
+          <WorkflowAgentCompletionField
+            config={config}
+            inContainer={failureBlockUnavailable}
+            onChange={onChange}
           />
-        </div>
-        {structuredContract !== null && (
-          <div className="pt-1">
-            <WorkflowStructuredOutputSummary
-              schema={structuredContract.schema}
-              onConfigure={() => setStructuredOutputDialogOpen(true)}
-            />
-            <WorkflowStructuredOutputDialog
-              open={structuredOutputDialogOpen}
-              schema={structuredContract.schema}
-              onOpenChange={setStructuredOutputDialogOpen}
-              onSave={(schema) =>
+        )}
+        <div className="min-w-0 space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <Label
+              htmlFor="workflow-agent-output-contract"
+              className="text-[12.5px] font-medium text-foreground/90"
+            >
+              {t("settings.workflow.field.structuredOutput")}
+            </Label>
+            <Switch
+              id="workflow-agent-output-contract"
+              className={WORKFLOW_SWITCH_CLASS}
+              checked={structuredContract !== null}
+              onCheckedChange={(enabled) => {
+                if (!enabled) {
+                  onChange({
+                    ...config,
+                    outputContract: undefined,
+                  });
+                  return;
+                }
+                const schema = structuredClone(
+                  DEFAULT_WORKFLOW_STRUCTURED_OUTPUT_SCHEMA,
+                );
                 onChange({
                   ...config,
                   outputContract: { type: "structured", schema },
-                })
-              }
+                });
+              }}
             />
           </div>
+          {structuredContract !== null && (
+            <div className="pt-0.5">
+              <WorkflowStructuredOutputSummary
+                schema={structuredContract.schema}
+                onConfigure={() => setStructuredOutputDialogOpen(true)}
+              />
+              <WorkflowStructuredOutputDialog
+                open={structuredOutputDialogOpen}
+                schema={structuredContract.schema}
+                onOpenChange={setStructuredOutputDialogOpen}
+                onSave={(schema) =>
+                  onChange({
+                    ...config,
+                    outputContract: { type: "structured", schema },
+                  })
+                }
+              />
+            </div>
+          )}
+        </div>
+        {(config.interactive === true || config.completion !== undefined) && (
+          <WorkflowAgentCompletionFields
+            config={config}
+            inContainer={failureBlockUnavailable}
+            onChange={onChange}
+          />
         )}
-      </div>
-      {(config.interactive === true || config.completion !== undefined) && (
-        <WorkflowAgentCompletionFields
-          config={config}
-          inContainer={failureBlockUnavailable}
-          onChange={onChange}
+      </WorkflowCollapsibleSection>
+
+      <WorkflowCollapsibleSection
+        title={t("settings.workflow.section.faultTolerance")}
+        summary={reliabilitySummary}
+        defaultOpen
+      >
+        <WorkflowFailureRouteSwitch
+          id="workflow-agent-failure-route"
+          label={t("settings.workflow.field.failureRoute")}
+          checked={failureRoute}
+          onCheckedChange={onFailureRouteChange}
         />
-      )}
-      {/* Interactive nodes wait for a person instead of rerunning, so the setting would be inert. */}
-      {workflowAgentRetryApplies(config) && (
-        <WorkflowAgentRetryFields config={config} onChange={onChange} />
-      )}
+        {/* Interactive nodes wait for a person instead of rerunning, so the setting would be inert. */}
+        {workflowAgentRetryApplies(config) && (
+          <WorkflowAgentRetryFields config={config} onChange={onChange} />
+        )}
+      </WorkflowCollapsibleSection>
     </>
   );
 }

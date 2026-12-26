@@ -10,6 +10,7 @@ import type {
 } from "@ora/workflow-mock";
 import {
   Button,
+  Checkbox,
   Input,
   Label,
   Select,
@@ -26,6 +27,13 @@ import {
   ScriptDryRunPanel,
   type ScriptDryRunWorkspaceOption,
 } from "./script-dry-run-panel";
+import {
+  InspectorField,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WorkflowAddItemButton,
+  WorkflowFailureRouteSwitch,
+  WorkflowNodeSection,
+} from "./workflow-form-fields";
 
 const SCRIPT_RUNTIMES: { value: WorkflowScriptRuntime; label: string }[] = [
   { value: "python", label: "Python" },
@@ -138,553 +146,594 @@ export function ScriptNodeDetails({
   }
 
   return (
-    <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-4">
+    <>
       {header}
-
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-1.5">
-          <Label htmlFor={`${fieldId}-runtime`} className="text-xs font-medium">
-            {t("settings.workflow.script.runtime")}
-          </Label>
-          <Select
-            value={config.runtime}
-            onValueChange={(value) =>
-              handleRuntimeChange(value as WorkflowScriptRuntime)
-            }
-          >
-            <SelectTrigger id={`${fieldId}-runtime`} className="h-8 text-xs">
-              <SelectValue>
-                {
-                  SCRIPT_RUNTIMES.find((item) => item.value === config.runtime)
-                    ?.label
-                }
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {SCRIPT_RUNTIMES.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor={`${fieldId}-source`} className="text-xs font-medium">
-            {t("settings.workflow.script.sourceKind")}
-          </Label>
-          <Select
-            value={config.source.kind}
-            onValueChange={(kind) => {
-              if (kind === "workspaceFile") {
-                patchConfig({
-                  ...config,
-                  source: { kind: "workspaceFile", path: "", args: [] },
-                });
-              } else {
-                patchConfig({
-                  ...config,
-                  source: {
-                    kind: "inline",
-                    code: DEFAULT_SNIPPETS[config.runtime],
-                  },
-                });
-              }
-            }}
-          >
-            <SelectTrigger id={`${fieldId}-source`} className="h-8 text-xs">
-              <SelectValue>
-                {t(
-                  config.source.kind === "inline"
-                    ? "settings.workflow.script.sourceInline"
-                    : "settings.workflow.script.sourceWorkspaceFile",
-                )}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="inline">
-                {t("settings.workflow.script.sourceInline")}
-              </SelectItem>
-              <SelectItem value="workspaceFile">
-                {t("settings.workflow.script.sourceWorkspaceFile")}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-
-      {config.runtime === "bash" && (
-        <p className="text-xs text-muted-foreground">
-          {t("settings.workflow.script.bashHostHint")}
-        </p>
-      )}
-      {config.source.kind === "inline" ? (
-        <div className="space-y-1.5">
-          <Label htmlFor={`${fieldId}-code`} className="text-xs font-medium">
-            {t("settings.workflow.script.code")}
-          </Label>
-          <Textarea
-            id={`${fieldId}-code`}
-            value={config.source.code}
-            onChange={(event) =>
-              patchConfig({
-                ...config,
-                source: { kind: "inline", code: event.target.value },
-              })
-            }
-            rows={10}
-            spellCheck={false}
-            className="font-mono text-xs leading-5"
-          />
-        </div>
-      ) : (
-        <div className="space-y-2">
-          <div className="space-y-1.5">
-            <Label htmlFor={`${fieldId}-path`} className="text-xs font-medium">
-              {t("settings.workflow.script.filePath")}
-            </Label>
-            <Input
-              id={`${fieldId}-path`}
-              value={config.source.path}
-              placeholder="scripts/transform.py"
-              onChange={(event) =>
-                patchConfig({
-                  ...config,
-                  source: {
-                    kind: "workspaceFile",
-                    path: event.target.value,
-                    args:
-                      config.source.kind === "workspaceFile"
-                        ? (config.source.args ?? [])
-                        : [],
-                  },
-                })
-              }
-              className="h-8 font-mono text-xs"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor={`${fieldId}-args`} className="text-xs font-medium">
-              {t("settings.workflow.script.fileArgs")}
-            </Label>
-            <Input
-              id={`${fieldId}-args`}
-              value={displayedArgs}
-              placeholder="--strict --format json"
-              onChange={(event) => {
-                const raw = event.target.value;
-                const trimmed = raw.trim();
-                const args = trimmed === "" ? [] : trimmed.split(/\s+/);
-                const nextPersisted = args.join(" ");
-                setArgsDraft({
-                  key: `${node.id}:${nextPersisted}`,
-                  value: raw,
-                });
-                patchConfig({
-                  ...config,
-                  source: {
-                    kind: "workspaceFile",
-                    path:
-                      config.source.kind === "workspaceFile"
-                        ? config.source.path
-                        : "",
-                    args,
-                  },
-                });
-              }}
-              onBlur={() => setArgsDraft(null)}
-              className="h-8 font-mono text-xs"
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Input variable mappings */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <Label className="text-xs font-medium">
-            {t("settings.workflow.script.inputs")}
-          </Label>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-6 px-2 text-xs"
-            onClick={() =>
-              patchConfig({
-                ...config,
-                inputs: [
-                  ...config.inputs,
-                  {
-                    name: `arg_${config.inputs.length + 1}`,
-                    variableSelector: [],
-                  },
-                ],
-              })
-            }
-          >
-            <IconPlus className="mr-1 size-3.5" />
-            {t("settings.workflow.script.addInput")}
-          </Button>
-        </div>
-        {config.inputs.map((binding, index) => (
-          <div key={index} className="flex items-center gap-1.5">
-            <Input
-              value={binding.name}
-              placeholder="name"
-              onChange={(event) => {
-                const nextInputs = config.inputs.map((item, idx) =>
-                  idx === index ? { ...item, name: event.target.value } : item,
-                );
-                patchConfig({ ...config, inputs: nextInputs });
-              }}
-              className="h-8 w-28 font-mono text-xs"
-            />
-            <Select
-              value={selectorToText(binding.variableSelector)}
-              onValueChange={(value) => {
-                if (value == null) return;
-                const nextInputs = config.inputs.map((item, idx) =>
-                  idx === index
-                    ? { ...item, variableSelector: textToSelector(value) }
-                    : item,
-                );
-                patchConfig({ ...config, inputs: nextInputs });
-              }}
-            >
-              <SelectTrigger className="h-8 flex-1 text-xs">
-                <SelectValue
-                  placeholder={t("settings.workflow.script.selectVariable")}
-                />
-              </SelectTrigger>
-              <SelectContent>
-                <WorkflowVariableSelectGroups
-                  variables={variableCatalog}
-                  globalVariablesLabel={t("settings.workflow.globalVariables")}
-                />
-              </SelectContent>
-            </Select>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 shrink-0"
-              aria-label={t("settings.workflow.script.removeItem")}
-              onClick={() =>
-                patchConfig({
-                  ...config,
-                  inputs: config.inputs.filter((_, idx) => idx !== index),
-                })
-              }
-            >
-              <IconTrash className="size-3.5" />
-            </Button>
-          </div>
-        ))}
-      </div>
-
-      {/* Declared JSON output variables */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <Label className="text-xs font-medium">
-            {t("settings.workflow.script.outputs")}
-          </Label>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-6 px-2 text-xs"
-            onClick={() =>
-              patchConfig({
-                ...config,
-                outputs: [
-                  ...config.outputs,
-                  {
-                    name: `out_${config.outputs.length + 1}`,
-                    valueType: "string",
-                  },
-                ],
-              })
-            }
-          >
-            <IconPlus className="mr-1 size-3.5" />
-            {t("settings.workflow.script.addOutput")}
-          </Button>
-        </div>
-        {config.outputs.map((field, index) => (
-          <div key={index} className="flex items-center gap-1.5">
-            <Input
-              value={field.name}
-              placeholder="field"
-              onChange={(event) => {
-                const nextOutputs = config.outputs.map((item, idx) =>
-                  idx === index ? { ...item, name: event.target.value } : item,
-                );
-                patchConfig({ ...config, outputs: nextOutputs });
-              }}
-              className="h-8 flex-1 font-mono text-xs"
-            />
-            <Select
-              value={field.valueType}
-              onValueChange={(value) => {
-                const nextOutputs = config.outputs.map((item, idx) =>
-                  idx === index
-                    ? { ...item, valueType: value as WorkflowVariableValueType }
-                    : item,
-                );
-                patchConfig({ ...config, outputs: nextOutputs });
-              }}
-            >
-              <SelectTrigger className="h-8 w-32 text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {SCRIPT_OUTPUT_TYPES.map((valueType) => (
-                  <SelectItem key={valueType} value={valueType}>
-                    {valueType}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 shrink-0"
-              aria-label={t("settings.workflow.script.removeItem")}
-              onClick={() =>
-                patchConfig({
-                  ...config,
-                  outputs: config.outputs.filter((_, idx) => idx !== index),
-                })
-              }
-            >
-              <IconTrash className="size-3.5" />
-            </Button>
-          </div>
-        ))}
-      </div>
-
-      <fieldset className="space-y-2">
-        <legend className="text-xs font-medium">
-          {t("settings.workflow.script.env")}
-        </legend>
-        {workflowOrigin !== "local" && (
-          <p className="text-xs text-muted-foreground">
-            {t("settings.workflow.script.externalEnvNotice")}
-          </p>
-        )}
-        {Object.entries(env).map(([key, value]) => (
-          <div key={key} className="flex items-center gap-1.5">
-            <Input
-              aria-label={t("settings.workflow.script.envName")}
-              defaultValue={key}
-              onBlur={(event) => {
-                const nextKey = event.currentTarget.value;
-                if (nextKey === key) {
-                  event.currentTarget.value = key;
-                  return;
-                }
-                if (
-                  !nextKey ||
-                  nextKey.includes("=") ||
-                  nextKey.includes("\0") ||
-                  Object.hasOwn(env, nextKey)
-                ) {
-                  event.currentTarget.value = key;
-                  return;
-                }
-                patchConfig({
-                  ...config,
-                  env: Object.fromEntries(
-                    Object.entries(env).map(([name, entry]) => [
-                      name === key ? nextKey : name,
-                      entry,
-                    ]),
-                  ),
-                });
-              }}
-              className="h-8 w-28 font-mono text-xs"
-            />
-            <Input
-              aria-label={t("settings.workflow.script.envValue", { key })}
-              value={value}
-              onChange={(event) =>
-                patchConfig({
-                  ...config,
-                  env: { ...env, [key]: event.target.value },
-                })
-              }
-              className="h-8 flex-1 font-mono text-xs"
-            />
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 shrink-0"
-              aria-label={t("settings.workflow.script.removeEnv", { key })}
-              onClick={() => {
-                const remaining = { ...env };
-                delete remaining[key];
-                patchConfig({ ...config, env: remaining });
-              }}
-            >
-              <IconTrash className="size-3.5" />
-            </Button>
-          </div>
-        ))}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-6 px-2 text-xs"
-          onClick={() => {
-            let index = 1;
-            while (Object.hasOwn(env, "ENV_VAR_" + index)) index += 1;
-            patchConfig({
-              ...config,
-              env: { ...env, ["ENV_VAR_" + index]: "" },
-            });
-          }}
+      <div className="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-4 py-4">
+        <WorkflowNodeSection
+          title={t("settings.workflow.section.scriptSource")}
         >
-          <IconPlus className="mr-1 size-3.5" />
-          {t("settings.workflow.script.addEnv")}
-        </Button>
-      </fieldset>
+          <div className="grid grid-cols-2 gap-2.5">
+            <InspectorField
+              label={t("settings.workflow.script.runtime")}
+              htmlFor={`${fieldId}-runtime`}
+            >
+              <Select
+                value={config.runtime}
+                onValueChange={(value) =>
+                  handleRuntimeChange(value as WorkflowScriptRuntime)
+                }
+              >
+                <SelectTrigger id={`${fieldId}-runtime`} className="h-8 w-full">
+                  <SelectValue>
+                    {
+                      SCRIPT_RUNTIMES.find(
+                        (item) => item.value === config.runtime,
+                      )?.label
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {SCRIPT_RUNTIMES.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </InspectorField>
 
-      {/* Timeout & Working directory */}
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-1.5">
-          <Label className="text-xs font-medium">
-            {t("settings.workflow.script.timeoutMs")}
-          </Label>
-          <Input
-            type="number"
-            min={1000}
-            max={3600000}
-            step={1000}
-            value={displayedTimeout}
-            onChange={(event) => {
-              const raw = event.target.value;
-              const parsed = Number(raw);
-              if (
-                Number.isFinite(parsed) &&
-                parsed >= 1000 &&
-                parsed <= 3_600_000
-              ) {
-                const rounded = Math.round(parsed);
-                setTimeoutDraft({ key: `${node.id}:${rounded}`, value: raw });
-                patchConfig({ ...config, timeoutMs: rounded });
-              } else {
-                setTimeoutDraft({ key: timeoutDraftKey, value: raw });
-              }
-            }}
-            onBlur={() => {
-              const parsed = Number(displayedTimeout);
-              const clamped = Number.isFinite(parsed)
-                ? Math.max(1000, Math.min(3_600_000, Math.round(parsed)))
-                : 60_000;
-              setTimeoutDraft(null);
-              if (clamped !== config.timeoutMs) {
-                patchConfig({ ...config, timeoutMs: clamped });
-              }
-            }}
-            className="h-8 text-xs"
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label className="text-xs font-medium">
-            {t("settings.workflow.script.workingDir")}
-          </Label>
-          <Input
-            value={config.workingDir ?? ""}
-            placeholder="."
-            onChange={(event) =>
-              patchConfig({
-                ...config,
-                workingDir: event.target.value.trim() || undefined,
-              })
-            }
-            className="h-8 font-mono text-xs"
-          />
-        </div>
-      </div>
-
-      {/* Automatic retry */}
-      <div className="space-y-2 rounded-md border border-border/60 p-2.5">
-        <label className="flex items-center gap-2 text-xs">
-          <input
-            type="checkbox"
-            checked={retry.enabled}
-            onChange={(event) =>
-              patchConfig({
-                ...config,
-                retry: { ...retry, enabled: event.target.checked },
-              })
-            }
-          />
-          <span>{t("settings.workflow.script.retryEnabled")}</span>
-        </label>
-
-        {retry.enabled ? (
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">
-                {t("settings.workflow.script.retryMax")}
-              </Label>
-              <Input
-                type="number"
-                min={0}
-                max={5}
-                value={retry.maxRetries}
-                onChange={(event) => {
-                  const val = Math.max(
-                    0,
-                    Math.min(5, Number(event.target.value) || 0),
-                  );
-                  patchConfig({
-                    ...config,
-                    retry: { ...retry, maxRetries: val },
-                  });
+            <InspectorField
+              label={t("settings.workflow.script.sourceKind")}
+              htmlFor={`${fieldId}-source`}
+            >
+              <Select
+                value={config.source.kind}
+                onValueChange={(kind) => {
+                  if (kind === "workspaceFile") {
+                    patchConfig({
+                      ...config,
+                      source: { kind: "workspaceFile", path: "", args: [] },
+                    });
+                  } else {
+                    patchConfig({
+                      ...config,
+                      source: {
+                        kind: "inline",
+                        code: DEFAULT_SNIPPETS[config.runtime],
+                      },
+                    });
+                  }
                 }}
-                className="h-7 text-xs"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">
-                {t("settings.workflow.script.retryDelay")}
-              </Label>
-              <Input
-                type="number"
-                min={1}
-                max={300}
-                value={retry.initialDelaySeconds}
-                onChange={(event) => {
-                  const val = Math.max(
-                    1,
-                    Math.min(300, Number(event.target.value) || 1),
-                  );
-                  patchConfig({
-                    ...config,
-                    retry: { ...retry, initialDelaySeconds: val },
-                  });
-                }}
-                className="h-7 text-xs"
-              />
-            </div>
+              >
+                <SelectTrigger id={`${fieldId}-source`} className="h-8 w-full">
+                  <SelectValue>
+                    {t(
+                      config.source.kind === "inline"
+                        ? "settings.workflow.script.sourceInline"
+                        : "settings.workflow.script.sourceWorkspaceFile",
+                    )}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="inline">
+                    {t("settings.workflow.script.sourceInline")}
+                  </SelectItem>
+                  <SelectItem value="workspaceFile">
+                    {t("settings.workflow.script.sourceWorkspaceFile")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </InspectorField>
           </div>
-        ) : null}
-      </div>
 
-      {/* Single-node mock dry-run & output Schema sync */}
-      <ScriptDryRunPanel
-        key={JSON.stringify([workflowId, node.id])}
-        workflowId={workflowId}
-        config={config}
-        workspaces={workspaces}
-        onSyncOutputs={(outputs) => patchConfig({ ...config, outputs })}
-      />
-    </div>
+          {config.runtime === "bash" && (
+            <p className={WORKFLOW_FIELD_HELPER_CLASS}>
+              {t("settings.workflow.script.bashHostHint")}
+            </p>
+          )}
+          {config.source.kind === "inline" ? (
+            <InspectorField
+              label={t("settings.workflow.script.code")}
+              htmlFor={`${fieldId}-code`}
+            >
+              <Textarea
+                id={`${fieldId}-code`}
+                value={config.source.code}
+                onChange={(event) =>
+                  patchConfig({
+                    ...config,
+                    source: { kind: "inline", code: event.target.value },
+                  })
+                }
+                rows={10}
+                spellCheck={false}
+                className="font-mono text-[12.5px] leading-5"
+              />
+            </InspectorField>
+          ) : (
+            <div className="space-y-3">
+              <InspectorField
+                label={t("settings.workflow.script.filePath")}
+                htmlFor={`${fieldId}-path`}
+              >
+                <Input
+                  id={`${fieldId}-path`}
+                  value={config.source.path}
+                  placeholder="scripts/transform.py"
+                  onChange={(event) =>
+                    patchConfig({
+                      ...config,
+                      source: {
+                        kind: "workspaceFile",
+                        path: event.target.value,
+                        args:
+                          config.source.kind === "workspaceFile"
+                            ? (config.source.args ?? [])
+                            : [],
+                      },
+                    })
+                  }
+                  className="h-8 font-mono text-[12.5px]"
+                />
+              </InspectorField>
+              <InspectorField
+                label={t("settings.workflow.script.fileArgs")}
+                htmlFor={`${fieldId}-args`}
+              >
+                <Input
+                  id={`${fieldId}-args`}
+                  value={displayedArgs}
+                  placeholder="--strict --format json"
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    const trimmed = raw.trim();
+                    const args = trimmed === "" ? [] : trimmed.split(/\s+/);
+                    const nextPersisted = args.join(" ");
+                    setArgsDraft({
+                      key: `${node.id}:${nextPersisted}`,
+                      value: raw,
+                    });
+                    patchConfig({
+                      ...config,
+                      source: {
+                        kind: "workspaceFile",
+                        path:
+                          config.source.kind === "workspaceFile"
+                            ? config.source.path
+                            : "",
+                        args,
+                      },
+                    });
+                  }}
+                  onBlur={() => setArgsDraft(null)}
+                  className="h-8 font-mono text-[12.5px]"
+                />
+              </InspectorField>
+            </div>
+          )}
+        </WorkflowNodeSection>
+
+        <WorkflowNodeSection title={t("settings.workflow.section.scriptIo")}>
+          {/* Input variable mappings */}
+          <div className="space-y-2">
+            <Label className="text-[12.5px] font-medium text-foreground/90">
+              {t("settings.workflow.script.inputs")}
+            </Label>
+            {config.inputs.map((binding, index) => (
+              <div key={index} className="flex items-center gap-1.5">
+                <Input
+                  value={binding.name}
+                  placeholder="name"
+                  onChange={(event) => {
+                    const nextInputs = config.inputs.map((item, idx) =>
+                      idx === index
+                        ? { ...item, name: event.target.value }
+                        : item,
+                    );
+                    patchConfig({ ...config, inputs: nextInputs });
+                  }}
+                  className="h-8 w-28 font-mono text-[12.5px]"
+                />
+                <Select
+                  value={selectorToText(binding.variableSelector)}
+                  onValueChange={(value) => {
+                    if (value == null) return;
+                    const nextInputs = config.inputs.map((item, idx) =>
+                      idx === index
+                        ? { ...item, variableSelector: textToSelector(value) }
+                        : item,
+                    );
+                    patchConfig({ ...config, inputs: nextInputs });
+                  }}
+                >
+                  <SelectTrigger className="h-8 min-w-0 flex-1">
+                    <SelectValue
+                      placeholder={t("settings.workflow.script.selectVariable")}
+                    />
+                  </SelectTrigger>
+                  <SelectContent
+                    align="start"
+                    className="w-[min(18rem,calc(100vw-2rem))] min-w-0"
+                  >
+                    <WorkflowVariableSelectGroups
+                      variables={variableCatalog}
+                      globalVariablesLabel={t(
+                        "settings.workflow.globalVariables",
+                      )}
+                    />
+                  </SelectContent>
+                </Select>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  aria-label={t("settings.workflow.script.removeItem")}
+                  onClick={() =>
+                    patchConfig({
+                      ...config,
+                      inputs: config.inputs.filter((_, idx) => idx !== index),
+                    })
+                  }
+                >
+                  <IconTrash className="size-3.5" />
+                </Button>
+              </div>
+            ))}
+            <WorkflowAddItemButton
+              onClick={() =>
+                patchConfig({
+                  ...config,
+                  inputs: [
+                    ...config.inputs,
+                    {
+                      name: `arg_${config.inputs.length + 1}`,
+                      variableSelector: [],
+                    },
+                  ],
+                })
+              }
+            >
+              <IconPlus className="size-3.5" />
+              {t("settings.workflow.script.addInput")}
+            </WorkflowAddItemButton>
+          </div>
+
+          {/* Declared JSON output variables */}
+          <div className="space-y-2">
+            <Label className="text-[12.5px] font-medium text-foreground/90">
+              {t("settings.workflow.script.outputs")}
+            </Label>
+            {config.outputs.map((field, index) => (
+              <div key={index} className="flex items-center gap-1.5">
+                <Input
+                  value={field.name}
+                  placeholder="field"
+                  onChange={(event) => {
+                    const nextOutputs = config.outputs.map((item, idx) =>
+                      idx === index
+                        ? { ...item, name: event.target.value }
+                        : item,
+                    );
+                    patchConfig({ ...config, outputs: nextOutputs });
+                  }}
+                  className="h-8 min-w-0 flex-1 font-mono text-[12.5px]"
+                />
+                <Select
+                  value={field.valueType}
+                  onValueChange={(value) => {
+                    const nextOutputs = config.outputs.map((item, idx) =>
+                      idx === index
+                        ? {
+                            ...item,
+                            valueType: value as WorkflowVariableValueType,
+                          }
+                        : item,
+                    );
+                    patchConfig({ ...config, outputs: nextOutputs });
+                  }}
+                >
+                  <SelectTrigger className="h-8 w-32 shrink-0 font-mono text-[12px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SCRIPT_OUTPUT_TYPES.map((valueType) => (
+                      <SelectItem key={valueType} value={valueType}>
+                        {valueType}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  aria-label={t("settings.workflow.script.removeItem")}
+                  onClick={() =>
+                    patchConfig({
+                      ...config,
+                      outputs: config.outputs.filter((_, idx) => idx !== index),
+                    })
+                  }
+                >
+                  <IconTrash className="size-3.5" />
+                </Button>
+              </div>
+            ))}
+            <WorkflowAddItemButton
+              onClick={() =>
+                patchConfig({
+                  ...config,
+                  outputs: [
+                    ...config.outputs,
+                    {
+                      name: `out_${config.outputs.length + 1}`,
+                      valueType: "string",
+                    },
+                  ],
+                })
+              }
+            >
+              <IconPlus className="size-3.5" />
+              {t("settings.workflow.script.addOutput")}
+            </WorkflowAddItemButton>
+          </div>
+        </WorkflowNodeSection>
+
+        <WorkflowNodeSection
+          title={t("settings.workflow.section.scriptRuntime")}
+        >
+          <fieldset className="min-w-0 space-y-2">
+            <legend className="text-[12.5px] font-medium text-foreground/90">
+              {t("settings.workflow.script.env")}
+            </legend>
+            {workflowOrigin !== "local" && (
+              <p className={WORKFLOW_FIELD_HELPER_CLASS}>
+                {t("settings.workflow.script.externalEnvNotice")}
+              </p>
+            )}
+            {Object.entries(env).map(([key, value]) => (
+              <div key={key} className="flex items-center gap-1.5">
+                <Input
+                  aria-label={t("settings.workflow.script.envName")}
+                  defaultValue={key}
+                  onBlur={(event) => {
+                    const nextKey = event.currentTarget.value;
+                    if (nextKey === key) {
+                      event.currentTarget.value = key;
+                      return;
+                    }
+                    if (
+                      !nextKey ||
+                      nextKey.includes("=") ||
+                      nextKey.includes("\0") ||
+                      Object.hasOwn(env, nextKey)
+                    ) {
+                      event.currentTarget.value = key;
+                      return;
+                    }
+                    patchConfig({
+                      ...config,
+                      env: Object.fromEntries(
+                        Object.entries(env).map(([name, entry]) => [
+                          name === key ? nextKey : name,
+                          entry,
+                        ]),
+                      ),
+                    });
+                  }}
+                  className="h-8 w-28 font-mono text-[12px]"
+                />
+                <Input
+                  aria-label={t("settings.workflow.script.envValue", { key })}
+                  value={value}
+                  onChange={(event) =>
+                    patchConfig({
+                      ...config,
+                      env: { ...env, [key]: event.target.value },
+                    })
+                  }
+                  className="h-8 min-w-0 flex-1 font-mono text-[12px]"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  aria-label={t("settings.workflow.script.removeEnv", { key })}
+                  onClick={() => {
+                    const remaining = { ...env };
+                    delete remaining[key];
+                    patchConfig({ ...config, env: remaining });
+                  }}
+                >
+                  <IconTrash className="size-3.5" />
+                </Button>
+              </div>
+            ))}
+            <WorkflowAddItemButton
+              onClick={() => {
+                let index = 1;
+                while (Object.hasOwn(env, "ENV_VAR_" + index)) index += 1;
+                patchConfig({
+                  ...config,
+                  env: { ...env, ["ENV_VAR_" + index]: "" },
+                });
+              }}
+            >
+              <IconPlus className="size-3.5" />
+              {t("settings.workflow.script.addEnv")}
+            </WorkflowAddItemButton>
+          </fieldset>
+
+          {/* Timeout & Working directory */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <InspectorField
+              label={t("settings.workflow.script.timeoutMs")}
+              htmlFor={`${fieldId}-timeout`}
+            >
+              <Input
+                id={`${fieldId}-timeout`}
+                type="number"
+                min={1000}
+                max={3600000}
+                step={1000}
+                value={displayedTimeout}
+                onChange={(event) => {
+                  const raw = event.target.value;
+                  const parsed = Number(raw);
+                  if (
+                    Number.isFinite(parsed) &&
+                    parsed >= 1000 &&
+                    parsed <= 3_600_000
+                  ) {
+                    const rounded = Math.round(parsed);
+                    setTimeoutDraft({
+                      key: `${node.id}:${rounded}`,
+                      value: raw,
+                    });
+                    patchConfig({ ...config, timeoutMs: rounded });
+                  } else {
+                    setTimeoutDraft({ key: timeoutDraftKey, value: raw });
+                  }
+                }}
+                onBlur={() => {
+                  const parsed = Number(displayedTimeout);
+                  const clamped = Number.isFinite(parsed)
+                    ? Math.max(1000, Math.min(3_600_000, Math.round(parsed)))
+                    : 60_000;
+                  setTimeoutDraft(null);
+                  if (clamped !== config.timeoutMs) {
+                    patchConfig({ ...config, timeoutMs: clamped });
+                  }
+                }}
+                className="h-8 tabular-nums"
+              />
+            </InspectorField>
+            <InspectorField
+              label={t("settings.workflow.script.workingDir")}
+              htmlFor={`${fieldId}-working-dir`}
+            >
+              <Input
+                id={`${fieldId}-working-dir`}
+                value={config.workingDir ?? ""}
+                placeholder="."
+                onChange={(event) =>
+                  patchConfig({
+                    ...config,
+                    workingDir: event.target.value.trim() || undefined,
+                  })
+                }
+                className="h-8 font-mono text-[12.5px]"
+              />
+            </InspectorField>
+          </div>
+
+          <WorkflowFailureRouteSwitch
+            id={`${fieldId}-failure-route`}
+            label={t("settings.workflow.field.failureRoute")}
+            checked={node.data.failureStrategy === "failBranch"}
+            onCheckedChange={(enabled) =>
+              onUpdate({
+                ...node,
+                data: {
+                  ...node.data,
+                  failureStrategy: enabled ? "failBranch" : undefined,
+                },
+              })
+            }
+          />
+
+          {/* Automatic retry */}
+          <div className="space-y-2.5 rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-3">
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id={`${fieldId}-retry-enabled`}
+                checked={retry.enabled}
+                onCheckedChange={(checked) =>
+                  patchConfig({
+                    ...config,
+                    retry: { ...retry, enabled: checked === true },
+                  })
+                }
+              />
+              <Label
+                htmlFor={`${fieldId}-retry-enabled`}
+                className="cursor-pointer text-[12.5px] font-medium text-foreground/90"
+              >
+                {t("settings.workflow.script.retryEnabled")}
+              </Label>
+            </div>
+
+            {retry.enabled ? (
+              <div className="grid grid-cols-2 gap-2.5 pt-0.5">
+                <div className="space-y-1.5">
+                  <Label
+                    htmlFor={`${fieldId}-retry-max`}
+                    className="text-[11.5px] text-muted-foreground"
+                  >
+                    {t("settings.workflow.script.retryMax")}
+                  </Label>
+                  <Input
+                    id={`${fieldId}-retry-max`}
+                    type="number"
+                    min={0}
+                    max={5}
+                    value={retry.maxRetries}
+                    onChange={(event) => {
+                      const val = Math.max(
+                        0,
+                        Math.min(5, Number(event.target.value) || 0),
+                      );
+                      patchConfig({
+                        ...config,
+                        retry: { ...retry, maxRetries: val },
+                      });
+                    }}
+                    className="h-7 bg-background text-[12.5px] tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label
+                    htmlFor={`${fieldId}-retry-delay`}
+                    className="text-[11.5px] text-muted-foreground"
+                  >
+                    {t("settings.workflow.script.retryDelay")}
+                  </Label>
+                  <Input
+                    id={`${fieldId}-retry-delay`}
+                    type="number"
+                    min={1}
+                    max={300}
+                    value={retry.initialDelaySeconds}
+                    onChange={(event) => {
+                      const val = Math.max(
+                        1,
+                        Math.min(300, Number(event.target.value) || 1),
+                      );
+                      patchConfig({
+                        ...config,
+                        retry: { ...retry, initialDelaySeconds: val },
+                      });
+                    }}
+                    className="h-7 bg-background text-[12.5px] tabular-nums"
+                  />
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </WorkflowNodeSection>
+
+        {/* Single-node mock dry-run & output Schema sync */}
+        <ScriptDryRunPanel
+          key={JSON.stringify([workflowId, node.id])}
+          workflowId={workflowId}
+          config={config}
+          workspaces={workspaces}
+          onSyncOutputs={(outputs) => patchConfig({ ...config, outputs })}
+        />
+      </div>
+    </>
   );
 }

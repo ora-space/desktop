@@ -1,6 +1,6 @@
 import { Position, type NodeHandle } from "@xyflow/react";
 
-export const WORKFLOW_NODE_WIDTH = 230;
+export const WORKFLOW_NODE_WIDTH = 248;
 /** Iteration container frame and its compact editor-only chrome. */
 export const WORKFLOW_ITERATION_NODE_WIDTH = 560;
 export const WORKFLOW_ITERATION_NODE_HEIGHT = 340;

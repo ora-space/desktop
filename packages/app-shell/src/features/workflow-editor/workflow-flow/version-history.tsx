@@ -98,7 +98,7 @@ export function WorkflowVersionHistory({
   return (
     <div className="flex min-w-0 shrink-0 items-center gap-2">
       <p
-        className="max-w-56 shrink-0 truncate text-right text-[10px] leading-4 text-muted-foreground"
+        className="max-w-56 shrink-0 truncate text-right text-[11.5px] leading-4 text-muted-foreground"
         title={statusLabel}
       >
         {statusLabel}
@@ -108,7 +108,7 @@ export function WorkflowVersionHistory({
           type="button"
           variant="ghost"
           size="xs"
-          className="h-auto px-0 text-[10px] leading-4 text-muted-foreground hover:bg-transparent hover:text-foreground"
+          className="h-auto px-0 text-[11.5px] leading-4 text-muted-foreground hover:bg-transparent hover:text-foreground"
           onClick={() => onPreviewVersion(null)}
         >
           {t("settings.workflow.returnToDraft")}
@@ -129,19 +129,23 @@ export function WorkflowVersionHistory({
               type="button"
               variant="outline"
               size="icon-sm"
+              className="size-8 rounded-[var(--wf-radius-control)] border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 shadow-xs backdrop-blur-md dark:border-[color:var(--wf-border-subtle)] dark:bg-[var(--wf-surface-floating)]/95 dark:hover:bg-muted"
               aria-label={t("settings.workflow.versionHistory")}
             />
           }
         >
           <IconHistory />
         </PopoverTrigger>
-        <PopoverContent align="end" className="w-80 p-0">
-          <div className="flex items-center justify-between border-b border-border px-3 py-2.5">
-            <h3 className="text-sm font-semibold">
+        <PopoverContent
+          align="end"
+          className="w-80 overflow-hidden rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] p-0 shadow-[var(--wf-shadow-floating)]"
+        >
+          <div className="flex items-center justify-between border-b border-border/70 px-3 py-2.5">
+            <h3 className="text-[13px] font-semibold">
               {t("settings.workflow.versionHistory")}
             </h3>
           </div>
-          <div className="border-b border-border px-2 py-2">
+          <div className="border-b border-border/70 px-2.5 py-2">
             <div className="relative">
               <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -149,7 +153,7 @@ export function WorkflowVersionHistory({
                 onChange={(event) => setQuery(event.target.value)}
                 aria-label={t("settings.workflow.searchVersions")}
                 placeholder={t("settings.workflow.searchVersions")}
-                className="h-8 pl-8 text-xs"
+                className="h-8 pl-8 text-[12.5px]"
               />
             </div>
           </div>
@@ -301,24 +305,28 @@ function VersionItem({
       type="button"
       aria-label={`${title} ${subtitle}${badge !== undefined ? ` ${badge}` : ""}`}
       className={cn(
-        "w-full rounded-md px-2.5 py-2 text-left transition-colors",
+        "w-full rounded-[var(--wf-radius-control)] px-2.5 py-2 text-left transition-colors",
         trailingAction ? "pr-8" : "pr-2.5",
-        selected ? "bg-primary/10 text-foreground" : "hover:bg-muted",
+        selected
+          ? "bg-[var(--wf-accent-soft)] text-foreground"
+          : "hover:bg-muted",
       )}
       onClick={onClick}
     >
       <span className="flex min-w-0 items-center gap-1.5">
-        <span className="min-w-0 truncate text-xs font-medium">{title}</span>
+        <span className="min-w-0 truncate text-[12.5px] font-medium">
+          {title}
+        </span>
         {badge !== undefined ? (
           <Badge
             variant="secondary"
-            className="h-4 shrink-0 px-1.5 text-[9px] font-medium"
+            className="h-5 shrink-0 px-1.5 text-[11px] font-medium"
           >
             {badge}
           </Badge>
         ) : null}
       </span>
-      <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
+      <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
         {subtitle}
       </span>
     </button>

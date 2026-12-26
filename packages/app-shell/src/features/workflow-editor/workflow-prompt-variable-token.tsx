@@ -66,7 +66,7 @@ export function PromptTokenNodeView({ node }: NodeViewProps) {
       as="span"
       data-prompt-token="variable"
       data-workflow-prompt-variable=""
-      className="composer-mention"
+      className="composer-mention rounded-[var(--wf-radius-chip)]! border border-[var(--wf-accent)]/20 px-1.5! py-0.5! shadow-none!"
       contentEditable={false}
     >
       <WorkflowVariableDisplay variable={variable} nodeName={meta.node} />

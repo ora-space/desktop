@@ -2,6 +2,10 @@ import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Label, Switch } from "@ora/ui";
 import {
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WORKFLOW_SWITCH_CLASS,
+} from "./workflow-form-fields";
+import {
   workflowAgentConfigVersion,
   type WorkflowAgentConfig,
 } from "@ora/workflow-mock";
@@ -44,18 +48,22 @@ export function WorkflowAgentHandoffField({
   }
 
   return (
-    <div className="space-y-2">
+    <div className="min-w-0 space-y-1.5">
       <div className="flex items-center justify-between gap-3">
-        <Label htmlFor={id} className="text-[11px]">
+        <Label
+          htmlFor={id}
+          className="text-[12.5px] font-medium text-foreground/90"
+        >
           {t("settings.workflow.handoff.toggle")}
         </Label>
         <Switch
           id={id}
+          className={WORKFLOW_SWITCH_CLASS}
           checked={enabled}
           onCheckedChange={(next) => update(next === true)}
         />
       </div>
-      <p className="text-xs leading-5 text-muted-foreground">
+      <p className={WORKFLOW_FIELD_HELPER_CLASS}>
         {t("settings.workflow.handoff.hint")}
       </p>
     </div>

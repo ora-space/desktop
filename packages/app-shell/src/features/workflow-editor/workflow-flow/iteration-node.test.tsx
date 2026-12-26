@@ -302,20 +302,19 @@ describe("iteration composite node", () => {
     const start = await screen.findByRole("img", { name: "Internal start" });
     expect(start).toHaveClass(
       "size-11",
-      "rounded-xl",
+      "rounded-[var(--wf-radius-card)]",
       "border",
-      "border-border",
-      "bg-card",
+      "bg-[var(--wf-surface-card)]",
     );
     const badge = start.querySelector("span");
     expect(badge).not.toBeNull();
     expect(badge).toHaveClass(
       "size-6",
       "rounded-full",
-      "bg-blue-600",
+      "bg-violet-600",
       "text-white",
     );
-    // The home glyph is the only icon inside the blue badge.
+    // The home glyph is the only icon inside the violet badge.
     expect(badge!.querySelector("svg")).not.toBeNull();
   });
 
@@ -335,7 +334,7 @@ describe("iteration composite node", () => {
       "top-1/2",
       "-translate-x-1/2",
       "-translate-y-1/2",
-      "bg-blue-600",
+      "bg-[var(--wf-accent)]",
       "rounded-full",
       "group-hover/iteration-start:opacity-100",
       "focus-visible:opacity-100",
@@ -402,7 +401,7 @@ describe("iteration composite node", () => {
       "opacity-0",
       "-right-3",
       "-translate-y-1/2",
-      "bg-blue-600",
+      "bg-[var(--wf-accent)]",
       "rounded-full",
       "group-hover/iteration-member:opacity-100",
       "focus-visible:opacity-100",
@@ -461,8 +460,8 @@ describe("iteration composite node", () => {
     // Selection repaints only the border and shadow; the fill never changes.
     expect(selectedFrame).toHaveClass(
       "bg-violet-500/[0.035]",
-      "border-ring",
-      "shadow-md",
+      "border-[color:var(--wf-accent)]",
+      "shadow-[var(--wf-shadow-card-hover)]",
     );
     expect(selectedFrame.className).not.toContain("bg-card");
     expect(selectedFrame.className).not.toContain("background-color");

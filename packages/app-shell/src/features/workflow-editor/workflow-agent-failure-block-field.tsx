@@ -2,6 +2,11 @@ import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Label, Switch, Textarea } from "@ora/ui";
 import {
+  WORKFLOW_FIELD_ERROR_CLASS,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WORKFLOW_SWITCH_CLASS,
+} from "./workflow-form-fields";
+import {
   workflowAgentConfigVersion,
   workflowAgentFailureBlockIssue,
   type WorkflowAgentConfig,
@@ -42,13 +47,17 @@ export function WorkflowAgentFailureBlockField({
   }
 
   return (
-    <div className="space-y-2">
+    <div className="min-w-0 space-y-2">
       <div className="flex items-center justify-between gap-3">
-        <Label htmlFor={id} className="text-[11px]">
+        <Label
+          htmlFor={id}
+          className="text-[12.5px] font-medium text-foreground/90"
+        >
           {t("settings.workflow.failureBlock.toggle")}
         </Label>
         <Switch
           id={id}
+          className={WORKFLOW_SWITCH_CLASS}
           checked={block != null}
           onCheckedChange={(enabled) =>
             update(enabled ? { criteria: "" } : undefined)
@@ -56,13 +65,16 @@ export function WorkflowAgentFailureBlockField({
         />
       </div>
       {strategyChanged && (
-        <p role="status" className="text-xs text-muted-foreground">
+        <p role="status" className={WORKFLOW_FIELD_HELPER_CLASS}>
           {t("settings.workflow.failureBlock.strategyChanged")}
         </p>
       )}
       {block != null ? (
-        <div className="space-y-2">
-          <Label htmlFor={id + "-criteria"} className="text-[11px]">
+        <div className="space-y-1.5">
+          <Label
+            htmlFor={id + "-criteria"}
+            className="text-[12.5px] font-medium text-foreground/90"
+          >
             {t("settings.workflow.failureBlock.criteria")}
           </Label>
           <Textarea
@@ -72,7 +84,11 @@ export function WorkflowAgentFailureBlockField({
             placeholder={t("settings.workflow.failureBlock.example")}
             onChange={(event) => update({ criteria: event.target.value })}
           />
-          <p className="text-xs text-muted-foreground">
+          <p
+            className={
+              invalid ? WORKFLOW_FIELD_ERROR_CLASS : WORKFLOW_FIELD_HELPER_CLASS
+            }
+          >
             {t(
               invalid
                 ? "settings.workflow.failureBlock.invalid"

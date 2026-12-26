@@ -2107,7 +2107,7 @@ describe("WorkflowEditor", () => {
     ).toBeInTheDocument();
     expect(screen.queryByLabelText("名称")).not.toBeInTheDocument();
     expect(nodeGraphPosition("Agent节点: Agent 1")).toEqual({
-      x: "260px",
+      x: "240px",
       y: "200px",
     });
   });
@@ -2200,7 +2200,7 @@ describe("WorkflowEditor", () => {
       document.querySelector("[data-workflow-node-preview]"),
     ).not.toBeInTheDocument();
     expect(nodeGraphPosition("Agent节点: Agent 1")).toEqual({
-      x: "360px",
+      x: "340px",
       y: "260px",
     });
     expect(screen.queryByText("释放以添加节点")).not.toBeInTheDocument();
@@ -3460,7 +3460,9 @@ describe("WorkflowEditor", () => {
     renderEditor();
 
     const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
-    expect(within(reviewNode).getByText("review")).toBeInTheDocument();
+    expect(reviewNode).toHaveAttribute("data-workflow-node-id", "review");
+    expect(within(reviewNode).getByText("Agent")).toBeInTheDocument();
+    expect(within(reviewNode).queryByText("review")).not.toBeInTheDocument();
     await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
 
     expect(screen.getByLabelText("Agent 模型")).toBeInTheDocument();

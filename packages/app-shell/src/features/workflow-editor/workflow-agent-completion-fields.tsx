@@ -3,6 +3,12 @@ import { useTranslation } from "react-i18next";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { Button, Input, Switch } from "@ora/ui";
 import {
+  WORKFLOW_FIELD_ERROR_CLASS,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WORKFLOW_SWITCH_CLASS,
+  WorkflowAddItemButton,
+} from "./workflow-form-fields";
+import {
   WORKFLOW_AGENT_COMPLETION_MAX_FILES,
   WORKFLOW_AGENT_COMPLETION_MAX_PATH_BYTES,
   workflowAgentConfigVersion,
@@ -86,17 +92,25 @@ export function WorkflowAgentCompletionFields({
   }
 
   return (
-    <fieldset className="min-w-0 space-y-1.5">
-      <legend className="text-[11px] font-medium text-foreground">
-        {t("settings.workflow.field.completionFiles")}
-      </legend>
+    <fieldset className="min-w-0 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <legend className="text-[12.5px] font-medium text-foreground/90">
+          {t("settings.workflow.field.completionFiles")}
+        </legend>
+        <span className="text-[11px] tabular-nums text-muted-foreground">
+          {t("settings.workflow.completion.count", {
+            count: files.length,
+            max: WORKFLOW_AGENT_COMPLETION_MAX_FILES,
+          })}
+        </span>
+      </div>
       <p
         id="workflow-agent-completion-hint"
-        className="text-[10px] leading-relaxed text-muted-foreground"
+        className={WORKFLOW_FIELD_HELPER_CLASS}
       >
         {t("settings.workflow.completion.hint")}
       </p>
-      <div className="min-w-0 divide-y overflow-hidden rounded-md border border-border">
+      <div className="min-w-0 divide-y divide-border/60 overflow-hidden rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/45">
         {files.map((file, index) => {
           const malformed = !isRecord(file) || typeof file.path !== "string";
           const path =
@@ -108,11 +122,11 @@ export function WorkflowAgentCompletionFields({
           return (
             <div
               key={index}
-              className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-2 px-2.5 py-2"
+              className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-2.5 py-2"
             >
               <div className="min-w-0 space-y-1">
                 <Input
-                  className="h-8 min-w-0 text-xs"
+                  className="h-8 min-w-0 bg-background text-[12.5px]"
                   value={path}
                   aria-label={t("settings.workflow.completion.path", {
                     index: index + 1,
@@ -137,7 +151,7 @@ export function WorkflowAgentCompletionFields({
                   <p
                     id={errorId}
                     role="alert"
-                    className="text-[10px] leading-relaxed text-destructive"
+                    className={WORKFLOW_FIELD_ERROR_CLASS}
                   >
                     {t(`settings.workflow.completion.pathIssue.${issue}`, {
                       max: WORKFLOW_AGENT_COMPLETION_MAX_PATH_BYTES,
@@ -145,10 +159,10 @@ export function WorkflowAgentCompletionFields({
                   </p>
                 )}
               </div>
-              <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+              <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11.5px] text-muted-foreground">
                 <Switch
                   size="sm"
-                  className="shrink-0 data-checked:bg-blue-600 hover:data-checked:bg-blue-700"
+                  className={WORKFLOW_SWITCH_CLASS}
                   checked={isRecord(file) && file.mustChange === true}
                   aria-label={t("settings.workflow.completion.mustChange", {
                     index: index + 1,
@@ -172,34 +186,24 @@ export function WorkflowAgentCompletionFields({
                   commit(files.filter((_, current) => current !== index));
                 }}
               >
-                <IconTrash />
+                <IconTrash className="size-3.5" />
               </Button>
             </div>
           );
         })}
         {files.length === 0 && (
-          <p className="px-2.5 py-3 text-xs text-muted-foreground">
+          <p className="px-3 py-3 text-[12px] text-muted-foreground">
             {t("settings.workflow.completion.empty")}
           </p>
         )}
       </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="h-7"
+      <WorkflowAddItemButton
         disabled={files.length >= WORKFLOW_AGENT_COMPLETION_MAX_FILES}
         onClick={() => commit([...files, { path: "" }])}
       >
-        <IconPlus />
+        <IconPlus className="size-3.5" />
         {t("settings.workflow.completion.add")}
-      </Button>
-      <p className="text-[10px] text-muted-foreground">
-        {t("settings.workflow.completion.count", {
-          count: files.length,
-          max: WORKFLOW_AGENT_COMPLETION_MAX_FILES,
-        })}
-      </p>
+      </WorkflowAddItemButton>
     </fieldset>
   );
 }

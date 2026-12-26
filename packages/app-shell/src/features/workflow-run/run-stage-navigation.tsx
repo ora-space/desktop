@@ -83,10 +83,10 @@ export function RunStageNavigation({
           return (
             <div
               key={JSON.stringify([p.owner, p.key])}
-              className="flex min-w-0 flex-wrap items-center gap-2 border-b p-2 text-xs last:border-0 [&>span]:break-words"
+              className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border/60 p-2.5 text-xs last:border-0 [&>span]:break-words"
             >
               {p.owner && (
-                <span>
+                <span className="font-medium text-foreground">
                   {
                     run.definitionSnapshot.nodes.find((n) => n.id === p.owner)
                       ?.data.title
@@ -95,18 +95,24 @@ export function RunStageNavigation({
                 </span>
               )}
               {g.ratio && (
-                <b>
+                <b className="tabular-nums">
                   {g.success}/{g.total}
                 </b>
               )}
               {g.total > 0 && (
-                <span>
+                <span className="tabular-nums text-muted-foreground">
                   {t("workflowRun.stage.settled")} {g.settled}
                 </span>
               )}
-              {g.uncertain && <span>{t("workflowRun.stage.unknown")}</span>}
+              {g.uncertain && (
+                <span className="text-muted-foreground">
+                  {t("workflowRun.stage.unknown")}
+                </span>
+              )}
               {p.terminal && counts.has("idle") && (
-                <span>{t(runStatusTone(p.terminal).labelKey)}</span>
+                <span className="text-muted-foreground">
+                  {t(runStatusTone(p.terminal).labelKey)}
+                </span>
               )}
               {[...counts]
                 .filter(
@@ -126,18 +132,20 @@ export function RunStageNavigation({
                   return (
                     <span
                       key={status}
-                      className="flex w-full flex-wrap items-center gap-1"
+                      className="flex w-full flex-wrap items-center gap-1.5"
                     >
                       <span
                         aria-hidden="true"
-                        className={"size-2 " + tone.dot}
+                        className={"size-2 shrink-0 rounded-[2px] " + tone.dot}
                       />
-                      {label} {members.length}
+                      <span className="text-muted-foreground tabular-nums">
+                        {label} {members.length}
+                      </span>
                       {members.map((m) => (
                         <button
                           type="button"
                           key={m.id}
-                          className="max-w-full truncate rounded border px-2 py-1 hover:bg-muted"
+                          className="max-w-full cursor-pointer truncate rounded-[var(--wf-radius-chip)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] px-2 py-1 text-xs font-medium text-foreground transition-colors hover:border-[color:var(--wf-border-hover)] hover:bg-[var(--wf-surface-inset)]"
                           title={m.title}
                           aria-label={label + " · " + m.title}
                           onClick={() =>

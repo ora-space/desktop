@@ -218,7 +218,7 @@ export function WorkflowNodeCatalog({
 
   return (
     <div
-      className="flex w-max max-w-full items-center gap-1 rounded-xl border border-border bg-background/95 p-1 shadow-lg backdrop-blur"
+      className="flex h-10 w-max max-w-full items-center gap-1 rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 p-1 shadow-[var(--wf-shadow-floating)] backdrop-blur-md"
       aria-label={t("settings.workflow.addNode")}
       aria-orientation="horizontal"
       onWheel={handleWheel}
@@ -226,10 +226,10 @@ export function WorkflowNodeCatalog({
     >
       <div
         data-workflow-node-catalog-title=""
-        className="hidden shrink-0 items-center gap-1.5 border-r border-border px-2"
+        className="hidden shrink-0 items-center gap-1.5 border-r border-border/70 px-2"
       >
         <IconAdjustmentsAlt className="size-3.5 text-muted-foreground" />
-        <span className="text-[10px] font-semibold">
+        <span className="text-[11.5px] font-semibold text-muted-foreground">
           {t("settings.workflow.nodes")}
         </span>
       </div>
@@ -267,17 +267,17 @@ export function WorkflowNodeCatalog({
                     ? t("settings.workflow.startAlreadyPresent")
                     : `${nodeType.description} · ${t("settings.workflow.dragNodeHint")}`
                 }
-                className="group flex h-9 shrink-0 touch-none cursor-grab items-center gap-1 rounded-lg border border-transparent px-1.5 text-left outline-none transition-colors hover:border-border hover:bg-muted/65 focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-transparent disabled:hover:bg-transparent"
+                className="group flex h-8 shrink-0 touch-none cursor-grab items-center gap-1.5 rounded-[var(--wf-radius-control)] border border-transparent px-2 text-left outline-none transition-colors hover:border-[color:var(--wf-border-subtle)] hover:bg-[var(--wf-surface-inset)] focus-visible:ring-2 focus-visible:ring-[color:var(--wf-accent)] active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-transparent disabled:hover:bg-transparent"
               >
                 <span
                   className={cn(
-                    "flex size-6 shrink-0 items-center justify-center rounded-md",
+                    "flex size-5 shrink-0 items-center justify-center rounded-[5px]",
                     metadata.tone,
                   )}
                 >
-                  <Icon className="size-3.5" stroke={1.8} />
+                  <Icon className="size-3" stroke={1.9} />
                 </span>
-                <span className="text-[10px] font-medium">
+                <span className="text-[12px] font-medium">
                   {nodeType.label}
                 </span>
               </button>
@@ -314,7 +314,7 @@ function WorkflowNodeDragPreview({
     <div
       data-workflow-node-preview
       aria-hidden="true"
-      className="pointer-events-none fixed z-[100] flex h-10 items-center gap-1.5 rounded-full border border-foreground/20 bg-background/95 px-2 shadow-lg backdrop-blur-sm"
+      className="pointer-events-none fixed z-[100] flex h-9 items-center gap-2 rounded-[var(--wf-radius-card)] border border-[color:var(--wf-accent)]/50 bg-[var(--wf-surface-floating)]/95 px-2.5 shadow-[var(--wf-shadow-floating)] backdrop-blur-md"
       style={{
         left: position.x,
         top: position.y,
@@ -323,13 +323,13 @@ function WorkflowNodeDragPreview({
     >
       <span
         className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-full",
+          "flex size-6 shrink-0 items-center justify-center rounded-[6px]",
           metadata.tone,
         )}
       >
-        <Icon className="size-3.5" stroke={1.8} />
+        <Icon className="size-3.5" stroke={1.85} />
       </span>
-      <span className="pr-1 text-[10px] font-medium">{label}</span>
+      <span className="pr-0.5 text-[12px] font-semibold">{label}</span>
     </div>
   );
 }

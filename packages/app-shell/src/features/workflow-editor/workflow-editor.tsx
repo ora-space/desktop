@@ -3409,7 +3409,7 @@ function WorkflowEditorContent({
                 }
                 onBlur={workflowHistory.endGroup}
                 aria-label={t("settings.workflow.workflowName")}
-                className="h-7 max-w-72 border-transparent bg-transparent px-1 text-sm font-medium shadow-none hover:border-border focus-visible:border-border"
+                className="h-7 max-w-72 rounded-[var(--wf-radius-control)] border-transparent bg-transparent px-2 text-[13.5px] font-semibold tracking-[-0.01em] shadow-none transition-colors hover:border-transparent hover:bg-muted/60 focus-visible:border-[color:var(--wf-border-control)] focus-visible:bg-background dark:border-transparent dark:bg-transparent dark:hover:border-transparent dark:hover:bg-muted/60 dark:focus-visible:border-[color:var(--wf-border-control)] dark:focus-visible:bg-background"
               />
               {workflow.description !== "" && (
                 <WorkflowHeaderDescription text={workflow.description} />
@@ -3488,12 +3488,12 @@ function WorkflowEditorContent({
           <ResizablePanel id="workflow-canvas" minSize={canvasMinWidth}>
             {displayedWorkflow !== null ? (
               <WorkflowMembershipProvider unusedNodeIds={excludedNodeIds}>
-                <div className="relative shrink-0 pt-1">
-                  <div className="min-w-0 px-3 pb-1">
+                {(unusedNodeIds.length > 0 || unrecognizedNodes.length > 0) && (
+                  <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-canvas)] px-3 py-1.5">
                     {unusedNodeIds.length > 0 && (
                       <p
                         role="status"
-                        className="text-xs text-muted-foreground"
+                        className="text-[11.5px] leading-4 text-muted-foreground"
                       >
                         {t("workflowNode.unusedCount", {
                           count: unusedNodeIds.length,
@@ -3503,7 +3503,7 @@ function WorkflowEditorContent({
                     {unrecognizedNodes.length > 0 && (
                       <p
                         role="status"
-                        className="text-xs text-muted-foreground"
+                        className="text-[11.5px] leading-4 text-muted-foreground"
                       >
                         {t("workflowNode.unrecognizedCount", {
                           count: unrecognizedNodes.length,
@@ -3512,32 +3512,7 @@ function WorkflowEditorContent({
                       </p>
                     )}
                   </div>
-                  <div className="pointer-events-auto absolute left-1/2 top-1 z-10 -translate-x-1/2">
-                    <WorkflowScrollSelectedNode
-                      focusRequest={requestedFocus}
-                      focusNodeIds={requestedFocus?.nodeIds.filter((id) =>
-                        workflow?.nodes.some((node) => node.id === id),
-                      )}
-                      onFocusComplete={(request) =>
-                        useWorkflowEditorStore
-                          .getState()
-                          .clearNodeFocus(request)
-                      }
-                      onRevealHiddenSelection={(ids) => {
-                        const current = workflowRef.current ?? workflow;
-                        if (current === null) {
-                          return;
-                        }
-                        for (const iterationId of collapsedIterationAncestorIds(
-                          ids,
-                          current.nodes,
-                        )) {
-                          toggleIterationCollapsed(iterationId);
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
+                )}
                 <StageProvider
                   key={displayedWorkflow.id}
                   raw={displayedWorkflow.stageLayout}
@@ -3617,6 +3592,31 @@ function WorkflowEditorContent({
                     onPublishDraft={() => void openPublishDialog()}
                     onDeleteVersion={(version) =>
                       void deleteWorkflowVersion(version)
+                    }
+                    scrollSelectedNode={
+                      <WorkflowScrollSelectedNode
+                        focusRequest={requestedFocus}
+                        focusNodeIds={requestedFocus?.nodeIds.filter((id) =>
+                          workflow?.nodes.some((node) => node.id === id),
+                        )}
+                        onFocusComplete={(request) =>
+                          useWorkflowEditorStore
+                            .getState()
+                            .clearNodeFocus(request)
+                        }
+                        onRevealHiddenSelection={(ids) => {
+                          const current = workflowRef.current ?? workflow;
+                          if (current === null) {
+                            return;
+                          }
+                          for (const iterationId of collapsedIterationAncestorIds(
+                            ids,
+                            current.nodes,
+                          )) {
+                            toggleIterationCollapsed(iterationId);
+                          }
+                        }}
+                      />
                     }
                     readOnly={previewedVersion !== null}
                   />
@@ -4003,15 +4003,15 @@ function WorkflowEditorContent({
 function WorkflowEmpty({ onCreate }: { onCreate: () => void }) {
   const { t } = useTranslation();
   return (
-    <section className="flex min-h-0 flex-1 items-center justify-center bg-muted/25">
+    <section className="flex min-h-0 flex-1 items-center justify-center bg-[var(--wf-surface-canvas)]">
       <div className="max-w-64 text-center">
-        <span className="mx-auto flex size-10 items-center justify-center rounded-xl border border-border bg-background shadow-sm">
+        <span className="mx-auto flex size-10 items-center justify-center rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] shadow-[var(--wf-shadow-card)]">
           <IconRoute className="size-4 text-muted-foreground" />
         </span>
         <h3 className="mt-3 text-sm font-semibold">
           {t("settings.workflow.emptyTitle")}
         </h3>
-        <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
+        <p className="mt-1 text-[12px] leading-5 text-muted-foreground">
           {t("settings.workflow.emptyDescription")}
         </p>
         <Button size="sm" className="mt-4" onClick={onCreate}>
@@ -4027,7 +4027,7 @@ function WorkflowLoading() {
   const { t } = useTranslation();
   return (
     <section
-      className="flex min-h-0 flex-1 items-center justify-center bg-muted/25"
+      className="flex min-h-0 flex-1 items-center justify-center bg-[var(--wf-surface-canvas)]"
       aria-busy="true"
       aria-live="polite"
     >
@@ -4049,14 +4049,14 @@ function WorkflowLoadError({
   const { t } = useTranslation();
   return (
     <section
-      className="flex min-h-0 flex-1 items-center justify-center bg-muted/25"
+      className="flex min-h-0 flex-1 items-center justify-center bg-[var(--wf-surface-canvas)]"
       role="alert"
     >
       <div className="max-w-64 text-center">
         <h3 className="text-sm font-semibold">
           {t("settings.workflow.loadError")}
         </h3>
-        <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
+        <p className="mt-1 text-[12px] leading-5 text-muted-foreground">
           {message}
         </p>
         <Button size="sm" className="mt-4" onClick={onRetry}>

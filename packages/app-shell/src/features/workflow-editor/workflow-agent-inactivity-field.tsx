@@ -10,7 +10,10 @@ import {
   WORKFLOW_WAIT_MINUTES,
   type WorkflowAgentConfig,
 } from "@ora/workflow-mock";
-import { InspectorField } from "./workflow-node-details";
+import {
+  InspectorField,
+  WORKFLOW_FIELD_HELPER_CLASS,
+} from "./workflow-form-fields";
 
 /** Edits silence handling independently of node failure retries, including interactive nodes. */
 export function WorkflowAgentInactivityField({
@@ -42,7 +45,7 @@ export function WorkflowAgentInactivityField({
       >
         <SelectTrigger
           id="workflow-agent-prompt-inactivity"
-          className="w-full"
+          className="h-8 w-full"
           aria-describedby="workflow-agent-prompt-inactivity-hint"
         >
           <SelectValue>
@@ -63,7 +66,7 @@ export function WorkflowAgentInactivityField({
       </Select>
       <p
         id="workflow-agent-prompt-inactivity-hint"
-        className="text-[10px] leading-relaxed text-muted-foreground"
+        className={WORKFLOW_FIELD_HELPER_CLASS}
       >
         {t("settings.workflow.promptInactivity.hint", {
           minutes: WORKFLOW_WAIT_MINUTES,

@@ -36,12 +36,11 @@ import type {
 import "./theater-motion.css";
 import { RunConditionStage } from "./run-condition-stage";
 
-const STAGE_LABEL_CLASS =
-  "text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground";
+const STAGE_LABEL_CLASS = "text-[11.5px] font-medium text-muted-foreground";
 
-/** One stage section: label row plus content, on the same quiet surface the path rail uses. */
+/** One stage section: label row plus content, on the inset workflow surface. */
 const STAGE_SECTION_CLASS =
-  "rounded-xl border border-border/80 bg-muted/30 px-4 py-3";
+  "rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/70 px-4 py-3";
 
 interface RunTheaterActCardProps {
   /** Loop history displays only committed output; token streams remain inside the session dock. */
@@ -249,10 +248,10 @@ export function RunTheaterActCard({
     timingRange !== null ||
     durationLabel !== null;
   const stageFacts = hasFacts ? (
-    <dl className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border/60 pt-4 text-xs">
+    <dl className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border/60 pt-3 text-xs">
       {retryWait !== undefined && (
         <div className="min-w-0">
-          <p className="text-[11px] font-medium tabular-nums text-orange-700 dark:text-orange-300">
+          <p className="text-[11.5px] font-medium tabular-nums text-orange-700 dark:text-orange-300">
             <RunRetryWaitLabel wait={retryWait} />
           </p>
         </div>
@@ -260,7 +259,7 @@ export function RunTheaterActCard({
       {detail !== undefined && detailLabel !== undefined && (
         <div className="flex min-w-0 items-center gap-2">
           <dt className="shrink-0 text-muted-foreground">{detailLabel}</dt>
-          <dd className="min-w-0 truncate font-mono text-[11px] text-foreground/90">
+          <dd className="min-w-0 truncate rounded-[var(--wf-radius-chip)] bg-[var(--wf-surface-inset)] px-1.5 py-0.5 font-mono text-[11px] text-foreground/90">
             {detail}
           </dd>
         </div>
@@ -278,7 +277,9 @@ export function RunTheaterActCard({
           <dt className="shrink-0 text-muted-foreground">
             {t("workflowRun.theater.duration")}
           </dt>
-          <dd className="tabular-nums text-foreground/90">{durationLabel}</dd>
+          <dd className="font-medium tabular-nums text-foreground/90">
+            {durationLabel}
+          </dd>
         </div>
       )}
     </dl>
@@ -300,7 +301,10 @@ export function RunTheaterActCard({
     data.kind !== "condition" &&
     data.kind !== "output" &&
     (outputSummary !== undefined || showCompletedOutput);
-  function renderSessionDock(dockTone: ActSessionDockTone): ReactNode {
+  function renderSessionDock(
+    dockTone: ActSessionDockTone,
+    dockCompact = false,
+  ): ReactNode {
     if (!canUseConversation) {
       return null;
     }
@@ -310,12 +314,14 @@ export function RunTheaterActCard({
         messageCount={conversationMessageCount}
         onOpenChange={setConversationOpen}
         tone={dockTone}
+        compact={dockCompact}
       />
     );
   }
 
-  const stageDock = renderSessionDock("stage");
-  const hitlDock = renderSessionDock("hitl");
+  const stageDock = renderSessionDock("stage", false);
+  const compactStageDock = renderSessionDock("stage", true);
+  const hitlDock = renderSessionDock("hitl", true);
 
   const hitlPanel = (() => {
     if (!hasHitl) {
@@ -356,10 +362,39 @@ export function RunTheaterActCard({
     hitlPanel !== undefined && !compact && !isConversationOpen;
   const hitlInFooter = hitlPanel !== undefined && !hitlNearHeader;
 
+  // Stage cards host the session pill directly in the header action cluster when no HITL gate
+  // owns it, eliminating an otherwise empty full-width footer bar.
+  const stageDockInHeader =
+    stageDock !== null && !compact && !isConversationOpen && !hasHitl;
+
   const stageSections = (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       {hitlNearHeader ? hitlPanel : null}
       {stageFacts}
+      {data.kind === "condition" && (
+        <RunConditionStage data={data} state={state} />
+      )}
+      {data.kind === "output" && (
+        <section className={STAGE_SECTION_CLASS}>
+          {state.output?.summary !== undefined ? (
+            <RunTextBlock
+              label={t("workflowRun.inspector.output")}
+              labelClassName={STAGE_LABEL_CLASS}
+              text={formatWorkflowNodeOutput(state.output.summary)}
+              className="mt-1 max-h-80 font-mono text-xs leading-5 text-foreground/90"
+            />
+          ) : (
+            <>
+              <p className={STAGE_LABEL_CLASS}>
+                {t("workflowRun.inspector.output")}
+              </p>
+              <p className="mt-1.5 text-[13px] text-muted-foreground">
+                {t("workflowRun.theater.outputPending")}
+              </p>
+            </>
+          )}
+        </section>
+      )}
       {showsInstruction && (
         <section className={STAGE_SECTION_CLASS}>
           <RunMarkdownBlock
@@ -391,7 +426,7 @@ export function RunTheaterActCard({
               <p className={STAGE_LABEL_CLASS}>
                 {t("workflowRun.inspector.output")}
               </p>
-              <p className="mt-2 text-sm text-muted-foreground">
+              <p className="mt-1.5 text-[13px] text-muted-foreground">
                 {t(
                   state.status === "inactive"
                     ? "workflowRun.theater.notRunThisRound"
@@ -403,7 +438,7 @@ export function RunTheaterActCard({
         </section>
       )}
       {data.kind !== "condition" && state.errorMessage !== undefined && (
-        <section className="rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3">
+        <section className="rounded-[var(--wf-radius-card)] border border-destructive/30 bg-destructive/5 px-4 py-3">
           <p className={STAGE_LABEL_CLASS}>{t("workflowRun.text.error")}</p>
           <RunSelectableText className="mt-1 whitespace-pre-wrap break-words text-sm text-destructive">
             {state.errorMessage}
@@ -412,6 +447,15 @@ export function RunTheaterActCard({
       )}
     </div>
   );
+
+  const hasStageDetails =
+    hitlNearHeader ||
+    stageFacts !== null ||
+    data.kind === "condition" ||
+    data.kind === "output" ||
+    showsInstruction ||
+    showsOutput ||
+    state.errorMessage !== undefined;
 
   return (
     <WorkflowNodeCardShell
@@ -453,15 +497,15 @@ export function RunTheaterActCard({
       )}
       detailsClassName={
         isConversationOpen
-          ? "min-h-0 flex-1 overflow-hidden"
+          ? "min-h-0 flex-1 overflow-hidden p-0"
           : compact
             ? undefined
-            : "px-6 pb-1 pt-5"
+            : "px-5 pt-2 pb-5"
       }
       headerAccessory={
         <div className="flex items-center gap-1.5">
           {artifactCount > 0 && (
-            <Badge variant="secondary" className="tabular-nums text-[10px]">
+            <Badge variant="secondary" className="tabular-nums text-[10.5px]">
               {t("workflowRun.artifacts.countBadge", { count: artifactCount })}
             </Badge>
           )}
@@ -476,66 +520,51 @@ export function RunTheaterActCard({
             {...(parkBadgeKey !== undefined ? { labelKey: parkBadgeKey } : {})}
           />
           {state.stopReason === "loop_exit" && (
-            <span className="text-[10px] text-muted-foreground">
+            <span className="text-[11px] text-muted-foreground">
               {t("workflowRun.loopExit.completed")}
             </span>
           )}
           {state.stopReason === "loop_max_iterations" && (
-            <span className="text-[10px] text-muted-foreground">
+            <span className="text-[11px] text-muted-foreground">
               {t("workflowRun.loopView.maxIterations")}
             </span>
           )}
         </div>
       }
       headerEnd={
-        onToggleInspector !== undefined ? (
-          <RunInspectorToggle
-            open={inspectorOpen}
-            onToggle={onToggleInspector}
-          />
+        stageDockInHeader || onToggleInspector !== undefined ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {stageDockInHeader ? stageDock : null}
+            {onToggleInspector !== undefined ? (
+              <RunInspectorToggle
+                open={inspectorOpen}
+                onToggle={onToggleInspector}
+              />
+            ) : null}
+          </div>
         ) : undefined
       }
       body={
         isConversationOpen ? (
-          <p className="mt-1 text-[11px] text-muted-foreground">
+          <p className="mt-0.5 text-[11.5px] text-muted-foreground">
             {t("workflowRun.conversation.sessionMode")}
           </p>
         ) : compact ? (
-          <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-muted-foreground">
-            {data.description}
-          </p>
-        ) : data.kind === "condition" ? (
-          <RunConditionStage data={data} state={state} />
-        ) : data.kind === "output" ? (
-          <div className="mt-5 rounded-xl border border-border/80 bg-muted/30 px-4 py-3">
-            {state.output?.summary !== undefined ? (
-              <RunTextBlock
-                label={t("workflowRun.inspector.output")}
-                labelClassName={STAGE_LABEL_CLASS}
-                text={formatWorkflowNodeOutput(state.output.summary)}
-                className="mt-1 max-h-80 font-mono text-xs leading-5 text-foreground/90"
-              />
-            ) : (
-              <>
-                <p className={STAGE_LABEL_CLASS}>
-                  {t("workflowRun.inspector.output")}
-                </p>
-                <p className="mt-2 text-sm text-muted-foreground">
-                  {t("workflowRun.theater.outputPending")}
-                </p>
-              </>
-            )}
-          </div>
-        ) : (
-          <RunSelectableText className="mt-2 w-fit max-w-full text-sm leading-6 text-muted-foreground">
+          data.description.trim() !== "" ? (
+            <p className="mt-1 line-clamp-2 text-[11.5px] leading-4 text-muted-foreground">
+              {data.description}
+            </p>
+          ) : null
+        ) : data.description.trim() !== "" ? (
+          <RunSelectableText className="mt-1.5 w-fit max-w-full text-[13px] leading-5 text-muted-foreground">
             {data.description}
           </RunSelectableText>
-        )
+        ) : null
       }
       details={
         isConversationOpen ? (
           <div
-            className="flex h-full min-h-0 flex-col px-3 pb-1 pt-2 animate-in fade-in slide-in-from-bottom-1 duration-200 motion-reduce:animate-none"
+            className="flex h-full min-h-0 flex-col px-3 pb-2 pt-1 animate-in fade-in slide-in-from-bottom-1 duration-200 motion-reduce:animate-none"
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >
@@ -548,7 +577,7 @@ export function RunTheaterActCard({
                 onNodeCompleted={onNodeCompleted}
                 sessionActions={
                   sessionInteraction !== undefined || hitlPanel === undefined
-                    ? stageDock
+                    ? compactStageDock
                     : undefined
                 }
               />
@@ -564,7 +593,7 @@ export function RunTheaterActCard({
               </div>
             )}
           </div>
-        ) : compact ? undefined : (
+        ) : compact || !hasStageDetails ? undefined : (
           stageSections
         )
       }
@@ -573,14 +602,12 @@ export function RunTheaterActCard({
           hitlPanel
         ) : hitlNearHeader ? undefined : sessionChatIdentity !==
           null ? undefined : isConversationOpen ? (
-          <div className="flex items-center">{stageDock}</div>
+          <div className="flex items-center justify-end">{stageDock}</div>
         ) : compact ? (
           <div className="flex items-end gap-3">
             <div className="min-w-0 flex-1">{metrics}</div>
-            {stageDock}
+            {compactStageDock}
           </div>
-        ) : stageDock !== null ? (
-          <div className="flex items-center">{stageDock}</div>
         ) : undefined
       }
     />
