@@ -5,6 +5,7 @@ import {
   workflowAgentRetryApplies,
 } from "@ora/workflow-mock";
 import type {
+  GraphWorkflowNodeState,
   WorkflowAgentConfig,
   WorkflowNodeData,
 } from "@ora/workflow-runtime";
@@ -39,6 +40,15 @@ export function formatAgentExecutorLabel(
   return `${cliLabel} · ${modelLabel}`;
 }
 
+/** A running node can arrive before the first route event. Keep the authored
+ * preference out of the active model field until the session is bound. */
+export function isAwaitingExecutor(state: GraphWorkflowNodeState): boolean {
+  return (
+    !state.effectiveExecutor &&
+    (!!state.executorRoute || (state.status === "running" && !state.sessionId))
+  );
+}
+
 /**
  * Theater mono detail line: flat tool/condition first, else agent executor.
  * Keeps the stage glance to one quiet line.
@@ -46,7 +56,8 @@ export function formatAgentExecutorLabel(
 export function resolveTheaterActDetail(
   data: WorkflowNodeData,
   agents: readonly AgentEntry[],
-  effective?: WorkflowAgentConfig["executor"],
+  // null denotes an unfinished binding, undefined a legacy snapshot.
+  effective?: WorkflowAgentConfig["executor"] | null,
 ): string | undefined {
   for (const candidate of [data.tool, data.condition]) {
     const trimmed =
@@ -55,6 +66,7 @@ export function resolveTheaterActDetail(
       return trimmed;
     }
   }
+  if (effective === null) return undefined;
   if (data.agentConfig != null) {
     return formatAgentExecutorLabel(
       effective ?? data.agentConfig.executor,

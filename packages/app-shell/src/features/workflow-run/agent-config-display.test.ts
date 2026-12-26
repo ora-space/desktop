@@ -47,6 +47,7 @@ describe("agent-config-display", () => {
         prompt: "梳理现状与风险。",
       },
     };
+    expect(resolveTheaterActDetail(data, AGENTS, null)).toBeUndefined();
     expect(resolveTheaterActDetail(data, AGENTS)).toBe(
       "OpenCode · deepseek/deepseek-v4-flash",
     );

@@ -18,6 +18,7 @@ import {
   junctionWaitStrategyLabel,
 } from "../workflow-node-chrome";
 import { resolveAgentRetryDisplay } from "./agent-config-display";
+import { isAwaitingExecutor } from "./agent-config-display";
 import { RunActAgentConfig } from "./run-act-agent-config";
 import { RunTaskVerdict } from "./run-task-verdict";
 import { RunActArtifacts } from "./run-act-artifacts";
@@ -396,6 +397,10 @@ function RunActInspectorPanel({
   // A recorded contract is rendered as-is: `normalizeWorkflowAgentConfig` reads JSON `null` as
   // "no bindings", so this only decides whether the node has a section to show.
   const agentConfig = data.agentConfig;
+  const unavailable =
+    state.executorRoute?.reason === "unavailable" &&
+    !state.effectiveExecutor &&
+    !state.executorRoute.skipped.some((item) => item.reason === "capability");
   // An agent whose retry policy is on failed at once: say that this kind of failure is not
   // retried, so the policy does not look broken. Rows without the recorded flag say nothing.
   const failureKindNotRetried =
@@ -562,6 +567,7 @@ function RunActInspectorPanel({
           <InspectorSection>
             {nodeType.configFields.includes("agent") && agentConfig != null && (
               <RunActAgentConfig
+                unbound={isAwaitingExecutor(state)}
                 config={
                   state.effectiveExecutor
                     ? { ...agentConfig, executor: state.effectiveExecutor }
@@ -850,12 +856,14 @@ function RunActInspectorPanel({
                       {KNOWN_NODE_FAILURE_KINDS.has(state.errorDetail.kind) && (
                         <p>
                           {t(
-                            injectionSwitchedOff &&
-                              HINT_PROMISES_INJECTION_KINDS.has(
-                                state.errorDetail.kind,
-                              )
-                              ? `workflowRun.errorHintWithoutInjection.${state.errorDetail.kind}`
-                              : `workflowRun.errorHint.${state.errorDetail.kind}`,
+                            unavailable
+                              ? "workflowRun.route.recover"
+                              : injectionSwitchedOff &&
+                                  HINT_PROMISES_INJECTION_KINDS.has(
+                                    state.errorDetail.kind,
+                                  )
+                                ? `workflowRun.errorHintWithoutInjection.${state.errorDetail.kind}`
+                                : `workflowRun.errorHint.${state.errorDetail.kind}`,
                           )}
                         </p>
                       )}
@@ -883,10 +891,17 @@ function RunActInspectorPanel({
                         )}
                     </RunSelectableText>
                   )}
+                  {unavailable && !state.errorDetail && (
+                    <p>{t("workflowRun.route.recover")}</p>
+                  )}
                   <RunTextBlock
                     label={t("workflowRun.text.error")}
                     showLabel={false}
-                    text={state.errorMessage}
+                    text={
+                      unavailable && state.errorMessage.includes("@auto")
+                        ? t("workflowRun.route.unavailable")
+                        : state.errorMessage
+                    }
                     className="max-h-80"
                   />
                 </div>
