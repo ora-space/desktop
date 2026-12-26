@@ -7,6 +7,8 @@
 
 mod actor;
 mod attach;
+mod branch;
+mod branch_risk;
 mod clock;
 mod command;
 mod config_changes;
@@ -18,6 +20,7 @@ mod events;
 mod handoff;
 mod history;
 mod host;
+mod lifecycle;
 mod limits;
 mod load;
 mod manager_startup;
@@ -151,6 +154,8 @@ struct ManagerInner<H: AgentRuntimeHost> {
     actors: RwLock<HashMap<SessionId, RuntimeActorHandle>>,
     /// Workflow sessions stay unpublished here until their durable node-run binding exists.
     unpublished_workflow_sessions: RwLock<HashMap<SessionId, unpublished::UnpublishedProvider>>,
+    /// Sessions with an in-flight branch creation, preventing concurrent duplicate forks.
+    branch_inflight: std::sync::Mutex<std::collections::HashSet<SessionId>>,
     lifecycle: tokio::sync::Mutex<()>,
     next_operation_id: AtomicU64,
     /// Counts model discovery attempts before workspace or provider I/O can fail.
@@ -196,6 +201,11 @@ struct RuntimeActor<H: AgentRuntimeHost> {
     /// A binding is established eagerly but told lazily, so this is answered from the record when
     /// the actor opens and settled once a prompt carries the transcript across.
     handoff: HandoffDebt,
+    /// Whether the current logical turn accepted a branch handoff transcript. A failure with no
+    /// provider output re-opens the branch handoff debt in memory without waiting for a restart.
+    branch_handoff_in_turn: bool,
+    /// Whether this session has accepted or recorded any prompt beyond a branch prefix.
+    prompt_accepted: bool,
     /// A provider session built to replace one that could not be restored, not yet in the row.
     rebuilt_binding: Option<RebuiltBinding<H>>,
     /// Whether this channel came from `session/load` and has not served a successful prompt yet.
@@ -433,7 +443,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let response = async {
             let _lifecycle = self.inner.lifecycle.lock().await;
             let supervisor = self.inner.connections.for_agent(&target)?;
-            let (session, recorder) = self
+            let (session, recorder, prior_handoff, prompt_accepted) = self
                 .rebind_to_provider(&session.id, &previous, &target, &agent_session_id)
                 .await?;
             self.insert_actor(
@@ -444,8 +454,14 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                     connection: supervisor,
                     channel: Some(channel),
                     recorder,
-                    // The new agent knows nothing; the next prompt carries the transcript.
-                    handoff: HandoffDebt::Recorded(HandoffReason::CrossAgentSwitch),
+                    // A branch that has not yet delivered its inherited prefix keeps branch rules
+                    // even when the first switch happens before that delivery.
+                    handoff: if matches!(prior_handoff, Some(HandoffReason::Branch)) {
+                        HandoffDebt::Recorded(HandoffReason::Branch)
+                    } else {
+                        HandoffDebt::Recorded(HandoffReason::CrossAgentSwitch)
+                    },
+                    prompt_accepted,
                     title_acquisition: TitleAcquisition::locked(),
                     live_mcp: LiveMcpState::Active(mcp_revision),
                     config_options: config_options.clone(),
@@ -470,7 +486,15 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         previous: &AgentRef,
         target: &AgentRef,
         agent_session_id: &str,
-    ) -> Result<(Session, SessionRecorder<H::Events>), RuntimeError> {
+    ) -> Result<
+        (
+            Session,
+            SessionRecorder<H::Events>,
+            Option<HandoffReason>,
+            bool,
+        ),
+        RuntimeError,
+    > {
         if let Some(handle) = self.lookup_actor(session_id)? {
             self.stop_actor(handle).await?;
         }
@@ -492,6 +516,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         );
 
         let mut opened = self.open_recorder(&session)?;
+        let prior_handoff = opened.handoff_reason;
+        let prompt_accepted = opened.has_own_activity;
         let outcome = match opened.failure.take() {
             Some(reason) => RecordOutcome::JustFailed { reason },
             None => opened.recorder.record_agent_switch(
@@ -500,7 +526,12 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 agent_session_id.to_string(),
             ),
         };
-        Ok((self.settle_record(session, outcome), opened.recorder))
+        Ok((
+            self.settle_record(session, outcome),
+            opened.recorder,
+            prior_handoff,
+            prompt_accepted,
+        ))
     }
 
     /// Routes one opaque permission response to the actor that registered the request.
@@ -607,71 +638,6 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         Ok(ora_contracts::GetSessionOptionsResponse { config_options })
     }
 
-    /// Stops one logical session without terminating its shared CLI process.
-    pub async fn stop_session(
-        &self,
-        request: StopSessionRequest,
-    ) -> Result<StopSessionResponse, RuntimeError> {
-        let _lifecycle = self.inner.lifecycle.lock().await;
-        let session = self.find_session(&request.session_id)?;
-        let Some(handle) = self.lookup_actor(&session.id)? else {
-            return Ok(StopSessionResponse {
-                session: contract_session(session),
-            });
-        };
-        self.stop_actor(handle).await
-    }
-
-    /// Unloads one actor and removes only the Ora-owned session row.
-    pub async fn delete_session(
-        &self,
-        session_id: &str,
-    ) -> Result<DeleteSessionResponse, RuntimeError> {
-        let _lifecycle = self.inner.lifecycle.lock().await;
-        let session = self.find_session(session_id)?;
-        if let Some(handle) = self.lookup_actor(&session.id)? {
-            self.stop_actor(handle).await?;
-        }
-        let deleted = self
-            .inner
-            .store
-            .soft_delete_session(&session.id, self.inner.clock.now_timestamp_millis())
-            .map_err(|source| RuntimeError::internal("failed to delete agent session", source))?;
-        if !deleted {
-            return Err(session_not_found(session_id));
-        }
-        self.actors_write()?.remove(&session.id);
-        // Best effort, like every history removal: the row is already gone, and a file left
-        // behind is unreachable while failing here would leave the user unable to delete.
-        if let Err(error) =
-            ora_history::remove_session_history(&self.inner.sessions_root, session.id.as_ref())
-        {
-            ora_warn!(
-                session_id = %session.id,
-                error = %error,
-                "failed to remove session history file",
-            );
-        }
-        Ok(DeleteSessionResponse {
-            session_id: session.id.to_string(),
-        })
-    }
-
-    /// Waits for an actor to unload its provider session and persist the stopped state.
-    async fn stop_actor(
-        &self,
-        handle: RuntimeActorHandle,
-    ) -> Result<StopSessionResponse, RuntimeError> {
-        let (response_sender, response) = oneshot::channel();
-        handle
-            .commands
-            .send(RuntimeCommand::Stop {
-                response: response_sender,
-            })
-            .map_err(runtime_unavailable_with)?;
-        response.await.map_err(runtime_unavailable_with)?
-    }
-
     /// Loads one non-deleted Ora session from durable storage.
     fn find_session(&self, session_id: &str) -> Result<Session, RuntimeError> {
         self.inner
@@ -711,6 +677,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 channel: None,
                 recorder: opened.recorder,
                 handoff,
+                prompt_accepted: opened.has_own_activity,
                 title_acquisition: TitleAcquisition::disabled(),
                 live_mcp: LiveMcpState::Inactive,
                 config_options: Vec::new(),
@@ -772,6 +739,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 sessions_root: self.inner.sessions_root.clone(),
                 connections: self.inner.connections.clone(),
                 handoff: setup.handoff,
+                branch_handoff_in_turn: false,
+                prompt_accepted: setup.prompt_accepted,
                 rebuilt_binding: None,
                 load_restoration: Default::default(),
                 reported_config_options: setup.config_options,
@@ -830,6 +799,7 @@ struct ActorSetup<H: AgentRuntimeHost> {
     channel: Option<SessionChannel>,
     recorder: SessionRecorder<H::Events>,
     handoff: HandoffDebt,
+    prompt_accepted: bool,
     title_acquisition: TitleAcquisition,
     live_mcp: LiveMcpState,
     /// What the handshake that produced `channel` reported, empty when there is no channel.

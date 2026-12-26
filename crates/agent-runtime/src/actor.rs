@@ -183,6 +183,16 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     // The idle loop drained the queue before dispatching this command.
                     let _ = response.send(self.turn_cancel.take_idle_traffic());
                 }
+                RuntimeCommand::InspectBranchState { response } => {
+                    let options = self
+                        .channel
+                        .as_ref()
+                        .map(|channel| channel.view_options(&self.reported_config_options));
+                    let _ = response.send(crate::command::BranchActorState::Idle {
+                        config_options: options,
+                        prompt_accepted: self.prompt_accepted,
+                    });
+                }
                 RuntimeCommand::Cancel {
                     operation_id,
                     completion,
@@ -490,6 +500,8 @@ mod tests {
             sessions_root: temporary.path().join("sessions"),
             connections,
             handoff: HandoffDebt::Settled,
+            branch_handoff_in_turn: false,
+            prompt_accepted: false,
             rebuilt_binding: None,
             load_restoration: Default::default(),
             reported_config_options: Vec::new(),
@@ -578,6 +590,8 @@ mod tests {
             sessions_root: temporary.path().join("sessions"),
             connections,
             handoff: HandoffDebt::Settled,
+            branch_handoff_in_turn: false,
+            prompt_accepted: false,
             rebuilt_binding: None,
             load_restoration: Default::default(),
             reported_config_options: Vec::new(),
@@ -667,6 +681,8 @@ mod tests {
             sessions_root: temporary.path().join("sessions"),
             connections,
             handoff: HandoffDebt::Settled,
+            branch_handoff_in_turn: false,
+            prompt_accepted: false,
             rebuilt_binding: None,
             load_restoration: Default::default(),
             reported_config_options: Vec::new(),
@@ -719,6 +735,7 @@ pub(super) fn publish_setup(
             .try_send(Ok(PromptSessionEvent::SessionUpdate {
                 update,
                 tool_timing: None,
+                seq: None,
             }))
             .is_ok()
     })

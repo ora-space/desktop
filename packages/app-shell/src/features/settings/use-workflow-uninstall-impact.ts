@@ -253,6 +253,7 @@ export function useWorkflowUninstallImpact(
       plugins: plugins.data ?? [],
       skills: skills.data ?? [],
       retiredSkillIds: skills.retiredSkillIds,
+      localSkillNames: skills.localSkillNamesForExport,
       targets,
     });
   }, [
@@ -265,6 +266,7 @@ export function useWorkflowUninstallImpact(
     plugins.data,
     skills.data,
     skills.retiredSkillIds,
+    skills.localSkillNamesForExport,
   ]);
 
   const importedWorkflows = useMemo(() => {

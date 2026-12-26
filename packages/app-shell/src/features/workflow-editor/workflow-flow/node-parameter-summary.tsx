@@ -1,4 +1,5 @@
 import {
+  localSkillNameForReference,
   resolveWorkflowSkill,
   unresolvedWorkflowSkillLabel,
   workflowSkillLabel,
@@ -61,7 +62,16 @@ export function WorkflowNodeParameterSummary({
       if (resolved.status === "missing" || resolved.status === "ambiguous") {
         return [
           binding.skillId,
-          unresolvedWorkflowSkillLabel(binding.skillId, resolved.status, t),
+          unresolvedWorkflowSkillLabel(
+            binding.skillId,
+            resolved.status,
+            t,
+            localSkillNameForReference(
+              binding.skillId,
+              skillsQuery.retiredSkillIds,
+              skillsQuery.localSkillNamesForExport,
+            ),
+          ),
         ];
       }
       return [

@@ -1524,6 +1524,210 @@ fn imports_workflow_package_documents_alongside_the_plugin() {
     });
 }
 
+/// An exported While-Loop workflow document: top-level `schemaVersion: 2` plus the Loop container
+/// and its member nodes, matching Desktop's `serializeWorkflowExport` output.
+const LOOP_WORKFLOW_DOCUMENT: &str = r##"{"name":"循环流程","version":"2.0.0","schemaVersion":2,"viewport":{"x":0,"y":0,"zoom":1},"nodes":[{"id":"start","type":"workflow","position":{"x":0,"y":0},"data":{"kind":"start","title":"开始"}},{"id":"loop-1","type":"workflow","position":{"x":200,"y":0},"data":{"kind":"loop","title":"Refine","description":"","loopConfig":{"maxIterations":3,"maxIterationsBehavior":"succeed","variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":"seed"},"feedback":["refine-agent","output"]}],"until":{"logic":"and","conditions":[{"variableSelector":["refine-agent","output"],"operator":"not_empty"}]},"outputs":[{"name":"result","variableSelector":["refine-agent","output"]}]}}},{"id":"entry","type":"workflow","parentId":"loop-1","position":{"x":80,"y":100},"data":{"kind":"start","title":"循环开始","containerId":"loop-1"}},{"id":"refine-agent","type":"workflow","parentId":"loop-1","position":{"x":80,"y":200},"data":{"kind":"agent","title":"Refine draft","description":"","containerId":"loop-1","agentConfig":{"schemaVersion":3,"executor":{"agentCli":"codex","modelId":"gpt-5"},"roleId":"R","skills":[],"mcps":[],"prompt":"Write"}}}],"edges":[{"id":"e-start-loop","source":"start","target":"loop-1","type":"workflow"},{"id":"e-entry-refine","source":"entry","target":"refine-agent","type":"workflow"}]}"##;
+
+/// A While-Loop workflow with `failBranch`: v3 envelope carrying an inner `schemaVersion: 2` graph
+/// and a connected fail-port edge, matching Desktop's `serializeWorkflowExport` output.
+const LOOP_FAIL_BRANCH_WORKFLOW_DOCUMENT: &str = r##"{"name":"循环失败分支流程","version":"3.0.0","schemaVersion":3,"graph":{"schemaVersion":2,"nodes":[{"id":"start","type":"workflow","position":{"x":0,"y":0},"data":{"kind":"start","title":"开始"}},{"id":"loop-1","type":"workflow","position":{"x":200,"y":0},"data":{"kind":"loop","title":"Refine","description":"","loopConfig":{"maxIterations":3,"maxIterationsBehavior":"succeed","variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":"seed"},"feedback":["refine-agent","output"]}],"until":{"logic":"and","conditions":[{"variableSelector":["refine-agent","output"],"operator":"not_empty"}]},"outputs":[{"name":"result","variableSelector":["refine-agent","output"]}]}}},{"id":"entry","type":"workflow","parentId":"loop-1","position":{"x":80,"y":100},"data":{"kind":"start","title":"循环开始","containerId":"loop-1"}},{"id":"refine-agent","type":"workflow","parentId":"loop-1","position":{"x":80,"y":200},"data":{"kind":"agent","title":"Refine draft","description":"","containerId":"loop-1","failureStrategy":"failBranch","agentConfig":{"schemaVersion":3,"executor":{"agentCli":"codex","modelId":"gpt-5"},"roleId":"R","skills":[],"mcps":[],"prompt":"Write"}}},{"id":"fallback-agent","type":"workflow","parentId":"loop-1","position":{"x":80,"y":300},"data":{"kind":"agent","title":"Fallback","description":"","containerId":"loop-1","agentConfig":{"schemaVersion":3,"executor":{"agentCli":"codex","modelId":"gpt-5"},"roleId":"R","skills":[],"mcps":[],"prompt":"Fallback"}}}],"edges":[{"id":"e-start-loop","source":"start","target":"loop-1","type":"workflow"},{"id":"e-entry-refine","source":"entry","target":"refine-agent","type":"workflow"},{"id":"e-refine-fallback","source":"refine-agent","sourceHandle":"fail","target":"fallback-agent","type":"workflow"}]}}"##;
+
+/// The same Loop document exported by the buggy path: the Loop container is present without the
+/// top-level `schemaVersion: 2` the executable-graph parser requires.
+const LOOP_WITHOUT_SCHEMA_VERSION_DOCUMENT: &str = r##"{"name":"缺少版本的循环流程","version":"4.0.0","viewport":{"x":0,"y":0,"zoom":1},"nodes":[{"id":"start","type":"workflow","position":{"x":0,"y":0},"data":{"kind":"start","title":"开始"}},{"id":"loop-1","type":"workflow","position":{"x":200,"y":0},"data":{"kind":"loop","title":"Refine","description":"","loopConfig":{"maxIterations":3,"maxIterationsBehavior":"succeed","variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":"seed"},"feedback":["refine-agent","output"]}],"until":{"logic":"and","conditions":[{"variableSelector":["refine-agent","output"],"operator":"not_empty"}]},"outputs":[{"name":"result","variableSelector":["refine-agent","output"]}]}}},{"id":"entry","type":"workflow","parentId":"loop-1","position":{"x":80,"y":100},"data":{"kind":"start","title":"循环开始","containerId":"loop-1"}},{"id":"refine-agent","type":"workflow","parentId":"loop-1","position":{"x":80,"y":200},"data":{"kind":"agent","title":"Refine draft","description":"","containerId":"loop-1","agentConfig":{"schemaVersion":3,"executor":{"agentCli":"codex","modelId":"gpt-5"},"roleId":"R","skills":[],"mcps":[],"prompt":"Write"}}}],"edges":[{"id":"e-start-loop","source":"start","target":"loop-1","type":"workflow"},{"id":"e-entry-refine","source":"entry","target":"refine-agent","type":"workflow"}]}"##;
+
+/// Exported flat, While-Loop, and While-Loop + `failBranch` documents all import from one local
+/// `.orax` package, including when a skill plugin has already been imported first.
+#[tokio::test]
+async fn local_import_accepts_exported_loop_workflow_package_and_existing_skill_plugin() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let api = test_plugin_api(data_dir.path(), &pool);
+
+    let skill_archive = data_dir.path().join("review-skill.orax");
+    write_skill_orax(&skill_archive, "ora.review-skill");
+    let skill_response = api
+        .import(ImportPluginRequest {
+            path: skill_archive.to_string_lossy().into_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .expect("import the skill package first");
+    assert_eq!(skill_response.plugin_id, "local/ora.review-skill");
+    assert_eq!(skill_response.outcome, InstallOutcome::Installed);
+
+    let archive = data_dir.path().join("workflows.orax");
+    write_workflow_orax(
+        &archive,
+        "ora.workflows",
+        &[
+            ("1.0.0.json", WORKFLOW_DOCUMENT),
+            ("2.0.0.json", LOOP_WORKFLOW_DOCUMENT),
+            ("3.0.0.json", LOOP_FAIL_BRANCH_WORKFLOW_DOCUMENT),
+        ],
+    );
+
+    let response = api
+        .import(ImportPluginRequest {
+            path: archive.to_string_lossy().into_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .expect("import workflow package");
+
+    assert_eq!(response.plugin_id, "local/ora.workflows");
+    assert_eq!(response.outcome, InstallOutcome::Installed);
+    let imported: Vec<(&str, &str, &str)> = response
+        .workflows
+        .iter()
+        .map(|outcome| match outcome {
+            ImportedWorkflowOutcome::Imported {
+                source_file,
+                name,
+                version,
+                ..
+            } => (source_file.as_str(), name.as_str(), version.as_str()),
+            other => panic!("expected imported outcome, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        imported,
+        vec![
+            ("assets/workflows/1.0.0.json", "导入流程", "1.0.0"),
+            ("assets/workflows/2.0.0.json", "循环流程", "2.0.0"),
+            ("assets/workflows/3.0.0.json", "循环失败分支流程", "3.0.0"),
+        ]
+    );
+    let names = listed_workflow_names(&pool);
+    assert_eq!(names.len(), 3);
+    for expected in ["导入流程", "循环流程", "循环失败分支流程"] {
+        assert!(
+            names.contains(&expected.to_string()),
+            "missing imported workflow {expected}: {names:?}"
+        );
+    }
+}
+
+/// A Loop document missing top-level `schemaVersion: 2` is reported as that document's failure;
+/// the plugin still installs and the valid flat document beside it imports normally.
+#[tokio::test]
+async fn local_import_reports_missing_loop_schema_version_as_document_failure() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let api = test_plugin_api(data_dir.path(), &pool);
+    let archive = data_dir.path().join("workflows.orax");
+    write_workflow_orax(
+        &archive,
+        "ora.workflows",
+        &[
+            ("1.0.0.json", WORKFLOW_DOCUMENT),
+            ("2.0.0.json", LOOP_WITHOUT_SCHEMA_VERSION_DOCUMENT),
+        ],
+    );
+
+    let response = api
+        .import(ImportPluginRequest {
+            path: archive.to_string_lossy().into_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .expect("import workflow package");
+
+    assert_eq!(response.outcome, InstallOutcome::Installed);
+    let [imported, failed] = response.workflows.as_slice() else {
+        panic!(
+            "expected two document outcomes, got {:?}",
+            response.workflows
+        );
+    };
+    assert!(
+        matches!(
+            imported,
+            ImportedWorkflowOutcome::Imported { source_file, name, .. }
+                if source_file == "assets/workflows/1.0.0.json" && name == "导入流程"
+        ),
+        "the valid flat document imports: {imported:?}"
+    );
+    let ImportedWorkflowOutcome::Failed {
+        source_file,
+        reason,
+    } = failed
+    else {
+        panic!("expected the missing-version document to fail, got {failed:?}");
+    };
+    assert_eq!(source_file, "assets/workflows/2.0.0.json");
+    assert_eq!(
+        reason,
+        "document is not an executable workflow graph: invalid node: container graphs require schemaVersion 2"
+    );
+    assert_eq!(listed_workflow_names(&pool), vec!["导入流程".to_string()]);
+}
+
+/// Marketplace installation of a workflow package imports exported While-Loop documents too.
+#[tokio::test]
+async fn marketplace_install_imports_exported_loop_workflow_documents() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const IDENTIFIER: &str = "ora-space.loop-workflow";
+    const PLUGIN_ID: &str = "official/ora-space.loop-workflow";
+
+    let (artifact, sha) = build_workflow_artifact(
+        data_dir.path(),
+        IDENTIFIER,
+        "0.1.0",
+        &[
+            ("1-loop.json", LOOP_WORKFLOW_DOCUMENT),
+            (
+                "2-loop-fail-branch.json",
+                LOOP_FAIL_BRANCH_WORKFLOW_DOCUMENT,
+            ),
+        ],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[(IDENTIFIER, workflow_listing(IDENTIFIER, "0.1.0", &sha))],
+    );
+    host.use_local_marketplace_release(PLUGIN_ID, artifact);
+
+    let installed = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PLUGIN_ID.to_owned(),
+        })
+        .await
+        .expect("install the loop workflow package from the marketplace");
+
+    assert_eq!(installed.outcome, InstallOutcome::Installed);
+    let imported: Vec<(&str, &str)> = installed
+        .workflows
+        .iter()
+        .map(|outcome| match outcome {
+            MarketplaceWorkflowOutcome::Imported {
+                source_file, name, ..
+            } => (source_file.as_str(), name.as_str()),
+            other => panic!("expected marketplace imported outcome, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        imported,
+        vec![
+            ("assets/workflows/1-loop.json", "循环流程"),
+            (
+                "assets/workflows/2-loop-fail-branch.json",
+                "循环失败分支流程"
+            ),
+        ]
+    );
+    assert_eq!(
+        listed_workflow_names(&pool),
+        vec!["循环失败分支流程".to_string(), "循环流程".to_string()]
+    );
+}
+
 /// circus#1024 regression: a local document that is not UTF-8 is that document's failure, not
 /// the import's: the package lands and the working document beside it still becomes a workflow.
 #[tokio::test]
@@ -5668,6 +5872,62 @@ async fn pack_install_imports_workflow_documents_of_its_members() {
             .collect::<Vec<_>>(),
         vec![MEMBER_ID],
         "the report attributes the document to the member, not to the pack"
+    );
+}
+
+/// A Pack whose workflow member carries an exported While-Loop document imports that document and
+/// attributes it to the member, just like a flat document.
+#[tokio::test]
+async fn pack_install_imports_exported_loop_workflow_document_of_its_member() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const MEMBER: &str = "ora-space.loop-workflow";
+    const MEMBER_ID: &str = "official/ora-space.loop-workflow";
+    const PACK: &str = "ora-space.loop-pack";
+    const PACK_ID: &str = "official/ora-space.loop-pack";
+
+    let (artifact, sha) = build_workflow_artifact(
+        data_dir.path(),
+        MEMBER,
+        "0.1.0",
+        &[("2.0.0.json", LOOP_WORKFLOW_DOCUMENT)],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[
+            (MEMBER, workflow_listing(MEMBER, "0.1.0", &sha)),
+            (PACK, pack_listing(PACK, &member_table(MEMBER))),
+        ],
+    );
+    host.use_local_marketplace_release(MEMBER_ID, artifact);
+
+    let installed = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.to_owned(),
+        })
+        .await
+        .expect("install the pack");
+
+    assert_eq!(
+        installed.outcome,
+        InstallOutcome::PackInstalled {
+            members: vec![MEMBER_ID.to_owned()],
+            skipped: Vec::new(),
+            failed: None,
+        }
+    );
+    assert_eq!(listed_workflow_names(&pool), vec!["循环流程".to_string()]);
+    assert_eq!(
+        installed
+            .workflows
+            .iter()
+            .map(attributed_plugin_id)
+            .collect::<Vec<_>>(),
+        vec![MEMBER_ID],
+        "the report attributes the Loop document to the member, not to the pack"
     );
 }
 

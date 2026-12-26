@@ -207,6 +207,21 @@ impl SkillImportRepository for CountedSkillRepository {
         self.count(true);
         Ok(persisted)
     }
+
+    fn find_retired_local_skill_by_name(
+        &self,
+        namespace: &Namespace,
+        name: &str,
+    ) -> Result<Option<Skill>, RepositoryError> {
+        self.repository
+            .find_retired_local_skill_by_name(namespace, name)
+    }
+
+    fn restore_retired_local_skill(&self, skill: Skill) -> Result<Skill, RepositoryError> {
+        let restored = self.repository.restore_retired_local_skill(skill)?;
+        self.count(true);
+        Ok(restored)
+    }
 }
 
 /// The Skill packages as the code that changes them sees them: a change rolled back after its

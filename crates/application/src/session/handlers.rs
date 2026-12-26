@@ -322,6 +322,13 @@ mod tests {
                     status: ContractSessionStatus::Running,
                     history_state: ContractHistoryState::Writable,
                     mcp_selection: ContractSessionMcpSelection::Automatic,
+                    root_session_id: None,
+                    parent_session_id: None,
+                    fork_from_seq: None,
+                    cutoff_seq: None,
+                    fork_mode: None,
+                    fork_kind: None,
+                    source_ranges: vec![],
                 },
             },
         );

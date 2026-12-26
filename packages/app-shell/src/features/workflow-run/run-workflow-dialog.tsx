@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
   RemoteContractError,
   type InspectWorkflowSkillAmbiguitiesResponse,
+  type RewriteWorkflowSkillReferencesResponse,
 } from "@ora/contracts";
 import {
   AlertDialog,
@@ -17,17 +19,28 @@ import {
   Checkbox,
   Input,
   Spinner,
+  toast,
 } from "@ora/ui";
 import { useContractsClient } from "../../contracts-client-context";
 import { localizeContractError } from "../../i18n/contract-error";
+import { workflowKeys } from "../../state/data/workflows";
 import { useCreateWorkflowRun } from "../../state/data/workflow-runs";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
+import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
 import {
   ambiguityBlockingReasons,
   ambiguityNodeIds,
   openEditorForAmbiguity,
 } from "./skill-ambiguity-navigation";
+import {
+  canAutoRepairStaleLocalSkills,
+  staleLocalSkillBlockingReasons,
+  staleLocalSkillNodeIds,
+  staleLocalSkillRepairNames,
+  staleLocalSkillRepairPlan,
+  staleLocalSkillReplacements,
+} from "./stale-local-skill-recovery";
 import { WorkflowSkillDisambiguationDialog } from "./workflow-skill-disambiguation-dialog";
 
 interface RunWorkflowDialogProps {
@@ -44,8 +57,9 @@ export function RunWorkflowDialog({
   target,
   onOpenChange,
 }: RunWorkflowDialogProps) {
-  const { t } = useTranslation();
+  const { i18n, t } = useTranslation();
   const client = useContractsClient();
+  const queryClient = useQueryClient();
   const createRun = useCreateWorkflowRun();
   const selectWorkflowRun = useWorkspaceSelectionStore(
     (state) => state.selectWorkflowRun,
@@ -117,12 +131,164 @@ export function RunWorkflowDialog({
     snapshotId = ambiguityInspection?.snapshotId ?? null,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (workflow === null) return;
+    await inspectAndRecover(snapshotId, signal);
+  }
+
+  /**
+   * Rewrites retired local Skill IDs to the current same-named local Catalog IDs, publishes the
+   * repaired version atomically, and creates the run against it. Only called on the safe baseline
+   * confirmed by `canAutoRepairStaleLocalSkills`.
+   */
+  async function autoRepairStaleLocalSkills(
+    inspection: InspectWorkflowSkillAmbiguitiesResponse,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (workflow === null || signal?.aborted) return;
+    const plan = staleLocalSkillRepairPlan(inspection);
+    if (plan === null) return;
+    const separator = i18n.resolvedLanguage === "en-US" ? ", " : "、";
+    const editor = useWorkflowEditorStore.getState();
+    const saved = (await editor.actions?.saveDraft(workflow.id)) ?? true;
+    if (signal?.aborted) return;
+    if (!saved) {
+      setBlockedNodeIds(staleLocalSkillNodeIds(inspection));
+      setEditorRequired(true);
+      setError(t("workflowRun.disambiguation.saveEditorFailed"));
+      return;
+    }
+    editor.setDraftRewriting(workflow.id, true);
+    let rewriteResult: RewriteWorkflowSkillReferencesResponse;
+    try {
+      rewriteResult = await client.workflow.rewriteSkillReferences({
+        workflowId: workflow.id,
+        expectedPublishedSnapshotId: inspection.snapshotId,
+        replacements: staleLocalSkillReplacements(plan),
+        // Never publish a rewritten version that still cannot start for another Skill reason.
+        validation: "full_skill_preflight",
+      });
+    } catch (cause) {
+      if (!signal?.aborted) {
+        setBlockedNodeIds(staleLocalSkillNodeIds(inspection));
+        setEditorRequired(true);
+        setError(
+          t("workflowRun.staleLocalSkill.autoRepairFailed", {
+            detail: localizeContractError(cause, t),
+          }),
+        );
+      }
+      return;
+    } finally {
+      await queryClient.invalidateQueries({
+        queryKey: workflowKeys.draft(workflow.id),
+      });
+      useWorkflowEditorStore.getState().setDraftRewriting(workflow.id, false);
+    }
+    if (signal?.aborted) return;
+    if (
+      rewriteResult.status === "published" &&
+      rewriteResult.snapshot !== null
+    ) {
+      const nextSnapshotId = rewriteResult.snapshot.id;
+      void queryClient.invalidateQueries({
+        queryKey: workflowKeys.versions(workflow.id),
+      });
+      void queryClient.invalidateQueries({ queryKey: workflowKeys.library });
+      toast.success(
+        t("workflowRun.staleLocalSkill.repaired", {
+          names: staleLocalSkillRepairNames(plan).join(separator),
+        }),
+      );
+      try {
+        await createRunForSnapshot(nextSnapshotId, signal);
+      } catch (cause) {
+        if (signal?.aborted) return;
+        if (
+          cause instanceof RemoteContractError &&
+          cause.code === "workflow_skill_ambiguous"
+        ) {
+          await inspectAndRecover(nextSnapshotId, signal);
+          return;
+        }
+        setBlockedNodeIds(staleLocalSkillNodeIds(inspection));
+        setEditorRequired(true);
+        setError(
+          t("workflowRun.disambiguation.publishedStartFailed", {
+            detail: localizeContractError(cause, t),
+          }),
+        );
+      }
+      return;
+    }
+    setBlockedNodeIds(staleLocalSkillNodeIds(inspection));
+    setEditorRequired(true);
+    switch (rewriteResult.status) {
+      case "baseline_conflict":
+        setError(t("workflowRun.disambiguation.baselineConflict"));
+        return;
+      case "preflight_failed":
+        setError(
+          t("workflowRun.disambiguation.preflightFailed", {
+            detail:
+              rewriteResult.errorMessage ??
+              rewriteResult.errorCode ??
+              "preflight_failed",
+          }),
+        );
+        return;
+      case "no_matches":
+        setError(t("workflowRun.disambiguation.noMatches"));
+        return;
+      case "candidate_unavailable":
+        setError(
+          t("workflowRun.staleLocalSkill.unavailableCandidate", {
+            names: staleLocalSkillRepairNames(plan).join(separator),
+          }),
+        );
+        return;
+      default:
+        setError(t("workflowRun.staleLocalSkill.editorRequired"));
+    }
+  }
+
+  /** Inspects the target snapshot, auto-repairs safe stale local IDs, or routes to a dialog/editor. */
+  async function inspectAndRecover(
+    snapshotId = ambiguityInspection?.snapshotId ?? null,
+    signal?: AbortSignal,
+    handleAmbiguity = true,
+    failingSkillId?: string,
+  ): Promise<boolean> {
+    if (workflow === null) return true;
     const inspection = await client.workflowRun.inspectSkillAmbiguities({
       workflowId: workflow.id,
       snapshotId,
     });
-    if (signal?.aborted) return;
+    if (signal?.aborted) return true;
+    const staleLocalSkills = inspection.staleLocalSkills ?? [];
+    const failedOnStaleLocalSkill = staleLocalSkills.some(
+      (group) => group.oldReference === failingSkillId,
+    );
+    const hasCoexistingAmbiguity =
+      handleAmbiguity &&
+      (inspection.groups.length > 0 || inspection.blockingNodes.length > 0);
+    if (
+      staleLocalSkills.length > 0 &&
+      (failedOnStaleLocalSkill || hasCoexistingAmbiguity)
+    ) {
+      if (failedOnStaleLocalSkill && canAutoRepairStaleLocalSkills(inspection)) {
+        await autoRepairStaleLocalSkills(inspection, signal);
+        return true;
+      }
+      const separator = i18n.resolvedLanguage === "en-US" ? ", " : "、";
+      setBlockedNodeIds(staleLocalSkillNodeIds(inspection));
+      setAmbiguityInspection(null);
+      setEditorRequired(true);
+      setError(
+        staleLocalSkillBlockingReasons(inspection, t, separator).join("\n"),
+      );
+      return true;
+    }
+    // A missing non-local Skill has nothing this recovery flow can rewrite or offer here.
+    if (!handleAmbiguity) return false;
     const reasons = ambiguityBlockingReasons(inspection, t);
     if (reasons.length > 0) {
       setBlockedNodeIds(ambiguityNodeIds(inspection));
@@ -135,6 +301,7 @@ export function RunWorkflowDialog({
     } else {
       setAmbiguityInspection(inspection);
     }
+    return true;
   }
 
   async function openWorkflowInEditor(): Promise<void> {
@@ -170,10 +337,21 @@ export function RunWorkflowDialog({
       if (controller.signal.aborted) return;
       if (
         cause instanceof RemoteContractError &&
-        cause.code === "workflow_skill_ambiguous"
+        (cause.code === "workflow_skill_ambiguous" ||
+          cause.code === "workflow_skill_not_found")
       ) {
+        const failingSkillId =
+          cause.payload.code === "workflow_skill_not_found"
+            ? cause.payload.params.skillId
+            : undefined;
         try {
-          await inspectAmbiguities(snapshotId ?? null, controller.signal);
+          const handled = await inspectAndRecover(
+            snapshotId ?? null,
+            controller.signal,
+            cause.code === "workflow_skill_ambiguous",
+            failingSkillId,
+          );
+          if (!handled) setError(resolveRunWorkflowError(cause, t));
           return;
         } catch (inspectionError) {
           if (!controller.signal.aborted)

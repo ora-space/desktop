@@ -695,6 +695,22 @@ export const workflowRunTranslations = {
       "新版本已发布，但创建运行失败：{{detail}}。可点击下方按钮直接用新版本重试，不会重复发版。",
     "workflowRun.disambiguation.noMatches":
       "未找到可改写的歧义引用，请重新检查。",
+    "workflowRun.staleLocalSkill.repaired":
+      "本地 Skill「{{names}}」的旧引用已自动更新，并发布新版本。",
+    "workflowRun.staleLocalSkill.autoRepairFailed":
+      "自动更新本地 Skill 引用失败：{{detail}}。请在编辑器中更新后再运行。",
+    "workflowRun.staleLocalSkill.coexistingAmbiguity":
+      "工作流同时存在同名 Skill 歧义与旧版本地 Skill 绑定，不会自动修复或弹出消歧弹窗，请在编辑器中统一更新受影响节点后再运行。",
+    "workflowRun.staleLocalSkill.missingCandidate":
+      "工作流仍绑定旧版本地 Skill「{{names}}」，当前没有可用的同名本地 Skill。请在编辑器中更新，或到 Skills 页导入同名本地 Skill 后再运行。",
+    "workflowRun.staleLocalSkill.unavailableCandidate":
+      "工作流仍绑定旧版本地 Skill「{{names}}」，当前同名本地 Skill 不可用。请到 Skills 页修复或重新导入，或在编辑器中替换后再运行。",
+    "workflowRun.staleLocalSkill.editorRequired":
+      "请在编辑器中更新受影响节点后再运行。",
+    "workflowRun.resume.localSkillGuidance":
+      "当前运行冻结了旧的本地 Skill 绑定；即使已重新导入同名本地 Skill 也不会自动切换。请在编辑器中更新该节点后启动新运行。",
+    "workflowRun.resume.localSkillReimportGuidance":
+      "重新导入同名本地 Skill「{{name}}」后即可继续本次运行。",
     "workflowRun.runRequiredName": "请填写运行名称。",
     "workflowRun.injectLastFailure": "节点重跑时把上次失败原因告诉智能体",
     "workflowRun.kickoffInput": "启动输入（可选）",
@@ -1605,6 +1621,22 @@ export const workflowRunTranslations = {
       "The new version was published, but creating the run failed: {{detail}}. Retry below with the new version without publishing again.",
     "workflowRun.disambiguation.noMatches":
       "No matching ambiguous references were found. Re-check to refresh.",
+    "workflowRun.staleLocalSkill.repaired":
+      "Updated stale local Skill references ({{names}}) and published a new version.",
+    "workflowRun.staleLocalSkill.autoRepairFailed":
+      "Failed to update stale local Skill references automatically: {{detail}}. Open the editor to update them, then run again.",
+    "workflowRun.staleLocalSkill.coexistingAmbiguity":
+      "The workflow contains both same-named Skill ambiguity and stale local Skill bindings. It will not auto-repair or open the disambiguation dialog; update the affected nodes in the editor, then run again.",
+    "workflowRun.staleLocalSkill.missingCandidate":
+      "The workflow still binds an old version of the local Skill ({{names}}), and no usable same-named local Skill exists. Update it in the editor, or import a same-named local Skill on the Skills page, then run again.",
+    "workflowRun.staleLocalSkill.unavailableCandidate":
+      "The workflow still binds an old version of the local Skill ({{names}}), and the same-named local Skill is unavailable. Repair or re-import it on the Skills page, or replace it in the editor, then run again.",
+    "workflowRun.staleLocalSkill.editorRequired":
+      "Open the editor to update the affected nodes, then run again.",
+    "workflowRun.resume.localSkillGuidance":
+      "This run is frozen on the old local Skill binding, so re-importing a same-named local Skill does not switch it automatically. Update the node in the editor, then start a new run.",
+    "workflowRun.resume.localSkillReimportGuidance":
+      "Re-import the same-named local Skill \"{{name}}\" to continue this run.",
     "workflowRun.runRequiredName": "Enter a run name.",
     "workflowRun.injectLastFailure":
       "Tell the agent why the previous attempt failed when a step runs again",

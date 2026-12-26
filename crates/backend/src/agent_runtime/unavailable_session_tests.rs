@@ -135,10 +135,12 @@ fn loads_recorded_history_without_the_session_agent() {
                                 ),
                             recorded_at: Some(history_recorded_at()),
                             tool_timing: None,
+                            seq: Some(0),
                         },
                         LoadSessionEvent::TurnEnded {
                             stop_reason: StopReason::EndTurn,
                             recorded_at: Some(history_recorded_at()),
+                            seq: Some(1),
                         },
                         LoadSessionEvent::Completed,
                     ],

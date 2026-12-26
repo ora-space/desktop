@@ -461,6 +461,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 ActiveInput::Command(RuntimeCommand::TakeIdleTurnTraffic { response }) => {
                     let _ = response.send(true);
                 }
+                ActiveInput::Command(RuntimeCommand::InspectBranchState { response }) => {
+                    let _ = response.send(crate::command::BranchActorState::Busy);
+                }
                 // The channel is borrowed, not gone: the session still has its provider.
                 ActiveInput::Command(RuntimeCommand::ReadOptions { response }) => {
                     let _ =

@@ -65,7 +65,8 @@ pub use scheduled_task::{
     ScheduledTaskExecutionLocation, ScheduledTaskSchedule, ScheduledTaskWeekday,
 };
 pub use session::{
-    HistoryState, Session, SessionHostCapabilities, SessionMcpSelection, SessionStatus,
+    HistoryState, Session, SessionForkKind, SessionForkMode, SessionHostCapabilities,
+    SessionLineage, SessionMcpSelection, SessionSourceRange, SessionStatus,
 };
 pub use session_title::{MAX_SESSION_TITLE_CHARS, SessionTitle, SessionTitleError};
 pub use skill::{

@@ -7,6 +7,12 @@ export const MESSAGE_LIST_VIRTUALIZE_MIN_ROWS = 8;
 
 export type MessageListRow =
   | { type: "modelChange"; key: string; modelName: string }
+  | {
+      type: "branchDivider";
+      key: string;
+      label: string;
+      detail?: string;
+    }
   | { type: "user"; key: string; turnIndex: number }
   | ({ type: "sessionSetup"; key: string } & SessionSetupPresentation)
   | {
@@ -40,14 +46,48 @@ export type MessageListRow =
   | { type: "pad"; key: "pad" };
 
 /** Flattens turns into independently measurable rows so a long live tool list can window. */
+export interface BranchDividerPlacement {
+  /** Number of leading inherited turns; divider is drawn before this turn index. */
+  afterInheritedCount: number;
+  inheritedLabel: string;
+  startLabel: string;
+  detail?: string;
+}
+
+/** Flattens turns into independently measurable rows so a long live tool list can window. */
 export function buildMessageListRows(
   turns: ChatTurn[],
   modelChanges: ChatModelChange[],
   showRunning: boolean,
   sessionSetups: SessionSetupPresentation[] = [],
+  branchDivider?: BranchDividerPlacement,
 ): MessageListRow[] {
   const rows: MessageListRow[] = [];
+  if (branchDivider) {
+    rows.push({
+      type: "branchDivider",
+      key: "branch-divider",
+      label:
+        branchDivider.afterInheritedCount > 0
+          ? branchDivider.inheritedLabel
+          : branchDivider.startLabel,
+      ...(branchDivider.detail === undefined
+        ? {}
+        : { detail: branchDivider.detail }),
+    });
+  }
   for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
+    if (
+      branchDivider &&
+      branchDivider.afterInheritedCount > 0 &&
+      turnIndex === branchDivider.afterInheritedCount
+    ) {
+      rows.push({
+        type: "branchDivider",
+        key: "branch-new-start",
+        label: branchDivider.startLabel,
+      });
+    }
     const turn = turns[turnIndex]!;
     for (const change of modelChangesAt(modelChanges, turnIndex)) {
       rows.push({
@@ -117,6 +157,17 @@ export function buildMessageListRows(
       modelName: change.modelName,
     });
   }
+  if (
+    branchDivider &&
+    branchDivider.afterInheritedCount > 0 &&
+    branchDivider.afterInheritedCount === turns.length
+  ) {
+    rows.push({
+      type: "branchDivider",
+      key: "branch-new-start",
+      label: branchDivider.startLabel,
+    });
+  }
   const lastTurn = turns.at(-1);
   if (showRunning && lastTurn !== undefined) {
     rows.push({
@@ -173,6 +224,8 @@ export function estimateMessageListRowSize(row: MessageListRow): number {
   switch (row.type) {
     case "modelChange":
       return 56;
+    case "branchDivider":
+      return 48;
     case "user":
       return 88;
     case "sessionSetup":

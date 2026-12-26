@@ -15,6 +15,7 @@ use ora_contracts::{
     RewriteWorkflowSkillReferencesStatus, SkillAvailability, SkillSource,
     WorkflowSkillAmbiguityCandidate, WorkflowSkillAmbiguityGroup, WorkflowSkillAmbiguityNode,
     WorkflowSkillRewriteValidation, WorkflowSnapshot as ContractWorkflowSnapshot,
+    WorkflowStaleLocalSkillGroup,
 };
 use ora_db::{
     RepositoryPool, RewriteAndPublishResult, SqlitePluginSourceNamespaceRepository,
@@ -216,12 +217,105 @@ pub(crate) fn inspect_workflow_skill_ambiguities(
         .filter_map(|key| groups_by_key.remove(&key))
         .collect();
 
+    // Collect retired local Skill IDs across the whole authoring document, including disabled
+    // bindings and nodes unreachable from Start, so a stale local binding never surfaces as a raw
+    // UUID or is omitted from auto-repair baseline checks.
+    let mut raw_document: serde_json::Value = serde_json::from_str(&target_snapshot.graph)
+        .map_err(|_| {
+            ApplicationError::WorkflowRunGraphParse(ora_application::GraphError::InvalidJson)
+        })?;
+    let raw_graph = WorkflowGraph::document_graph_mut(&mut raw_document)
+        .map_err(ApplicationError::WorkflowRunGraphParse)?;
+    let raw_agent_nodes = raw_graph
+        .get("nodes")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|node| {
+            node.get("data")
+                .and_then(|data| data.get("kind"))
+                .and_then(serde_json::Value::as_str)
+                == Some("agent")
+        });
+    let mut stale_local_skills: Vec<WorkflowStaleLocalSkillGroup> = Vec::new();
+    let mut stale_index_by_ref: HashMap<String, usize> = HashMap::new();
+    for node in raw_agent_nodes {
+        let Some(node_id) = node.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(skills) = node
+            .get("data")
+            .and_then(|data| data.get("agentConfig"))
+            .and_then(|config| config.get("skills"))
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        let node_title = node
+            .get("data")
+            .and_then(|data| data.get("title"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or(node_id)
+            .to_string();
+        let mut seen_refs = HashSet::new();
+        for entry in skills {
+            let Some(reference) = entry.get("skillId").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if reference.trim().is_empty() || !seen_refs.insert(reference.to_string()) {
+                continue;
+            }
+            let Some(retired) = skill_repo
+                .find_skill_including_deleted(&SkillId::new(reference))
+                .map_err(|source| ApplicationError::WorkflowRepository { source })?
+                .filter(|skill| {
+                    skill.audit_fields.is_deleted && matches!(skill.origin, SkillOrigin::Local)
+                })
+            else {
+                continue;
+            };
+            let node_entry = WorkflowSkillAmbiguityNode {
+                node_id: node_id.to_string(),
+                node_title: node_title.clone(),
+            };
+            if let Some(index) = stale_index_by_ref.get(reference).copied() {
+                let group = &mut stale_local_skills[index];
+                if !group
+                    .affected_nodes
+                    .iter()
+                    .any(|item| item.node_id == node_entry.node_id)
+                {
+                    group.affected_nodes.push(node_entry);
+                }
+                continue;
+            }
+            let candidate = active_skills
+                .iter()
+                .filter(|skill| {
+                    matches!(skill.origin, SkillOrigin::Local)
+                        && skill.name.eq_ignore_ascii_case(&retired.name)
+                })
+                .min_by(|left, right| left.id.as_ref().cmp(right.id.as_ref()))
+                .map(|skill| map_candidate(skills_root, &origins, skill));
+            stale_index_by_ref.insert(reference.to_string(), stale_local_skills.len());
+            stale_local_skills.push(WorkflowStaleLocalSkillGroup {
+                old_reference: reference.to_string(),
+                local_skill_name: retired.name,
+                affected_nodes: vec![node_entry],
+                candidate,
+            });
+        }
+    }
+
     Ok(InspectWorkflowSkillAmbiguitiesResponse {
         snapshot_id: target_snapshot.id.to_string(),
         is_current_published,
         draft_matches_published,
         groups,
         blocking_nodes,
+        stale_local_skills,
     })
 }
 

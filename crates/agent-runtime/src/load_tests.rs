@@ -133,6 +133,7 @@ fn a_session_whose_agent_is_unreachable_still_serves_its_transcript() {
                             )),
                             recorded_at: Some(history_recorded_at()),
                             tool_timing: None,
+                            seq: Some(1),
                         },
                         LoadSessionEvent::SessionUpdate {
                             update: SessionUpdate::AgentMessageChunk(ContentChunk::new(
@@ -140,10 +141,12 @@ fn a_session_whose_agent_is_unreachable_still_serves_its_transcript() {
                             )),
                             recorded_at: Some(history_recorded_at()),
                             tool_timing: None,
+                            seq: Some(2),
                         },
                         LoadSessionEvent::TurnEnded {
                             stop_reason: StopReason::EndTurn,
                             recorded_at: Some(history_recorded_at()),
+                            seq: Some(3),
                         },
                         LoadSessionEvent::Completed,
                     ],

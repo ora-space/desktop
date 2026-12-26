@@ -177,6 +177,7 @@ fn bind_session(
         history_state: HistoryState::Writable,
         mcp_selection: SessionMcpSelection::Automatic,
         host_capabilities: caps,
+        lineage: None,
         audit_fields: AuditFields::new(100, 100, false),
     };
     SqliteSessionRepository::new(pool.clone())

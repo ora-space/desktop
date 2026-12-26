@@ -6384,9 +6384,12 @@ describe("replacing a missing local Skill after import", () => {
     configure: (
       state: ReturnType<typeof clientWithWorkflowPackage>["state"],
     ) => void = () => undefined,
+    configureHandlers?: (
+      handlers: ReturnType<typeof clientWithWorkflowPackage>["handlers"],
+    ) => void,
   ) {
     const user = userEvent.setup();
-    const { state, client } = clientWithWorkflowPackage();
+    const { state, handlers } = clientWithWorkflowPackage();
     state.importTarget = weatherInstalled();
     state.importedWorkflows = [
       {
@@ -6401,6 +6404,8 @@ describe("replacing a missing local Skill after import", () => {
     const graph = agentGraph({ skills: ["local:review"] });
     seedImportedWorkflow(state, "wf-local", "本地依赖", graph, graph);
     configure(state);
+    configureHandlers?.(handlers);
+    const client = createTestClient(handlers);
     renderSettings(client, platformPickingWorkflowPackage());
     const report = await openImportReport(user);
     await within(report).findByRole("region", { name: "本地依赖" });
@@ -6437,6 +6442,41 @@ describe("replacing a missing local Skill after import", () => {
     await waitFor(() =>
       expect(within(report).queryByRole("combobox")).toBeNull(),
     );
+  });
+
+  it("replaces a retired local UUID with a same-named plugin Skill and publishes", async () => {
+    const { user, report, record, references } = await openReport(
+      (state) => {
+        const record = state.workflows.workflows.find(
+          (item) => item.workflow.id === "wf-local",
+        )!;
+        const graph = agentGraph({ skills: ["old-local-uuid"] });
+        record.draft.graph = graph;
+        record.published[0] = { ...record.published[0]!, graph };
+      },
+      (handlers) => {
+        handlers.listSkills = async () => ({
+          skills: [pluginReview],
+          storageRootReachable: true,
+          retiredSkillIds: ["old-local-uuid"],
+          localSkillNamesForExport: { "old-local-uuid": "review" },
+        });
+      },
+    );
+    expect(
+      within(report).getByRole("combobox", {
+        name: /本地没有 Skill「review」/,
+      }),
+    ).toHaveValue(pluginReview.id);
+
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+    expect(record.published).toHaveLength(2);
+    expect(references(record.published[1]!)).toEqual([pluginReview.id]);
   });
 
   it("still offers the replacement beside a disabled binding that names no Skill", async () => {

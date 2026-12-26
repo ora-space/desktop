@@ -4889,6 +4889,198 @@ describe("WorkflowEditor", () => {
     },
   );
 
+  it.each(["draft", "published"] as const)(
+    "writes top-level schemaVersion 2 for a While-Loop graph in the actual %s export file",
+    async (source) => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      const platform = createStubPlatform();
+      const saveTextFile = vi.fn(platform.saveTextFile).mockResolvedValue(true);
+      platform.saveTextFile = saveTextFile;
+      renderEditor(
+        <PlatformProvider adapter={platform}>
+          <WorkflowEditorList />
+          <WorkflowEditor />
+        </PlatformProvider>,
+        state,
+        () => {
+          const loopConfig = {
+            maxIterations: 3,
+            maxIterationsBehavior: "succeed" as const,
+            variables: [
+              {
+                name: "draft",
+                valueType: "string" as const,
+                initial: { kind: "constant" as const, value: "seed" },
+                feedback: ["refine-agent", "output"],
+              },
+            ],
+            until: {
+              logic: "and" as const,
+              conditions: [
+                {
+                  variableSelector: ["refine-agent", "output"],
+                  operator: "not_empty",
+                },
+              ],
+            },
+            outputs: [
+              { name: "result", variableSelector: ["refine-agent", "output"] },
+            ],
+          };
+          const withLoop = (graphText: string, title: string) => {
+            const parsed = JSON.parse(graphText);
+            const templateAgent = parsed.nodes.find(
+              (node: { data: WorkflowNodeData }) => node.data.kind === "agent",
+            );
+            const loopNode = {
+              id: "loop-1",
+              type: "workflow",
+              position: { x: 200, y: 320 },
+              data: {
+                kind: "loop",
+                title,
+                description: "",
+                loopConfig,
+              },
+            };
+            const childNode = {
+              ...templateAgent,
+              id: "refine-agent",
+              parentId: "loop-1",
+              position: { x: 80, y: 440 },
+              data: {
+                ...templateAgent.data,
+                title: `${title} agent`,
+                containerId: "loop-1",
+              },
+            };
+            return serializeWorkflowGraph({
+              nodes: [
+                ...parsed.nodes,
+                loopNode,
+                {
+                  id: "loop-entry",
+                  type: "workflow",
+                  parentId: "loop-1",
+                  position: { x: 40, y: 145 },
+                  data: {
+                    kind: "start",
+                    title: "Round start",
+                    containerId: "loop-1",
+                  },
+                },
+                childNode,
+              ],
+              edges: [
+                ...parsed.edges,
+                {
+                  id: "e-start-loop",
+                  source: "start",
+                  target: "loop-1",
+                  type: "workflow",
+                },
+                {
+                  id: "e-loop-refine",
+                  source: "loop-entry",
+                  target: "refine-agent",
+                  type: "workflow",
+                },
+              ],
+              viewport: parsed.viewport ?? { x: 0, y: 0, zoom: 1 },
+              annotations: parsed.annotations ?? [],
+              globalVariables: parsed.globalVariables ?? [],
+              description: parsed.description,
+            });
+          };
+          const record = state.workflows[0]!;
+          record.draft.graph = withLoop(record.draft.graph, "Draft loop");
+          for (const snapshot of record.published) {
+            snapshot.graph = withLoop(snapshot.graph, "Published loop");
+          }
+        },
+      );
+      await screen.findByLabelText("工作流画布");
+      await user.click(screen.getByRole("button", { name: "导出" }));
+      const dialog = await screen.findByRole("dialog");
+      if (source === "published")
+        await user.click(within(dialog).getAllByRole("radio")[1]!);
+      const expectedTitle =
+        source === "draft" ? "Draft loop" : "Published loop";
+      await waitFor(() => {
+        expect(dialog).toHaveTextContent('"schemaVersion": 2');
+        expect(dialog).toHaveTextContent(`"title": "${expectedTitle}"`);
+      });
+      await user.click(within(dialog).getByRole("button", { name: "导出…" }));
+      await waitFor(() => expect(saveTextFile).toHaveBeenCalledOnce());
+      const saved = JSON.parse(saveTextFile.mock.calls[0]![0].content);
+      expect(saved.schemaVersion).toBe(2);
+      expect(saved).not.toHaveProperty("graph");
+      expect(saved.nodes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "loop-1",
+            data: expect.objectContaining({
+              kind: "loop",
+              title: expectedTitle,
+            }),
+          }),
+          expect.objectContaining({
+            id: "loop-entry",
+            parentId: "loop-1",
+            data: expect.objectContaining({
+              kind: "start",
+              containerId: "loop-1",
+            }),
+          }),
+          expect.objectContaining({
+            id: "refine-agent",
+            parentId: "loop-1",
+            data: expect.objectContaining({ containerId: "loop-1" }),
+          }),
+        ]),
+      );
+      expect(saved.edges).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source: "loop-entry",
+            target: "refine-agent",
+          }),
+        ]),
+      );
+      const containerById = new Map(
+        saved.nodes.map(
+          (node: {
+            id: string;
+            parentId?: string;
+            data: { kind?: string; containerId?: string };
+          }) => [node.id, node.data.containerId ?? node.parentId ?? null],
+        ),
+      );
+      expect(
+        saved.nodes.filter(
+          (node: { data: { kind?: string; containerId?: string } }) =>
+            node.data.kind === "start" && node.data.containerId === "loop-1",
+        ),
+      ).toHaveLength(1);
+      for (const edge of saved.edges as Array<{
+        source: string;
+        target: string;
+      }>) {
+        const source = saved.nodes.find(
+          (node: { id: string }) => node.id === edge.source,
+        );
+        if (source?.data.kind === "iteration") {
+          continue;
+        }
+        expect(containerById.get(edge.source) ?? null).toBe(
+          containerById.get(edge.target) ?? null,
+        );
+      }
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    },
+  );
+
   it.each(["disabled", "unavailable-skill", "unavailable-mcp"] as const)(
     "counts only launch blockers in the import preview (%s)",
     async (scenario) => {

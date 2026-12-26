@@ -152,6 +152,8 @@ impl Backend {
         } = DatabaseBootstrapper::system()
             .bootstrap_database(&DatabaseLocation::path(&database_path), &catalog)
             .map_err(BackendBootstrapError::Database)?;
+        // Reclaim interrupted branch-snapshot files before any session actor can read history.
+        crate::session_history::cleanup_uncommitted_session_history(&pool, &sessions_root);
         let settings = Arc::new(Settings::new(pool.clone()));
         let stored_worktree_root = settings
             .worktree_root()

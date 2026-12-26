@@ -254,6 +254,9 @@ pub enum StartPrerequisitesError {
         node_id: String,
         node_title: String,
         skill_id: String,
+        /// Display name when the missing reference points at a local Skill (including a retired
+        /// catalog ID), so the operator never has to read a raw UUID.
+        local_skill_name: Option<String>,
     },
     #[error("workflow skill reference for node {node_id} is ambiguous: {skill_ref}")]
     WorkflowSkillAmbiguous {

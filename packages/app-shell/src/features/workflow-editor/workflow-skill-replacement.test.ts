@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Skill } from "@ora/contracts";
 import {
   chosenLocalSkillReplacement,
+  currentLocalSkillReplacement,
+  isMissingLocalSkill,
   localSkillReplacementCandidates,
   localSkillReplacementsStillValid,
   plannedLocalSkillReplacements,
@@ -103,6 +105,104 @@ describe("replacement candidates for a missing local Skill", () => {
     expect(localSkillReplacementsStillValid(plan, [review, localReview])).toBe(
       false,
     );
+  });
+});
+
+describe("retired local catalog IDs", () => {
+  const oldId = "old-local-uuid";
+  const retiredIds = [oldId];
+  const localSkillNames = { [oldId]: "review" };
+  const currentLocal: Skill = {
+    ...localReview,
+    id: "new-local-uuid",
+  };
+
+  it("offers the current same-named local Skill once instead of plugin replacements", () => {
+    const skills = [review, currentLocal];
+    expect(
+      isMissingLocalSkill(oldId, skills, retiredIds, localSkillNames),
+    ).toBe(true);
+    expect(
+      currentLocalSkillReplacement(oldId, skills, retiredIds, localSkillNames),
+    ).toEqual(currentLocal);
+    expect(
+      localSkillReplacementCandidates(
+        oldId,
+        skills,
+        retiredIds,
+        localSkillNames,
+      ),
+    ).toEqual([]);
+  });
+
+  it("offers plugin replacements only when no usable same-named local Skill exists", () => {
+    expect(
+      localSkillReplacementCandidates(
+        oldId,
+        [review],
+        retiredIds,
+        localSkillNames,
+      ),
+    ).toEqual([review]);
+    expect(
+      localSkillReplacementCandidates(
+        oldId,
+        [review, { ...currentLocal, availability: "unavailable" }],
+        retiredIds,
+        localSkillNames,
+      ),
+    ).toEqual([review]);
+  });
+
+  it("validates the current local update target before writing", () => {
+    const plan = [{ reference: oldId, catalogId: currentLocal.id }];
+    expect(
+      localSkillReplacementsStillValid(
+        plan,
+        [currentLocal],
+        retiredIds,
+        localSkillNames,
+      ),
+    ).toBe(true);
+    expect(
+      localSkillReplacementsStillValid(
+        plan,
+        [{ ...currentLocal, availability: "unavailable" }],
+        retiredIds,
+        localSkillNames,
+      ),
+    ).toBe(false);
+    expect(
+      localSkillReplacementsStillValid(
+        [{ reference: oldId, catalogId: review.id }],
+        [review, currentLocal],
+        retiredIds,
+        localSkillNames,
+      ),
+    ).toBe(false);
+  });
+
+  it("rewrites disabled and duplicate bindings of the retired ID together", () => {
+    const result = replaceLocalSkills(
+      [
+        node(
+          { skillId: oldId, enabled: false },
+          { skillId: "other", enabled: true },
+        ),
+        node(
+          { skillId: oldId, enabled: true },
+          { skillId: currentLocal.id, enabled: false },
+        ),
+      ],
+      [{ reference: oldId, catalogId: currentLocal.id }],
+    );
+    expect(result).toEqual([
+      node(
+        { skillId: currentLocal.id, enabled: false },
+        { skillId: "other", enabled: true },
+      ),
+      node({ skillId: currentLocal.id, enabled: true }),
+    ]);
   });
 });
 

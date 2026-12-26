@@ -9,10 +9,11 @@ use ora_application::{
 };
 use ora_contracts::WorkflowRunLocale;
 use ora_domain::{
-    AgentRef, AuditFields, Namespace, PluginId, Project, ProjectId, Session, SessionId,
-    SessionStatus, Skill, SkillId, SkillOrigin, Workflow, WorkflowId, WorkflowNodeRunId,
-    WorkflowNodeStatus, WorkflowRun, WorkflowRunId, WorkflowRunStatus, WorkflowSnapshot,
-    WorkflowSnapshotId, Workspace, WorkspaceKind, WorkspaceLifecycle, WorkspaceLocation,
+    AgentRef, AuditFields, Namespace, PluginId, Project, ProjectId, Session, SessionForkKind,
+    SessionForkMode, SessionId, SessionLineage, SessionSourceRange, SessionStatus, Skill, SkillId,
+    SkillOrigin, Workflow, WorkflowId, WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRun,
+    WorkflowRunId, WorkflowRunStatus, WorkflowSnapshot, WorkflowSnapshotId, Workspace,
+    WorkspaceKind, WorkspaceLifecycle, WorkspaceLocation,
 };
 use ora_logging::with_trace_logging;
 use pretty_assertions::assert_eq;
@@ -179,6 +180,101 @@ fn guarded_skill_import_write_rejects_visible_plugin_claims() {
     );
 }
 
+/// The import of a deleted local name restores its latest retired identity under plugin guards.
+#[test]
+fn retired_local_skill_import_restores_latest_identity_and_respects_plugin_claims() {
+    let (temp, pool) = bootstrapped_pool();
+    let importer = SqliteSkillRepository::new(pool.clone());
+    let plugin_writer = SqliteSkillRepository::new(pool);
+    let make_local = |id: &str, name: &str, description: &str, updated_at: i64| {
+        Skill::new(
+            SkillId::new(id),
+            Namespace::local(),
+            name,
+            description,
+            AuditFields::new(1, updated_at, /*is_deleted*/ false),
+        )
+        .unwrap()
+    };
+    let older = importer
+        .create_skill(make_local("old", "review", "Old", 1))
+        .unwrap();
+    importer.soft_delete_skill(&older.id, 2).unwrap();
+    let newer = importer
+        .create_skill(make_local("new", "Review", "Newer", 3))
+        .unwrap();
+    importer.soft_delete_skill(&newer.id, 4).unwrap();
+
+    let retired = importer
+        .find_retired_local_skill_by_name(&Namespace::local(), "REVIEW")
+        .unwrap()
+        .unwrap();
+    assert_eq!(retired.id, newer.id);
+
+    let plugin = PluginId::new("official", "pack").unwrap();
+    plugin_writer
+        .replace_plugin_skills(
+            &plugin,
+            "1.0",
+            &[
+                PluginSkillProjection {
+                    name: "review".into(),
+                    description: "Plugin review".into(),
+                    package_root: temp.path().join("review"),
+                },
+                PluginSkillProjection {
+                    name: "plugin-only".into(),
+                    description: "Plugin only".into(),
+                    package_root: temp.path().join("plugin-only"),
+                },
+            ],
+            5,
+        )
+        .unwrap();
+    let candidate = make_local("new", "review", "Restored", 6);
+    assert!(
+        importer
+            .persist_unambiguous_skill(candidate.clone(), SkillImportWrite::RestoreRetired)
+            .unwrap_err()
+            .is::<SkillNameClaimedError>()
+    );
+    assert_eq!(
+        importer
+            .find_retired_local_skill_by_name(&Namespace::local(), "review")
+            .unwrap()
+            .unwrap()
+            .id,
+        newer.id
+    );
+
+    let restored = importer.restore_retired_local_skill(candidate).unwrap();
+    assert_eq!(restored.id, newer.id);
+    assert_eq!(
+        importer
+            .find_skill_by_name(&Namespace::local(), "review")
+            .unwrap()
+            .unwrap()
+            .description,
+        "Restored"
+    );
+    assert_eq!(
+        importer
+            .find_retired_local_skill_by_name(&Namespace::local(), "review")
+            .unwrap()
+            .unwrap()
+            .id,
+        older.id
+    );
+
+    plugin_writer.remove_plugin_skills(&plugin, 7).unwrap();
+    assert!(
+        importer
+            .find_retired_local_skill_by_name(&Namespace::local(), "plugin-only")
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// Verifies project creation materializes the shared main workspace used by ordinary sessions.
 #[test]
 fn project_creation_creates_main_workspace() {
@@ -298,6 +394,93 @@ fn session_round_trip_persists_workspace_and_mcp_selection() {
             .find_session(&SessionId::new("session-1"))
             .unwrap(),
         Some(session)
+    );
+}
+
+/// Verifies branch lineage columns and independent source ranges round-trip intact and survive
+/// deleting the source session.
+#[test]
+fn session_branch_lineage_and_source_ranges_round_trip() {
+    let (temp_dir, pool) = bootstrapped_pool();
+    let workspace_path = existing_workspace_path(&temp_dir);
+    let project_repository = SqliteProjectRepository::new(pool.clone());
+    let workspace_repository = SqliteWorkspaceRepository::new(pool.clone());
+    let session_repository = SqliteSessionRepository::new(pool);
+    project_repository
+        .create_project(
+            Project::new(
+                ProjectId::new("project-1"),
+                "Demo",
+                AuditFields::new(10, 10, false),
+            ),
+            WorkspaceLocation::local_filesystem(workspace_path.to_string_lossy()),
+        )
+        .unwrap();
+    let workspace = workspace_repository
+        .find_main_workspace(&ProjectId::new("project-1"))
+        .unwrap()
+        .unwrap();
+    let parent = Session::new(
+        SessionId::new("parent-session"),
+        workspace.id.clone(),
+        AgentRef::parse("ora-space.opencode").unwrap(),
+        "provider-parent",
+        SessionStatus::Running,
+        ora_domain::SessionMcpSelection::Automatic,
+        AuditFields::new(20, 20, false),
+    );
+    session_repository.create_session(parent.clone()).unwrap();
+    let lineage = SessionLineage {
+        root_session_id: parent.id.to_string(),
+        parent_session_id: parent.id.to_string(),
+        fork_from_seq: 4,
+        cutoff_seq: 4,
+        fork_mode: SessionForkMode::TranscriptRebuild,
+        fork_kind: SessionForkKind::Edit,
+        source_ranges: vec![
+            SessionSourceRange {
+                source_session_id: "root-session".to_string(),
+                start_seq: 1,
+                end_seq: 3,
+            },
+            SessionSourceRange {
+                source_session_id: parent.id.to_string(),
+                start_seq: 3,
+                end_seq: 5,
+            },
+        ],
+    };
+    let child = Session::new(
+        SessionId::new("child-session"),
+        workspace.id.clone(),
+        AgentRef::parse("ora-space.opencode").unwrap(),
+        "provider-child",
+        SessionStatus::Running,
+        ora_domain::SessionMcpSelection::Explicit(std::collections::BTreeSet::from([
+            PluginId::parse("official/github").unwrap(),
+        ])),
+        AuditFields::new(21, 21, false),
+    )
+    .with_lineage(lineage);
+    assert_eq!(
+        session_repository.create_session(child.clone()).unwrap(),
+        child
+    );
+    assert_eq!(
+        session_repository.find_session(&child.id).unwrap(),
+        Some(child.clone())
+    );
+    assert_eq!(
+        session_repository.list_standalone_sessions().unwrap(),
+        vec![parent.clone(), child.clone()]
+    );
+
+    session_repository
+        .soft_delete_session(&parent.id, 30)
+        .unwrap();
+    assert_eq!(
+        session_repository.find_session(&child.id).unwrap(),
+        Some(child)
     );
 }
 

@@ -33,9 +33,11 @@ interface SessionTreeRowProps {
   taskId: string | null;
   projectId: string;
   title: string;
-  depth: 0 | 1 | 2;
+  depth: 0 | 1 | 2 | 3;
   /** Worktree rows delete the session; every direct Workspace row deletes only the session. */
   deleteAs: "session" | "task";
+  /** Optional short version/branch badge shown after the title. */
+  badge?: string;
 }
 
 /**
@@ -52,6 +54,7 @@ export const SessionTreeRow = memo(function SessionTreeRow({
   title,
   depth,
   deleteAs,
+  badge,
 }: SessionTreeRowProps) {
   const { t } = useTranslation();
   const [informationOpen, setInformationOpen] = useState(false);
@@ -203,6 +206,11 @@ export const SessionTreeRow = memo(function SessionTreeRow({
                 <span className="min-w-0 flex-1 truncate font-medium">
                   {title}
                 </span>
+                {badge && (
+                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    {badge}
+                  </span>
+                )}
               </div>
             </TreeRowOverflowTooltip>
           )}

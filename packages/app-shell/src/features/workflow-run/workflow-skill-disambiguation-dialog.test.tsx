@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+﻿import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
@@ -153,6 +153,7 @@ describe("workflow skill disambiguation on run creation", () => {
       isCurrentPublished: true,
       draftMatchesPublished: true,
       blockingNodes: [],
+      staleLocalSkills: [],
       groups: [
         {
           groupKey: "review",
@@ -284,6 +285,7 @@ describe("workflow skill disambiguation on run creation", () => {
         isCurrentPublished: true,
         draftMatchesPublished: false,
         blockingNodes: [],
+        staleLocalSkills: [],
         groups: [
           {
             groupKey: "review",
@@ -369,6 +371,7 @@ describe("workflow skill disambiguation on run creation", () => {
       draftMatchesPublished: true,
       groups: [],
       blockingNodes: [],
+      staleLocalSkills: [],
     }));
     const { onOpenChange } = renderRunDialog((handlers) => {
       handlers.createWorkflowRun = createWorkflowRun;
@@ -453,6 +456,7 @@ describe("workflow skill disambiguation on run creation", () => {
           },
         ],
         blockingNodes: [{ nodeId: "agent-1", nodeTitle: "评审节点" }],
+        staleLocalSkills: [],
       });
       handlers.rewriteWorkflowSkillReferences = rewrite;
     });
@@ -498,6 +502,7 @@ describe("workflow skill disambiguation on run creation", () => {
         isCurrentPublished: true,
         draftMatchesPublished: true,
         blockingNodes: [],
+        staleLocalSkills: [],
         groups: [
           {
             groupKey: "review",
@@ -572,6 +577,7 @@ describe("workflow skill disambiguation on run creation", () => {
         draftMatchesPublished: true,
         groups: [],
         blockingNodes: [],
+        staleLocalSkills: [],
       }),
     );
     expect(create).toHaveBeenCalledTimes(1);

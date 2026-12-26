@@ -346,6 +346,7 @@ impl Fixture {
                     channel: Some(channel),
                     recorder,
                     handoff: crate::HandoffDebt::Settled,
+                    prompt_accepted: false,
                     title_acquisition,
                     live_mcp: LiveMcpState::Active(crate::SessionMcpRevision::default()),
                     config_options: Vec::new(),
@@ -460,6 +461,7 @@ fn check_replaced_supervisor_channel(load_session_supported: bool) {
                     channel: Some(channel),
                     recorder,
                     handoff: crate::HandoffDebt::Settled,
+                    prompt_accepted: false,
                     title_acquisition: crate::TitleAcquisition::disabled(),
                     live_mcp: LiveMcpState::Active(crate::SessionMcpRevision::for_generation(
                         /*generation*/ 1,
@@ -625,9 +627,14 @@ pub(super) async fn opened_with_turn_id(
         other => panic!("expected the session's options first, got {other:?}"),
     }
     match stream.recv().await {
-        Some(Ok(PromptSessionEvent::TurnStarted { turn_id })) => (stream, turn_id),
+        Some(Ok(PromptSessionEvent::TurnStarted { .. })) => {}
         other => panic!("expected TurnStarted after options, got {other:?}"),
     }
+    let (stream, turn_id) = match stream.recv().await {
+        Some(Ok(PromptSessionEvent::PromptAccepted { turn_id, .. })) => (stream, turn_id),
+        other => panic!("expected PromptAccepted after TurnStarted, got {other:?}"),
+    };
+    (stream, turn_id)
 }
 
 /// Takes the options and turn identity every prompt stream of a session with a provider starts with.
@@ -2779,6 +2786,7 @@ fn subagent_frames_stop_renewing_once_the_parent_delegation_completed() {
 }
 
 mod restored_sessions {
+    mod branch_tests;
     mod command_catalog_tests;
     mod command_limit_tests;
     mod follower_retry_tests;
@@ -3040,6 +3048,7 @@ mod restored_sessions {
                         channel,
                         recorder,
                         handoff: crate::HandoffDebt::Settled,
+                        prompt_accepted: false,
                         title_acquisition,
                         live_mcp,
                         config_options: Vec::new(),

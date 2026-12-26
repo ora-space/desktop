@@ -9,27 +9,32 @@ use super::completion_snapshot::{
 };
 use super::handoff::HANDOFF_TOOL;
 use super::interactive::{
-    AgentSignalStore, CompletionApproval, CompletionMcpServer, prepare_completion,
+    AgentSignalStore, CompletionApproval, CompletionMcpServer, InteractiveVerdictPark,
+    prepare_completion, settle_ended_workflow_turn,
 };
 use super::recovery::sweep_one_run;
 use super::retry_tests::{Harness, agent, graph, retry};
-use super::test_fixture::{attention_transitions, init_git_workspace};
+use super::test_fixture::{
+    ClockAt, NoopExecutor, SeqGen, attention_transitions, init_git_workspace, run_test,
+    seeded_workflow,
+};
+use crate::{Backend, test_backend::backend_paths};
 use agent_client_protocol_schema::v1::{
     ContentBlock, ContentChunk, SessionUpdate, StopReason, TextContent,
 };
 use ora_application::{
-    NodeFailure, NodeFailureKind, SessionRepository, WorkflowRunEngineRepository,
-    WorkflowRunRepository,
+    NodeFailure, NodeFailureKind, SessionRepository, WorkflowRunEngine,
+    WorkflowRunEngineRepository, WorkflowRunRepository,
 };
 use ora_contracts::{
-    AttentionFact, AttentionKind, AttentionTarget, PublicError, WorkflowNodeCompletionBlockerKind,
-    WorkflowRunLocale,
+    AttentionFact, AttentionKind, AttentionTarget, CreateWorkflowRunRequest, PublicError,
+    WorkflowNodeCompletionBlockerKind, WorkflowRunLocale,
 };
-use ora_db::{SqliteSessionRepository, SqliteWorkflowRunRepository};
+use ora_db::{RepositoryPool, SqliteSessionRepository, SqliteWorkflowRunRepository};
 use ora_domain::{
     AgentRef, AuditFields, HistoryState, Session, SessionHostCapabilities, SessionId,
     SessionMcpSelection, SessionStatus, WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus,
-    WorkflowRun, WorkflowRunStatus,
+    WorkflowRun, WorkflowRunId, WorkflowRunStatus,
 };
 use ora_history::{HistoryLine, HistoryRecord};
 use pretty_assertions::assert_eq;
@@ -121,6 +126,7 @@ fn bind_session(h: &Harness, node_run_id: &WorkflowNodeRunId, id: &str) {
             history_state: HistoryState::Writable,
             mcp_selection: SessionMcpSelection::Automatic,
             host_capabilities: caps,
+            lineage: None,
             audit_fields: AuditFields::new(100, 100, false),
         })
         .unwrap();
@@ -842,6 +848,313 @@ fn scoped_deferred_attention_announces_once_and_stays_silent_when_invalidated() 
     );
     assert!(!transitions.publish_deferred_attention(&deferred).unwrap());
     assert_eq!(recording.published.lock().unwrap().len(), 1);
+}
+
+/// V11: a real `autoAcceptAgentCompletion` rejection driven through production
+/// `settle_ended_workflow_turn` + `WorkflowRuns::auto_complete_node` keeps the scoped node in the
+/// same `Pending` park and publishes exactly one identity-only `AttentionRequired` fact; when the
+/// sibling has already cancelled the park, auto-accept publishes nothing and the committed
+/// `Cancelled` state/evidence is preserved.
+#[test]
+fn scoped_auto_accept_real_rejection_announces_once_and_stays_silent_when_invalidated() {
+    run_test(async {
+        use tempfile::TempDir;
+
+        let bind_backend_session = |pool: &RepositoryPool,
+                                    run_id: &WorkflowRunId,
+                                    node_run_id: &WorkflowNodeRunId,
+                                    id: &str| {
+            let repo = ora_db::SqliteWorkflowRunEngineRepository::new(pool.clone());
+            let workspace_id = repo
+                .find_execution_context(run_id)
+                .unwrap()
+                .unwrap()
+                .workspace
+                .id;
+            let caps = SessionHostCapabilities::WorkflowCompletion
+                .union(SessionHostCapabilities::WorkflowTaskVerdict)
+                .union(SessionHostCapabilities::WorkflowHandoff);
+            SqliteSessionRepository::new(pool.clone())
+                .create_session(Session {
+                    id: SessionId::new(id),
+                    workspace_id,
+                    agent_ref: AgentRef::parse("claude").unwrap(),
+                    agent_session_id: id.to_owned(),
+                    title: None,
+                    status: SessionStatus::Running,
+                    history_state: HistoryState::Writable,
+                    mcp_selection: SessionMcpSelection::Automatic,
+                    host_capabilities: caps,
+                    lineage: None,
+                    audit_fields: AuditFields::new(100, 100, false),
+                })
+                .unwrap();
+            repo.bind_node_run_session(node_run_id, &SessionId::new(id), 100)
+                .unwrap();
+        };
+
+        let prepare_failed_turn = |signals: &Arc<AgentSignalStore>,
+                                   worker_id: &WorkflowNodeRunId,
+                                   workspace_root: &Path|
+         -> InteractiveVerdictPark {
+            let server = CompletionMcpServer::start(signals.clone()).unwrap();
+            let sig_token = signals.issue(worker_id.as_ref(), "attempt-1");
+            let (_, sig_resp) = post_mcp(
+                &server.endpoint(),
+                &json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": COMPLETION_TOOL, "arguments": { "attemptToken": sig_token } }
+                }),
+            );
+            assert_eq!(sig_resp["result"]["isError"], json!(false));
+            let verdict_handle = signals
+                .task_verdicts
+                .begin(worker_id.as_ref(), "attempt-1", || Ok(true))
+                .unwrap()
+                .unwrap();
+            let verdict_token =
+                extract_attempt_token(verdict_handle.instruction("checks pass".into())());
+            let (_, verdict_resp) = post_mcp(
+                &server.verdict_endpoint(),
+                &json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {
+                        "name": "ora_report_task_verdict",
+                        "arguments": {
+                            "attemptToken": verdict_token,
+                            "passed": false,
+                            "reason": "secret private verdict text",
+                            "unmetCriteria": ["secret criterion"]
+                        }
+                    }
+                }),
+            );
+            assert_eq!(verdict_resp["result"]["isError"], json!(false));
+            let failed_verdict = verdict_handle.seal().expect("failed verdict");
+            InteractiveVerdictPark {
+                criteria: "checks pass".to_string(),
+                verdict: Some(failed_verdict),
+                workspace_root: Some(workspace_root.to_path_buf()),
+                evaluated_at: 195,
+            }
+        };
+
+        for is_while in [false, true] {
+            let temp = TempDir::new().unwrap();
+            let worktree = init_git_workspace(&temp);
+            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+            let runs = backend.workflow_runs();
+            let pool = runs.pool_for_test();
+            let mut graph_doc: Value =
+                serde_json::from_str(&scoped_graph(is_while, None, None, false, false)).unwrap();
+            let worker_node = graph_doc["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|node| node["id"] == "worker")
+                .unwrap();
+            worker_node["data"]["agentConfig"]["autoAcceptAgentCompletion"] = json!(true);
+            let raw = graph_doc.to_string();
+            let seeded = seeded_workflow(&temp, &pool, &raw);
+            let created = runs
+                .create(CreateWorkflowRunRequest {
+                    workspace_id: seeded.workspace_id,
+                    workflow_id: seeded.workflow_id,
+                    locale: WorkflowRunLocale::EnUs,
+                    snapshot_id: None,
+                    kickoff_input: None,
+                    name: None,
+                    inject_last_failure: None,
+                })
+                .unwrap();
+            let run_id = WorkflowRunId::new(&created.run.id);
+            let repo = ora_db::SqliteWorkflowRunEngineRepository::new(pool.clone());
+            if !is_while {
+                repo.update_run_input(
+                    &run_id,
+                    Some("kickoff".into()),
+                    BTreeMap::from([("items".into(), json!(["a"]))]),
+                    35,
+                )
+                .unwrap();
+            }
+            let engine =
+                WorkflowRunEngine::new(repo.clone(), NoopExecutor, SeqGen::default(), ClockAt(40));
+            engine.start(&run_id).unwrap();
+            let worker = repo
+                .list_node_runs(&run_id)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.node_id == "worker")
+                .expect("worker");
+            let sess_id = format!(
+                "sess-v11-auto-{}",
+                if is_while { "while" } else { "foreach" }
+            );
+            bind_backend_session(&pool, &run_id, &worker.id, &sess_id);
+            let sessions_root = temp.path().join("sessions");
+            let baselines_root = sessions_root.join("node-baselines");
+            write_turn_history(&sessions_root, &sess_id, "raw answer");
+
+            let signals = runs.agent_signals();
+            let verdict_park = prepare_failed_turn(&signals, &worker.id, &worktree);
+            let (transitions, recording) = attention_transitions(&pool);
+            settle_ended_workflow_turn(
+                &pool,
+                &sessions_root,
+                &baselines_root,
+                &transitions,
+                &worker.id,
+                None,
+                CompletionPolicy::Agent,
+                /*auto_accept*/ true,
+                Some(signals.clone()),
+                Some("attempt-1".to_string()),
+                None,
+                Some(verdict_park),
+                Some(Arc::downgrade(&runs)),
+            )
+            .await
+            .unwrap();
+
+            // The spawned production auto-accept claims, is rejected by `task_verdict_failed`,
+            // and leaves the node waiting; the deferred fact is announced exactly once.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while recording.published.lock().unwrap().is_empty()
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let expected = AttentionFact {
+                key: format!("node:{}:task_blocked:turn2", worker.id),
+                target: AttentionTarget::WorkflowNode {
+                    run_id: run_id.to_string(),
+                    node_id: "worker".to_string(),
+                    node_run_id: Some(worker.id.to_string()),
+                },
+                kind: AttentionKind::NodeTaskBlocked,
+            };
+            assert_eq!(recording.published.lock().unwrap().as_slice(), &[expected]);
+            let parked = repo.find_node_run_by_id(&worker.id).unwrap().unwrap();
+            assert_eq!(parked.status, WorkflowNodeStatus::Pending);
+            let payload = parked.payload.as_deref().unwrap();
+            assert!(
+                payload.contains("task_verdict_failed"),
+                "payload: {payload}"
+            );
+            assert!(
+                payload.contains("secret private verdict text"),
+                "parked snapshot keeps the stored verdict: {payload}"
+            );
+            let published = recording.published.lock().unwrap();
+            assert!(
+                !serde_json::to_string(&*published)
+                    .unwrap()
+                    .contains("secret"),
+                "attention fact must stay identity-only"
+            );
+        }
+
+        // Invalidated park: the sibling fails before the auto-accept turn parks, so the park is
+        // compensated to Cancelled and the production auto-accept path publishes no attention.
+        let temp = TempDir::new().unwrap();
+        let worktree = init_git_workspace(&temp);
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let pool = runs.pool_for_test();
+        let mut graph_doc: Value =
+            serde_json::from_str(&scoped_graph(false, None, None, false, true)).unwrap();
+        let worker_node = graph_doc["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|node| node["id"] == "worker")
+            .unwrap();
+        worker_node["data"]["agentConfig"]["autoAcceptAgentCompletion"] = json!(true);
+        let raw = graph_doc.to_string();
+        let seeded = seeded_workflow(&temp, &pool, &raw);
+        let created = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id,
+                workflow_id: seeded.workflow_id,
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap();
+        let run_id = WorkflowRunId::new(&created.run.id);
+        let repo = ora_db::SqliteWorkflowRunEngineRepository::new(pool.clone());
+        repo.update_run_input(
+            &run_id,
+            Some("kickoff".into()),
+            BTreeMap::from([("items".into(), json!(["a"]))]),
+            35,
+        )
+        .unwrap();
+        let engine =
+            WorkflowRunEngine::new(repo.clone(), NoopExecutor, SeqGen::default(), ClockAt(40));
+        engine.start(&run_id).unwrap();
+        let rows = repo.list_node_runs(&run_id).unwrap();
+        let worker = rows
+            .iter()
+            .find(|row| row.node_id == "worker")
+            .unwrap()
+            .clone();
+        let sibling = rows
+            .iter()
+            .find(|row| row.node_id == "sibling")
+            .unwrap()
+            .clone();
+        let sess_id = "sess-v11-auto-invalidated";
+        bind_backend_session(&pool, &run_id, &worker.id, sess_id);
+        let sessions_root = temp.path().join("sessions");
+        let baselines_root = sessions_root.join("node-baselines");
+        write_turn_history(&sessions_root, sess_id, "raw answer");
+        let signals = runs.agent_signals();
+        let verdict_park = prepare_failed_turn(&signals, &worker.id, &worktree);
+        engine
+            .fail_node(
+                &run_id,
+                &sibling.id,
+                NodeFailure::new(NodeFailureKind::Session, "sibling boom"),
+            )
+            .unwrap();
+        let (transitions, recording) = attention_transitions(&pool);
+        settle_ended_workflow_turn(
+            &pool,
+            &sessions_root,
+            &baselines_root,
+            &transitions,
+            &worker.id,
+            None,
+            CompletionPolicy::Agent,
+            /*auto_accept*/ true,
+            Some(signals.clone()),
+            Some("attempt-1".to_string()),
+            None,
+            Some(verdict_park),
+            Some(Arc::downgrade(&runs)),
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            recording.published.lock().unwrap().is_empty(),
+            "invalidated park must not publish attention"
+        );
+        let cancelled = repo.find_node_run_by_id(&worker.id).unwrap().unwrap();
+        assert_eq!(cancelled.status, WorkflowNodeStatus::Cancelled);
+        assert!(
+            cancelled
+                .payload
+                .as_deref()
+                .unwrap()
+                .contains("task_verdict_failed"),
+            "cancelled park keeps its evidence snapshot"
+        );
+    });
 }
 
 /// V13: explicit `force` in both `foreach` and `while` records overridden blockers (`structured_invalid`

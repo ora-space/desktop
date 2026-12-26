@@ -67,7 +67,17 @@ interpreters for any script nodes. Creation checks roles and Skills; an enabled 
 needs a valid MCP package at dispatch. A missing Skill, unavailable MCP, or missing script
 interpreter fails with `workflow_skill_not_found`, `workflow_mcp_not_found`, or
 `workflow_script_interpreter_not_found`, naming the node and dependency or runtime. Repairing the
-dependency allows the same run to proceed. A repeated
+dependency allows the same run to proceed. For a local Skill reference (including a retired local
+catalog ID or `local:<name>`), `workflow_skill_not_found` also carries the optional
+`localSkillName`, so the UI names the local Skill instead of exposing a raw UUID. A frozen run
+keeps its exact catalog IDs and never switches to a re-imported local Skill automatically: when a
+same-named local Skill with a different ID exists, resume and restart refuse with the local name,
+and the UI explains the frozen binding and opens the affected node in the editor so the user can
+update it and start a new run; when no same-named local Skill exists or the same-ID local Skill is
+unavailable, the UI prompts re-importing the same-named local Skill to continue this run (when the
+frozen ID is an earlier deleted same-named row, re-import restores only the latest deleted row, so
+the first prompt asks for re-import and after importing another ID the next attempt switches to
+the editor guidance). A repeated
 start of a running run returns that run; restart of a running run returns
 `workflow_run_not_restartable`. Whether an Agent is installed is not part of this precheck: the
 runtime resolves the frozen Agent identity when it opens the node's session and fails with

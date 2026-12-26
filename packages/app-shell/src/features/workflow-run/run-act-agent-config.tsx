@@ -1,4 +1,5 @@
 import {
+  localSkillNameForReference,
   resolveWorkflowSkill,
   unresolvedWorkflowSkillLabel,
   workflowSkillLabel,
@@ -160,6 +161,11 @@ export function RunActAgentConfig({
                       binding.skillId,
                       resolved.status,
                       t,
+                      localSkillNameForReference(
+                        binding.skillId,
+                        skillsQuery.retiredSkillIds,
+                        skillsQuery.localSkillNamesForExport,
+                      ),
                     );
               const status = choice.parts?.status;
               const description = skill?.description?.trim() ?? "";

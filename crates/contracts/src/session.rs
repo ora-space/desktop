@@ -1,3 +1,4 @@
+use crate::session_branch::{SessionForkKind, SessionForkMode, SessionSourceRange};
 use agent_client_protocol_schema::v1::{
     AvailableCommand, ContentBlock, PermissionOption, SessionConfigOption, SessionUpdate,
     StopReason, ToolCallUpdate,
@@ -173,6 +174,32 @@ pub struct Session {
     pub history_state: SessionHistoryState,
     /// The persisted MCP authorization this session resolves against.
     pub mcp_selection: SessionMcpSelection,
+    /// Top-level ancestor session id for branches; absent for root sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root_session_id: Option<String>,
+    /// Immediate parent session id (or original producer for prefix edits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent_session_id: Option<String>,
+    /// Lineage anchor in the original producing session; absent for root sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fork_from_seq: Option<u32>,
+    /// Exclusive snapshot cutoff in the currently opened session; absent for root sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cutoff_seq: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fork_mode: Option<SessionForkMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fork_kind: Option<SessionForkKind>,
+    /// Independent source-range mapping that survives parent deletion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<SessionSourceRange>>", optional)]
+    pub source_ranges: Vec<SessionSourceRange>,
 }
 
 /// Sets one selectable configuration option on a persisted session.
@@ -410,6 +437,10 @@ pub enum LoadSessionEvent {
         )]
         #[ts(optional)]
         tool_timing: Option<ToolCallTiming>,
+        /// Stable history position for this update record, when recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        seq: Option<u32>,
     },
     PermissionRequest(SessionPermissionRequest),
     /// Identifies the currently active physical turn when following an in-flight prompt.
@@ -429,6 +460,10 @@ pub enum LoadSessionEvent {
         )]
         #[ts(optional)]
         recorded_at: Option<String>,
+        /// Stable history position of the `TurnEnded` record, when recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        seq: Option<u32>,
     },
     /// Reports a known hole without pretending that the surviving transcript is continuous.
     HistoryNotice {
@@ -444,6 +479,7 @@ impl LoadSessionEvent {
             update,
             recorded_at: None,
             tool_timing: None,
+            seq: None,
         }
     }
 
@@ -452,6 +488,7 @@ impl LoadSessionEvent {
         Self::TurnEnded {
             stop_reason,
             recorded_at: None,
+            seq: None,
         }
     }
 }
@@ -482,12 +519,36 @@ pub enum PromptSessionEvent {
         )]
         #[ts(optional)]
         tool_timing: Option<ToolCallTiming>,
+        /// Stable history position for this recorded update, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        seq: Option<u32>,
     },
     PermissionRequest(SessionPermissionRequest),
     /// Identifies this physical prompt turn so a later stop can target it specifically.
     TurnStarted {
         #[serde(rename = "turnId")]
         turn_id: String,
+    },
+    /// Reports that the provider accepted the prompt request on the wire.
+    ///
+    /// Distinct from `TurnStarted`, which is emitted before the request is sent. Edit-resend
+    /// uses this boundary to decide whether a pre-accept failure should clean up the new branch
+    /// and restore the composer, or whether a post-accept failure should keep the branch.
+    PromptAccepted {
+        #[serde(rename = "turnId")]
+        turn_id: String,
+        /// First history record `seq` of the recorded user message, when available.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "userMessageSeq"
+        )]
+        #[ts(optional)]
+        user_message_seq: Option<u32>,
+        /// Whether accepting this prompt settled an owed handoff transcript.
+        #[serde(rename = "handoffSettled")]
+        handoff_settled: bool,
     },
     /// The prompt stalled and Ora is re-sending it on the same provider session.
     ///
@@ -511,6 +572,14 @@ pub enum PromptSessionEvent {
         )]
         #[ts(optional)]
         token_usage: Option<TokenUsageReport>,
+        /// Stable history position of the recorded `TurnEnded` line, when recorded.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "turnEndedSeq"
+        )]
+        #[ts(optional)]
+        turn_ended_seq: Option<u32>,
     },
 }
 
@@ -788,6 +857,7 @@ mod tests {
                 cached_read_tokens: None,
                 cached_write_tokens: None,
             }),
+            turn_ended_seq: None,
         };
 
         assert_eq!(
@@ -813,6 +883,7 @@ mod tests {
             serde_json::to_value(PromptSessionEvent::SessionUpdate {
                 update: update.clone(),
                 tool_timing: None,
+                seq: None,
             })
             .expect("serialize untimed update"),
             json!({
@@ -827,6 +898,7 @@ mod tests {
                     started_at: "2026-09-11T10:00:00+08:00".to_string(),
                     duration_ms: Some(12_000),
                 }),
+                seq: None,
             })
             .expect("serialize timed update"),
             json!({

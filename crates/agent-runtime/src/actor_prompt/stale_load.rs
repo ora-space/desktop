@@ -19,7 +19,7 @@ pub(crate) fn produced_output(update: &SessionUpdate) -> bool {
 }
 
 /// One attempt at a prompt, including the single rebuild retry after a stale `session/load`.
-pub(super) struct PromptAttempt {
+pub(crate) struct PromptAttempt {
     /// Prompt prepared for a rebuilt channel; `None` builds the ordinary prompt.
     pub(super) blocks: Option<AgentPrompt>,
     /// The prompt was already recorded before the first attempt, so a retry must not repeat it.
