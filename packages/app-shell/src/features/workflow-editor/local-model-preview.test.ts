@@ -43,6 +43,49 @@ describe("marketplace workflow local preview", () => {
     expect(resolve({ ...request, agentCli: " other/author " })).toBeUndefined();
     expect(resolve(automaticExecutor)).toBeUndefined();
   });
+  it("does not confuse a matching label or a different plugin namespace with an installed preference", () => {
+    const local = catalog("community/ora-space.codeagent", "personal", code);
+    local.modelsByCli
+      .get("personal")
+      ?.push({ agentCli: "personal", modelId: "other", label: "old" });
+    expect(
+      localModelPreview(
+        local,
+        "personal",
+      )({ ...request, agentCli: "personal" }),
+    ).toEqual(local.modelsByCli.get(code)?.[1]);
+  });
+  it("uses the first non-empty ID if the catalog has no declared default", () => {
+    const local = catalog(code);
+    local.modelsByCli
+      .get(code)
+      ?.unshift({ agentCli: code, modelId: "  ", label: "Empty" });
+    expect(
+      localModelPreview({ ...local, defaultIds: new Map() })(request)?.modelId,
+    ).toBe("first");
+  });
+  it("respects a locked agent even if managed discovery is incomplete", () => {
+    const local = catalog(request.agentCli, code);
+    const failing = {
+      ...local,
+      cliStatus: {
+        ...local.cliStatus,
+        [code]: { isLoading: false, isError: true },
+      },
+    };
+    expect(localModelPreview(failing)(request)).toBeUndefined();
+    expect(
+      localModelPreview(failing)({ ...request, onlyAgent: true })?.agentCli,
+    ).toBe(request.agentCli);
+  });
+  it("never previews a substitute when the only allowed plugin has no models", () => {
+    const local = catalog(request.agentCli, code);
+    local.modelsByCli.get(request.agentCli)?.splice(0);
+    expect(
+      localModelPreview(local)({ ...request, onlyAgent: true }),
+    ).toBeUndefined();
+    expect(localModelPreview(local)(request)?.agentCli).toBe(code);
+  });
   it("honors agent boundaries and personal preference", () => {
     const resolve = localModelPreview(catalog("a", "personal"), " personal ");
     expect(resolve(request)?.agentCli).toBe("personal");
