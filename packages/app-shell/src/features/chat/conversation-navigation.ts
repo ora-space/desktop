@@ -146,15 +146,29 @@ export function useConversationNavigation({
     element.scrollTop = element.scrollHeight;
   }, [followTailKey, scrollRef]);
 
+  // Both the rendered content and the viewport itself change what "the tail" means: streaming
+  // grows the content, while a surface pinned above the composer (the workflow step card) takes
+  // height away from the viewport. Observing only the content left a reader parked on the tail
+  // with the newest lines pushed below the fold — and out from behind that surface — whenever the
+  // viewport shrank, so the viewport is observed here too.
   useLayoutEffect(() => {
     const content = contentRef?.current;
-    if (!content || typeof ResizeObserver === "undefined") return;
+    const viewport = scrollRef.current;
+    if (typeof ResizeObserver === "undefined") return;
+    if (!content && !viewport) return;
     const observer = new ResizeObserver(() => {
       const element = scrollRef.current;
-      if (!element || !followTailRef.current) return;
-      element.scrollTop = element.scrollHeight;
+      if (!element) return;
+      if (followTailRef.current) element.scrollTop = element.scrollHeight;
+      // A resize never fires a scroll event on its own, so the tail state the navigator renders
+      // from has to be refreshed here as well.
+      setIsAtTail(
+        element.scrollHeight - element.scrollTop - element.clientHeight <
+          TAIL_PROXIMITY_PX,
+      );
     });
-    observer.observe(content);
+    if (content) observer.observe(content);
+    if (viewport) observer.observe(viewport);
     return () => observer.disconnect();
   }, [contentRef, scrollRef]);
 

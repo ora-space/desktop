@@ -4123,28 +4123,39 @@ describe("MessageList", () => {
     expect(screen.getByText("Use literal *")).toBeInTheDocument();
   });
 
-  it("keeps following when deferred content changes the rendered height", () => {
-    let resizeCallback: ResizeObserverCallback | undefined;
+  it("keeps following when the content or the viewport changes size", () => {
+    // Notifications reach only the observers that actually watch the resized target, so a
+    // viewport-only resize still proves the transcript itself is observed for tail following.
+    const observers = new Map<Element, ResizeObserverCallback[]>();
     class TestResizeObserver implements ResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallback = callback;
+      constructor(private readonly callback: ResizeObserverCallback) {}
+
+      observe(target: Element) {
+        observers.set(target, [
+          ...(observers.get(target) ?? []),
+          this.callback,
+        ]);
       }
 
-      /** The observed target is irrelevant to this layout-focused regression test. */
-      observe() {}
-
-      /** The component only observes one content root for its full lifetime. */
+      /** Every observer in this test lives for the whole render. */
       unobserve() {}
 
       /** Testing Library owns unmount cleanup after the assertion. */
       disconnect() {}
 
-      /** This test drives the callback directly, so no queued records exist. */
+      /** This test drives the callbacks directly, so no queued records exist. */
       takeRecords() {
         return [];
       }
     }
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
+    /** Delivers one resize notification to every observer watching `target`. */
+    const resize = (target: Element) =>
+      act(() => {
+        for (const callback of observers.get(target) ?? []) {
+          callback([], {} as ResizeObserver);
+        }
+      });
 
     const view = renderWithI18n(
       <MessageList
@@ -4162,13 +4173,14 @@ describe("MessageList", () => {
       />,
     );
     const list = screen.getByTestId("message-list");
+    const content = list.firstElementChild as HTMLElement;
     Object.defineProperty(list, "scrollHeight", {
       configurable: true,
       value: 480,
     });
     list.scrollTop = 0;
 
-    act(() => resizeCallback?.([], {} as ResizeObserver));
+    resize(content);
 
     expect(list.scrollTop).toBe(480);
 
@@ -4191,7 +4203,7 @@ describe("MessageList", () => {
         isResponding={false}
       />,
     );
-    act(() => resizeCallback?.([], {} as ResizeObserver));
+    resize(content);
 
     expect(list.style.scrollBehavior).toBe("auto");
     expect(list.scrollTop).toBe(560);
@@ -4208,7 +4220,7 @@ describe("MessageList", () => {
     });
     list.scrollTop = 460;
     fireEvent.scroll(list);
-    act(() => resizeCallback?.([], {} as ResizeObserver));
+    resize(content);
 
     expect(list.scrollTop).toBe(720);
 
@@ -4219,9 +4231,39 @@ describe("MessageList", () => {
     list.scrollTop = 0;
     fireEvent.wheel(list, { deltaY: -120 });
     fireEvent.scroll(list);
-    act(() => resizeCallback?.([], {} as ResizeObserver));
+    resize(content);
 
     expect(list.scrollTop).toBe(0);
+
+    // A surface pinned above the composer — the workflow step card — takes height away from the
+    // transcript viewport without touching the rendered content. A reader parked on the tail must
+    // keep the newest lines in view instead of losing them below the fold and behind that surface.
+    Object.defineProperty(list, "scrollHeight", {
+      configurable: true,
+      value: 900,
+    });
+    Object.defineProperty(list, "clientHeight", {
+      configurable: true,
+      value: 400,
+    });
+    list.scrollTop = 500;
+    fireEvent.scroll(list);
+
+    Object.defineProperty(list, "clientHeight", {
+      configurable: true,
+      value: 250,
+    });
+    resize(list);
+
+    expect(list.scrollTop).toBe(900);
+
+    // The same shrink must not yank a reader who scrolled up away from their place.
+    fireEvent.wheel(list, { deltaY: -120 });
+    list.scrollTop = 120;
+    fireEvent.scroll(list);
+    resize(list);
+
+    expect(list.scrollTop).toBe(120);
   });
 
   it("stops chasing the tail once the reader scrolls up mid-stream", () => {
