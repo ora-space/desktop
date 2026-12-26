@@ -1,3 +1,4 @@
+import { automaticExecutor } from "../../state/data/workflow-executor";
 import {
   localSkillNameForReference,
   localSkillReferenceName,
@@ -481,7 +482,6 @@ function WorkflowEditorContent({
     }));
     const mcps = workflowMcpChoices(pluginsQuery.data ?? []);
     const agentModels = agentModelsCatalog.agentModels;
-    const defaultExecutor = agentModels[0];
     return {
       ...baseCapabilities,
       agentModels,
@@ -522,14 +522,7 @@ function WorkflowEditorContent({
       mcps,
       defaultAgentConfig: {
         ...baseCapabilities.defaultAgentConfig,
-        ...(defaultExecutor === undefined
-          ? {}
-          : {
-              executor: {
-                agentCli: defaultExecutor.agentCli,
-                modelId: defaultExecutor.modelId,
-              },
-            }),
+        executor: { ...automaticExecutor },
         // Roles are optional; a new agent node starts with no role selected.
         roleId: "",
         mcps: [],
@@ -551,7 +544,6 @@ function WorkflowEditorContent({
     capabilitiesOverride === undefined && agentModelsCatalog.isLoading;
   const agentModelsError =
     capabilitiesOverride === undefined && agentModelsCatalog.isError;
-  const availableAgentModels = agentModelsCatalog.agentModels;
   const agentCatalogsLoading = agentsQuery.isPending || skillsQuery.isPending;
   const agentCatalogsError =
     agentsQuery.error !== null || skillsQuery.error !== null;
@@ -804,41 +796,7 @@ function WorkflowEditorContent({
           },
         };
       }),
-    ).map((node) => {
-      if (node.data.kind !== "agent" || node.data.agentConfig == null) {
-        return node;
-      }
-      if (
-        capabilitiesOverride !== undefined ||
-        availableAgentModels.length === 0
-      ) {
-        return node;
-      }
-      const { agentCli, modelId } = node.data.agentConfig.executor;
-      if (
-        availableAgentModels.some(
-          (model) => model.agentCli === agentCli && model.modelId === modelId,
-        )
-      ) {
-        return node;
-      }
-      const modelForCli = availableAgentModels.find(
-        (model) => model.agentCli === agentCli,
-      );
-      return {
-        ...node,
-        data: {
-          ...node.data,
-          agentConfig: {
-            ...node.data.agentConfig,
-            executor: {
-              agentCli,
-              modelId: modelForCli?.modelId ?? modelId,
-            },
-          },
-        },
-      };
-    });
+    );
     const hydratedWorkflow: DemoWorkflow = {
       id: draftQuery.data.workflow.id,
       name: draftQuery.data.workflow.name,

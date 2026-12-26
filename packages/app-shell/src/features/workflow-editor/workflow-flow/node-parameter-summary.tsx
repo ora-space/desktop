@@ -1,3 +1,4 @@
+import { followsRunner } from "../../../state/data/workflow-executor";
 import {
   localSkillNameForReference,
   resolveWorkflowSkill,
@@ -204,7 +205,9 @@ function configuredParameters(
         label: t("settings.workflow.field.agentModel"),
         values: [
           {
-            label: `${config.executor.agentCli || "—"} · ${config.executor.modelId || "—"}`,
+            label: followsRunner(config.executor)
+              ? t("settings.workflow.automaticModel")
+              : `${config.executor.agentCli || "—"} · ${config.executor.modelId || "—"}`,
           },
         ],
       },

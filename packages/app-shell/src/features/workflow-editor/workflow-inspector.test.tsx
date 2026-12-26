@@ -126,6 +126,35 @@ function renderNarrowInspector(): HTMLElement {
 }
 
 describe("WorkflowInspector layout", () => {
+  it("allows returning to the runner default even when no models are discoverable", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const updates: unknown[] = [];
+    render(
+      <AppI18nProvider>
+        <WorkflowInspector
+          variableCatalog={[]}
+          node={createAgentNode()}
+          capabilities={createMockWorkflowCapabilities("zh-CN", [])}
+          onUpdate={(patch) => updates.push(patch)}
+          onDelete={() => undefined}
+          onCloseNode={() => undefined}
+        />
+      </AppI18nProvider>,
+    );
+    await user.click(screen.getByRole("switch", { name: "仅限此 Agent" }));
+    expect(updates.at(-1)).toMatchObject({
+      data: { agentConfig: { executor: { onlyAgent: true } } },
+    });
+    await user.click(screen.getByLabelText("Agent 模型"));
+    await user.click(await screen.findByText("自动 · 跟随运行者"));
+    expect(updates.at(-1)).toMatchObject({
+      data: {
+        agentConfig: { executor: { agentCli: "@auto", modelId: "@auto" } },
+      },
+    });
+  });
+
   it("keeps picker chevrons and skill controls inside a narrow clipped rail", async () => {
     await appI18n.changeLanguage("zh-CN");
     const host = renderNarrowInspector();
