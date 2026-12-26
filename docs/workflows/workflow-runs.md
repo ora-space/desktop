@@ -252,9 +252,8 @@ blockers completes normally. A stopped, truncated, refused or unknown turn keeps
 input, and `completeWorkflowNode` rejects it with `workflow_node_incomplete` (carrying every blocker)
 unless `force` is requested; a changed turn or output digest returns
 `workflow_node_turn_changed` or `workflow_node_output_changed`, naming the expected and actual
-identity. The step card at the end of the conversation and the bottom-right action are the two
-explicit ways to advance: continue, a confirmed forced completion, or complete-and-advance when the
-card is ready. A confirmation names the `signalId` the user saw; a stale id returns
+identity. The single-line step bar docked at the top of the composer card is the explicit way to
+advance: continue, a confirmed forced completion, or complete-and-advance when the step is ready. A confirmation names the `signalId` the user saw; a stale id returns
 `workflow_node_signal_changed` instead of confirming a newer turn. A failed attempt, a completed node
 and a cancelled run all revoke their attempt tokens, and a restarted Desktop restores the completion
 tool with the persisted session.
@@ -279,10 +278,10 @@ The file check runs against the live workspace on every completion click and is 
 
 The opening, workflow-owned turn never reads as ready on its own. Its `EndTurn` only means the
 agent finished that reply, which may be a question for the user, so the snapshot carries a
-`turn_unconfirmed` blocker. The step card offers "confirm and complete" — a normal completion sent
-with `confirmInitialTurn`, never audited as forced — beside "continue this step", and the
-bottom-right action stays disabled until the turn is ready. A turn opened by the user's reply keeps
-the rule above: an `EndTurn` without blockers completes normally and the card names the next step.
+`turn_unconfirmed` blocker. The step bar offers "confirm and complete" — a normal completion sent
+with `confirmInitialTurn`, never audited as forced — beside "continue this step", and its primary
+action stays disabled until the turn is ready. A turn opened by the user's reply keeps the rule
+above: an `EndTurn` without blockers completes normally and the step bar names the next step.
 For an `agent`-policy opening turn with a signal, the confirmation must carry both
 `confirmInitialTurn` and `confirmAgentCompletion`; one field cannot lift the other gate. Without a
 signal, the user can still advance through the second-confirm path, which sends
@@ -294,8 +293,8 @@ opening turn, a turn waiting for the agent signal or the user's confirmation, th
 or a provisional snapshot, and `abnormal` for a timeout,
 truncation, refusal, unknown end, session crash, stream drop, or output-contract failure; `stopCause`
 names why the owning prompt ended (`user_stopped`, `prompt_timed_out`, `stream_dropped`,
-`session_crashed`, `unknown`). The card shows an abnormal stop with its reason and offers only
-continue or a confirmed forced completion; the bottom-right action is enabled only for a ready turn.
+`session_crashed`, `unknown`). The step bar shows an abnormal stop with its reason and offers only
+continue or a confirmed forced completion; its primary action is enabled only for a ready turn.
 Older snapshots without these fields keep their previous paused/unknown display, and a repaired
 provisional snapshot keeps the turn origin and stop cause it was parked with.
 
