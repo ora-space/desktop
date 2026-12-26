@@ -77,7 +77,10 @@ update it and start a new run; when no same-named local Skill exists or the same
 unavailable, the UI prompts re-importing the same-named local Skill to continue this run (when the
 frozen ID is an earlier deleted same-named row, re-import restores only the latest deleted row, so
 the first prompt asks for re-import and after importing another ID the next attempt switches to
-the editor guidance). If the bound local Skill package cannot be read, precheck returns
+the editor guidance). When switching snapshots or using a receipt without a frozen ID,
+a missing `local:<name>` reference is checked by name in the local library. An absent or
+unavailable entry prompts re-import. An unreadable entry prompts restoring read access.
+If the bound local Skill package cannot be read, precheck returns
 `workflow_local_skill_read_failed` with the node and local Skill name. Desktop asks the operator
 to check the disk or permissions and retry once the package is readable. A repeated
 start of a running run returns that run; restart of a running run returns
