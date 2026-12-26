@@ -409,7 +409,7 @@ pub(super) async fn drive_agent_node(
                 model: None,
             };
         let instruction = instruction.map(Arc::new);
-        let recovery = super::session::workflow_recovery(&agent_ref, &config.retry, config.interactive, attempt.as_ref().is_some_and(|row| super::session::first_attempt(row.payload.as_deref())));
+        let recovery = super::session::workflow_recovery(&agent_ref, &config.retry, config.interactive, super::session::first_attempt(attempt.as_ref(), &node_run_history));
         let mut stream = loop {
             let attempt_instruction = instruction.as_ref().map(|instruction| {
                 let instruction = instruction.clone();

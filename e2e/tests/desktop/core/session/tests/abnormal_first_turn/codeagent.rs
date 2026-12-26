@@ -173,3 +173,40 @@ fn codeagent_error_routes_without_replaying_the_prompt() -> TestResult {
     }
     Ok(())
 }
+
+/// A manual resume creates a fresh row without retry_chain, but not a new opening grant.
+#[test]
+fn codeagent_manual_resume_never_renews_recovery() -> TestResult {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let home = &setup.backend_paths().home_directory;
+        install_fake_opencode_plugin(home)?;
+        let package = install_fake_agent(home, "ora-space.codeagent")?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace = seed_workspace(&setup, &backend)?;
+        let mut config = agent_config("[provider-cancelled]");
+        config["executor"]["agentCli"] = json!(CODE);
+        config["interactive"] = json!(false);
+        config["retry"] = json!({"enabled":true,"maxRetries":2,"initialDelaySeconds":0});
+        let run = start_run(&backend, &workspace, config)?;
+        let first = settle_failed(&backend, &run).await?;
+        assert_eq!(
+            worker(&first)?.1["error_detail"]["kind"],
+            "agent_interrupted"
+        );
+        assert_eq!(grants(&package)?, vec![Some(true)]);
+        backend
+            .workflow_runs()
+            .resume_from_failure(ResumeWorkflowRunRequest {
+                run_id: run.clone(),
+                rollback_confirmation: None,
+                rollback: None,
+                snapshot_id: None,
+                script_confirmation_fingerprint: None,
+            })?;
+        let resumed = settle_failed(&backend, &run).await?;
+        assert_ne!(worker(&first)?.0.id, worker(&resumed)?.0.id);
+        assert_eq!(grants(&package)?, vec![Some(true), Some(false)]);
+        Ok(())
+    })
+}

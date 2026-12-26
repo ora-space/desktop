@@ -108,11 +108,33 @@ pub(super) fn opening_failure(
     }
 }
 
+/// A manual resume creates a fresh row without retry metadata. The history
+/// includes retired attempts and other runs sharing this workspace. Only one
+/// matching row, the current one, proves this is the first send at this position.
+pub(super) fn first_attempt(
+    current: Option<&ora_domain::WorkflowNodeRun>,
+    history: &[ora_domain::WorkflowNodeRun],
+) -> bool {
+    let Some(row) = current else { return false };
+    let mut position = history.iter().filter(|prior| {
+        prior.run_id == row.run_id
+            && prior.scope_id == row.scope_id
+            && prior.node_id == row.node_id
+            && prior.iteration == row.iteration
+    });
+    no_retry_marker(row.payload.as_deref())
+        && position.next().is_some_and(|only| only.id == row.id)
+        && position.next().is_none()
+}
+
 /// Malformed history cannot establish eligibility for another continuation.
-pub(super) fn first_attempt(payload: Option<&str>) -> bool {
+fn no_retry_marker(payload: Option<&str>) -> bool {
     let Some(raw) = payload else { return true };
-    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw)
-        .is_ok_and(|p| !p.contains_key("retry_chain"))
+    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw).is_ok_and(|p| {
+        !p.contains_key("retry_chain")
+            && !p.contains_key("auto_retry")
+            && !p.contains_key("retry_wait")
+    })
 }
 
 #[cfg(test)]
@@ -201,16 +223,18 @@ mod tests {
     }
 
     #[test]
-    fn continuation_requires_unambiguous_first_attempt() {
-        assert!(first_attempt(None));
-        assert!(first_attempt(Some("{}")));
+    fn continuation_requires_unambiguous_no_retry_marker() {
+        assert!(no_retry_marker(None));
+        assert!(no_retry_marker(Some("{}")));
         for payload in [
             r#"{"retry_chain":["prior"]}"#,
             r#"{"retry_chain":null}"#,
+            r#"{"auto_retry":null}"#,
+            r#"{"retry_wait":{}}"#,
             "broken",
             "null",
         ] {
-            assert!(!first_attempt(Some(payload)));
+            assert!(!no_retry_marker(Some(payload)));
         }
     }
 
