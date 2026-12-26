@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -8,6 +9,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { select } from "d3-selection";
 import { useTranslation } from "react-i18next";
 import {
   applyNodeChanges,
@@ -306,6 +308,16 @@ function WorkflowCanvasInner({
     getViewport,
   } = useReactFlow<WorkflowCanvasNode, Edge>();
   const store = useStoreApi();
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    return () => {
+      // React Flow 12.11.2 leaves D3's namespaced DOM listeners attached.
+      // A detached SVG overview can then retain the old canvas in WebView2.
+      canvas
+        ?.querySelectorAll(".react-flow__renderer, .react-flow__minimap-svg")
+        .forEach((element) => select(element).on(".zoom", null));
+    };
+  }, []);
   // Collapsed iteration frames hide their region members: the members stay in the
   // graph (the frozen structure is authoritative); only the canvas presentation folds.
   const collapsedIterations = useMemo(() => {

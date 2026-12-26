@@ -1,3 +1,4 @@
+import { select } from "d3-selection";
 import type { Skill } from "@ora/contracts";
 import {
   act,
@@ -1062,6 +1063,20 @@ describe("WorkflowEditor", () => {
     await waitFor(() => {
       expect(screen.queryByText("100%")).not.toBeInTheDocument();
     });
+  });
+
+  it("releases D3 zoom listeners when the canvas is removed", async () => {
+    const { unmount, container } = renderEditor();
+    await screen.findByLabelText("工作流画布");
+    const pane = container.querySelector(".react-flow__renderer")!;
+    const overview = container.querySelector(".react-flow__minimap-svg")!;
+    await waitFor(() => {
+      expect(select(pane).on("wheel.zoom")).toBeTypeOf("function");
+      expect(select(overview).on("wheel.zoom")).toBeTypeOf("function");
+    });
+    unmount();
+    expect(select(pane).on("wheel.zoom")).toBeUndefined();
+    expect(select(overview).on("wheel.zoom")).toBeUndefined();
   });
 
   it("exposes canvas zoom controls and resets the React Flow viewport", async () => {
