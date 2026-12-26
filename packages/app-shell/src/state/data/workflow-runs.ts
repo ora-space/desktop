@@ -683,6 +683,7 @@ export function buildDisplayRun(
       : node,
   );
   const definitionSnapshot: WorkflowDefinition = {
+    stageLayout: envelope.stageLayout,
     id: detail.run.workflowId,
     name: detail.name,
     description: envelope.description ?? "",
@@ -791,6 +792,10 @@ export function buildDisplayRun(
   // A node behind a lost condition branch has no node-run and never will; mark it inactive so the
   // overview distinguishes it from a node still waiting on the active path.
   const conditionDecisions = detail.conditionDecisions;
+  for (const [id, decision] of Object.entries(conditionDecisions)) {
+    if (Object.hasOwn(nodeStates, id))
+      nodeStates[id] = { ...nodeStates[id], selectedBranchId: decision };
+  }
   const nodeStatuses: Record<string, GraphWorkflowNodeStatus> = {};
   for (const [nodeId, state] of Object.entries(nodeStates)) {
     nodeStatuses[nodeId] = state.status;

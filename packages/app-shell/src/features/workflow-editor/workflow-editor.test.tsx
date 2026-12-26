@@ -641,6 +641,58 @@ function openWorkflowActions(name: string): void {
 }
 
 describe("WorkflowEditor", () => {
+  it("reveals collapsed stage members only while their stage is selected", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state);
+    const draft = state.workflows[0]!.draft;
+    const graph = parseWorkflowGraph(draft.graph);
+    graph.nodes.find((node) => node.id === "iter")!.data.collapsed = true;
+    draft.graph = serializeWorkflowGraph({
+      ...graph,
+      stageLayout: {
+        stages: [{ id: "s", name: "Inner", color: "teal" }],
+        byNode: { member: "s" },
+      },
+    });
+    act(() => {
+      useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+      useWorkflowEditorStore
+        .getState()
+        .setSelectedWorkflowId("iteration-showcase");
+    });
+    renderEditor(undefined, state, undefined, false);
+    const button = await screen.findByTitle("Inner");
+    const member = () =>
+      document.querySelector('.react-flow__node[data-id="member"]');
+    expect(member()).toBeNull();
+    await user.click(button);
+    await waitFor(() => expect(member()).toBeInTheDocument());
+    await user.click(screen.getByTitle("折叠迭代区域"));
+    await waitFor(() => expect(member()).toBeNull());
+    expect(button).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByTitle("展开迭代区域"));
+    await waitFor(() => expect(member()).toBeInTheDocument());
+    await user.click(screen.getByTitle("折叠迭代区域"));
+    await waitFor(() => expect(member()).toBeNull());
+    await user.click(button);
+    expect(member()).toBeNull();
+    await user.click(button);
+    await waitFor(() => expect(member()).toBeInTheDocument());
+    await user.click(button);
+    await waitFor(() => expect(member()).toBeNull());
+    await user.click(button);
+    await user.click(screen.getByRole("button", { name: /返回|Back/ }));
+    await waitFor(() =>
+      expect(useUiStore.getState().workflowEditorOpen).toBe(false),
+    );
+    expect(
+      parseWorkflowGraph(state.workflows[0]!.draft.graph).nodes.find(
+        (node) => node.id === "iter",
+      )?.data.collapsed,
+    ).toBe(true);
+  });
+
   it("preserves the authored collapsed flag through a forced save when leaving a temporarily revealed member", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
@@ -2246,6 +2298,80 @@ describe("WorkflowEditor", () => {
     await waitFor(() => {
       expect(screen.getAllByLabelText("Agent节点: 理解改动")).toHaveLength(2);
     });
+  });
+
+  it("preserves dangling assignments and foreign fields during ordinary autosave", async () => {
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const draft = state.workflows.find(
+      (w) => w.workflow.id === "code-review",
+    )!.draft;
+    const graph = JSON.parse(draft.graph);
+    const stageLayout = {
+      stages: [{ id: "s", name: "Test", color: "future-color" }],
+      byNode: { missingNode: "s", [graph.nodes[0].id]: "missingStage" },
+      extra: "KEEP-2449",
+    };
+    draft.graph = JSON.stringify({ ...graph, stageLayout });
+    const saved: string[] = [];
+    renderEditor(
+      undefined,
+      state,
+      (handlers) => {
+        const persist = handlers.updateDraft!;
+        handlers.updateDraft = (req, opts) => {
+          saved.push(req.graph);
+          return persist(req, opts);
+        };
+      },
+      false,
+    );
+    await screen.findByRole("navigation", { name: "阶段导航" });
+    fireEvent.change(screen.getByLabelText("工作流名称"), {
+      target: { value: "保留外来归属" },
+    });
+    await waitFor(() => expect(saved.length).toBeGreaterThan(0), {
+      timeout: 3000,
+    });
+    expect(JSON.parse(saved.at(-1)!).stageLayout).toEqual(stageLayout);
+  });
+
+  it("keeps stages optional and restores the assignment after undoing the last deletion", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    await user.click(
+      (await screen.findByText("代码审查工作流")).closest("button")!,
+    );
+    const agent = await screen.findByLabelText("Agent节点: 理解改动");
+    expect(screen.queryByRole("navigation", { name: "阶段导航" })).toBeNull();
+    expect(agent).not.toHaveAttribute("data-workflow-stage-surface");
+    await user.click(agent.closest(".react-flow__node") ?? agent);
+    await user.selectOptions(await screen.findByLabelText("所属阶段"), "new");
+    await user.keyboard("设计");
+    await user.click(screen.getByRole("button", { name: "teal" }));
+    expect(screen.getByLabelText("阶段名称")).toHaveValue("设计");
+    await user.click(screen.getByRole("button", { name: "新建阶段" }));
+    const nav = await screen.findByRole("navigation", { name: "阶段导航" });
+    expect(within(nav).getByTitle("设计")).toBeInTheDocument();
+    expect(agent).toHaveAttribute("data-workflow-stage-surface", "editor");
+    expect(agent.style.getPropertyValue("--workflow-stage-color")).toBe(
+      "#0d9488",
+    );
+    await user.click(screen.getByRole("button", { name: "管理阶段" }));
+    await user.click(screen.getByRole("button", { name: "orange" }));
+    expect(screen.getByRole("button", { name: "orange" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await user.click(screen.getByRole("button", { name: "删除阶段 设计" }));
+    expect(screen.queryByRole("navigation", { name: "阶段导航" })).toBeNull();
+    expect(agent).not.toHaveAttribute("data-workflow-stage-surface");
+    await user.keyboard("{Control>}z{/Control}");
+    expect(
+      await screen.findByRole("navigation", { name: "阶段导航" }),
+    ).toBeInTheDocument();
+    await user.click(agent.closest(".react-flow__node") ?? agent);
+    expect(screen.getByLabelText("所属阶段")).toHaveDisplayValue("1 · 设计");
   });
 
   it("duplicates the selected node beside it and undoes that copy in one step", async () => {

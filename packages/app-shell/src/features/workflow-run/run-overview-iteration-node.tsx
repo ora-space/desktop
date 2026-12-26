@@ -2,7 +2,7 @@ import {
   useWorkflowNodeUnused,
   WorkflowUnusedBadge,
 } from "../workflow-node-chrome";
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, type CSSProperties } from "react";
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react";
 import { IconHomeFilled, IconSparkles, IconStack2 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
@@ -32,6 +32,7 @@ interface RunOverviewIterationNodeProps {
   artifactCount: number;
   startedLabel: string | null;
   finishedLabel: string | null;
+  stageSurfaceColor?: string;
 }
 
 /** Renders the frozen iteration as a real read-only parent frame in the run overview. */
@@ -45,6 +46,7 @@ export function RunOverviewIterationNode({
   artifactCount,
   startedLabel,
   finishedLabel,
+  stageSurfaceColor,
 }: RunOverviewIterationNodeProps) {
   const { t } = useTranslation();
   const updateNodeInternals = useUpdateNodeInternals();
@@ -64,6 +66,7 @@ export function RunOverviewIterationNode({
     <article
       data-workflow-run-node=""
       data-workflow-run-iteration-frame=""
+      data-workflow-stage-surface={stageSurfaceColor ? "container" : undefined}
       aria-label={`${data.title}: ${t(unused ? "workflowNode.unused" : tone.labelKey)}`}
       className={cn(
         "relative size-full overflow-visible rounded-2xl border bg-card/70 shadow-sm ring-1 transition-[border-color,box-shadow,ring-color]",
@@ -80,6 +83,11 @@ export function RunOverviewIterationNode({
           state.status !== "task_blocked" &&
           "ring-sky-500/20",
       )}
+      style={
+        stageSurfaceColor
+          ? ({ "--workflow-stage-color": stageSurfaceColor } as CSSProperties)
+          : undefined
+      }
     >
       <Handle
         type="target"

@@ -15,6 +15,7 @@ import { executableRun } from "./executable-run";
 import { isLoopHistoryNode } from "./loop-round-state";
 import { WorkflowMembershipProvider } from "../workflow-node-chrome";
 import {
+  type NodeRunRound,
   type GraphWorkflowNodeState,
   type GraphWorkflowRun,
   isTerminalRunStatus,
@@ -609,8 +610,10 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     setFocusNodeId(nodeId);
   }
 
-  function focusNodeFromOverview(nodeId: string): void {
+  function focusNodeFromOverview(nodeId: string, round?: NodeRunRound): void {
     if (excludedNodeIds.includes(nodeId)) return;
+    if (run && round)
+      setRequestedRound({ view: "node", runId: run.id, nodeId, round });
     setConversationNodeId(null);
     setFocusNodeId(nodeId);
     const waiting =
@@ -1043,6 +1046,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
               <WorkflowMembershipProvider unusedNodeIds={excludedNodeIds}>
                 <RunOverviewCanvas
                   run={fullRun ?? run}
+                  progressRun={run}
                   focusedNodeId={stageFocusNodeId}
                   onFocusNode={focusNodeFromOverview}
                   artifacts={artifactsQuery.artifacts}

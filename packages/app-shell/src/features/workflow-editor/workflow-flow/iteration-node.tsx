@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useState, type CSSProperties } from "react";
 import {
   type ControlPosition,
   Handle,
@@ -53,6 +53,7 @@ export interface IterationNodeFrameProps {
   positionAbsoluteX: number;
   positionAbsoluteY: number;
   nodeKindLabel: string;
+  stageSurfaceColor?: string;
 }
 
 /** Owns the complete editor presentation of one iteration composite region. */
@@ -66,6 +67,7 @@ export function IterationNodeFrame({
   positionAbsoluteX,
   positionAbsoluteY,
   nodeKindLabel,
+  stageSurfaceColor,
 }: IterationNodeFrameProps) {
   const { t } = useTranslation();
   const unused = useWorkflowNodeUnused(id);
@@ -106,6 +108,7 @@ export function IterationNodeFrame({
       data-x={String(Math.round(positionAbsoluteX))}
       data-y={String(Math.round(positionAbsoluteY))}
       data-workflow-iteration-frame=""
+      data-workflow-stage-surface={stageSurfaceColor ? "container" : undefined}
       data-collapsed={collapsed}
       aria-label={`${data.title}: ${nodeKindLabel}`}
       className={cn(
@@ -119,6 +122,9 @@ export function IterationNodeFrame({
         isOutputCandidate && "border-ring/70 ring-2 ring-ring/10",
       )}
       style={{
+        ...(stageSurfaceColor
+          ? ({ "--workflow-stage-color": stageSurfaceColor } as CSSProperties)
+          : undefined),
         width: collapsed ? WORKFLOW_ITERATION_COLLAPSED_WIDTH : expandedWidth,
         height: collapsed
           ? WORKFLOW_ITERATION_COLLAPSED_HEIGHT

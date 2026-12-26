@@ -11,8 +11,31 @@ import type { GraphWorkflowRun } from "@ora/workflow-runtime";
 import { parseWorkflowGraph } from "@ora/workflow-runtime";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { appI18n } from "../../i18n/i18n-instance";
+import { executableRun } from "./executable-run";
 import { RunOverviewCanvas } from "./run-overview-canvas";
 import { WorkflowMembershipProvider } from "../workflow-node-chrome";
+
+const fits = vi.hoisted(() => vi.fn());
+vi.mock("@xyflow/react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@xyflow/react")>();
+  const { useMemo } = await import("react");
+  return {
+    ...actual,
+    useReactFlow: function useReactFlow() {
+      const flow = actual.useReactFlow();
+      return useMemo(
+        () => ({
+          ...flow,
+          fitView: (options: Parameters<typeof flow.fitView>[0]) => {
+            fits(options);
+            return flow.fitView(options);
+          },
+        }),
+        [flow],
+      );
+    },
+  };
+});
 
 const run: GraphWorkflowRun = {
   id: "run",
@@ -76,6 +99,117 @@ const run: GraphWorkflowRun = {
 };
 
 describe("run overview canvas", () => {
+  it("tints grouped nodes and containers but excludes inactive and dimmed nodes", async () => {
+    const user = userEvent.setup();
+    const staged: GraphWorkflowRun = {
+      ...run,
+      definitionSnapshot: {
+        ...run.definitionSnapshot,
+        stageLayout: {
+          stages: [
+            { id: "s", name: "Review", color: "teal" },
+            { id: "t", name: "Release", color: "rose" },
+          ],
+          byNode: { iter: "s", "body-a": "s", "body-b": "t" },
+        },
+      },
+      nodeStates: {
+        ...run.nodeStates,
+        "body-b": { status: "inactive", iteration: 1 },
+      },
+    };
+    render(
+      <AppI18nProvider>
+        <RunOverviewCanvas
+          run={staged}
+          focusedNodeId={null}
+          onFocusNode={vi.fn()}
+        />
+      </AppI18nProvider>,
+    );
+    expect(
+      await screen.findByLabelText("Iteration: Succeeded"),
+    ).toHaveAttribute("data-workflow-stage-surface", "container");
+    expect(screen.getByLabelText("Agent A: Succeeded")).toHaveAttribute(
+      "data-workflow-stage-surface",
+      "run",
+    );
+    expect(screen.getByLabelText(/Agent B:/)).not.toHaveAttribute(
+      "data-workflow-stage-surface",
+    );
+    const nav = screen.getByRole("navigation", { name: "Stage navigation" });
+    await user.click(within(nav).getByTitle("Release"));
+    expect(screen.getByLabelText("Agent A: Succeeded")).not.toHaveAttribute(
+      "data-workflow-stage-surface",
+    );
+  });
+
+  it("opens the selected item from a frozen stage without switching to the latest item", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    const onFocusNode = vi.fn();
+    const staged: GraphWorkflowRun = {
+      ...run,
+      definitionSnapshot: {
+        ...run.definitionSnapshot,
+        stageLayout: {
+          stages: [{ id: "s", name: "Review", color: "teal" }],
+          byNode: { "body-a": "s" },
+        },
+      },
+      nodeStates: {
+        ...run.nodeStates,
+        iter: { status: "running", nodeRunId: "owner" },
+      },
+      roundStates: {
+        "body-a": [
+          { iteration: 1, status: "failed" },
+          { iteration: 2, status: "running" },
+          { iteration: 3, status: "awaiting_input" },
+          { iteration: 4, status: "task_blocked" },
+          { iteration: 5, status: "running" },
+        ],
+      },
+    };
+    render(
+      <AppI18nProvider>
+        <RunOverviewCanvas
+          run={staged}
+          focusedNodeId={null}
+          onFocusNode={onFocusNode}
+        />
+      </AppI18nProvider>,
+    );
+    const nav = await screen.findByRole("navigation", {
+      name: "Stage navigation",
+    });
+    expect(screen.getByLabelText(/Agent B:/)).not.toHaveAttribute(
+      "data-workflow-stage-surface",
+    );
+    const review = within(nav).getByTitle("Review");
+    for (const status of [
+      "failed",
+      "running",
+      "awaiting_input",
+      "task_blocked",
+    ] as const) {
+      expect(
+        within(review).getByRole("img", {
+          name: appI18n.t(`workflowRun.status.${status}`),
+        }),
+      ).toBeVisible();
+    }
+    await user.click(review);
+    const popover = await screen.findByRole("dialog");
+    await user.click(
+      within(popover).getAllByRole("button", { name: /Agent A/ })[0],
+    );
+    expect(onFocusNode).toHaveBeenCalledWith("body-a", {
+      kind: "iteration",
+      iteration: 1,
+    });
+  });
+
   it.each(["loop", "iteration"])(
     "keeps recovered %s children distinct and detached nodes selectable",
     async (kind) => {
@@ -104,6 +238,10 @@ describe("run overview canvas", () => {
         definitionSnapshot: {
           ...run.definitionSnapshot,
           ...parseWorkflowGraph(graph),
+          stageLayout: {
+            stages: [{ id: "s", name: "Group", color: "amber" }],
+            byNode: { container: "s" },
+          },
         },
         nodeStates: {},
       };
@@ -118,6 +256,10 @@ describe("run overview canvas", () => {
             />
           </div>
         </AppI18nProvider>,
+      );
+      expect(await screen.findByLabelText(/^Container:/)).toHaveAttribute(
+        "data-workflow-stage-surface",
+        "container",
       );
       const cards = await Promise.all(
         ["First", "Second", "Third"].map((title) =>
@@ -198,9 +340,78 @@ describe("run overview canvas", () => {
     await waitFor(() => expect(percentage.textContent).not.toBe(before));
   });
 
+  it("keeps spare nodes on the canvas but out of stage progress and focus targets", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    const staged: GraphWorkflowRun = {
+      ...run,
+      definitionSnapshot: {
+        ...run.definitionSnapshot,
+        nodes: [
+          ...run.definitionSnapshot.nodes,
+          {
+            id: "spare",
+            type: "workflow",
+            position: { x: 850, y: 100 },
+            data: { kind: "agent", title: "Spare", description: "" },
+          },
+        ],
+        stageLayout: {
+          stages: [{ id: "s", name: "Mixed", color: "red" }],
+          byNode: { iter: "s", spare: "s" },
+        },
+      },
+    };
+    render(
+      <AppI18nProvider>
+        <WorkflowMembershipProvider unusedNodeIds={["spare"]}>
+          <RunOverviewCanvas
+            run={staged}
+            progressRun={executableRun(staged, ["spare"])}
+            focusedNodeId={null}
+            onFocusNode={vi.fn()}
+          />
+        </WorkflowMembershipProvider>
+      </AppI18nProvider>,
+    );
+    const button = await screen.findByTitle("Mixed");
+    expect(button).toHaveTextContent("1/1");
+    expect(
+      (await screen.findByText("Spare")).closest(".react-flow__node"),
+    ).toBeInTheDocument();
+    fits.mockClear();
+    await user.click(button);
+    await waitFor(() =>
+      expect(fits).toHaveBeenCalledWith(
+        expect.objectContaining({ nodes: [{ id: "iter" }] }),
+      ),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Mixed" });
+    expect(within(dialog).queryByText("Spare")).toBeNull();
+    expect(within(dialog).getByText("Iteration")).toBeVisible();
+    await user.keyboard("{Escape}");
+    fits.mockClear();
+    await user.click(screen.getByRole("button", { name: "Show all" }));
+    await waitFor(() =>
+      expect(fits).toHaveBeenCalledWith(
+        expect.objectContaining({ nodes: undefined, duration: 200 }),
+      ),
+    );
+  });
+
   it("shows excluded nodes independently of pending runtime status", async () => {
     await appI18n.changeLanguage("en-US");
-    const unusedRun = { ...run, nodeStates: {} };
+    const unusedRun = {
+      ...run,
+      definitionSnapshot: {
+        ...run.definitionSnapshot,
+        stageLayout: {
+          stages: [{ id: "s", name: "Review", color: "red" }],
+          byNode: { iter: "s", "body-a": "s" },
+        },
+      },
+      nodeStates: {},
+    };
     render(
       <AppI18nProvider>
         <WorkflowMembershipProvider
@@ -216,6 +427,8 @@ describe("run overview canvas", () => {
         </WorkflowMembershipProvider>
       </AppI18nProvider>,
     );
+    await screen.findByTitle("Review");
+    expect(document.querySelector("[data-workflow-stage-surface]")).toBeNull();
     await waitFor(() =>
       expect(screen.getAllByText("Excluded from execution")).toHaveLength(3),
     );

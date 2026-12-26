@@ -8,6 +8,8 @@ export type MockWorkflowVersionGraph = ReactFlowJsonObject<
   Edge
 > & {
   annotations?: WorkflowAnnotationNode[];
+  stageLayout?: unknown;
+  graphExtensions?: DemoWorkflow["graphExtensions"];
   globalVariables?: WorkflowGlobalVariable[];
 };
 
