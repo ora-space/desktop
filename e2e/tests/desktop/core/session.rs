@@ -590,11 +590,16 @@ mod tests {
 
     /// Installs the package metadata that makes the E2E fake process discoverable as OpenCode.
     fn install_fake_opencode_plugin(home_directory: &Path) -> io::Result<PathBuf> {
+        install_fake_agent(home_directory, AGENT_NAME)
+    }
+
+    /// Give each provider a separate ACP process and prompt journal.
+    fn install_fake_agent(home_directory: &Path, name: &str) -> io::Result<PathBuf> {
         let package_root = home_directory
             .join("plugins")
             .join("installed")
             .join(AGENT_NAMESPACE)
-            .join(AGENT_NAME)
+            .join(name)
             .join("1.0.0");
         fs::create_dir_all(&package_root)?;
         fs::write(package_root.join("main.js"), "export {};\n")?;
@@ -603,7 +608,7 @@ mod tests {
         fs::write(
             package_root.join("orax.toml"),
             format!(
-                "resolver = 1\nidentifier = \"{AGENT_NAME}\"\nkind = \"agent\"\nversion = \"1.0.0\"\ndescription = \"OpenCode E2E agent\"\n"
+                "resolver = 1\nidentifier = \"{name}\"\nkind = \"agent\"\nversion = \"1.0.0\"\ndescription = \"OpenCode E2E agent\"\n"
             ),
         )?;
         Ok(package_root)

@@ -455,7 +455,14 @@ impl FakeAcpAgent {
         }
 
         let prompt = prompt_text(&request.prompt);
-        record_prompt(&session_id, &prompt);
+        record_prompt(
+            &session_id,
+            &prompt,
+            request
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("ora/workflowRecovery")),
+        );
         let late_tool = prompt.contains("[late-child-tool]");
         let mut notifications = Vec::new();
         if prompt.contains("[fake-empty-retry]") {

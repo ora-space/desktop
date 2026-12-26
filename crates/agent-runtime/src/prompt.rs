@@ -9,9 +9,19 @@ use crate::AgentRuntimeHost;
 /// Supplies host-only instructions for a single provider send, including automatic resends.
 pub type AttemptInstruction = Box<dyn Fn() -> ContentBlock + Send + Sync>;
 
+pub(crate) const RECOVERY_KEY: &str = "ora/workflowRecovery";
+
+/// Only a qualifying workflow opening turn may delegate a continuation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkflowRecovery {
+    NotApplicable,
+    Forbidden,
+    Allowed,
+}
+
 /// What Ora records as the user turn of one prompt.
 pub(crate) struct RecordedTurn {
-    pub(crate) workflow_recovery: Option<bool>,
+    pub(crate) workflow_recovery: WorkflowRecovery,
     /// The blocks to record when they differ from the prompt the agent receives.
     pub(crate) blocks: Option<Vec<ContentBlock>>,
     /// The host's identity for this user message, written as the ACP `messageId` of every
@@ -74,7 +84,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         &self,
         request: PromptSessionRequest,
         workflow_owner: &ora_domain::WorkflowRunId,
-        workflow_recovery: Option<bool>,
+        workflow_recovery: WorkflowRecovery,
         inactivity_policy: PromptInactivityPolicy,
         instruction: Option<AttemptInstruction>,
         commit: impl FnOnce() -> Result<(), RuntimeError> + Send + Sync + 'static,
@@ -138,7 +148,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         inactivity_policy: PromptInactivityPolicy,
         commit_admission: Option<Box<dyn FnOnce() -> Result<(), RuntimeError> + Send + Sync>>,
         attempt_instruction: Option<AttemptInstruction>,
-        workflow: Option<(&ora_domain::WorkflowRunId, Option<bool>)>,
+        workflow: Option<(&ora_domain::WorkflowRunId, WorkflowRecovery)>,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         // Resolving a pick takes the host's Skill catalog, so one that gets here would be lost.
         if !request.selected_skills.is_empty() {
@@ -150,7 +160,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         }
         let prompt = request.prompt;
         let mut record_prompt = RecordedTurn {
-            workflow_recovery: workflow.and_then(|(_, recovery)| recovery),
+            workflow_recovery: workflow
+                .map_or(WorkflowRecovery::NotApplicable, |(_, recovery)| recovery),
             blocks: request.record_prompt,
             message_id,
             attempt_instruction,

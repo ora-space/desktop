@@ -279,12 +279,12 @@ only.
 
 ### Interrupted CodeAgent turns
 
-For a non-interactive node with retries enabled and a positive retry limit, a managed CodeAgent with
-verified continuation support can recover once within the first attempt. An explicit quota or model
-rejection must come from the private gateway. Department policy must permit a backup model and the
-isolated SDK must confirm the original turn ended without an answer, tool activity or permission
-requests. Rate limits, authentication failures and access denials do not authorize this recovery.
+For a non-interactive node with retries enabled and a positive retry limit, Desktop allows the
+official CodeAgent to continue once in the same session on the first send of the first attempt.
+This grant does not authorize a change of model or billing source. An interactive opening turn
+that ends with a confirmed cancellation keeps the session open for user input.
 
-If an admitted CodeAgent turn is interrupted or safe continuation cannot be confirmed, Desktop
-retains the failure for review. Check the session and workspace for completed actions before
-correcting credentials, quota or model settings. Manually resuming may execute the node again.
+Inactivity has a separate policy. After a confirmed cancellation, the default policy can resend
+the prompt in the same session even when node retries are disabled. Each resend explicitly
+disables plugin continuation. After an interruption, check the session, workspace and external
+actions before resuming manually to avoid repeating completed work.

@@ -25,7 +25,7 @@ pub(super) fn record_acp_call(method: &str, session_id: &str) {
 
 /// Records one served prompt so tests can assert prompt-level content that never belongs in a
 /// node's output (injected context blocks, required-skill invocations).
-pub(super) fn record_prompt(session_id: &str, prompt: &str) {
+pub(super) fn record_prompt(session_id: &str, prompt: &str, recovery: Option<&serde_json::Value>) {
     let result = OpenOptions::new()
         .create(true)
         .append(true)
@@ -34,7 +34,7 @@ pub(super) fn record_prompt(session_id: &str, prompt: &str) {
             writeln!(
                 file,
                 "{}",
-                json!({"sessionId": session_id, "prompt": prompt})
+                json!({"sessionId": session_id, "prompt": prompt,"recovery":recovery})
             )
         });
     if let Err(error) = result {

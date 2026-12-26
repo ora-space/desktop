@@ -66,18 +66,22 @@ pub(crate) fn stop_reason_label(reason: StopReason) -> String {
 /// Only the first non-interactive attempt can delegate one continuation to CodeAgent.
 pub(super) fn workflow_recovery(
     agent: &str,
-    config: &super::AgentConfig,
-    attempt: Option<&ora_domain::WorkflowNodeRun>,
-) -> Option<bool> {
-    (agent == "official/ora-space.codeagent").then(|| {
-        config.retry.enabled
-            && config.retry.max_retries > 0
-            && !config.interactive
-            && attempt.is_some_and(|row| first_attempt(row.payload.as_deref()))
-    })
+    retry: &ora_application::AgentRetryPolicy,
+    interactive: bool,
+    first: bool,
+) -> ora_agent_runtime::WorkflowRecovery {
+    use ora_agent_runtime::WorkflowRecovery::*;
+    if agent != "official/ora-space.codeagent" {
+        NotApplicable
+    } else if retry.enabled && retry.max_retries > 0 && !interactive && first {
+        Allowed
+    } else {
+        Forbidden
+    }
 }
 
-fn first_attempt(payload: Option<&str>) -> bool {
+/// Malformed history cannot establish eligibility for another continuation.
+pub(super) fn first_attempt(payload: Option<&str>) -> bool {
     let Some(raw) = payload else { return true };
     serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw)
         .is_ok_and(|p| !p.contains_key("retry_chain"))
@@ -91,6 +95,38 @@ mod tests {
         SessionConfigValueId,
     };
     use pretty_assertions::assert_eq;
+
+    /// Exercise each independent gate with a literal provider identity.
+    #[test]
+    fn recovery_grant_requires_every_gate() {
+        use ora_agent_runtime::WorkflowRecovery::*;
+        let code = "official/ora-space.codeagent";
+        for (agent, enabled, max_retries, interactive, first, expected) in [
+            (code, true, 1, false, true, Allowed),
+            (code, false, 1, false, true, Forbidden),
+            (code, true, 0, false, true, Forbidden),
+            (code, true, 1, true, true, Forbidden),
+            (code, true, 1, false, false, Forbidden),
+            (
+                "official/ora-space.opencode",
+                true,
+                1,
+                false,
+                true,
+                NotApplicable,
+            ),
+        ] {
+            let retry = ora_application::AgentRetryPolicy {
+                enabled,
+                max_retries,
+                initial_delay_seconds: 0,
+            };
+            assert_eq!(
+                workflow_recovery(agent, &retry, interactive, first),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn continuation_requires_unambiguous_first_attempt() {
@@ -108,7 +144,9 @@ mod tests {
 
     #[test]
     fn interrupted_model_requires_explicit_resume() {
-        let kind = NodeExecutionError::ModelStopped.into_failure_report().kind;
+        let kind = NodeExecutionError::ModelStopped(None)
+            .into_failure_report()
+            .kind;
         assert!(kind.resumable());
         assert!(!kind.auto_retry());
     }

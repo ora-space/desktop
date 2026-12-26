@@ -124,7 +124,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // Cheap cutoff only; the transcript is rendered if the prompt actually fails. It is taken
         // before the current prompt is recorded, so the rebuilt agent receives history up to this
         // turn and the prompt exactly once.
-        let retry_cutoff = (record_prompt.workflow_recovery.is_none()
+        let retry_cutoff = (record_prompt.workflow_recovery
+            == crate::WorkflowRecovery::NotApplicable
             && attempt.allow_retry
             && self.load_restoration == LoadRestoration::Restored)
             .then(|| self.recorder.durable_bytes());
@@ -226,10 +227,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         }
         let agent_session_id = self.provider_session_id().to_string();
         let mut request = PromptRequest::new(agent_session_id.clone(), blocks);
-        if let Some(allowed) = record_prompt.workflow_recovery {
+        if record_prompt.workflow_recovery != crate::WorkflowRecovery::NotApplicable {
             request.meta.get_or_insert_with(Default::default).insert(
-                "ora/workflowRecovery".to_owned(),
-                serde_json::Value::Bool(allowed && !attempt.skip_record),
+                crate::prompt::RECOVERY_KEY.to_owned(),
+                serde_json::Value::Bool(
+                    record_prompt.workflow_recovery == crate::WorkflowRecovery::Allowed
+                        && !attempt.skip_record,
+                ),
             );
         }
         if let Some(instruction) = &record_prompt.attempt_instruction {

@@ -409,7 +409,7 @@ pub(super) async fn drive_agent_node(
                 model: None,
             };
         let instruction = instruction.map(Arc::new);
-        let recovery = super::session::workflow_recovery(&agent_ref, config, attempt.as_ref());
+        let recovery = super::session::workflow_recovery(&agent_ref, &config.retry, config.interactive, attempt.as_ref().is_some_and(|row| super::session::first_attempt(row.payload.as_deref())));
         let mut stream = loop {
             let attempt_instruction = instruction.as_ref().map(|instruction| {
                 let instruction = instruction.clone();
@@ -455,6 +455,7 @@ pub(super) async fn drive_agent_node(
         #[cfg(feature = "test-support")]
         let owner_drop = owner_stream_drop.claim(&node.id, session_id.as_ref());
         let mut accumulator = AssistantOutputAccumulator::default();
+        let mut accepted = false;
         let mut stop_reason = None;
         let mut stream_error: Option<NodeExecutionError> = None;
         loop {
@@ -470,9 +471,9 @@ pub(super) async fn drive_agent_node(
                 }
                 Ok(Some(Ok(
                     PromptSessionEvent::PermissionRequest(_)
-                    | PromptSessionEvent::TurnStarted { .. }
-                    | PromptSessionEvent::PromptAccepted { .. },
+                    | PromptSessionEvent::TurnStarted { .. },
                 ))) => {}
+                Ok(Some(Ok(PromptSessionEvent::PromptAccepted { .. }))) => accepted = true,
                 // The re-sent prompt answers the node afresh; text the stalled attempt got out
                 // before Ora gave up on it is not part of the deliverable.
                 Ok(Some(Ok(PromptSessionEvent::Retrying { .. }))) => {
@@ -486,7 +487,7 @@ pub(super) async fn drive_agent_node(
                     break;
                 }
                 Ok(Some(Err(error))) => {
-                    stream_error = Some(NodeExecutionError::prompt_failure(error));
+                    stream_error = Some(error.into());
                     break;
                 }
                 Ok(None) => break,
@@ -521,8 +522,10 @@ pub(super) async fn drive_agent_node(
         };
         *handoff_out = handoff_record.clone();
         // Once admitted, an interrupted CodeAgent may already have performed work.
-        if recovery.is_some() && matches!(stop_reason, None | Some(StopReason::Cancelled)) && !matches!(stream_error, Some(NodeExecutionError::SessionBindingRejected)) {
-            stream_error = Some(NodeExecutionError::ModelStopped);
+        if accepted && recovery != ora_agent_runtime::WorkflowRecovery::NotApplicable
+            && (stop_reason.is_none() || (!config.interactive && stop_reason == Some(StopReason::Cancelled)))
+            && !matches!(stream_error, Some(NodeExecutionError::SessionBindingRejected)) {
+            stream_error = Some(NodeExecutionError::ModelStopped(stream_error.map(Box::new)));
         }
         if let Some(error) = stream_error {
             let current = capture_worktree_snapshot(&workspace_root);
