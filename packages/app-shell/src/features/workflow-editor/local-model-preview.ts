@@ -24,7 +24,7 @@ export function localModelPreview(
   const order = [
     ...new Set([
       code,
-      ...(preferred ? [preferred] : []),
+      ...(preferred?.trim() ? [preferred.trim()] : []),
       ...Object.keys(cliStatus).sort(),
     ]),
   ];

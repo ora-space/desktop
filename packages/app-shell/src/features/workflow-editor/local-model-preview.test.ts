@@ -44,7 +44,7 @@ describe("marketplace workflow local preview", () => {
     expect(resolve(automaticExecutor)).toBeUndefined();
   });
   it("honors agent boundaries and personal preference", () => {
-    const resolve = localModelPreview(catalog("a", "personal"), "personal");
+    const resolve = localModelPreview(catalog("a", "personal"), " personal ");
     expect(resolve(request)?.agentCli).toBe("personal");
     expect(resolve({ ...request, onlyAgent: true })).toBeUndefined();
     expect(

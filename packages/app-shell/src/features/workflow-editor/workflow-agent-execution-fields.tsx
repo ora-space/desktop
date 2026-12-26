@@ -339,9 +339,6 @@ export function AgentExecutionFields({
                 onChange({
                   executor: {
                     ...config.executor,
-                    ...(preview && value === true
-                      ? { agentCli: preview.agentCli, modelId: preview.modelId }
-                      : {}),
                     onlyAgent: value === true,
                   },
                 })
