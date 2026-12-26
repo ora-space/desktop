@@ -1,7 +1,7 @@
 //! Projection of one cached registry entry into the marketplace summary the frontend renders.
 
 use ora_application::plugin_origin_contract;
-use ora_contracts::{AvailablePlugin, PluginHostCompatibility};
+use ora_contracts::{AvailablePlugin, PluginHostCompatibility, PluginUpdateStatus};
 use ora_domain::PluginOriginCatalog;
 use ora_plugin_asset::{AssetUrlForm, LogoAssetRoot, plugin_logo};
 use ora_plugin_registry::RegistryEntry;
@@ -13,8 +13,18 @@ use ora_plugin_registry::RegistryEntry;
 pub(super) fn available_plugin(
     entry: &RegistryEntry,
     origins: &PluginOriginCatalog,
+    installed: Option<&semver::Version>,
 ) -> AvailablePlugin {
+    let update_status = match installed
+        .map(|local| ora_plugin_manager::compare_marketplace_version(entry.version(), local))
+    {
+        None => PluginUpdateStatus::NotInstalled,
+        Some(std::cmp::Ordering::Greater) => PluginUpdateStatus::UpdateAvailable,
+        Some(std::cmp::Ordering::Equal) => PluginUpdateStatus::UpToDate,
+        Some(std::cmp::Ordering::Less) => PluginUpdateStatus::LocalNewer,
+    };
     AvailablePlugin {
+        update_status,
         id: entry.id().canonical(),
         name: entry.identifier().to_owned(),
         title: entry.title().to_owned(),
@@ -57,6 +67,55 @@ mod tests {
     use pretty_assertions::assert_eq;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    /// Check the list projection and on-disk update gate with identical version pairs.
+    #[test]
+    fn marketplace_order_matches_update_admission() -> Result<(), Box<dyn std::error::Error>> {
+        use ora_contracts::PluginUpdateStatus::{LocalNewer, UpToDate, UpdateAvailable};
+        use ora_plugin_manager::{UpdateError, check_update_version};
+        for (market, local, expected) in [
+            ("0.3.10", "0.3.9", UpdateAvailable),
+            ("0.3.14", "0.3.31", LocalNewer),
+            ("1.0.0-rc.1", "1.0.0", LocalNewer),
+            ("1.0.0", "1.0.0-rc.1", UpdateAvailable),
+            ("1.0.0+2", "1.0.0+1", UpdateAvailable),
+            ("1.0.0+1", "1.0.0+2", LocalNewer),
+            ("1.0.0", "1.0.0", UpToDate),
+        ] {
+            let root = tempfile::tempdir()?;
+            let dir = write_registry_entry(root.path(), "acme.hub");
+            let text = registry_manifest("acme.hub").replace("1.0.0", market);
+            fs::write(dir.join("orax.toml"), &text)?;
+            let source = RegistrySource::new(
+                "https://github.com/ora-space/marketplace",
+                PluginNamespace::official(),
+                BranchName::new("main"),
+                root.path(),
+            );
+            let build = RegistryIndex::build_all(&[&source], 1);
+            let entry = &build.index().plugins()[0];
+            let listed = available_plugin(
+                entry,
+                &ora_domain::PluginOriginCatalog::UNTRACKED,
+                Some(&local.parse()?),
+            );
+            assert_eq!(listed.update_status, expected);
+            fs::create_dir_all(
+                root.path()
+                    .join("plugins/installed/official/acme.hub")
+                    .join(local),
+            )?;
+            let manifest = ora_plugin_manifest::PluginManifest::parse(&text)?;
+            let result = check_update_version(&manifest, &PluginNamespace::official(), root.path());
+            assert!(matches!(
+                (expected, result),
+                (UpdateAvailable, Ok(()))
+                    | (LocalNewer, Err(UpdateError::Downgrade { .. }))
+                    | (UpToDate, Err(UpdateError::AlreadyUpToDate { .. }))
+            ));
+        }
+        Ok(())
+    }
 
     const SAFE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="8"/></svg>"#;
 
@@ -131,6 +190,7 @@ mod tests {
         let listed = available_plugin(
             &build.index().plugins()[0],
             &ora_domain::PluginOriginCatalog::UNTRACKED,
+            None,
         );
 
         let origin = AssetUrlForm::CURRENT.origin();
@@ -167,7 +227,7 @@ mod tests {
         ]);
 
         let build = RegistryIndex::build_all(&[&source], 1);
-        let listed = available_plugin(&build.index().plugins()[0], &origins);
+        let listed = available_plugin(&build.index().plugins()[0], &origins, None);
 
         assert_eq!(
             (listed.source_url, listed.origin),
@@ -203,7 +263,7 @@ mod tests {
         )]);
 
         let build = RegistryIndex::build_all(&[&source], 1);
-        let listed = available_plugin(&build.index().plugins()[0], &origins);
+        let listed = available_plugin(&build.index().plugins()[0], &origins, None);
 
         assert_eq!(
             listed.origin,
@@ -340,7 +400,8 @@ mod tests {
         assert_eq!(
             available_plugin(
                 &build.index().plugins()[0],
-                &ora_domain::PluginOriginCatalog::UNTRACKED
+                &ora_domain::PluginOriginCatalog::UNTRACKED,
+                None,
             )
             .logo,
             None

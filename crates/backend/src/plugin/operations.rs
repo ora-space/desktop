@@ -48,6 +48,7 @@ impl<'a> SuspendedAgents<'a> {
             members: Vec::with_capacity(members.len()),
         };
         for member in members {
+            ora_logging::ora_debug!(plugin_id = %member, "suspending plugin agent for package mutation");
             runtime.suspend_plugin_agent(&member);
             guard.members.push(member.clone());
             runtime.retire_plugin_agent(&member).await?;

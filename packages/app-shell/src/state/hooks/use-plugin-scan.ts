@@ -1,13 +1,13 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useContractsClient } from "../../contracts-client-context";
-import { invalidateInstalledPlugins } from "../data/plugins";
+import { invalidatePluginQueries } from "../data/plugins";
 
-/** Rescans installed packages and refreshes the installed-plugin query. */
+/** Rescans installed packages and refreshes listings whose update status depends on them. */
 export function usePluginScan() {
   const client = useContractsClient();
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => client.plugin.scan({}),
-    onSettled: () => invalidateInstalledPlugins(queryClient),
+    onSettled: () => invalidatePluginQueries(queryClient),
   });
 }

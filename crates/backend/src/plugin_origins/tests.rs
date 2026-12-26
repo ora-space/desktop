@@ -147,6 +147,42 @@ fn skill_origin(backend: &Backend) -> PluginOrigin {
     }
 }
 
+/// An identical plugin name in a separate source must not inherit the fork's installation.
+#[test]
+fn cached_marketplace_versions_are_scoped_by_namespace() {
+    ora_logging::with_trace_logging(|| {
+        let temp = TempDir::new().expect("temporary directory");
+        let (backend, namespace) = fork_backend(&temp);
+        let checkout = temp.path().join("source-checkout");
+        let fork = RegistrySource::new(FORK_URL, namespace, BranchName::new("main"), &checkout);
+        let official = RegistrySource::new(
+            "https://github.com/ora-space/marketplace",
+            PluginNamespace::official(),
+            BranchName::new("main"),
+            &checkout,
+        );
+        RegistryIndex::build_all(&[&fork, &official], 1)
+            .index()
+            .write(&temp.path().join("plugins/cache/registry_index.json"))
+            .expect("cache both sources");
+        let listings = backend
+            .plugins()
+            .list_available(ListAvailablePluginsRequest {})
+            .expect("cached listings")
+            .plugins;
+        assert_eq!(listings.len(), 2);
+        for listing in listings {
+            assert_eq!(listing.name, PLUGIN_NAME);
+            let expected = if listing.namespace == "official" {
+                ora_contracts::PluginUpdateStatus::NotInstalled
+            } else {
+                ora_contracts::PluginUpdateStatus::UpToDate
+            };
+            assert_eq!(listing.update_status, expected);
+        }
+    });
+}
+
 /// One binding set gives the Skill, installed and marketplace lists the same label.
 #[test]
 fn one_binding_set_labels_all_three_lists_alike() {

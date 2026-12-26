@@ -459,41 +459,7 @@ where
         data_dir: &Path,
         progress: Option<ProgressCallback>,
     ) -> Result<InstalledPackage, UpdateError> {
-        let trusted_root = prepare_data_root(data_dir)?;
-        let name = manifest.name();
-        let id = installed_id(namespace, name.as_str());
-        let plugin_root = installed_root(&trusted_root)
-            .join(namespace.as_str())
-            .join(name.as_str());
-        let latest_installed = match latest_installed_version(&plugin_root) {
-            Ok(latest) => latest,
-            // A missing name root means the plugin was never installed, which is a distinct
-            // outcome from a stale-version removal failure.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(source) => {
-                return Err(UpdateError::Retire {
-                    id: id.canonical(),
-                    path: configured_path(&plugin_root, &trusted_root, data_dir),
-                    source,
-                });
-            }
-        };
-        let Some(latest_installed) = latest_installed else {
-            return Err(UpdateError::NotFound { id: id.canonical() });
-        };
-        if manifest.version() == &latest_installed {
-            return Err(UpdateError::AlreadyUpToDate {
-                id: id.canonical(),
-                version: latest_installed.to_string(),
-            });
-        }
-        if manifest.version() < &latest_installed {
-            return Err(UpdateError::Downgrade {
-                id: id.canonical(),
-                installed: latest_installed.to_string(),
-                available: manifest.version().to_string(),
-            });
-        }
+        let (id, plugin_root) = checked_update_target(manifest, namespace, data_dir)?;
         let package_dir = self
             .install_package(manifest, namespace, source, data_dir, progress)
             .await?
@@ -533,6 +499,65 @@ where
         self.downloader.download(request).await?;
         Ok(())
     }
+}
+
+/// Keep build metadata in the ordering used by both marketplace listings and the installer.
+pub fn compare_marketplace_version(available: &Version, installed: &Version) -> std::cmp::Ordering {
+    available.cmp(installed)
+}
+
+/// Check the on-disk target before disrupting a running plugin. The installer rechecks before downloading.
+pub fn check_update_version(
+    manifest: &PluginManifest,
+    namespace: &PluginNamespace,
+    data_dir: &Path,
+) -> Result<(), UpdateError> {
+    checked_update_target(manifest, namespace, data_dir).map(|_| ())
+}
+
+/// Resolve the installed package and reject stale marketplace requests before any download.
+fn checked_update_target(
+    manifest: &PluginManifest,
+    namespace: &PluginNamespace,
+    data_dir: &Path,
+) -> Result<(PluginId, PathBuf), UpdateError> {
+    let trusted_root = prepare_data_root(data_dir)?;
+    let name = manifest.name();
+    let id = installed_id(namespace, name.as_str());
+    let plugin_root = installed_root(&trusted_root)
+        .join(namespace.as_str())
+        .join(name.as_str());
+    let latest_installed = match latest_installed_version(&plugin_root) {
+        Ok(latest) => latest,
+        // A missing name root means the plugin was never installed, which is a distinct
+        // outcome from a stale-version removal failure.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(UpdateError::Retire {
+                id: id.canonical(),
+                path: configured_path(&plugin_root, &trusted_root, data_dir),
+                source,
+            });
+        }
+    };
+    let Some(latest_installed) = latest_installed else {
+        return Err(UpdateError::NotFound { id: id.canonical() });
+    };
+    let order = compare_marketplace_version(manifest.version(), &latest_installed);
+    if order.is_eq() {
+        return Err(UpdateError::AlreadyUpToDate {
+            id: id.canonical(),
+            version: latest_installed.to_string(),
+        });
+    }
+    if order.is_lt() {
+        return Err(UpdateError::Downgrade {
+            id: id.canonical(),
+            installed: latest_installed.to_string(),
+            available: manifest.version().to_string(),
+        });
+    }
+    Ok((id, plugin_root))
 }
 
 /// Pairs a host-supplied namespace with a manifest-validated name into one installed identity.
