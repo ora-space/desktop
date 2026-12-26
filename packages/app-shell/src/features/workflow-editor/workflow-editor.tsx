@@ -3409,7 +3409,7 @@ function WorkflowEditorContent({
                 }
                 onBlur={workflowHistory.endGroup}
                 aria-label={t("settings.workflow.workflowName")}
-                className="h-7 max-w-72 rounded-[var(--wf-radius-control)] border-transparent bg-transparent px-2 text-[13.5px] font-semibold tracking-[-0.01em] shadow-none transition-colors hover:bg-muted/60 focus-visible:border-[color:var(--wf-border-control)] focus-visible:bg-background"
+                className="h-7 max-w-72 rounded-[var(--wf-radius-control)] border-transparent bg-transparent px-2 text-[13.5px] font-semibold tracking-[-0.01em] shadow-none transition-colors hover:border-transparent hover:bg-muted/60 focus-visible:border-[color:var(--wf-border-control)] focus-visible:bg-background dark:border-transparent dark:bg-transparent dark:hover:border-transparent dark:hover:bg-muted/60 dark:focus-visible:border-[color:var(--wf-border-control)] dark:focus-visible:bg-background"
               />
               {workflow.description !== "" && (
                 <WorkflowHeaderDescription text={workflow.description} />
@@ -3488,8 +3488,8 @@ function WorkflowEditorContent({
           <ResizablePanel id="workflow-canvas" minSize={canvasMinWidth}>
             {displayedWorkflow !== null ? (
               <WorkflowMembershipProvider unusedNodeIds={excludedNodeIds}>
-                <div className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-canvas)] px-3 py-1.5">
-                  <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
+                {(unusedNodeIds.length > 0 || unrecognizedNodes.length > 0) && (
+                  <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-canvas)] px-3 py-1.5">
                     {unusedNodeIds.length > 0 && (
                       <p
                         role="status"
@@ -3512,33 +3512,7 @@ function WorkflowEditorContent({
                       </p>
                     )}
                   </div>
-                  <div className="flex justify-center">
-                    <WorkflowScrollSelectedNode
-                      focusRequest={requestedFocus}
-                      focusNodeIds={requestedFocus?.nodeIds.filter((id) =>
-                        workflow?.nodes.some((node) => node.id === id),
-                      )}
-                      onFocusComplete={(request) =>
-                        useWorkflowEditorStore
-                          .getState()
-                          .clearNodeFocus(request)
-                      }
-                      onRevealHiddenSelection={(ids) => {
-                        const current = workflowRef.current ?? workflow;
-                        if (current === null) {
-                          return;
-                        }
-                        for (const iterationId of collapsedIterationAncestorIds(
-                          ids,
-                          current.nodes,
-                        )) {
-                          toggleIterationCollapsed(iterationId);
-                        }
-                      }}
-                    />
-                  </div>
-                  <div aria-hidden="true" />
-                </div>
+                )}
                 <StageProvider
                   key={displayedWorkflow.id}
                   raw={displayedWorkflow.stageLayout}
@@ -3618,6 +3592,31 @@ function WorkflowEditorContent({
                     onPublishDraft={() => void openPublishDialog()}
                     onDeleteVersion={(version) =>
                       void deleteWorkflowVersion(version)
+                    }
+                    scrollSelectedNode={
+                      <WorkflowScrollSelectedNode
+                        focusRequest={requestedFocus}
+                        focusNodeIds={requestedFocus?.nodeIds.filter((id) =>
+                          workflow?.nodes.some((node) => node.id === id),
+                        )}
+                        onFocusComplete={(request) =>
+                          useWorkflowEditorStore
+                            .getState()
+                            .clearNodeFocus(request)
+                        }
+                        onRevealHiddenSelection={(ids) => {
+                          const current = workflowRef.current ?? workflow;
+                          if (current === null) {
+                            return;
+                          }
+                          for (const iterationId of collapsedIterationAncestorIds(
+                            ids,
+                            current.nodes,
+                          )) {
+                            toggleIterationCollapsed(iterationId);
+                          }
+                        }}
+                      />
                     }
                     readOnly={previewedVersion !== null}
                   />

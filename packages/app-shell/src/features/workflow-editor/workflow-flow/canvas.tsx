@@ -276,6 +276,7 @@ function WorkflowCanvasInner({
   onActivateVersion,
   onPublishDraft,
   onDeleteVersion,
+  scrollSelectedNode,
   readOnly,
 }: WorkflowCanvasProps) {
   const { t } = useTranslation();
@@ -1230,44 +1231,53 @@ function WorkflowCanvasInner({
         />
       </div>
 
-      {/* Keep history, add-node catalog, and viewport controls in one bottom container outside the canvas capture root; narrow bars wrap the catalog onto its own row via container query so buttons stay reachable without overlap. */}
-      <div
-        data-workflow-bottom-bar=""
-        className="pointer-events-none absolute inset-x-3 bottom-3 z-40 flex flex-wrap items-end justify-between gap-2"
-      >
-        <div className="pointer-events-auto shrink-0">
-          <WorkflowHistoryControls
-            canUndo={canUndo}
-            canRedo={canRedo}
-            past={historyPast}
-            future={historyFuture}
-            currentEvent={historyCurrentEvent}
-            currentMeta={historyCurrentMeta}
-            readOnly={readOnly}
-            onUndo={onUndo}
-            onRedo={onRedo}
-            onJump={onHistoryJump}
-            onClear={onClearHistory}
-          />
-        </div>
-        {!readOnly && (
-          <div
-            data-workflow-controls
-            data-workflow-bottom-bar-catalog=""
-            className="flex min-w-0 flex-1 justify-center"
-          >
-            <div className="pointer-events-auto min-w-0 max-w-full">
-              <WorkflowNodeCatalog
-                capabilities={capabilities}
-                hasStartNode={nodes.some((node) => node.data.kind === "start")}
-                onAdd={addNodeAtViewportCenter}
-                onDrop={dropNodeAtClientPosition}
-              />
-            </div>
+      {/* Keep history, add-node catalog, viewport controls, and the floating scroll pill in one bottom overlay stack outside the canvas capture root; narrow bars wrap the catalog onto its own row via container query without colliding with the floating pill above it. */}
+      <div className="pointer-events-none absolute inset-x-3 bottom-3 z-40 flex flex-col gap-2">
+        {scrollSelectedNode !== undefined && scrollSelectedNode !== null && (
+          <div className="flex justify-center">
+            <div className="pointer-events-auto">{scrollSelectedNode}</div>
           </div>
         )}
-        <div className="pointer-events-auto shrink-0">
-          <WorkflowCanvasControls defaultViewport={DEFAULT_VIEWPORT} inline />
+        <div
+          data-workflow-bottom-bar=""
+          className="flex w-full flex-wrap items-end justify-between gap-2"
+        >
+          <div className="pointer-events-auto shrink-0">
+            <WorkflowHistoryControls
+              canUndo={canUndo}
+              canRedo={canRedo}
+              past={historyPast}
+              future={historyFuture}
+              currentEvent={historyCurrentEvent}
+              currentMeta={historyCurrentMeta}
+              readOnly={readOnly}
+              onUndo={onUndo}
+              onRedo={onRedo}
+              onJump={onHistoryJump}
+              onClear={onClearHistory}
+            />
+          </div>
+          {!readOnly && (
+            <div
+              data-workflow-controls
+              data-workflow-bottom-bar-catalog=""
+              className="flex min-w-0 flex-1 justify-center"
+            >
+              <div className="pointer-events-auto min-w-0 max-w-full">
+                <WorkflowNodeCatalog
+                  capabilities={capabilities}
+                  hasStartNode={nodes.some(
+                    (node) => node.data.kind === "start",
+                  )}
+                  onAdd={addNodeAtViewportCenter}
+                  onDrop={dropNodeAtClientPosition}
+                />
+              </div>
+            </div>
+          )}
+          <div className="pointer-events-auto shrink-0">
+            <WorkflowCanvasControls defaultViewport={DEFAULT_VIEWPORT} inline />
+          </div>
         </div>
       </div>
       {selectionMenu !== null && !readOnly && (

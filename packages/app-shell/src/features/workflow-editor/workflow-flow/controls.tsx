@@ -171,7 +171,7 @@ export function WorkflowScrollSelectedNode({
       type="button"
       variant="outline"
       size="sm"
-      className="nopan nodrag nowheel relative z-20 h-7 rounded-[var(--wf-radius-control)] border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 px-2.5 text-[11.5px] font-medium shadow-xs backdrop-blur-md"
+      className="nopan nodrag nowheel relative z-20 h-7 rounded-full border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 px-3 text-[11.5px] font-medium shadow-[var(--wf-shadow-floating)] backdrop-blur-md dark:border-[color:var(--wf-border-subtle)] dark:bg-[var(--wf-surface-floating)]/95 dark:hover:bg-muted"
       disabled={ids.length === 0}
       title={ids.length === 0 ? t("settings.workflow.noSelection") : undefined}
       onPointerDown={(event) => {

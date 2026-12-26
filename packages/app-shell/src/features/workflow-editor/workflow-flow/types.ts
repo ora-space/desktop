@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type {
   Edge,
   Node,
@@ -89,5 +90,7 @@ export interface WorkflowCanvasProps {
   /** Opens the same publish flow as the header, freezing the current draft. */
   onPublishDraft: () => void;
   onDeleteVersion: (version: MockWorkflowVersion) => void;
+  /** Optional compact floating control stacked above the bottom dock. */
+  scrollSelectedNode?: ReactNode;
   readOnly: boolean;
 }

@@ -129,7 +129,7 @@ export function WorkflowVersionHistory({
               type="button"
               variant="outline"
               size="icon-sm"
-              className="size-8 rounded-[var(--wf-radius-control)] border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 shadow-xs backdrop-blur-md"
+              className="size-8 rounded-[var(--wf-radius-control)] border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 shadow-xs backdrop-blur-md dark:border-[color:var(--wf-border-subtle)] dark:bg-[var(--wf-surface-floating)]/95 dark:hover:bg-muted"
               aria-label={t("settings.workflow.versionHistory")}
             />
           }
