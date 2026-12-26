@@ -300,8 +300,8 @@ pub enum ScheduleNodeRetryResult {
 /// Outcome of waking one waiting attempt.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BeginNodeRetryResult {
-    /// The wait elapsed: the row is now a started attempt and must be dispatched.
-    Started(Box<WorkflowNodeRun>, NodeRetryWait),
+    /// The wait elapsed: the row is now a started attempt and carries the verified prior failure for admission checks.
+    Started(Box<WorkflowNodeRun>, NodeRetryWait, Box<NodeFailure>),
     /// The wake came early (for example after a wall-clock change); wake again at `due_at`.
     NotDue {
         due_at: i64,

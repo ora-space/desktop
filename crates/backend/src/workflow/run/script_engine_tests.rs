@@ -485,7 +485,9 @@ fn restart_sweep_fails_in_flight_script_without_retry_but_resumes_scheduled_scri
             let conn = open_db(&temp);
             let mut payload: Value =
                 serde_json::from_str(waiting.payload.as_deref().unwrap()).unwrap();
-            payload["retry_wait"]["due_at"] = json!(1);
+            payload["retry_wait"]["scheduled_at"] = json!(1);
+            payload["retry_wait"]["due_at"] =
+                json!(1 + payload["retry_wait"]["delay_ms"].as_i64().unwrap());
             conn.execute(
                 "UPDATE workflow_node_runs SET payload = ?1 WHERE id = ?2",
                 rusqlite::params![payload.to_string(), waiting.id.as_ref()],
@@ -1315,7 +1317,9 @@ fn restart_sweep_preserves_scheduled_script_retry_inside_while_loop() {
         assert!(waiting.started_at.is_none());
         let conn = open_db(&temp);
         let mut payload: Value = serde_json::from_str(waiting.payload.as_deref().unwrap()).unwrap();
-        payload["retry_wait"]["due_at"] = json!(1);
+        payload["retry_wait"]["scheduled_at"] = json!(1);
+        payload["retry_wait"]["due_at"] =
+            json!(1 + payload["retry_wait"]["delay_ms"].as_i64().unwrap());
         conn.execute(
             "UPDATE workflow_node_runs SET payload = ?1 WHERE id = ?2",
             rusqlite::params![payload.to_string(), waiting.id.as_ref()],
