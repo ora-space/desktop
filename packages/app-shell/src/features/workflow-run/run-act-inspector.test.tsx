@@ -1,3 +1,4 @@
+import { StageProvider } from "../workflow-editor/workflow-stage-navigation";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -75,6 +76,7 @@ const START_DATA: WorkflowNodeData = {
 function renderInspector(
   nodeState: GraphWorkflowNodeState = { status: "succeeded" },
   options: {
+    stageLayout?: unknown;
     data?: WorkflowNodeData;
     handlers?: TestHandlers;
     runStatus?: GraphWorkflowRunStatus;
@@ -130,21 +132,23 @@ function renderInspector(
     clientHandlers,
     ...render(
       <Wrapper>
-        <RunActInspector
-          nodeId="agent-1"
-          data={options.data ?? AGENT_DATA}
-          state={nodeState}
-          roundStates={options.roundStates}
-          selectedRound={options.selectedRound ?? null}
-          onRoundChange={() => undefined}
-          artifacts={[]}
-          revealedArtifactId={null}
-          onClose={() => undefined}
-          runId={options.runId}
-          archived={options.archived}
-          runStatus={options.runStatus}
-          runSnapshotId={options.runSnapshotId}
-        />
+        <StageProvider nodes={[{ id: "agent-1" }]} raw={options.stageLayout}>
+          <RunActInspector
+            nodeId="agent-1"
+            data={options.data ?? AGENT_DATA}
+            state={nodeState}
+            roundStates={options.roundStates}
+            selectedRound={options.selectedRound ?? null}
+            onRoundChange={() => undefined}
+            artifacts={[]}
+            revealedArtifactId={null}
+            onClose={() => undefined}
+            runId={options.runId}
+            archived={options.archived}
+            runStatus={options.runStatus}
+            runSnapshotId={options.runSnapshotId}
+          />
+        </StageProvider>
       </Wrapper>,
     ),
   };
@@ -986,5 +990,25 @@ describe("RunActInspector AI diagnosis", () => {
         "legacy_agent",
       );
     });
+  });
+});
+
+describe("run detail stage badge", () => {
+  const stages = [{ id: "s", name: "Build", color: "blue" }];
+  it("shows the snapshot stage number, name and color below the title", () => {
+    renderInspector(
+      { status: "succeeded" },
+      { stageLayout: { stages, byNode: { "agent-1": "s" } } },
+    );
+    const badge = screen.getByTitle("1 · Build");
+    expect(badge).toHaveTextContent("1Build");
+    expect(badge).toHaveStyle({ borderColor: "#3478d4" });
+  });
+  it("does not show a badge for an unassigned node", () => {
+    renderInspector(
+      { status: "succeeded" },
+      { stageLayout: { stages, byNode: {} } },
+    );
+    expect(screen.queryByTitle("1 · Build")).not.toBeInTheDocument();
   });
 });

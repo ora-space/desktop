@@ -504,3 +504,72 @@ describe("run overview canvas", () => {
     ).toBeEnabled();
   });
 });
+
+describe("stage details before dispatch", () => {
+  it.each(["cancelled", "failed", "running", "resolved"] as const)(
+    "shows only the applicable state for %s",
+    async (scenario) => {
+      const user = userEvent.setup();
+      const selected = scenario === "resolved";
+      const status = selected ? "running" : scenario;
+      const staged: GraphWorkflowRun = {
+        ...run,
+        status,
+        definitionSnapshot: {
+          ...run.definitionSnapshot,
+          nodes: ["gate", "left", "right"].map((id, i) => ({
+            id,
+            type: "workflow" as const,
+            position: { x: i * 300, y: 0 },
+            data: {
+              title: id,
+              description: "",
+              kind: i === 0 ? ("condition" as const) : ("agent" as const),
+            },
+          })),
+          edges: [
+            { id: "a", source: "gate", target: "left", sourceHandle: "yes" },
+            { id: "b", source: "gate", target: "right", sourceHandle: "no" },
+          ],
+          stageLayout: {
+            stages: [{ id: "s", name: "Build", color: "blue" }],
+            byNode: { left: "s", right: "s" },
+          },
+        },
+        nodeStates: {
+          gate: selected
+            ? { status: "succeeded", selectedBranchId: "yes" }
+            : { status },
+        },
+      };
+      render(
+        <AppI18nProvider>
+          <div style={{ width: 1200, height: 800 }}>
+            <RunOverviewCanvas
+              run={staged}
+              focusedNodeId={null}
+              onFocusNode={vi.fn()}
+            />
+          </div>
+        </AppI18nProvider>,
+      );
+      await user.click(
+        within(
+          await screen.findByRole("navigation", { name: "Stage navigation" }),
+        ).getByTitle("Build"),
+      );
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog).toHaveTextContent(selected ? "0/1" : "0/2");
+      expect(dialog).toHaveTextContent("Settled 0");
+      if (selected) expect(dialog).toHaveTextContent("Not started 1");
+      else expect(dialog).not.toHaveTextContent("Not started");
+      if (scenario === "running")
+        expect(dialog).toHaveTextContent("Undetermined");
+      else expect(dialog).not.toHaveTextContent("Undetermined");
+      if (status === "cancelled" || status === "failed")
+        expect(dialog).toHaveTextContent(
+          appI18n.t("workflowRun.status." + status),
+        );
+    },
+  );
+});
