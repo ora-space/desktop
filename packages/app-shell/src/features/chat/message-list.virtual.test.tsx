@@ -189,6 +189,11 @@ describe("MessageList virtualization", () => {
 
     expect(screen.getByText("prompt 1")).toBeInTheDocument();
     expect(screen.queryByText("prompt 40")).not.toBeInTheDocument();
+    // Absolute rows ignore the padding of their own container, so another one has to hold it.
+    const rows = document.querySelector("[data-index]")!.parentElement!;
+    expect(rows).toHaveAttribute("data-slot", "message-rows");
+    expect(rows.className).not.toMatch(/\bp[xytb]?-/);
+    expect(rows.parentElement).toHaveClass("px-3", "sm:px-5");
     const mounted = document.querySelectorAll("[data-index]").length;
     expect(mounted).toBeGreaterThan(0);
     expect(mounted).toBeLessThan(turns.length);
