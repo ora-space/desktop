@@ -909,14 +909,28 @@ fn corrupt_wait_settles_even_without_a_readable_marker() {
     }
 }
 
+/// Corruption can preserve arithmetic consistency without preserving a valid waiting interval.
 #[test]
-fn corrupt_wait_inconsistent_deadline_neither_rearms_nor_dispatches() {
-    for due in [0, i64::MAX] {
+fn corrupt_wait_deadline_neither_rearms_nor_dispatches() {
+    for patch in [
+        json!({"due_at": 0}),
+        json!({"due_at": i64::MAX}),
+        json!({"due_at": i64::MAX, "delay_ms": i64::MAX - 1000}),
+        json!({"due_at": 12000, "scheduled_at": 2000}),
+    ] {
         let h = Harness::start(&retry_failure_branch());
         h.fail(&h.running("a").id, NodeFailureKind::Session, 1000);
         let waiting = h.running("a");
-        rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap()
-            .execute("UPDATE workflow_node_runs SET payload=json_set(payload,'$.retry_wait.due_at',?1) WHERE id=?2",rusqlite::params![due,waiting.id.as_ref()]).unwrap();
+        rusqlite::Connection::open(h.temp.path().join("repository.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE workflow_node_runs SET payload=json_patch(payload,?1) WHERE id=?2",
+                rusqlite::params![
+                    json!({"retry_wait": patch}).to_string(),
+                    waiting.id.as_ref()
+                ],
+            )
+            .unwrap();
         h.wake(&waiting.id, 11000);
         assert_eq!(h.dispatched("a").len(), 1);
         assert_eq!(h.dispatched("fallback").len(), 1);
@@ -992,6 +1006,7 @@ fn corrupt_wait_is_settled_before_manual_resume_after_sibling_failure() {
     assert_eq!(h.dispatched("a").len(), 2);
 }
 
+/// A damaged retry must preserve captured outputs without executing the script again.
 #[test]
 fn corrupt_wait_fallback_receives_typed_script_outputs() {
     let mut graph: Value = serde_json::from_str(&retry_failure_branch()).unwrap();
@@ -1000,25 +1015,28 @@ fn corrupt_wait_fallback_receives_typed_script_outputs() {
         "scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":"function main() { return {}; }"},
             "outputs":[],"timeoutMs":15000,"retry":{"enabled":true,"maxRetries":2,"initialDelaySeconds":1}}
     });
-    let h = Harness::start(&graph.to_string());
-    let mut failure = NodeFailure::new(NodeFailureKind::ScriptNonZeroExit, "exit 7");
-    failure.script_system_outputs = Some(
-        json!({"stdout":"out","stderr":"err","exitCode":7})
-            .as_object()
-            .unwrap()
-            .clone(),
-    );
-    h.fail_with(&h.running("a").id, failure, 1000);
-    let waiting = h.running("a");
-    corrupt_wait(&h, &waiting, "$.retry_wait.due_at");
-    h.wake(&waiting.id, 2000);
-    let fallback = h
-        .dispatches()
-        .into_iter()
-        .find(|d| d.node_id == "fallback")
-        .unwrap();
-    assert_eq!(fallback.pool_values["a.stdout"], "out");
-    assert_eq!(fallback.pool_values["a.stderr"], "err");
-    assert_eq!(fallback.pool_values["a.exitCode"], 7);
-    assert_eq!(h.dispatched("a").len(), 1);
+    let graph = graph.to_string();
+    for path in ["$.retry_wait.due_at", "$.auto_retry", "$.retry_chain"] {
+        let h = Harness::start(&graph);
+        let mut failure = NodeFailure::new(NodeFailureKind::ScriptNonZeroExit, "exit 7");
+        failure.script_system_outputs = Some(
+            json!({"stdout":"out","stderr":"err","exitCode":7})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        h.fail_with(&h.running("a").id, failure, 1000);
+        let waiting = h.running("a");
+        corrupt_wait(&h, &waiting, path);
+        h.wake(&waiting.id, 2000);
+        assert_eq!(h.dispatched("a").len(), 1, "{path}");
+        let fallback = h
+            .dispatches()
+            .into_iter()
+            .find(|d| d.node_id == "fallback")
+            .unwrap();
+        assert_eq!(fallback.pool_values["a.stdout"], "out");
+        assert_eq!(fallback.pool_values["a.stderr"], "err");
+        assert_eq!(fallback.pool_values["a.exitCode"], 7);
+    }
 }

@@ -168,9 +168,10 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                 if crate::workflow_debug::attempt_fenced(&transaction, node_run_id.as_ref())? {
                     return Ok(BeginNodeRetryResult::NotWaiting);
                 }
-                let Some((status, payload, run_status, started)) = transaction
+                let Some((status, payload, run_status, started, created_at)) = transaction
                     .query_row(
-                        "SELECT nr.status, nr.payload, wr.run_status, nr.started_at IS NOT NULL
+                        "SELECT nr.status, nr.payload, wr.run_status, nr.started_at IS NOT NULL,
+                                nr.created_at
                          FROM workflow_node_runs nr
                          JOIN workflow_runs wr ON wr.id = nr.run_id
                          WHERE nr.id = ?1 AND nr.is_deleted = 0 AND wr.is_deleted = 0",
@@ -181,6 +182,7 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                                 row.get::<_, Option<String>>(1)?,
                                 row.get::<_, i64>(2)?,
                                 row.get::<_, bool>(3)?,
+                                row.get::<_, i64>(4)?,
                             ))
                         },
                     )
@@ -222,9 +224,24 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                     return Ok(BeginNodeRetryResult::Abandoned);
                 }
                 let raw_wait = raw_wait.unwrap_or(Value::Null);
+                let marker = payload
+                    .get(AUTO_RETRY_KEY)
+                    .and_then(|value| NodeAutoRetry::deserialize(value).ok());
+                let chain = payload
+                    .get(RETRY_CHAIN_KEY)
+                    .and_then(|value| Vec::<String>::deserialize(value).ok());
+                // A wait may fall back to one verified predecessor pointer, but dispatch also
+                // requires intact budget and chain metadata so retry accounting cannot reset.
                 let wait = NodeRetryWait::deserialize(&raw_wait).ok().filter(|wait| {
-                    wait.delay_ms >= 0
-                        && wait.due_at == wait.scheduled_at.saturating_add(wait.delay_ms)
+                    wait.has_valid_deadline(created_at)
+                        && (1..=wait.max_retries).contains(&wait.retry)
+                        && marker
+                            == Some(NodeAutoRetry {
+                                retry: wait.retry,
+                                max_retries: wait.max_retries,
+                            })
+                        && chain.as_ref().and_then(|chain| chain.last())
+                            == Some(&wait.previous_node_run_id)
                 });
                 if let Some(wait) = &wait
                     && now < wait.due_at
