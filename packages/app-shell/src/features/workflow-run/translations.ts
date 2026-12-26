@@ -198,7 +198,7 @@ export const workflowRunTranslations = {
     "workflowRun.resumeFromFailure": "从失败处继续",
     "workflowRun.resume.title": "从失败处继续",
     "workflowRun.resume.description":
-      "已成功的节点不会重跑。先决定失败节点改过的文件怎么处理：",
+      "已成功的节点不会重跑。失败节点可能已执行部分操作，续跑前请核对并选择如何处理文件。",
     "workflowRun.resume.keep": "保留现状（默认）",
     "workflowRun.resume.nodeFiles": "只回滚失败节点改过的文件",
     "workflowRun.resume.checkpoint": "整体回滚到检查点",
@@ -735,7 +735,7 @@ export const workflowRunTranslations = {
       "在工作流里给该节点选择一个智能体后发布新版本",
     "workflowRun.errorKind.workflow_model_not_found": "模型不可用",
     "workflowRun.errorHint.workflow_model_not_found":
-      "请检查模型、登录状态和可用额度。若节点已开始执行，续跑前请核对已完成的操作。",
+      "暂无可用模型。请检查 Agent 登录状态和可用额度，然后续跑。",
     "workflowRun.errorKind.missing_agent_config": "智能体配置缺失",
     "workflowRun.errorHint.missing_agent_config":
       "检查该智能体是否仍然存在并已配置",
@@ -1081,7 +1081,7 @@ export const workflowRunTranslations = {
     "workflowRun.resumeFromFailure": "Resume from failure",
     "workflowRun.resume.title": "Resume from failure",
     "workflowRun.resume.description":
-      "Succeeded nodes will not run again. First decide what to do with the files the failed nodes changed:",
+      "Succeeded nodes will not run again. Review actions the failed nodes may have completed, then choose how to handle their files.",
     "workflowRun.resume.keep": "Keep the worktree as it is (default)",
     "workflowRun.resume.nodeFiles":
       "Roll back only the files the failed nodes changed",
@@ -1666,7 +1666,7 @@ export const workflowRunTranslations = {
       "Pick an agent for this node and publish a new version",
     "workflowRun.errorKind.workflow_model_not_found": "Model not available",
     "workflowRun.errorHint.workflow_model_not_found":
-      "Check the model, sign-in and quota. If the node started, review completed actions before resuming.",
+      "No model available. Check agent sign-in and quota, then resume.",
     "workflowRun.errorKind.missing_agent_config": "Agent configuration missing",
     "workflowRun.errorHint.missing_agent_config":
       "Check that the agent still exists and is configured",
