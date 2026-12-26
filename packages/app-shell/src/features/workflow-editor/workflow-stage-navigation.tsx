@@ -53,7 +53,7 @@ export function StageBadge({
       title={title}
       className={cn(
         !inline && "absolute -top-6 left-0 z-10",
-        "inline-flex h-5 max-w-full items-center gap-1.5 rounded-full border bg-[var(--wf-surface-floating)] px-2 text-[11px] leading-none font-medium shadow-xs",
+        "inline-flex h-5 max-w-full items-center gap-1.5 rounded-full border bg-[var(--wf-surface-floating)] px-2 text-[11px] leading-normal font-medium shadow-xs",
       )}
       style={{
         borderColor: color,
