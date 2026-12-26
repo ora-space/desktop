@@ -3307,6 +3307,28 @@ describe("WorkflowEditor", () => {
     expect(screen.getByLabelText("开始节点: 开始")).toBeInTheDocument();
   });
 
+  it("matches plugin nodes locally in the canvas and inspector without saving", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const record = state.workflows[0]!;
+    record.sourcePluginId = "official/ora.example";
+    const original = record.draft.graph.replaceAll("gpt-5", "retired-model");
+    record.draft.graph = original;
+    renderEditor(<WorkflowEditor />, state, undefined, false);
+    const review = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(review.closest(".react-flow__node") ?? review);
+    expect(
+      await screen.findByText(/本机自动匹配.*retired-model/),
+    ).toBeVisible();
+    const button = screen.getByLabelText("Agent 模型");
+    expect(button).not.toHaveTextContent("retired-model");
+    expect(within(review).getByLabelText("配置参数")).toHaveTextContent(
+      button.textContent!,
+    );
+    expect(record.draft.graph).toEqual(original);
+  });
+
   it("edits the existing Agent node through its structured execution contract", async () => {
     const user = userEvent.setup();
     renderEditor();

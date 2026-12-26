@@ -1,3 +1,9 @@
+import {
+  LocalModelPreview,
+  localModelPreview,
+  noPreview,
+} from "./local-model-preview";
+import { useSettingsStore } from "../../state/stores/settings-store";
 import { automaticExecutor } from "../../state/data/workflow-executor";
 import {
   localSkillNameForReference,
@@ -440,6 +446,7 @@ function WorkflowEditorContent({
   const pluginsQuery = useInstalledPlugins();
   const pluginSourceName = usePluginSourceName();
   const agentModelsCatalog = useWorkflowAgentModels();
+  const preferredAgent = useSettingsStore((s) => s.settings.agentCli);
   const dryRunWorkspaces = useMemo(() => {
     const projectNames = new Map(
       (projectsQuery.data ?? []).map((project) => [project.id, project.name]),
@@ -3263,7 +3270,7 @@ function WorkflowEditorContent({
     };
   }, []);
 
-  return (
+  const editor = (
     <main
       id="main-content"
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background"
@@ -3876,6 +3883,20 @@ function WorkflowEditorContent({
           />
         )}
     </main>
+  );
+  const fromPlugin =
+    library.data?.find((entry) => entry.id === workflow?.id)?.sourcePluginId !=
+      null && capabilitiesOverride === undefined;
+  return (
+    <LocalModelPreview.Provider
+      value={
+        fromPlugin
+          ? localModelPreview(agentModelsCatalog, preferredAgent)
+          : noPreview
+      }
+    >
+      {editor}
+    </LocalModelPreview.Provider>
   );
 }
 
