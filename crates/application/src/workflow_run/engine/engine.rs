@@ -378,7 +378,7 @@ where
         now: i64,
     ) -> Result<(), EngineError> {
         let node_run_id = &node_run.id;
-        let propagation = if failure.kind.can_route()
+        let propagation = if !failure.user_stopped && failure.kind.can_route()
             && self.routes_failure(run_id, &node_run).unwrap_or_else(|error| {
                 ora_logging::ora_warn!(%error, %node_run_id, "could not resolve the failure route");
                 false

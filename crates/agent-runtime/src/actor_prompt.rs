@@ -225,10 +225,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             return;
         }
         let agent_session_id = self.provider_session_id().to_string();
-        let mut request = PromptRequest::new(agent_session_id.clone(), blocks);
-        if let Some(instruction) = &record_prompt.attempt_instruction {
-            request.prompt.push(instruction());
-        }
+        let mut request =
+            record_prompt.provider_request(agent_session_id.clone(), blocks, attempt.skip_record);
         if let Some(reservation) = &record_prompt.reservation
             && let Err(error) = reservation.admit_provider_attempt()
         {
@@ -255,11 +253,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         {
             Ok(pending) => {
                 self.prompt_accepted = true;
-                let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
-                    turn_id: turn_id.clone(),
+                acceptance::notify_written(
+                    &end_report,
+                    &events,
+                    turn_id.clone(),
                     user_message_seq,
-                    handoff_settled: settles_handoff,
-                }));
+                    settles_handoff,
+                );
                 // Commit announced skill paths only once the ACP request is accepted on the wire:
                 // any failure before admission or send leaves the next prompt free to re-emit.
                 // A catalog read error skips both injection and commit so the next turn retries

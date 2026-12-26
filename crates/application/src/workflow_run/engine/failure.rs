@@ -21,6 +21,7 @@ pub enum NodeFailureKind {
     /// with existing node-run failure records and frontend translation keys.
     #[serde(rename = "missing_skill_materialization")]
     MissingRequiredSkill,
+    AgentInterrupted,
     SessionEndedWithoutStopReason,
     SessionBindingRejected,
     BaselinePersist,
@@ -49,6 +50,7 @@ impl NodeFailureKind {
         matches!(
             self,
             Self::StructuredOutput
+                | Self::AgentInterrupted
                 | Self::SessionEndedWithoutStopReason
                 | Self::Session
                 | Self::AgentRefusal
@@ -68,6 +70,7 @@ impl NodeFailureKind {
             Self::WorkflowModelNotFound
             | Self::MissingAgentConfig
             | Self::Session
+            | Self::AgentInterrupted
             | Self::SessionEndedWithoutStopReason
             | Self::SessionBindingRejected
             | Self::InterruptedByRestart
@@ -114,6 +117,7 @@ impl NodeFailureKind {
             | Self::InvalidRunPayload
             | Self::PromptTemplate
             | Self::MissingRequiredSkill
+            | Self::AgentInterrupted
             | Self::SessionEndedWithoutStopReason
             | Self::SessionBindingRejected
             | Self::BaselinePersist
@@ -151,6 +155,7 @@ impl NodeFailureKind {
             | Self::ScriptTimeout
             | Self::ScriptRuntimeError => true,
             Self::PromptTemplate
+            | Self::AgentInterrupted
             | Self::TaskVerdictFailed
             | Self::TaskVerdictMissing
             | Self::MissingAgentRef
@@ -189,6 +194,7 @@ impl NodeFailureKind {
             Self::SessionBindingRejected => "session_binding_rejected",
             Self::BaselinePersist => "baseline_persist",
             Self::Repository => "repository",
+            Self::AgentInterrupted => "agent_interrupted",
             Self::Session => "session",
             Self::AgentRefusal => "agent_refusal",
             Self::UnknownStopReason => "unknown_stop_reason",
@@ -239,6 +245,8 @@ pub struct NodeFailureDetail {
 pub struct NodeFailure {
     /// The stored attempt chain could not establish safe dispatch. Never enqueue it again.
     pub replay_blocked: bool,
+    /// An explicit user stop must never start another branch.
+    pub(super) user_stopped: bool,
     pub kind: NodeFailureKind,
     pub message: String,
     pub source_chain: Vec<String>,
@@ -293,6 +301,7 @@ impl NodeFailure {
         Self {
             kind,
             replay_blocked: false,
+            user_stopped: false,
             message: message.into(),
             source_chain: Vec::new(),
             output: None,
@@ -301,6 +310,14 @@ impl NodeFailure {
             script_system_outputs: None,
             handoff: None,
             file_changes_status: None,
+        }
+    }
+
+    /// Keep the interruption evidence while respecting an explicit stop.
+    pub fn stopped_by_user(self) -> Self {
+        Self {
+            user_stopped: true,
+            ..self
         }
     }
 
@@ -452,6 +469,7 @@ mod tests {
             (NodeFailureKind::MissingRequiredSkill, false),
             (NodeFailureKind::ConditionEvaluation, false),
             (NodeFailureKind::MultipleOutputs, false),
+            (NodeFailureKind::AgentInterrupted, false),
             (NodeFailureKind::WorkflowModelNotFound, false),
             (NodeFailureKind::MissingAgentConfig, false),
             (NodeFailureKind::Repository, false),
@@ -484,6 +502,7 @@ mod tests {
             NodeFailureKind::SessionBindingRejected,
             NodeFailureKind::BaselinePersist,
             NodeFailureKind::Repository,
+            NodeFailureKind::AgentInterrupted,
             NodeFailureKind::Session,
             NodeFailureKind::AgentRefusal,
             NodeFailureKind::UnknownStopReason,

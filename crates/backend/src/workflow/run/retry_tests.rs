@@ -517,7 +517,8 @@ fn three_session_failures_wait_ten_then_twenty_seconds_and_then_fail_the_run() {
 }
 
 /// Every failure kind and whether automatic retry covers it.
-const KIND_RETRIES: [(NodeFailureKind, bool); 17] = [
+const KIND_RETRIES: [(NodeFailureKind, bool); 18] = [
+    (NodeFailureKind::AgentInterrupted, false),
     (NodeFailureKind::Session, true),
     (NodeFailureKind::SessionEndedWithoutStopReason, true),
     (NodeFailureKind::SessionBindingRejected, true),

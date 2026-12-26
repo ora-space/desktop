@@ -125,10 +125,12 @@ Start 输入把表单控件与变量池类型分开：文本、段落和下拉�
 | 类型                                                                                                                                          | 可恢复 | 自动重试 |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ------ | -------- |
 | `session`、`session_ended_without_stop_reason`、`session_binding_rejected`                                                                    | 是     | 是       |
-| `workflow_model_not_found`、`missing_agent_config`、`interrupted_by_restart`、`repository`、`baseline_persist`                                | 是     | 否       |
+| `agent_interrupted`、`workflow_model_not_found`、`missing_agent_config`、`interrupted_by_restart`、`repository`、`baseline_persist`           | 是     | 否       |
 | `structured_output`、`agent_refusal`、`unknown_stop_reason`                                                                                   | 否     | 是       |
 | `multiple_outputs`                                                                                                                            | 否     | 否       |
 | `prompt_template`、`missing_agent_ref`、`missing_skill_materialization`、`invalid_run_payload`、`condition_evaluation`、`aggregator_no_match` | 否     | 否       |
+
+Desktop 每次向官方 CodeAgent 写出节点首轮指令后，若提供方返回错误、断连、静默策略用尽或未获得正常终态，节点立即按失败策略结算。已有重试次数不适用于这类中断。配置失败边时立即沿该边继续，否则沿原作用域传播。运行失败后请核对现场再手动续跑。失败边的 `errorType` 可能从 `session` 变为 `agent_interrupted`，升级时请检查依赖旧值的条件。用户主动停止不走失败边。交互首轮及时收到取消终态仍停靠，等待到期结算后收到的取消回执不改变中断结果。
 
 `resumable` 预测用同一快照重跑是否是合理的第一步；对失败或已取消的空闲运行，恢复总是可用的。只有 Agent 行为类的失败（`structured_output`、`agent_refusal`、`unknown_stop_reason`、`multiple_outputs`）会注入到下一次尝试的 prompt 中，并且只在运行级开关 `inject_last_failure` 开启时（默认开启）；渲染出的内容保存为 `payload.injected_failure_context`。开启 `handoff` 的节点在重试（自动重试、阻塞后人工重试、恢复产生的新尝试）时，还会把上次失败尝试已封存交接说明的 `deadEnds` 与 `assumptions` 按出处外壳注入，即使失败类型本身不注入上次输出；两段正文合计不超过 1500 Unicode 标量时完整注入（「无」也原样保留），超过时不截断正文而注入指向 `payload.handoff.spillPath` 的指针块，路径缺失时如实说明未注入；注入文本与既有失败信息一并保存在 `payload.injected_failure_context`，`injects_previous_failure` 与实际注入行为一致，开关关闭、上次未提交或节点未开启时不追加。
 
