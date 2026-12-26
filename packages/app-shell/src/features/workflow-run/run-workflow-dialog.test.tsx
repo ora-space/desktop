@@ -102,6 +102,9 @@ describe("RunWorkflowDialog", () => {
           name: appI18n.t("workflowRun.allowAgentSwitch"),
         });
       expect(checkbox()).toBeChecked();
+      const name = screen.getByDisplayValue("Review");
+      await user.clear(name);
+      await user.type(name, "Only for this launch");
       await user.click(checkbox());
       expect(checkbox()).not.toBeChecked();
       useSettingsStore
@@ -111,6 +114,7 @@ describe("RunWorkflowDialog", () => {
       await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
       expect(createWorkflowRun).toHaveBeenCalledTimes(1);
       expect(createWorkflowRun.mock.calls[0]?.[0]).toMatchObject({
+        name: "Only for this launch",
         preferredAgent: "personal/example",
         allowAgentSwitch: false,
         snapshotId: "snap-1",

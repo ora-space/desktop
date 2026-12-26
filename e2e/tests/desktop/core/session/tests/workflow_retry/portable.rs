@@ -74,6 +74,12 @@ fn workflow_routes_installed_package_without_opening_settings() -> TestResult {
         let setup = DesktopTestSetup::new()?;
         let original = json!({"agentCli":"other/author","modelId":"retired"});
         let published = install(&setup, &original).await?;
+        let snapshot = || {
+            published.backend.workflows().get(GetWorkflowRequest {
+                workflow_id: published.workflow_id.clone(),
+            })
+        };
+        let before = snapshot()?;
         let run = published.start_run(None)?;
         let detail = published.settle(&run, WorkflowRunStatus::Succeeded).await?;
         let (_, payload) = worker(&detail)?;
@@ -83,12 +89,6 @@ fn workflow_routes_installed_package_without_opening_settings() -> TestResult {
             json!({"agentCli":agent_ref(),"modelId":"anthropic/claude-sonnet-4"})
         );
         assert_eq!(prompt_texts(&published.package_root)?.len(), 1);
-        let snapshot = || {
-            published.backend.workflows().get(GetWorkflowRequest {
-                workflow_id: published.workflow_id.clone(),
-            })
-        };
-        let before = snapshot()?;
         for graph in [
             &before.draft.graph,
             &before.published.as_ref().ok_or("not published")?.graph,
