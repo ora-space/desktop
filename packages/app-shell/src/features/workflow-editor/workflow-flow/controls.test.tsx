@@ -155,6 +155,41 @@ describe("workflow canvas viewport controls", () => {
     );
   });
 
+  it("centers a virtualized selection using its absolute position and current zoom", async () => {
+    const user = userEvent.setup();
+    flow.nodes = Array.from({ length: 81 }, (_, index) => ({
+      id: String(index),
+      selected: index === 80,
+    }));
+    const pane = document.createElement("div");
+    pane.className = "workflow-flow";
+    document.body.appendChild(pane);
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(
+      domRect(125, 75, 800, 600),
+    );
+    getInternalNode.mockReturnValue({
+      position: { x: 20, y: 30 },
+      internals: { positionAbsolute: { x: 1_200, y: 500 } },
+      measured: { width: 200, height: 100 },
+    });
+    const reveal = vi.fn();
+    render(
+      <AppI18nProvider>
+        <WorkflowScrollSelectedNode onRevealHiddenSelection={reveal} />
+      </AppI18nProvider>,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Scroll to selected node" }),
+    );
+    expect(getInternalNode).toHaveBeenCalledWith("80");
+    expect(setViewport).toHaveBeenCalledWith(
+      { x: -640, y: -140, zoom: 0.8 },
+      { duration: 220 },
+    );
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
   it("asks for a hidden card to be revealed, then pans once it is measurable", async () => {
     const user = userEvent.setup();
     flow.nodes = [{ id: "agent-1", selected: true }];
@@ -164,6 +199,7 @@ describe("workflow canvas viewport controls", () => {
     vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(
       domRect(0, 0, 800, 600),
     );
+    getInternalNode.mockReturnValue({ hidden: true });
     const reveal = vi.fn(() => {
       const card = document.createElement("div");
       card.dataset.workflowNodeId = "agent-1";
