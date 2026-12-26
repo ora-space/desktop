@@ -10,8 +10,8 @@ Desktop application self-update orchestration around Tauri's signed updater plug
   wall-clock time by `schedule::CheckTimer` and compared on a one-minute tick that runs on a
   Desktop-scoped `ora_scheduler::Scheduler`.
 - Admit a download through the update server's tickets when the fresh manifest carries
-  `"download": {"ticket": true}`, report how the admitted download ended, and retry once after a
-  server-requested wait.
+  `"download": {"ticket": true}`, report how the admitted download ended, and check again at the time a
+  server-requested wait ends.
 - Fill this installation's id (`~/.ora/install-id`, created on first need; deleting only that file
   resets it) into an endpoint's `{{install_id}}` placeholder before each check.
 - Persist a downloaded package in the identity-addressed `~/.ora/cache/desktop-updates/v2/`
@@ -71,7 +71,9 @@ Desktop application self-update orchestration around Tauri's signed updater plug
    and its result, byte count and duration (download only) are reported to
    `<tickets>/<ticket>/report`, retried once and otherwise dropped. A reported ticket is spent. Asked to wait, the check ends `Queued` with the retry time —
    the server's `retryAfter` stretched by 0.9–1.1 and kept within 30 seconds and 6 hours — and the
-   service schedules one retry; a later check of any origin replaces it.
+   timer's next due time becomes that retry time instead of the hourly interval, so no periodic
+   check runs before it. A retry that is queued again moves to the new retry time; any other
+   outcome resumes the 48–72 minute interval.
 4. A new package and record are prepared below `staging/` and the whole directory is renamed into
    `entries/<artifact-id>/`. Only after that commit does it replace an older ready artifact.
 5. Preparing a confirmation reads the backend's application-wide work impact and returns a
@@ -89,8 +91,9 @@ Desktop application self-update orchestration around Tauri's signed updater plug
 - The timer counts a check as ended when its future ends, including when it is dropped, so a
   cancelled check never holds later ticks back. Failures do not shorten the interval.
 - Scheduled checks are at least 48 minutes apart. The exceptions are the first check after start,
-  the catch-up after waking, manual checks, and the one retry of a queued download; each of them
-  still restarts the interval when it ends.
+  the catch-up after waking, manual checks, and the retry of a queued download; each of them still
+  chooses the next due time when it ends. A queued check is retried by the same tick, at the
+  server's time even when that is hours away, and never earlier by a periodic check.
 - Runtime status and installable data occupy one `RuntimeUpdateState`; `Ready` cannot exist without
   the matching installer handle, fresh manifest descriptor, and verified artifact reference.
 - A wait for a download slot is never "no update": it neither withdraws a ready package nor clears

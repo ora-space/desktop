@@ -333,12 +333,14 @@ mod tests {
                 queue_delay(minutes(10), 1.0),
                 queue_delay(Duration::from_secs(5), 1.0),
                 queue_delay(minutes(24 * 60), 0.0),
+                queue_delay(minutes(10 * 60), 1.0),
             ],
             [
                 minutes(9),
                 minutes(10),
                 minutes(11),
                 Duration::from_secs(30),
+                minutes(6 * 60),
                 minutes(6 * 60),
             ],
         );

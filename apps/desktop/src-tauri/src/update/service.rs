@@ -9,15 +9,13 @@ use super::ticket::{DownloadReport, TicketAnswer, TicketClient, requires_ticket}
 use super::verifier::UpdateVerifier;
 use super::{DesktopUpdateStatus, UpdateError};
 use ora_backend::{Backend, Settings, UpdateImpact, UpdateInstallAdmission};
-use ora_logging::{ora_error, ora_warn};
+use ora_logging::ora_error;
 use ora_scheduler::{DelayHandle, Scheduler};
 use ora_utils::http::{HostProxy, HostProxyError, is_proxy_auth_failure};
 use semver::Version;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::future::Future;
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::SystemTime;
 use tauri::{AppHandle, Emitter, Runtime};
@@ -48,12 +46,9 @@ pub struct UpdateService {
 
 struct UpdateServiceInner {
     engine: UpdateEngine<TauriUpdateHost, UpdateVerifier>,
-    mode: DesktopUpdateMode,
-    scheduler: Scheduler,
+    _scheduler: Scheduler,
     _ticks: Mutex<Option<DelayHandle>>,
     timer: Mutex<CheckTimer>,
-    /// The one-shot check after the update server asked this client to wait for a download slot.
-    queued_retry: Mutex<Option<DelayHandle>>,
     confirmation: Mutex<Option<ConfirmedWork>>,
     installation: Mutex<Option<UpdateInstallAdmission>>,
 }
@@ -97,11 +92,9 @@ impl UpdateService {
                     artifacts,
                     verifier,
                 ),
-                mode,
-                scheduler: scheduler.clone(),
+                _scheduler: scheduler.clone(),
                 _ticks: Mutex::new(None),
                 timer: Mutex::new(CheckTimer::starting_at(SystemTime::now(), random_unit())),
-                queued_retry: Mutex::new(None),
                 confirmation: Mutex::new(None),
                 installation: Mutex::new(None),
             }),
@@ -137,46 +130,11 @@ impl UpdateService {
         }
     }
 
-    /// Runs one check that `run` has already marked on the timer, then follows up on its outcome.
-    async fn run_check(&self, run: CheckRun<'_>) {
-        let outcome = self.inner.engine.check_and_download().await;
-        drop(run);
-        self.follow_up(outcome);
-    }
-
-    /// Schedules the one-shot retry a queued download asks for.
-    ///
-    /// Any check that ends supersedes a retry still pending from an earlier one, so at most one is
-    /// ever pending. The retry shares the operation lock with every other check, so it never runs
-    /// alongside one; if it cannot be scheduled, the next periodic check covers it.
-    fn follow_up(&self, outcome: CheckOutcome) {
-        let mut retry = self
-            .inner
-            .queued_retry
-            .lock()
-            .expect("update retry handle mutex is not poisoned");
-        // Dropping the handle cancels a pending retry; one that is running is not interrupted.
-        *retry = None;
-        let CheckOutcome::Queued { retry_at } = outcome else {
-            return;
-        };
-        if !matches!(self.inner.mode, DesktopUpdateMode::Enabled) {
-            return;
-        }
-        let delay = retry_at
-            .duration_since(SystemTime::now())
-            .unwrap_or_default();
-        match self
-            .inner
-            .scheduler
-            .schedule_after(delay, queued_retry(Arc::downgrade(&self.inner)))
-        {
-            Ok(handle) => *retry = Some(handle),
-            Err(error) => ora_warn!(
-                message = "failed to schedule the queued Desktop update check",
-                error = %error,
-            ),
-        }
+    /// Runs one check that `run` has already marked on the timer, and hands its outcome to the
+    /// timer: a queued check is retried at the server's time by the same tick loop, so it shares
+    /// the operation lock with every other check and no periodic check pre-empts it.
+    async fn run_check(&self, mut run: CheckRun<'_>) {
+        run.outcome = self.inner.engine.check_and_download().await;
     }
 
     /// Locks the timer that decides when the next periodic check runs.
@@ -295,28 +253,24 @@ async fn tick_loop(service: Weak<UpdateServiceInner>) {
     }
 }
 
-/// The retry of a queued download, boxed so the check that schedules it can name its type.
-fn queued_retry(service: Weak<UpdateServiceInner>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-    Box::pin(async move {
-        if let Some(inner) = service.upgrade() {
-            UpdateService { inner }.check_and_download().await;
-        }
-    })
-}
-
-/// Marks one check as running on the timer, and restarts the interval when it ends.
+/// Marks one check as running on the timer, and chooses the next check when it ends.
 ///
 /// Ending on drop keeps the timer counting correctly even if the check's future is dropped
-/// before it completes, which would otherwise hold every later tick back.
+/// before it completes, which would otherwise hold every later tick back; such a check counts as
+/// settled.
 struct CheckRun<'a> {
     timer: &'a Mutex<CheckTimer>,
+    outcome: CheckOutcome,
 }
 
 impl<'a> CheckRun<'a> {
     /// Records the start under the caller's lock on the same timer.
     fn begin(timer: &'a Mutex<CheckTimer>, locked: &mut CheckTimer) -> Self {
         locked.begin();
-        Self { timer }
+        Self {
+            timer,
+            outcome: CheckOutcome::Settled,
+        }
     }
 }
 
@@ -325,7 +279,7 @@ impl Drop for CheckRun<'_> {
         self.timer
             .lock()
             .expect("update timer mutex is not poisoned")
-            .finish(SystemTime::now(), random_unit());
+            .finish(SystemTime::now(), random_unit(), self.outcome);
     }
 }
 

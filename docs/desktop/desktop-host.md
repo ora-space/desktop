@@ -141,11 +141,12 @@ server in the same second nor start downloading a new release together:
 | ------------------------------------------------------------------------- | ------------------------------- |
 | Start                                                                     | 1 to 5 minutes later            |
 | Any check ends (scheduled, manual, or a queued retry; successful or not)  | 48 to 72 minutes after it ended |
+| A check ends asked to wait for a download slot                            | At the retry time it was given  |
 | The computer wakes, or the network returns, after the next check fell due | 0 to 5 minutes later            |
 
 Each interval is drawn afresh, so computers that started together drift apart within a few rounds.
 Scheduled checks are therefore at least 48 minutes apart, with four exceptions: the first check after
-start, the catch-up after waking, a manual check, and the one retry of a queued download (each still
+start, the catch-up after waking, a manual check, and the retry of a queued download (each still
 restarts the interval when it ends). The due time is kept in wall-clock time and compared every
 minute, because a monotonic timer may stop while Windows sleeps. A failed check does not shorten the
 interval: after a server outage every client returns at its own pace. A package that is already
@@ -177,7 +178,9 @@ no installation id, and the public manifest has no ticket field, so they request
   once. A download that is under way when its ticket expires still finishes and is reported. A
   reported ticket is spent: another download needs a new ticket.
 - Asked to wait, Desktop publishes `Queued` with the time it asks again, and checks again after the
-  server's `retryAfter` stretched by a random 0.9 to 1.1 and kept within 30 seconds and 6 hours. This
+  server's `retryAfter` stretched by a random 0.9 to 1.1 and kept within 30 seconds and 6 hours. No
+  hourly check runs before then; if that check is asked to wait again, the next one moves to the new
+  time, otherwise the hourly interval resumes. This
   is not "no update": a package that is already `Ready` stays `Ready` and installable meanwhile. The
   settings sidebar says that the queued release is retried in about N minutes; the queue keeps no
   order, so the retry may be asked to wait again.
