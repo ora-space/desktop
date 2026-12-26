@@ -143,6 +143,7 @@ pub(super) async fn drive_agent_node(
         agent_runtime,
         config,
         context.run.workspace_id.as_ref(),
+        &context.run.id,
         &run_payload,
         pinned.as_ref(),
         host_capabilities,
@@ -425,9 +426,7 @@ pub(super) async fn drive_agent_node(
                 Err(error) => return Err(error.into()),
             }
         };
-        if pinned.is_none() && (config.executor.agent_cli != super::routing::AUTO
-            && (config.executor.agent_cli != agent_ref || config.executor.model_id != active_model))
-        {
+        if pinned.is_none() && route.used_fallback() {
             transitions.model_switched(&context.run.id, &agent_ref, &active_model);
         }
         // Only an attempt that actually entered a model send contributes a handoff observation.
@@ -672,12 +671,12 @@ pub(super) async fn drive_agent_node(
     outcome
 }
 
-async fn cleanup_failed_session(
+pub(super) async fn cleanup_failed_session(
     runtime: &AgentRuntimeManager,
     session_id: &SessionId,
     driver: &mut super::loop_exit::DriverGuard,
     unpublished: bool,
-) {
+) -> bool {
     let isolated = runtime
         .confirm_unpublished_workflow_session_isolation(session_id)
         .await;
@@ -703,6 +702,7 @@ async fn cleanup_failed_session(
         }
         // Successful discard stops any remaining actor and removes the unpublished row.
         driver.mark_isolated();
+        true
     } else {
         let discarded = runtime
             .discard_unpublished_workflow_node_session(session_id)
@@ -712,7 +712,9 @@ async fn cleanup_failed_session(
         }
         if isolated.is_ok() && stopped.is_ok() && discarded.is_ok() {
             driver.mark_isolated();
+            return true;
         }
+        false
     }
 }
 

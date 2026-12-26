@@ -2,7 +2,7 @@
 use super::*;
 use ora_contracts::{AgentRuntimeStatus, AgentStatus, PublicError};
 
-const CODE_AGENT: &str = "official/ora-space.codeagentcli";
+const CODE_AGENT: &str = "official/ora-space.codeagent";
 pub(super) const AUTO: &str = "@auto";
 
 /// An explicit choice gets first refusal. Defaults are distinct attempts only if needed.
@@ -63,6 +63,11 @@ impl Route {
             .push(serde_json::json!({"agent":agent, "reason":reason}));
     }
 
+    /// Normal automatic selection is silent, including when CodeAgent is not installed.
+    pub(super) fn used_fallback(&self) -> bool {
+        !self.skipped.is_empty()
+    }
+
     /// Keep the original preference distinct from the admitted session.
     pub(super) fn evidence(&self, config: &AgentConfig) -> serde_json::Value {
         serde_json::json!({"requested":config.executor, "reason":self.reason.unwrap_or("unavailable"), "skipped":self.skipped})
@@ -113,6 +118,7 @@ pub(super) async fn start_routed_session(
     runtime: &AgentRuntimeManager,
     config: &AgentConfig,
     workspace: &str,
+    run_id: &ora_domain::WorkflowRunId,
     payload: &WorkflowRunPayload,
     pinned: Option<&ora_application::AgentExecutor>,
     capabilities: SessionHostCapabilities,
@@ -261,13 +267,19 @@ pub(super) async fn start_routed_session(
             return Ok((session_id, agent, None));
         }
         // Do not cross the provider boundary until the rejected session is provably retired.
-        runtime
-            .confirm_unpublished_workflow_session_isolation(&session_id)
-            .await?;
-        runtime
-            .discard_isolated_workflow_session(&session_id)
-            .await?;
-        driver.mark_isolated();
+        // Keep the original close request alive even if the user-facing wait expires.
+        let owner = runtime.clone();
+        let mut guard = driver.clone();
+        let cleanup = tokio::spawn(async move {
+            super::agent_node::cleanup_failed_session(&owner, &session_id, &mut guard, true).await
+        });
+        if !matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), cleanup).await,
+            Ok(Ok(true))
+        ) {
+            driver.retain_failed_startup(run_id);
+            return Err(missing());
+        }
     }
     Err(missing())
 }
@@ -290,13 +302,31 @@ mod tests {
     }
 
     #[test]
+    fn managed_startup_failure_cannot_silently_skip_to_personal() {
+        let statuses = vec![
+            AgentRuntimeStatus {
+                agent_ref: "personal".into(),
+                status: AgentStatus::Ready,
+            },
+            AgentRuntimeStatus {
+                agent_ref: "official/ora-space.codeagent".into(),
+                status: AgentStatus::Failing,
+            },
+        ];
+        assert_eq!(
+            candidates(statuses, Some("personal"), AUTO),
+            ["official/ora-space.codeagent", "personal"]
+        );
+    }
+
+    #[test]
     fn preserves_explicit_then_code_then_personal_then_catalog() {
         let statuses = [
             ("a", AgentStatus::Ready),
             ("b", AgentStatus::Starting),
             ("disabled", AgentStatus::Unavailable),
             ("dead", AgentStatus::Failing),
-            (CODE_AGENT, AgentStatus::Ready),
+            ("official/ora-space.codeagent", AgentStatus::Ready),
         ]
         .into_iter()
         .map(|(id, status)| AgentRuntimeStatus {

@@ -43,7 +43,10 @@ fn workflow_routes_portable_models_before_prompt() -> Result<(), TestError> {
                 json!({"agentCli":agent,"modelId":model})
             );
             assert_eq!(
-                route["skipped"].as_array().unwrap().len(),
+                route["skipped"]
+                    .as_array()
+                    .ok_or("missing route exclusions")?
+                    .len(),
                 usize::from(model == "retired")
             );
             assert_eq!(prompt_texts(&published.package_root)?.len(), 1);
