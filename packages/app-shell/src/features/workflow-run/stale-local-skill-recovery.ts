@@ -5,7 +5,7 @@ import type {
 } from "@ora/contracts";
 import type { TFunction } from "i18next";
 import {
-  localSkillReferenceName,
+  localSkillNameForReference,
   resolveWorkflowSkill,
 } from "../workflow-editor/workflow-skill-reference";
 import {
@@ -37,7 +37,7 @@ export function frozenLocalSkillRecovery(
 ): FrozenLocalSkillRecovery {
   // A switched snapshot or a receipt without a frozen ID can report a portable
   // reference. Its name identifies the local candidate, never a conflicting UUID.
-  if (localSkillReferenceName(failedSkillId) !== null) {
+  if (localSkillNameForReference(failedSkillId) !== null) {
     return resolveWorkflowSkill(failedSkillId, skills).status === "unknown"
       ? "read-failed"
       : "reimport-to-continue";
