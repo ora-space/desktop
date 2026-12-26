@@ -62,6 +62,7 @@ pub(crate) enum HumanTurnAdmission {
     Workflow {
         node_run_id: WorkflowNodeRunId,
         prompt_inactivity: PromptInactivityPolicy,
+        allow_rebuild: bool,
         /// The localized step boundary this turn's prompt must carry, rendered from the frozen
         /// graph so the recorded user message stays the user's own text.
         step_boundary: String,
@@ -175,6 +176,7 @@ pub(crate) async fn begin_human_turn(
             return Err(node_not_awaiting(&node_run.node_id));
         }
         let prompt_inactivity = config.prompt_inactivity;
+        let allow_rebuild = config.retry.enabled && config.retry.max_retries > 0;
         let completion_policy = match config.completion_signal {
             ora_application::AgentCompletionSignal::Agent => CompletionPolicy::Agent,
             ora_application::AgentCompletionSignal::EndTurn => CompletionPolicy::EndTurn,
@@ -230,6 +232,7 @@ pub(crate) async fn begin_human_turn(
             .map_err(repository_error)?
         {
             AdvanceWorkflowRunResult::Advanced => Ok(HumanTurnAdmission::Workflow {
+                allow_rebuild,
                 node_run_id: node_run.id,
                 prompt_inactivity,
                 step_boundary,

@@ -212,9 +212,53 @@ fn a_silent_workflow_first_turn_exhausts_inactivity_and_fails_the_node() -> Test
         assert_failed_without_parking(&detail, "session", &["prompt made no progress"])?;
         assert_eq!(
             prompt_marker_count(&package_root, SILENT_MARKER),
-            4,
-            "the provider must receive the initial attempt and all three re-sent attempts"
+            1,
+            "the provider must receive only the initial attempt"
         );
+        Ok(())
+    })
+}
+
+/// A silent provider may have performed work even without a tool frame. The default
+/// workflow timer retains the former total allowance but cannot send the input again.
+#[test]
+fn a_silent_write_with_positive_budget_is_not_replayed() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let setup = DesktopTestSetup::new()?;
+        let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace_id = seed_workspace(&setup, &backend)?;
+        let mut config = agent_config(&format!("{SILENT_MARKER} [silent-write]"));
+        config["interactive"] = json!(false);
+        config["retry"] = json!({"enabled":true,"maxRetries":2,"initialDelaySeconds":0});
+        let run_id = start_run(&backend, &workspace_id, config)?;
+        wait_for_prompt_marker(&package, SILENT_MARKER).await?;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(310)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            backend
+                .workflow_runs()
+                .get(GetWorkflowRunRequest {
+                    run_id: run_id.clone()
+                })?
+                .run
+                .status,
+            WorkflowRunStatus::Running
+        );
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::time::resume();
+        let detail = settle_failed(&backend, &run_id).await?;
+        let (_, payload) = worker(&detail)?;
+        assert_eq!(payload["error_detail"]["auto_retryable"], false);
+        assert_eq!(detail.failed_attempts.as_ref().map_or(0, Vec::len), 0);
+        assert_eq!(
+            std::fs::read_to_string(package.join("silent-writes.txt"))?
+                .lines()
+                .count(),
+            1
+        );
+        assert_eq!(prompt_marker_count(&package, SILENT_MARKER), 1);
         Ok(())
     })
 }
@@ -242,9 +286,9 @@ fn a_bounded_wait_fails_the_workflow_node_without_resending() -> TestResult {
     })
 }
 
-/// Each node attempt sends once. The configured noninteractive retry owns the second attempt.
+/// A positive node budget cannot replay a bounded wait.
 #[test]
-fn bounded_wait_consumes_the_configured_noninteractive_node_retry() -> TestResult {
+fn bounded_wait_does_not_replay_a_bound_attempt() -> TestResult {
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
@@ -255,17 +299,10 @@ fn bounded_wait_consumes_the_configured_noninteractive_node_retry() -> TestResul
         config["promptInactivity"] = json!("wait");
         config["retry"] = json!({"enabled":true,"maxRetries":1,"initialDelaySeconds":0});
         let run_id = start_run(&backend, &workspace_id, config)?;
-        for attempt in 1..=2 {
-            tokio::time::timeout(RUN_DEADLINE, async {
-                while prompt_marker_count(&package, SILENT_MARKER) < attempt {
-                    tokio::time::sleep(POLL_INTERVAL).await;
-                }
-            })
-            .await?;
-            tokio::time::pause();
-            tokio::time::advance(Duration::from_secs(1801)).await;
-            tokio::time::resume();
-        }
+        wait_for_prompt_marker(&package, SILENT_MARKER).await?;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(1801)).await;
+        tokio::time::resume();
         let detail = settle_failed(&backend, &run_id).await?;
         let (row, _) = worker(&detail)?;
         assert_eq!(row.status, WorkflowNodeStatus::Failed);
@@ -275,8 +312,8 @@ fn bounded_wait_consumes_the_configured_noninteractive_node_retry() -> TestResul
                 .unwrap_or_default()
                 .contains("no progress for 30 minutes")
         );
-        assert_eq!(detail.failed_attempts.as_ref().map_or(0, Vec::len), 1);
-        assert_eq!(prompt_marker_count(&package, SILENT_MARKER), 2);
+        assert_eq!(detail.failed_attempts.as_ref().map_or(0, Vec::len), 0);
+        assert_eq!(prompt_marker_count(&package, SILENT_MARKER), 1);
         Ok(())
     })
 }

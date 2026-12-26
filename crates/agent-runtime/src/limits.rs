@@ -12,6 +12,8 @@ pub(super) const SESSION_SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// longest the runtime already tolerates waiting on external work.
 pub(super) const SESSION_SETUP_MCP_TIMEOUT: Duration = Duration::from_secs(120);
 pub(super) const CANCELLATION_GRACE: Duration = Duration::from_secs(5);
+/// One workflow send gets the former total budget (45 + 60 + 90 + 120 seconds).
+pub(super) const WORKFLOW_INACTIVITY_WINDOW: [Duration; 1] = [Duration::from_secs(315)];
 /// Meaningful-activity windows for one prompt: the first send, then each automatic
 /// retry after the previous window expired without progress.
 ///

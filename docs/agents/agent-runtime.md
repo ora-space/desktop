@@ -273,7 +273,7 @@ cancelled turn and keeps the actor reusable.
 | `initialize` | 15 s |
 | Plugin discovery | 60 s |
 | `session/new` / `session/load` inactivity | 30 s, or 120 s when MCP servers are delivered; rearmed by setup notifications |
-| Prompt inactivity windows | 45 s, then 60 s, 90 s and 120 s for up to three retries; paused by running tools, pending `execute` tools and permission waits; subagent frames renew open CodeAgent delegations |
+| Prompt inactivity windows | Workflow: 315 s once. Chat: 45 s, then 60 s, 90 s and 120 s for up to three retries; paused by running tools, pending `execute` tools and permission waits; subagent frames renew open CodeAgent delegations |
 | Pending-tool inactivity window | 10 min while a parent tool of another kind than `execute` or `think` is pending; the same on every retry |
 | Cancellation settlement grace | 5 s |
 | Wait before a re-send | 2 s after the Agent answers the watchdog's cancel |
@@ -294,7 +294,10 @@ rearm the deadline, so an agent that reports progress is never cut off and a sil
 ### Prompt inactivity and retries
 
 Each prompt has a `PromptInactivityPolicy`. `Timeout` (ordinary chat and the default) applies the
-inactivity windows. `Wait` sends once and ends a turn after its workflow silence limit (fixed at 30 minutes).
+inactivity windows. Workflow prompts never resend on inactivity. After a successful load, a
+workflow follow-up may rebuild once only on an explicit missing or closed session response with
+no output, tool or permission activity and a positive enabled retry budget. Ordinary chat keeps
+its own recovery policy. `Wait` sends once and ends a turn after its workflow silence limit (fixed at 30 minutes).
 For finite waits, tools and pending permissions keep counting toward the deadline. Only attributable changes renew it. Select `Unbounded` for long silent work. See [Workflow runs](../workflows/workflow-runs.md#prompt-inactivity).
 
 Under `Timeout`, agent messages, thoughts, plans and tool lifecycle updates rearm the window; session chrome

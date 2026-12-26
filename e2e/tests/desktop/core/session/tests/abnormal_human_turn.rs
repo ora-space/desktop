@@ -164,10 +164,7 @@ fn a_timed_out_human_turn_parks_as_abnormal_with_prompt_timed_out() -> TestResul
         let mut stream = send_human_prompt(&backend, &session_id, SILENT_MARKER).await?;
         let (retries, error) = drain_until_error(&mut stream).await;
         drop(stream);
-        assert_eq!(
-            retries, 3,
-            "all three automatic prompt retries must happen, not just one cancellation"
-        );
+        assert_eq!(retries, 0, "a human workflow turn must not replay");
         assert_eq!(
             error
                 .as_ref()
@@ -181,8 +178,8 @@ fn a_timed_out_human_turn_parks_as_abnormal_with_prompt_timed_out() -> TestResul
         assert_abnormal_snapshot(&parked, "prompt_timed_out");
         assert_eq!(
             prompt_marker_count(&package_root, SILENT_MARKER),
-            4,
-            "the provider must receive the initial attempt and every re-sent attempt"
+            1,
+            "only the original input may be sent"
         );
         assert_default_completion_rejected(&backend, &run_id).await;
         Ok(())
