@@ -2321,8 +2321,8 @@ describe("WorkflowRunWorkspace", () => {
         },
       ],
     },
-    {
-      scenario: "portable-unavailable",
+    ...(["unavailable", "unknown"] as const).map((availability) => ({
+      scenario: `portable-${availability}`,
       skills: [
         {
           id: "current-local-uuid",
@@ -2330,10 +2330,10 @@ describe("WorkflowRunWorkspace", () => {
           name: "review",
           description: "",
           source: { kind: "local" as const },
-          availability: "unavailable" as const,
+          availability,
         },
       ],
-    },
+    })),
     {
       scenario: "same-id-unavailable",
       skills: [
@@ -2374,10 +2374,9 @@ describe("WorkflowRunWorkspace", () => {
                     params: {
                       nodeId: "agent-1",
                       nodeTitle: "评审节点",
-                      skillId:
-                        scenario === "portable-unavailable"
-                          ? "local:review"
-                          : "old-local-uuid",
+                      skillId: scenario.startsWith("portable-")
+                        ? "local:review"
+                        : "old-local-uuid",
                       localSkillName: "review",
                     },
                   }),
@@ -2430,10 +2429,11 @@ describe("WorkflowRunWorkspace", () => {
         const options = call[1] as
           { description?: string; action?: unknown } | undefined;
         const description = options?.description ?? "";
-        expect(description).not.toContain("old-local-uuid");
+        expect(description).not.toMatch(/(?:old|current|new)-local-uuid/);
         if (
           scenario === "backend-read-failed" ||
-          scenario === "catalog-unknown"
+          scenario === "catalog-unknown" ||
+          scenario === "portable-unknown"
         ) {
           expect(description).toBe(
             "节点「评审节点」需要的本地 Skill「review」读取失败。请检查磁盘或权限，恢复读取后再重试。",
