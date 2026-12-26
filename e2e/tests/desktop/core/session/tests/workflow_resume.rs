@@ -120,6 +120,8 @@ fn resume_from_failure_retries_the_structured_node_after_injected_context() -> T
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })?
             .run;
@@ -265,6 +267,8 @@ fn resume_from_failure_restarts_a_loop_round_with_injected_context() -> TestResu
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })?
             .run;

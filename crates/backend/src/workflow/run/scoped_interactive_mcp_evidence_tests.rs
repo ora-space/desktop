@@ -964,6 +964,8 @@ fn scoped_auto_accept_real_rejection_announces_once_and_stays_silent_when_invali
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap();
@@ -1081,6 +1083,8 @@ fn scoped_auto_accept_real_rejection_announces_once_and_stays_silent_when_invali
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap();

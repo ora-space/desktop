@@ -115,7 +115,7 @@ export function RunTheaterPathRail({
       ref={pathRailRef}
       className="shrink-0 border-b border-border/80 bg-muted/20 px-4 py-3"
     >
-      <div className="mx-auto flex max-w-3xl flex-col gap-2.5">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-2.5">
         <div className="flex items-center justify-between gap-3">
           <p className="text-[11px] font-medium uppercase tracking-[0.05em] text-muted-foreground">
             {t("workflowRun.theater.path")}

@@ -2,6 +2,23 @@
 
 use super::*;
 
+impl RecordedTurn {
+    /// Build the wire request with a fresh attempt instruction and a single-use recovery grant.
+    pub(super) fn provider_request(
+        &self,
+        session_id: String,
+        blocks: Vec<ContentBlock>,
+        replayed: bool,
+    ) -> PromptRequest {
+        let mut request = PromptRequest::new(session_id, blocks);
+        self.workflow_recovery.apply(&mut request, replayed);
+        if let Some(instruction) = &self.attempt_instruction {
+            request.prompt.push(instruction());
+        }
+        request
+    }
+}
+
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Accepting the request is the last thing Ora can observe about delivery: past it the frame
     /// is on the agent's stdin. It also earns a rebuilt binding its place in the row once its

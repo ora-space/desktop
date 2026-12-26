@@ -1,3 +1,8 @@
+import { useLocalModelPreview } from "./local-model-preview";
+import {
+  automaticExecutor,
+  followsRunner,
+} from "../../state/data/workflow-executor";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -8,6 +13,7 @@ import {
 } from "@tabler/icons-react";
 import {
   Button,
+  Switch,
   Command,
   CommandEmpty,
   CommandGroup,
@@ -48,6 +54,7 @@ function workflowModelDisplayName(
 }
 
 export function AgentExecutionFields({
+  allowAutomatic = false,
   showValidation,
   config,
   capabilities,
@@ -60,6 +67,7 @@ export function AgentExecutionFields({
   variableCatalog,
   onChange,
 }: {
+  allowAutomatic?: boolean;
   showValidation?: boolean;
   config: Pick<WorkflowAgentConfig, "executor" | "prompt">;
   capabilities: Pick<WorkflowCapabilities, "agentModels">;
@@ -77,7 +85,8 @@ export function AgentExecutionFields({
   const { t } = useTranslation();
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const offeredAgents = agents ?? [];
-  const currentAgentCli = config.executor.agentCli;
+  const preview = useLocalModelPreview()(config.executor);
+  const currentAgentCli = preview?.agentCli ?? config.executor.agentCli;
   const configuredModel = capabilities.agentModels.find(
     (model) =>
       model.agentCli === config.executor.agentCli &&
@@ -101,10 +110,14 @@ export function AgentExecutionFields({
   // A node always shows its model name; when the executor is not backed by a
   // discovered model (e.g. a CLI that failed to report one) the full
   // `agent · model` pair is shown instead so the agent pick stays legible.
+  const automatic = followsRunner(config.executor);
   const selectedModelName =
-    configuredModel === undefined
-      ? selectedModel.label
-      : workflowModelDisplayName(selectedModel, offeredAgents);
+    preview?.label ??
+    (automatic
+      ? t("settings.workflow.automaticModel")
+      : configuredModel === undefined
+        ? selectedModel.label
+        : workflowModelDisplayName(selectedModel, offeredAgents));
   /**
    * Switches the node onto another agent. Keeps the current model id when that
    * agent offers it; otherwise falls back to the first discovered model so the
@@ -113,7 +126,7 @@ export function AgentExecutionFields({
    * empty state and the pick stays visible (never reverted).
    */
   function selectAgentCli(agentCli: string): void {
-    if (agentCli === config.executor.agentCli) {
+    if (agentCli === currentAgentCli) {
       return;
     }
     const models =
@@ -124,6 +137,7 @@ export function AgentExecutionFields({
     );
     onChange({
       executor: {
+        ...config.executor,
         agentCli,
         modelId: kept?.modelId ?? models[0]?.modelId ?? config.executor.modelId,
       },
@@ -145,7 +159,10 @@ export function AgentExecutionFields({
                 variant="outline"
                 className="h-9 w-full min-w-0 shrink justify-between overflow-hidden px-3 font-normal"
                 disabled={
-                  capabilities.agentModels.length === 0 && !selectedCliLoading
+                  !allowAutomatic &&
+                  (automatic ||
+                    (capabilities.agentModels.length === 0 &&
+                      !selectedCliLoading))
                 }
                 aria-label={t("settings.workflow.field.agentModel")}
               />
@@ -205,6 +222,22 @@ export function AgentExecutionFields({
                     )}
                   </div>
                 </CommandEmpty>
+                {allowAutomatic && (
+                  <CommandGroup>
+                    <CommandItem
+                      value={t("settings.workflow.automaticModel")}
+                      className="text-xs"
+                      onSelect={() => {
+                        if (!automatic)
+                          onChange({ executor: { ...automaticExecutor } });
+                        setModelPickerOpen(false);
+                      }}
+                    >
+                      {t("settings.workflow.automaticModel")}
+                      {automatic && <IconCheck className="ml-auto size-4" />}
+                    </CommandItem>
+                  </CommandGroup>
+                )}
                 <CommandGroup
                   heading={t("chat.modelSelector.agent")}
                   className="**:[[cmdk-group-heading]]:font-normal"
@@ -215,6 +248,12 @@ export function AgentExecutionFields({
                     return (
                       <CommandItem
                         key={agent.agentRef}
+                        disabled={
+                          automatic &&
+                          !capabilities.agentModels.some(
+                            (model) => model.agentCli === agent.agentRef,
+                          )
+                        }
                         value={`${agent.label} agent`}
                         className="gap-1.5 rounded-sm px-2 py-1.5 text-xs"
                         onSelect={() => selectAgentCli(agent.agentRef)}
@@ -235,10 +274,12 @@ export function AgentExecutionFields({
                   })}
                 </CommandGroup>
                 <CommandGroup
-                  heading={t("chat.modelSelector.model")}
+                  heading={
+                    automatic ? undefined : t("chat.modelSelector.model")
+                  }
                   className="**:[[cmdk-group-heading]]:font-normal"
                 >
-                  {modelsForSelectedCli.length === 0 ? (
+                  {automatic ? null : modelsForSelectedCli.length === 0 ? (
                     <p className="px-2 py-4 text-center text-xs text-muted-foreground">
                       {t(
                         selectedCliLoading
@@ -260,6 +301,7 @@ export function AgentExecutionFields({
                           onSelect={() => {
                             onChange({
                               executor: {
+                                ...config.executor,
                                 agentCli: model.agentCli,
                                 modelId: model.modelId,
                               },
@@ -268,7 +310,8 @@ export function AgentExecutionFields({
                           }}
                         >
                           {name}
-                          {model.modelId === config.executor.modelId && (
+                          {model.modelId ===
+                            (preview?.modelId ?? config.executor.modelId) && (
                             <IconCheck className="ml-auto size-4 shrink-0" />
                           )}
                         </CommandItem>
@@ -280,6 +323,30 @@ export function AgentExecutionFields({
             </Command>
           </PopoverContent>
         </Popover>
+        {preview && (
+          <p className="mt-1 break-words text-xs text-muted-foreground">
+            {t("settings.workflow.localModelPreview", {
+              original: selectedModel.label,
+            })}
+          </p>
+        )}
+        {allowAutomatic && !automatic && (
+          <label className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+            <Switch
+              size="sm"
+              checked={config.executor.onlyAgent === true}
+              onCheckedChange={(value) =>
+                onChange({
+                  executor: {
+                    ...config.executor,
+                    onlyAgent: value === true,
+                  },
+                })
+              }
+            />
+            {t("settings.workflow.onlyAgent")}
+          </label>
+        )}
       </InspectorField>
       <InspectorField
         label={t("settings.workflow.field.prompt")}

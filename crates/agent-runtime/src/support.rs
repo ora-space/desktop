@@ -338,6 +338,35 @@ pub(super) fn map_acp_error(error: ora_acp::AcpError) -> RuntimeError {
     )
 }
 
+/// Distinguish authentication rejection from a transport loss with uncertain allocation.
+pub(super) fn map_session_new_error(error: ora_acp::AcpError) -> RuntimeError {
+    // A rejected session/new has no allocated session or prompt to retire.
+    if let ora_acp::AcpError::RequestFailed(ref refusal) = error
+        // Several adapters also use -32000 for generic creation failures.
+        && matches!(refusal.message.trim(), "Authentication required" | "Not logged in")
+    {
+        return RuntimeError::with_source(
+            ErrorClassification::Unprocessable,
+            ora_contracts::PublicError::AgentAuthenticationRequired(
+                ora_contracts::EmptyErrorParams {},
+            ),
+            "agent authentication is required",
+            error,
+        )
+        .before_provider_session();
+    }
+    map_acp_error(error)
+}
+
+/// Preserve the established prompt authentication classification.
+fn authentication_required(request: &ora_acp::AcpRequestError) -> bool {
+    request.code == -32000
+        || matches!(
+            request.message.trim(),
+            "Authentication required" | "Not logged in"
+        )
+}
+
 /// Maps a failed `session/prompt` (its send, or its answer) onto a stable public error carrying the
 /// turn's failure: the Agent's own ACP error, a lost Agent, or an Ora-side protocol failure.
 ///
@@ -347,11 +376,7 @@ pub(super) fn map_acp_error(error: ora_acp::AcpError) -> RuntimeError {
 pub(super) fn map_prompt_error(error: ora_acp::AcpError) -> RuntimeError {
     match &error {
         ora_acp::AcpError::RequestFailed(request) => {
-            let auth = request.code == -32000
-                || matches!(
-                    request.message.trim(),
-                    "Authentication required" | "Not logged in"
-                );
+            let auth = authentication_required(request);
             let failure = crate::turn_failure::acp_failure(
                 request.code,
                 &request.message,

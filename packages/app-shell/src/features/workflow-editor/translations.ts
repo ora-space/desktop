@@ -483,6 +483,9 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.condition": "分支条件",
     "settings.workflow.field.aggregation": "聚合候选",
     "settings.workflow.field.instruction": "执行指令",
+    "settings.workflow.onlyAgent": "仅限此 Agent",
+    "settings.workflow.localModelPreview": "本机自动匹配 · 原配置 {{original}}",
+    "settings.workflow.automaticModel": "自动 · 跟随运行者",
     "settings.workflow.field.agentModel": "Agent 模型",
     "settings.workflow.field.role": "角色",
     "settings.workflow.nodeParameters": "配置参数",
@@ -600,7 +603,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.promptInactivity.wait": "持续等待",
     "settings.workflow.promptInactivity.unbounded": "无限等待（需手动停止）",
     "settings.workflow.promptInactivity.hint":
-      "持续等待时，收到进展会重新计时。连续 {{minutes}} 分钟无进展后本轮失败；节点按失败重试设置处理。",
+      "持续等待时，收到进展会重新计时。连续 {{minutes}} 分钟无进展后本轮失败，不会自动重发。",
     "settings.workflow.field.interactiveDescription":
       "开启后节点首轮结束会停在等待人工输入，可在节点内持续对话。",
     "settings.workflow.field.completionSignal": "完成判定",
@@ -663,13 +666,13 @@ export const workflowEditorTranslations = {
       "单段路径不能超过 255 个字节或 UTF-16 编码单元。",
     "settings.workflow.completion.pathIssue.tooDeep":
       "路径不能超过 32 层目录。",
-    "settings.workflow.field.retry": "失败自动重试",
+    "settings.workflow.field.retry": "发送前失败自动重试",
     "settings.workflow.field.retryMaxRetries": "最多重试次数",
     "settings.workflow.field.retryInitialDelay": "首次等待（秒）",
     "settings.workflow.retry.hintFailures":
-      "Agent 会话出错，或 Agent 的回复不符合结构化输出 Schema、拒绝执行、因未知原因停止时，自动重新运行本节点。",
+      "只有确认本轮尚未发送指令时，才会自动重试启动失败。",
     "settings.workflow.retry.hintFeedback":
-      "因回复问题重试时，会告诉 Agent 上一次失败的原因。",
+      "会话绑定后，即使超时、断连或回复格式错误，也不会自动重新运行节点。",
     "settings.workflow.retry.hintBackoff":
       "首次等待之后，每次等待时间翻倍，最长 {{max}} 秒；重试前不会回滚文件改动。",
     "settings.workflow.retry.hintInteractive": "交互模式的节点不会自动重试。",
@@ -1265,6 +1268,10 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.condition": "Branch condition",
     "settings.workflow.field.aggregation": "Aggregation candidates",
     "settings.workflow.field.instruction": "Instructions",
+    "settings.workflow.onlyAgent": "Only use this agent",
+    "settings.workflow.localModelPreview":
+      "Matched locally · Original {{original}}",
+    "settings.workflow.automaticModel": "Auto · Runner’s default",
     "settings.workflow.field.agentModel": "Agent model",
     "settings.workflow.field.role": "Role",
     "settings.workflow.nodeParameters": "Configured parameters",
@@ -1393,7 +1400,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.promptInactivity.unbounded":
       "Wait indefinitely (stop manually)",
     "settings.workflow.promptInactivity.hint":
-      "Progress renews the wait. The turn fails after {{minutes}} minutes without progress and the node follows its retry-on-failure setting.",
+      "Progress renews the wait. The turn fails after {{minutes}} minutes without progress without automatically resending the prompt.",
     "settings.workflow.field.interactiveDescription":
       "When enabled the node pauses for human input after its first turn, so you can keep conversing inside the node.",
     "settings.workflow.field.completionSignal": "Completion rule",
@@ -1461,13 +1468,13 @@ export const workflowEditorTranslations = {
       "Each path segment must not exceed 255 bytes or UTF-16 units.",
     "settings.workflow.completion.pathIssue.tooDeep":
       "The path must not nest deeper than 32 directories.",
-    "settings.workflow.field.retry": "Retry on failure",
+    "settings.workflow.field.retry": "Retry before sending",
     "settings.workflow.field.retryMaxRetries": "Max retries",
     "settings.workflow.field.retryInitialDelay": "First wait (seconds)",
     "settings.workflow.retry.hintFailures":
-      "Reruns this node when the agent session fails, or when the agent's reply doesn't match the structured output schema, is a refusal, or stops for an unknown reason.",
+      "Retries setup failures only when the workflow can confirm the prompt was never sent.",
     "settings.workflow.retry.hintFeedback":
-      "When retrying after a reply problem, the agent is told why the previous attempt failed.",
+      "After session binding, a timeout, disconnect or invalid reply will not restart this node.",
     "settings.workflow.retry.hintBackoff":
       "After the first wait, each wait doubles, up to {{max}} seconds. File changes are not rolled back before a retry.",
     "settings.workflow.retry.hintInteractive":

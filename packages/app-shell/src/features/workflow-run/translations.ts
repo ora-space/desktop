@@ -343,6 +343,11 @@ export const workflowRunTranslations = {
     "workflowRun.theater.contextConditional": "条件分支 {{index}}/{{count}}",
     "workflowRun.theater.contextSequential": "串行阶段",
     "workflowRun.theater.instruction": "指令",
+    "workflowRun.theater.executor": "执行器",
+    "workflowRun.theater.tool": "工具",
+    "workflowRun.theater.condition": "条件",
+    "workflowRun.theater.timing": "时间",
+    "workflowRun.theater.duration": "用时",
     "workflowRun.theater.empty": "此运行没有可展示的节点。",
     "workflowRun.theater.parallelHint":
       "{{count}} 个节点并行 · 当前 {{index}}/{{count}}，可拖拽或点选切换",
@@ -714,6 +719,19 @@ export const workflowRunTranslations = {
     "workflowRun.resume.localSkillReimportGuidance":
       "重新导入同名本地 Skill「{{name}}」后即可继续本次运行。",
     "workflowRun.runRequiredName": "请填写运行名称。",
+    "workflowRun.modelRoute": "模型选择记录",
+    "workflowRun.modelRequested": "节点偏好",
+    "workflowRun.route.explicit": "沿用指定模型",
+    "workflowRun.route.retry": "沿用上次尝试的模型",
+    "workflowRun.route.code": "使用 CodeAgent 默认模型",
+    "workflowRun.route.personal": "使用个人默认 Agent",
+    "workflowRun.route.available": "使用其他可用 Agent",
+    "workflowRun.route.notReady": "未安装或不可用",
+    "workflowRun.route.startup": "会话启动失败",
+    "workflowRun.route.model": "原模型不可用",
+    "workflowRun.route.unavailable": "没有可用组合",
+    "workflowRun.allowAgentSwitch": "允许工作流切换到其他已启用的 Agent",
+    "workflowRun.modelSwitched": "原模型不可用，已切换到 {{agent}} · {{model}}",
     "workflowRun.injectLastFailure": "节点重跑时把上次失败原因告诉智能体",
     "workflowRun.kickoffInput": "启动输入（可选）",
     "workflowRun.kickoffPlaceholder": "例如：审查当前分支的未提交改动",
@@ -868,6 +886,8 @@ export const workflowRunTranslations = {
     "workflowRun.retry.exhausted_other": "已自动重试 {{count}} 次，仍然失败",
     "workflowRun.retry.abandoned": "运行在等待自动重试时结束，这次重试没有开始",
     "workflowRun.retry.notStarted": "这次自动重试已安排，但没有开始",
+    "workflowRun.retry.bound":
+      "指令可能已发送，不再自动重试。续跑前请核对执行结果。",
     "workflowRun.retry.kindNotRetried": "这类失败不会自动重试",
   },
   "en-US": {
@@ -1241,6 +1261,11 @@ export const workflowRunTranslations = {
       "Conditional branch {{index}}/{{count}}",
     "workflowRun.theater.contextSequential": "Sequential stage",
     "workflowRun.theater.instruction": "Instruction",
+    "workflowRun.theater.executor": "Executor",
+    "workflowRun.theater.tool": "Tool",
+    "workflowRun.theater.condition": "Condition",
+    "workflowRun.theater.timing": "Time",
+    "workflowRun.theater.duration": "Duration",
     "workflowRun.theater.empty": "This run has no nodes to show.",
     "workflowRun.theater.parallelHint":
       "{{count}} in parallel · {{index}}/{{count}} — drag or pick to switch",
@@ -1645,6 +1670,20 @@ export const workflowRunTranslations = {
     "workflowRun.resume.localSkillReimportGuidance":
       'Re-import the same-named local Skill "{{name}}" to continue this run.',
     "workflowRun.runRequiredName": "Enter a run name.",
+    "workflowRun.modelRoute": "Model selection",
+    "workflowRun.modelRequested": "Requested",
+    "workflowRun.route.explicit": "Used requested model",
+    "workflowRun.route.retry": "Kept the previous binding",
+    "workflowRun.route.code": "Used CodeAgent default",
+    "workflowRun.route.personal": "Used personal default agent",
+    "workflowRun.route.available": "Used another available agent",
+    "workflowRun.route.notReady": "Not installed or unavailable",
+    "workflowRun.route.startup": "Session startup failed",
+    "workflowRun.route.model": "Requested model unavailable",
+    "workflowRun.route.unavailable": "No available combination",
+    "workflowRun.allowAgentSwitch": "Allow switching to other enabled agents",
+    "workflowRun.modelSwitched":
+      "Model unavailable. Switched to {{agent}} · {{model}}",
     "workflowRun.injectLastFailure":
       "Tell the agent why the previous attempt failed when a step runs again",
     "workflowRun.kickoffInput": "Kickoff input (optional)",
@@ -1822,6 +1861,8 @@ export const workflowRunTranslations = {
       "The run ended while this node was waiting to retry, so the retry never started",
     "workflowRun.retry.notStarted":
       "This automatic retry was scheduled but never started",
+    "workflowRun.retry.bound":
+      "The prompt may have been sent. Automatic retries stopped. Check the result before resuming.",
     "workflowRun.retry.kindNotRetried":
       "This kind of failure is not retried automatically",
   },

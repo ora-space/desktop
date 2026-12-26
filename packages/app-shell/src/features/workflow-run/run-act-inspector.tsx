@@ -1,3 +1,4 @@
+import { followsRunner } from "../../state/data/workflow-executor";
 import { useEffect, useState } from "react";
 import { hashKey } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -560,7 +561,41 @@ function RunActInspectorPanel({
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
           <InspectorSection>
             {nodeType.configFields.includes("agent") && agentConfig != null && (
-              <RunActAgentConfig config={agentConfig} />
+              <RunActAgentConfig
+                config={
+                  state.effectiveExecutor
+                    ? { ...agentConfig, executor: state.effectiveExecutor }
+                    : agentConfig
+                }
+              />
+            )}
+            {state.executorRoute && (
+              <details className="text-xs text-muted-foreground">
+                <summary className="cursor-pointer">
+                  {t("workflowRun.modelRoute")}
+                </summary>
+                <p className="mt-2 break-all">
+                  {t("workflowRun.modelRequested")} ·{" "}
+                  {followsRunner(state.executorRoute.requested)
+                    ? t("settings.workflow.automaticModel")
+                    : state.executorRoute.requested.agentCli +
+                      " · " +
+                      state.executorRoute.requested.modelId}
+                </p>
+                <p>
+                  {t("workflowRun.route." + state.executorRoute.reason, {
+                    defaultValue: "—",
+                  })}
+                </p>
+                {state.executorRoute.skipped.map((item, index) => (
+                  <p className="break-all" key={index}>
+                    {item.agent} ·{" "}
+                    {t("workflowRun.route." + item.reason, {
+                      defaultValue: "—",
+                    })}
+                  </p>
+                ))}
+              </details>
             )}
             {state.taskVerdict && (
               <RunTaskVerdict
@@ -830,7 +865,13 @@ function RunActInspectorPanel({
                         })}
                       </p>
                       {failureKindNotRetried && (
-                        <p>{t("workflowRun.retry.kindNotRetried")}</p>
+                        <p>
+                          {t(
+                            state.effectiveExecutor
+                              ? "workflowRun.retry.bound"
+                              : "workflowRun.retry.kindNotRetried",
+                          )}
+                        </p>
                       )}
                       {state.errorDetail.resumable === false &&
                         state.errorDetail.injectsPreviousFailure === true && (
@@ -888,6 +929,7 @@ function RunActInspectorPanel({
               )}
             {state.status === "failed" &&
             data.kind === "agent" &&
+            (!state.executorRoute || state.effectiveExecutor) &&
             runId != null ? (
               <div className="space-y-2">
                 {state.aiDiagnosis != null ? (

@@ -145,6 +145,8 @@ fn create_run(
             snapshot_id: Some(snapshot_id.into()),
             kickoff_input: None,
             name: Some(name.into()),
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })?
         .run)

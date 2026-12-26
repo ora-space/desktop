@@ -245,7 +245,7 @@ describe("RunActInspector agent config", () => {
     // itself must still open instead of rendering an empty executor and role.
     expect(await screen.findByText("Unbound agent")).toBeInTheDocument();
     expect(screen.queryByText("Agent model")).not.toBeInTheDocument();
-    expect(screen.queryByText("Retry on failure")).not.toBeInTheDocument();
+    expect(screen.queryByText("Retry before sending")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /close/i }));
   });
 
@@ -384,14 +384,14 @@ describe("RunActInspector retry settings", () => {
       name: "the implicit default when the snapshot has no retry",
       locale: "zh-CN" as const,
       data: AGENT_DATA,
-      label: "失败自动重试",
+      label: "发送前失败自动重试",
       text: "默认：最多重试 2 次，首次等待 10 秒",
     },
     {
       name: "the implicit default in English",
       locale: "en-US" as const,
       data: AGENT_DATA,
-      label: "Retry on failure",
+      label: "Retry before sending",
       text: "Default: up to 2 retries, first wait 10 s",
     },
     {
@@ -400,7 +400,7 @@ describe("RunActInspector retry settings", () => {
       data: agentDataWith({
         retry: { enabled: true, maxRetries: 4, initialDelaySeconds: 30 },
       }),
-      label: "失败自动重试",
+      label: "发送前失败自动重试",
       text: "最多重试 4 次，首次等待 30 秒",
     },
     {
@@ -409,7 +409,7 @@ describe("RunActInspector retry settings", () => {
       data: agentDataWith({
         retry: { enabled: true, maxRetries: 1, initialDelaySeconds: 5 },
       }),
-      label: "Retry on failure",
+      label: "Retry before sending",
       text: "Up to 1 retry, first wait 5 s",
     },
     {
@@ -418,7 +418,7 @@ describe("RunActInspector retry settings", () => {
       data: agentDataWith({
         retry: { enabled: false, maxRetries: 2, initialDelaySeconds: 10 },
       }),
-      label: "失败自动重试",
+      label: "发送前失败自动重试",
       text: "已关闭",
     },
     {
@@ -427,7 +427,7 @@ describe("RunActInspector retry settings", () => {
       data: agentDataWith({
         retry: { enabled: true, maxRetries: 0, initialDelaySeconds: 10 },
       }),
-      label: "失败自动重试",
+      label: "发送前失败自动重试",
       text: "不重试（最多重试次数为 0）",
     },
     {
@@ -436,7 +436,7 @@ describe("RunActInspector retry settings", () => {
       data: agentDataWith({
         retry: { enabled: true, maxRetries: 0, initialDelaySeconds: 10 },
       }),
-      label: "Retry on failure",
+      label: "Retry before sending",
       text: "Not retried (max retries is 0)",
     },
     {
@@ -446,14 +446,14 @@ describe("RunActInspector retry settings", () => {
         interactive: true,
         retry: { enabled: true, maxRetries: 3, initialDelaySeconds: 10 },
       }),
-      label: "失败自动重试",
+      label: "发送前失败自动重试",
       text: "不重试（交互模式节点）",
     },
     {
       name: "an interactive node in English",
       locale: "en-US" as const,
       data: agentDataWith({ interactive: true }),
-      label: "Retry on failure",
+      label: "Retry before sending",
       text: "Not retried (interactive node)",
     },
   ])("shows $name", async ({ locale, data, label, text }) => {

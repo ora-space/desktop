@@ -18,7 +18,7 @@ fn grants(root: &Path) -> Result<Vec<Option<bool>>, Box<dyn std::error::Error>> 
         .collect()
 }
 
-/// Chat never delegates recovery. Silence retries in the same opening turn cannot renew it.
+/// Chat never delegates recovery. The silent workflow sends exactly one authorized prompt.
 #[test]
 fn codeagent_wire_grant_is_single_use() -> TestResult {
     run_case(async {
@@ -51,10 +51,7 @@ fn codeagent_wire_grant_is_single_use() -> TestResult {
         config["retry"] = json!({"enabled":true,"maxRetries":1,"initialDelaySeconds":0});
         let run = start_run(&backend, &workspace_id, config)?;
         let detail = settle_failed(&backend, &run).await?;
-        assert_eq!(
-            grants(&package)?,
-            vec![None, Some(true), Some(false), Some(false), Some(false)]
-        );
+        assert_eq!(grants(&package)?, vec![None, Some(true)]);
         let (_, payload) = worker(&detail)?;
         assert_eq!(payload["error_detail"]["kind"], "agent_interrupted");
         assert_eq!(payload["error_detail"]["auto_retryable"], false);

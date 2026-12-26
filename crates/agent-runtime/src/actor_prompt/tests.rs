@@ -17,25 +17,25 @@ fn a_stale_load_retry_requires_no_output_and_only_one_attempt() {
         true,
         false,
         true,
-        LoadRestoration::Restored
+        &LoadRestoration::Restored
     ));
     assert!(!stale_load_retry_allowed(
         true,
         true,
         true,
-        LoadRestoration::Restored
+        &LoadRestoration::Restored
     ));
     assert!(!stale_load_retry_allowed(
         true,
         false,
         false,
-        LoadRestoration::Restored
+        &LoadRestoration::Restored
     ));
     assert!(!stale_load_retry_allowed(
         false,
         false,
         true,
-        LoadRestoration::Restored
+        &LoadRestoration::Restored
     ));
 }
 

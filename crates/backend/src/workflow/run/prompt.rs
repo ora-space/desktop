@@ -870,6 +870,7 @@ mod tests {
             agent_config: Some(AgentConfig {
                 mcps: Vec::new(),
                 executor: AgentExecutor {
+                    only_agent: None,
                     agent_cli: "open_code".to_string(),
                     model_id: "m".to_string(),
                 },
@@ -984,6 +985,7 @@ mod tests {
             agent_config: Some(AgentConfig {
                 mcps: Vec::new(),
                 executor: AgentExecutor {
+                    only_agent: None,
                     agent_cli: "open_code".to_string(),
                     model_id: "m".to_string(),
                 },
@@ -1092,6 +1094,7 @@ mod tests {
             agent_config: Some(AgentConfig {
                 mcps: Vec::new(),
                 executor: AgentExecutor {
+                    only_agent: None,
                     agent_cli: "open_code".to_string(),
                     model_id: "m".to_string(),
                 },
@@ -1181,6 +1184,7 @@ mod tests {
             agent_config: Some(AgentConfig {
                 mcps: Vec::new(),
                 executor: AgentExecutor {
+                    only_agent: None,
                     agent_cli: "open_code".to_string(),
                     model_id: "m".to_string(),
                 },

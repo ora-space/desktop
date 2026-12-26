@@ -65,6 +65,7 @@ export function RunWorkflowDialog({
     (state) => state.selectWorkflowRun,
   );
   const [name, setName] = useState("");
+  const [allowAgentSwitch, setAllowAgentSwitch] = useState(true);
   const [injectLastFailure, setInjectLastFailure] = useState(true);
   const [attemptedSubmit, setAttemptedSubmit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -116,6 +117,7 @@ export function RunWorkflowDialog({
       workspaceId: target.workspaceId,
       workflowId: workflow.id,
       name: resolvedRunName,
+      allowAgentSwitch,
       injectLastFailure,
       ...(snapshotId !== undefined ? { snapshotId } : {}),
     });
@@ -274,7 +276,10 @@ export function RunWorkflowDialog({
       staleLocalSkills.length > 0 &&
       (failedOnStaleLocalSkill || hasCoexistingAmbiguity)
     ) {
-      if (failedOnStaleLocalSkill && canAutoRepairStaleLocalSkills(inspection)) {
+      if (
+        failedOnStaleLocalSkill &&
+        canAutoRepairStaleLocalSkills(inspection)
+      ) {
         await autoRepairStaleLocalSkills(inspection, signal);
         return true;
       }
@@ -444,6 +449,14 @@ export function RunWorkflowDialog({
               }
             />
             {t("workflowRun.injectLastFailure")}
+          </label>
+
+          <label className="mt-2 flex items-center gap-2 text-sm">
+            <Checkbox
+              checked={allowAgentSwitch}
+              onCheckedChange={(value) => setAllowAgentSwitch(value === true)}
+            />
+            {t("workflowRun.allowAgentSwitch")}
           </label>
 
           {error && (

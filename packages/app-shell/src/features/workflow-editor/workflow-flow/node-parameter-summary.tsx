@@ -1,3 +1,5 @@
+import { useLocalModelPreview, type Preview } from "../local-model-preview";
+import { followsRunner } from "../../../state/data/workflow-executor";
 import {
   localSkillNameForReference,
   resolveWorkflowSkill,
@@ -88,7 +90,9 @@ export function WorkflowNodeParameterSummary({
   const locale =
     i18n.resolvedLanguage === "en-US" ? ("en-US" as const) : ("zh-CN" as const);
   const labels = createWorkflowSummaryLabels(locale);
+  const preview = useLocalModelPreview();
   const parameters = configuredParameters(
+    preview,
     data,
     t,
     agentNameById,
@@ -146,6 +150,7 @@ export function WorkflowNodeParameterSummary({
 
 /** Extracts only populated execution fields so cards summarize the saved configuration compactly. */
 function configuredParameters(
+  preview: Preview,
   data: WorkflowNodeData,
   t: (key: string, options?: Record<string, unknown>) => string,
   agentNameById: ReadonlyMap<string, string>,
@@ -204,7 +209,11 @@ function configuredParameters(
         label: t("settings.workflow.field.agentModel"),
         values: [
           {
-            label: `${config.executor.agentCli || "—"} · ${config.executor.modelId || "—"}`,
+            label:
+              preview(config.executor)?.label ??
+              (followsRunner(config.executor)
+                ? t("settings.workflow.automaticModel")
+                : `${config.executor.agentCli || "—"} · ${config.executor.modelId || "—"}`),
           },
         ],
       },

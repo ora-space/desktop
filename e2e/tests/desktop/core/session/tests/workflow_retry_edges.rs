@@ -49,8 +49,9 @@ fn an_exhausted_retry_fails_the_run_and_a_resume_keeps_counting_attempts() -> Te
         let setup = DesktopTestSetup::new()?;
         let published = Published::new(
             &setup,
-            single_agent_graph(agent_config("[fail-times:3] build it", retry(true, 1, 0))),
+            single_agent_graph(agent_config("build it", retry(true, 1, 0))),
         )?;
+        std::fs::write(published.package_root.join("fail_setup_count"), "3")?;
         let run_id = published.start_run(None)?;
 
         let failed = published.settle(&run_id, WorkflowRunStatus::Failed).await?;
@@ -103,11 +104,7 @@ fn an_exhausted_retry_fails_the_run_and_a_resume_keeps_counting_attempts() -> Te
             )
         );
         assert_eq!(attempts(&succeeded), session_attempts(&[1, 2, 3]));
-        assert_eq!(
-            prompt_failures(&published.package_root),
-            "[fail-times:3]\n".repeat(3)
-        );
-        assert_eq!(prompted_sessions(&published.package_root).len(), 4);
+        assert_eq!(prompted_sessions(&published.package_root).len(), 1);
         Ok(())
     })
 }
@@ -120,12 +117,11 @@ fn an_exhausted_retry_fails_the_run_and_a_resume_keeps_counting_attempts() -> Te
 fn cancelling_during_the_wait_ends_the_run_and_the_retry_never_starts() -> TestResult {
     run_case(async {
         let setup = DesktopTestSetup::new()?;
-        // The marker counts across runs: each run's first prompt fails, and the second run's
-        // retry is the first prompt let through.
         let published = Published::new(
             &setup,
-            single_agent_graph(agent_config("[fail-times:2] build it", retry(true, 2, 1))),
+            single_agent_graph(agent_config("build it", retry(true, 2, 1))),
         )?;
+        std::fs::write(published.package_root.join("fail_setup_count"), "2")?;
         let cancelled_id = published.start_run(None)?;
         let (_, wait) = wait_for_retry(&published, &cancelled_id).await?;
         let due_at = wait["due_at"].as_i64().ok_or("retry_wait without due_at")?;
@@ -163,12 +159,7 @@ fn cancelling_during_the_wait_ends_the_run_and_the_retry_never_starts() -> TestR
             (after.run.status, worker(&after)?.0),
             (WorkflowRunStatus::Cancelled, cancelled)
         );
-        assert_eq!(
-            prompt_failures(&published.package_root),
-            "[fail-times:2]\n".repeat(2)
-        );
-        // The cancelled run's failed prompt, then the later run's failed prompt and its retry.
-        assert_eq!(prompted_sessions(&published.package_root).len(), 3);
+        assert_eq!(prompted_sessions(&published.package_root).len(), 1);
         Ok(())
     })
 }
@@ -182,8 +173,9 @@ fn get_workflow_run_during_the_wait_shows_the_waiting_attempt_and_the_failed_one
         let setup = DesktopTestSetup::new()?;
         let published = Published::new(
             &setup,
-            single_agent_graph(agent_config("[fail-times:1] build it", retry(true, 2, 1))),
+            single_agent_graph(agent_config("build it", retry(true, 2, 1))),
         )?;
+        std::fs::write(published.package_root.join("fail_setup_count"), "1")?;
         let run_id = published.start_run(None)?;
 
         let (waiting, wait) = wait_for_retry(&published, &run_id).await?;
@@ -208,7 +200,7 @@ fn get_workflow_run_during_the_wait_shows_the_waiting_attempt_and_the_failed_one
             failed[0]
                 .source_chain
                 .iter()
-                .any(|line| line.contains("fake agent failed prompt 1 of 1 on purpose")),
+                .any(|line| line.contains("planned setup refusal")),
             "{:?}",
             failed[0]
         );
@@ -291,11 +283,9 @@ fn a_prompt_template_failure_fails_the_run_at_once_under_an_enabled_policy() -> 
     })
 }
 
-/// E9: with the run's `injectLastFailure` off, a structured-output failure is still retried, but
-/// the retry asks the agent exactly what the first attempt asked, with no failure block. The
-/// fake agent answers prose again, so the run fails with the budget spent.
+/// E9: disabling failure injection does not grant permission to resend.
 #[test]
-fn with_inject_last_failure_off_the_retry_prompt_has_no_failure_block() -> TestResult {
+fn disabling_injection_does_not_grant_replay() -> TestResult {
     run_case(async {
         let setup = DesktopTestSetup::new()?;
         let mut config = agent_config("answer in JSON", retry(true, 1, 0));
@@ -313,36 +303,18 @@ fn with_inject_last_failure_off_the_retry_prompt_has_no_failure_block() -> TestR
 
         let failed = published.settle(&run_id, WorkflowRunStatus::Failed).await?;
         let prompts = prompt_texts(&published.package_root)?;
-        assert_eq!(prompts.len(), 2, "{prompts:?}");
-        assert!(!prompts[1].contains("Previous attempt"), "{}", prompts[1]);
-        assert_eq!(prompts[1], prompts[0]);
-        let (row, payload) = worker(&failed)?;
+        assert_eq!(prompts.len(), 1);
+        assert!(!prompts[0].contains("Previous attempt"));
         assert_eq!(
-            (
-                row.status,
-                &payload["error_detail"]["kind"],
-                &payload["error_detail"]["attempt"],
-                &payload["auto_retry"],
-                payload.get("injected_failure_context")
-            ),
-            (
-                WorkflowNodeStatus::Failed,
-                &json!("structured_output"),
-                &json!(2),
-                &json!({"retry": 1, "max_retries": 1}),
-                None
-            )
-        );
-        assert_eq!(
-            attempts(&failed),
-            vec![("worker".to_string(), 1, "structured_output".to_string())]
+            worker(&failed)?.1["error_detail"]["kind"],
+            json!("structured_output")
         );
         Ok(())
     })
 }
 
 /// E10: with retry turned off, the first session failure fails the node and the run at once;
-/// the kind itself would be retried, which `auto_retryable` still records.
+/// the bound attempt is not safe to retry even with a positive budget.
 #[test]
 fn with_retry_off_a_session_failure_fails_the_run_at_once() -> TestResult {
     run_case(async {
@@ -369,7 +341,7 @@ fn with_retry_off_a_session_failure_fails_the_run_at_once() -> TestResult {
                 WorkflowNodeStatus::Failed,
                 &json!("session"),
                 &json!(1),
-                &json!(true),
+                &json!(false),
                 None,
                 None
             )

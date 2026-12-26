@@ -3,19 +3,19 @@
 use super::connection::ConnectionSupervisors;
 use super::history::RecordOutcome;
 use super::routing::{SessionChannel, SessionEvent, SetupActivity};
-use super::support::{agent_timed_out, map_acp_error};
+use super::support::{agent_timed_out, map_session_new_error};
 use super::support::{contract_session, domain_agent_ref};
 use super::{ActorSetup, HandoffDebt, SessionVisibility, TitleAcquisition};
 use super::{AgentRuntimeManager, session_setup_window};
 use crate::AgentRuntimeHost;
-use crate::config_changes::ask_during_setup;
 use crate::events::settle_idle_event;
 use crate::host::SessionSetup;
 use crate::host::SessionStore;
 use crate::host::SkillCatalogEntry;
 use crate::host::SkillCatalogSource;
 use crate::host::WorkspaceDirectory;
-use crate::model_config::model_config_id;
+pub(super) use crate::model_config::apply_model_intent;
+use crate::model_config::{confirms_model, model_config_id};
 use crate::session_setup::{
     AgentSessionMcpCapabilities, LiveMcpState, SessionMcpRevision, SessionMcpSnapshot,
 };
@@ -23,7 +23,7 @@ use crate::{ErrorClassification, RuntimeError};
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, AvailableCommand, CloseSessionRequest, CloseSessionResponse,
     DeleteSessionRequest, DeleteSessionResponse, McpServer, NewSessionRequest, NewSessionResponse,
-    SessionConfigOption, SessionConfigOptionValue, SessionNotification, SessionUpdate,
+    SessionConfigOption, SessionNotification, SessionUpdate,
 };
 use ora_acp::{AcpClient, AcpTransport, ReadOrder};
 use ora_contracts::{PublicError, StartSessionRequest, StartSessionResponse};
@@ -74,6 +74,7 @@ pub(super) struct PendingProviderSession<H: AgentRuntimeHost> {
     /// The only route channel opened for this session; the actor takes it over verbatim.
     pub(super) channel: SessionChannel,
     pub(super) available_commands: Vec<AvailableCommand>,
+    pub(super) model_unconfirmed: bool,
     pub(super) config_options: Vec<SessionConfigOption>,
     /// Secret-free identity of the MCP Snapshot sent with this `session/new`.
     pub(super) mcp_revision: SessionMcpRevision,
@@ -288,6 +289,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             channel,
             available_commands,
             config_options,
+            model_unconfirmed,
             mcp_revision,
         } = self
             .create_provider_session(
@@ -307,6 +309,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 &session_id,
                 &channel.connection,
                 &agent_session_id,
+                model_unconfirmed,
             )?;
         }
         let result = async {
@@ -553,7 +556,8 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     // alongside them stay queued on it instead of being discarded with a throwaway registration.
     let mut config_options = response.config_options.unwrap_or_default();
     collect_setup_commands(&mut channel, &mut config_options).await;
-    if let Some(model) = model {
+    let mut model_unconfirmed = false;
+    if let Some(model) = model.filter(|m| !confirms_model(&config_options, m)) {
         // Every frame up to the answer is taken in the order it was read, so a snapshot pushed
         // before the agent applied the model is replaced by the answer that applied it.
         let offered = config_options.clone();
@@ -570,7 +574,10 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
         )
         .await
         {
+            model_unconfirmed = !confirms_model(&applied, model);
             config_options = applied;
+        } else {
+            model_unconfirmed = model_config_id(&offered, model).is_some();
         }
     }
     let available_commands = channel.available_commands.clone();
@@ -582,6 +589,7 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
         channel,
         available_commands,
         config_options,
+        model_unconfirmed,
         mcp_revision,
     })
 }
@@ -618,7 +626,7 @@ async fn await_session_new<T: AcpTransport>(
     tokio::pin!(inactivity);
     loop {
         tokio::select! {
-            response = &mut request => return response.map_err(map_acp_error),
+            response = &mut request => return response.map_err(map_session_new_error),
             () = activity.wait() => {
                 inactivity.as_mut().reset(tokio::time::Instant::now() + window);
             }
@@ -710,41 +718,6 @@ pub fn record_session_mcp_boundary(
         snapshot,
     );
     host.observe_mcp_health(session_id, cwd);
-}
-
-/// Applies a model only when the session authoritatively offers that value.
-///
-/// Returns the configuration the provider answered with, or nothing when none was applied. Updates
-/// that come before the answer are given to `observe`.
-pub(super) async fn apply_model_intent(
-    channel: &mut SessionChannel,
-    agent_ref: &AgentRef,
-    agent_session_id: &str,
-    model: &str,
-    config_options: &[SessionConfigOption],
-    observe: impl FnMut(&mut SessionChannel, SessionNotification),
-) -> Option<Vec<SessionConfigOption>> {
-    let config_id = model_config_id(config_options, model)?;
-    match ask_during_setup(
-        channel,
-        agent_session_id,
-        &config_id,
-        &SessionConfigOptionValue::value_id(model.to_string()),
-        observe,
-    )
-    .await
-    {
-        Ok(updated) => Some(updated),
-        Err(error) => {
-            ora_warn!(
-                agent = %agent_ref,
-                model,
-                error = %error,
-                "provider rejected pre-session model intent",
-            );
-            None
-        }
-    }
 }
 
 /// Releases a provider session that never became visible to a user.

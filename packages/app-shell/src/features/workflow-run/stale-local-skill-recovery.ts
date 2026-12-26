@@ -5,6 +5,10 @@ import type {
 } from "@ora/contracts";
 import type { TFunction } from "i18next";
 import {
+  localSkillNameForReference,
+  resolveWorkflowSkill,
+} from "../workflow-editor/workflow-skill-reference";
+import {
   ambiguityBlockingReasons,
   ambiguityNodeIds,
 } from "./skill-ambiguity-navigation";
@@ -31,6 +35,13 @@ export function frozenLocalSkillRecovery(
   localSkillName: string,
   skills: readonly Skill[],
 ): FrozenLocalSkillRecovery {
+  // A switched snapshot or a receipt without a frozen ID can report a portable
+  // reference. Its name identifies the local candidate, never a conflicting UUID.
+  if (localSkillNameForReference(failedSkillId) !== null) {
+    return resolveWorkflowSkill(failedSkillId, skills).status === "unknown"
+      ? "read-failed"
+      : "reimport-to-continue";
+  }
   const key = localSkillName.toLowerCase();
   const differentId = skills.some(
     (skill) =>

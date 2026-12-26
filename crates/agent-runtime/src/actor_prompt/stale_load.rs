@@ -46,9 +46,9 @@ pub(super) fn stale_load_retry_allowed(
     reusable: bool,
     produced_output: bool,
     has_context: bool,
-    restoration: LoadRestoration,
+    restoration: &LoadRestoration,
 ) -> bool {
-    reusable && !produced_output && has_context && restoration == LoadRestoration::Restored
+    reusable && !produced_output && has_context && restoration == &LoadRestoration::Restored
 }
 
 /// Whether an update describes the provider session rather than the turn running on it.
@@ -71,6 +71,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     pub(super) async fn replace_stale_session(
         &mut self,
         mut channel: SessionChannel,
+        workflow: bool,
     ) -> Result<Vec<SessionUpdate>, RuntimeError> {
         let model = current_model(&self.reported_config_options);
         let had_commands = channel.reported_commands().is_some();
@@ -78,6 +79,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // leave it on what the replacement offers.
         let mut changes = std::mem::take(&mut channel.config_changes);
         self.isolate_channel(channel).await;
+        if workflow {
+            self.load_restoration = LoadRestoration::RebuildRequired {
+                model: model.clone(),
+            };
+        }
         let mut setup = self.rebuild_provider_session(model.as_deref()).await?;
         changes.accept();
         // Commands usually arrive only after setup, and then replace this empty catalog.

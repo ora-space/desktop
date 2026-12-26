@@ -545,6 +545,8 @@ fn real_continuation_prompt_seals_turn_handoff_into_scoped_parked_payload() {
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap();

@@ -836,6 +836,8 @@ async fn foreach_retired_candidate_rollback_resume_rejected_under_stopping_debug
             snapshot_id: None,
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })
         .unwrap()

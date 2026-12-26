@@ -1,3 +1,5 @@
+import { toast } from "@ora/ui";
+import { appI18n } from "../../i18n/i18n-instance";
 import { useEffect, useState } from "react";
 import type { ChatStore } from "@ora/chat";
 import type { ContractsClient } from "@ora/contracts";
@@ -39,6 +41,7 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
     let reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
     let disposed = false;
     let wasDisconnected = false;
+    const notified = new Set<string>();
     const reminders = createAppReminderPresenter(platform);
 
     const scheduleReconnect = () => {
@@ -88,6 +91,27 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
             void invalidateMcpHealth(queryClient);
           } else if (event.type === "agent_models_invalidated") {
             void invalidateAgentCommands(queryClient, event.agent_ref);
+          } else if (event.type === "workflow_model_switched") {
+            const key = JSON.stringify([
+              event.run_id,
+              event.agent_ref,
+              event.model_id,
+            ]);
+            if (notified.has(key)) continue;
+            if (notified.size >= 128)
+              notified.delete(notified.values().next().value!);
+            notified.add(key);
+            toast.message(
+              appI18n.t("workflowRun.modelSwitched", {
+                agent: event.agent_ref,
+                model: event.model_id,
+              }),
+              {
+                id: "workflow-model-" + event.run_id,
+                position: "bottom-right",
+                duration: 3500,
+              },
+            );
           } else if (event.type === "workflow_run_invalidated") {
             // The event names only which run changed; the run rows stay the single source of
             // truth and are re-queried here.

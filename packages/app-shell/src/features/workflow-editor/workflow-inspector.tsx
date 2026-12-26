@@ -596,6 +596,7 @@ function AgentConfigurationFields({
   return (
     <>
       <AgentExecutionFields
+        allowAutomatic
         {...{
           config,
           capabilities,
@@ -955,10 +956,10 @@ function AgentConfigurationFields({
       </div>
       {(config.interactive === true || config.completion !== undefined) && (
         <WorkflowAgentCompletionFields
-        config={config}
-        inContainer={failureBlockUnavailable}
-        onChange={onChange}
-      />
+          config={config}
+          inContainer={failureBlockUnavailable}
+          onChange={onChange}
+        />
       )}
       {/* Interactive nodes wait for a person instead of rerunning, so the setting would be inert. */}
       {workflowAgentRetryApplies(config) && (

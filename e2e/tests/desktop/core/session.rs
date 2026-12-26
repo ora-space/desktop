@@ -17,6 +17,7 @@ mod tests {
     mod workflow_resume;
     mod workflow_retry;
     mod workflow_retry_edges;
+    mod workflow_routing;
     mod workflow_scenarios;
 
     use crate::setup::DesktopTestSetup;

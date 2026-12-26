@@ -182,6 +182,18 @@ from the frozen snapshot without rewriting it.
 
 ## Agent node configuration
 
+New Agent nodes use **Auto · Runner’s default**. At dispatch, Desktop prefers official CodeAgent,
+then the personal default captured when creating the run, then other available enabled agents.
+Turn off agent switching when creating a run to restrict automatic nodes to the personal default.
+For an explicit selection, choose **Only use this agent** to restrict that node.
+
+Existing graphs keep their explicit selections as preferences. If a model retires, Desktop tries
+a usable default before the first prompt and shows a quiet notice after a switch. Run details show
+the actual binding and selection history. The graph, release and personal preferences stay intact.
+Other providers may receive project context and apply their own rates.
+
+Once a session is bound, Desktop does not automatically replay a failed workflow prompt. Check access, files and external effects before manually resuming.
+
 The Agent inspector edits the node's executor and model, role, prompt, Skill and MCP bindings,
 structured output, interactivity, retry and prompt inactivity. The runtime meaning of each is in
 [Workflow runs](workflow-runs.md#agent-nodes); the stored shapes are:

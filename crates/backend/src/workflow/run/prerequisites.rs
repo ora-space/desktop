@@ -221,7 +221,13 @@ fn resolve_graph_skill_bindings(
                 return Err(StartPrerequisitesError::WorkflowSkillNotFound {
                     node_id: node.id.clone(),
                     node_title: node_display_name(node),
-                    skill_id: skill.skill_id.clone(),
+                    // Local recovery compares this ID with catalog rows. Keep the graph
+                    // reference for plugin guidance and for receipts without a frozen ID.
+                    skill_id: if local_skill_name.is_some() {
+                        resolution_reference.to_owned()
+                    } else {
+                        skill.skill_id.clone()
+                    },
                     local_skill_name,
                 });
             };

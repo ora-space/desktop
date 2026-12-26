@@ -124,8 +124,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // Cheap cutoff only; the transcript is rendered if the prompt actually fails. It is taken
         // before the current prompt is recorded, so the rebuilt agent receives history up to this
         // turn and the prompt exactly once.
-        let retry_cutoff = (record_prompt.workflow_recovery
-            == crate::WorkflowRecovery::NotApplicable
+        let retry_cutoff = (record_prompt.allow_rebuild
             && attempt.allow_retry
             && self.load_restoration == LoadRestoration::Restored)
             .then(|| self.recorder.durable_bytes());
@@ -226,13 +225,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             return;
         }
         let agent_session_id = self.provider_session_id().to_string();
-        let mut request = PromptRequest::new(agent_session_id.clone(), blocks);
-        record_prompt
-            .workflow_recovery
-            .apply(&mut request, attempt.skip_record);
-        if let Some(instruction) = &record_prompt.attempt_instruction {
-            request.prompt.push(instruction());
-        }
+        let mut request =
+            record_prompt.provider_request(agent_session_id.clone(), blocks, attempt.skip_record);
         if let Some(reservation) = &record_prompt.reservation
             && let Err(error) = reservation.admit_provider_attempt()
         {
@@ -300,19 +294,14 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 return;
             }
         };
-        #[cfg(feature = "test-support")]
-        let windows = self
-            .test_prompt_inactivity_windows
-            .unwrap_or(&PROMPT_INACTIVITY_WINDOWS);
-        #[cfg(not(feature = "test-support"))]
-        let windows = &PROMPT_INACTIVITY_WINDOWS;
-        let mut liveness = PromptLiveness::for_policy(windows, inactivity_policy);
+        let mut liveness = self.prompt_liveness(&record_prompt, inactivity_policy);
         if settles_handoff {
             self.settle_accepted_handoff(branch_handoff, agent_session_id);
         }
         let mut permissions = crate::prompt_permissions::PromptPermissions::default();
         let mut input_state = ActiveInputState::default();
         let mut saw_output = false;
+        let mut permission_seen = false;
         let mut tool_timings = ToolTimings::default();
         loop {
             // At expiry, drain only the inputs already ready at the boundary. A flowing
@@ -495,6 +484,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     }
                 }
                 ActiveInput::Event(SessionEvent::Permission(permission)) => {
+                    permission_seen = true;
                     if let Err(error) = permissions
                         .answer(
                             &client,
@@ -561,6 +551,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             .await;
                         }
                         Err(error) => {
+                            // A restored workflow session can be rebuilt only after explicit
+                            // rejection of this provider session, never on a generic RPC failure.
+                            let retry_cutoff = retry_cutoff.filter(|_| {
+                                !record_prompt.workflow
+                                    || (!permission_seen
+                                        && crate::support::provider_session_invalid(&error))
+                            });
                             self.handle_prompt_failure(
                                 operation_id,
                                 turn_id,

@@ -12,7 +12,6 @@ use super::prompt::{
 };
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::clock::SystemClock;
-use agent_client_protocol_schema::v1::SessionConfigKind;
 use agent_client_protocol_schema::v1::StopReason;
 use ora_agent_runtime::RuntimeError;
 use ora_application::{
@@ -65,6 +64,7 @@ mod loop_exit;
 pub(crate) use loop_exit::{DriverStopFailure, DriverStopReceipt, LoopExitTasks};
 mod output;
 mod payload;
+mod routing;
 mod session;
 pub(crate) use agent_node::compose_attempt_instructions;
 use agent_node::drive_agent_node;

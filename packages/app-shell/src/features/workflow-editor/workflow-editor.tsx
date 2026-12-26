@@ -1,4 +1,11 @@
 import {
+  LocalModelPreview,
+  localModelPreview,
+  noPreview,
+} from "./local-model-preview";
+import { useSettingsStore } from "../../state/stores/settings-store";
+import { automaticExecutor } from "../../state/data/workflow-executor";
+import {
   localSkillNameForReference,
   localSkillReferenceName,
   resolveWorkflowSkill,
@@ -439,6 +446,7 @@ function WorkflowEditorContent({
   const pluginsQuery = useInstalledPlugins();
   const pluginSourceName = usePluginSourceName();
   const agentModelsCatalog = useWorkflowAgentModels();
+  const preferredAgent = useSettingsStore((s) => s.settings.agentCli);
   const dryRunWorkspaces = useMemo(() => {
     const projectNames = new Map(
       (projectsQuery.data ?? []).map((project) => [project.id, project.name]),
@@ -481,7 +489,6 @@ function WorkflowEditorContent({
     }));
     const mcps = workflowMcpChoices(pluginsQuery.data ?? []);
     const agentModels = agentModelsCatalog.agentModels;
-    const defaultExecutor = agentModels[0];
     return {
       ...baseCapabilities,
       agentModels,
@@ -522,14 +529,7 @@ function WorkflowEditorContent({
       mcps,
       defaultAgentConfig: {
         ...baseCapabilities.defaultAgentConfig,
-        ...(defaultExecutor === undefined
-          ? {}
-          : {
-              executor: {
-                agentCli: defaultExecutor.agentCli,
-                modelId: defaultExecutor.modelId,
-              },
-            }),
+        executor: { ...automaticExecutor },
         // Roles are optional; a new agent node starts with no role selected.
         roleId: "",
         mcps: [],
@@ -551,7 +551,6 @@ function WorkflowEditorContent({
     capabilitiesOverride === undefined && agentModelsCatalog.isLoading;
   const agentModelsError =
     capabilitiesOverride === undefined && agentModelsCatalog.isError;
-  const availableAgentModels = agentModelsCatalog.agentModels;
   const agentCatalogsLoading = agentsQuery.isPending || skillsQuery.isPending;
   const agentCatalogsError =
     agentsQuery.error !== null || skillsQuery.error !== null;
@@ -804,41 +803,7 @@ function WorkflowEditorContent({
           },
         };
       }),
-    ).map((node) => {
-      if (node.data.kind !== "agent" || node.data.agentConfig == null) {
-        return node;
-      }
-      if (
-        capabilitiesOverride !== undefined ||
-        availableAgentModels.length === 0
-      ) {
-        return node;
-      }
-      const { agentCli, modelId } = node.data.agentConfig.executor;
-      if (
-        availableAgentModels.some(
-          (model) => model.agentCli === agentCli && model.modelId === modelId,
-        )
-      ) {
-        return node;
-      }
-      const modelForCli = availableAgentModels.find(
-        (model) => model.agentCli === agentCli,
-      );
-      return {
-        ...node,
-        data: {
-          ...node.data,
-          agentConfig: {
-            ...node.data.agentConfig,
-            executor: {
-              agentCli,
-              modelId: modelForCli?.modelId ?? modelId,
-            },
-          },
-        },
-      };
-    });
+    );
     const hydratedWorkflow: DemoWorkflow = {
       id: draftQuery.data.workflow.id,
       name: draftQuery.data.workflow.name,
@@ -3305,7 +3270,7 @@ function WorkflowEditorContent({
     };
   }, []);
 
-  return (
+  const editor = (
     <main
       id="main-content"
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background"
@@ -3918,6 +3883,20 @@ function WorkflowEditorContent({
           />
         )}
     </main>
+  );
+  const fromPlugin =
+    library.data?.find((entry) => entry.id === workflow?.id)?.sourcePluginId !=
+      null && capabilitiesOverride === undefined;
+  return (
+    <LocalModelPreview.Provider
+      value={
+        fromPlugin
+          ? localModelPreview(agentModelsCatalog, preferredAgent)
+          : noPreview
+      }
+    >
+      {editor}
+    </LocalModelPreview.Provider>
   );
 }
 

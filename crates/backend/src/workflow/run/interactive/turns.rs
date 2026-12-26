@@ -299,10 +299,16 @@ impl WorkflowSessionTurns {
             }
         });
         let request = with_step_boundary(request, step_boundary);
-        let stream = match agent_runtime
-            .prompt_session_with_attempt_instruction(request, prompt_inactivity, instruction)
-            .await
-        {
+        let admitted = if let HumanTurnAdmission::Workflow { allow_rebuild, .. } = &admission {
+            agent_runtime
+                .prompt_workflow_follow_up(request, prompt_inactivity, instruction, *allow_rebuild)
+                .await
+        } else {
+            agent_runtime
+                .prompt_session_with_attempt_instruction(request, prompt_inactivity, instruction)
+                .await
+        };
+        let stream = match admitted {
             Ok(stream) => SessionEventStream::from(stream),
             Err(error) => {
                 // The turn never started; put the awaiting node back where it was without

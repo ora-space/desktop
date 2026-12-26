@@ -1,3 +1,5 @@
+import { followsRunner } from "../../state/data/workflow-executor";
+import { appI18n } from "../../i18n/i18n-instance";
 import {
   resolveWorkflowAgentRetryPolicy,
   workflowAgentRetryApplies,
@@ -22,6 +24,8 @@ export function formatAgentExecutorLabel(
   agents: readonly AgentEntry[],
 ): string {
   if (!executor) return "—";
+  if (followsRunner(executor))
+    return appI18n.t("settings.workflow.automaticModel");
   // Runtime snapshots may predate the current executor contract, so each identity
   // component degrades to an em dash instead of rendering the string "undefined".
   const cliLabel =
@@ -35,23 +39,44 @@ export function formatAgentExecutorLabel(
   return `${cliLabel} · ${modelLabel}`;
 }
 
+/** Which node field the Theater detail line reports, so the stage can name it. */
+export type TheaterActDetailKind = "tool" | "condition" | "executor";
+
+function trimmedField(value: unknown): string | undefined {
+  const trimmed = typeof value === "string" ? value.trim() : undefined;
+  return trimmed === undefined || trimmed === "" ? undefined : trimmed;
+}
+
 /**
- * Theater mono detail line: flat tool/condition first, else agent executor.
+ * Resolves which field carries the Theater detail line: flat tool or condition first, else the
+ * Agent executor. `resolveTheaterActDetail` reads the value through this one precedence.
+ */
+export function resolveTheaterActDetailKind(
+  data: WorkflowNodeData,
+): TheaterActDetailKind | undefined {
+  if (trimmedField(data.tool) !== undefined) return "tool";
+  if (trimmedField(data.condition) !== undefined) return "condition";
+  if (data.agentConfig != null) return "executor";
+  return undefined;
+}
+
+/**
+ * Theater detail value: flat tool/condition first, else agent executor.
  * Keeps the stage glance to one quiet line.
  */
 export function resolveTheaterActDetail(
   data: WorkflowNodeData,
   agents: readonly AgentEntry[],
+  effective?: WorkflowAgentConfig["executor"],
 ): string | undefined {
-  for (const candidate of [data.tool, data.condition]) {
-    const trimmed =
-      typeof candidate === "string" ? candidate.trim() : undefined;
-    if (trimmed !== undefined && trimmed !== "") {
-      return trimmed;
-    }
-  }
-  if (data.agentConfig != null) {
-    return formatAgentExecutorLabel(data.agentConfig.executor, agents);
+  const kind = resolveTheaterActDetailKind(data);
+  if (kind === "tool") return trimmedField(data.tool);
+  if (kind === "condition") return trimmedField(data.condition);
+  if (kind === "executor" && data.agentConfig != null) {
+    return formatAgentExecutorLabel(
+      effective ?? data.agentConfig.executor,
+      agents,
+    );
   }
   return undefined;
 }

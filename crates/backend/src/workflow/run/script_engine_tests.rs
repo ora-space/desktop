@@ -658,6 +658,8 @@ fn real_executor_run_cancel_stops_script_tree_does_not_report_failure_and_fences
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run")
@@ -759,6 +761,8 @@ fn real_executor_run_cancel_stops_script_tree_does_not_report_failure_and_fences
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run2")
@@ -949,6 +953,8 @@ fn real_executor_loop_exit_cancels_sibling_script_attempt_promptly() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create loop run")
@@ -1064,6 +1070,8 @@ fn real_executor_debug_commit_stops_running_script_and_keeps_fence_on_unconfirme
                 snapshot_id: None,
                 kickoff_input: Some("v1".to_string()),
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run")
@@ -1147,6 +1155,8 @@ fn real_executor_debug_commit_stops_running_script_and_keeps_fence_on_unconfirme
                 snapshot_id: None,
                 kickoff_input: Some("v1".to_string()),
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run2")
@@ -1507,6 +1517,8 @@ fn precheck_blocks_non_local_script_workflow_and_allows_missing_workspace_file_h
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run")
@@ -1554,6 +1566,8 @@ fn precheck_blocks_non_local_script_workflow_and_allows_missing_workspace_file_h
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run2")
@@ -1880,6 +1894,8 @@ fn real_executor_unconfirmed_stop_fails_with_script_stop_unconfirmed_and_never_a
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run")
@@ -2052,6 +2068,8 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
                 snapshot_id: None,
                 kickoff_input: Some("v1".to_string()),
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run")
@@ -2322,6 +2340,8 @@ fn debug_commit_checks_cancel_fence_inside_run_gate() {
                 snapshot_id: None,
                 kickoff_input: Some("v1".to_string()),
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create")
@@ -2512,6 +2532,8 @@ fn real_executor_loop_exit_fails_when_sibling_script_stop_is_unconfirmed() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create loop run")
@@ -2664,6 +2686,8 @@ async function main() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()

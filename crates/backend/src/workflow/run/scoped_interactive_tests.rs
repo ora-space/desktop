@@ -1042,6 +1042,8 @@ async fn foreach_failed_item_last_interactive_turn_and_restore_advance_next_item
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()

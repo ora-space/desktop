@@ -216,6 +216,14 @@ impl WorkflowRunInvalidations {
 }
 
 impl WorkflowRunInvalidationPublisher for WorkflowRunInvalidations {
+    fn publish_model_switch(&self, run: &WorkflowRunId, agent: &str, model: &str) {
+        self.events.try_publish(AppEvent::WorkflowModelSwitched {
+            run_id: run.to_string(),
+            agent_ref: agent.to_owned(),
+            model_id: model.to_owned(),
+        });
+    }
+
     fn publish_run_invalidated(&self, run_id: &WorkflowRunId) {
         if let Some((admissions, pool)) = &self.admissions {
             admissions.refresh_status(pool, run_id);

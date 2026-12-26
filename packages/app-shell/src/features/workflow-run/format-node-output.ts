@@ -7,3 +7,16 @@ export function formatWorkflowNodeOutput(output: string): string {
     return output;
   }
 }
+
+/**
+ * True when the output is JSON the reader scans as data. The stage keeps such output verbatim
+ * in a monospace block and renders everything else as Markdown prose.
+ */
+export function isStructuredWorkflowNodeOutput(output: string): boolean {
+  try {
+    JSON.parse(output);
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -232,7 +232,7 @@ pub struct NodeFailureDetail {
     /// written before the switch was taken into account mirror the kind alone.
     pub injects_previous_failure: bool,
     /// Whether this kind of failure is retried automatically when the node's retry policy is on;
-    /// mirrors `NodeFailureKind::auto_retry`. The run view uses it to say why an agent with retry
+    /// includes the durable workflow binding and replay guard. The run view uses it to say why an agent with retry
     /// on failed at once. Absent on rows written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_retryable: Option<bool>,
@@ -243,6 +243,8 @@ pub struct NodeFailureDetail {
 /// Failure input from the caller: the repository adds `attempt` and `recorded_at`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeFailure {
+    /// The stored attempt chain could not establish safe dispatch. Never enqueue it again.
+    pub replay_blocked: bool,
     /// An explicit user stop must never start another branch.
     pub(super) user_stopped: bool,
     pub kind: NodeFailureKind,
@@ -298,6 +300,7 @@ impl NodeFailure {
     pub fn new(kind: NodeFailureKind, message: impl Into<String>) -> Self {
         Self {
             kind,
+            replay_blocked: false,
             user_stopped: false,
             message: message.into(),
             source_chain: Vec::new(),

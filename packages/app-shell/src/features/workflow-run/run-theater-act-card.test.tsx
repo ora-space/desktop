@@ -409,7 +409,12 @@ describe("RunTheaterActCard conversation", () => {
       await screen.findByText("OpenCode · deepseek/deepseek-v4-flash"),
     ).toBeInTheDocument();
     const instruction = screen.getByRole("group", { name: "指令" });
-    expect(instruction.textContent).toBe(longPrompt);
+    // The stage renders the prompt as Markdown, which normalizes the authored leading and
+    // trailing whitespace; the copy action still hands back the authored text verbatim.
+    expect(instruction.textContent).toContain(
+      "梳理现状、约束、风险与可选路径。",
+    );
+    expect(instruction.textContent).toContain("第二步");
     // A button cannot be selected from, so long text must not sit inside one.
     expect(instruction).toHaveAttribute("data-selectable");
     expect(instruction.closest("button")).toBeNull();
