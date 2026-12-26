@@ -1,6 +1,8 @@
 //! Automatic retry of failed agent attempts through the public workflow commands, the real
 //! session driver, and the fake ACP agent.
 
+mod portable;
+
 use super::workflow_resume::run_case;
 use super::{agent_ref, install_fake_opencode_plugin, main_workspace_id, open_ready_backend};
 use crate::setup::DesktopTestSetup;
