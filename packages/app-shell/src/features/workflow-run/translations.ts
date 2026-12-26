@@ -722,6 +722,19 @@ export const workflowRunTranslations = {
     "workflowRun.resume.localSkillReimportGuidance":
       "重新导入同名本地 Skill「{{name}}」后即可继续本次运行。",
     "workflowRun.runRequiredName": "请填写运行名称。",
+    "workflowRun.modelRoute": "模型选择记录",
+    "workflowRun.modelRequested": "节点偏好",
+    "workflowRun.route.explicit": "沿用指定模型",
+    "workflowRun.route.retry": "沿用上次尝试的模型",
+    "workflowRun.route.code": "使用 CodeAgent 默认模型",
+    "workflowRun.route.personal": "使用个人默认 Agent",
+    "workflowRun.route.available": "使用其他可用 Agent",
+    "workflowRun.route.notReady": "未安装或不可用",
+    "workflowRun.route.startup": "会话启动失败",
+    "workflowRun.route.model": "原模型不可用",
+    "workflowRun.route.unavailable": "没有可用组合",
+    "workflowRun.allowAgentSwitch": "允许工作流切换到其他已启用的 Agent",
+    "workflowRun.modelSwitched": "原模型不可用，已切换到 {{agent}} · {{model}}",
     "workflowRun.injectLastFailure": "节点重跑时把上次失败原因告诉智能体",
     "workflowRun.kickoffInput": "启动输入（可选）",
     "workflowRun.kickoffPlaceholder": "例如：审查当前分支的未提交改动",
@@ -743,7 +756,7 @@ export const workflowRunTranslations = {
       "在工作流里给该节点选择一个智能体后发布新版本",
     "workflowRun.errorKind.workflow_model_not_found": "模型不可用",
     "workflowRun.errorHint.workflow_model_not_found":
-      "智能体当前不提供该模型，检查智能体配置或稍后重试",
+      "暂无可用模型。请检查 Agent 登录状态和可用额度，然后续跑。",
     "workflowRun.errorKind.missing_agent_config": "智能体配置缺失",
     "workflowRun.errorHint.missing_agent_config":
       "检查该智能体是否仍然存在并已配置",
@@ -1658,6 +1671,20 @@ export const workflowRunTranslations = {
     "workflowRun.resume.localSkillReimportGuidance":
       'Re-import the same-named local Skill "{{name}}" to continue this run.',
     "workflowRun.runRequiredName": "Enter a run name.",
+    "workflowRun.modelRoute": "Model selection",
+    "workflowRun.modelRequested": "Requested",
+    "workflowRun.route.explicit": "Used requested model",
+    "workflowRun.route.retry": "Kept the previous binding",
+    "workflowRun.route.code": "Used CodeAgent default",
+    "workflowRun.route.personal": "Used personal default agent",
+    "workflowRun.route.available": "Used another available agent",
+    "workflowRun.route.notReady": "Not installed or unavailable",
+    "workflowRun.route.startup": "Session startup failed",
+    "workflowRun.route.model": "Requested model unavailable",
+    "workflowRun.route.unavailable": "No available combination",
+    "workflowRun.allowAgentSwitch": "Allow switching to other enabled agents",
+    "workflowRun.modelSwitched":
+      "Model unavailable. Switched to {{agent}} · {{model}}",
     "workflowRun.injectLastFailure":
       "Tell the agent why the previous attempt failed when a step runs again",
     "workflowRun.kickoffInput": "Kickoff input (optional)",
@@ -1682,7 +1709,7 @@ export const workflowRunTranslations = {
       "Pick an agent for this node and publish a new version",
     "workflowRun.errorKind.workflow_model_not_found": "Model not available",
     "workflowRun.errorHint.workflow_model_not_found":
-      "The agent does not advertise this model; check the agent config or retry later",
+      "No model available. Check agent sign-in and quota, then resume.",
     "workflowRun.errorKind.missing_agent_config": "Agent configuration missing",
     "workflowRun.errorHint.missing_agent_config":
       "Check that the agent still exists and is configured",

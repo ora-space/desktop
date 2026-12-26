@@ -281,7 +281,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     /// Reports what one agent offers before any session exists.
     ///
     /// Discovery is delegated to the plugin on demand and is never cached by Ora.
-    pub(crate) async fn discover_agent(
+    pub async fn discover_agent(
         &self,
         request: ora_contracts::DiscoverAgentRequest,
     ) -> Result<ora_contracts::DiscoverAgentResponse, RuntimeError> {
@@ -310,7 +310,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ///
     /// The set is whatever this installation actually supervises, not a fixed list: an agent
     /// contributed by a plugin appears here exactly like a built-in one.
-    pub(crate) fn agent_runtime_status(&self) -> ora_contracts::GetAgentRuntimeStatusResponse {
+    pub fn agent_runtime_status(&self) -> ora_contracts::GetAgentRuntimeStatusResponse {
         ora_contracts::GetAgentRuntimeStatusResponse {
             statuses: self
                 .inner

@@ -596,6 +596,7 @@ function AgentConfigurationFields({
   return (
     <>
       <AgentExecutionFields
+        allowAutomatic
         {...{
           config,
           capabilities,

@@ -76,6 +76,22 @@ impl WorkflowRuns {
         let mut incomplete = payload.is_err();
         let skills = SqliteSkillRepository::new(self.pool.clone());
         let mut titles = Vec::new();
+        let bindings = if request.plugin_ids.is_empty() {
+            Vec::new()
+        } else {
+            SqliteWorkflowRunEngineRepository::new(self.pool.clone())
+                .list_node_runs(&context.run.id)
+                .map_err(|source| {
+                    BackendError::internal("failed to read workflow agent bindings", source)
+                })?
+                .into_iter()
+                .filter_map(|row| {
+                    let executor =
+                        ora_application::AgentExecutor::from_attempt(row.payload.as_deref())?;
+                    Some((row.node_id, executor.agent_cli))
+                })
+                .collect()
+        };
         for node in graph
             .execution_scopes()
             .into_iter()
@@ -84,11 +100,15 @@ impl WorkflowRuns {
             let Some(config) = node.agent_config.as_ref() else {
                 continue;
             };
-            let plugin_affected = AgentRef::parse(&config.executor.agent_cli)
-                .is_ok_and(|agent| request.plugin_ids.iter().any(|id| id == agent.as_str()))
-                || config.mcps.iter().any(|binding| {
-                    binding.enabled && request.plugin_ids.contains(&binding.mcp_id.canonical())
-                });
+            let mut bound = bindings.iter().filter(|(id, _)| id == &node.id).peekable();
+            let plugin_affected = if bound.peek().is_some() {
+                bound.any(|(_, agent)| request.plugin_ids.contains(agent))
+            } else {
+                AgentRef::parse(&config.executor.agent_cli)
+                    .is_ok_and(|agent| request.plugin_ids.iter().any(|id| id == agent.as_str()))
+            } || config.mcps.iter().any(|binding| {
+                binding.enabled && request.plugin_ids.contains(&binding.mcp_id.canonical())
+            });
             let mut skill_affected = false;
             if !request.skill_ids.is_empty()
                 && let Ok(payload) = &payload

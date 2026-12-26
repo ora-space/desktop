@@ -102,6 +102,8 @@ fn start_run_graph_with_failure_injection(
     let run = backend
         .workflow_runs()
         .create(CreateWorkflowRunRequest {
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure,
             workspace_id: workspace_id.to_string(),
             workflow_id: workflow.id,

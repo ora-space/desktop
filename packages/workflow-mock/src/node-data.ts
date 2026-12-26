@@ -82,6 +82,7 @@ export interface WorkflowAgentConfig {
   schemaVersion: 3 | 4 | 5 | 6 | 7 | 8 | 9;
   failureBlock?: { criteria: string } | null;
   executor: {
+    onlyAgent?: boolean;
     agentCli: string;
     modelId: string;
   };

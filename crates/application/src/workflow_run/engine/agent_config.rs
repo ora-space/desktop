@@ -111,14 +111,31 @@ impl CompletionFile {
     }
 }
 
-/// The agent CLI and model an `agent` node must run with.
+/// The preferred executor, or the effective binding recorded on a physical attempt.
 ///
 /// `agent_cli` stays a string here; validating it as an agent identity and checking
 /// runtime availability happens in the session driver (phase 4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentExecutor {
     pub agent_cli: String,
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_agent: Option<bool>,
+}
+
+impl AgentExecutor {
+    /// Old attempts lack this field and retain their original graph projection.
+    pub fn from_attempt(payload: Option<&str>) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Binding {
+            effective_executor: AgentExecutor,
+        }
+        serde_json::from_str::<Binding>(payload?)
+            .ok()
+            .map(|value| value.effective_executor)
+    }
 }
 
 /// One skill an agent node requires the runtime prompt to invoke when enabled.
@@ -226,6 +243,8 @@ struct WireAgentExecutor {
     agent_cli: Option<String>,
     #[serde(default)]
     model_id: Option<String>,
+    #[serde(default)]
+    only_agent: Option<bool>,
 }
 
 /// Wire shape of `agentConfig.completion`; unknown subfields are rejected, never dropped.
@@ -385,6 +404,7 @@ impl WireAgentConfig {
         };
         Ok(AgentConfig {
             executor: AgentExecutor {
+                only_agent: self.executor.as_ref().and_then(|value| value.only_agent),
                 agent_cli: self
                     .executor
                     .as_ref()

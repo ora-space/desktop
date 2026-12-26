@@ -34,6 +34,8 @@ fn debug_rerun_previews_probes_and_confirms_both_fail_branch_routes() {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .unwrap()
@@ -538,6 +540,8 @@ fn late_workspace_file_change_is_rejected_without_failure_route_or_allowed_if_co
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap()
@@ -666,6 +670,8 @@ fn run_wave_rejects_unconfirmed_inline_script_before_any_sibling_dispatch() {
                     snapshot_id: None,
                     kickoff_input: None,
                     name: None,
+                    allow_agent_switch: None,
+                    preferred_agent: None,
                     inject_last_failure: None,
                 })
                 .unwrap()

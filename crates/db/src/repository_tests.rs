@@ -594,13 +594,26 @@ fn standalone_session_list_excludes_workflow_node_sessions() {
             .unwrap(),
         StartWorkflowRunResult::Started
     );
+    let executor = ora_application::AgentExecutor {
+        only_agent: None,
+        agent_cli: workflow_session.agent_ref.to_string(),
+        model_id: "active".into(),
+    };
     assert_eq!(
         engine_repository
-            .bind_node_run_session(&node_run_id, &workflow_session.id, 50)
+            .bind_routed_session(&node_run_id, &workflow_session.id, &executor, 50)
             .unwrap(),
         BindWorkflowNodeSessionResult::Bound
     );
 
+    let bound = engine_repository
+        .find_node_run_by_id(&node_run_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ora_application::AgentExecutor::from_attempt(bound.payload.as_deref()),
+        Some(executor)
+    );
     assert_eq!(
         session_repository.list_sessions().unwrap(),
         vec![standalone.clone(), workflow_session.clone()]

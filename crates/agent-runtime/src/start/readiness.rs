@@ -20,7 +20,7 @@ pub(crate) async fn wait_before_provider_request<H: AgentRuntimeHost>(
         let supervisor = connections
             .for_agent(agent_ref)
             .map_err(RuntimeError::before_provider_session)?;
-        let ready = timeout(SESSION_SETUP_TIMEOUT, supervisor.ready());
+        let ready = timeout(SESSION_SETUP_TIMEOUT, supervisor.workflow_ready());
         let readiness = if let Some(cancel) = startup_cancel.as_mut() {
             tokio::select! {
                 biased;

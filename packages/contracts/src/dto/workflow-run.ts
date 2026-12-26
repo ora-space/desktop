@@ -117,6 +117,14 @@ export type CreateWorkflowRunRequest = {
   kickoffInput?: string;
   name?: string;
   /**
+   * False confines the run to each explicit Agent or the runner's personal default.
+   */
+  allowAgentSwitch?: boolean;
+  /**
+   * Local runner preference, never part of a shared workflow definition.
+   */
+  preferredAgent?: string;
+  /**
    * `None` means inject last-failure context (the same as `Some(true)`).
    */
   injectLastFailure?: boolean;

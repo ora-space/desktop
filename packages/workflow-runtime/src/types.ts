@@ -226,6 +226,7 @@ export interface WorkflowAgentConfig {
   schemaVersion: 3 | 4 | 5 | 6 | 7 | 8 | 9;
   failureBlock?: { criteria: string } | null;
   executor: {
+    onlyAgent?: boolean;
     agentCli: string;
     modelId: string;
   };
@@ -684,6 +685,12 @@ export interface WorkflowNodeHandoff {
 }
 
 export interface GraphWorkflowNodeState {
+  executorRoute?: {
+    requested: WorkflowAgentConfig["executor"];
+    reason: string;
+    skipped: { agent: string; reason: string }[];
+  };
+  effectiveExecutor?: WorkflowAgentConfig["executor"];
   taskVerdict?: WorkflowTaskVerdict;
   /** Persisted handoff observation from `payload.handoff`; absent when never settled. */
   handoff?: WorkflowNodeHandoff;

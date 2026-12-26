@@ -274,6 +274,8 @@ impl Fixture {
                 snapshot_id: None,
                 kickoff_input: None,
                 name: None,
+                allow_agent_switch: None,
+                preferred_agent: None,
                 inject_last_failure: None,
             })
             .expect("create run from the published snapshot")
@@ -898,6 +900,69 @@ async fn removed_plugin_skill_does_not_fall_back_to_same_named_local_skill() {
         .expect("restart succeeds once original plugin skill returns");
 }
 
+/// Recovery compares catalog IDs even when the published graph used a portable reference.
+#[tokio::test]
+async fn unavailable_frozen_local_skill_reports_catalog_id_on_restart_and_resume() {
+    for reference in [
+        Some("local:code_review"),
+        Some("code_review"),
+        Some("ns:code_review"),
+        None,
+    ] {
+        let fixture = Fixture::open(SKILL_GRAPH);
+        let local = fixture
+            .backend
+            .skills()
+            .create(ora_contracts::CreateSkillRequest {
+                name: "code_review".into(),
+                description: "Local review".into(),
+                content: Some("Review instructions".into()),
+            })
+            .unwrap()
+            .skill;
+        let skill_ref = reference.unwrap_or(&local.id);
+        fixture.publish_target(&SKILL_GRAPH.replace("code_review", skill_ref));
+        let run_id = fixture.create_run();
+        assert_eq!(fixture.get(&run_id).run.snapshot_id, "snapshot-2");
+        fixture.start_and_settle(&run_id).await;
+        // Leave the catalog row intact so the UI must recognize the same unavailable Skill.
+        std::fs::remove_file(
+            fixture
+                .temporary
+                .path()
+                .join("atoms")
+                .join("skills")
+                .join("code_review")
+                .join("SKILL.md"),
+        )
+        .unwrap();
+        let expected = PublicError::WorkflowSkillNotFound(Box::new(WorkflowSkillNotFoundParams {
+            node_id: "reviewer".into(),
+            node_title: "Code review".into(),
+            skill_id: local.id.clone(),
+            local_skill_name: Some("code_review".into()),
+        }));
+        let restart = fixture
+            .runs
+            .restart(RestartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(restart.public_error(), &expected, "{skill_ref}");
+        let resume = fixture
+            .runs
+            .resume_from_failure(ResumeWorkflowRunRequest {
+                run_id,
+                rollback_confirmation: None,
+                rollback: None,
+                snapshot_id: None,
+                script_confirmation_fingerprint: None,
+            })
+            .unwrap_err();
+        assert_eq!(resume.public_error(), &expected, "{skill_ref}");
+    }
+}
+
 /// A filesystem read failure at a frozen local Skill blocks both recovery paths with its own error.
 #[cfg(any(unix, windows))]
 #[tokio::test]
@@ -1304,6 +1369,8 @@ async fn ambiguous_bare_skill_name_blocks_create_start_and_snapshot_switch() {
             snapshot_id: Some("snapshot-2".to_string()),
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })
         .expect_err("ambiguous bare skill name must block run creation");
@@ -1346,6 +1413,8 @@ async fn ambiguous_bare_skill_name_blocks_create_start_and_snapshot_switch() {
             snapshot_id: Some(fixture.seeded.snapshot_id.to_string()),
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })
         .expect("create pending run on snapshot-1")

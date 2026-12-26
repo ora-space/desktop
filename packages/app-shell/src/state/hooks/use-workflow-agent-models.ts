@@ -1,3 +1,4 @@
+import { useAgentRuntimeStatus } from "./use-agent-runtime-status";
 import { useMemo } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import type { WorkflowAgentModel } from "@ora/workflow-mock";
@@ -19,6 +20,8 @@ export interface WorkflowAgentCliStatus {
 /** Discovered agent × model pairs for workflow node configuration. */
 export interface WorkflowAgentModelsCatalog {
   /** The agents this installation can offer, in the order the picker lists them. */
+  previewBlocked?: boolean;
+  defaultIds?: ReadonlyMap<string, string>;
   agents: AgentEntry[];
   agentModels: WorkflowAgentModel[];
   /** Models grouped by agent, mirroring the two-section picker in chat. */
@@ -42,6 +45,7 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
   const client = useContractsClient();
   const queryClient = useQueryClient();
   const agents = useAvailableAgents();
+  const runtime = useAgentRuntimeStatus();
   const selection = useWorkspaceSelectionStore((state) => state.selection);
   const projectsQuery = useProjects();
   const tasksQuery = useTasks();
@@ -143,7 +147,24 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
     modelQueries.every((query) => query.isError) &&
     agentModels.length === 0;
 
+  const defaultIds = new Map<string, string>();
+  for (const [i, agent] of agents.entries()) {
+    const preferred = modelQueries[i]?.data?.models.find(
+      (m) => m.default && m.id.trim(),
+    );
+    if (preferred) defaultIds.set(agent.agentRef, preferred.id);
+  }
   return {
+    previewBlocked:
+      workspaceId === null ||
+      !runtime.data ||
+      runtime.isError ||
+      runtime.data.some(
+        (entry) =>
+          entry.agentRef === "official/ora-space.codeagent" &&
+          (entry.status === "unavailable" || entry.status === "failing"),
+      ),
+    defaultIds,
     agents,
     agentModels,
     modelsByCli,

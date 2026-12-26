@@ -109,7 +109,11 @@ export function RunTheaterActCard({
   const agentCatalog = useAgentCatalog();
   const kindLabel = createMockWorkflowNodeType(data.kind, locale).label;
   const tone = runStatusTone(state.status);
-  const detail = resolveTheaterActDetail(data, agentCatalog);
+  const detail = resolveTheaterActDetail(
+    data,
+    agentCatalog,
+    state.effectiveExecutor,
+  );
   const instruction = resolveTheaterActInstruction(data);
   const compact = variant === "compact";
   const [uncontrolledConversationOpen, setUncontrolledConversationOpen] =

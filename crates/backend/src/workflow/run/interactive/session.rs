@@ -206,7 +206,9 @@ pub(crate) async fn begin_human_turn(
         } else {
             None
         };
-        let agent_cli = config.executor.agent_cli.clone();
+        let agent_cli = ora_application::AgentExecutor::from_attempt(node_run.payload.as_deref())
+            .unwrap_or_else(|| config.executor.clone())
+            .agent_cli;
         let locale = run_locale(context.run.payload.as_deref());
         // Render the boundary while the frozen graph is at hand: the prompt path must not re-read
         // scheduling state, and the turn must always carry the step it was admitted for.

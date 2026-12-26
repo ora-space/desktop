@@ -1,3 +1,4 @@
+import { useSettingsStore } from "../stores/settings-store";
 import {
   workflowSessionExecutions,
   type WorkflowSessionExecution,
@@ -206,9 +207,15 @@ export function useCreateWorkflowRun() {
       name: string;
       projectId?: string;
       snapshotId?: string;
+      allowAgentSwitch?: boolean;
       injectLastFailure?: boolean;
     }) =>
       client.workflowRun.create({
+        ...(input.allowAgentSwitch === false
+          ? { allowAgentSwitch: false }
+          : {}),
+        preferredAgent:
+          useSettingsStore.getState().settings.agentCli ?? undefined,
         workspaceId: input.workspaceId,
         workflowId: input.workflowId,
         name: input.name,
@@ -1024,6 +1031,10 @@ function projectPersistedNodeState(
       : {}),
     ...(nodeRun.error != null ? { errorMessage: nodeRun.error } : {}),
     ...(errorDetail != null ? { errorDetail } : {}),
+    ...(payload?.executorRoute ? { executorRoute: payload.executorRoute } : {}),
+    ...(payload?.effectiveExecutor
+      ? { effectiveExecutor: payload.effectiveExecutor }
+      : {}),
     ...(aiDiagnosis != null ? { aiDiagnosis } : {}),
     ...(retryWait !== undefined ? { retryWait } : {}),
     ...(autoRetry !== undefined ? { autoRetry } : {}),
@@ -1112,6 +1123,8 @@ function parseNodePayload(payload: string): {
   error_detail?: unknown;
   snapshot_id?: string;
   injected_failure_context?: string;
+  executorRoute?: GraphWorkflowNodeState["executorRoute"];
+  effectiveExecutor?: GraphWorkflowNodeState["effectiveExecutor"];
   ai_diagnosis?: unknown;
   retry_wait?: unknown;
   retry_chain?: string[];
@@ -1137,6 +1150,8 @@ function parseNodePayload(payload: string): {
       error_detail?: unknown;
       snapshot_id?: unknown;
       injected_failure_context?: unknown;
+      executorRoute?: GraphWorkflowNodeState["executorRoute"];
+      effectiveExecutor?: { agentCli?: unknown; modelId?: unknown };
       ai_diagnosis?: unknown;
       retry_wait?: unknown;
       retry_chain?: unknown;
@@ -1180,6 +1195,25 @@ function parseNodePayload(payload: string): {
         : {}),
       ...(typeof value.injected_failure_context === "string"
         ? { injected_failure_context: value.injected_failure_context }
+        : {}),
+      ...(typeof value.executorRoute?.requested?.agentCli === "string" &&
+      typeof value.executorRoute.requested.modelId === "string" &&
+      typeof value.executorRoute.reason === "string" &&
+      Array.isArray(value.executorRoute.skipped) &&
+      value.executorRoute.skipped.every(
+        (item) =>
+          typeof item?.agent === "string" && typeof item.reason === "string",
+      )
+        ? { executorRoute: value.executorRoute }
+        : {}),
+      ...(typeof value.effectiveExecutor?.agentCli === "string" &&
+      typeof value.effectiveExecutor.modelId === "string"
+        ? {
+            effectiveExecutor: {
+              agentCli: value.effectiveExecutor.agentCli,
+              modelId: value.effectiveExecutor.modelId,
+            },
+          }
         : {}),
       ...(value.ai_diagnosis !== undefined
         ? { ai_diagnosis: value.ai_diagnosis }

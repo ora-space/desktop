@@ -46,18 +46,25 @@ pub(crate) struct Parked {
 }
 
 impl WorkflowRunTransitions {
+    /// Notify only for a session that actually won admission.
+    pub(crate) fn model_switched(&self, run: &WorkflowRunId, agent: &str, model: &str) {
+        self.events.publish_model_switch(run, agent, model);
+    }
+
     /// Orders admission with the cancellation and debug transactions that pin bound sessions.
     pub(crate) fn bind_agent_session(
         &self,
         run_id: &WorkflowRunId,
         node_run_id: &WorkflowNodeRunId,
         session_id: &ora_domain::SessionId,
+        executor: &ora_application::AgentExecutor,
         now: i64,
     ) -> Result<ora_application::BindWorkflowNodeSessionResult, RepositoryError> {
         let _gate = self.run_locks.acquire_exclusive(run_id.as_ref());
-        SqliteWorkflowRunEngineRepository::new(self.pool.clone()).bind_node_run_session(
+        SqliteWorkflowRunEngineRepository::new(self.pool.clone()).bind_routed_session(
             node_run_id,
             session_id,
+            executor,
             now,
         )
     }

@@ -93,6 +93,8 @@ pub(super) fn start_interactive_graph(
     let run = backend
         .workflow_runs()
         .create(CreateWorkflowRunRequest {
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
             workspace_id: workspace_id.to_string(),
             workflow_id: workflow.id,

@@ -969,7 +969,7 @@ describe("WorkflowEditor", () => {
     // The unbound node hydrates with the same default executor a new Agent node gets.
     const node = await screen.findByLabelText("Agent节点: 理解改动");
     expect(within(node).getByLabelText("配置参数")).toHaveTextContent(
-      "opencode/big-pickle",
+      "自动 · 跟随运行者",
     );
 
     // Selecting the node opens the inspector on the same default config.
@@ -3433,6 +3433,28 @@ describe("WorkflowEditor", () => {
     expect(screen.getByLabelText("开始节点: 开始")).toBeInTheDocument();
   });
 
+  it("matches plugin nodes locally in the canvas and inspector without saving", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const record = state.workflows[0]!;
+    record.sourcePluginId = "official/ora.example";
+    const original = record.draft.graph.replaceAll("gpt-5", "retired-model");
+    record.draft.graph = original;
+    renderEditor(<WorkflowEditor />, state, undefined, false);
+    const review = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(review.closest(".react-flow__node") ?? review);
+    expect(
+      await screen.findByText(/本机自动匹配.*retired-model/),
+    ).toBeVisible();
+    const button = screen.getByLabelText("Agent 模型");
+    expect(button).not.toHaveTextContent("retired-model");
+    expect(within(review).getByLabelText("配置参数")).toHaveTextContent(
+      button.textContent!,
+    );
+    expect(record.draft.graph).toEqual(original);
+  });
+
   it("edits the existing Agent node through its structured execution contract", async () => {
     const user = userEvent.setup();
     renderEditor();
@@ -3455,13 +3477,13 @@ describe("WorkflowEditor", () => {
     expect(screen.queryByText("使用输出策略")).not.toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(
-        "Big Pickle",
+        "CodeAgentCLI · gpt-5",
       );
     });
     const configuredParameters = within(reviewNode).getByLabelText("配置参数");
     expect(configuredParameters).toHaveTextContent("角色Reviewer");
     expect(configuredParameters).toHaveTextContent(
-      `${AGENT_REF.codeagentcli} · opencode/big-pickle`,
+      `${AGENT_REF.codeagentcli} · gpt-5`,
     );
     expect(configuredParameters).toHaveTextContent(
       "必需 Skillcode-defect-scan",
@@ -3655,7 +3677,7 @@ describe("WorkflowEditor", () => {
     });
   });
 
-  it("uses the backend catalog for a newly added Agent model", async () => {
+  it("keeps new Agent nodes automatic after catalog discovery", async () => {
     const user = userEvent.setup();
     renderEditor();
 
@@ -3669,8 +3691,10 @@ describe("WorkflowEditor", () => {
       await screen.findByLabelText("Agent节点: Agent 1"),
     ).toBeInTheDocument();
     expect(
-      screen.getAllByText(`${AGENT_REF.opencode} · opencode/big-pickle`).length,
-    ).toBeGreaterThan(0);
+      within(screen.getByLabelText("Agent节点: Agent 1")).getByLabelText(
+        "配置参数",
+      ),
+    ).toHaveTextContent("自动 · 跟随运行者");
   });
 
   it("shows an unreadable Skill as read failed in the editor instead of unavailable", async () => {
