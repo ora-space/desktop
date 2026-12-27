@@ -73,6 +73,7 @@ import { useWorkflowEditorStore } from "./workflow-editor-store";
 import { workflowKeys } from "../../state/data/workflows";
 import { AGENT_REF } from "../../test/agent-identity";
 import { pluginKeys } from "../../state/data/plugins";
+import { workspaceKeys } from "../../state/data/workspace";
 import { usePluginMutations } from "../../state/hooks/use-plugin-mutations";
 
 /** State for this test surface; no unrelated domain fixtures are initialized. */
@@ -3874,6 +3875,61 @@ describe("WorkflowEditor", () => {
     state.configOptions = original;
     await refresh();
     await waitFor(() => expect(picker).toHaveTextContent(estimate));
+  });
+
+  it("keeps the automatic model preview pending until installed plugins are known", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    const queryClient = createTestQueryClient();
+    const firstResponse = deferred();
+    let fail = true;
+    renderEditor(
+      undefined,
+      state,
+      (handlers) => {
+        const listInstalled = handlers.listInstalledPlugins!;
+        handlers.listInstalledPlugins = async (request) => {
+          await firstResponse.promise;
+          if (fail) throw new Error("Installed plugins unavailable");
+          return listInstalled(request);
+        };
+      },
+      true,
+      queryClient,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Agent" }));
+    const node = await screen.findByLabelText("Agent节点: Agent 1");
+    await user.click(node.closest(".react-flow__node") ?? node);
+    const picker = screen.getByLabelText("Agent 模型");
+    const summary = within(node).getByLabelText("配置参数");
+    await waitFor(() => {
+      expect(queryClient.getQueryState(workspaceKeys.workspaces)?.status).toBe(
+        "success",
+      );
+      expect(
+        queryClient.getQueryState(agentRuntimeKeys.agentRuntimeStatus)?.status,
+      ).toBe("success");
+      expect(picker).toHaveTextContent("正在匹配模型");
+      expect(summary).toHaveTextContent("正在匹配模型");
+    });
+
+    await act(async () => firstResponse.resolve());
+    await waitFor(() => {
+      expect(picker).toHaveTextContent("运行时确认模型");
+      expect(summary).toHaveTextContent("运行时确认模型");
+    });
+
+    fail = false;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: pluginKeys.installedPlugins,
+      });
+    });
+    await waitFor(() => {
+      expect(picker).toHaveTextContent(/.+ · Big Pickle/);
+      expect(summary).toHaveTextContent(picker.textContent!);
+    });
   });
 
   it("shows an unreadable Skill as read failed in the editor instead of unavailable", async () => {

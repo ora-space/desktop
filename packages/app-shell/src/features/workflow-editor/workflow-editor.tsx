@@ -4021,7 +4021,18 @@ function WorkflowEditorContent({
       <AutomaticModelPreview.Provider
         value={
           capabilitiesOverride === undefined
-            ? automaticModelPreview(agentModelsCatalog, preferredAgent, t)
+            ? automaticModelPreview(
+                {
+                  ...agentModelsCatalog,
+                  isLoading:
+                    agentModelsCatalog.isLoading || pluginsQuery.isPending,
+                  previewBlocked:
+                    agentModelsCatalog.previewBlocked ||
+                    pluginsQuery.isLoadingError,
+                },
+                preferredAgent,
+                t,
+              )
             : undefined
         }
       >
