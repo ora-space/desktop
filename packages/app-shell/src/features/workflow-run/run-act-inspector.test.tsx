@@ -572,6 +572,11 @@ describe("RunActInspector failure detail", () => {
     await appI18n.changeLanguage("zh-CN");
     renderInspector({
       status: "failed",
+      executorRoute: {
+        requested: { agentCli: "official/ora.example", modelId: "m" },
+        reason: "unavailable",
+        skipped: [],
+      },
       errorMessage: "prompt references a missing variable",
       errorDetail: {
         kind: "prompt_template",

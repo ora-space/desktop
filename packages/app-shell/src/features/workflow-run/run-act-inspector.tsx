@@ -858,7 +858,9 @@ function RunActInspectorPanel({
                       {KNOWN_NODE_FAILURE_KINDS.has(state.errorDetail.kind) && (
                         <p>
                           {t(
-                            unavailable
+                            unavailable &&
+                              state.errorDetail.kind ===
+                                "workflow_model_not_found"
                               ? "workflowRun.route.recover"
                               : injectionSwitchedOff &&
                                   HINT_PROMISES_INJECTION_KINDS.has(
@@ -898,9 +900,6 @@ function RunActInspectorPanel({
                           <p>{t("workflowRun.errorNotResumableHint")}</p>
                         )}
                     </RunSelectableText>
-                  )}
-                  {unavailable && !state.errorDetail && (
-                    <p>{t("workflowRun.route.recover")}</p>
                   )}
                   <RunTextBlock
                     label={t("workflowRun.text.error")}
