@@ -179,7 +179,7 @@ describe("WorkflowInspector layout", () => {
       data: { agentConfig: { executor: { onlyAgent: true } } },
     });
     await user.click(screen.getByLabelText("Agent 模型"));
-    await user.click(await screen.findByText("自动 · 跟随运行者"));
+    await user.click(await screen.findByText("自动选择模型"));
     expect(updates.at(-1)).toMatchObject({
       data: {
         agentConfig: { executor: { agentCli: "@auto", modelId: "@auto" } },

@@ -3,6 +3,8 @@ import { StageProvider } from "./workflow-stage-navigation";
 import { StageEditContext } from "./workflow-stage-context";
 import { readStages, copyStages, type StageLayout } from "./workflow-stages";
 import {
+  AutomaticModelPreview,
+  automaticModelPreview,
   LocalModelPreview,
   localModelPreview,
   noPreview,
@@ -4016,9 +4018,17 @@ function WorkflowEditorContent({
           : noPreview
       }
     >
-      <SummaryCatalog.Provider value={capabilities}>
-        {editor}
-      </SummaryCatalog.Provider>
+      <AutomaticModelPreview.Provider
+        value={
+          capabilitiesOverride === undefined
+            ? automaticModelPreview(agentModelsCatalog, preferredAgent, t)
+            : undefined
+        }
+      >
+        <SummaryCatalog.Provider value={capabilities}>
+          {editor}
+        </SummaryCatalog.Provider>
+      </AutomaticModelPreview.Provider>
     </LocalModelPreview.Provider>
   );
 }

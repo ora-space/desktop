@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { localModelPreview } from "./local-model-preview";
+import {
+  automaticModelPreview,
+  localModelPreview,
+} from "./local-model-preview";
 import { automaticExecutor } from "../../state/data/workflow-executor";
 import type { WorkflowAgentModelsCatalog } from "../../state/hooks/use-workflow-agent-models";
 
@@ -28,6 +31,43 @@ function catalog(...ids: string[]): WorkflowAgentModelsCatalog {
     refetch: () => {},
   };
 }
+describe("automatic model display", () => {
+  const label = (local: WorkflowAgentModelsCatalog) => {
+    const match = automaticModelPreview(local, "personal", (key) => key);
+    return typeof match === "string" ? match : match.label;
+  };
+
+  it("refreshes the estimate without changing the automatic binding", () => {
+    const local = catalog("a", "personal", code);
+    expect(label(local)).toBe(code + " · preferred");
+    local.modelsByCli.get(code)?.splice(0);
+    expect(label(local)).toBe("personal · preferred");
+    local.defaultIds = new Map([["personal", "first"]]);
+    expect(label(local)).toBe("personal · first");
+    expect(label(catalog("a"))).toBe("a · preferred");
+    expect(automaticExecutor).toEqual({ agentCli: "@auto", modelId: "@auto" });
+  });
+
+  it("distinguishes pending, uncertain and empty catalogs", () => {
+    const local = catalog(code, "personal");
+    expect(label({ ...local, isLoading: true })).toBe(
+      "settings.workflow.autoModelLoading",
+    );
+    expect(label({ ...local, previewBlocked: true })).toBe(
+      "settings.workflow.autoModelUnknown",
+    );
+    expect(label({ ...catalog(), isError: true })).toBe(
+      "settings.workflow.autoModelEmpty",
+    );
+    local.cliStatus = {
+      ...local.cliStatus,
+      [code]: { isError: true, isLoading: false },
+    };
+    expect(label(local)).toBe("settings.workflow.autoModelUnknown");
+    expect(label(catalog())).toBe("settings.workflow.autoModelEmpty");
+  });
+});
+
 describe("marketplace workflow local preview", () => {
   it("keeps priority stable across removal, empty catalogs, default changes and registration order", () => {
     const ids = [code, "personal", "a", "z"];

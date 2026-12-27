@@ -1,6 +1,10 @@
 import { useContext } from "react";
 import { SummaryCatalog } from "./summary-catalog";
-import { useLocalModelPreview, type Preview } from "../local-model-preview";
+import {
+  AutomaticModelPreview,
+  useLocalModelPreview,
+  type Preview,
+} from "../local-model-preview";
 import { followsRunner } from "../../../state/data/workflow-executor";
 import { workflowSkillNameAndSource } from "../workflow-skill-reference";
 import { useTranslation } from "react-i18next";
@@ -40,8 +44,10 @@ export function WorkflowNodeParameterSummary({
     i18n.resolvedLanguage === "en-US" ? ("en-US" as const) : ("zh-CN" as const);
   const labels = createWorkflowSummaryLabels(locale);
   const preview = useLocalModelPreview();
+  const estimate = useContext(AutomaticModelPreview);
   const parameters = configuredParameters(
     preview,
+    typeof estimate === "string" ? estimate : estimate?.label,
     data,
     t,
     catalog,
@@ -98,6 +104,7 @@ export function WorkflowNodeParameterSummary({
 /** Extracts only populated execution fields so cards summarize the saved configuration compactly. */
 function configuredParameters(
   preview: Preview,
+  automaticLabel: string | undefined,
   data: WorkflowNodeData,
   t: (key: string, options?: Record<string, unknown>) => string,
   catalog: React.ContextType<typeof SummaryCatalog>,
@@ -164,8 +171,13 @@ function configuredParameters(
             label:
               preview(config.executor)?.label ??
               (followsRunner(config.executor)
-                ? t("settings.workflow.automaticModel")
-                : `${config.executor.agentCli || "—"} · ${config.executor.modelId || "—"}`),
+                ? (automaticLabel ?? t("settings.workflow.autoModelUnknown"))
+                : (catalog?.agentModels?.find(
+                    (model) =>
+                      model.agentCli === config.executor.agentCli &&
+                      model.modelId === config.executor.modelId,
+                  )?.label ??
+                  `${config.executor.agentCli || "—"} · ${config.executor.modelId || "—"}`)),
           },
         ],
       },

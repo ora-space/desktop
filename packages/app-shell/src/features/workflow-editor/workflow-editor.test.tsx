@@ -1,4 +1,5 @@
 import { select } from "d3-selection";
+import { agentRuntimeKeys } from "../../state/data/agent-runtime";
 import type { Skill } from "@ora/contracts";
 import {
   act,
@@ -969,8 +970,10 @@ describe("WorkflowEditor", () => {
 
     // The unbound node hydrates with the same default executor a new Agent node gets.
     const node = await screen.findByLabelText("Agent节点: 理解改动");
-    expect(within(node).getByLabelText("配置参数")).toHaveTextContent(
-      "自动 · 跟随运行者",
+    await waitFor(() =>
+      expect(within(node).getByLabelText("配置参数")).toHaveTextContent(
+        /.+ · Big Pickle/,
+      ),
     );
 
     // Selecting the node opens the inspector on the same default config.
@@ -3804,7 +3807,16 @@ describe("WorkflowEditor", () => {
 
   it("keeps new Agent nodes automatic after catalog discovery", async () => {
     const user = userEvent.setup();
-    renderEditor();
+    const state = createFixtureState();
+    const queryClient = createTestQueryClient();
+    renderEditor(undefined, state, undefined, true, queryClient);
+    const refresh = async () => {
+      await act(async () => {
+        await queryClient.invalidateQueries({
+          queryKey: agentRuntimeKeys.agentDiscoveries,
+        });
+      });
+    };
 
     const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
     await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
@@ -3812,14 +3824,50 @@ describe("WorkflowEditor", () => {
     await waitFor(() => expect(modelSelect).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "Agent" }));
 
-    expect(
-      await screen.findByLabelText("Agent节点: Agent 1"),
-    ).toBeInTheDocument();
-    expect(
-      within(screen.getByLabelText("Agent节点: Agent 1")).getByLabelText(
-        "配置参数",
-      ),
-    ).toHaveTextContent("自动 · 跟随运行者");
+    const node = await screen.findByLabelText("Agent节点: Agent 1");
+    await user.click(node.closest(".react-flow__node") ?? node);
+    const picker = screen.getByLabelText("Agent 模型");
+    await waitFor(() => expect(picker).toHaveTextContent(/.+ · Big Pickle/));
+    const estimate = picker.textContent!;
+    expect(within(node).getByLabelText("配置参数")).toHaveTextContent(estimate);
+    expect(estimate).not.toContain("自动");
+    const agent = estimate.split(" · ")[0]!;
+    await user.click(picker);
+    await user.click(await screen.findByRole("option", { name: agent }));
+    expect(picker).toHaveTextContent(estimate);
+    await user.click(
+      await screen.findByRole("option", { name: "Small Pickle" }),
+    );
+    await refresh();
+    expect(picker).toHaveTextContent(`${agent} · Small Pickle`);
+    expect(picker).not.toHaveTextContent("自动");
+    await user.click(picker);
+    await user.click(
+      await screen.findByRole("option", { name: "自动选择模型" }),
+    );
+    expect(picker).toHaveTextContent(estimate);
+    expect(within(node).getByLabelText("配置参数")).toHaveTextContent(estimate);
+    const original = state.configOptions;
+    state.configOptions = [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "next",
+        options: [{ value: "next", name: "Next Model" }],
+      },
+    ];
+    await refresh();
+    await waitFor(() =>
+      expect(picker).toHaveTextContent(`${agent} · Next Model`),
+    );
+    expect(within(node).getByLabelText("配置参数")).toHaveTextContent(
+      `${agent} · Next Model`,
+    );
+    state.configOptions = original;
+    await refresh();
+    await waitFor(() => expect(picker).toHaveTextContent(estimate));
   });
 
   it("shows an unreadable Skill as read failed in the editor instead of unavailable", async () => {
