@@ -88,7 +88,14 @@ export function AgentExecutionFields({
   const { t } = useTranslation();
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const offeredAgents = agents ?? [];
-  const preview = useLocalModelPreview()(config.executor);
+  // Keep an explicitly opened empty catalog visible so the user can retry or switch.
+  const [emptySelection, setEmptySelection] = useState<string | null>(null);
+  const localPreview = useLocalModelPreview();
+  const preview =
+    emptySelection === config.executor.agentCli &&
+    !capabilities.agentModels.some((model) => model.agentCli === emptySelection)
+      ? undefined
+      : localPreview(config.executor);
   const automatic = followsRunner(config.executor);
   const estimate = useContext(AutomaticModelPreview);
   const matched =
@@ -135,6 +142,7 @@ export function AgentExecutionFields({
     const models =
       modelsByCli?.get(agentCli) ??
       capabilities.agentModels.filter((model) => model.agentCli === agentCli);
+    setEmptySelection(models.length === 0 ? agentCli : null);
     const kept = models.find(
       (model) =>
         model.modelId ===

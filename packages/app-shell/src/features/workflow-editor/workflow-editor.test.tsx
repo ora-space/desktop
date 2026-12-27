@@ -3507,45 +3507,60 @@ describe("WorkflowEditor", () => {
     expect(screen.getByLabelText("开始节点: 开始")).toBeInTheDocument();
   });
 
-  it("matches plugin nodes locally in the canvas and inspector without saving", async () => {
-    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
-    const user = userEvent.setup();
-    const state = createFixtureState();
-    seedDemoWorkflows(state);
-    const record = state.workflows[0]!;
-    record.sourcePluginId = "official/ora.example";
-    const original = record.draft.graph.replaceAll("gpt-5", "retired-model");
-    record.draft.graph = original;
-    const writes = vi.fn();
-    renderEditor(
-      <WorkflowEditor />,
-      state,
-      (handlers) => {
-        const update = handlers.updateDraft!;
-        handlers.updateDraft = async (request) => {
-          writes(request);
-          return update(request);
-        };
-      },
-      false,
-    );
-    const review = await screen.findByLabelText("Agent节点: 审查 Agent");
-    await user.click(review.closest(".react-flow__node") ?? review);
-    expect(
-      await screen.findByText(/本机自动匹配.*retired-model/),
-    ).toBeVisible();
-    const button = screen.getByLabelText("Agent 模型");
-    expect(button).not.toHaveTextContent("retired-model");
-    expect(within(review).getByLabelText("配置参数")).toHaveTextContent(
-      button.textContent!,
-    );
-    expect(record.draft.graph).toEqual(original);
-    await act(async () => {
-      await expect(leaveWorkflowEditor()).resolves.toBe(true);
-    });
-    expect(writes).not.toHaveBeenCalled();
-    expect(record.draft.graph).toEqual(original);
-  });
+  it.each([null, "official/ora.example"])(
+    "previews retired models without changing the executor (source %s)",
+    async (source) => {
+      useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      seedDemoWorkflows(state);
+      const record = state.workflows[0]!;
+      record.sourcePluginId = source;
+      const original = record.draft.graph.replaceAll("gpt-5", "retired-model");
+      record.draft.graph = original;
+      const writes = vi.fn();
+      renderEditor(
+        <WorkflowEditor />,
+        state,
+        (handlers) => {
+          const update = handlers.updateDraft!;
+          handlers.updateDraft = async (request) => {
+            writes(request);
+            return update(request);
+          };
+        },
+        false,
+      );
+      const review = await screen.findByLabelText("Agent节点: 审查 Agent");
+      await user.click(review.closest(".react-flow__node") ?? review);
+      expect(
+        await screen.findByText(/本机自动匹配.*retired-model/),
+      ).toBeVisible();
+      const button = screen.getByLabelText("Agent 模型");
+      expect(button).not.toHaveTextContent("retired-model");
+      expect(within(review).getByLabelText("配置参数")).toHaveTextContent(
+        button.textContent!,
+      );
+      expect(record.draft.graph).toEqual(original);
+      const pane = canvasPaneForPan(screen.getByLabelText("工作流画布"));
+      const point = { button: 1, clientX: 300, clientY: 300 };
+      await act(async () => {
+        pane.dispatchEvent(windowedMouseEvent("mousedown", point));
+        window.dispatchEvent(windowedMouseEvent("mouseup", point));
+      });
+      await act(async () => {
+        await expect(leaveWorkflowEditor()).resolves.toBe(true);
+      });
+      if (source) expect(writes).not.toHaveBeenCalled();
+      const executors = (graph: string) =>
+        parseWorkflowGraph(graph).nodes.map(
+          (node) => node.data.agentConfig?.executor,
+        );
+      expect(executors(state.workflows[0]!.draft.graph)).toEqual(
+        executors(original),
+      );
+    },
+  );
 
   it("saves an edited plugin draft when leaving before autosave", async () => {
     useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
@@ -3612,7 +3627,20 @@ describe("WorkflowEditor", () => {
 
   it("edits the existing Agent node through its structured execution contract", async () => {
     const user = userEvent.setup();
-    renderEditor();
+    const state = createFixtureState();
+    state.agentModelsByCli = {
+      [AGENT_REF.codeagentcli]: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "gpt-5",
+          options: [{ value: "gpt-5", name: "gpt-5" }],
+        },
+      ],
+    };
+    renderEditor(undefined, state);
 
     const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
     expect(within(reviewNode).getByText("review")).toBeInTheDocument();
@@ -3637,9 +3665,7 @@ describe("WorkflowEditor", () => {
     });
     const configuredParameters = within(reviewNode).getByLabelText("配置参数");
     expect(configuredParameters).toHaveTextContent("角色Reviewer");
-    expect(configuredParameters).toHaveTextContent(
-      `${AGENT_REF.codeagentcli} · gpt-5`,
-    );
+    expect(configuredParameters).toHaveTextContent("CodeAgentCLI · gpt-5");
     expect(configuredParameters).toHaveTextContent(
       "必需 Skillcode-defect-scan",
     );
@@ -3953,6 +3979,20 @@ describe("WorkflowEditor", () => {
       });
     });
     await waitFor(() => {
+      expect(picker).toHaveTextContent(/.+ · Big Pickle/);
+      expect(summary).toHaveTextContent(picker.textContent!);
+    });
+
+    fail = true;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: pluginKeys.installedPlugins,
+      });
+    });
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryState(pluginKeys.installedPlugins)?.status,
+      ).toBe("error");
       expect(picker).toHaveTextContent(/.+ · Big Pickle/);
       expect(summary).toHaveTextContent(picker.textContent!);
     });

@@ -75,7 +75,7 @@ export function localModelPreview(
     if (
       followsRunner(request) ||
       !agent ||
-      !request.modelId ||
+      !request.modelId?.trim() ||
       catalog.isLoading ||
       catalog.previewBlocked
     )

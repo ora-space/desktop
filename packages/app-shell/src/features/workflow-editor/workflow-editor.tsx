@@ -4007,13 +4007,10 @@ function WorkflowEditorContent({
         )}
     </main>
   );
-  const fromPlugin =
-    library.data?.find((entry) => entry.id === workflow?.id)?.sourcePluginId !=
-      null && capabilitiesOverride === undefined;
   return (
     <LocalModelPreview.Provider
       value={
-        fromPlugin
+        capabilitiesOverride === undefined
           ? localModelPreview(agentModelsCatalog, preferredAgent)
           : noPreview
       }

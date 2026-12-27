@@ -110,6 +110,7 @@ describe("marketplace workflow local preview", () => {
     expect(resolve(request)).toBeUndefined();
     expect(resolve({ ...request, agentCli: " other/author " })).toBeUndefined();
     expect(resolve(automaticExecutor)).toBeUndefined();
+    expect(resolve({ ...request, modelId: "   " })).toBeUndefined();
   });
   it("does not confuse a matching label or a different plugin namespace with an installed preference", () => {
     const local = catalog("community/ora-space.codeagent", "personal", code);
