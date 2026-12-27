@@ -2042,6 +2042,65 @@ describe("RunNodeSessionChat", () => {
     expect(load).not.toHaveBeenCalled();
   });
 
+  it("keeps a failed follow-up when an earlier reload scheduled an overflow retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const { chatStore, handlers } = renderDock("awaiting_input", false);
+      const initialError = new Error("历史加载失败");
+      const overflow = new LocalTransportError(
+        "stream_queue_overflow",
+        "overflow",
+      );
+      const sendError = new Error("追问发送失败");
+      const load = vi
+        .spyOn(handlers, "loadSession")
+        .mockReturnValueOnce({
+          [Symbol.asyncIterator]: () => ({
+            next: () => Promise.reject(initialError),
+          }),
+        })
+        .mockReturnValueOnce({
+          [Symbol.asyncIterator]: () => ({
+            next: () => Promise.reject(overflow),
+          }),
+        })
+        .mockImplementation(async function* () {
+          yield { type: "completed" };
+        });
+      vi.spyOn(handlers, "promptSession").mockReturnValue({
+        [Symbol.asyncIterator]: () => ({
+          next: () => Promise.reject(sendError),
+        }),
+      });
+
+      await act(async () => {
+        await expect(
+          chatStore.getState().loadSession(sessionId),
+        ).rejects.toThrow(initialError);
+      });
+      await act(async () => {
+        within(screen.getByRole("alert"))
+          .getByRole("button", { name: "重试" })
+          .click();
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await expect(
+          chatStore
+            .getState()
+            .sendMessage({ oraSessionId: sessionId, text: "请保留这条追问" }),
+        ).rejects.toThrow(sendError);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(500));
+
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("请保留这条追问")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent(sendError.message);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("automatically recovers from transient stream_queue_overflow with bounded retries", async () => {
     let attempts = 0;
     const { chatStore, handlers } = renderDock("awaiting_input", false, []);

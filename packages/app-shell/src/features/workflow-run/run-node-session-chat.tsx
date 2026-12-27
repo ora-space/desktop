@@ -279,7 +279,11 @@ export function RunNodeSessionChat({
             scope.timer = window.setTimeout(
               () => {
                 scope.timer = null;
-                attemptLoad(retries + 1);
+                const current =
+                  chatStore.getState().conversations[targetSessionId];
+                if (current?.errorSource === "load") {
+                  attemptLoad(retries + 1);
+                }
               },
               STREAM_OVERFLOW_RETRY_BASE_MS * 2 ** retries,
             );
