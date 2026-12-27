@@ -166,8 +166,9 @@ no installation id, and the public manifest has no ticket field, so they request
   download, never when it reuses a cached package. The ticket resource sits beside the manifest
   resource: the first configured endpoint without its query, with its last path segment `latest`
   replaced by `tickets` (so `https://ora.example.com/api/v2/desktop-updates/latest?…` asks
-  `…/desktop-updates/tickets`, and a server under a path prefix works the same way). An endpoint whose
-  path does not end in `/latest` fails the ticket step, and with it the check. Desktop posts the
+  `…/desktop-updates/tickets`). Desktop never builds the path itself; the Cloud serves these routes only
+  at the root of its domain. An endpoint whose path does not end in `/latest` fails the ticket step,
+  and with it the check. Desktop posts the
   installation id, version and target. A manual check goes through the same admission. Ticket and
   report requests use the same proxy policy as the manifest request.
 - Such a manifest's package `url` points at the update server, which checks the ticket and redirects
