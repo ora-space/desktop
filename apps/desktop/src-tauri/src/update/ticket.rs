@@ -176,9 +176,9 @@ enum TicketResponse {
 
 /// Places the ticket resource beside the manifest resource: `…/latest?…` becomes `…/tickets`.
 ///
-/// Deriving it from the path rather than the origin keeps a server mounted under a path prefix
-/// working. An endpoint whose path does not end in `/latest` has no ticket resource the client
-/// can name, so the ticket step fails instead of guessing.
+/// Deriving it from the endpoint's path keeps tickets on the server and path the manifest came
+/// from; the client names no path of its own. An endpoint whose path does not end in `/latest` has
+/// no ticket resource the client can name, so the ticket step fails instead of guessing.
 fn tickets_url(endpoint: &Url) -> Result<Url, UpdateError> {
     let mut tickets = endpoint.clone();
     tickets.set_query(None);
