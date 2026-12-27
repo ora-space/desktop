@@ -31,7 +31,7 @@ async fn install(home: &Path, backend: &Backend, executor: &Value) -> Result<Str
         "https://github.com/ora-space/marketplace",
         ora_domain::PluginNamespace::official(),
         "main",
-        &home.join("plugins").join("sources"),
+        home.join("plugins").join("sources"),
     )?;
     let root = checkout.checkout_dir();
     let listing = root.join("registry").join("f").join("fixture.routing");
