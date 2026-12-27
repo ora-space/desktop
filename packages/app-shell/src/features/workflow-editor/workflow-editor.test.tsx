@@ -3833,11 +3833,17 @@ describe("WorkflowEditor", () => {
     expect(estimate).not.toContain("自动");
     const agent = estimate.split(" · ")[0]!;
     await user.click(picker);
-    await user.click(await screen.findByRole("option", { name: agent }));
-    expect(picker).toHaveTextContent(estimate);
-    await user.click(
-      await screen.findByRole("option", { name: "Small Pickle" }),
-    );
+    const autoOption = await screen.findByRole("option", {
+      name: "自动选择模型",
+    });
+    const estimatedOption = screen.getByRole("option", { name: "Big Pickle" });
+    expect(
+      autoOption.querySelector("svg.tabler-icon-check:not(.opacity-0)"),
+    ).toBeInTheDocument();
+    expect(
+      estimatedOption.querySelector("svg.tabler-icon-check:not(.opacity-0)"),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: "Small Pickle" }));
     await refresh();
     expect(picker).toHaveTextContent(`${agent} · Small Pickle`);
     expect(picker).not.toHaveTextContent("自动");

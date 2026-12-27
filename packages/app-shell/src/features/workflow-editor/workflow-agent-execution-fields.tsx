@@ -323,10 +323,11 @@ export function AgentExecutionFields({
                           }}
                         >
                           {name}
-                          {model.modelId ===
-                            (matched?.modelId ?? config.executor.modelId) && (
-                            <IconCheck className="ml-auto size-4 shrink-0" />
-                          )}
+                          {!automatic &&
+                            model.modelId ===
+                              (matched?.modelId ?? config.executor.modelId) && (
+                              <IconCheck className="ml-auto size-4 shrink-0" />
+                            )}
                         </CommandItem>
                       );
                     })
