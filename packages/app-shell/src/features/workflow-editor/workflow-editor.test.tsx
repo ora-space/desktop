@@ -1135,6 +1135,32 @@ describe("WorkflowEditor", () => {
     expect(select(overview).on("wheel.zoom")).toBeUndefined();
   });
 
+  it("releases minimap zoom listeners when deletion leaves only the start node", async () => {
+    const state = createFixtureState();
+    seedDemoWorkflows(state);
+    const draft = state.workflows[0]!.draft;
+    const graph = parseWorkflowGraph(draft.graph);
+    draft.graph = serializeWorkflowGraph({
+      ...graph,
+      nodes: graph.nodes.filter((node) =>
+        ["start", "understand"].includes(node.id),
+      ),
+      edges: graph.edges.filter((edge) => edge.target === "understand"),
+    });
+    const user = userEvent.setup();
+    const { container } = renderEditor(undefined, state, undefined, false);
+    const agent = await screen.findByLabelText("Agent节点: 理解改动");
+    const overview = container.querySelector(".react-flow__minimap-svg")!;
+    await waitFor(() =>
+      expect(select(overview).on("wheel.zoom")).toBeTypeOf("function"),
+    );
+    await user.click(agent.closest(".react-flow__node") ?? agent);
+    await user.click(screen.getByRole("button", { name: "删除理解改动" }));
+    await waitFor(() => expect(overview).not.toBeInTheDocument());
+    expect(select(overview).on("wheel.zoom")).toBeUndefined();
+    expect(screen.getByLabelText("工作流画布")).toBeInTheDocument();
+  });
+
   it("zooms the active canvas from the minimap after switching workflows", async () => {
     const { container } = renderEditor();
     await screen.findByLabelText("工作流画布");

@@ -1,6 +1,7 @@
 import { useStageMap } from "../workflow-stage-context";
 import { stageColor } from "../workflow-stages";
-import { memo } from "react";
+import { memo, useLayoutEffect } from "react";
+import { select } from "d3-selection";
 import { useTranslation } from "react-i18next";
 import { MiniMap, useStore, type Node } from "@xyflow/react";
 import type { WorkflowNodeData } from "@ora/workflow-mock";
@@ -29,7 +30,16 @@ export const WorkflowFlowOverview = memo(function WorkflowFlowOverview({
   const initialized = useStore(
     (state) => flowElement !== null && state.domNode === flowElement,
   );
-  if (nodeCount < 2 || !initialized) {
+  const visible = nodeCount >= 2 && initialized;
+  useLayoutEffect(() => {
+    if (!visible) return;
+    // The minimap can detach before its canvas when the last extra node is removed.
+    const svg = flowElement?.querySelector(".react-flow__minimap-svg");
+    return () => {
+      if (svg) select(svg).on(".zoom", null);
+    };
+  }, [flowElement, visible]);
+  if (!visible) {
     return null;
   }
 

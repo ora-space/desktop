@@ -312,14 +312,12 @@ function WorkflowCanvasInner({
     getViewport,
   } = useReactFlow<WorkflowCanvasNode, Edge>();
   const store = useStoreApi();
+  const gestureStart = useRef<Viewport | null>(null);
   useLayoutEffect(() => {
-    const canvas = canvasRef.current;
+    const pane = canvasRef.current?.querySelector(".react-flow__renderer");
     return () => {
       // React Flow 12.11.2 leaves D3's namespaced DOM listeners attached.
-      // A detached SVG overview can then retain the old canvas in WebView2.
-      canvas
-        ?.querySelectorAll(".react-flow__renderer, .react-flow__minimap-svg")
-        .forEach((element) => select(element).on(".zoom", null));
+      if (pane) select(pane).on(".zoom", null);
     };
   }, []);
   const stages = useStageMap();
@@ -1171,8 +1169,21 @@ function WorkflowCanvasInner({
                     selectionOnDrag={!readOnly && interactionMode === "pointer"}
                     selectNodesOnDrag={false}
                     isValidConnection={isValidConnection}
-                    onMoveEnd={(event) => {
-                      if (event && !readOnly) onViewportEdit?.();
+                    onMoveStart={(_, viewport) => {
+                      gestureStart.current = viewport;
+                    }}
+                    onMoveEnd={(event, viewport) => {
+                      const start = gestureStart.current;
+                      gestureStart.current = null;
+                      if (
+                        event &&
+                        !readOnly &&
+                        (!start ||
+                          start.x !== viewport.x ||
+                          start.y !== viewport.y ||
+                          start.zoom !== viewport.zoom)
+                      )
+                        onViewportEdit?.();
                     }}
                     onNodesChange={handleNodesChange}
                     onEdgesChange={onEdgesChange}
