@@ -342,6 +342,21 @@ mod tests {
         );
     }
 
+    /// A filtered provider must not reappear just because the catalog has no alternatives.
+    #[test]
+    fn failing_explicit_provider_leaves_no_candidate_except_for_managed_admission() {
+        let failing = |id: &str| AgentRuntimeStatus {
+            agent_ref: id.into(),
+            status: AgentStatus::Failing,
+        };
+        assert!(candidates(vec![failing("official/other")], None, "official/other").is_empty());
+        // Managed startup errors must still reach the policy check.
+        assert_eq!(
+            candidates(vec![failing(CODE_AGENT)], None, AUTO),
+            [CODE_AGENT]
+        );
+    }
+
     #[test]
     fn preserves_explicit_then_code_then_personal_then_catalog() {
         let statuses = [

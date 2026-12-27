@@ -267,6 +267,15 @@ async fn dispatch(
         assert_eq!(payload["executorRoute"]["reason"], "unavailable");
         assert_eq!(payload["error_detail"]["kind"], "workflow_model_not_found");
         assert_eq!(payload["error_detail"]["auto_retryable"], false);
+        // The live worker alone cannot rule out an earlier failed startup.
+        assert_eq!(payload["error_detail"]["attempt"], 1);
+        assert!(
+            detail
+                .failed_attempts
+                .as_deref()
+                .unwrap_or_default()
+                .is_empty()
+        );
     }
     Ok(())
 }
