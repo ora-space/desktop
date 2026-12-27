@@ -22,7 +22,8 @@ fn candidates(
         .collect();
     agents.sort();
     agents.sort_by_key(|agent| (agent != CODE_AGENT, Some(agent.as_str()) != preferred));
-    if requested != AUTO && (agents.is_empty() || agents.iter().any(|agent| agent == requested)) {
+    // An empty catalog must not synthesize a startup attempt for an absent provider.
+    if requested != AUTO && agents.iter().any(|agent| agent == requested) {
         agents.insert(0, requested.to_owned());
     }
     agents
@@ -370,7 +371,7 @@ mod tests {
                 vec![CODE_AGENT, "b", "a"]
             );
         }
-        assert_eq!(candidates(Vec::new(), None, "unknown"), vec!["unknown"]);
+        assert!(candidates(Vec::new(), None, "unknown").is_empty());
         assert!(candidates(Vec::new(), None, AUTO).is_empty());
     }
 }
