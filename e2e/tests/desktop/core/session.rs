@@ -13,6 +13,7 @@ mod tests {
     mod workflow_asset_lifecycle;
     mod workflow_debug;
     mod workflow_interactive;
+    mod workflow_marketplace;
     mod workflow_mcp;
     mod workflow_resume;
     mod workflow_retry;

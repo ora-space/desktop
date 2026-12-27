@@ -55,10 +55,10 @@ use ora_plugin_lifecycle::{
 use ora_plugin_manager::{Installer, PluginContribution, PluginManager};
 use ora_plugin_registry::RegistryIndex;
 use ora_utils::http::{ProxyConfig, ReqwestDownloader, S3Config};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::PoisonError;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -172,7 +172,7 @@ pub(crate) struct PluginApi {
     origins: SourceNamespaceOrigins,
     clock: SystemClock,
     /// Test-only transport substitution for production-entry marketplace qualification.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     local_marketplace_releases: Mutex<BTreeMap<String, PathBuf>>,
 }
 
@@ -301,7 +301,7 @@ impl PluginApi {
             mcp_health,
             origins,
             clock,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             local_marketplace_releases: Mutex::new(BTreeMap::new()),
         })
     }
@@ -310,7 +310,7 @@ impl PluginApi {
     ///
     /// Resolution, host selection, digest verification, installation, finalization, and runtime
     /// coordination remain on the production path; only the network transfer is kept offline.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn use_local_marketplace_release(&self, plugin_id: &str, artifact: PathBuf) {
         self.local_marketplace_releases
             .lock()
@@ -319,7 +319,7 @@ impl PluginApi {
     }
 
     /// Returns the local transfer override registered for one marketplace package in tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn local_marketplace_release(&self, plugin_id: &PluginId) -> Option<PathBuf> {
         self.local_marketplace_releases
             .lock()
