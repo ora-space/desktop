@@ -8,6 +8,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(windows)]
+mod update_handle;
+
 /// Classifies the bytes after a history file's last newline so an append starts on a line of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileTail {
@@ -25,9 +28,9 @@ enum FileTail {
 /// session's runtime actor owns it, and that actor serializes every operation on
 /// the session, so a load can never run while a prompt is appending.
 ///
-/// The file handle is opened per append rather than held open. An append is a
-/// handful of syscalls, and on Windows a held handle would block deleting the
-/// session while its actor is still winding down.
+/// Windows can spend most of a tool burst reopening the same file. Keep at most one
+/// handle across consecutive updates, never across a turn boundary. Other platforms
+/// retain the per-append lifecycle.
 pub struct HistoryWriter<C: HistoryClock> {
     path: PathBuf,
     clock: C,
@@ -35,6 +38,8 @@ pub struct HistoryWriter<C: HistoryClock> {
     /// crash. This is a line-boundary-exact cutoff a load can use to replay only what was written
     /// at a given moment, before later appends land.
     durable_bytes: AtomicU64,
+    #[cfg(windows)]
+    update_file: std::sync::Mutex<Option<File>>,
 }
 
 impl<C: HistoryClock> HistoryWriter<C> {
@@ -70,6 +75,8 @@ impl<C: HistoryClock> HistoryWriter<C> {
         Ok(Self {
             path,
             clock,
+            #[cfg(windows)]
+            update_file: std::sync::Mutex::new(None),
             durable_bytes: AtomicU64::new(durable_bytes),
         })
     }
@@ -88,6 +95,8 @@ impl<C: HistoryClock> HistoryWriter<C> {
         Ok(Self {
             path: history_path(root, session_id)?,
             clock,
+            #[cfg(windows)]
+            update_file: std::sync::Mutex::new(None),
             durable_bytes: AtomicU64::new(0),
         })
     }
@@ -130,6 +139,14 @@ impl<C: HistoryClock> HistoryWriter<C> {
             buffer.push(b'\n');
             lines.push(line);
         }
+
+        #[cfg(windows)]
+        let updating = records
+            .iter()
+            .all(|r| matches!(r.record, HistoryRecord::Update { .. }));
+        #[cfg(windows)]
+        let (mut file, tail_inspectable) = self.open_update_file(updating)?;
+        #[cfg(not(windows))]
         let (mut file, tail_inspectable) = self.open_for_append()?;
         let append_error = |source| HistoryError::Append {
             path: self.path.clone(),
@@ -169,7 +186,32 @@ impl<C: HistoryClock> HistoryWriter<C> {
             durable_before_batch + buffer.len() as u64,
             Ordering::Relaxed,
         );
+        #[cfg(windows)]
+        if updating && tail_inspectable {
+            self.update_file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .replace(file);
+        }
         Ok(lines)
+    }
+
+    /// Only the actor writes this file. Discard the handle on a changed path, a
+    /// non-update record or any I/O failure. Never cache the append-only fallback.
+    #[cfg(windows)]
+    fn open_update_file(&self, updating: bool) -> Result<(File, bool), HistoryError> {
+        let cached = self
+            .update_file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(file) = cached
+            && updating
+            && update_handle::still_current(&file, &self.path)
+        {
+            return Ok((file, true));
+        }
+        self.open_for_append()
     }
 
     /// Opens the file for appending, creating its shard directories only if they are missing.
