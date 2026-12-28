@@ -368,3 +368,52 @@ fn an_invalid_answer_does_not_replay_the_task() -> TestResult {
         Ok(())
     })
 }
+
+/// A bound session must not be dispatched again when its agent has no input pipe left.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_bound_first_write_failure_never_redispatches() -> TestResult {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let published = Published::new(
+            &setup,
+            single_agent_graph(json!({
+                "executor": {"agentCli": agent_ref(), "modelId": "anthropic/claude-sonnet-4"},
+                "prompt": "build it",
+                "retry": {"enabled": true, "maxRetries": 2, "initialDelaySeconds": 0}
+            })),
+        )?;
+        let root = &published.package_root;
+        fs::write(root.join("close_input_after_setup"), "1")?;
+        let control = run_to_success(&published).await?;
+        assert!(worker(&control)?.0.session_id.is_some());
+        let sequence = fs::read_to_string(root.join("probe_methods.txt"))?;
+        assert!(
+            sequence.starts_with("session/new\nsession/prompt\n"),
+            "{sequence}"
+        );
+        assert_eq!(prompted_sessions(root).len(), 1);
+        fs::write(root.join("probe_methods.txt"), "")?;
+        fs::write(root.join("acp_calls.txt"), "")?;
+        fs::write(root.join("break_pipe"), "1")?;
+        let id = published.start_run(None)?;
+        let detail = published.settle(&id, WorkflowRunStatus::Failed).await?;
+        let calls = fs::read_to_string(root.join("probe_methods.txt"))?;
+        let (row, payload) = worker(&detail)?;
+        assert_eq!(payload["error_detail"]["attempt"], 1);
+        assert!(matches!(
+            payload["error_detail"]["source_chain"][0].as_str(),
+            Some("agent runtime is unavailable" | "agent connection was lost")
+        ));
+        assert!(row.session_id.is_some());
+        assert_eq!(payload["error_detail"]["kind"], "session");
+        assert_eq!(payload["error_detail"]["auto_retryable"], false);
+        assert!(payload.get("auto_retry").is_none());
+        assert!(payload.get("retry_wait").is_none());
+        assert!(attempts(&detail).is_empty());
+        assert!(prompted_sessions(root).is_empty());
+        assert_eq!(calls.lines().filter(|s| *s == "session/new").count(), 1);
+        assert_eq!(calls.lines().filter(|s| *s == "pipe closed").count(), 1);
+        Ok(())
+    })
+}
