@@ -8,23 +8,27 @@ use super::checklist_confirm::confirm_checklist_blocking;
 use super::checklist_eval::seal_checklist_at_park;
 use super::checklist_store::PendingDeclaration;
 use super::completion::{CompletionApproval, prepare_completion};
+use super::{ChecklistAttempt, settle_ended_workflow_turn};
 use crate::workflow::run::completion_snapshot::{
     AgentSignal, CompletionBlocker, CompletionBlockerKind, CompletionConfirmation, CompletionMeta,
     CompletionPolicy, CompletionSnapshot, ConfirmationBy, TurnKey, TurnOrigin,
     completion_payload_with_meta, parse_completion_snapshot,
 };
 use crate::workflow::run::test_fixture::{
-    bind_and_park, init_git_workspace, locks, run_git, run_test, started_run, write_settled_turn,
+    bind_and_park, end_fixture_turn, init_git_workspace, locks, recording_transitions, run_git,
+    run_test, started_run, write_open_turn, write_settled_turn,
 };
 use crate::workflow::run::worktree::{
     capture_completion_baseline, declared_capture_count, persist_worktree_baseline,
     reset_declared_capture_count, worktree_baseline_path,
 };
 use crate::{Backend, test_backend::backend_paths};
+use agent_client_protocol_schema::v1::StopReason;
 use ora_application::{AdvanceWorkflowRunResult, WorkflowGraph, WorkflowRunEngineRepository};
 use ora_contracts::{
-    CompleteWorkflowNodeRequest, ConfirmAgentCompletion, ConfirmWorkflowNodeChecklistRequest,
-    PublicError, WorkflowNodeCompletionBlockerKind,
+    CancelWorkflowRunRequest, CompleteWorkflowNodeRequest, ConfirmAgentCompletion,
+    ConfirmWorkflowNodeChecklistRequest, PublicError, WorkflowNodeCompletionBlockerKind,
+    WorkflowRunLocale,
 };
 use ora_db::SqliteWorkflowRunEngineRepository;
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId};
@@ -1939,6 +1943,290 @@ fn unreadable_checklist_item_does_not_hide_another_unchanged_item() {
             .any(|warning| warning == "file_check_unavailable")
     );
     assert!(evaluation.declared_digests.is_none());
+}
+
+/// Extracts the rotating checklist attempt token from a rendered host instruction.
+fn attempt_token(instruction: ora_agent_runtime::AttemptInstruction) -> String {
+    let agent_client_protocol_schema::v1::ContentBlock::Text(text) = instruction() else {
+        panic!("expected checklist instruction text");
+    };
+    text.text
+        .split_whitespace()
+        .find_map(|word| {
+            uuid::Uuid::parse_str(
+                word.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-')),
+            )
+            .ok()
+        })
+        .expect("checklist token in instruction")
+        .to_string()
+}
+
+/// Human continuation wiring: the issued token accepts a declaration, the sealed declaration
+/// travels through the ended-turn park, and SQLite reads back the new `current` revision while
+/// the earlier human confirmation is kept as stale history.
+#[test]
+fn human_continuation_declaration_parks_a_new_revision_into_sqlite() {
+    run_test(async {
+        let fixture = fixture_on(CHECKLIST_GRAPH, &[("reports/a.md", "same\n")]);
+        let repository =
+            SqliteWorkflowRunEngineRepository::new(fixture.runs.pool_for_test().clone());
+        seed_current(
+            &fixture,
+            vec![item("reports/a.md", false)],
+            Some("confirmed"),
+        );
+        let previous = repository
+            .find_node_run_by_id(&fixture.node_run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            parse_checklist(previous.payload.as_deref()).state,
+            ChecklistState::Confirmed
+        );
+        assert_eq!(
+            repository
+                .transition_node_run_status(
+                    &fixture.node_run_id,
+                    WorkflowNodeStatus::Pending,
+                    WorkflowNodeStatus::Running,
+                    150,
+                )
+                .unwrap(),
+            AdvanceWorkflowRunResult::Advanced
+        );
+        write_open_turn(&fixture.sessions_root, "session-1", "go", "done");
+        end_fixture_turn(&fixture.sessions_root, "session-1", StopReason::EndTurn);
+        let (transitions, _recording) = recording_transitions(fixture.runs.pool_for_test());
+        let agent_signals = fixture.runs.agent_signals();
+        // A human continuation turn receives a fresh instruction with the sealed state.
+        let attempt = ChecklistAttempt::begin(
+            agent_signals.checklists.clone(),
+            fixture.node_run_id.as_ref(),
+            "attempt-2",
+            WorkflowRunLocale::EnUs,
+            previous.payload.as_deref(),
+        );
+        let token = attempt_token(attempt.instruction());
+        agent_signals
+            .checklists
+            .accept(serde_json::json!({
+                "attemptToken": token,
+                "items": [
+                    {"path": "reports/a.md"},
+                    {"path": "reports/b.md", "description": "revised deliverable"}
+                ]
+            }))
+            .expect("human continuation declaration accepted");
+        let pending = attempt.seal().expect("settled declaration seals");
+
+        settle_ended_workflow_turn(
+            fixture.runs.pool_for_test(),
+            &fixture.sessions_root,
+            &fixture.baselines_root,
+            &transitions,
+            &fixture.node_run_id,
+            None,
+            CompletionPolicy::Agent,
+            false,
+            Some(agent_signals.clone()),
+            Some("attempt-2".to_string()),
+            None,
+            None,
+            None,
+            Some(pending),
+            Some(fixture.workspace.clone()),
+        )
+        .await
+        .expect("ended human turn parks through the production sink");
+
+        let parked = repository
+            .find_node_run_by_id(&fixture.node_run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parked.status, WorkflowNodeStatus::Pending);
+        let view = parse_checklist(parked.payload.as_deref());
+        assert_eq!(view.state, ChecklistState::Unconfirmed);
+        let current = view.valid_current().expect("new revision sealed");
+        assert_eq!(current.revision, 2);
+        assert_eq!(current.attempt_id, "attempt-2");
+        assert_eq!(
+            current.items,
+            vec![
+                item("reports/a.md", false),
+                ChecklistItem {
+                    path: "reports/b.md".to_string(),
+                    must_change: false,
+                    description: Some("revised deliverable".to_string()),
+                }
+            ]
+        );
+        // The earlier confirmation stays stored as stale history and no longer confirms revision 2.
+        let confirmation = view
+            .confirmation
+            .expect("old confirmation kept for display");
+        assert_eq!(confirmation.revision, 1);
+        let observation = view.observation.expect("park observation rewritten");
+        assert_eq!(observation.revision, 2);
+        assert_eq!(
+            agent_signals
+                .checklists
+                .accept(serde_json::json!({
+                    "attemptToken": token,
+                    "items": [{"path": "reports/a.md"}]
+                }))
+                .unwrap_err()
+                .message(),
+            "stale_attempt"
+        );
+    });
+}
+
+/// Cancelling a run revokes the live checklist token with the committed cancellation, so the old
+/// token can no longer declare anything for the cancelled node.
+#[test]
+fn cancelling_the_run_rejects_the_old_checklist_token() {
+    run_test(async {
+        let fixture = fixture_on(CHECKLIST_GRAPH, &[("reports/a.md", "same\n")]);
+        let agent_signals = fixture.runs.agent_signals();
+        // Keep the live attempt handle alive: its own Drop must not be what revokes the token.
+        let attempt = ChecklistAttempt::begin(
+            agent_signals.checklists.clone(),
+            fixture.node_run_id.as_ref(),
+            "attempt-cancel",
+            WorkflowRunLocale::EnUs,
+            None,
+        );
+        let token = attempt_token(attempt.instruction());
+        agent_signals
+            .checklists
+            .accept(serde_json::json!({
+                "attemptToken": token,
+                "items": [{"path": "reports/a.md"}]
+            }))
+            .expect("live token accepts before cancel");
+
+        fixture
+            .runs
+            .cancel(CancelWorkflowRunRequest {
+                run_id: fixture.run_id.to_string(),
+            })
+            .await
+            .expect("run cancels");
+
+        let rejected = agent_signals
+            .checklists
+            .accept(serde_json::json!({
+                "attemptToken": token,
+                "items": [{"path": "reports/a.md"}]
+            }))
+            .expect_err("cancelled run rejects the old checklist token");
+        assert_eq!(rejected.message(), "not_awaiting");
+        drop(attempt);
+    });
+}
+
+/// Non-settled stops (`cancelled` / `max_tokens` / `refusal`) discard the pending declaration and
+/// keep the previously sealed checklist revision and human confirmation untouched.
+#[test]
+fn non_settled_stops_do_not_seal_declarations_or_rewrite_the_checklist() {
+    run_test(async {
+        for (stop, expected_stop_reason) in [
+            (StopReason::Cancelled, "cancelled"),
+            (StopReason::MaxTokens, "max_tokens"),
+            (StopReason::Refusal, "refusal"),
+        ] {
+            let fixture = fixture_on(CHECKLIST_GRAPH, &[("reports/a.md", "same\n")]);
+            let repository =
+                SqliteWorkflowRunEngineRepository::new(fixture.runs.pool_for_test().clone());
+            seed_current(
+                &fixture,
+                vec![item("reports/a.md", false)],
+                Some("confirmed"),
+            );
+            let before = repository
+                .find_node_run_by_id(&fixture.node_run_id)
+                .unwrap()
+                .unwrap();
+            let before_payload: serde_json::Value =
+                serde_json::from_str(before.payload.as_deref().unwrap()).unwrap();
+            assert_eq!(
+                repository
+                    .transition_node_run_status(
+                        &fixture.node_run_id,
+                        WorkflowNodeStatus::Pending,
+                        WorkflowNodeStatus::Running,
+                        150,
+                    )
+                    .unwrap(),
+                AdvanceWorkflowRunResult::Advanced
+            );
+            write_open_turn(&fixture.sessions_root, "session-1", "go", "partial");
+            end_fixture_turn(&fixture.sessions_root, "session-1", stop);
+            let (transitions, _recording) = recording_transitions(fixture.runs.pool_for_test());
+            let agent_signals = fixture.runs.agent_signals();
+            let attempt = ChecklistAttempt::begin(
+                agent_signals.checklists.clone(),
+                fixture.node_run_id.as_ref(),
+                "attempt-2",
+                WorkflowRunLocale::EnUs,
+                before.payload.as_deref(),
+            );
+            let token = attempt_token(attempt.instruction());
+            agent_signals
+                .checklists
+                .accept(serde_json::json!({
+                    "attemptToken": token,
+                    "items": [
+                        {"path": "reports/a.md"},
+                        {"path": "reports/b.md"}
+                    ]
+                }))
+                .expect("declaration accepted before the turn settles");
+            let pending = attempt
+                .seal()
+                .expect("pending declaration taken from memory");
+
+            settle_ended_workflow_turn(
+                fixture.runs.pool_for_test(),
+                &fixture.sessions_root,
+                &fixture.baselines_root,
+                &transitions,
+                &fixture.node_run_id,
+                None,
+                CompletionPolicy::Agent,
+                false,
+                Some(agent_signals),
+                Some("attempt-2".to_string()),
+                None,
+                None,
+                None,
+                Some(pending),
+                Some(fixture.workspace.clone()),
+            )
+            .await
+            .expect("ended turn parks");
+
+            let parked = repository
+                .find_node_run_by_id(&fixture.node_run_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(parked.status, WorkflowNodeStatus::Pending);
+            let after: serde_json::Value =
+                serde_json::from_str(parked.payload.as_deref().unwrap()).unwrap();
+            assert_eq!(
+                after["deliverableChecklist"], before_payload["deliverableChecklist"],
+                "a {expected_stop_reason} stop must not rewrite the sealed checklist"
+            );
+            let view = parse_checklist(parked.payload.as_deref());
+            assert_eq!(view.state, ChecklistState::Confirmed);
+            assert_eq!(view.valid_current().unwrap().revision, 1);
+            assert_eq!(
+                after["completion"]["stopReason"],
+                serde_json::json!(expected_stop_reason)
+            );
+        }
+    });
 }
 
 /// An incomplete checklist binding is written as null and always expires a parked passed verdict.

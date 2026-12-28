@@ -4,7 +4,7 @@
 //! independently reviewable; it owns prompt assembly, host instruction issuance, streaming and the
 //! attempt's handoff/file-change observation.
 
-use super::attempt_instructions::{begin_checklist_attempt, checklist_host_capability};
+use super::attempt_instructions::{checklist_host_capability, open_checklist_attempt_instruction};
 use super::first_turn_park::{FirstTurnPark, park_first_interactive_turn};
 use super::payload::parse_workflow_run_payload;
 use super::*;
@@ -297,7 +297,7 @@ pub(super) async fn drive_agent_node(
             );
         }
         if let Some(turn) = completion_attempt.as_ref()
-            && let Some(handle) = begin_checklist_attempt(
+            && let Some((handle, instruction)) = open_checklist_attempt_instruction(
                 config,
                 agent_signals,
                 node_run_id.as_ref(),
@@ -306,7 +306,7 @@ pub(super) async fn drive_agent_node(
                 existing_payload.as_deref(),
             )
         {
-            instructions.push(handle.instruction());
+            instructions.push(instruction);
             checklist_attempt = Some(handle);
         }
         if let Some(supported) = http_mcp_supported {

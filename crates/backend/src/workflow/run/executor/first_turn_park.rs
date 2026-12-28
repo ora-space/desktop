@@ -208,21 +208,138 @@ mod tests {
         CompletionBlockerKind, FILE_CHECK_UNAVAILABLE, parse_completion_snapshot,
     };
     use crate::workflow::run::test_fixture::{
-        attention_transitions, bootstrap, recording_transitions, run_test, started_run,
-        write_settled_turn,
+        attention_transitions, bootstrap, init_git_workspace, recording_transitions, run_test,
+        started_run, write_settled_turn,
     };
-    use ora_application::{GetWorkflowRunHandler, WorkflowGraph};
+    use agent_client_protocol_schema::v1::ContentBlock;
+    use ora_application::{GetWorkflowRunHandler, WorkflowGraph, WorkflowRunEngineRepository};
     use ora_contracts::{AttentionFact, AttentionKind, AttentionTarget};
-    use ora_contracts::{GetWorkflowRunRequest, WorkflowNodeStatus as ContractNodeStatus};
-    use ora_db::SqliteWorkflowRunRepository;
+    use ora_contracts::{
+        GetWorkflowRunRequest, WorkflowNodeStatus as ContractNodeStatus, WorkflowRunLocale,
+    };
+    use ora_db::{SqliteWorkflowRunEngineRepository, SqliteWorkflowRunRepository};
     use ora_domain::{SessionId, WorkflowNodeStatus};
     use pretty_assertions::assert_eq;
+    use serde_json::json;
     use std::sync::Arc;
 
     const FIRST_TURN_GRAPH: &str = r#"{"nodes":[
         {"id":"start","data":{"kind":"start"}},
         {"id":"agent","data":{"kind":"agent","agentConfig":{"retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0},"executor":{"agentCli":"open_code","modelId":"m"},"prompt":"do","interactive":true,"schemaVersion":4,"completion":{"files":[{"path":"reports/keep.md","mustChange":true}]}}}}
     ],"edges":[{"source":"start","target":"agent"}]}"#;
+
+    /// First-turn wiring: the issued attempt token accepts a declaration, the sealed declaration
+    /// goes through the production first-turn park, and SQLite reads back `current` revision 1.
+    #[test]
+    fn first_turn_park_seals_the_declared_checklist_into_sqlite() {
+        run_test(async {
+            let (temp, pool) = bootstrap();
+            let (run_id, node_runs) = started_run(&temp, &pool, FIRST_TURN_GRAPH);
+            let agent = node_runs
+                .iter()
+                .find(|node| node.node_id == "agent")
+                .expect("agent node");
+            let sessions_root = temp.path().join("sessions");
+            write_settled_turn(&sessions_root, "session-1", "go", "done");
+            let workspace = init_git_workspace(&temp);
+            let (transitions, _recording) = recording_transitions(&pool);
+            let agent_signals = Arc::new(AgentSignalStore::new());
+            let attempt_id = "first-turn".to_string();
+            let attempt = super::super::super::interactive::ChecklistAttempt::begin(
+                agent_signals.checklists.clone(),
+                agent.id.as_ref(),
+                &attempt_id,
+                WorkflowRunLocale::EnUs,
+                None,
+            );
+            let ContentBlock::Text(text) = attempt.instruction()() else {
+                panic!("expected checklist instruction text");
+            };
+            let token = text
+                .text
+                .split_whitespace()
+                .find_map(|word| {
+                    uuid::Uuid::parse_str(
+                        word.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-')),
+                    )
+                    .ok()
+                })
+                .expect("checklist token in first-turn instruction")
+                .to_string();
+            agent_signals
+                .checklists
+                .accept(json!({
+                    "attemptToken": token,
+                    "items": [{"path": "reports/summary.md", "description": "summary"}]
+                }))
+                .expect("first-turn declaration accepted");
+            let pending = attempt
+                .seal()
+                .expect("settled first-turn declaration seals");
+
+            park_first_interactive_turn(
+                transitions,
+                FirstTurnPark {
+                    sessions_root,
+                    run_id: run_id.clone(),
+                    node_run_id: agent.id.clone(),
+                    session_id: SessionId::new("session-1"),
+                    output_contract: None,
+                    completion: Some(AgentCompletion {
+                        files: Vec::new(),
+                        checklist: true,
+                    }),
+                    completion_signal: AgentCompletionSignal::Agent,
+                    agent_signals: agent_signals.clone(),
+                    attempt_id: Some(attempt_id),
+                    auto_accept: false,
+                    baseline_available: true,
+                    baselines_root: temp.path().join("baselines"),
+                    worktree_root: workspace,
+                    existing_payload: None,
+                    checklist: Some(pending),
+                    handoff: None,
+                    verdict: None,
+                    stop_cause: None,
+                },
+            )
+            .await
+            .expect("first turn parks through the production transition sink");
+
+            let parked = SqliteWorkflowRunEngineRepository::new(pool.clone())
+                .find_node_run_by_id(&agent.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(parked.status, WorkflowNodeStatus::Pending);
+            let payload: serde_json::Value =
+                serde_json::from_str(parked.payload.as_deref().unwrap()).unwrap();
+            let checklist = &payload["deliverableChecklist"];
+            assert_eq!(checklist["current"]["revision"], 1);
+            assert_eq!(checklist["current"]["attemptId"], "first-turn");
+            assert_eq!(
+                checklist["current"]["items"],
+                json!([{
+                    "path": "reports/summary.md",
+                    "mustChange": false,
+                    "description": "summary"
+                }])
+            );
+            assert_eq!(checklist["observation"]["revision"], 1);
+            assert!(checklist["confirmation"].is_null());
+            // Sealing revoked the token: a late declaration from the same token is rejected.
+            assert_eq!(
+                agent_signals
+                    .checklists
+                    .accept(json!({
+                        "attemptToken": token,
+                        "items": [{"path": "reports/summary.md"}]
+                    }))
+                    .unwrap_err()
+                    .message(),
+                "stale_attempt"
+            );
+        });
+    }
 
     /// The opening turn never auto-accepts, so its park announces the waiting node at once, keyed
     /// to the turn that settled (notification ADR D2, D9).
