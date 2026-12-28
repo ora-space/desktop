@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from "react";
 type Position = { limit: number; collapsed: boolean };
 
 export type CatalogNavigation = Position & {
+  query: string;
   change: (patch: Partial<Position>) => void;
 };
 
@@ -24,6 +25,7 @@ export function useCatalogNavigation(query = "") {
     };
     return {
       ...position,
+      query,
       change: (patch: Partial<Position>) => {
         const apply = (groups: ReadonlyMap<string, Position>) =>
           new Map(groups).set(group, {

@@ -1,4 +1,10 @@
-import { startTransition, useRef, useEffect, type ReactNode } from "react";
+import {
+  useState,
+  startTransition,
+  useRef,
+  useEffect,
+  type ReactNode,
+} from "react";
 import type { CatalogNavigation } from "./use-catalog-navigation";
 import { useTranslation } from "react-i18next";
 import { Button, Input } from "@ora/ui";
@@ -35,8 +41,9 @@ export function CatalogSearch({
       )
         return;
       if (
+        document.activeElement !== document.body &&
         element.closest('[role="dialog"]') !==
-        document.activeElement?.closest('[role="dialog"]')
+          document.activeElement?.closest('[role="dialog"]')
       )
         return;
       event.preventDefault();
@@ -49,7 +56,7 @@ export function CatalogSearch({
   return (
     <div
       className={
-        wide ? "relative min-w-0 grow basis-64" : "relative min-w-0 flex-1"
+        wide ? "relative min-w-0 grow basis-48" : "relative min-w-0 flex-1"
       }
     >
       <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -100,6 +107,87 @@ export function CatalogSearch({
 }
 
 const batch = 12;
+const initialRows = 6;
+
+// Single lists keep the same control in the sticky toolbar, including when
+// keyboard focus would otherwise disappear with a "show more" footer.
+export function CatalogToggle({
+  navigation,
+  count,
+}: {
+  navigation: CatalogNavigation;
+  count: number;
+}) {
+  const { t } = useTranslation();
+  if (count <= initialRows) return null;
+  const expanded = navigation.limit > 0;
+  return (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={(event) => {
+        const viewport = event.currentTarget.closest(
+          '[data-slot="scroll-area-viewport"]',
+        );
+        if (expanded && viewport) viewport.scrollTop = 0;
+        navigation.change({ limit: expanded ? 0 : batch });
+      }}
+    >
+      {expanded
+        ? t("settings.catalog.preview", { count: initialRows })
+        : t("settings.catalog.expand", { count })}
+      <IconChevronDown
+        className={expanded ? "size-3.5 rotate-180" : "size-3.5"}
+      />
+    </button>
+  );
+}
+
+// Measure whole batches so varying descriptions and responsive grids need no
+// guessed row height. Keep focused controls mounted during keyboard navigation.
+function CatalogBlock({
+  offset,
+  heights,
+  children,
+}: {
+  offset: number;
+  heights: Map<number, number>;
+  children: () => ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(() => heights.get(offset));
+  useEffect(() => {
+    const element = ref.current;
+    if (!element || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry || !element.isConnected) return;
+        if (entry.isIntersecting) {
+          heights.delete(offset);
+          setHeight(undefined);
+        } else if (
+          !element.contains(document.activeElement) &&
+          entry.boundingClientRect.height > 0
+        ) {
+          heights.set(offset, entry.boundingClientRect.height);
+          setHeight(entry.boundingClientRect.height);
+        }
+      },
+      {
+        root: element.closest('[data-slot="scroll-area-viewport"]'),
+        rootMargin: "640px 0px",
+      },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [offset, heights]);
+  return (
+    <div ref={ref} style={{ height }}>
+      {height === undefined && children()}
+    </div>
+  );
+}
 
 export function Catalog<T>({
   navigation,
@@ -119,18 +207,27 @@ export function Catalog<T>({
   const { t } = useTranslation();
   const { collapsed, change, limit } = navigation;
   const count = items.length;
-  const compact = preview !== undefined && count > preview && limit === 0;
-  const shown = compact ? preview : Math.max(limit, batch);
+  const threshold = hideHeader ? initialRows : preview;
+  const compact = threshold !== undefined && count > threshold && limit === 0;
+  const shown = compact ? threshold : Math.max(limit, batch);
+  const [browseHeights] = useState(() => new Map<number, number>());
+  const [searchHeights] = useState(() => new Map<number, number>());
+  useEffect(() => {
+    if (!navigation.query && (compact || collapsed)) browseHeights.clear();
+    searchHeights.clear();
+  }, [navigation.query, compact, collapsed, browseHeights, searchHeights]);
+  const section = useRef<HTMLElement>(null);
   const sentinel = useRef<HTMLButtonElement>(null);
-  const header = useRef<HTMLDivElement>(null);
+
   // Load ahead inside the settings viewport. The button also works for keyboard
   // navigation and in environments without intersection observation.
   useEffect(() => {
     const target = sentinel.current;
     if (!target || typeof IntersectionObserver === "undefined") return;
+    let active = true;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
+        if (active && entries.some((entry) => entry.isIntersecting)) {
           observer.disconnect();
           startTransition(() => change({ limit: shown + batch }));
         }
@@ -141,32 +238,34 @@ export function Catalog<T>({
       },
     );
     observer.observe(target);
-    return () => observer.disconnect();
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
   }, [change, shown]);
   const Chevron = collapsed ? IconChevronRight : IconChevronDown;
   const fold = (
     patch: Partial<Pick<CatalogNavigation, "collapsed" | "limit">>,
   ) => {
-    const element = header.current;
+    const element = section.current;
     const viewport = element?.closest('[data-slot="scroll-area-viewport"]');
     if (
       viewport &&
       element &&
-      element.parentElement &&
-      element.parentElement.getBoundingClientRect().top <
-        viewport.getBoundingClientRect().top
+      !hideHeader &&
+      element.getBoundingClientRect().top < viewport.getBoundingClientRect().top
     ) {
       viewport.scrollTop +=
-        element.parentElement.getBoundingClientRect().top -
+        element.getBoundingClientRect().top -
         viewport.getBoundingClientRect().top;
     }
+    if (viewport && hideHeader) viewport.scrollTop = 0;
     change(patch);
   };
   return (
-    <section aria-label={label}>
+    <section ref={section} aria-label={label}>
       {!hideHeader && (
         <div
-          ref={header}
           className={
             preview
               ? "sticky top-0 z-10 flex min-h-10 items-center gap-2 bg-popover py-1"
@@ -207,7 +306,28 @@ export function Catalog<T>({
           )}
         </div>
       )}
-      {!collapsed && children(items.slice(0, shown))}
+      {!collapsed &&
+        (compact || count <= batch ? (
+          children(items.slice(0, shown))
+        ) : (
+          <div className="space-y-3">
+            {Array.from(
+              { length: Math.ceil(Math.min(count, shown) / batch) },
+              (_, index) => {
+                const offset = index * batch;
+                return (
+                  <CatalogBlock
+                    key={JSON.stringify([navigation.query, offset])}
+                    offset={offset}
+                    heights={navigation.query ? searchHeights : browseHeights}
+                  >
+                    {() => children(items.slice(offset, offset + batch))}
+                  </CatalogBlock>
+                );
+              },
+            )}
+          </div>
+        ))}
       {!collapsed && !compact && count > shown && (
         <button
           type="button"
@@ -216,6 +336,23 @@ export function Catalog<T>({
           onClick={() => change({ limit: shown + batch })}
         >
           {t("settings.catalog.more")}
+        </button>
+      )}
+      {!collapsed && threshold !== undefined && count > threshold && (
+        <button
+          type="button"
+          aria-expanded={!compact}
+          className="mx-auto mt-2 flex items-center justify-center gap-1 rounded-lg px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() =>
+            compact ? change({ limit: batch }) : fold({ limit: 0 })
+          }
+        >
+          {compact
+            ? t("settings.catalog.remaining", { count: count - threshold })
+            : t("settings.catalog.collapse")}
+          <IconChevronDown
+            className={compact ? "size-3.5" : "size-3.5 rotate-180"}
+          />
         </button>
       )}
     </section>

@@ -2155,6 +2155,9 @@ it.each(["agent", "skill"] as const)(
       });
     });
     await screen.findByText("entry-0");
+    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+    const toggle = screen.getByRole("button", { name: /展开全部|Show all/ });
+    await user.click(toggle);
     expect(screen.getAllByRole("listitem")).toHaveLength(12);
     await user.click(
       screen.getByRole("button", { name: /继续显示|Show more/ }),
@@ -2171,8 +2174,68 @@ it.each(["agent", "skill"] as const)(
     );
     expect(search).toHaveFocus();
     expect(screen.getByText("entry-23")).toBeVisible();
+    const collapse = screen.getByRole("button", { name: /仅看前|Show first/ });
+    await user.click(collapse);
+    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+    expect(collapse).toHaveFocus();
   },
 );
+it("keeps space for offscreen rows and remounts them when scrolling back", async () => {
+  const user = userEvent.setup();
+  const observers = new Map<Element, (visible: boolean) => void>();
+  class Observer {
+    constructor(
+      private notify: (entries: Partial<IntersectionObserverEntry>[]) => void,
+    ) {}
+    observe(element: Element) {
+      observers.set(element, (isIntersecting) =>
+        this.notify([
+          {
+            target: element,
+            isIntersecting,
+            boundingClientRect: new DOMRect(0, 0, 600, 840),
+          },
+        ]),
+      );
+    }
+    disconnect() {}
+  }
+  vi.stubGlobal("IntersectionObserver", Observer);
+  try {
+    const rows = Array.from({ length: 48 }, (_, i) => ({
+      id: String(i),
+      namespace: "local",
+      name: "entry-" + i,
+      description: "Description",
+    }));
+    renderSettings("agent", (handlers) => {
+      handlers.listAgents = async () => ({ agents: rows });
+    });
+    await user.click(
+      await screen.findByRole("button", { name: /还有 42 项|View 42 more/ }),
+    );
+    const more = screen.getByRole("button", { name: /继续显示|Show more/ });
+    await act(async () => {
+      observers.get(more)!(true);
+    });
+    expect(screen.getByText("entry-23")).toBeVisible();
+    const block = [...observers.keys()].find((el) =>
+      el.contains(screen.getByText("entry-0")),
+    )!;
+    act(() => observers.get(block)!(false));
+    expect(block).toHaveStyle({ height: "840px" });
+    expect(screen.queryByText("entry-0")).toBeNull();
+    expect(screen.getByText("entry-23")).toBeVisible();
+    act(() => observers.get(block)!(true));
+    expect(screen.getByText("entry-0")).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: /收起列表|Collapse list/ }),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 it.each(["agent", "skill"] as const)(
   "puts a newly created %s above the previous results",
   async (kind) => {

@@ -2,9 +2,9 @@ import {
   useCatalogNavigation,
   useCatalogScroll,
 } from "./use-catalog-navigation";
-import { Catalog, CatalogSearch } from "./catalog";
+import { Catalog, CatalogSearch, CatalogToggle } from "./catalog";
 import { usePluginOperationConflict } from "../../state/stores/plugin-operation-store";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   AvailablePlugin,
@@ -167,6 +167,7 @@ export function PluginManager({
           value={searchText}
           onChange={(text) => onFilterChange({ kind: "search", text })}
         />
+        <CatalogToggle navigation={navigation()} count={visible.length} />
         <Button
           variant="outline"
           size="sm"
@@ -207,6 +208,7 @@ export function PluginManager({
         </p>
       ) : (
         <Catalog
+          hideHeader
           navigation={navigation()}
           label={t("settings.plugins.installed")}
           items={visible}
@@ -220,9 +222,8 @@ export function PluginManager({
                   onConfigure={onConfigure}
                   onReport={setImportReport}
                   available={availableById?.get(plugin.id)}
-                  packTitles={packsProviding(plugin.id, packs).map((pack) =>
-                    packTitle(pack.packId, availableById),
-                  )}
+                  packs={packs}
+                  availableById={availableById}
                   developerTools={developerTools}
                 />
               ))}
@@ -250,12 +251,13 @@ export function PluginManager({
   );
 }
 
-function InstalledPluginRow({
+const InstalledPluginRow = memo(function InstalledPluginRow({
   plugin,
   onConfigure,
   onReport,
   available,
-  packTitles,
+  packs,
+  availableById,
   developerTools,
 }: {
   plugin: InstalledPlugin;
@@ -263,10 +265,14 @@ function InstalledPluginRow({
   onReport: (report: WorkflowImportReportInput) => void;
   available: AvailablePlugin | undefined;
   /** Titles of the packs that brought this plugin in. */
-  packTitles: string[];
+  packs: readonly PackInstallationStatus[];
+  availableById?: ReadonlyMap<string, AvailablePlugin>;
   developerTools: boolean;
 }) {
   const { t } = useTranslation();
+  const packTitles = packsProviding(plugin.id, packs).map((pack) =>
+    packTitle(pack.packId, availableById),
+  );
   const showContractError = useContractErrorToast();
   const update = useUpdatePlugin(plugin.id);
   const mutations = usePluginMutations(
@@ -701,4 +707,4 @@ function InstalledPluginRow({
       )}
     </>
   );
-}
+});

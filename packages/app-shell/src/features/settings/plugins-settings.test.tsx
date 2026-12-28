@@ -6862,6 +6862,14 @@ it("browses marketplace groups independently and reveals hidden matches", async 
   expect(restored).toHaveAttribute("aria-expanded", "false");
   await user.click(restored);
   expect(screen.getByText("Item 5")).toBeVisible();
+  await user.click(
+    screen.getByRole("button", { name: /收起列表|Collapse list/ }),
+  );
+  expect(screen.queryByText("Item 5")).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: /还有 2 项|View 2 more/ }),
+  );
+  expect(screen.getByText("Item 5")).toBeVisible();
 });
 it("folds large healthy packs and expands the member list on demand", async () => {
   const { client, state } = clientWithPack();
@@ -6893,6 +6901,16 @@ it("searches installed plugins beyond the visible rows", async () => {
   await openManagePlugins(user);
   await screen.findByText("Weather 0");
   expect(screen.queryByText("Weather 37")).toBeNull();
+  await user.keyboard("{Control>}f{/Control}");
+  expect(screen.getByRole("textbox")).toHaveFocus();
+  expect(screen.queryByText("Weather 6")).toBeNull();
+  const toggle = screen.getByRole("button", {
+    name: /展开全部 38|Show all 38/,
+  });
+  await user.click(toggle);
+  expect(screen.getByText("Weather 6")).toBeVisible();
+  await user.click(toggle);
+  expect(screen.queryByText("Weather 6")).toBeNull();
   await user.type(screen.getByRole("textbox"), "weather37");
   expect(await screen.findByText("Weather 37")).toBeVisible();
   expect(screen.queryByRole("combobox")).toBeNull();
@@ -6988,6 +7006,10 @@ it("filters a category directly and searches across categories with the keyboard
   expect(screen.getByText("Maps")).toBeVisible();
   expect(screen.queryByText("Review")).toBeNull();
   await user.keyboard("{Escape}");
+  expect(screen.queryByText("Maps")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: /只看 Skill|Show only Skill/ }),
+  ).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByText("Review")).toBeVisible();
   expect(screen.getByRole("textbox")).toHaveValue("");
 });

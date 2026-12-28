@@ -258,10 +258,12 @@ export function PluginsSettings({
     });
   }, [visiblePlugins]);
 
+  const [searchCategory, setSearchCategory] = useState<string | null>(null);
+  const selected = needle ? searchCategory : category;
   const activeKind =
     groupedPlugins.length >= 3 &&
-    groupedPlugins.some(([kind]) => kind === category)
-      ? category
+    groupedPlugins.some(([kind]) => kind === selected)
+      ? selected
       : null;
   const groups = activeKind
     ? groupedPlugins.filter(([kind]) => kind === activeKind)
@@ -306,6 +308,7 @@ export function PluginsSettings({
         setConfigurationPlugin(null);
         setManaging(false);
         setCategory(null);
+        setSearchCategory(null);
         setQuery(
           dependency.kind === "skill"
             ? workflowSkillInstallQuery(dependency.id)
@@ -593,7 +596,7 @@ export function PluginsSettings({
               label={t("settings.plugins.search")}
               value={query}
               onChange={(value) => {
-                setCategory(null);
+                setSearchCategory(null);
                 setQuery(value);
               }}
             />
@@ -654,7 +657,9 @@ export function PluginsSettings({
                         kind ? t("settings.catalog.filter", { label }) : label
                       }
                       aria-pressed={activeKind === kind}
-                      onClick={() => setCategory(kind)}
+                      onClick={() =>
+                        needle ? setSearchCategory(kind) : setCategory(kind)
+                      }
                       className="rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-foreground aria-pressed:text-background"
                     >
                       {label}
@@ -702,7 +707,7 @@ export function PluginsSettings({
                   navigation={navigation(kind)}
                   label={MARKETPLACE_KIND_LABELS[kind] ?? kind}
                   items={plugins}
-                  preview={activeKind || needle ? undefined : 4}
+                  preview={4}
                 >
                   {(visible) => (
                     <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-3">
