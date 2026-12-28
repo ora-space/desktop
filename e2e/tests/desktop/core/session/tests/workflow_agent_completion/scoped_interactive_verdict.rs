@@ -10,6 +10,37 @@ mod restart;
 const FIRST_REPAIR: &str = "[fake-pass-after-retry] repaired-first";
 const SECOND_REPAIR: &str = "[fake-pass-after-retry] repaired-second";
 
+/// Prepares only the workflow and workspace; the debug WebView starts the run.
+#[test]
+#[ignore = "fixture for the opt-in native WebView smoke test"]
+fn seed_foreach_interactive_verdict_ui() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let root: std::path::PathBuf = std::env::var_os("ORA_FOREACH_UI_ROOT")
+            .ok_or("missing smoke test root")?
+            .into();
+        let setup = DesktopTestSetup::in_shared_root(root)?;
+        let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace = seeded_workspace(&setup, &backend)?;
+        let mut graph = Container::Foreach.graph()?;
+        graph["nodes"][3]["data"]["title"] = json!("Review items");
+        let run_id = prepare_run_graph(&backend, &workspace, graph, None)?;
+        backend.workflow_runs().rename(RenameWorkflowRunRequest {
+            run_id: run_id.clone(),
+            name: "Foreach verdict UI smoke".into(),
+        })?;
+        std::fs::write(
+            setup.root().join("fixture.json"),
+            serde_json::to_vec(&json!({
+                "runId": run_id,
+                "package": package,
+                "fakeAgent": env!("CARGO_BIN_EXE_fake-agent"),
+            }))?,
+        )?;
+        Ok(())
+    })
+}
+
 #[derive(Clone, Copy)]
 enum Container {
     Foreach,

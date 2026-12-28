@@ -349,6 +349,11 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
 fn desktop_home_directory(
     app: &tauri::AppHandle,
 ) -> Result<std::path::PathBuf, DesktopBootstrapError> {
+    // Native smoke tests launch the debug app against a disposable plugin and worktree store.
+    #[cfg(debug_assertions)]
+    if let Some(home_directory) = std::env::var_os("ORA_DESKTOP_TEST_HOME") {
+        return Ok(home_directory.into());
+    }
     let user_home_directory = app
         .path()
         .home_dir()
