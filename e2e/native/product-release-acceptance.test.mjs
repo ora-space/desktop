@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assessRound, validatePlan } from "./product-release-acceptance.mjs";
+import {
+  assessRound,
+  hasRenderedWitness,
+  measureRound,
+  parsePlan,
+  validatePlan,
+} from "./product-release-acceptance.mjs";
 
 const browser = {
   gaps: [16, 50, 51, 200],
@@ -42,12 +48,72 @@ test("requires five rounds with at least 24 fresh runs and fixture expectations 
     runIds: Array.from({ length: 24 }, (_, run) => `${round}-${run}`),
     expectedOutputCount: 513,
     eventShape: "tool_updates",
-    render: { selector: "main p", text: "fixture result" },
+    render: {
+      runId: `${round}-0`,
+      sessionId: `session-${round}`,
+      selector: "[data-turn-response] p",
+      text: `fixture result-${round}`,
+    },
   }));
   assert.doesNotThrow(() => validatePlan({ rounds }));
   assert.throws(() => validatePlan({ rounds: rounds.slice(1) }), /five prepared rounds/);
   assert.throws(() => validatePlan({
     rounds: [...rounds.slice(0, 4), { ...rounds[4], expectedOutputCount: 512 }],
   }), /exceed initial credit/);
-  assert.throws(() => validatePlan({ rounds: [...rounds.slice(0, 4), rounds[0]] }), /fresh runs/);
+  assert.throws(() => validatePlan({
+    rounds: [...rounds.slice(0, 4), {
+      ...rounds[4], runIds: [...rounds[4].runIds.slice(0, -1), rounds[0].runIds[0]],
+    }],
+  }), /fresh runs/);
+  assert.throws(() => validatePlan({
+    rounds: [...rounds.slice(0, 4), {
+      ...rounds[4], render: { ...rounds[4].render, text: rounds[0].render.text },
+    }],
+  }), /distinct output marker/);
+  assert.deepEqual(parsePlan("\uFEFF" + JSON.stringify({ rounds })), { rounds });
+});
+
+test("matching output in an older transcript cannot satisfy the current run", () => {
+  const marker = { textContent: "real marker", getClientRects: () => [{}] };
+  const transcript = (sessionId) => ({
+    getAttribute: () => sessionId,
+    querySelectorAll: () => [marker],
+  });
+  const states = [{ run: { id: "run-1" }, nodes: [{ sessionId: "session-1" }] }];
+  const render = { runId: "run-1", sessionId: "session-1", selector: "p", text: "real marker" };
+  assert.equal(hasRenderedWitness({ querySelectorAll: () => [transcript("old")] }, states, render), false);
+  assert.equal(hasRenderedWitness({ querySelectorAll: () => [transcript("session-1")] }, states, render), true);
+  assert.equal(hasRenderedWitness({ querySelectorAll: () => [transcript("session-1")] },
+    states, { ...render, runId: "other-run" }), false);
+});
+
+test("a failed round retains samples collected before the failure", async () => {
+  const native = { samples: [samples[0]], latest: () => native.samples.at(-1) };
+  const responses = [true, browser];
+  const cdp = { eval: async () => responses.shift() };
+  const attempt = await measureRound(cdp, native, async () => {
+    native.samples.push(...samples.slice(1));
+    throw new Error("workflow timed out");
+  });
+  assert.equal(attempt.passed, false);
+  assert.equal(attempt.valid, false);
+  assert.equal(attempt.error, "Error: workflow timed out");
+  assert.deepEqual(attempt.browser, browser);
+  assert.deepEqual(attempt.samples, samples);
+});
+
+test("CDP cleanup failure preserves the first error and the native samples", async () => {
+  const native = { samples: [samples[0]], latest: () => native.samples.at(-1) };
+  const cdp = { eval: async () => {
+    if (native.samples.length === 1) return true;
+    throw new Error("CDP disconnected");
+  } };
+  const attempt = await measureRound(cdp, native, async () => {
+    native.samples.push(samples[1]);
+    throw new Error("foreground lost");
+  });
+  assert.equal(attempt.valid, false);
+  assert.equal(attempt.error, "Error: foreground lost");
+  assert.equal(attempt.collectionError, "Error: CDP disconnected");
+  assert.equal(attempt.samples.length, 2);
 });

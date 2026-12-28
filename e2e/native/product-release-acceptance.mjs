@@ -46,17 +46,29 @@ export function assessRound(browser, samples) {
 export function validatePlan(plan) {
   assert.equal(plan.rounds.length, ROUND_COUNT, "exactly five prepared rounds required");
   const ids = new Set();
+  const markers = new Set();
   for (const round of plan.rounds) {
     assert.ok(round.runIds.length >= MIN_RUN_COUNT, "at least 24 runs per round");
     assert.ok(round.expectedOutputCount > 512, "each fixture run must exceed initial credit");
     assert.ok(["independent_message_ids", "tool_updates"].includes(round.eventShape));
-    assert.ok(round.render?.selector && round.render?.text, "a rendered result witness is required");
+    const { render } = round;
+    assert.ok(render?.selector && typeof render.text === "string" && render.text.trim() &&
+      typeof render.sessionId === "string" && render.sessionId.length &&
+      round.runIds.includes(render.runId), "a session and run bound rendering witness is required");
+    assert.ok(!markers.has(render.text), "each round must use a distinct output marker");
+    markers.add(render.text);
     for (const id of round.runIds) {
       assert.equal(typeof id, "string");
       assert.ok(id.length && !ids.has(id), "each round must consume fresh runs");
       ids.add(id);
     }
   }
+}
+
+export function parsePlan(source) {
+  const plan = JSON.parse(source.replace(/^\uFEFF/, ""));
+  validatePlan(plan);
+  return plan;
 }
 
 async function eventually(description, check, timeout = 45_000) {
@@ -132,8 +144,11 @@ async function connect(port) {
   return {
     send,
     async eval(fn, ...args) {
+      const encoded = args.map((arg) =>
+        typeof arg === "function" ? `(${arg})` : JSON.stringify(arg)
+      );
       const response = await send("Runtime.evaluate", {
-        expression: `(${fn})(...[${args.map((arg) => JSON.stringify(arg)).join(",")}])`,
+        expression: `(${fn})(${encoded.join(",")})`,
         awaitPromise: true,
         returnByValue: true,
       });
@@ -172,13 +187,64 @@ function startFrames() {
   return new Promise((resolve) => requestAnimationFrame(() => resolve(!lostForeground)));
 }
 
-async function runRound(cdp, native, round) {
-  const sampleStart = native.samples.length - 1;
-  const start = native.latest();
-  assert.ok(start?.foreground && start.webviewProcesses > 0, "Release window must already be foreground");
+export async function measureRound(cdp, native, run) {
+  const sampleStart = Math.max(0, native.samples.length - 1);
   let browser;
+  let error;
+  let collectionError;
   try {
+    const start = native.latest();
+    assert.ok(start?.foreground && start.webviewProcesses > 0, "Release window must already be foreground");
     assert.ok(await cdp.eval(startFrames), "product document is not visible and focused");
+    await run();
+  } catch (reason) {
+    error = String(reason);
+  }
+  try {
+    browser = await cdp.eval(async () => {
+      const finish = window.__oraReleaseBenchFinish;
+      if (!finish) return null;
+      // Keep a final paint when available without losing the samples after a blur.
+      if (document.visibilityState === "visible" && document.hasFocus()) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+      return finish();
+    });
+    if (browser) {
+      await eventually("native sample at end of frame interval", () =>
+        native.latest()?.atMs >= browser.finishedAtMs, 1000);
+    }
+  } catch (reason) {
+    collectionError = String(reason);
+  }
+  const samples = native.samples.slice(sampleStart);
+  if (browser) {
+    while (samples.length > 2 && samples[1].atMs <= browser.startedAtMs) samples.shift();
+    const endIndex = samples.findIndex((sample) => sample.atMs >= browser.finishedAtMs);
+    if (endIndex >= 0) samples.length = endIndex + 1;
+  }
+  const metrics = assessRound(browser ?? { gaps: [], lostForeground: true }, samples);
+  if (error || collectionError) {
+    metrics.valid = false;
+    metrics.passed = false;
+  }
+  return { ...metrics, browser, samples, error, collectionError };
+}
+
+export function hasRenderedWitness(root, states, render) {
+  const state = states.find(({ run }) => run.id === render.runId);
+  if (!state?.nodes.some((node) => node.sessionId === render.sessionId)) return false;
+  const transcripts = root.querySelectorAll("[data-session-transcript]");
+  return [...transcripts].some((transcript) =>
+    transcript.getAttribute("data-session-transcript") === render.sessionId &&
+    [...transcript.querySelectorAll(render.selector)].some((element) =>
+      element.getClientRects().length > 0 && element.textContent.includes(render.text)
+    )
+  );
+}
+
+async function runRound(cdp, native, round) {
+  return measureRound(cdp, native, async () => {
     // Production invocation starts the same prepared workflows used by the product sidebar.
     await cdp.eval((ids) => Promise.all(ids.map((runId) =>
       window.__TAURI_INTERNALS__.invoke("start_workflow_run", { request: { runId } })
@@ -205,34 +271,17 @@ async function runRound(cdp, native, round) {
     }
     await eventually("actual rendered output and terminal workflow states", async () => {
       assert.ok(native.latest()?.foreground, "foreground lost during workflow measurement");
-      return cdp.eval(async ({ runIds, render }) => {
+      return cdp.eval(async ({ runIds, render }, hasWitness) => {
         const states = await Promise.all(runIds.map((runId) =>
           window.__TAURI_INTERNALS__.invoke("get_workflow_run", { request: { runId } })
         ));
         const failures = states.filter((state) => state.run.status === "failed");
         if (failures.length) throw new Error(`${failures.length} fixture workflows failed`);
-        const visible = [...document.querySelectorAll(render.selector)].some((element) =>
-          element.getClientRects().length && element.textContent.includes(render.text)
-        );
-        return visible && states.every((state) => state.run.status === "succeeded");
-      }, round);
+        return states.every((state) => state.run.status === "succeeded") &&
+          hasWitness(document, states, render);
+      }, round, hasRenderedWitness);
     });
-  } finally {
-    browser = await cdp.eval(async () => {
-      // Let the final paint observation include any stall before completion.
-      if (document.visibilityState === "visible" && document.hasFocus()) {
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-      }
-      return window.__oraReleaseBenchFinish();
-    });
-  }
-  await eventually("native sample at end of frame interval", () =>
-    native.latest()?.atMs >= browser.finishedAtMs, 1000);
-  const samples = native.samples.slice(sampleStart);
-  while (samples.length > 2 && samples[1].atMs <= browser.startedAtMs) samples.shift();
-  const endIndex = samples.findIndex((sample) => sample.atMs >= browser.finishedAtMs);
-  samples.length = endIndex + 1;
-  return { ...assessRound(browser, samples), browser, samples };
+  });
 }
 
 async function main() {
@@ -242,8 +291,7 @@ async function main() {
   assert.ok(process.platform === "win32", "Windows Release benchmark only");
   assert.ok(Number.isInteger(pid) && pid > 0);
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
-  const plan = JSON.parse(await readFile(fixturePath, "utf8"));
-  validatePlan(plan);
+  const plan = parsePlan(await readFile(fixturePath, "utf8"));
   const result = {
     baseline: plan.baseline,
     maxAllowedGapMs: MAX_FRAME_GAP_MS,
@@ -259,7 +307,12 @@ async function main() {
     assert.ok(native.latest().foreground, "Release window is not currently foreground; no activation attempted");
     cdp = await connect(port);
     for (const round of plan.rounds) {
-      result.rounds.push(await runRound(cdp, native, round));
+      const attempt = await runRound(cdp, native, round);
+      result.rounds.push(attempt);
+      if (attempt.error || attempt.collectionError) {
+        result.error = attempt.error ?? attempt.collectionError;
+        break;
+      }
     }
   } catch (error) {
     result.error = String(error);
