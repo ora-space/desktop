@@ -111,16 +111,11 @@ export function AgentExecutionFields({
   // group below is still on its way rather than genuinely empty.
   const selectedCliLoading =
     modelsLoading || selectedCliStatus?.isLoading === true;
-  // A node always shows its model name; when the executor is not backed by a
-  // discovered model (e.g. a CLI that failed to report one) the full
-  // `agent · model` pair is shown instead so the agent pick stays legible.
   const selectedModelName =
     preview?.label ??
     (needsChoice
       ? t("settings.workflow.chooseAgentModel")
-      : configuredModel === undefined
-        ? selectedModel.label
-        : workflowModelDisplayName(selectedModel, offeredAgents));
+      : selectedModel.label);
   /**
    * Switches the node onto another agent. Keeps the current model id when that
    * agent offers it; otherwise prefer the declared default before the first model so the

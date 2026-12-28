@@ -1,5 +1,4 @@
 import { select } from "d3-selection";
-import { agentRuntimeKeys } from "../../state/data/agent-runtime";
 import type { Skill } from "@ora/contracts";
 import {
   act,
@@ -74,7 +73,6 @@ import { useWorkflowEditorStore } from "./workflow-editor-store";
 import { workflowKeys } from "../../state/data/workflows";
 import { AGENT_REF } from "../../test/agent-identity";
 import { pluginKeys } from "../../state/data/plugins";
-import { workspaceKeys } from "../../state/data/workspace";
 import { usePluginMutations } from "../../state/hooks/use-plugin-mutations";
 
 /** State for this test surface; no unrelated domain fixtures are initialized. */
@@ -3776,7 +3774,9 @@ describe("WorkflowEditor", () => {
         name: "Big Pickle",
       }),
     );
-    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent("Big Pickle");
+    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(
+      "CodeAgentCLI · Big Pickle",
+    );
 
     await user.click(screen.getByLabelText("角色"));
     const roleSearch = screen.getByLabelText("搜索可用角色");

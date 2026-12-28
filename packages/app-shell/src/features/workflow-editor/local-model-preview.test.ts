@@ -68,8 +68,10 @@ describe("marketplace workflow local preview", () => {
       ?.push({ ...request, label: "Original" });
     expect(resolve(request)).toBeUndefined();
     expect(resolve({ ...request, agentCli: " other/author " })).toBeUndefined();
-    expect(resolve({ ...request, modelId: "@auto" })).toBeUndefined();
-    expect(resolve({ ...request, modelId: "   " })).toBeUndefined();
+    for (const id of ["", "  ", "@auto"]) {
+      expect(resolve({ ...request, agentCli: id })).toBeUndefined();
+      expect(resolve({ ...request, modelId: id })).toBeUndefined();
+    }
   });
   it("does not confuse a matching label or a different plugin namespace with an installed preference", () => {
     const local = catalog("community/ora-space.codeagent", "personal", code);
