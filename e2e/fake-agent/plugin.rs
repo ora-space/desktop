@@ -82,6 +82,7 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
 
     let mut plugin = FakePlugin::default();
+    let mut pending_permission_prompt = None;
     while let Some(message) = read_message(&mut input).await? {
         let Some(method) = message.get("method").and_then(Value::as_str) else {
             continue;
@@ -111,7 +112,30 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             write_message(&mut output, &response).await?;
         } else if method == AGENT_ACP_METHOD && plugin.running {
-            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            let mut params = message.get("params").cloned().unwrap_or(Value::Null);
+            if params["id"] == "restore-permission" && params.get("result").is_some() {
+                params = pending_permission_prompt
+                    .take()
+                    .ok_or("unexpected restore permission response")?;
+                std::fs::write("restore_permission_answered", "")?;
+            } else if let Some((activity, permission)) = restored_turn_activity(&params) {
+                write_message(
+                    &mut output,
+                    &json!({"jsonrpc": JSON_RPC_VERSION, "method": AGENT_ACP_METHOD, "params": activity}),
+                )
+                .await?;
+                if permission {
+                    pending_permission_prompt = Some(params);
+                    continue;
+                }
+                // The test acknowledges the forwarded event before the fake returns the RPC error.
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while !Path::new("restore_activity_seen").exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await?;
+            }
             #[cfg(any(unix, windows))]
             let close_after_new = {
                 let probe = Path::new("close_input_after_setup").exists();
@@ -153,6 +177,36 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+/// Builds the single activity that must reach the host before a stale-session reply.
+fn restored_turn_activity(request: &Value) -> Option<(Value, bool)> {
+    if request["method"] != "session/prompt"
+        || Path::new("restore_activity_seen").exists()
+        || Path::new("restore_permission_answered").exists()
+    {
+        return None;
+    }
+    let session_id = &request["params"]["sessionId"];
+    let prompt = request["params"]["prompt"].to_string();
+    let update = if prompt.contains("[restore-text]") {
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"work began"}})
+    } else if prompt.contains("[restore-tool]") {
+        json!({"sessionUpdate":"tool_call","toolCallId":"restore-probe","title":"work began","kind":"edit","status":"in_progress"})
+    } else if prompt.contains("[restore-permission]") {
+        return Some((
+            json!({"jsonrpc":"2.0","id":"restore-permission","method":"session/request_permission",
+            "params":{"sessionId":session_id,"toolCall":{"toolCallId":"restore-probe"},
+            "options":[{"optionId":"allow-once","name":"Allow","kind":"allow_once"}]}}),
+            true,
+        ));
+    } else {
+        return None;
+    };
+    Some((
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session_id,"update":update}}),
+        false,
+    ))
 }
 
 /// Closes only the fake plugin's input before it flushes the successful ACP setup response.

@@ -573,21 +573,31 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
 /// Failure after load does not authorize a second send of a workflow message.
 #[test]
 fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
-    verify_rejected_rebuild(false, 1)
+    verify_rejected_rebuild(false, 1, "")
 }
 
 #[test]
 fn a_stale_loaded_workflow_with_zero_retry_budget_does_not_rebuild() -> TestResult {
-    verify_rejected_rebuild(true, 0)
+    verify_rejected_rebuild(true, 0, "")
+}
+
+/// Visible output, tool activity and permission traffic independently block replay.
+#[test]
+fn a_stale_loaded_workflow_with_activity_does_not_rebuild() -> TestResult {
+    for activity in ["[restore-text]", "[restore-tool]", "[restore-permission]"] {
+        verify_rejected_rebuild(true, 1, activity)?;
+    }
+    Ok(())
 }
 
 #[test]
 fn a_failed_automatic_rebuild_keeps_the_model_for_the_next_manual_input() -> TestResult {
-    verify_rejected_rebuild(true, 1)
+    verify_rejected_rebuild(true, 1, "")
 }
 
-fn verify_rejected_rebuild(enabled: bool, max_retries: u32) -> TestResult {
-    let automatic = enabled && max_retries > 0;
+/// Verify the provider's original error as well as the replay boundary.
+fn verify_rejected_rebuild(enabled: bool, max_retries: u32, activity: &str) -> TestResult {
+    let attempts_rebuild = enabled && max_retries > 0 && activity.is_empty();
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let package_root: PathBuf =
@@ -616,22 +626,43 @@ fn verify_rejected_rebuild(enabled: bool, max_retries: u32) -> TestResult {
             .sessions()
             .prompt(PromptSessionRequest {
                 session_id: session_id.clone(),
-                prompt: vec![ContentBlock::Text(TextContent::new(if automatic {
-                    "[unknown-once] carry on [reject-rebuild]"
+                prompt: vec![ContentBlock::Text(TextContent::new(if attempts_rebuild {
+                    "[unknown-once] carry on [reject-rebuild]".to_owned()
                 } else {
-                    "[unknown-once] carry on"
+                    format!("[unknown-once] carry on {activity}")
                 }))],
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: Some("openai/gpt-5".to_owned()),
             })
             .await?;
-        let mut failed = false;
-        while let Some(event) = stream.recv().await {
-            failed |= event.is_err();
-        }
+        let errors = tokio::time::timeout(RUN_DEADLINE, async {
+            let mut errors = Vec::new();
+            while let Some(event) = stream.recv().await {
+                match (activity, event) {
+                    (_, Err(error)) => errors.push(format!("{error:?}")),
+                    ("[restore-text]", Ok(PromptSessionEvent::SessionUpdate {
+                        update: SessionUpdate::AgentMessageChunk(_), ..
+                    }))
+                    | ("[restore-tool]", Ok(PromptSessionEvent::SessionUpdate {
+                        update: SessionUpdate::ToolCall(_), ..
+                    })) => std::fs::write(package_root.join("restore_activity_seen"), "")?,
+                    (_, Ok(PromptSessionEvent::Retrying { .. } | PromptSessionEvent::Completed { .. })) => {
+                        panic!("the first loaded prompt should surface the provider error: {activity}");
+                    }
+                    _ => {}
+                }
+            }
+            Ok::<_, std::io::Error>(errors)
+        }).await??;
         drop(stream);
-        assert!(failed);
+        assert_eq!(errors.len(), 1, "{activity}: {errors:?}");
+        assert!(errors[0].contains("unknown session"), "{activity}: {errors:?}");
+        if activity == "[restore-permission]" {
+            assert!(package_root.join("restore_permission_answered").exists());
+        } else if !activity.is_empty() {
+            assert!(package_root.join("restore_activity_seen").exists());
+        }
         wait_for_node(&backend, &run_id, "agent", |node| {
             node.status == WorkflowNodeStatus::Pending
         })
@@ -658,9 +689,10 @@ fn verify_rejected_rebuild(enabled: bool, max_retries: u32) -> TestResult {
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
         assert_eq!(
             calls.matches("session/new").count(),
-            1 + usize::from(automatic)
+            1 + usize::from(attempts_rebuild)
         );
-        assert!(calls.contains("session/load"));
+        assert_eq!(calls.matches("session/load ").count(), 1, "{calls}");
+        assert_eq!(calls.matches("session/prompt ").count(), 2, "{calls}");
         let prompts = std::fs::read_to_string(package_root.join("acp_prompts.jsonl"))?;
         assert_eq!(prompts.matches("[unknown-once]").count(), 1);
         // If the replacement refuses the previous model, do not run the new
@@ -689,7 +721,7 @@ fn verify_rejected_rebuild(enabled: bool, max_retries: u32) -> TestResult {
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
         assert_eq!(
             calls.matches("session/new").count(),
-            3 + usize::from(automatic),
+            3 + usize::from(attempts_rebuild),
             "{calls}"
         );
         assert_eq!(calls.matches("session/load").count(), 1, "{calls}");
