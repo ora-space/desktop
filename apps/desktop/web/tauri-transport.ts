@@ -124,8 +124,9 @@ async function* streamFromChannel<TEvent>(
     );
   const streamCallId = crypto.randomUUID();
   const channel = createChannel<TauriStreamFrame<TEvent>>();
-  // Prompt output and native file watchers are forwarded without a credit window.
+  // Native file watchers forward their own debounced batches without credits.
   const usesCredits =
+    request.operationName === "promptSession" ||
     request.operationName === "loadSession" ||
     request.operationName === "watchAppEvents";
   // Head-pointer queue keeps dequeue amortized O(1) under high-throughput bursts.

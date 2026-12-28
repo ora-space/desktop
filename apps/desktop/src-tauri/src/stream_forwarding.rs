@@ -19,6 +19,9 @@ use serde::Serialize;
 use std::time::Duration;
 use tauri::ipc::Channel;
 
+mod prompt_delivery;
+use prompt_delivery::{DeliveryError, PromptDelivery};
+
 /// Maximum number of ready events coalesced into one IPC batch frame.
 const MAX_BATCH_EVENTS: usize = 64;
 
@@ -88,7 +91,7 @@ impl<Event: Send + 'static> ContractEventSource<Event> for ora_backend::SessionE
 #[derive(Clone, Copy)]
 pub(crate) enum EventFlow {
     Credited,
-    Eager,
+    BufferedPrompt,
 }
 
 /// Forwards ordered data, batch, and terminal frames using the producer's flow policy.
@@ -116,14 +119,63 @@ async fn forward_event_source<Event, Source>(
     Source: ContractEventSource<Event>,
 {
     let cancellation = registration.cancellation().clone();
-    let credits = match flow {
-        EventFlow::Credited => Some(registration.credits()),
-        EventFlow::Eager => None,
+    let credits = registration.credits();
+    let (outcome, cleanup) = match flow {
+        EventFlow::Credited => {
+            let outcome =
+                collect_frames(&mut stream, &cancellation, Some(&credits), &on_event, None).await;
+            (outcome, stream.cancel_and_wait().await)
+        }
+        EventFlow::BufferedPrompt => {
+            let delivery = PromptDelivery::new(on_event.clone(), credits, cancellation.clone());
+            let (produced, delivered) = tokio::join!(
+                async {
+                    let outcome = collect_frames(
+                        &mut stream,
+                        &cancellation,
+                        None,
+                        &on_event,
+                        Some(&delivery),
+                    )
+                    .await;
+                    let cleanup = stream.cancel_and_wait().await;
+                    delivery.finish().await;
+                    (outcome, cleanup)
+                },
+                async {
+                    let result = delivery.drain().await;
+                    if result.is_err() {
+                        cancellation.cancel();
+                    }
+                    result
+                },
+            );
+            delivery.dispose().await;
+            match delivered {
+                Ok(()) => produced,
+                Err(error) => (error.into(), produced.1),
+            }
+        }
     };
+    finish_contract_stream(outcome, cleanup, registration, on_event, lifecycle);
+}
+
+/// Batches runtime frames; prompt delivery can queue without stalling the actor on credits.
+async fn collect_frames<Event, Source>(
+    stream: &mut Source,
+    cancellation: &tokio_util::sync::CancellationToken,
+    credits: Option<&std::sync::Arc<tokio::sync::Semaphore>>,
+    on_event: &Channel<serde_json::Value>,
+    delivery: Option<&PromptDelivery>,
+) -> StreamEnd
+where
+    Event: Serialize + Send + 'static,
+    Source: ContractEventSource<Event>,
+{
     // An event pulled during greedy drain whose size would exceed `MAX_BATCH_BYTES` stays here
     // with its credit already accounted for, so the next outer iteration sends it immediately.
     let mut deferred: Option<(Event, usize)> = None;
-    let outcome = loop {
+    loop {
         if cancellation.is_cancelled() {
             break StreamEnd::Cancelled;
         }
@@ -132,7 +184,7 @@ async fn forward_event_source<Event, Source>(
         } else {
             // Wait for at least one consumer credit before pulling from the backend stream so
             // backpressure propagates naturally into bounded Rust channels and replay workers.
-            let first_permit = if let Some(credits) = &credits {
+            let first_permit = if let Some(credits) = credits {
                 Some(tokio::select! {
                     () = cancellation.cancelled() => break StreamEnd::Cancelled,
                     permit = credits.clone().acquire_owned() => match permit {
@@ -170,7 +222,7 @@ async fn forward_event_source<Event, Source>(
         // staying within both the remaining credit window and the per-frame byte budget.
         let mut terminal = None;
         while batch.len() < MAX_BATCH_EVENTS && batch_bytes < MAX_BATCH_BYTES {
-            let permit = if let Some(credits) = &credits {
+            let permit = if let Some(credits) = credits {
                 let Ok(permit) = credits.clone().try_acquire_owned() else {
                     break;
                 };
@@ -207,21 +259,24 @@ async fn forward_event_source<Event, Source>(
                 }
             }
         }
-        let frame = if batch.len() == 1 {
+        let events = batch.len();
+        let frame = if events == 1 {
             let data = batch.pop().expect("single-item batch");
             serde_json::json!({ "type": "data", "data": data })
         } else {
             serde_json::json!({ "type": "batch", "items": batch })
         };
-        if on_event.send(frame).is_err() {
+        if let Some(delivery) = delivery {
+            if let Err(error) = delivery.send(frame, events as u32).await {
+                break error.into();
+            }
+        } else if on_event.send(frame).is_err() {
             break StreamEnd::Cancelled;
         }
         if let Some(end) = terminal {
             break end;
         }
-    };
-    let cleanup = stream.cancel_and_wait().await;
-    finish_contract_stream(outcome, cleanup, registration, on_event, lifecycle);
+    }
 }
 
 /// Settles the business outcome and the independent cleanup receipt at the transport boundary.
@@ -258,6 +313,16 @@ enum StreamEnd {
     Cancelled,
     Finished,
     Failed(BackendError),
+}
+
+impl From<DeliveryError> for StreamEnd {
+    /// Translates private delivery errors into the existing stream lifecycle outcomes.
+    fn from(error: DeliveryError) -> Self {
+        match error {
+            DeliveryError::Closed => Self::Cancelled,
+            DeliveryError::Buffer(error) => Self::Failed(error),
+        }
+    }
 }
 
 /// Forwards debounced native workspace changes until the Desktop stream is cancelled.
@@ -563,6 +628,62 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    /// A capacity failure reports its error after the admitted frames, even after a pause.
+    #[test]
+    fn buffered_prompt_drains_before_reporting_capacity_failure() {
+        ora_logging::with_trace_logging(|| {
+            runtime().block_on(async {
+                let registry = StreamRegistry::default();
+                let id = "prompt-capacity";
+                let registration = registry.register(id.to_owned()).unwrap();
+                let credits = registration.credits();
+                credits
+                    .try_acquire_many(crate::stream_registry::INITIAL_STREAM_CREDITS as u32)
+                    .unwrap()
+                    .forget();
+                let (tx, receiver) = tokio::sync::mpsc::channel(2);
+                tx.try_send(Ok("retained".to_owned())).unwrap();
+                tx.try_send(Ok("x".repeat(16 * 1024 * 1024))).unwrap();
+                let stream = TestEventSource {
+                    receiver,
+                    producer: None,
+                };
+                let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+                let channel = Channel::new(move |body| {
+                    send.send(body.deserialize::<serde_json::Value>().unwrap())
+                        .unwrap();
+                    Ok(())
+                });
+                let forwarding = super::forward_event_source(
+                    stream,
+                    registration,
+                    channel,
+                    RequestLifecycle::start("prompt_capacity", &UuidRequestIdGenerator),
+                    EventFlow::BufferedPrompt,
+                );
+                let consumer = async {
+                    // Cleanup proves the producer already hit the buffer failure.
+                    tx.closed().await;
+                    assert!(receive.try_recv().is_err());
+                    registry.grant_credits(id, 1).unwrap();
+                    let retained = receive.recv().await.unwrap();
+                    let terminal = receive.recv().await.unwrap();
+                    assert_eq!(
+                        retained,
+                        serde_json::json!({"type": "data", "data": "retained"})
+                    );
+                    assert_eq!(terminal["type"], "error");
+                    assert_eq!(terminal["error"]["code"], "internal_error");
+                };
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    tokio::join!(forwarding, consumer);
+                })
+                .await
+                .unwrap();
+            });
+        });
     }
 
     /// Forwarding must pause strictly at the credit window, resume on grant, and batch ready items.

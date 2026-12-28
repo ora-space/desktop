@@ -635,40 +635,56 @@ describe("createTauriTransport", () => {
     });
   });
 
-  it("receives prompt output queued during a pause without sending credit ACKs", async () => {
-    const events = Array.from({ length: 1024 }, (_, index) => index);
+  it("resumes long prompt delivery with bounded credit grants", async () => {
+    const events = Array.from({ length: 5000 }, (_, index) => index);
+    let offset = 0;
+    let channel: { onmessage: (frame: unknown) => void };
+    const deliver = (credits: number) => {
+      const end = Math.min(offset + credits, events.length);
+      while (offset < end) {
+        const items = events.slice(offset, Math.min(offset + 64, end));
+        channel.onmessage({ type: "batch", items });
+        offset += items.length;
+      }
+      if (offset === events.length) channel.onmessage({ type: "end" });
+    };
     const invoke = vi
       .fn()
       .mockImplementation(
         async (command: string, args: Record<string, unknown>) => {
-          if (command !== "stream_contract") return;
-          const channel = args.onEvent as {
-            onmessage: (frame: unknown) => void;
-          };
-          for (let offset = 0; offset < events.length; offset += 64) {
-            channel.onmessage({
-              type: "batch",
-              items: events.slice(offset, offset + 64),
-            });
+          if (command === "stream_contract") {
+            channel = args.onEvent as typeof channel;
+            deliver(512);
+          } else if (command === "ack_contract_stream") {
+            expect(args.credits).toBe(128);
+            deliver(Number(args.credits));
           }
-          channel.onmessage({ type: "end" });
         },
       );
     const transport = createTauriTransport(invoke, () => ({
       onmessage: () => undefined,
     }));
     const received: number[] = [];
-    for await (const event of transport.stream<number>({
+    const stream = transport.stream<number>({
       operationName: "promptSession",
       request: { sessionId: "s", prompt: [] },
-    })) {
-      received.push(event);
+    });
+    const iterator = stream[Symbol.asyncIterator]();
+    expect(await iterator.next()).toEqual({ value: 0, done: false });
+    expect(offset).toBe(512);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    received.push(0);
+    for (
+      let next = await iterator.next();
+      !next.done;
+      next = await iterator.next()
+    ) {
+      received.push(next.value);
     }
     expect(received).toEqual(events);
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual([
-      "stream_contract",
-      "cancel_contract_stream",
-    ]);
+    expect(invoke).toHaveBeenLastCalledWith("cancel_contract_stream", {
+      streamCallId: expect.any(String),
+    });
   });
 
   it("stress: handles 50 concurrent high-throughput streams under credit flow control without overflow", async () => {

@@ -33,7 +33,7 @@ impl StreamStart {
         sessions: &ora_backend::Sessions,
         request: PromptSessionRequest,
     ) -> Result<(), CommandError> {
-        self.events(sessions.prompt(request), EventFlow::Eager)
+        self.events(sessions.prompt(request), EventFlow::BufferedPrompt)
             .await
     }
 

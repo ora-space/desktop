@@ -10,9 +10,8 @@ use ora_contracts::{
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::mpsc;
 
 const AGENT_REF: &str = "official/open-code";
 
@@ -105,20 +104,14 @@ fn prompt_stream_finishes_during_consumer_pause_and_can_still_be_cancelled() {
                     .session;
                 let registry = StreamRegistry::default();
                 for (call_id, message) in [
-                    ("burst", "numbered output"),
-                    ("cancel", "hold for cancel"),
+                    ("slow", "slow consumer"),
+                    ("cancel", "hold slow consumer"),
                     ("reuse", "numbered output"),
                 ] {
-                    let (send, mut receive) = mpsc::unbounded_channel();
-                    let terminal = Arc::new(Notify::new());
-                    let terminal_frame = terminal.clone();
+                    let (send, mut receive) = mpsc::channel(520);
                     let channel = Channel::new(move |body| {
                         let frame: Value = body.deserialize().unwrap();
-                        let finished = frame["type"] == "end" || frame["type"] == "error";
-                        send.send(frame).unwrap();
-                        if finished {
-                            terminal_frame.notify_one();
-                        }
+                        send.try_send(frame).unwrap();
                         Ok(())
                     });
                     let request = serde_json::from_value(json!({
@@ -139,42 +132,61 @@ fn prompt_stream_finishes_during_consumer_pause_and_can_still_be_cancelled() {
                     .await
                     .unwrap();
 
-                    if call_id == "cancel" {
+                    if call_id == "slow" {
+                        // The browser consumes nothing until the provider's terminal
+                        // record proves that the prompt ran past the credit window.
+                        let id = session.id.replace("-", "");
+                        let history = root
+                            .join("sessions")
+                            .join(&id[..2])
+                            .join(&id[2..4])
+                            .join(format!("{}.jsonl", session.id));
                         loop {
-                            let frame = receive.recv().await.unwrap();
-                            assert!(frame["type"] != "error" && frame["type"] != "end");
-                            if events(&frame).iter().any(|event| {
-                                event["update"]["sessionUpdate"] == "agent_message_chunk"
+                            if std::fs::read_to_string(&history).is_ok_and(|contents| {
+                                contents.lines().any(|line| {
+                                    line.contains("turnEnded") && line.contains("end_turn")
+                                })
                             }) {
                                 break;
                             }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
                         }
-                        registry.cancel_and_wait(call_id).await.unwrap();
-                        continue;
                     }
-
-                    // Wait for the entire prompt on the Rust side before consuming any frame,
-                    // even though this burst exceeds both the old window and actor queue combined.
-                    terminal.notified().await;
                     let mut chunks = Vec::new();
                     let mut stop_reasons = Vec::new();
+                    let mut credits = 0;
                     loop {
-                        let frame = receive.try_recv().unwrap();
+                        let frame = receive.recv().await.unwrap();
                         assert_ne!(frame["type"], "error", "{frame}");
                         if frame["type"] == "end" {
                             break;
                         }
-                        for event in events(&frame) {
+                        let items = events(&frame);
+                        credits += u32::try_from(items.len()).unwrap();
+                        for event in items {
                             if event["update"]["sessionUpdate"] == "agent_message_chunk" {
                                 chunks.push(event["update"]["content"]["text"].clone());
                             } else if event["type"] == "completed" {
                                 stop_reasons.push(event["stopReason"].clone());
                             }
                         }
+                        if call_id == "cancel" {
+                            if credits >= 449 {
+                                registry.cancel_and_wait(call_id).await.unwrap();
+                                break;
+                            }
+                        } else if credits >= 128 {
+                            registry.grant_credits(call_id, credits).unwrap();
+                            credits = 0;
+                        }
                     }
+                    if call_id == "cancel" {
+                        continue;
+                    }
+                    let expected = if call_id == "slow" { 5000 } else { 1024 };
                     assert_eq!(
                         chunks,
-                        (0..1024)
+                        (0..expected)
                             .map(|index| json!(index.to_string()))
                             .collect::<Vec<_>>()
                     );
