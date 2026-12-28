@@ -1,6 +1,13 @@
 import { useState } from "react";
 import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   onlineManager,
@@ -6833,8 +6840,7 @@ it.each(["pack_uninstall_plan_changed", "plugin_operation_busy"] as const)(
     await waitFor(() => expect(state.packInstallations).toHaveLength(0));
   },
 );
-it("browses marketplace groups independently and reveals hidden matches", async () => {
-  const user = userEvent.setup();
+function clientWithExpandableMarketplace() {
   const { client, state } = clientWithWeather();
   const base = state.availablePlugins[0]!;
   for (let i = 1; i <= 6; i++)
@@ -6845,6 +6851,30 @@ it("browses marketplace groups independently and reveals hidden matches", async 
       title: "Item " + i,
       kind: i === 6 ? "skill" : "agent",
     });
+  return { client, state };
+}
+
+it("ignores held Enter after marketplace expansion until a fresh press", async () => {
+  const user = userEvent.setup();
+  const { client, state } = clientWithExpandableMarketplace();
+  state.pluginReadmes.set("official/item4", "Fourth item details");
+  renderSettings(client);
+  const expand = await screen.findByRole("button", {
+    name: /^(展开全部|Show all)$/,
+  });
+  expand.focus();
+  await user.keyboard("{Enter>}");
+  const card = screen.getByRole("button", { name: /Item 4/ });
+  expect(card).toHaveFocus();
+  fireEvent.keyDown(card, { key: "Enter", code: "Enter", repeat: true });
+  expect(card).toHaveFocus();
+  await user.keyboard("{/Enter}{Enter}");
+  expect(await screen.findByText("Fourth item details")).toBeVisible();
+});
+
+it("browses marketplace groups independently and reveals hidden matches", async () => {
+  const user = userEvent.setup();
+  const { client } = clientWithExpandableMarketplace();
   renderSettings(client);
   const group = await screen.findByRole("button", { name: "Agent" });
   expect(screen.queryByText("Item 5")).toBeNull();
