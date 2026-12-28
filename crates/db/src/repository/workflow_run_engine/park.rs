@@ -11,10 +11,11 @@ impl SqliteWorkflowRunEngineRepository {
     pub fn park_node_run(
         &self,
         node_run_id: &WorkflowNodeRunId,
-        completion: &serde_json::Value,
+        completion_value: &serde_json::Value,
         now: i64,
     ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
-        let completion = completion.to_string();
+        let completion = completion_value.to_string();
+        let parts = super::payload_json::split_deliverable_checklist(completion_value);
         let is_task_block =
             ora_application::BlockedTaskVerdict::from_payload(Some(&completion)).is_some();
         self.pool
@@ -23,15 +24,26 @@ impl SqliteWorkflowRunEngineRepository {
                 let updated = transaction.execute(
                     "UPDATE workflow_node_runs
                      SET status = ?3,
-                         payload = json_patch(COALESCE(NULLIF(payload, ''), '{}'), ?4),
+                         payload = CASE WHEN ?6 IS NULL
+                             THEN json_patch(COALESCE(NULLIF(payload, ''), '{}'), ?4)
+                             ELSE json_set(
+                                 json_patch(
+                                     json_remove(COALESCE(NULLIF(payload, ''), '{}'), '$.deliverableChecklist'),
+                                     ?4
+                                 ),
+                                 '$.deliverableChecklist',
+                                 json(?6)
+                             )
+                         END,
                          updated_at = ?5
                      WHERE id = ?1 AND status = ?2 AND is_deleted = 0",
                     params![
                         node_run_id.as_ref(),
                         WorkflowNodeStatus::Running.database_value(),
                         WorkflowNodeStatus::Pending.database_value(),
-                        completion,
-                        now
+                        parts.patch,
+                        now,
+                        parts.checklist,
                     ],
                 )?;
                 if updated > 0 {
@@ -90,7 +102,23 @@ impl SqliteWorkflowRunEngineRepository {
                     && row.status == WorkflowNodeStatus::Cancelled
                     && ora_application::BlockedTaskOutcome::from_payload(row.payload.as_deref()).is_none()
                 {
-                    transaction.execute("UPDATE workflow_node_runs SET payload=json_patch(COALESCE(NULLIF(payload, ''), '{}'),?2),updated_at=?3 WHERE id=?1", params![row.id.as_ref(),completion,now])?;
+                    transaction.execute(
+                        "UPDATE workflow_node_runs
+                         SET payload = CASE WHEN ?4 IS NULL
+                                 THEN json_patch(COALESCE(NULLIF(payload, ''), '{}'), ?2)
+                                 ELSE json_set(
+                                     json_patch(
+                                         json_remove(COALESCE(NULLIF(payload, ''), '{}'), '$.deliverableChecklist'),
+                                         ?2
+                                     ),
+                                     '$.deliverableChecklist',
+                                     json(?4)
+                                 )
+                             END,
+                             updated_at = ?3
+                         WHERE id = ?1",
+                        params![row.id.as_ref(), parts.patch, now, parts.checklist],
+                    )?;
                     if let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)? {
                         super::blocked_retry::preserve_candidate(&transaction,row.id.as_ref(),row.payload.as_deref())?;
                     }
