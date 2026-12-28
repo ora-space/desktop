@@ -214,6 +214,7 @@ async fn preview(
     workspace_id: &str,
     record: &GetWorkflowResponse,
     expected: &str,
+    statuses: Vec<AgentRuntimeStatus>,
 ) -> ResultTest {
     let summary = backend
         .workflows()
@@ -226,10 +227,6 @@ async fn preview(
     if std::env::var_os("ORA_CHECK_WORKFLOW_EDITOR").is_none() {
         return Ok(());
     }
-    let statuses = backend
-        .agent_runtime()
-        .status(GetAgentRuntimeStatusRequest {})?
-        .statuses;
     let mut discovery = serde_json::Map::new();
     for status in &statuses {
         if status.status == AgentStatus::Ready {
@@ -388,20 +385,6 @@ fn first_launch(setup: &DesktopTestSetup, case: Case) -> ResultTest {
         } else {
             open_ready_backend(setup)?
         };
-        if let Some(root) = &other {
-            super::wait_until("missing CLI not detected", || {
-                root.join("agent_start_calls.txt").exists()
-                    && backend
-                        .agent_runtime()
-                        .status(GetAgentRuntimeStatusRequest {})
-                        .is_ok_and(|r| {
-                            r.statuses.iter().any(|s| {
-                                s.agent_ref == "official/test.other"
-                                    && s.status == AgentStatus::Unavailable
-                            })
-                        })
-            })?;
-        }
         let workspace_id = seed_workspace(setup, &backend)?;
         let workflow_id = install(home, &backend, &executor).await?;
         let get = GetWorkflowRequest { workflow_id };
@@ -419,7 +402,30 @@ fn first_launch(setup: &DesktopTestSetup, case: Case) -> ResultTest {
                 .ok_or("no worker")?;
             assert_eq!(node["data"]["agentConfig"]["executor"], executor);
         }
-        preview(&backend, &workspace_id, &before, display).await?;
+        // Installation runs Git and can span a missing CLI's next startup attempt.
+        // Pass the exact observed snapshot to the editor; a second read could see Starting.
+        let mut statuses = backend
+            .agent_runtime()
+            .status(GetAgentRuntimeStatusRequest {})?
+            .statuses;
+        if let Some(root) = &other {
+            super::wait_until("missing CLI not detected after installation", || {
+                if !root.join("agent_start_calls.txt").exists() {
+                    return false;
+                }
+                let Ok(current) = backend
+                    .agent_runtime()
+                    .status(GetAgentRuntimeStatusRequest {})
+                else {
+                    return false;
+                };
+                statuses = current.statuses;
+                statuses.iter().any(|s| {
+                    s.agent_ref == "official/test.other" && s.status == AgentStatus::Unavailable
+                })
+            })?;
+        }
+        preview(&backend, &workspace_id, &before, display, statuses).await?;
         if case == Case::RetiredAfterPreview {
             fs::write(package.join("retire_gpt"), "")?;
         }
@@ -477,7 +483,11 @@ fn check(case: Case) -> ResultTest {
             case,
             Case::Retired | Case::RetiredAfterPreview | Case::Empty
         ) {
-            preview(&backend, &workspace_id, &before, MANUAL).await?;
+            let statuses = backend
+                .agent_runtime()
+                .status(GetAgentRuntimeStatusRequest {})?
+                .statuses;
+            preview(&backend, &workspace_id, &before, MANUAL, statuses).await?;
             dispatch(
                 &backend,
                 &workspace_id,
