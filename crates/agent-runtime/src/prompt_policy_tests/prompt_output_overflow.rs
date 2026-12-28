@@ -1,15 +1,78 @@
 //! Saturates only the owning stream while the live follower keeps pace with the actor.
 
 use super::{AgentInput, Fixture, completion, opened, prompt, run_case};
+use crate::routing::SessionEvent;
 use agent_client_protocol_schema::v1::{
     ContentBlock, ContentChunk, SessionNotification, SessionUpdate, StopReason, TextContent,
 };
 use ora_contracts::{LoadSessionEvent, LoadSessionRequest, PromptSessionEvent};
 use ora_history::{HistoryIntegrity, HistoryRecord, TurnFailureCode};
 use pretty_assertions::assert_eq;
+use serde_json::json;
 
 const OWNER: &str = "slow-owner";
 const NEIGHBOR: &str = "neighbor";
+
+/// Setup updates can fill the owner's queue before there is a provider prompt to cancel.
+#[test]
+fn pending_provider_updates_report_overflow_without_writing_a_prompt() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let mut channel = fixture
+            .supervisor
+            .open_session_channel(OWNER, OWNER)
+            .unwrap();
+        let capacity = crate::CONTRACT_QUEUE_CAPACITY;
+        channel.pending_updates.extend(
+            (0..capacity).map(|index| SessionNotification::new(OWNER, numbered_chunk(index))),
+        );
+        fixture.add_session_with_channel(OWNER, crate::TitleAcquisition::disabled(), channel);
+        let mut owner = fixture.manager.prompt_session(prompt(OWNER)).await.unwrap();
+        // Loading the same session gives the actor time to settle the unsent prompt while
+        // leaving the owner's output untouched.
+        let mut replay = fixture
+            .manager
+            .load_session(LoadSessionRequest {
+                session_id: OWNER.to_owned(),
+            })
+            .await
+            .unwrap();
+        while let Some(item) = replay.recv().await {
+            assert!(!matches!(
+                item.unwrap(),
+                LoadSessionEvent::TurnStarted { .. }
+            ));
+        }
+        assert!(matches!(
+            owner.recv().await.unwrap().unwrap(),
+            PromptSessionEvent::SessionUpdate {
+                update: SessionUpdate::ConfigOptionUpdate(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            owner.recv().await.unwrap().unwrap(),
+            PromptSessionEvent::TurnStarted { .. }
+        ));
+        for index in 0..capacity - 2 {
+            match owner.recv().await.unwrap().unwrap() {
+                PromptSessionEvent::SessionUpdate { update, .. } => {
+                    assert_eq!(update, numbered_chunk(index));
+                }
+                event => panic!("unexpected presend item: {event:?}"),
+            }
+        }
+        let error = owner.recv().await.expect("presend terminal").unwrap_err();
+        assert_eq!(error.public_error().code(), "internal_error");
+        assert_eq!(owner.end_cause(), Some(crate::PromptEndCause::Unknown));
+        assert!(owner.recv().await.is_none());
+        assert!(
+            fixture.frames.try_recv().is_err(),
+            "no provider prompt or cancel"
+        );
+        fixture.shutdown().await;
+    });
+}
 
 /// The owner drains the admitted prefix before one error, while its history and other sessions
 /// remain readable and usable.
@@ -50,7 +113,7 @@ fn prompt_output_overflow_delivers_an_ordered_prefix_and_explicit_error() {
 
         let capacity = crate::CONTRACT_QUEUE_CAPACITY;
         let updates = (0..=capacity).map(numbered_chunk).collect::<Vec<_>>();
-        for update in &updates {
+        for update in &updates[..capacity] {
             fixture
                 .agent
                 .send(AgentInput::Update(SessionNotification::new(
@@ -65,13 +128,38 @@ fn prompt_output_overflow_delivers_an_ordered_prefix_and_explicit_error() {
                 LoadSessionEvent::session_update(update.clone())
             );
         }
+        // Place both notices before yielding so permission is already waiting when the
+        // first rejected output enters the shutdown path.
+        let routes = &fixture.supervisor.routes;
+        routes
+            .route_event(SessionEvent::update(SessionNotification::new(
+                OWNER,
+                updates[capacity].clone(),
+            )))
+            .unwrap();
+        routes
+            .route_event(SessionEvent::Permission(ora_acp::PermissionRequest {
+                request_id: serde_json::from_value(json!("queued-at-overflow")).unwrap(),
+                request: serde_json::from_value(json!({
+                    "sessionId": OWNER,
+                    "toolCall": {"toolCallId": "late"},
+                    "options": [{"optionId": "once", "name": "Once", "kind": "allow_once"}]
+                }))
+                .unwrap(),
+            }))
+            .unwrap();
+        assert_eq!(
+            follower
+                .recv()
+                .await
+                .expect("last recorded update")
+                .unwrap(),
+            LoadSessionEvent::session_update(updates[capacity].clone())
+        );
         let cancel = fixture.next_frame().await;
         assert_eq!(
             (&cancel["method"], &cancel["params"]["sessionId"]),
-            (
-                &serde_json::json!("session/cancel"),
-                &serde_json::json!(OWNER)
-            )
+            (&json!("session/cancel"), &json!(OWNER))
         );
         assert!(matches!(
             follower.recv().await.expect("follower terminal").unwrap(),
@@ -105,6 +193,17 @@ fn prompt_output_overflow_delivers_an_ordered_prefix_and_explicit_error() {
         let expected_text = updates.iter().filter_map(message_text).collect::<String>();
         assert_eq!(replayed, expected_text);
         assert_eq!(replay_terminal, vec![StopReason::Cancelled]);
+        let permission = fixture
+            .frames
+            .try_recv()
+            .expect("the queued permission receives a response");
+        assert_eq!(
+            (
+                &permission["id"],
+                &permission["result"]["outcome"]["outcome"]
+            ),
+            (&json!("queued-at-overflow"), &json!("cancelled"))
+        );
 
         for expected in &updates[..capacity] {
             match owner.recv().await.expect("admitted update").unwrap() {

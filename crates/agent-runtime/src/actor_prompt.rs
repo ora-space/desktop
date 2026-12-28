@@ -12,7 +12,6 @@ use super::title_acquisition::PollAttempt;
 use super::tool_timing::ToolTimings;
 use super::*;
 use crate::attach::{LoadRestoration, RebuiltBindingCommit};
-use crate::config_changes::TurnChannelEnd;
 use crate::host::SkillCatalogSource;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
 use agent_client_protocol_schema::v1::{PromptRequest, PromptResponse, StopReason};
@@ -85,42 +84,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
             }
         }
-        while let Some(notification) = channel.pending_updates.pop_front() {
-            let update = match notification.update {
-                // Never taken again: the stream already started from the options the session is on.
-                SessionUpdate::ConfigOptionUpdate(_) => continue,
-                update => {
-                    self.observe_session_update(&update);
-                    update
-                }
-            };
-            // Only a retry already has followers here, and they joined on the session it replaced.
-            if describes_provider(&update) {
-                followers.send_update(&update, None);
-            }
-            if events
-                .try_send(Ok(PromptSessionEvent::SessionUpdate {
-                    update,
-                    tool_timing: None,
-                    seq: None,
-                }))
-                .is_err()
-            {
-                end_report.record(PromptEndCause::StreamDropped);
-                self.end_on_channel(channel, TurnChannelEnd::Untold).await;
-                // The host stopped reading the recorded turn's events (D1).
-                if attempt.skip_record {
-                    self.end_turn_with(
-                        StopReason::Cancelled,
-                        Some(TurnEndedBy::SessionEnd),
-                        None,
-                        false,
-                    );
-                }
-                followers.finish(StopReason::Cancelled);
-                return;
-            }
-        }
+        let Some(mut channel) = self
+            .publish_pending_prompt_updates(channel, &mut followers, &events, &end_report, &attempt)
+            .await
+        else {
+            return;
+        };
         let content_count = prompt.len();
         // Cheap cutoff only; the transcript is rendered if the prompt actually fails. It is taken
         // before the current prompt is recorded, so the rebuilt agent receives history up to this
@@ -415,6 +384,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                                 tool_timings: &tool_timings,
                                 saw_output: &mut saw_output,
                             },
+                            "session event queue overflowed",
                         )
                         .await;
                         return;
@@ -469,40 +439,21 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     ) else {
                         continue;
                     };
-                    let (cause, ended_by, error) = match delivery {
-                        follow::OwnerDeliveryError::Closed => (
-                            PromptEndCause::StreamDropped,
-                            Some(TurnEndedBy::SessionEnd),
-                            None,
-                        ),
-                        // The provider update is already recorded. Signal Ora's failure to the
-                        // still-live owner after the admitted prefix via its bounded terminal slot.
-                        follow::OwnerDeliveryError::Full => (
-                            PromptEndCause::Unknown,
-                            None,
-                            Some(
-                                session_event_overflow("prompt output queue overflowed")
-                                    .with_turn_failure(crate::turn_failure::internal_failure()),
-                            ),
-                        ),
-                    };
-                    end_report.record(cause);
-                    self.end_timed_turn_with(
-                        StopReason::Cancelled,
-                        &tool_timings,
-                        ended_by,
-                        error
-                            .as_ref()
-                            .and_then(|failure| failure.turn_failure().cloned()),
-                        error.is_some() && saw_output,
-                    );
-                    followers.finish(StopReason::Cancelled);
-                    self.accept_changes_on(&mut channel);
-                    self.cancel(&client, &permissions.pending).await;
-                    if let Some(error) = error {
-                        let _ = end_report.send_terminal(&events, Err(error));
-                    }
-                    self.isolate_channel(channel).await;
+                    self.finish_owner_delivery_failure(
+                        channel,
+                        crate::turn_cancel::PromptStop {
+                            operation_id,
+                            client: &client,
+                            permissions: &permissions.pending,
+                            events: &events,
+                            end_report: &end_report,
+                            followers: &mut followers,
+                            tool_timings: &tool_timings,
+                            saw_output: &mut saw_output,
+                        },
+                        delivery,
+                    )
+                    .await;
                     return;
                 }
                 ActiveInput::Event(SessionEvent::Permission(permission)) => {
@@ -640,6 +591,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             tool_timings: &tool_timings,
                             saw_output: &mut saw_output,
                         },
+                        "session event queue overflowed",
                     )
                     .await;
                     return;
