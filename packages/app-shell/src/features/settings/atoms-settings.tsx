@@ -2,7 +2,7 @@ import {
   useCatalogNavigation,
   useCatalogScroll,
 } from "./use-catalog-navigation";
-import { Catalog, CatalogSearch, CatalogToggle } from "./catalog";
+import { Catalog, CatalogSearch } from "./catalog";
 import {
   memo,
   useEffect,
@@ -643,7 +643,6 @@ function AtomManager(config: AtomManagerConfig) {
             setQuery(text);
           }}
         />
-        <CatalogToggle navigation={navigation()} count={visibleItems.length} />
         <div className="flex shrink-0 gap-2">
           {extraAction}
           <Button
