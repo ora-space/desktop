@@ -177,6 +177,43 @@ it.runIf(fixture)(
   },
 );
 
+it("waits for an explicit choice when no personal default is configured", async () => {
+  const { user, state } = await openEditor();
+  const original = state.workflows[0]!.draft.graph;
+  await user.click(screen.getByRole("button", { name: "Agent" }));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "取消" }));
+  expect(screen.queryByLabelText("Agent节点: Agent 1")).toBeNull();
+  expect(state.workflows[0]!.draft.graph).toBe(original);
+  await user.click(screen.getByRole("button", { name: "Agent" }));
+  await user.click(
+    await screen.findByRole("button", { name: /OpenCode · Small Pickle/ }),
+  );
+  expect(await screen.findByLabelText("Agent 模型")).toHaveTextContent(
+    "Small Pickle",
+  );
+  await waitFor(
+    () => {
+      const graph = JSON.parse(state.workflows[0]!.draft.graph) as {
+        nodes: WorkflowDefinitionNode[];
+      };
+      expect(
+        graph.nodes
+          .filter((n) => n.data.kind === "agent")
+          .map((n) => n.data.agentConfig?.executor),
+      ).toEqual([
+        {
+          agentCli: state.installedPlugins.find(
+            (p) => p.displayName === "OpenCode",
+          )!.id,
+          modelId: "opencode/small-pickle",
+        },
+      ]);
+    },
+    { timeout: 4000 },
+  );
+});
+
 it("saves the personal default in nested nodes and retains a manual top-level choice", async () => {
   const { user, state, refresh } = await openEditor();
   const add = async (name: string) =>

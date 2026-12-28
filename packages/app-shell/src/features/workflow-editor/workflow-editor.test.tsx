@@ -66,6 +66,7 @@ import {
 } from "../../state/data/workflows";
 import { workflowRunKeys } from "../../state/data/workflow-runs";
 import { WorkflowEditor } from "./workflow-editor";
+import { useSettingsStore } from "../../state/stores/settings-store";
 import { WorkflowEditorList } from "./workflow-editor-list";
 import { useWorkflowEditorStore } from "./workflow-editor-store";
 import { workflowKeys } from "../../state/data/workflows";
@@ -639,6 +640,14 @@ function openWorkflowActions(name: string): void {
     screen.getByRole("button", { name: `打开${name}的操作菜单` }),
   );
 }
+
+beforeEach(() => {
+  useSettingsStore.getState().updateSettings({ agentCli: AGENT_REF.opencode });
+});
+
+afterEach(async () => {
+  await act(async () => useSettingsStore.getState().resetSettings());
+});
 
 describe("WorkflowEditor", () => {
   it("reveals collapsed stage members only while their stage is selected", async () => {
