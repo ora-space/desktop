@@ -28,9 +28,10 @@ impl SqliteWorkflowRunEngineRepository {
                         .query_row(
                             "SELECT payload FROM workflow_node_runs WHERE id = ?1",
                             params![node_run_id.as_ref()],
-                            |row| row.get(0),
+                            |row| row.get::<_, Option<String>>(0),
                         )
-                        .optional()?;
+                        .optional()?
+                        .flatten();
                     super::payload_json::prior_deliverable_checklist(payload.as_deref())
                 } else {
                     None
