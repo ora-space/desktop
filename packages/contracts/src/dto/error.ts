@@ -902,7 +902,7 @@ export type WorkflowNodeCompletionBlockerKind =
  */
 export type WorkflowNodeCompletionBlockerParams = {
   /**
-   * The original `completion.files[].path` declaration that produced the blocker.
+   * The original static file or runtime checklist declaration that produced the blocker.
    */
   path?: string;
 };

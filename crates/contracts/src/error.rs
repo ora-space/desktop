@@ -313,7 +313,7 @@ pub enum WorkflowNodeCompletionBlockerKind {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "error.ts")]
 pub struct WorkflowNodeCompletionBlockerParams {
-    /// The original `completion.files[].path` declaration that produced the blocker.
+    /// The original static file or runtime checklist declaration that produced the blocker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path: Option<String>,
