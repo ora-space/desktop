@@ -298,6 +298,10 @@ export type ContractError =
       "code": "workflow_node_signal_changed";
       "params": WorkflowNodeSignalChangedParams;
     }
+    | {
+      "code": "workflow_node_checklist_changed";
+      "params": WorkflowNodeChecklistChangedParams;
+    }
     | { "code": "workflow_debug_stale_preview"; "params": EmptyErrorParams }
     | {
       "code": "workflow_debug_operation_active";
@@ -650,6 +654,10 @@ export type PublicError =
     "code": "workflow_node_signal_changed";
     "params": WorkflowNodeSignalChangedParams;
   }
+  | {
+    "code": "workflow_node_checklist_changed";
+    "params": WorkflowNodeChecklistChangedParams;
+  }
   | { "code": "workflow_debug_stale_preview"; "params": EmptyErrorParams }
   | {
     "code": "workflow_debug_operation_active";
@@ -838,6 +846,20 @@ export type WorkflowMcpNotFoundParams = {
 };
 
 /**
+ * Reports that a checklist confirmation referenced a stale revision or digest.
+ *
+ * The confirmation must be retried against the current revision instead of being applied to a
+ * newer declaration.
+ */
+export type WorkflowNodeChecklistChangedParams = {
+  nodeId: string;
+  expectedRevision: number;
+  expectedDigest: string;
+  actualRevision: number | null;
+  actualDigest: string | null;
+};
+
+/**
  * Carries one blocker of a rejected completion with the detail its kind does not encode.
  */
 export type WorkflowNodeCompletionBlocker = {
@@ -869,7 +891,11 @@ export type WorkflowNodeCompletionBlockerKind =
   | "structured_invalid"
   | "output_missing"
   | "file_missing"
-  | "file_unchanged";
+  | "file_unchanged"
+  | "checklist_missing"
+  | "checklist_confirmation_pending"
+  | "checklist_item_missing"
+  | "checklist_item_unchanged";
 
 /**
  * Carries the declared input a blocker refers to, so a client can name it without parsing text.

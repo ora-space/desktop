@@ -190,6 +190,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       cancel: (request, options) => executeOperation("cancelWorkflowRun", request, transport, options),
       cancelScriptDryRun: (request, options) => executeOperation("cancelWorkflowScriptDryRun", request, transport, options),
       completeNode: (request, options) => executeOperation("completeWorkflowNode", request, transport, options),
+      confirmChecklist: (request, options) => executeOperation("confirmWorkflowNodeChecklist", request, transport, options),
       confirmScripts: (request, options) => executeOperation("confirmWorkflowRunScripts", request, transport, options),
       create: (request, options) => executeOperation("createWorkflowRun", request, transport, options),
       debugAttempt: (request, options) => executeOperation("getWorkflowDebugAttempt", request, transport, options),
