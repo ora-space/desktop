@@ -968,27 +968,84 @@ async fn unavailable_frozen_local_skill_reports_catalog_id_on_restart_and_resume
     }
 }
 
+fn create_review_skill(backend: &Backend, name: &str) -> String {
+    backend
+        .skills()
+        .create(ora_contracts::CreateSkillRequest {
+            name: name.into(),
+            description: "Local review".into(),
+            content: Some("Review instructions".into()),
+        })
+        .unwrap()
+        .skill
+        .id
+}
+
+// None in the first column selects the actual catalog UUID assigned by the fixture.
+const REVIEW_REFERENCES: [(Option<&str>, Option<&str>); 4] = [
+    (Some("local:code_review"), Some("code_review")),
+    (Some("code_review"), None),
+    (Some("ns:code_review"), None),
+    (None, Some("code_review")),
+];
+
+/// Only the target Skill is unavailable. Neither the source spelling nor its frozen ID
+/// can satisfy the error assertion, including when the target itself uses a UUID.
+#[tokio::test]
+async fn switched_snapshot_reports_the_distinct_target_skill_reference() {
+    for (reference, expected_name) in REVIEW_REFERENCES {
+        let fixture = Fixture::open(&SKILL_GRAPH.replace("code_review", "local:source_review"));
+        let source_id = create_review_skill(&fixture.backend, "source_review");
+        let run_id = fixture.create_run();
+        fixture.start_and_settle(&run_id).await;
+
+        let target_id = create_review_skill(&fixture.backend, "code_review");
+        let target_ref = reference.unwrap_or(&target_id);
+        assert_ne!(target_ref, source_id);
+        fixture.publish_target(
+            &SKILL_GRAPH
+                .replace("code_review", target_ref)
+                .replace("Code review", "Target review"),
+        );
+        std::fs::remove_file(
+            fixture
+                .temporary
+                .path()
+                .join("atoms/skills/code_review/SKILL.md"),
+        )
+        .unwrap();
+
+        let error = fixture
+            .runs
+            .resume_from_failure(ResumeWorkflowRunRequest {
+                run_id,
+                rollback_confirmation: None,
+                rollback: None,
+                snapshot_id: Some("snapshot-2".into()),
+                script_confirmation_fingerprint: None,
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.public_error(),
+            &PublicError::WorkflowSkillNotFound(Box::new(WorkflowSkillNotFoundParams {
+                node_id: "reviewer".into(),
+                node_title: "Target review".into(),
+                skill_id: target_ref.into(),
+                local_skill_name: expected_name.map(str::to_owned),
+            })),
+            "{target_ref}"
+        );
+    }
+}
+
 /// A switched snapshot and a legacy receipt both lack an applicable frozen catalog ID.
 #[tokio::test]
 async fn unavailable_local_skill_without_frozen_id_reports_original_reference() {
-    for (reference, expected_name) in [
-        (Some("local:code_review"), Some("code_review")),
-        (Some("code_review"), None),
-        (Some("ns:code_review"), None),
-        (None, Some("code_review")),
-    ] {
+    for (reference, expected_name) in REVIEW_REFERENCES {
         let mut skill_ref = String::new();
         let fixture = Fixture::open_with_graph(|backend| {
-            let local = backend
-                .skills()
-                .create(ora_contracts::CreateSkillRequest {
-                    name: "code_review".into(),
-                    description: "Local review".into(),
-                    content: Some("Review instructions".into()),
-                })
-                .unwrap()
-                .skill;
-            skill_ref = reference.unwrap_or(&local.id).to_owned();
+            let id = create_review_skill(backend, "code_review");
+            skill_ref = reference.unwrap_or(&id).to_owned();
             SKILL_GRAPH.replace("code_review", &skill_ref)
         });
         assert_unfrozen_skill_errors(fixture, &skill_ref, expected_name).await;
