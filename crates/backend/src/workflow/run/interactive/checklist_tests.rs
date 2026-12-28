@@ -1664,6 +1664,93 @@ fn compensated_cancelled_park_restores_previously_sealed_checklist() {
     });
 }
 
+/// A later item that only re-observes already digested paths is still judged after another item
+/// exceeded the whole-list quota; the over-quota item's new paths never poison that judgment.
+#[test]
+fn fully_observed_item_after_over_quota_item_is_still_judged() {
+    let temp = TempDir::new().unwrap();
+    let workspace = init_git_workspace(&temp);
+    let bulk = workspace.join("reports");
+    std::fs::create_dir_all(&bulk).unwrap();
+    for index in 0..4096 {
+        std::fs::write(bulk.join(format!("a-{index:04}-bulk.md")), "same").unwrap();
+    }
+    // Sorts between the bulk glob and the literal file matched by it: the over-quota item's own
+    // new path never belongs to any earlier fully observed item.
+    std::fs::write(bulk.join("a--extra-0.md"), "extra").unwrap();
+    let completion = checklist_completion();
+    let baseline = capture_completion_baseline(&workspace, Some(&completion)).unwrap();
+    let baselines = temp.path().join("baselines");
+    std::fs::create_dir_all(&baselines).unwrap();
+    let node_run_id = WorkflowNodeRunId::new("cap-overlap-node");
+    persist_worktree_baseline(&baselines, &node_run_id, &baseline).unwrap();
+    let items = canonicalize_items(vec![
+        item("reports/a-*-bulk.md", true),
+        item("reports/a--extra-*", true),
+        item("reports/a-0000-bulk.md", true),
+    ])
+    .unwrap();
+    let digest = checklist_digest(&items);
+    let view = super::checklist::ChecklistView {
+        state: ChecklistState::Confirmed,
+        current: Some(super::checklist::ChecklistCurrent {
+            revision: 1,
+            declaration_id: "d".to_string(),
+            attempt_id: "a".to_string(),
+            turn_key: TurnKey {
+                user_seq: 0,
+                ended_seq: 2,
+            },
+            declared_at: 1,
+            digest,
+            items,
+        }),
+        confirmation: None,
+        observation: None,
+    };
+    reset_declared_capture_count();
+    let evaluation = super::checklist_eval::evaluate_checklist(
+        Some(&completion),
+        &view,
+        &node_run_id,
+        &baselines,
+        &workspace,
+        false,
+    );
+    // Only the first item's 4096 files are digested; the over-quota item's extra path is not read.
+    assert_eq!(declared_capture_count(), 4096);
+    // The second item degrades only its own mustChange judgment...
+    assert_eq!(
+        evaluation.undecidable_paths,
+        vec!["reports/a--extra-*".to_string()]
+    );
+    // ...while the third item, fully covered by the first item's observation, is still judged.
+    // (The fully observed first item is judged unchanged as well.)
+    assert_eq!(
+        evaluation
+            .blockers
+            .iter()
+            .map(|blocker| (blocker.kind, blocker.params.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                CompletionBlockerKind::ChecklistItemUnchanged,
+                serde_json::json!({"path": "reports/a-*-bulk.md"})
+            ),
+            (
+                CompletionBlockerKind::ChecklistItemUnchanged,
+                serde_json::json!({"path": "reports/a-0000-bulk.md"})
+            )
+        ]
+    );
+    assert!(
+        evaluation
+            .warnings
+            .iter()
+            .any(|warning| warning == "file_check_unavailable")
+    );
+}
+
 /// An incomplete checklist binding is written as null and always expires a parked passed verdict.
 #[test]
 fn incomplete_checklist_binding_writes_null_declared_files_and_fails_closed() {

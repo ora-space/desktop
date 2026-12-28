@@ -104,8 +104,11 @@ pub(crate) fn evaluate_checklist(
         ));
     }
     // Count the deduplicated matched paths across the whole checklist before reading any file
-    // content. Only items fully inside the 4096 quota are read and digested; an over-quota item
-    // still keeps existence checks but degrades its mustChange judgment to undecidable.
+    // content. Only items whose matched paths fit inside the whole-list quota are fully observed:
+    // an over-quota item never adds its new paths to the cumulative set, so later items that only
+    // re-observe paths already counted and digested are still judged instead of inheriting the
+    // earlier item's over-quota warning. Items that need new paths beyond the quota degrade only
+    // their own `mustChange` judgment while their existence check still runs.
     let (all_paths, listing_complete) = contained_regular_worktree_paths(worktree_root);
     let mut counted: BTreeSet<String> = BTreeSet::new();
     let mut read_paths: BTreeSet<String> = BTreeSet::new();
@@ -123,11 +126,15 @@ pub(crate) fn evaluate_checklist(
                     .collect()
             })
             .unwrap_or_default();
-        for path in &matching {
-            counted.insert(path.clone());
-        }
-        let exceeded = counted.len() > MAX_CHECKLIST_MATCHED_FILES;
+        let new_paths = matching
+            .iter()
+            .filter(|path| !counted.contains(*path))
+            .count();
+        let exceeded = counted.len().saturating_add(new_paths) > MAX_CHECKLIST_MATCHED_FILES;
         exceeded_any |= exceeded;
+        if !exceeded {
+            counted.extend(matching.iter().cloned());
+        }
         let should_read = !exceeded && (bind_task_verdict || item.must_change);
         if should_read {
             read_paths.extend(matching.iter().cloned());
