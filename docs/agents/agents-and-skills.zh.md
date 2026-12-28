@@ -4,6 +4,8 @@
 
 除了插件提供的 Agent 运行时，Desktop 还维护两个用户目录：**Agent 定义**（工作流节点或聊天可以采用的可配置角色）和 **Skill**（按存储路径交付给会话的可复用指令包）。两者都以 `(namespace, name)` 区分，可见名称不区分大小写；本地条目使用 `local` 命名空间，软删除的行不占用名称。
 
+设置中的角色和技能每页最多显示 8 项。搜索会匹配所有页的名称和描述。清空搜索会回到原来浏览的页码。
+
 ## Agent 定义
 
 `AgentDefinition` 由带命名空间的名称、描述和 Markdown 内容组成，存在 `agents` 表中。`agent` 操作是普通的增删改查（`createAgent`、`getAgent`、`listAgents`、`updateAgent`、`deleteAgent`）；删除是软删除。定义只是配置记录：它们不发现模型、不启动 CLI，也不拥有会话生命周期。设置界面把它们呈现为"角色"。工作流 Agent 节点引用它们，创建运行时会把解析出的角色冻结进运行，见[工作流运行](../workflows/workflow-runs.zh.md)。

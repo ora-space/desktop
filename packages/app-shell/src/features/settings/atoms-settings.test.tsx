@@ -537,7 +537,9 @@ describe("atom settings content", () => {
     const skillList = screen.getByRole("list", { name: "Skills" });
     expect(importButton).toHaveClass("border");
     expect(newButton).toHaveClass("border");
-    expect(skillList).toHaveClass("md:grid-cols-2");
+    expect(skillList).toHaveClass(
+      "grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))]",
+    );
     expect(await within(skillList).findAllByRole("listitem")).toHaveLength(1);
 
     await user.click(await screen.findByRole("button", { name: "编辑" }));
@@ -2131,3 +2133,42 @@ function renderRestoreImportDialog(session: SkillImportSession) {
     </Wrapper>,
   );
 }
+it.each(["agent", "skill"] as const)(
+  "pages %s results and searches beyond the current page",
+  async (kind) => {
+    const user = userEvent.setup();
+    const rows = Array.from({ length: 101 }, (_, i) => ({
+      id: String(i),
+      namespace: "local",
+      name: "entry-" + i,
+      description: "Description",
+    }));
+    renderSettings(kind, (handlers) => {
+      handlers.listAgents = async () => ({ agents: rows });
+      handlers.listSkills = async () => ({
+        storageRootReachable: true,
+        skills: rows.map((row) => ({
+          ...row,
+          source: { kind: "local" as const },
+          availability: "available" as const,
+        })),
+      });
+    });
+    await screen.findByText("entry-0");
+    expect(screen.getAllByRole("listitem")).toHaveLength(8);
+    const ranges = screen.getByRole("combobox");
+    await user.selectOptions(ranges, "12");
+    expect(screen.getByText("entry-100")).toBeVisible();
+    const search = screen.getByRole("textbox");
+    await user.type(search, "entry-42");
+    expect(screen.getByText("entry-42")).toBeVisible();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    await user.type(search, "x");
+    expect(screen.getByText(/没有匹配项|No matches/)).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: /清除搜索|Clear search/ }),
+    );
+    expect(search).toHaveFocus();
+    expect(screen.getByText("entry-100")).toBeVisible();
+  },
+);

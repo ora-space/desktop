@@ -8,6 +8,8 @@ instruction packages delivered to sessions by storage path). Both are namespaced
 with case-insensitive visible names; local entries use the `local` namespace, and soft-deleted rows
 do not reserve a name.
 
+In Settings, Roles and Skills show up to eight entries per page. Search matches names and descriptions across all pages. Clearing the search returns to the previously viewed page.
+
 ## Agent definitions
 
 An `AgentDefinition` is a namespaced name, a description and Markdown content, stored in the
