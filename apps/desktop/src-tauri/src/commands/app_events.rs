@@ -14,7 +14,7 @@ pub(super) async fn start_watch(
     context
         .events(
             async { Ok(state.backend.app_events().subscribe()) },
-            EventFlow::Credited,
+            EventFlow::DocumentCredited,
         )
         .await
 }
