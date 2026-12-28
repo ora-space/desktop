@@ -31,18 +31,30 @@ impl OwnerDeliveryError {
 
 /// Publish the live view only after the unmodified provider update has been recorded.
 /// A disconnected owner ends the turn, even if other views are still following.
-pub(super) fn forward_update(
+pub(super) async fn forward_update(
     channel: &SessionChannel,
     followers: &mut SessionFollowers,
     events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     mut update: SessionUpdate,
     tool_timing: Option<ora_contracts::ToolCallTiming>,
-) -> Result<(), OwnerDeliveryError> {
+    stop: impl std::future::Future<Output = Option<RuntimeCommand>>,
+) -> Result<Option<ActiveInput>, OwnerDeliveryError> {
     if let SessionUpdate::ConfigOptionUpdate(config) = &mut update {
         config.config_options = channel.view_options(&config.config_options);
     }
     followers.send_update(&update, tool_timing.clone());
-    send_owner_update(events, update, tool_timing)
+    if events.capacity() == 0 && !events.is_closed() {
+        // Hold just this recorded update for a brief scheduling stall. This actor is
+        // the only sender. A stop takes priority even if space becomes available.
+        const OWNER_GRACE: std::time::Duration = std::time::Duration::from_millis(16);
+        tokio::select! {
+            biased;
+            command = stop => return Ok(Some(command.map_or(ActiveInput::CommandsClosed, ActiveInput::Command))),
+            _ = tokio::time::sleep(OWNER_GRACE) => {}
+            _ = events.reserve() => {}
+        }
+    }
+    send_owner_update(events, update, tool_timing).map(|()| None)
 }
 
 /// Preserves the difference between a stalled owner and one that released its stream.

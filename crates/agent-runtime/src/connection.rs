@@ -17,7 +17,6 @@ use crate::RuntimeError;
 use crate::clock::SystemClock;
 use crate::host::SessionStore;
 use crate::host::{AgentAttach, AgentRuntimeHost};
-use agent_client_protocol_schema::v1::{RequestPermissionOutcome, RequestPermissionResponse};
 use ora_acp::{AcpClient, AcpInboundEvent, ReadEvent, ReadOrder};
 use ora_contracts::PublicError;
 use ora_domain::{AgentRef, PluginId, SessionStatus};
@@ -692,33 +691,24 @@ async fn run_process_generation<A: AgentAttach>(
                 let Some(ReadEvent { order, event }) = inbound else {
                     return false;
                 };
-                match event {
-                    AcpInboundEvent::SessionUpdate(update) => {
-                        let _ = routes.route_read_event(SessionEvent::update(update), order);
-                    }
+                let update = match event {
+                    AcpInboundEvent::SessionUpdate(update) => update,
                     AcpInboundEvent::ExtensionNotification(extension) => {
-                        if let Some(update) = subagent_updates.translate(extension) {
-                            let _ = routes.route_read_event(SessionEvent::update(update), order);
-                        }
+                        let Some(update) = subagent_updates.translate(extension) else {
+                            continue;
+                        };
+                        update
                     }
                     AcpInboundEvent::PermissionRequest(permission) => {
                         let permission = SessionEvent::Permission(permission);
                         if let Err(orphan) = routes.route_read_event(permission, order) {
-                            match *orphan {
-                                SessionEvent::Permission(orphan) => {
-                                    let _ = process.client.respond(
-                                        &orphan.request_id,
-                                        &RequestPermissionResponse::new(
-                                            RequestPermissionOutcome::Cancelled,
-                                        ),
-                                    ).await;
-                                }
-                                SessionEvent::Update(_, _) | SessionEvent::Response(_) => {}
-                            }
+                            super::events::settle_idle_event(&process.client, *orphan).await;
                         }
+                        continue;
                     }
                     AcpInboundEvent::SessionResponse(response) => {
                         let _ = routes.route_read_event(SessionEvent::Response(response), order);
+                        continue;
                     }
                     AcpInboundEvent::Fatal(error) => {
                         ora_warn!(
@@ -727,6 +717,14 @@ async fn run_process_generation<A: AgentAttach>(
                         );
                         return false;
                     }
+                };
+                let event = SessionEvent::update(update);
+                let turn = super::events::is_turn_traffic(&event);
+                // A ready burst can keep the router and actor running ahead of the owner.
+                // Hand off after admitted turn updates only, never wait on a slow session
+                // or split a config response from an already queued options notification.
+                if routes.route_read_event(event, order).is_ok() && turn && !process.inbound.is_empty() {
+                    tokio::task::yield_now().await;
                 }
             }
             // A dead process never sends another frame, so the inbound stream alone cannot report
