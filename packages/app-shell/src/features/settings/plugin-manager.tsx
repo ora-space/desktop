@@ -2,7 +2,7 @@ import {
   useCatalogNavigation,
   useCatalogScroll,
 } from "./use-catalog-navigation";
-import { Catalog, CatalogSearch, CatalogToggle } from "./catalog";
+import { Catalog, CatalogSearch } from "./catalog";
 import { usePluginOperationConflict } from "../../state/stores/plugin-operation-store";
 import { memo, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -153,9 +153,17 @@ export function PluginManager({
       </Breadcrumb>
 
       <header>
-        <h2 className="text-lg font-semibold">
-          {t("settings.plugins.manageInstalled")}
-        </h2>
+        <div className="flex items-center gap-2">
+          <h2 className="text-lg font-semibold">
+            {t("settings.plugins.manageInstalled")}
+          </h2>
+          <span
+            aria-live="polite"
+            className="rounded-md bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground"
+          >
+            {visible.length}
+          </span>
+        </div>
         <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">
           {t("settings.plugins.manageDescription")}
         </p>
@@ -167,7 +175,6 @@ export function PluginManager({
           value={searchText}
           onChange={(text) => onFilterChange({ kind: "search", text })}
         />
-        <CatalogToggle navigation={navigation()} count={visible.length} />
         <Button
           variant="outline"
           size="sm"

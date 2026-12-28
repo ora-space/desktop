@@ -6849,7 +6849,7 @@ it("browses marketplace groups independently and reveals hidden matches", async 
   const group = await screen.findByRole("button", { name: "Agent" });
   expect(screen.queryByText("Item 5")).toBeNull();
   await user.click(
-    screen.getByRole("button", { name: /展开全部 6 项|Show all 6/ }),
+    screen.getByRole("button", { name: /^(展开全部|Show all)$/ }),
   );
   expect(screen.getByText("Item 5")).toBeVisible();
   await user.click(group);
@@ -6867,7 +6867,7 @@ it("browses marketplace groups independently and reveals hidden matches", async 
   );
   expect(screen.queryByText("Item 5")).toBeNull();
   await user.click(
-    screen.getByRole("button", { name: /还有 2 项|View 2 more/ }),
+    screen.getByRole("button", { name: /^(展开全部|Show all)$/ }),
   );
   expect(screen.getByText("Item 5")).toBeVisible();
 });
@@ -6905,10 +6905,11 @@ it("searches installed plugins beyond the visible rows", async () => {
   expect(screen.getByRole("textbox")).toHaveFocus();
   expect(screen.queryByText("Weather 6")).toBeNull();
   const toggle = screen.getByRole("button", {
-    name: /展开全部 38|Show all 38/,
+    name: /^(展开全部|Show all)$/,
   });
   await user.click(toggle);
   expect(screen.getByText("Weather 6")).toBeVisible();
+  expect(toggle).toHaveAccessibleName(/^(收起列表|Collapse list)$/);
   await user.click(toggle);
   expect(screen.queryByText("Weather 6")).toBeNull();
   await user.type(screen.getByRole("textbox"), "weather37");

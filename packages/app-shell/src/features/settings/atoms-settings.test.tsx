@@ -2156,8 +2156,12 @@ it.each(["agent", "skill"] as const)(
     });
     await screen.findByText("entry-0");
     expect(screen.getAllByRole("listitem")).toHaveLength(6);
-    const toggle = screen.getByRole("button", { name: /展开全部|Show all/ });
+    const toggle = screen.getByRole("button", {
+      name: /^(展开全部|Show all)$/,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
     await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getAllByRole("listitem")).toHaveLength(12);
     await user.click(
       screen.getByRole("button", { name: /继续显示|Show more/ }),
@@ -2174,7 +2178,9 @@ it.each(["agent", "skill"] as const)(
     );
     expect(search).toHaveFocus();
     expect(screen.getByText("entry-23")).toBeVisible();
-    const collapse = screen.getByRole("button", { name: /仅看前|Show first/ });
+    const collapse = screen.getByRole("button", {
+      name: /^(收起列表|Collapse list)$/,
+    });
     await user.click(collapse);
     expect(screen.getAllByRole("listitem")).toHaveLength(6);
     expect(collapse).toHaveFocus();
@@ -2212,7 +2218,7 @@ it("keeps space for offscreen rows and remounts them when scrolling back", async
       handlers.listAgents = async () => ({ agents: rows });
     });
     await user.click(
-      await screen.findByRole("button", { name: /还有 42 项|View 42 more/ }),
+      await screen.findByRole("button", { name: /^(展开全部|Show all)$/ }),
     );
     const more = screen.getByRole("button", { name: /继续显示|Show more/ });
     await act(async () => {

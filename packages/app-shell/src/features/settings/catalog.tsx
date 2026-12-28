@@ -109,41 +109,6 @@ export function CatalogSearch({
 const batch = 12;
 const initialRows = 6;
 
-// Single lists keep the same control in the sticky toolbar, including when
-// keyboard focus would otherwise disappear with a "show more" footer.
-export function CatalogToggle({
-  navigation,
-  count,
-}: {
-  navigation: CatalogNavigation;
-  count: number;
-}) {
-  const { t } = useTranslation();
-  if (count <= initialRows) return null;
-  const expanded = navigation.limit > 0;
-  return (
-    <button
-      type="button"
-      aria-expanded={expanded}
-      className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-      onClick={(event) => {
-        const viewport = event.currentTarget.closest(
-          '[data-slot="scroll-area-viewport"]',
-        );
-        if (expanded && viewport) viewport.scrollTop = 0;
-        navigation.change({ limit: expanded ? 0 : batch });
-      }}
-    >
-      {expanded
-        ? t("settings.catalog.preview", { count: initialRows })
-        : t("settings.catalog.expand", { count })}
-      <IconChevronDown
-        className={expanded ? "size-3.5 rotate-180" : "size-3.5"}
-      />
-    </button>
-  );
-}
-
 // Measure whole batches so varying descriptions and responsive grids need no
 // guessed row height. Keep focused controls mounted during keyboard navigation.
 function CatalogBlock({
@@ -290,20 +255,6 @@ export function Catalog<T>({
           <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
             {count}
           </span>
-          {preview && !collapsed && count > preview && (
-            <button
-              type="button"
-              className="ml-auto flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => fold({ limit: compact ? batch : 0 })}
-            >
-              {compact
-                ? t("settings.catalog.expand", { count })
-                : t("settings.catalog.preview", { count: preview })}
-              <IconChevronDown
-                className={compact ? "size-3.5" : "size-3.5 rotate-180"}
-              />
-            </button>
-          )}
         </div>
       )}
       {!collapsed &&
@@ -332,7 +283,11 @@ export function Catalog<T>({
         <button
           type="button"
           ref={sentinel}
-          className="mt-2 w-full rounded-md py-2 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+          className={
+            typeof IntersectionObserver === "undefined"
+              ? "mt-2 w-full rounded-md py-2 text-xs text-muted-foreground hover:bg-muted"
+              : "sr-only focus-visible:not-sr-only focus-visible:w-full focus-visible:ring-2 focus-visible:ring-ring"
+          }
           onClick={() => change({ limit: shown + batch })}
         >
           {t("settings.catalog.more")}
@@ -348,7 +303,7 @@ export function Catalog<T>({
           }
         >
           {compact
-            ? t("settings.catalog.remaining", { count: count - threshold })
+            ? t("settings.catalog.expand")
             : t("settings.catalog.collapse")}
           <IconChevronDown
             className={compact ? "size-3.5" : "size-3.5 rotate-180"}

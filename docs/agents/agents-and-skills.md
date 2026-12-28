@@ -8,7 +8,7 @@ instruction packages delivered to sessions by storage path). Both are namespaced
 with case-insensitive visible names; local entries use the `local` namespace, and soft-deleted rows
 do not reserve a name.
 
-Roles and Skills preview up to six entries. Choose Show all to browse continuously or Show first 6 to collapse the list. Press Ctrl+F to search all names and descriptions. Esc clears the search and restores the previous scroll position. Newly created entries appear at the top.
+Roles and Skills preview up to six entries. Choose Show all below the preview to scroll through the list. Choose Collapse list at the end to return to the preview. Press Ctrl+F to search all names and descriptions. Esc clears the search and restores the previous scroll position. Newly created entries appear at the top.
 
 ## Agent definitions
 
