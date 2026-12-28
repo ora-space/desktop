@@ -253,11 +253,23 @@ struct WireAgentExecutor {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WireAgentCompletion {
-    #[serde(default)]
+    /// Presence-preserving so an explicit `null` fails the field type instead of reading as omitted.
+    #[serde(default, deserialize_with = "deserialize_present_completion_files")]
     files: Option<Vec<WireCompletionFile>>,
     /// Kept raw so explicit `false`, `null` and non-booleans are rejected distinctly from omission.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_optional_json_value")]
     checklist: Option<serde_json::Value>,
+}
+
+/// Deserializes a present `files` value as `Some`, so `files: null` is rejected instead of
+/// silently reading as an omitted declaration.
+fn deserialize_present_completion_files<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<WireCompletionFile>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Vec::<WireCompletionFile>::deserialize(deserializer).map(Some)
 }
 
 /// Wire shape of one `completion.files` entry; `path` stays optional so its own error is readable.
@@ -1059,6 +1071,8 @@ mod tests {
         for extra in [
             json!({ "files": [{ "path": "a.md" }], "criteria": [] }),
             json!({ "files": [{ "path": "a.md" }], "checklist": [] }),
+            json!({ "files": [{ "path": "a.md" }], "checklist": null }),
+            json!({ "files": null }),
             json!({ "files": [{ "path": "a.md" }], "typo": true }),
             json!({ "files": [{ "path": "a.md", "criteria": [] }] }),
             json!({ "files": [{ "path": "a.md", "must_change": true }] }),
@@ -1332,6 +1346,19 @@ mod tests {
             {
                 let mut value = base.clone();
                 value["completion"] = json!({ "checklist": true, "files": [] });
+                value
+            },
+            {
+                let mut value = base.clone();
+                value["completion"] = json!({ "checklist": true, "files": null });
+                value
+            },
+            {
+                let mut value = base.clone();
+                value["completion"] = json!({
+                    "files": [{ "path": "reports/summary.md" }],
+                    "checklist": null
+                });
                 value
             },
         ] {
