@@ -1,7 +1,7 @@
 import type { WorkflowAgentModelsCatalog } from "../../state/hooks/use-workflow-agent-models";
 
-export function valid(id: string) {
-  return Boolean(id.trim()) && id.trim() !== "@auto";
+export function valid(id: unknown): id is string {
+  return typeof id === "string" && Boolean(id.trim()) && id.trim() !== "@auto";
 }
 
 /** A creation preference is scoped to one Agent, never the runtime fallback order. */

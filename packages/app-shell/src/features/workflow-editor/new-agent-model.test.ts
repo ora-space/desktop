@@ -40,6 +40,14 @@ describe("new Agent model", () => {
       );
     }
   });
+  it("ignores corrupt values restored from local preferences", () => {
+    for (const raw of ["42", "{}"]) {
+      const remembered: string = JSON.parse(raw);
+      expect(newAgentModel(catalog(), "local/a", remembered)?.modelId).toBe(
+        "default",
+      );
+    }
+  });
   it("never guesses from order, stale data or another provider", () => {
     const data = catalog();
     expect(newAgentModel(data, null, "remembered")).toBeUndefined();
