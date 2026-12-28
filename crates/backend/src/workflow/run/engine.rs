@@ -167,6 +167,7 @@ impl WorkflowRunCallback for WorkflowRunEngineCallback {
                 for id in cancelled {
                     self.agent_signals.revoke_node(id);
                     self.agent_signals.handoffs.revoke_node(id);
+                    self.agent_signals.checklists.revoke_node(id);
                 }
             }
         }

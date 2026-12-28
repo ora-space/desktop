@@ -88,6 +88,8 @@ pub struct AgentConfig {
 pub struct AgentCompletion {
     /// Declared file paths or minimal globs, in author order.
     pub files: Vec<CompletionFile>,
+    /// Whether the node opts into the host-owned runtime deliverable checklist.
+    pub checklist: bool,
 }
 
 /// One declared completion file: a workspace-relative glob and whether it must change.
@@ -251,7 +253,11 @@ struct WireAgentExecutor {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WireAgentCompletion {
-    files: Vec<WireCompletionFile>,
+    #[serde(default)]
+    files: Option<Vec<WireCompletionFile>>,
+    /// Kept raw so explicit `false`, `null` and non-booleans are rejected distinctly from omission.
+    #[serde(default)]
+    checklist: Option<serde_json::Value>,
 }
 
 /// Wire shape of one `completion.files` entry; `path` stays optional so its own error is readable.
@@ -326,7 +332,19 @@ impl WireAgentConfig {
         let completion = self
             .completion
             .as_ref()
-            .map(|value| parse_completion(node_id, value))
+            .map(|value| {
+                parse_completion(
+                    node_id,
+                    value,
+                    CompletionRules {
+                        schema_version: schema_version.unwrap_or_default(),
+                        scope,
+                        is_agent,
+                        interactive: self.interactive == Some(true),
+                        completion_signal: self.completion_signal.as_deref(),
+                    },
+                )
+            })
             .transpose()?;
         // The version-4 shape spans completion files, the completion policy and its auto-accept
         // flag; all three follow the same schema boundary as the editor and the TS validator.
@@ -474,7 +492,7 @@ where
 
 /// Validates the optional `agentConfig.schemaVersion` against the versions this Desktop reads.
 ///
-/// A missing version stays the legacy shape. Versions below 3 or above 9 are refused instead of
+/// A missing version stays the legacy shape. Versions below 3 or above 10 are refused instead of
 /// being treated as the nearest known shape: a declaration must never run under semantics it was
 /// not written for.
 fn parse_schema_version(
@@ -489,37 +507,97 @@ fn parse_schema_version(
     })?;
     let version = u32::try_from(version).map_err(|_| GraphError::InvalidNode {
         reason: format!(
-            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 9"
+            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 10"
         ),
     })?;
-    if !(3..=9).contains(&version) {
+    if !(3..=10).contains(&version) {
         return Err(GraphError::InvalidNode {
             reason: format!(
-                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 9"
+                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 10"
             ),
         });
     }
     Ok(Some(version))
 }
 
+/// Context needed to enforce the schema-version and scope gates on `agentConfig.completion`.
+#[derive(Debug, Clone, Copy)]
+struct CompletionRules<'a> {
+    schema_version: u32,
+    scope: AgentConfigScope,
+    is_agent: bool,
+    interactive: bool,
+    completion_signal: Option<&'a str>,
+}
+
 /// Decodes and validates `agentConfig.completion`, rejecting unsupported or malformed fields.
 fn parse_completion(
     node_id: &str,
     value: &serde_json::Value,
+    rules: CompletionRules<'_>,
 ) -> Result<AgentCompletion, GraphError> {
     let wire: WireAgentCompletion =
         serde_json::from_value(value.clone()).map_err(|source| GraphError::InvalidNode {
             reason: format!("node {node_id} has invalid completion: {source}"),
         })?;
-    if wire.files.is_empty() || wire.files.len() > MAX_COMPLETION_FILES {
+    let checklist = match wire.checklist {
+        None => false,
+        Some(serde_json::Value::Bool(true)) => {
+            if rules.schema_version < 10 {
+                return Err(GraphError::InvalidNode {
+                    reason: format!(
+                        "node {node_id} declares agentConfig.completion.checklist, which requires agentConfig.schemaVersion 10 (found {})",
+                        rules.schema_version
+                    ),
+                });
+            }
+            if !rules.is_agent {
+                return Err(GraphError::InvalidNode {
+                    reason: format!(
+                        "node {node_id} completion.checklist is only supported on Agent nodes"
+                    ),
+                });
+            }
+            if rules.scope != AgentConfigScope::Root || !rules.interactive {
+                return Err(GraphError::InvalidNode {
+                    reason: format!(
+                        "node {node_id} completion.checklist is only supported on root-level interactive Agent nodes"
+                    ),
+                });
+            }
+            if rules.completion_signal != Some("agent") {
+                return Err(GraphError::InvalidNode {
+                    reason: format!(
+                        "node {node_id} completion.checklist requires completionSignal agent"
+                    ),
+                });
+            }
+            true
+        }
+        Some(_) => {
+            return Err(GraphError::InvalidNode {
+                reason: format!("node {node_id} completion.checklist must be the boolean true"),
+            });
+        }
+    };
+    let wire_files = wire.files.unwrap_or_default();
+    if wire_files.is_empty() {
+        if !checklist {
+            return Err(GraphError::InvalidNode {
+                reason: format!(
+                    "node {node_id} must declare completion.files or completion.checklist true"
+                ),
+            });
+        }
+    } else if wire_files.len() > MAX_COMPLETION_FILES {
         return Err(GraphError::InvalidNode {
             reason: format!(
                 "node {node_id} must declare between 1 and {MAX_COMPLETION_FILES} completion.files entries"
             ),
         });
     }
-    let mut files = Vec::with_capacity(wire.files.len());
-    for (index, file) in wire.files.into_iter().enumerate() {
+    let mut files = Vec::with_capacity(wire_files.len());
+    for (index, file) in wire_files.into_iter().enumerate() {
         let path = file.path.ok_or_else(|| GraphError::InvalidNode {
             reason: format!("node {node_id} completion.files[{index}].path is required"),
         })?;
@@ -554,7 +632,7 @@ fn parse_completion(
         };
         files.push(CompletionFile { glob, must_change });
     }
-    Ok(AgentCompletion { files })
+    Ok(AgentCompletion { files, checklist })
 }
 
 impl WireOutputContract {
@@ -955,7 +1033,7 @@ mod tests {
             json!(0),
             json!(1),
             json!(2),
-            json!(10),
+            json!(11),
             json!(99),
             json!("3"),
         ] {
@@ -971,6 +1049,7 @@ mod tests {
         assert!(parse_config(json!({ "schemaVersion": 6 })).is_ok());
         assert!(parse_config(json!({ "schemaVersion": 8 })).is_ok());
         assert!(parse_config(json!({ "schemaVersion": 9 })).is_ok());
+        assert!(parse_config(json!({ "schemaVersion": 10 })).is_ok());
         assert!(parse_config(json!({})).is_ok());
     }
 
@@ -1118,7 +1197,8 @@ mod tests {
         }
         assert!(parse_config(json!({ "schemaVersion": 8 })).is_ok());
         assert!(parse_config(json!({ "schemaVersion": 9 })).is_ok());
-        assert!(parse_config(json!({ "schemaVersion": 10 })).is_err());
+        assert!(parse_config(json!({ "schemaVersion": 10 })).is_ok());
+        assert!(parse_config(json!({ "schemaVersion": 11 })).is_err());
     }
 
     /// Only handoff-enabled Agent nodes declare `{node}.handoff` with the 1500-character bound.
@@ -1155,5 +1235,149 @@ mod tests {
             error,
             crate::VariableTemplateError::UnsetVariable { .. }
         ));
+    }
+
+    /// Runtime checklist configuration requires v10, a root-level interactive Agent and agent signal.
+    #[test]
+    fn runtime_checklist_requires_v10_interactive_agent_signal_and_root_scope() {
+        let base = json!({
+            "schemaVersion": 10,
+            "interactive": true,
+            "completionSignal": "agent",
+            "completion": { "checklist": true }
+        });
+        let graph = parse_config(base.clone()).unwrap();
+        let completion = graph
+            .node("agent")
+            .unwrap()
+            .agent_config
+            .as_ref()
+            .unwrap()
+            .completion
+            .clone()
+            .unwrap();
+        assert!(completion.checklist);
+        assert!(completion.files.is_empty());
+
+        let mut both = base.clone();
+        both["completion"] = json!({
+            "checklist": true,
+            "files": [{ "path": "reports/summary.md", "mustChange": true }]
+        });
+        let completion = parse_config(both)
+            .unwrap()
+            .node("agent")
+            .unwrap()
+            .agent_config
+            .as_ref()
+            .unwrap()
+            .completion
+            .clone()
+            .unwrap();
+        assert!(completion.checklist);
+        assert_eq!(completion.files.len(), 1);
+
+        for invalid in [
+            {
+                let mut value = base.clone();
+                value["schemaVersion"] = json!(9);
+                value
+            },
+            {
+                let mut value = base.clone();
+                value["interactive"] = json!(false);
+                value
+            },
+            {
+                let mut value = base.clone();
+                value["completionSignal"] = json!("end_turn");
+                value
+            },
+            {
+                let mut value = base.clone();
+                value.as_object_mut().unwrap().remove("completionSignal");
+                value
+            },
+            {
+                let mut value = base.clone();
+                value["completion"] = json!({ "checklist": false });
+                value
+            },
+            {
+                let mut value = base.clone();
+                value["completion"] = json!({ "checklist": null });
+                value
+            },
+            {
+                let mut value = base.clone();
+                value["completion"] = json!({ "checklist": "yes" });
+                value
+            },
+            {
+                let mut value = base.clone();
+                value["completion"] = json!({ "checklist": true, "typo": true });
+                value
+            },
+            {
+                let mut value = base.clone();
+                value["completion"] = json!({ "files": [] });
+                value
+            },
+            json!({
+                "schemaVersion": 10,
+                "interactive": true,
+                "completionSignal": "agent",
+                "completion": {}
+            }),
+        ] {
+            assert!(
+                parse_config(invalid.clone()).is_err(),
+                "invalid checklist config accepted: {invalid}"
+            );
+        }
+
+        // Non-Agent nodes cannot carry the checklist switch.
+        let start_graph = json!({
+            "nodes": [{
+                "id": "start",
+                "data": {
+                    "kind": "start",
+                    "agentConfig": {
+                        "schemaVersion": 10,
+                        "interactive": true,
+                        "completionSignal": "agent",
+                        "completion": { "checklist": true }
+                    }
+                }
+            }],
+            "edges": []
+        });
+        assert!(WorkflowGraph::parse(&start_graph.to_string()).is_err());
+
+        // Container members may still write v10 without a checklist, but not enable one in v1.
+        let container = |checklist: Value| {
+            json!({
+                "nodes": [
+                    {"id":"start","data":{"kind":"start","inputVariables":[{"name":"prs","valueType":"array[object]"}]}},
+                    {"id":"iter","data":{"kind":"iteration","iterationConfig":{"iteratorSelector":["start","prs"],"collectSelector":["fix","output"]}}},
+                    {"id":"fix","parentId":"iter","data":{"kind":"agent","agentConfig":{
+                        "schemaVersion":10,
+                        "interactive":true,
+                        "completionSignal":"agent",
+                        "executor":{"agentCli":"c","modelId":"m"},
+                        "prompt":"fix",
+                        "completion": checklist
+                    }}},
+                    {"id":"out","data":{"kind":"output"}}
+                ],
+                "edges":[
+                    {"source":"start","target":"iter"},
+                    {"source":"iter","target":"fix"},
+                    {"source":"iter","target":"out"}
+                ]
+            })
+        };
+        assert!(WorkflowGraph::parse(&container(json!({"checklist": true})).to_string()).is_err());
+        assert!(WorkflowGraph::parse(&container(json!({"files":[{"path":"a.md"}]})).to_string()).is_ok());
     }
 }

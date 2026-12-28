@@ -72,6 +72,7 @@ impl WorkflowRuns {
                 for id in &pinned_ids {
                     agent_signals.revoke_node(id);
                     agent_signals.handoffs.revoke_node(id);
+                    agent_signals.checklists.revoke_node(id);
                 }
                 Ok::<_, BackendError>(())
             })?;
@@ -156,6 +157,9 @@ impl WorkflowRuns {
             self.agent_signals.revoke_node(node_run.id.as_ref());
             self.agent_signals
                 .handoffs
+                .revoke_node(node_run.id.as_ref());
+            self.agent_signals
+                .checklists
                 .revoke_node(node_run.id.as_ref());
         }
         for (node_run, attempts) in node_runs {

@@ -259,6 +259,21 @@ pub struct WorkflowNodeSignalChangedParams {
     pub actual: Option<String>,
 }
 
+/// Reports that a checklist confirmation referenced a stale revision or digest.
+///
+/// The confirmation must be retried against the current revision instead of being applied to a
+/// newer declaration.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct WorkflowNodeChecklistChangedParams {
+    pub node_id: String,
+    pub expected_revision: u32,
+    pub expected_digest: String,
+    pub actual_revision: Option<u32>,
+    pub actual_digest: Option<String>,
+}
+
 /// Enumerates the declared reasons an awaiting interactive turn is not complete.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -283,6 +298,14 @@ pub enum WorkflowNodeCompletionBlockerKind {
     FileMissing,
     /// A declared `mustChange` file exists but is unchanged from the node's baseline.
     FileUnchanged,
+    /// The checklist-enabled node has no valid sealed deliverable checklist revision.
+    ChecklistMissing,
+    /// A valid checklist revision exists but is not confirmed at its current revision and digest.
+    ChecklistConfirmationPending,
+    /// No existing workspace file matched a runtime checklist declaration.
+    ChecklistItemMissing,
+    /// A runtime checklist `mustChange` declaration matched files but none changed.
+    ChecklistItemUnchanged,
 }
 
 /// Carries the declared input a blocker refers to, so a client can name it without parsing text.
@@ -560,6 +583,7 @@ pub enum PublicError {
     WorkflowNodeTurnChanged(WorkflowNodeTurnChangedParams),
     WorkflowNodeOutputChanged(WorkflowNodeOutputChangedParams),
     WorkflowNodeSignalChanged(Box<WorkflowNodeSignalChangedParams>),
+    WorkflowNodeChecklistChanged(Box<WorkflowNodeChecklistChangedParams>),
     /// The run moved on since the preview was taken; the page previews again.
     WorkflowDebugStalePreview(EmptyErrorParams),
     /// A confirmation for this run is stopping or holds an unreleased fence.
@@ -760,6 +784,7 @@ impl PublicError {
             Self::WorkflowNodeTurnChanged(_) => "workflow_node_turn_changed",
             Self::WorkflowNodeOutputChanged(_) => "workflow_node_output_changed",
             Self::WorkflowNodeSignalChanged(_) => "workflow_node_signal_changed",
+            Self::WorkflowNodeChecklistChanged(_) => "workflow_node_checklist_changed",
             Self::WorkflowDebugStalePreview(_) => "workflow_debug_stale_preview",
             Self::WorkflowDebugOperationActive(_) => "workflow_debug_operation_active",
             Self::WorkflowDebugRequestConflict(_) => "workflow_debug_request_conflict",
@@ -794,6 +819,7 @@ pub(crate) fn export(config: &Config) -> Result<(), ExportError> {
     SkillFolderConflictParams::export_all(config)?;
     SelectedSkillUnavailableParams::export_all(config)?;
     PluginLogLevelsFileParams::export_all(config)?;
+    WorkflowNodeChecklistChangedParams::export_all(config)?;
     WorkflowRunWorkflowDeletedParams::export_all(config)?;
     WorkflowSnapshotIncompatibleWithResumeParams::export_all(config)?;
     WorkflowDebugPatchInvalidParams::export_all(config)?;
@@ -822,8 +848,9 @@ mod tests {
         SessionMcpSetupFailedParams, SkillFolderConflictParams, TaskBaseBranchNotFoundParams,
         WorkflowDebugPatchInvalidParams, WorkflowDebugTargetRejectedParams,
         WorkflowLocalSkillReadFailedParams, WorkflowMcpNotFoundParams,
-        WorkflowNodeCompletionBlocker, WorkflowNodeCompletionBlockerKind,
-        WorkflowNodeIncompleteParams, WorkflowNodeOutputChangedParams,
+        WorkflowNodeChecklistChangedParams, WorkflowNodeCompletionBlocker,
+        WorkflowNodeCompletionBlockerKind, WorkflowNodeIncompleteParams,
+        WorkflowNodeOutputChangedParams,
         WorkflowNodeSignalChangedParams, WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey,
         WorkflowRunInputInvalidParams, WorkflowRunWorkflowDeletedParams,
         WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
@@ -1127,6 +1154,13 @@ mod tests {
                 expected: Some("signal-1".to_string()),
                 actual: Some("signal-2".to_string()),
             })),
+            PublicError::WorkflowNodeChecklistChanged(Box::new(WorkflowNodeChecklistChangedParams {
+                node_id: "review".to_string(),
+                expected_revision: 1,
+                expected_digest: "sha256:abc".to_string(),
+                actual_revision: Some(2),
+                actual_digest: Some("sha256:def".to_string()),
+            })),
             PublicError::WorkflowDebugStalePreview(EmptyErrorParams {}),
             PublicError::WorkflowDebugOperationActive(Box::default()),
             PublicError::WorkflowDebugRequestConflict(EmptyErrorParams {}),
@@ -1321,6 +1355,7 @@ mod tests {
                 | PublicError::WorkflowNodeTurnChanged(_)
                 | PublicError::WorkflowNodeOutputChanged(_)
                 | PublicError::WorkflowNodeSignalChanged(_)
+                | PublicError::WorkflowNodeChecklistChanged(_)
                 | PublicError::WorkflowDebugStalePreview(_)
                 | PublicError::WorkflowDebugOperationActive(_)
                 | PublicError::WorkflowDebugRequestConflict(_)
@@ -1340,7 +1375,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 168);
+        assert_eq!(samples.len(), 169);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

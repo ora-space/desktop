@@ -250,6 +250,12 @@ impl Backend {
                         completion_server.handoff_endpoint(),
                     ),
                 )),
+                checklist_server: Some(agent_client_protocol_schema::v1::McpServer::Http(
+                    agent_client_protocol_schema::v1::McpServerHttp::new(
+                        "ora-workflow-checklist",
+                        completion_server.checklist_endpoint(),
+                    ),
+                )),
             })
             .map_err(BackendBootstrapError::AgentRuntime)?,
         );

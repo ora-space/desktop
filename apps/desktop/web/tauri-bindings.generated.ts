@@ -30,6 +30,7 @@ export const tauriCommands = {
   commitWorkflowDebug: "commit_workflow_debug",
   commitWorkspaceChanges: "commit_workspace_changes",
   completeWorkflowNode: "complete_workflow_node",
+  confirmWorkflowNodeChecklist: "confirm_workflow_node_checklist",
   confirmWorkflowRunScripts: "confirm_workflow_run_scripts",
   copyProjectEntry: "copy_project_entry",
   copyWorkspaceEntry: "copy_workspace_entry",

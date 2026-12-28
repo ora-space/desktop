@@ -83,6 +83,8 @@ pub(crate) struct WorktreeBaseline {
     pub legacy: bool,
     /// What the captured file set covers; declared-only baselines must not drive a full diff.
     pub scope: BaselineScope,
+    /// Git-ignored paths observed at node start; `None` means the range was not recorded.
+    pub ignored: Option<BTreeSet<String>>,
 }
 
 /// How much of the workspace a persisted baseline actually observed.
@@ -105,6 +107,8 @@ enum StoredWorktreeBaseline {
         #[serde(default)]
         scope: Option<BaselineScope>,
         files: BTreeMap<String, Option<WorktreeFile>>,
+        #[serde(default)]
+        ignored: Option<BTreeSet<String>>,
     },
 }
 
@@ -114,6 +118,8 @@ struct PersistedWorktreeBaseline<'a> {
     version: u32,
     scope: BaselineScope,
     files: &'a BTreeMap<String, Option<WorktreeFile>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ignored: Option<&'a BTreeSet<String>>,
 }
 
 /// Captures every worktree-visible regular file (tracked and untracked, gitignore-respecting) as
@@ -164,14 +170,15 @@ pub(crate) fn capture_completion_baseline(
     completion: Option<&AgentCompletion>,
 ) -> Option<WorktreeBaseline> {
     let snapshot = capture_worktree_snapshot(worktree_root);
+    let ignored = git_ignored_paths(worktree_root);
     let Some(completion) = completion else {
-        return snapshot.map(full_baseline);
+        return snapshot.map(|files| full_baseline_with_ignored(files, ignored));
     };
     let declared = capture_declared_worktree_files(worktree_root, completion);
     match snapshot {
         Some(mut files) => {
             merge_declared_capture(&mut files, declared);
-            Some(full_baseline(files))
+            Some(full_baseline_with_ignored(files, ignored))
         }
         // An empty declared map is still a fact: none of the declared files existed at start.
         // The scope prevents this partial baseline from ever driving a full display diff.
@@ -179,8 +186,31 @@ pub(crate) fn capture_completion_baseline(
             files: declared,
             legacy: false,
             scope: BaselineScope::Declared,
+            ignored,
         }),
     }
+}
+
+/// Records Git-ignored paths visible at node start so runtime `mustChange` can prove coverage.
+pub(crate) fn git_ignored_paths(worktree_root: &Path) -> Option<BTreeSet<String>> {
+    let command = git_path_listing_command(
+        worktree_root,
+        &["ls-files", "-o", "-i", "--exclude-standard", "-z"],
+    );
+    let output = CliGitRunner
+        .run_strict_utf8_bounded(&command, MAX_BASELINE_BYTES as usize, 64 * 1024)
+        .ok()?;
+    if !output.stderr.is_empty() {
+        return None;
+    }
+    Some(
+        output
+            .stdout
+            .split('\0')
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// Merges targeted declared entries into the ordinary snapshot without discarding usable text.
@@ -206,10 +236,19 @@ fn merge_declared_capture(
 
 /// Wraps a complete snapshot as a baseline that may safely drive both gates and display diffs.
 fn full_baseline(files: BTreeMap<String, Option<WorktreeFile>>) -> WorktreeBaseline {
+    full_baseline_with_ignored(files, None)
+}
+
+/// Wraps a complete snapshot with the start-of-node ignored path range.
+fn full_baseline_with_ignored(
+    files: BTreeMap<String, Option<WorktreeFile>>,
+    ignored: Option<BTreeSet<String>>,
+) -> WorktreeBaseline {
     WorktreeBaseline {
         files,
         legacy: false,
         scope: BaselineScope::Full,
+        ignored,
     }
 }
 
@@ -577,11 +616,13 @@ pub(crate) fn load_worktree_baseline(
             legacy: true,
             // Legacy captures covered every Git-visible file, so a full diff is meaningful.
             scope: BaselineScope::Full,
+            ignored: None,
         }),
         StoredWorktreeBaseline::Versioned {
             version: 1,
             scope: None,
             files,
+            ignored: _,
         } => Some(WorktreeBaseline {
             files,
             legacy: false,
@@ -589,15 +630,29 @@ pub(crate) fn load_worktree_baseline(
             // declared-only capture under this shape. Keep the files for completion gates, but
             // never treat the unknown coverage as a full display diff.
             scope: BaselineScope::Declared,
+            ignored: None,
         }),
         StoredWorktreeBaseline::Versioned {
             version: 2,
             scope: Some(scope),
             files,
+            ignored: _,
         } => Some(WorktreeBaseline {
             files,
             legacy: false,
             scope,
+            ignored: None,
+        }),
+        StoredWorktreeBaseline::Versioned {
+            version: 3,
+            scope: Some(scope),
+            files,
+            ignored,
+        } => Some(WorktreeBaseline {
+            files,
+            legacy: false,
+            scope,
+            ignored,
         }),
         // A future or ambiguous version is not guessed at; callers treat it as unavailable.
         StoredWorktreeBaseline::Versioned { .. } => None,
@@ -632,9 +687,10 @@ pub(super) fn persist_worktree_baseline(
     })?;
     let path = worktree_baseline_path(baselines_root, node_run_id);
     let json = serde_json::to_vec(&PersistedWorktreeBaseline {
-        version: 2,
+        version: 3,
         scope: baseline.scope,
         files: &baseline.files,
+        ignored: baseline.ignored.as_ref(),
     })
     .map_err(|error| NodeExecutionError::BaselinePersist {
         node_id: node_run_id.to_string(),
@@ -673,6 +729,7 @@ mod tests {
                 glob: RelativeGlob::parse(pattern).expect("valid fixture glob"),
                 must_change: false,
             }],
+            checklist: false,
         }
     }
 
@@ -682,6 +739,7 @@ mod tests {
             files,
             legacy: true,
             scope: BaselineScope::Full,
+            ignored: None,
         }
     }
 
@@ -924,6 +982,7 @@ mod tests {
             files,
             legacy: false,
             scope: BaselineScope::Declared,
+            ignored: None,
         };
         let mut current = BTreeMap::new();
         current.insert("reports/keep.md".to_string(), text("same\n"));
@@ -1243,6 +1302,7 @@ mod tests {
             files: files.clone(),
             legacy: false,
             scope: BaselineScope::Declared,
+            ignored: None,
         };
         assert_eq!(
             compute_file_changes_with_status(Some(&declared), Some(&current)),

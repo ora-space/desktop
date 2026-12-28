@@ -1,7 +1,8 @@
 use super::checkpoint::{fail_dispatched_node, record_pre_node_checkpoint};
 use super::handoff::HandoffAttempt;
 use super::interactive::{
-    AgentSignalStore, InteractiveVerdictPark, TaskVerdictAttempt, task_verdict_snapshot,
+    AgentSignalStore, ChecklistAttempt, InteractiveVerdictPark, TaskVerdictAttempt,
+    task_verdict_snapshot,
 };
 use super::last_failure::{previous_failure_for_injection, previous_handoff_for_dispatch};
 #[cfg(feature = "test-support")]

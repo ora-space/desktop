@@ -610,8 +610,41 @@ impl WorkflowRuns {
         self.agent_signals
             .handoffs
             .revoke_node(prepared.node_run_id.as_ref());
+        self.agent_signals
+            .checklists
+            .revoke_node(prepared.node_run_id.as_ref());
 
         Ok(response)
+    }
+
+    /// Confirms the current runtime deliverable checklist revision of one awaiting node.
+    ///
+    /// The per-run gate serializes confirmation against prompts, cancels and completion claims;
+    /// a committed confirmation publishes the same run invalidation as every other mutation.
+    pub async fn confirm_workflow_node_checklist(
+        &self,
+        request: ConfirmWorkflowNodeChecklistRequest,
+    ) -> Result<ConfirmWorkflowNodeChecklistResponse, BackendError> {
+        let pool = self.pool.clone();
+        let run_locks = self.run_locks.clone();
+        let completing = self.completing_node_runs.clone();
+        let blocking_request = request.clone();
+        let changed = spawn_repository_work(move || {
+            crate::workflow::run::interactive::confirm_checklist_blocking(
+                &pool,
+                &run_locks,
+                &completing,
+                &blocking_request,
+            )
+        })
+        .await?;
+        let _ = changed;
+        let run_id = ora_domain::WorkflowRunId::new(&request.run_id);
+        self.transitions.publish_run_invalidated(&run_id);
+        let response = self.records.get(GetWorkflowRunRequest {
+            run_id: request.run_id,
+        })?;
+        Ok(ConfirmWorkflowNodeChecklistResponse { run: response.run })
     }
 
     /// Releases a completion claim after a prepare failure, returning the node to its awaitable

@@ -1015,6 +1015,8 @@ fn scoped_auto_accept_real_rejection_announces_once_and_stays_silent_when_invali
                 None,
                 Some(verdict_park),
                 Some(Arc::downgrade(&runs)),
+                None,
+                None,
             )
             .await
             .unwrap();
@@ -1140,6 +1142,8 @@ fn scoped_auto_accept_real_rejection_announces_once_and_stays_silent_when_invali
             None,
             Some(verdict_park),
             Some(Arc::downgrade(&runs)),
+            None,
+            None,
         )
         .await
         .unwrap();

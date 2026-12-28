@@ -146,6 +146,7 @@ description = "Unavailable test provider"
             host_mcp_servers: Vec::new(),
             task_verdict_server: None,
             handoff_server: None,
+            checklist_server: None,
         })
         .unwrap();
         let (transitions, _recording) = recording_transitions(&pool);

@@ -1138,6 +1138,8 @@ async fn foreach_failed_item_last_interactive_turn_and_restore_advance_next_item
         None,
         None,
         Some(Arc::downgrade(&runs_a)),
+        None,
+        None,
     )
     .await
     .unwrap();

@@ -10,7 +10,8 @@ use super::super::completion_snapshot::{
     with_file_check_warning,
 };
 use super::super::interactive::{
-    AgentSignalStore, InteractiveVerdictPark, completion_payload_with_task_verdict,
+    AgentSignalStore, InteractiveVerdictPark, checklist_enabled, combined_completion,
+    completion_payload_with_task_verdict, now_epoch_millis, seal_checklist_at_park,
 };
 use super::super::transitions::WorkflowRunTransitions;
 use super::NodeExecutionError;
@@ -37,6 +38,11 @@ pub(super) struct FirstTurnPark {
     pub attempt_id: Option<String>,
     pub auto_accept: bool,
     pub baseline_available: bool,
+    pub baselines_root: PathBuf,
+    pub worktree_root: PathBuf,
+    pub existing_payload: Option<String>,
+    /// Sealed checklist declaration of this attempt, when checklist is enabled.
+    pub checklist: Option<super::super::interactive::PendingDeclaration>,
     /// Sealed handoff observation; included in the park payload only when the turn settled.
     pub handoff: Option<HandoffRecord>,
     pub verdict: Option<InteractiveVerdictPark>,
@@ -63,6 +69,10 @@ pub(super) async fn park_first_interactive_turn(
         handoff,
         verdict,
         stop_cause,
+        baselines_root,
+        worktree_root,
+        existing_payload,
+        checklist,
     } = park;
     tokio::task::spawn_blocking(move || {
         let policy = match completion_signal {
@@ -102,6 +112,9 @@ pub(super) async fn park_first_interactive_turn(
         });
         if let Some(attempt) = attempt_id.as_deref() {
             agent_signals.revoke_attempt(&format!("{node_run_id}"), attempt);
+            agent_signals
+                .checklists
+                .revoke_attempt(node_run_id.as_ref(), attempt);
         }
         let meta = CompletionMeta {
             policy,
@@ -110,7 +123,46 @@ pub(super) async fn park_first_interactive_turn(
             auto_accept,
         };
         let snapshot = snapshot.with_agent_signal_gate(&meta);
-        let mut payload = completion_payload_with_task_verdict(snapshot.clone(), &meta, verdict.as_ref(), completion.as_ref());
+        // Seal the checklist before computing taskVerdict.declaredFiles so the bound set includes
+        // the declaration this turn settled, never the previous revision.
+        let checklist_outcome = seal_checklist_at_park(
+            existing_payload.as_deref(),
+            checklist,
+            attempt_id.as_deref(),
+            &snapshot,
+            now_epoch_millis(),
+            completion.as_ref(),
+            &node_run_id,
+            &baselines_root,
+            Some(&worktree_root),
+        );
+        let declared_completion = if checklist_enabled(completion.as_ref()) {
+            if checklist_outcome.binding_incomplete {
+                None
+            } else {
+                checklist_outcome
+                    .current
+                    .as_ref()
+                    .and_then(|current| {
+                        combined_completion(completion.as_ref(), Some(&current.items))
+                    })
+                    .or_else(|| completion.clone())
+            }
+        } else {
+            completion.clone()
+        };
+        let mut payload = completion_payload_with_task_verdict(
+            snapshot.clone(),
+            &meta,
+            verdict.as_ref(),
+            declared_completion.as_ref(),
+        );
+        if let Some(patch) = checklist_outcome.payload_patch
+            && let (Some(payload), serde_json::Value::Object(patch)) =
+                (payload.as_object_mut(), patch)
+        {
+            payload.extend(patch);
+        }
         // Only a settled (typed) turn seals handoff state into payload.handoff; a provisional or
         // turn_unknown park discards the pending submission and keeps the previous persisted view.
         if snapshot.turn_key.is_some()
@@ -209,6 +261,10 @@ mod tests {
                     attempt_id: Some(attempt_id),
                     auto_accept: true,
                     baseline_available: true,
+                    baselines_root: temp.path().join("baselines"),
+                    worktree_root: temp.path().join("fixture-project"),
+                    existing_payload: None,
+                    checklist: None,
                     handoff: None,
                     verdict: None,
                     stop_cause: None,
@@ -271,6 +327,10 @@ mod tests {
                     attempt_id: Some(attempt_id),
                     auto_accept: true,
                     baseline_available: true,
+                    baselines_root: temp.path().join("baselines"),
+                    worktree_root: temp.path().join("fixture-project"),
+                    existing_payload: None,
+                    checklist: None,
                     handoff: None,
                     verdict: Some(InteractiveVerdictPark {
                         criteria: "checks pass".into(),
@@ -360,6 +420,10 @@ mod tests {
                     attempt_id: None,
                     auto_accept: false,
                     baseline_available: false,
+                    baselines_root: temp.path().join("baselines"),
+                    worktree_root: temp.path().join("fixture-project"),
+                    existing_payload: None,
+                    checklist: None,
                     handoff: None,
                     verdict: None,
                     stop_cause: None,

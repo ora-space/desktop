@@ -21,6 +21,7 @@ desktop_command_registry! {
     commands::workflow_run::commit_workflow_debug,
     commands::workspace::commit_workspace_changes,
     commands::workflow_run::complete_workflow_node,
+    commands::workflow_run::confirm_workflow_node_checklist,
     commands::workflow_run::confirm_workflow_run_scripts,
     commands::files::copy_project_entry,
     commands::files::copy_workspace_entry,
