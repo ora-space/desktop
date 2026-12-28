@@ -23,7 +23,7 @@ use ora_utils::http::{
     DownloadError, HostProxy, HttpDownload, ProgressCallback, ReqwestDownloader, S3AwareDownloader,
     S3Config, redacted_for_log,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use ora_utils::http::{DownloadSource, LocalFileDownloader};
 
 /// Names the operation a marketplace download belongs to, so the shared log line says which one.
@@ -108,7 +108,7 @@ impl PluginApi {
                 .await;
         }
         let release_source = self.select_marketplace_release(&manifest)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(artifact) =
             self.local_marketplace_release_for_manifest(&manifest, &namespace)?
         {
@@ -402,7 +402,7 @@ impl PluginApi {
     }
 
     /// Resolves the test-local transfer override for an ordinary marketplace manifest.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn local_marketplace_release_for_manifest(
         &self,
         manifest: &PluginManifest,
@@ -533,7 +533,7 @@ fn package_invalid(field: String, message: String) -> PublicError {
 }
 
 /// Replaces only the selected transfer locator while preserving digest and target verification.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn local_release_source(
     source: ora_plugin_manager::ResolvedReleaseSource,
     artifact: std::path::PathBuf,

@@ -22,7 +22,8 @@ fn candidates(
         .collect();
     agents.sort();
     agents.sort_by_key(|agent| (agent != CODE_AGENT, Some(agent.as_str()) != preferred));
-    if requested != AUTO && (agents.is_empty() || agents.iter().any(|agent| agent == requested)) {
+    // An empty catalog must not synthesize a startup attempt for an absent provider.
+    if requested != AUTO && agents.iter().any(|agent| agent == requested) {
         agents.insert(0, requested.to_owned());
     }
     agents
@@ -341,6 +342,21 @@ mod tests {
         );
     }
 
+    /// A filtered provider must not reappear just because the catalog has no alternatives.
+    #[test]
+    fn failing_explicit_provider_leaves_no_candidate_except_for_managed_admission() {
+        let failing = |id: &str| AgentRuntimeStatus {
+            agent_ref: id.into(),
+            status: AgentStatus::Failing,
+        };
+        assert!(candidates(vec![failing("official/other")], None, "official/other").is_empty());
+        // Managed startup errors must still reach the policy check.
+        assert_eq!(
+            candidates(vec![failing(CODE_AGENT)], None, AUTO),
+            [CODE_AGENT]
+        );
+    }
+
     #[test]
     fn preserves_explicit_then_code_then_personal_then_catalog() {
         let statuses = [
@@ -370,7 +386,7 @@ mod tests {
                 vec![CODE_AGENT, "b", "a"]
             );
         }
-        assert_eq!(candidates(Vec::new(), None, "unknown"), vec!["unknown"]);
+        assert!(candidates(Vec::new(), None, "unknown").is_empty());
         assert!(candidates(Vec::new(), None, AUTO).is_empty());
     }
 }

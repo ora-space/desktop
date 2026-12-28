@@ -611,6 +611,7 @@ pub(super) fn models() -> Vec<AgentModel> {
     ]
     .into_iter()
     .enumerate()
+    .filter(|(_, (id, _))| *id != "openai/gpt-5" || !Path::new("retire_gpt").exists())
     .map(|(index, (id, display_name))| AgentModel {
         id: id.to_string(),
         display_name: display_name.to_string(),

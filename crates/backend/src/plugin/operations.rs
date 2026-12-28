@@ -109,6 +109,12 @@ pub struct Plugins {
 }
 
 impl Plugins {
+    /// Substitute only the network transfer for an offline marketplace integration test.
+    #[cfg(feature = "test-support")]
+    pub fn use_local_marketplace_release(&self, plugin_id: &str, artifact: PathBuf) {
+        self.host.use_local_marketplace_release(plugin_id, artifact);
+    }
+
     pub(crate) fn new(
         host: Arc<PluginApi>,
         agent_runtime: Arc<AgentRuntimeManager>,

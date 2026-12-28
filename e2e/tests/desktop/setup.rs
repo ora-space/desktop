@@ -37,16 +37,22 @@ fn initialize_process_logging() -> io::Result<()> {
 
 /// Owns the filesystem sandbox and Backend paths for one Desktop E2E case.
 pub(crate) struct DesktopTestSetup {
-    directory: TempDir,
+    _directory: Option<TempDir>,
     paths: BackendPaths,
 }
 
 impl DesktopTestSetup {
     /// Creates one isolated filesystem sandbox using the production file-backed database layout.
     pub(crate) fn new() -> io::Result<Self> {
-        initialize_process_logging()?;
         let directory = tempdir()?;
-        let root = directory.path().to_path_buf();
+        let mut setup = Self::in_shared_root(directory.path().to_path_buf())?;
+        setup._directory = Some(directory);
+        Ok(setup)
+    }
+
+    /// A subprocess can reuse a test directory whose lifetime the parent owns.
+    pub(crate) fn in_shared_root(root: PathBuf) -> io::Result<Self> {
+        initialize_process_logging()?;
         let app_data_directory = root.join("app_data");
         let home_directory = root.join("home");
         fs::create_dir_all(&app_data_directory)?;
@@ -60,13 +66,13 @@ impl DesktopTestSetup {
                 relative_path_base: root,
                 timezone: chrono_tz::Asia::Shanghai,
             },
-            directory,
+            _directory: None,
         })
     }
 
     /// Returns the root that contains every file owned by this E2E case.
     pub(crate) fn root(&self) -> &Path {
-        self.directory.path()
+        &self.paths.relative_path_base
     }
 
     /// Returns the production-shaped paths assigned to this E2E case.
