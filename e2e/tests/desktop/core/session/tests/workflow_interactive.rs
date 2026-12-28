@@ -985,7 +985,7 @@ fn verify_later_loaded_prompt_failure(first_stop: StopReason) -> TestResult {
                 Ok::<_, BackendError>(stops)
             })
             .await??;
-            assert_eq!(stops, [first_stop.clone()]);
+            assert_eq!(stops.as_slice(), std::slice::from_ref(&first_stop));
             drop(first);
             wait_for_node(&backend, &run_id, "agent", |node| {
                 node.status == WorkflowNodeStatus::Pending
@@ -1033,6 +1033,12 @@ fn verify_later_loaded_prompt_failure(first_stop: StopReason) -> TestResult {
                 errors[0].contains(expected_error),
                 "{first_stop:?}, {marker}: expected original provider error, got {errors:?}"
             );
+            drop(second);
+            wait_for_node(&backend, &run_id, "agent", |node| {
+                node.status == WorkflowNodeStatus::Pending
+            })
+            .await?;
+
             let after = calls()?;
             let new_requests = after.strip_prefix(&before).ok_or("ACP journal was rewritten")?;
             let dispatches: Vec<_> = new_requests
