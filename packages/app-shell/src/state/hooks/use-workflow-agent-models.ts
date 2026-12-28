@@ -1,5 +1,5 @@
 import { useAgentRuntimeStatus } from "./use-agent-runtime-status";
-import { useMemo } from "react";
+import { useMemo, useRef, useEffect } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import type { WorkflowAgentModel } from "@ora/workflow-mock";
 import { useContractsClient } from "../../contracts-client-context";
@@ -76,6 +76,20 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
       ),
     [runtime.data],
   );
+  // A new connection may expose a different catalog even inside staleTime.
+  const previousReady = useRef(ready);
+  useEffect(() => {
+    for (const agent of previousReady.current) {
+      if (ready.has(agent)) continue;
+      const filters = {
+        queryKey: agentRuntimeKeys.agentDiscoveryForAgent(agent),
+      };
+      void queryClient.cancelQueries(filters);
+      void queryClient.invalidateQueries({ ...filters, refetchType: "none" });
+    }
+    previousReady.current = ready;
+  }, [queryClient, ready]);
+
   const modelQueries = useQueries({
     queries: agents.map((agent) => ({
       queryKey: agentRuntimeKeys.agentDiscovery(
@@ -176,7 +190,13 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
     if (id) defaultIds.set(agent.agentRef, id);
   }
   return {
-    missingWorkspace: workspaceId === null && !isLoading,
+    missingWorkspace:
+      workspaceId === null &&
+      !isLoading &&
+      !(selection.taskId !== null
+        ? tasksQuery.isError
+        : workspacesQuery.isError ||
+          (selection.projectId === null && projectsQuery.isError)),
     previewBlocked:
       workspaceId === null ||
       !runtime.data ||
