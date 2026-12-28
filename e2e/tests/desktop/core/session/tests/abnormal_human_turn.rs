@@ -223,6 +223,24 @@ fn a_default_human_follow_up_uses_one_315s_window() -> TestResult {
 
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(2)).await;
+        let cutoff = tokio::time::Instant::now();
+        let journal = package.join("acp_calls.txt");
+        // A blocking observer lets the subprocess write its journal without advancing Tokio time.
+        tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !std::fs::read_to_string(&journal)?.contains("session/cancel ") {
+                if std::time::Instant::now() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "fake ACP received no cancellation by the frozen 316-second cutoff",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(())
+        })
+        .await??;
+        assert_eq!(tokio::time::Instant::now(), cutoff);
         tokio::time::resume();
         let (retries, error) = tokio::time::timeout(RUN_DEADLINE, terminal).await?;
         assert_eq!(retries, 0);
