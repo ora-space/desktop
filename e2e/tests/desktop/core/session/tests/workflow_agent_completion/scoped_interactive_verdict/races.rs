@@ -39,9 +39,10 @@ fn competing_actions(container: Container) -> TestResult {
         // The new continuation owns this position. Its stop and an approval from the previous
         // turn must leave this same row waiting, with no business output or successor.
         let runs = backend.workflow_runs();
-        let (old_confirm, stopped) = tokio::join!(runs.complete_node(stale_approval), async {
-            backend.sessions().cancel_prompt(stop.clone())
-        },);
+        let (old_confirm, stopped) =
+            tokio::join!(runs.complete_node(stale_approval.clone()), async {
+                backend.sessions().cancel_prompt(stop.clone())
+            },);
         assert!(old_confirm.is_err());
         stopped?;
         drain_prompt(async { Ok(stream) }).await?;
@@ -61,8 +62,17 @@ fn competing_actions(container: Container) -> TestResult {
                 .any(|r| r.node_id == "consumer" || r.node_id == "output")
         );
 
-        let passed = repair(&backend, &stopped, FIRST_REPAIR).await?;
-        let confirm = approval(&passed, /*confirm_initial*/ false)?;
+        let repaired = repair(&backend, &stopped, FIRST_REPAIR).await?;
+        let rejected = runs
+            .complete_node(stale_approval)
+            .await
+            .err()
+            .ok_or("the previous turn's approval must not complete the repaired turn")?;
+        assert!(matches!(
+            rejected.public_error(),
+            PublicError::WorkflowNodeSignalChanged(_)
+        ));
+        let confirm = approval(&repaired, /*confirm_initial*/ false)?;
         let (left, right) = tokio::join!(
             runs.complete_node(confirm.clone()),
             runs.complete_node(confirm.clone()),

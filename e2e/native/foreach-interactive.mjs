@@ -218,7 +218,7 @@ try {
     60_000,
   );
   socket = new WebSocket(debuggerUrl);
-  await once(socket, "open");
+  await once(socket, "open", { signal: AbortSignal.timeout(12_000) });
   await poll(
     "Desktop shell initialization",
     () => contains("Session E2E"),
