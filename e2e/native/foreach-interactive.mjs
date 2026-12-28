@@ -218,7 +218,14 @@ try {
     60_000,
   );
   socket = new WebSocket(debuggerUrl);
-  await once(socket, "open", { signal: AbortSignal.timeout(12_000) });
+  const handshake = new AbortController();
+  // Keep the process alive for cleanup even if the Desktop and socket both exit.
+  const handshakeTimer = setTimeout(() => handshake.abort(), 12_000);
+  try {
+    await once(socket, "open", { signal: handshake.signal });
+  } finally {
+    clearTimeout(handshakeTimer);
+  }
   await poll(
     "Desktop shell initialization",
     () => contains("Session E2E"),
