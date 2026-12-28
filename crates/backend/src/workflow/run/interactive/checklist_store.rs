@@ -210,11 +210,7 @@ impl ChecklistStore {
     }
 
     /// Records why revoked tokens can no longer be accepted, keeping the map bounded.
-    fn mark_revoked(
-        state: &mut ChecklistStoreState,
-        tokens: Vec<String>,
-        reason: RevokedReason,
-    ) {
+    fn mark_revoked(state: &mut ChecklistStoreState, tokens: Vec<String>, reason: RevokedReason) {
         if state.revoked.len() + tokens.len() > MAX_REVOKED_TOKENS {
             state.revoked.clear();
         }
@@ -258,10 +254,7 @@ impl ChecklistStore {
     }
 
     /// Accepts one tool call, keeping the previous legal declaration on any rejection.
-    pub(crate) fn accept(
-        &self,
-        arguments: Value,
-    ) -> Result<ChecklistAccepted, ChecklistRejection> {
+    pub(crate) fn accept(&self, arguments: Value) -> Result<ChecklistAccepted, ChecklistRejection> {
         let (token, items) = parse_declaration(arguments)?;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(entry) = state.tokens.get(&token).cloned() else {
@@ -273,7 +266,7 @@ impl ChecklistStore {
                 .unwrap_or(ChecklistRejection::UnknownToken);
             return Err(reason);
         };
-        let key = (entry.node_run_id.clone(), entry.attempt_id.clone());
+        let key = (entry.node_run_id.clone(), entry.attempt_id);
         if let Some(existing) = state.pending.get_mut(&key)
             && existing.items == items
         {
@@ -315,7 +308,9 @@ impl ChecklistStore {
 fn render_current_summary(view: &ChecklistView) -> String {
     match view.state {
         ChecklistState::Missing => "missing (no valid sealed revision)".to_string(),
-        ChecklistState::Invalid => "invalid (fail-closed; a new declaration replaces it at revision 1)".to_string(),
+        ChecklistState::Invalid => {
+            "invalid (fail-closed; a new declaration replaces it at revision 1)".to_string()
+        }
         ChecklistState::Unconfirmed | ChecklistState::Confirmed => {
             let Some(current) = view.current.as_ref() else {
                 return "missing".to_string();
@@ -324,7 +319,11 @@ fn render_current_summary(view: &ChecklistView) -> String {
                 .items
                 .iter()
                 .map(|item| {
-                    let flag = if item.must_change { " mustChange=true" } else { "" };
+                    let flag = if item.must_change {
+                        " mustChange=true"
+                    } else {
+                        ""
+                    };
                     format!("{}{flag}", item.path)
                 })
                 .collect::<Vec<_>>()
@@ -332,7 +331,9 @@ fn render_current_summary(view: &ChecklistView) -> String {
             let confirmation = if view.state == ChecklistState::Confirmed {
                 format!(
                     "confirmed (revision {}, human)",
-                    view.confirmation.as_ref().map_or(current.revision, |c| c.revision)
+                    view.confirmation
+                        .as_ref()
+                        .map_or(current.revision, |c| c.revision)
                 )
             } else {
                 "unconfirmed (including any stale confirmation)".to_string()
@@ -548,10 +549,10 @@ mod tests {
 
     #[test]
     fn instruction_carries_the_sealed_checklist_and_confirmation_state() {
+        use super::super::super::completion_snapshot::TurnKey;
         use super::super::checklist::{
             ChecklistCurrent, checklist_digest, checklist_payload_replacement,
         };
-        use super::super::super::completion_snapshot::TurnKey;
         let items = vec![ChecklistItem {
             path: "reports/final.md".to_string(),
             must_change: true,
@@ -561,7 +562,10 @@ mod tests {
             revision: 2,
             declaration_id: "d".into(),
             attempt_id: "a".into(),
-            turn_key: TurnKey { user_seq: 1, ended_seq: 2 },
+            turn_key: TurnKey {
+                user_seq: 1,
+                ended_seq: 2,
+            },
             declared_at: 1,
             digest: checklist_digest(&items),
             items,

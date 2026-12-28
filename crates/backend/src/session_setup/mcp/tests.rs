@@ -608,16 +608,13 @@ fn checklist_capability_routes_its_server_and_composes_with_other_host_capabilit
         None,
         Some(http("ora-workflow-checklist")),
     );
-    let capabilities = SessionHostCapabilities::WorkflowChecklist
-        | SessionHostCapabilities::WorkflowCompletion;
+    let capabilities =
+        SessionHostCapabilities::WorkflowChecklist | SessionHostCapabilities::WorkflowCompletion;
     assert!(host.supports_capability(SessionHostCapabilities::WorkflowChecklist));
     assert!(host.supports_capability(capabilities));
     assert!(!host.supports_capability(SessionHostCapabilities::WorkflowHandoff));
     let selection = SessionMcpSelection::Explicit(std::collections::BTreeSet::new());
-    for capability in [
-        SessionHostCapabilities::WorkflowChecklist,
-        capabilities,
-    ] {
+    for capability in [SessionHostCapabilities::WorkflowChecklist, capabilities] {
         let view = host.for_capabilities(selection.clone(), capability);
         let names: Vec<String> = view
             .host_mcp_servers()

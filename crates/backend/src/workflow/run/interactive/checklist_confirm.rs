@@ -3,15 +3,17 @@
 //! Confirmation runs inside the per-run gate, checks the completion claim set and writes only the
 //! checklist confirmation field, returning the updated run through the shared read projection.
 
+use super::CompletingNodeRuns;
 use super::checklist::{
-    ChecklistState, confirmation_snapshot, checklist_enabled, checklist_payload_replacement,
+    ChecklistState, checklist_enabled, checklist_payload_replacement, confirmation_snapshot,
     now_epoch_millis, parse_checklist,
 };
 use super::completion::completion_rejected;
-use super::CompletingNodeRuns;
 use crate::error::BackendError;
 use crate::git_cleanup::KeyedResourceLocks;
-use ora_application::{ApplicationError, RepositoryError, WorkflowGraph, WorkflowRunEngineRepository};
+use ora_application::{
+    ApplicationError, RepositoryError, WorkflowGraph, WorkflowRunEngineRepository,
+};
 use ora_contracts::{
     ConfirmWorkflowNodeChecklistRequest, PublicError, WorkflowNodeChecklistChangedParams,
     WorkflowNodeCompletionBlocker, WorkflowNodeCompletionBlockerKind, WorkflowNodeIncompleteParams,
@@ -86,9 +88,7 @@ pub(crate) fn confirm_checklist_blocking(
     let enabled = graph
         .execution_node(&node_run.node_id)
         .and_then(|node| node.agent_config.as_ref())
-        .is_some_and(|config| {
-            config.interactive && checklist_enabled(config.completion.as_ref())
-        });
+        .is_some_and(|config| config.interactive && checklist_enabled(config.completion.as_ref()));
     if !enabled {
         return Err(not_awaiting());
     }
@@ -96,7 +96,7 @@ pub(crate) fn confirm_checklist_blocking(
     let Some(current) = view.valid_current() else {
         return Err(completion_rejected(PublicError::WorkflowNodeIncomplete(
             WorkflowNodeIncompleteParams {
-                node_id: node_run.node_id.clone(),
+                node_id: node_run.node_id,
                 blockers: vec![WorkflowNodeCompletionBlocker {
                     kind: WorkflowNodeCompletionBlockerKind::ChecklistMissing,
                     message: None,
@@ -106,22 +106,25 @@ pub(crate) fn confirm_checklist_blocking(
         )));
     };
     if current.revision != request.revision || current.digest != request.digest {
-        return Err(completion_rejected(PublicError::WorkflowNodeChecklistChanged(
-            Box::new(WorkflowNodeChecklistChangedParams {
-                node_id: node_run.node_id.clone(),
-                expected_revision: request.revision,
-                expected_digest: request.digest.clone(),
-                actual_revision: Some(current.revision),
-                actual_digest: Some(current.digest.clone()),
-            }),
-        )));
+        return Err(completion_rejected(
+            PublicError::WorkflowNodeChecklistChanged(Box::new(
+                WorkflowNodeChecklistChangedParams {
+                    node_id: node_run.node_id,
+                    expected_revision: request.revision,
+                    expected_digest: request.digest.clone(),
+                    actual_revision: Some(current.revision),
+                    actual_digest: Some(current.digest.clone()),
+                },
+            )),
+        ));
     }
     if view.state == ChecklistState::Confirmed {
         return Ok(false);
     }
     let now = now_epoch_millis();
     let confirmation = confirmation_snapshot(current, now);
-    let patch = checklist_payload_replacement(current, Some(&confirmation), view.observation.as_ref());
+    let patch =
+        checklist_payload_replacement(current, Some(&confirmation), view.observation.as_ref());
     let updated = repository
         .repair_node_payload(&node_run.id, &patch, now)
         .map_err(repository_error)?;

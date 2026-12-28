@@ -850,12 +850,11 @@ mod tests {
         WorkflowLocalSkillReadFailedParams, WorkflowMcpNotFoundParams,
         WorkflowNodeChecklistChangedParams, WorkflowNodeCompletionBlocker,
         WorkflowNodeCompletionBlockerKind, WorkflowNodeIncompleteParams,
-        WorkflowNodeOutputChangedParams,
-        WorkflowNodeSignalChangedParams, WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey,
-        WorkflowRunInputInvalidParams, WorkflowRunWorkflowDeletedParams,
-        WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
-        WorkflowSkillNotFoundParams, WorkflowSnapshotIncompatibleWithResumeParams,
-        WorkspaceBusyParams, WorktreeHolder,
+        WorkflowNodeOutputChangedParams, WorkflowNodeSignalChangedParams,
+        WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey, WorkflowRunInputInvalidParams,
+        WorkflowRunWorkflowDeletedParams, WorkflowScriptInterpreterNotFoundParams,
+        WorkflowSkillAmbiguousParams, WorkflowSkillNotFoundParams,
+        WorkflowSnapshotIncompatibleWithResumeParams, WorkspaceBusyParams, WorktreeHolder,
     };
     use pretty_assertions::assert_eq;
     use serde_json::json;
@@ -1154,13 +1153,15 @@ mod tests {
                 expected: Some("signal-1".to_string()),
                 actual: Some("signal-2".to_string()),
             })),
-            PublicError::WorkflowNodeChecklistChanged(Box::new(WorkflowNodeChecklistChangedParams {
-                node_id: "review".to_string(),
-                expected_revision: 1,
-                expected_digest: "sha256:abc".to_string(),
-                actual_revision: Some(2),
-                actual_digest: Some("sha256:def".to_string()),
-            })),
+            PublicError::WorkflowNodeChecklistChanged(Box::new(
+                WorkflowNodeChecklistChangedParams {
+                    node_id: "review".to_string(),
+                    expected_revision: 1,
+                    expected_digest: "sha256:abc".to_string(),
+                    actual_revision: Some(2),
+                    actual_digest: Some("sha256:def".to_string()),
+                },
+            )),
             PublicError::WorkflowDebugStalePreview(EmptyErrorParams {}),
             PublicError::WorkflowDebugOperationActive(Box::default()),
             PublicError::WorkflowDebugRequestConflict(EmptyErrorParams {}),

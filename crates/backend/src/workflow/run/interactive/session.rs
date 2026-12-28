@@ -59,6 +59,7 @@ const TURN_END_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const TURN_END_POLL_MAX_INTERVAL: Duration = Duration::from_millis(400);
 
 /// A granted turn carries workflow policy only when it has a workflow owner.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum HumanTurnAdmission {
     Ordinary,
@@ -430,7 +431,9 @@ pub(crate) async fn end_human_turn_with_signal(
     });
     if let (Some(store), Some(attempt)) = (agent_signals.as_deref(), attempt_id.as_deref()) {
         store.revoke_attempt(&format!("{node_run_id}"), attempt);
-        store.checklists.revoke_attempt(node_run_id.as_ref(), attempt);
+        store
+            .checklists
+            .revoke_attempt(node_run_id.as_ref(), attempt);
     }
     let completion_meta = CompletionMeta {
         policy: completion_policy,

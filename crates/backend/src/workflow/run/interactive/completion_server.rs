@@ -820,8 +820,7 @@ mod tests {
         let first_id = body["declarationId"].as_str().unwrap().to_string();
         let (_, second) = call(4);
         let body: serde_json::Value =
-            serde_json::from_str(second["result"]["content"][0]["text"].as_str().unwrap())
-                .unwrap();
+            serde_json::from_str(second["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(body["declarationId"], json!(first_id));
 
         let (status, rejected) = post(

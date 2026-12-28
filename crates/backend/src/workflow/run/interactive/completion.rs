@@ -17,10 +17,10 @@ use super::super::executor::apply_output_contract;
 use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
 use super::blocked_completion::{ensure_debug_inactive, prepare_blocked_completion};
+use super::checklist::{checklist_enabled, parse_checklist};
 use super::checklist_eval::{
     ChecklistEvaluation, evaluate_checklist, observation_completion_patch,
 };
-use super::checklist::{checklist_enabled, parse_checklist};
 use super::completion_files::declared_file_blockers;
 use super::task_verdict::{interactive_verdict_blocker, is_interactive_verdict_turn};
 use crate::error::{BackendError, ErrorClassification};
@@ -226,11 +226,10 @@ pub(crate) fn claim_node_for_completion(
         let config = graph
             .execution_node(&node_run.node_id)
             .and_then(|node| node.agent_config.as_ref());
-        let requires_verdict =
-            config.is_some_and(|config| config.interactive && config.failure_block_criteria.is_some());
-        let checklist_enabled = checklist_enabled(
-            config.and_then(|config| config.completion.as_ref()),
-        );
+        let requires_verdict = config
+            .is_some_and(|config| config.interactive && config.failure_block_criteria.is_some());
+        let checklist_enabled =
+            checklist_enabled(config.and_then(|config| config.completion.as_ref()));
         validate_first_turn_force_confirmation(&node_run, requires_verdict, checklist_enabled)?;
     }
     // `insert` returns false when the node is already being completed, so a second concurrent
@@ -605,7 +604,7 @@ pub(crate) fn prepare_completion(
     let declared_file_digests = if checklist_enabled {
         checklist_eval.declared_digests.clone()
     } else {
-        file_check.declared_file_digests.clone()
+        file_check.declared_file_digests
     };
     // The agent signal gate only applies to an otherwise normally settled turn. Precise stop or
     // output blockers describe the turn itself; a signal cannot change their outcome.

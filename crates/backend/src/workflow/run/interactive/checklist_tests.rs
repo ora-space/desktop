@@ -1,24 +1,24 @@
 //! End-to-end backend coverage for runtime deliverable checklist gating, sealing and confirmation.
 
 use super::checklist::{
-    ChecklistItem, ChecklistState, canonicalize_items, checklist_digest, checklist_payload_replacement,
-    confirmation_snapshot, parse_checklist,
+    ChecklistItem, ChecklistState, canonicalize_items, checklist_digest,
+    checklist_payload_replacement, confirmation_snapshot, parse_checklist,
 };
 use super::checklist_confirm::confirm_checklist_blocking;
 use super::checklist_eval::seal_checklist_at_park;
 use super::checklist_store::PendingDeclaration;
 use super::completion::{CompletionApproval, prepare_completion};
 use crate::workflow::run::completion_snapshot::{
-    AgentSignal, CompletionBlocker, CompletionBlockerKind, CompletionConfirmation,
-    CompletionMeta, CompletionPolicy, CompletionSnapshot, ConfirmationBy, TurnKey, TurnOrigin,
+    AgentSignal, CompletionBlocker, CompletionBlockerKind, CompletionConfirmation, CompletionMeta,
+    CompletionPolicy, CompletionSnapshot, ConfirmationBy, TurnKey, TurnOrigin,
     completion_payload_with_meta, parse_completion_snapshot,
 };
 use crate::workflow::run::test_fixture::{
-    bind_and_park, bootstrap, init_git_workspace, locks, run_git, run_test, started_run, write_settled_turn,
+    bind_and_park, init_git_workspace, locks, run_git, run_test, started_run, write_settled_turn,
 };
 use crate::workflow::run::worktree::{capture_completion_baseline, persist_worktree_baseline};
 use crate::{Backend, test_backend::backend_paths};
-use ora_application::{Clock, WorkflowGraph, WorkflowRunEngineRepository};
+use ora_application::{WorkflowGraph, WorkflowRunEngineRepository};
 use ora_contracts::{
     CompleteWorkflowNodeRequest, ConfirmAgentCompletion, ConfirmWorkflowNodeChecklistRequest,
     PublicError, WorkflowNodeCompletionBlockerKind,
@@ -27,7 +27,7 @@ use ora_db::SqliteWorkflowRunEngineRepository;
 use ora_domain::{WorkflowNodeRunId, WorkflowRunId};
 use ora_utils::hash::sha256_hex;
 use pretty_assertions::assert_eq;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tempfile::TempDir;
 
@@ -81,7 +81,10 @@ fn fixture_on(graph: &str, files: &[(&str, &str)]) -> Fixture {
         std::fs::write(file, content).unwrap();
     }
     run_git(&workspace, &["add", "-A"]);
-    run_git(&workspace, &["commit", "--allow-empty", "-m", "seed deliverables"]);
+    run_git(
+        &workspace,
+        &["commit", "--allow-empty", "-m", "seed deliverables"],
+    );
     let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("backend");
     let runs = backend.workflow_runs();
     let (run_id, nodes) = started_run(&temp, runs.pool_for_test(), graph);
@@ -131,17 +134,18 @@ fn settled_snapshot(blockers: Vec<CompletionBlockerKind>) -> CompletionSnapshot 
         turn_origin: Some(TurnOrigin::Human),
         stop_cause: None,
         park_kind: None,
-        blockers: blockers
-            .into_iter()
-            .map(CompletionBlocker::new)
-            .collect(),
+        blockers: blockers.into_iter().map(CompletionBlocker::new).collect(),
         warnings: Vec::new(),
         output_digest: Some(format!("sha256:{}", sha256_hex(b"done"))),
         provisional: false,
     }
 }
 
-fn seed_gate(fixture: &Fixture, blockers: Vec<CompletionBlockerKind>, confirmation: Option<ConfirmationBy>) {
+fn seed_gate(
+    fixture: &Fixture,
+    blockers: Vec<CompletionBlockerKind>,
+    confirmation: Option<ConfirmationBy>,
+) {
     write_settled_turn(&fixture.sessions_root, "session-1", "go", "done");
     let turn_key = TurnKey {
         user_seq: 0,
@@ -174,7 +178,10 @@ fn seed_current(fixture: &Fixture, raw_items: Vec<ChecklistItem>, confirmation: 
         revision: 1,
         declaration_id: "declaration-1".to_string(),
         attempt_id: "attempt-1".to_string(),
-        turn_key: TurnKey { user_seq: 0, ended_seq: 2 },
+        turn_key: TurnKey {
+            user_seq: 0,
+            ended_seq: 2,
+        },
         declared_at: 100,
         digest,
         items,
@@ -196,7 +203,10 @@ fn item(path: &str, must_change: bool) -> ChecklistItem {
     }
 }
 
-fn prepare(fixture: &Fixture, approval: CompletionApproval) -> Result<super::completion::PreparedCompletion, crate::BackendError> {
+fn prepare(
+    fixture: &Fixture,
+    approval: CompletionApproval,
+) -> Result<super::completion::PreparedCompletion, crate::BackendError> {
     prepare_completion(
         fixture.runs.pool_for_test(),
         &fixture.sessions_root,
@@ -227,7 +237,8 @@ fn completion_gate_checks_items_for_unconfirmed_revision_and_confirmation_flow()
             .and_then(|node| node.agent_config.as_ref())
             .and_then(|config| config.completion.as_ref());
         let baseline = capture_completion_baseline(&fixture.workspace, completion).unwrap();
-        persist_worktree_baseline(&fixture.baselines_root, &fixture.node_run_id, &baseline).unwrap();
+        persist_worktree_baseline(&fixture.baselines_root, &fixture.node_run_id, &baseline)
+            .unwrap();
         std::fs::write(fixture.workspace.join("reports/changed.md"), "new\n").unwrap();
         seed_gate(&fixture, Vec::new(), Some(ConfirmationBy::Human));
 
@@ -290,7 +301,10 @@ fn completion_gate_checks_items_for_unconfirmed_revision_and_confirmation_flow()
                 .map(|blocker| (blocker.kind, blocker.params.clone()))
                 .collect::<Vec<_>>(),
             vec![
-                (WorkflowNodeCompletionBlockerKind::ChecklistConfirmationPending, None),
+                (
+                    WorkflowNodeCompletionBlockerKind::ChecklistConfirmationPending,
+                    None
+                ),
                 (
                     WorkflowNodeCompletionBlockerKind::ChecklistItemMissing,
                     Some(ora_contracts::WorkflowNodeCompletionBlockerParams {
@@ -346,14 +360,18 @@ fn completion_gate_checks_items_for_unconfirmed_revision_and_confirmation_flow()
             confirm_checklist_blocking(fixture.runs.pool_for_test(), &locks.0, &locks.1, &request)
                 .unwrap()
         );
-        let confirmed = SqliteWorkflowRunEngineRepository::new(fixture.runs.pool_for_test().clone())
-            .find_node_run_by_id(&fixture.node_run_id)
-            .unwrap()
-            .unwrap();
+        let confirmed =
+            SqliteWorkflowRunEngineRepository::new(fixture.runs.pool_for_test().clone())
+                .find_node_run_by_id(&fixture.node_run_id)
+                .unwrap()
+                .unwrap();
         let first = parse_checklist(confirmed.payload.as_deref());
         assert_eq!(first.state, ChecklistState::Confirmed);
         let first_at = first.confirmation.as_ref().unwrap().at;
-        assert!(!confirm_checklist_blocking(fixture.runs.pool_for_test(), &locks.0, &locks.1, &request).unwrap());
+        assert!(
+            !confirm_checklist_blocking(fixture.runs.pool_for_test(), &locks.0, &locks.1, &request)
+                .unwrap()
+        );
         let repeated = SqliteWorkflowRunEngineRepository::new(fixture.runs.pool_for_test().clone())
             .find_node_run_by_id(&fixture.node_run_id)
             .unwrap()
@@ -393,18 +411,21 @@ fn completion_gate_checks_items_for_unconfirmed_revision_and_confirmation_flow()
             panic!("expected incomplete");
         };
         assert_eq!(params.blockers.len(), 2);
-        assert!(
-            params
-                .blockers
-                .iter()
-                .all(|blocker| matches!(
-                    blocker.kind,
-                    WorkflowNodeCompletionBlockerKind::ChecklistItemMissing
-                        | WorkflowNodeCompletionBlockerKind::ChecklistItemUnchanged
-                ))
-        );
-        std::fs::write(fixture.workspace.join("reports/missing.md"), "created later\n").unwrap();
-        std::fs::write(fixture.workspace.join("reports/unchanged.md"), "now changed\n").unwrap();
+        assert!(params.blockers.iter().all(|blocker| matches!(
+            blocker.kind,
+            WorkflowNodeCompletionBlockerKind::ChecklistItemMissing
+                | WorkflowNodeCompletionBlockerKind::ChecklistItemUnchanged
+        )));
+        std::fs::write(
+            fixture.workspace.join("reports/missing.md"),
+            "created later\n",
+        )
+        .unwrap();
+        std::fs::write(
+            fixture.workspace.join("reports/unchanged.md"),
+            "now changed\n",
+        )
+        .unwrap();
         let prepared = prepare(&fixture, CompletionApproval::PLAIN).unwrap();
         assert_eq!(prepared.output.as_deref(), Some("done"));
         let patch = prepared.payload_patch.unwrap_or_default();
@@ -465,7 +486,10 @@ fn force_covers_checklist_blockers_and_first_turn_rule_is_narrowed_only_for_chec
             agent_signal: Some(AgentSignal {
                 signal_id: "signal-1".to_string(),
                 requested_at: 1,
-                turn_key: TurnKey { user_seq: 0, ended_seq: 2 },
+                turn_key: TurnKey {
+                    user_seq: 0,
+                    ended_seq: 2,
+                },
             }),
             confirmation: None,
             auto_accept: false,
@@ -508,7 +532,10 @@ fn force_covers_checklist_blockers_and_first_turn_rule_is_narrowed_only_for_chec
             agent_signal: Some(AgentSignal {
                 signal_id: "signal-1".to_string(),
                 requested_at: 1,
-                turn_key: TurnKey { user_seq: 0, ended_seq: 2 },
+                turn_key: TurnKey {
+                    user_seq: 0,
+                    ended_seq: 2,
+                },
             }),
             confirmation: None,
             auto_accept: false,
@@ -543,7 +570,10 @@ fn auto_accept_rejects_checklist_blockers_and_confirmation_does_not_retrigger() 
             agent_signal: Some(AgentSignal {
                 signal_id: "signal-1".to_string(),
                 requested_at: 1,
-                turn_key: TurnKey { user_seq: 0, ended_seq: 2 },
+                turn_key: TurnKey {
+                    user_seq: 0,
+                    ended_seq: 2,
+                },
             }),
             confirmation: None,
             auto_accept: true,
@@ -555,8 +585,15 @@ fn auto_accept_rejects_checklist_blockers_and_confirmation_does_not_retrigger() 
                 60,
             )
             .unwrap();
-        let outcome = fixture.runs.auto_complete_node(&fixture.node_run_id).await.unwrap();
-        assert!(matches!(outcome, crate::workflow::run::attention::AutoAcceptOutcome::Failed));
+        let outcome = fixture
+            .runs
+            .auto_complete_node(&fixture.node_run_id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            crate::workflow::run::attention::AutoAcceptOutcome::Failed
+        ));
         let node = SqliteWorkflowRunEngineRepository::new(fixture.runs.pool_for_test().clone())
             .find_node_run_by_id(&fixture.node_run_id)
             .unwrap()
@@ -564,8 +601,15 @@ fn auto_accept_rejects_checklist_blockers_and_confirmation_does_not_retrigger() 
         assert_eq!(node.status, ora_domain::WorkflowNodeStatus::Pending);
 
         seed_current(&fixture, vec![item("README.md", false)], None);
-        let outcome = fixture.runs.auto_complete_node(&fixture.node_run_id).await.unwrap();
-        assert!(matches!(outcome, crate::workflow::run::attention::AutoAcceptOutcome::Failed));
+        let outcome = fixture
+            .runs
+            .auto_complete_node(&fixture.node_run_id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            crate::workflow::run::attention::AutoAcceptOutcome::Failed
+        ));
         let current = parse_checklist(
             SqliteWorkflowRunEngineRepository::new(fixture.runs.pool_for_test().clone())
                 .find_node_run_by_id(&fixture.node_run_id)
@@ -594,7 +638,10 @@ fn auto_accept_rejects_checklist_blockers_and_confirmation_does_not_retrigger() 
             .unwrap()
             .unwrap();
         assert_eq!(node.status, ora_domain::WorkflowNodeStatus::Pending);
-        assert_eq!(parse_checklist(node.payload.as_deref()).state, ChecklistState::Confirmed);
+        assert_eq!(
+            parse_checklist(node.payload.as_deref()).state,
+            ChecklistState::Confirmed
+        );
 
         let response = fixture
             .runs
@@ -813,7 +860,10 @@ fn confirmation_errors_are_fail_closed_and_corrupt_confirmation_is_repaired() {
             .find_node_run_by_id(&fixture.node_run_id)
             .unwrap()
             .unwrap();
-        assert_eq!(parse_checklist(node.payload.as_deref()).state, ChecklistState::Unconfirmed);
+        assert_eq!(
+            parse_checklist(node.payload.as_deref()).state,
+            ChecklistState::Unconfirmed
+        );
         let request = ConfirmWorkflowNodeChecklistRequest {
             run_id: fixture.run_id.to_string(),
             node_id: "agent".to_string(),
@@ -856,7 +906,6 @@ fn confirmation_errors_are_fail_closed_and_corrupt_confirmation_is_repaired() {
     });
 }
 
-
 /// Task verdict binding uses the combined sealed checklist union static files and expires on change.
 #[test]
 fn task_verdict_binding_covers_sealed_checklist_items_and_expires_when_they_change() {
@@ -893,7 +942,10 @@ fn task_verdict_binding_covers_sealed_checklist_items_and_expires_when_they_chan
             agent_signal: Some(AgentSignal {
                 signal_id: "signal-1".to_string(),
                 requested_at: 1,
-                turn_key: TurnKey { user_seq: 0, ended_seq: 2 },
+                turn_key: TurnKey {
+                    user_seq: 0,
+                    ended_seq: 2,
+                },
             }),
             confirmation: Some(CompletionConfirmation {
                 by: ConfirmationBy::Human,
@@ -921,14 +973,13 @@ fn task_verdict_binding_covers_sealed_checklist_items_and_expires_when_they_chan
         let declared = payload["completion"]["taskVerdict"]["declaredFiles"]
             .as_array()
             .unwrap();
-        let paths: Vec<&str> = declared.iter().map(|entry| entry[0].as_str().unwrap()).collect();
+        let paths: Vec<&str> = declared
+            .iter()
+            .map(|entry| entry[0].as_str().unwrap())
+            .collect();
         assert!(paths.contains(&"reports/a.md"));
         assert!(paths.contains(&"reports/static.md"));
-        let replacement = checklist_payload_replacement(
-            current,
-            view.confirmation.as_ref(),
-            None,
-        );
+        let replacement = checklist_payload_replacement(current, view.confirmation.as_ref(), None);
         if let serde_json::Value::Object(object) = replacement {
             if let serde_json::Value::Object(mut payload_object) = payload {
                 payload_object.extend(object);
@@ -945,8 +996,11 @@ fn task_verdict_binding_covers_sealed_checklist_items_and_expires_when_they_chan
         let PublicError::WorkflowNodeIncomplete(params) = error.public_error() else {
             panic!("expected incomplete");
         };
-        assert!(params.blockers.iter().any(|blocker| blocker.kind
-            == WorkflowNodeCompletionBlockerKind::TaskVerdictExpired));
+        assert!(
+            params.blockers.iter().any(
+                |blocker| blocker.kind == WorkflowNodeCompletionBlockerKind::TaskVerdictExpired
+            )
+        );
     });
 }
 
@@ -961,17 +1015,17 @@ fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
     for index in 0..4097 {
         std::fs::write(reports.join(format!("file-{index:04}.md")), "x").unwrap();
     }
-    let items = canonicalize_items(vec![
-        item("reports/**", true),
-        item("z-missing.md", false),
-    ])
-    .unwrap();
+    let items =
+        canonicalize_items(vec![item("reports/**", true), item("z-missing.md", false)]).unwrap();
     let digest = checklist_digest(&items);
     let current = super::checklist::ChecklistCurrent {
         revision: 1,
         declaration_id: "d".to_string(),
         attempt_id: "a".to_string(),
-        turn_key: TurnKey { user_seq: 0, ended_seq: 2 },
+        turn_key: TurnKey {
+            user_seq: 0,
+            ended_seq: 2,
+        },
         declared_at: 1,
         digest,
         items,
@@ -994,7 +1048,12 @@ fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
         true,
     );
     assert_eq!(evaluation.undecidable_paths, vec!["reports/**".to_string()]);
-    assert!(evaluation.warnings.iter().any(|warning| warning == "file_check_unavailable"));
+    assert!(
+        evaluation
+            .warnings
+            .iter()
+            .any(|warning| warning == "file_check_unavailable")
+    );
     assert_eq!(
         evaluation
             .blockers
@@ -1003,7 +1062,10 @@ fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
             .collect::<Vec<_>>(),
         vec![CompletionBlockerKind::ChecklistItemMissing]
     );
-    assert_eq!(evaluation.blockers[0].params, serde_json::json!({"path":"z-missing.md"}));
+    assert_eq!(
+        evaluation.blockers[0].params,
+        serde_json::json!({"path":"z-missing.md"})
+    );
     assert!(evaluation.declared_digests.is_none());
 
     // A file ignored at node start and later made visible cannot be treated as a new change.
@@ -1023,7 +1085,10 @@ fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
         revision: 1,
         declaration_id: "d".to_string(),
         attempt_id: "a".to_string(),
-        turn_key: TurnKey { user_seq: 0, ended_seq: 2 },
+        turn_key: TurnKey {
+            user_seq: 0,
+            ended_seq: 2,
+        },
         declared_at: 1,
         digest,
         items,
@@ -1042,6 +1107,9 @@ fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
         &workspace,
         false,
     );
-    assert_eq!(evaluation.undecidable_paths, vec!["ignored.txt".to_string()]);
+    assert_eq!(
+        evaluation.undecidable_paths,
+        vec!["ignored.txt".to_string()]
+    );
     assert!(evaluation.blockers.is_empty());
 }

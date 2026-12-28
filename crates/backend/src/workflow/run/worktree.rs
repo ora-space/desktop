@@ -235,6 +235,7 @@ fn merge_declared_capture(
 }
 
 /// Wraps a complete snapshot as a baseline that may safely drive both gates and display diffs.
+#[cfg(test)]
 fn full_baseline(files: BTreeMap<String, Option<WorktreeFile>>) -> WorktreeBaseline {
     full_baseline_with_ignored(files, None)
 }

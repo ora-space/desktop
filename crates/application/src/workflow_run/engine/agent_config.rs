@@ -1378,6 +1378,9 @@ mod tests {
             })
         };
         assert!(WorkflowGraph::parse(&container(json!({"checklist": true})).to_string()).is_err());
-        assert!(WorkflowGraph::parse(&container(json!({"files":[{"path":"a.md"}]})).to_string()).is_ok());
+        assert!(
+            WorkflowGraph::parse(&container(json!({"files":[{"path":"a.md"}]})).to_string())
+                .is_ok()
+        );
     }
 }

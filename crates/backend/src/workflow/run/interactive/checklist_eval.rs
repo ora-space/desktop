@@ -4,12 +4,6 @@
 //! warnings are computed live and never written into the completion snapshot; the park site uses
 //! the same evaluator to persist the per-park `observation` before a human confirms.
 
-use super::checklist::{
-    ChecklistCurrent, ChecklistItem, ChecklistObservation, ChecklistState, ChecklistView,
-    MAX_CHECKLIST_MATCHED_FILES, checklist_digest, checklist_enabled,
-    checklist_payload_replacement, parse_checklist,
-};
-use super::checklist_store::PendingDeclaration;
 use super::super::completion_snapshot::{
     CompletionBlocker, CompletionBlockerKind, CompletionSnapshot, FILE_CHECK_UNAVAILABLE,
 };
@@ -17,6 +11,12 @@ use super::super::worktree::{
     BaselineScope, WorktreeBaseline, WorktreeFile, git_ignored_paths, load_worktree_baseline,
     observe_declared_worktree_files,
 };
+use super::checklist::{
+    ChecklistCurrent, ChecklistItem, ChecklistObservation, ChecklistState, ChecklistView,
+    MAX_CHECKLIST_MATCHED_FILES, checklist_digest, checklist_enabled,
+    checklist_payload_replacement, parse_checklist,
+};
+use super::checklist_store::PendingDeclaration;
 use ora_application::{AgentCompletion, CompletionFile};
 use ora_domain::WorkflowNodeRunId;
 use ora_utils::path::RelativeGlob;
@@ -72,7 +72,9 @@ pub(crate) fn evaluate_checklist(
     match view.state {
         ChecklistState::Missing | ChecklistState::Invalid => {
             return ChecklistEvaluation {
-                blockers: vec![CompletionBlocker::new(CompletionBlockerKind::ChecklistMissing)],
+                blockers: vec![CompletionBlocker::new(
+                    CompletionBlockerKind::ChecklistMissing,
+                )],
                 warnings: Vec::new(),
                 undecidable_paths: Vec::new(),
                 declared_digests: None,
@@ -82,7 +84,9 @@ pub(crate) fn evaluate_checklist(
     }
     let Some(current) = view.valid_current() else {
         return ChecklistEvaluation {
-            blockers: vec![CompletionBlocker::new(CompletionBlockerKind::ChecklistMissing)],
+            blockers: vec![CompletionBlocker::new(
+                CompletionBlockerKind::ChecklistMissing,
+            )],
             warnings: Vec::new(),
             undecidable_paths: Vec::new(),
             declared_digests: None,
@@ -106,9 +110,9 @@ pub(crate) fn evaluate_checklist(
     let mut counted: BTreeSet<String> = BTreeSet::new();
     for item in &current.items {
         let Ok(glob) = RelativeGlob::parse(&item.path) else {
-            result
-                .blockers
-                .push(CompletionBlocker::new(CompletionBlockerKind::ChecklistMissing));
+            result.blockers.push(CompletionBlocker::new(
+                CompletionBlockerKind::ChecklistMissing,
+            ));
             continue;
         };
         let matching: BTreeSet<String> = observation
@@ -146,19 +150,12 @@ pub(crate) fn evaluate_checklist(
             let Some(after) = after else {
                 continue;
             };
-            let static_covers = completion.is_some_and(|completion| {
-                completion.files.iter().any(|file| file.matches(path))
-            });
+            let static_covers = completion
+                .is_some_and(|completion| completion.files.iter().any(|file| file.matches(path)));
             let ignored_now = current_ignored
                 .as_ref()
                 .is_none_or(|ignored| ignored.contains(path));
-            match decide_path(
-                baseline.as_ref(),
-                path,
-                after,
-                static_covers,
-                ignored_now,
-            ) {
+            match decide_path(baseline.as_ref(), path, after, static_covers, ignored_now) {
                 PathDecision::Changed => {
                     changed = true;
                     break;
@@ -197,10 +194,7 @@ pub(crate) fn evaluate_checklist(
 }
 
 /// Reports whether the entire checklist exceeds the deduplicated matched-file cap.
-fn exceeded_any(
-    items: &[ChecklistItem],
-    files: &BTreeMap<String, Option<WorktreeFile>>,
-) -> bool {
+fn exceeded_any(items: &[ChecklistItem], files: &BTreeMap<String, Option<WorktreeFile>>) -> bool {
     let mut counted = BTreeSet::new();
     for item in items {
         let Ok(glob) = RelativeGlob::parse(&item.path) else {
@@ -294,7 +288,6 @@ pub(crate) struct ChecklistParkOutcome {
     pub payload_patch: Option<serde_json::Value>,
     /// Valid current revision after sealing, used for task-verdict binding and instruction state.
     pub current: Option<ChecklistCurrent>,
-    pub observation: Option<ChecklistObservation>,
     /// True when the checklist side cannot prove a complete task-verdict binding (fail-closed).
     pub binding_incomplete: bool,
 }
@@ -319,9 +312,7 @@ pub(crate) fn seal_checklist_at_park(
     let settled = checklist_turn_settled(snapshot);
     let mut current = view.valid_current().cloned();
     let mut confirmation = view.confirmation.clone();
-    if settled
-        && let Some(pending) = pending
-    {
+    if settled && let Some(pending) = pending {
         let digest = checklist_digest(&pending.items);
         let same = current
             .as_ref()
@@ -331,7 +322,10 @@ pub(crate) fn seal_checklist_at_park(
                 .as_ref()
                 .map(|current| current.revision.saturating_add(1))
                 .unwrap_or(1);
-            if current.is_none() || view.state == ChecklistState::Missing || view.state == ChecklistState::Invalid {
+            if current.is_none()
+                || view.state == ChecklistState::Missing
+                || view.state == ChecklistState::Invalid
+            {
                 confirmation = None;
             }
             current = Some(ChecklistCurrent {
@@ -355,7 +349,6 @@ pub(crate) fn seal_checklist_at_park(
         return ChecklistParkOutcome {
             payload_patch: None,
             current: Some(current),
-            observation: view.observation,
             binding_incomplete: !settled,
         };
     }
@@ -388,11 +381,11 @@ pub(crate) fn seal_checklist_at_park(
         }),
         undecidable_paths: evaluation.undecidable_paths,
     });
-    let payload_patch = checklist_payload_replacement(&current, confirmation.as_ref(), observation.as_ref());
+    let payload_patch =
+        checklist_payload_replacement(&current, confirmation.as_ref(), observation.as_ref());
     ChecklistParkOutcome {
         payload_patch: Some(payload_patch),
         current: Some(current),
-        observation,
         binding_incomplete,
     }
 }
@@ -406,9 +399,7 @@ pub(crate) fn observation_completion_patch(
     turn_key: Option<ora_application::TurnKey>,
     undecidable_paths: &[String],
 ) -> Option<serde_json::Value> {
-    let Some(current) = view.valid_current() else {
-        return None;
-    };
+    let current = view.valid_current()?;
     let turn_key = turn_key?;
     let observation = ChecklistObservation {
         revision: current.revision,

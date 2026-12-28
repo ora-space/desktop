@@ -218,10 +218,7 @@ fn validate_confirmation_structure(
 }
 
 /// Reports whether a structurally valid confirmation effectively confirms the current revision.
-fn confirmation_matches(
-    confirmation: &ChecklistConfirmation,
-    current: &ChecklistCurrent,
-) -> bool {
+fn confirmation_matches(confirmation: &ChecklistConfirmation, current: &ChecklistCurrent) -> bool {
     confirmation.revision == current.revision
         && confirmation.digest == current.digest
         && confirmation.items == current.items
@@ -235,7 +232,9 @@ pub(crate) fn checklist_digest(items: &[ChecklistItem]) -> String {
 
 /// Validates and normalizes one declaration's items: trims descriptions, defaults `mustChange`
 /// and sorts by the unique `path`.
-pub(crate) fn canonicalize_items(mut items: Vec<ChecklistItem>) -> Result<Vec<ChecklistItem>, String> {
+pub(crate) fn canonicalize_items(
+    mut items: Vec<ChecklistItem>,
+) -> Result<Vec<ChecklistItem>, String> {
     if items.is_empty() || items.len() > MAX_CHECKLIST_ITEMS {
         return Err(format!(
             "items must contain between 1 and {MAX_CHECKLIST_ITEMS} entries"
@@ -306,10 +305,7 @@ pub(crate) fn checklist_payload_replacement(
 }
 
 /// Builds the item snapshot stored on a confirmation from the current revision.
-pub(crate) fn confirmation_snapshot(
-    current: &ChecklistCurrent,
-    at: i64,
-) -> ChecklistConfirmation {
+pub(crate) fn confirmation_snapshot(current: &ChecklistCurrent, at: i64) -> ChecklistConfirmation {
     ChecklistConfirmation {
         revision: current.revision,
         digest: current.digest.clone(),
@@ -357,7 +353,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             items,
-            vec![item("reports/a.md", true, None), item("reports/b.md", false, Some("b"))]
+            vec![
+                item("reports/a.md", true, None),
+                item("reports/b.md", false, Some("b"))
+            ]
         );
         let reordered = canonicalize_items(vec![
             item("reports/a.md", true, None),
@@ -393,12 +392,19 @@ mod tests {
 
     #[test]
     fn parses_all_state_boundaries_and_recovers_corrupt_confirmation_as_unconfirmed() {
-        let payload = |value: Value| serde_json::json!({ DELIVERABLE_CHECKLIST_KEY: value }).to_string();
+        let payload =
+            |value: Value| serde_json::json!({ DELIVERABLE_CHECKLIST_KEY: value }).to_string();
         assert_eq!(parse_checklist(None).state, ChecklistState::Missing);
         assert_eq!(parse_checklist(Some("{}")).state, ChecklistState::Missing);
         assert_eq!(parse_checklist(Some("{bad")).state, ChecklistState::Missing);
-        assert_eq!(parse_checklist(Some(&payload(json!({})))).state, ChecklistState::Missing);
-        assert_eq!(parse_checklist(Some(&payload(json!({"current": {"path": "x"}})))).state, ChecklistState::Invalid);
+        assert_eq!(
+            parse_checklist(Some(&payload(json!({})))).state,
+            ChecklistState::Missing
+        );
+        assert_eq!(
+            parse_checklist(Some(&payload(json!({"current": {"path": "x"}})))).state,
+            ChecklistState::Invalid
+        );
 
         let valid = current(vec![item("reports/final.md", true, Some("report"))]);
         let replacement = checklist_payload_replacement(&valid, None, None);
@@ -423,6 +429,9 @@ mod tests {
 
         let mut tampered = confirmed;
         tampered[DELIVERABLE_CHECKLIST_KEY]["current"]["items"][0]["description"] = json!("other");
-        assert_eq!(parse_checklist(Some(&tampered.to_string())).state, ChecklistState::Invalid);
+        assert_eq!(
+            parse_checklist(Some(&tampered.to_string())).state,
+            ChecklistState::Invalid
+        );
     }
 }

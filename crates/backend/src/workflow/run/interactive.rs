@@ -3,10 +3,10 @@
 mod agent_signal;
 mod checklist;
 mod checklist_confirm;
-#[cfg(test)]
-mod checklist_tests;
 mod checklist_eval;
 mod checklist_store;
+#[cfg(test)]
+mod checklist_tests;
 mod task_verdict;
 pub(crate) use task_verdict::{
     InteractiveVerdictPark, TaskVerdictAttempt, completion_payload_with_task_verdict,
@@ -33,17 +33,10 @@ use ora_domain::WorkflowNodeRunId;
 use std::collections::HashSet;
 
 pub(crate) use agent_signal::AgentSignalStore;
-pub(crate) use checklist::{
-    CHECKLIST_TOOL, ChecklistConfirmation, ChecklistCurrent, ChecklistItem, ChecklistObservation,
-    ChecklistState, ChecklistView, DELIVERABLE_CHECKLIST_KEY, checklist_enabled, now_epoch_millis,
-    parse_checklist,
-};
-pub(crate) use checklist_eval::{
-    ChecklistEvaluation, ChecklistParkOutcome, combined_completion, evaluate_checklist,
-    observation_completion_patch, seal_checklist_at_park,
-};
+pub(crate) use checklist::{checklist_enabled, now_epoch_millis};
 pub(crate) use checklist_confirm::confirm_checklist_blocking;
-pub(crate) use checklist_store::{ChecklistAttempt, ChecklistStore, PendingDeclaration};
+pub(crate) use checklist_eval::{combined_completion, seal_checklist_at_park};
+pub(crate) use checklist_store::{ChecklistAttempt, PendingDeclaration};
 pub(crate) use completion::{
     CompletionApproval, claim_node_for_completion, merge_completion_patch, prepare_completion,
     revalidate_completion, signal_fingerprint,

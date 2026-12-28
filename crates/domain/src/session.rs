@@ -185,7 +185,9 @@ impl SessionHostCapabilities {
             "workflow_completion,workflow_checklist" => {
                 Self::WorkflowCompletion | Self::WorkflowChecklist
             }
-            "workflow_handoff,workflow_checklist" => Self::WorkflowHandoff | Self::WorkflowChecklist,
+            "workflow_handoff,workflow_checklist" => {
+                Self::WorkflowHandoff | Self::WorkflowChecklist
+            }
             "workflow_completion,workflow_handoff,workflow_checklist" => {
                 Self::WorkflowCompletion | Self::WorkflowHandoff | Self::WorkflowChecklist
             }
