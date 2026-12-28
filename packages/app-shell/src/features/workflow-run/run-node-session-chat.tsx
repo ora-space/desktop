@@ -1001,6 +1001,14 @@ const ABNORMAL_BLOCKER_REASON_KEYS: Record<
   output_missing: "workflowRun.stepCard.abnormalReason.output_missing",
   file_missing: "workflowRun.stepCard.abnormalReason.file_missing",
   file_unchanged: "workflowRun.stepCard.abnormalReason.file_unchanged",
+  checklist_missing:
+    "workflowRun.stepCard.abnormalReason.checklist_missing",
+  checklist_confirmation_pending:
+    "workflowRun.stepCard.abnormalReason.checklist_confirmation_pending",
+  checklist_item_missing:
+    "workflowRun.stepCard.abnormalReason.checklist_item_missing",
+  checklist_item_unchanged:
+    "workflowRun.stepCard.abnormalReason.checklist_item_unchanged",
 };
 
 /**

@@ -571,6 +571,14 @@ export const workflowRunTranslations = {
       "完成检查：声明的文件缺失",
     "workflowRun.stepCard.abnormalReason.file_unchanged":
       "完成检查：声明的文件未变更",
+    "workflowRun.stepCard.abnormalReason.checklist_missing":
+      "运行时交付物清单尚未声明",
+    "workflowRun.stepCard.abnormalReason.checklist_confirmation_pending":
+      "运行时交付物清单等待你的确认",
+    "workflowRun.stepCard.abnormalReason.checklist_item_missing":
+      "运行时交付物缺失",
+    "workflowRun.stepCard.abnormalReason.checklist_item_unchanged":
+      "运行时交付物未变更",
     "workflowRun.stepCard.provisional":
       "本轮仍在收尾；点完成时会按本轮重新校验，未结束会给出原因。",
     "workflowRun.stepCard.warning.empty_output":
@@ -612,6 +620,14 @@ export const workflowRunTranslations = {
     "workflowRun.stepCard.blocker.file_missing": "缺少文件：{{path}} 不存在。",
     "workflowRun.stepCard.blocker.file_unchanged":
       "文件未变更：{{path}} 与节点开始时的基线相同。",
+    "workflowRun.stepCard.blocker.checklist_missing":
+      "运行时交付物清单：尚未声明有效清单。",
+    "workflowRun.stepCard.blocker.checklist_confirmation_pending":
+      "运行时交付物清单：当前修订尚未确认。",
+    "workflowRun.stepCard.blocker.checklist_item_missing":
+      "运行时交付物清单：缺少 {{path}}。",
+    "workflowRun.stepCard.blocker.checklist_item_unchanged":
+      "运行时交付物清单：{{path}} 与节点开始时的基线相同。",
     "workflowRun.stepCard.completionRejectedTitle": "上次完成被拒绝",
     "workflowRun.hitl.panelLabel": "需要你的参与",
     "workflowRun.hitl.title": "确认本步理解",
@@ -1502,6 +1518,14 @@ export const workflowRunTranslations = {
       "Completion check: a declared file is missing",
     "workflowRun.stepCard.abnormalReason.file_unchanged":
       "Completion check: a declared file is unchanged",
+    "workflowRun.stepCard.abnormalReason.checklist_missing":
+      "Runtime checklist: not declared yet",
+    "workflowRun.stepCard.abnormalReason.checklist_confirmation_pending":
+      "Runtime checklist: waiting for your confirmation",
+    "workflowRun.stepCard.abnormalReason.checklist_item_missing":
+      "Runtime checklist: a deliverable is missing",
+    "workflowRun.stepCard.abnormalReason.checklist_item_unchanged":
+      "Runtime checklist: a deliverable is unchanged",
     "workflowRun.stepCard.provisional":
       "This turn is still settling; completing re-checks it and reports a reason if it has not finished.",
     "workflowRun.stepCard.warning.empty_output":
@@ -1547,6 +1571,14 @@ export const workflowRunTranslations = {
       "Missing file: {{path}} does not exist.",
     "workflowRun.stepCard.blocker.file_unchanged":
       "File unchanged: {{path}} is identical to the baseline from when the node started.",
+    "workflowRun.stepCard.blocker.checklist_missing":
+      "Runtime checklist: no valid checklist is declared yet.",
+    "workflowRun.stepCard.blocker.checklist_confirmation_pending":
+      "Runtime checklist: the current revision is not confirmed yet.",
+    "workflowRun.stepCard.blocker.checklist_item_missing":
+      "Runtime checklist: {{path}} is missing.",
+    "workflowRun.stepCard.blocker.checklist_item_unchanged":
+      "Runtime checklist: {{path}} is identical to the baseline from when the node started.",
     "workflowRun.stepCard.completionRejectedTitle":
       "The last completion was rejected",
     "workflowRun.hitl.panelLabel": "Your input is required",

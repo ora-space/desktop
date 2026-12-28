@@ -449,7 +449,11 @@ export type WorkflowNodeCompletionBlockerKind =
   | "structured_invalid"
   | "output_missing"
   | "file_missing"
-  | "file_unchanged";
+  | "file_unchanged"
+  | "checklist_missing"
+  | "checklist_confirmation_pending"
+  | "checklist_item_missing"
+  | "checklist_item_unchanged";
 
 /** One completion blocker with implementation detail the UI may present as a hint. */
 export interface WorkflowNodeCompletionBlocker {
