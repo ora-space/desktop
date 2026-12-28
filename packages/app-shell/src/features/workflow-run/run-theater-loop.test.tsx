@@ -647,11 +647,11 @@ it("projects a while interactive run with round cap, blocker summary, force conf
   const roundNavigator = screen.getByRole("region", {
     name: "Review loop",
   });
-  expect(
-    within(roundNavigator).getByRole("button", {
-      name: /Writer.*nr-writer-r1/,
-    }),
-  ).toBeVisible();
+  const activeWriter = within(roundNavigator).getByRole("button", {
+    name: /Writer.*nr-writer-r1/,
+  });
+  expect(activeWriter).toBeVisible();
+  await user.click(activeWriter);
 
   // Inspector shows the Agent name and blocker summary for the waiting member.
   await user.click(screen.getByRole("button", { name: "Open node details" }));
@@ -670,6 +670,10 @@ it("projects a while interactive run with round cap, blocker summary, force conf
     screen.getByRole("button", { name: "View node conversation" }),
   );
   expect(await screen.findByText("SECOND SESSION")).toBeInTheDocument();
+  expect(screen.getByRole("textbox")).toHaveAttribute(
+    "contenteditable",
+    "true",
+  );
   const continueButton = await screen.findByTestId("continue-current-step");
   expect(continueButton).toBeVisible();
   expect(continueButton).toHaveTextContent("Continue this step");
@@ -685,10 +689,24 @@ it("projects a while interactive run with round cap, blocker summary, force conf
   await user.click(screen.getByRole("button", { name: /Round 1 ·/ }));
   expect(await screen.findByText("FIRST SESSION")).toBeInTheDocument();
   expect(screen.queryByText("SECOND SESSION")).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox")).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByRole("textbox")).toHaveAttribute(
+    "contenteditable",
+    "false",
+  );
   expect(
     screen.queryByRole("button", { name: "Continue this step" }),
   ).toBeNull();
   expect(
     screen.queryByRole("button", { name: /Writer.*nr-writer-r1/ }),
   ).toBeNull();
+
+  await user.click(
+    screen.getByRole("button", { name: /Round 2 · Awaiting input/ }),
+  );
+  expect(await screen.findByText("SECOND SESSION")).toBeInTheDocument();
+  expect(screen.getByRole("textbox")).toHaveAttribute(
+    "contenteditable",
+    "true",
+  );
 });

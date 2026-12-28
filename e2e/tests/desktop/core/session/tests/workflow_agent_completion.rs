@@ -25,6 +25,7 @@ mod interactive_task_verdict;
 mod io_evidence;
 mod remaining_evidence;
 mod scoped_concurrency_gates;
+mod scoped_interactive_verdict;
 mod scoped_task_verdict;
 mod task_verdict;
 
@@ -87,6 +88,19 @@ fn start_run_graph_with_failure_injection(
     graph: Value,
     inject_last_failure: Option<bool>,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    let run_id = prepare_run_graph(backend, workspace_id, graph, inject_last_failure)?;
+    backend.workflow_runs().start(StartWorkflowRunRequest {
+        run_id: run_id.clone(),
+    })?;
+    Ok(run_id)
+}
+
+fn prepare_run_graph(
+    backend: &Backend,
+    workspace_id: &str,
+    graph: Value,
+    inject_last_failure: Option<bool>,
+) -> Result<String, Box<dyn std::error::Error>> {
     let workflow = backend
         .workflows()
         .create(CreateWorkflowRequest {
@@ -120,9 +134,6 @@ fn start_run_graph_with_failure_injection(
             input: None,
             variables: Default::default(),
         })?;
-    backend.workflow_runs().start(StartWorkflowRunRequest {
-        run_id: run.id.clone(),
-    })?;
     Ok(run.id)
 }
 
