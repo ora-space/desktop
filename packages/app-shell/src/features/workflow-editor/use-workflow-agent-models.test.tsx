@@ -1,5 +1,5 @@
-import { localModelPreview } from "../../features/workflow-editor/local-model-preview";
-import { newAgentModel } from "../../features/workflow-editor/creation-model";
+import { localModelPreview } from "./local-model-preview";
+import { newAgentModel } from "./creation-model";
 import { act, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import "../../i18n/i18n-instance";
@@ -22,10 +22,10 @@ import {
   agentRuntimeKeys,
   invalidateAgentCommands,
   invalidateAgentModels,
-} from "../data/agent-runtime";
-import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
-import { useAgentDiscovery } from "./use-agent-discovery";
-import { useWorkflowAgentModels } from "./use-workflow-agent-models";
+} from "../../state/data/agent-runtime";
+import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
+import { useAgentDiscovery } from "../../state/hooks/use-agent-discovery";
+import { useWorkflowAgentModels } from "../../state/hooks/use-workflow-agent-models";
 
 /** Mounts the chat's discovery and the editor's catalog on one cache, in either order. */
 function surfaces() {
