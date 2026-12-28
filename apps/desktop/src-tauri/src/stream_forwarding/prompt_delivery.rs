@@ -212,7 +212,71 @@ fn retention_error(message: &'static str) -> BackendError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stream_forwarding::{ContractEventSource, StreamEnd, collect_frames};
+    use pretty_assertions::assert_eq;
     use serde_json::json;
+    use tokio::sync::mpsc;
+
+    struct HeldSource(mpsc::Receiver<Result<&'static str, BackendError>>);
+
+    impl ContractEventSource<&'static str> for HeldSource {
+        /// Keeps the prompt alive until the fixture drops its sender.
+        async fn recv(&mut self) -> Option<Result<&'static str, BackendError>> {
+            self.0.recv().await
+        }
+
+        /// Lets forwarding batch events using the same queue as the awaited path.
+        fn try_recv(&mut self) -> Option<Result<&'static str, BackendError>> {
+            self.0.try_recv().ok()
+        }
+
+        /// Releases the fixture's receiver when the owner settles.
+        async fn cancel_and_wait(&mut self) -> Result<(), BackendError> {
+            self.0.close();
+            Ok(())
+        }
+    }
+
+    /// Another stream can reuse the exhausted delivery's budget while the owner awaits output.
+    #[tokio::test]
+    async fn capacity_failure_returns_budget_before_the_prompt_ends() {
+        let (mut delivery, mut received) = fixture();
+        let limit = FRAME_OVERHEAD + 8;
+        let budget = Arc::new(Semaphore::new(limit));
+        delivery.memory_budget = budget.clone();
+        assert!(delivery.send(json!("hello"), 1).await.is_ok());
+        assert_eq!(budget.available_permits(), 1);
+
+        let (sender, receiver) = mpsc::channel(1);
+        sender.try_send(Ok("reject this batch")).unwrap();
+        let mut source = HeldSource(receiver);
+        let forward = collect_frames(
+            &mut source,
+            &delivery.cancellation,
+            /*credits*/ None,
+            &delivery.channel,
+            Some(&delivery),
+            /*document*/ None,
+        );
+        tokio::pin!(forward);
+        // Poll through the rejected frame. The provider still holds its sender open.
+        tokio::select! {
+            biased;
+            _ = &mut forward => panic!("capacity failure stopped the active source"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(!sender.is_closed());
+        assert!(!delivery.cancellation.is_cancelled());
+        assert_eq!(budget.available_permits(), limit);
+        assert!(received.try_recv().is_err());
+
+        let (mut replacement, _) = fixture();
+        replacement.memory_budget = budget;
+        assert!(replacement.send(json!("hello"), 1).await.is_ok());
+
+        drop(sender);
+        assert!(matches!(forward.await, StreamEnd::Failed(_)));
+    }
 
     /// Checks per-frame accounting under more than sixteen independently paused streams.
     #[tokio::test]
