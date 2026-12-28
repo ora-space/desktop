@@ -758,6 +758,14 @@ fn a_stale_loaded_workflow_returns_the_original_error() -> TestResult {
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
         assert_eq!(calls.matches("session/load").count(), 1);
         assert_eq!(
+            calls
+                .lines()
+                .filter(|line| line.starts_with("session/prompt "))
+                .count(),
+            2,
+            "expected one opening prompt and one follow-up: {calls}"
+        );
+        assert_eq!(
             calls.matches("session/new").count(),
             1,
             "the workflow must not rebuild after an ambiguous failure: {calls}"

@@ -394,11 +394,13 @@ impl FakeAcpAgent {
     fn handle_notification(&mut self, method: &str, params: Value) -> Vec<Value> {
         if method == AGENT_METHOD_NAMES.session_cancel
             && let Ok(request) = parse_params::<CancelNotification>(method, params)
-            && let Some(id) = self.pending_prompts.remove(&request.session_id.to_string())
         {
+            record_acp_call(method, request.session_id.0.as_ref());
+            let Some(id) = self.pending_prompts.remove(&request.session_id.to_string()) else {
+                return Vec::new();
+            };
             let gate = Path::new("hold_session_cancel");
             if gate.exists() {
-                record_acp_call(method, request.session_id.0.as_ref());
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 while gate.exists() && std::time::Instant::now() < deadline {
                     std::thread::sleep(std::time::Duration::from_millis(10));
