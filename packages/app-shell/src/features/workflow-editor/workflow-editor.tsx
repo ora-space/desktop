@@ -4061,15 +4061,7 @@ function WorkflowEditorContent({
   // File imports and installed packages share the same explicit preferences.
   const preview = capabilitiesOverride
     ? noPreview
-    : localModelPreview(
-        {
-          ...agentModelsCatalog,
-          isLoading: agentModelsCatalog.isLoading || pluginsQuery.isPending,
-          previewBlocked:
-            agentModelsCatalog.previewBlocked || pluginsQuery.isLoadingError,
-        },
-        preferredAgent,
-      );
+    : localModelPreview(agentModelsCatalog, preferredAgent, pluginsQuery);
   return (
     <LocalModelPreview.Provider value={preview}>
       <SummaryCatalog.Provider value={capabilities}>
