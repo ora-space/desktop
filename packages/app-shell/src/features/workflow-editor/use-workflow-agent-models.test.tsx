@@ -1,6 +1,7 @@
 import { localModelPreview } from "./local-model-preview";
 import { newAgentModel } from "./creation-model";
-import { act, waitFor } from "@testing-library/react";
+import { NewAgentModelDialog } from "./new-agent-model";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import "../../i18n/i18n-instance";
 import { AGENT_REF } from "../../test/agent-identity";
@@ -249,6 +250,11 @@ describe("the editor's model catalog and a chat's discovery", () => {
       expect(result.current.cliStatus[agent]?.isRefetchError).toBe(true),
     );
     expect(preview()).toEqual(previous);
+    const label = previous!.label;
+    const dialog = render(
+      <NewAgentModelDialog catalog={result.current} finish={vi.fn()} />,
+    );
+    expect(screen.queryByRole("button", { name: label })).toBeNull();
     expect(newAgentModel(result.current, agent, undefined)).toBeUndefined();
     await act(async () => {
       await invalidateAgentModels(queryClient, agent);
@@ -256,6 +262,10 @@ describe("the editor's model catalog and a chat's discovery", () => {
     await waitFor(() =>
       expect(newAgentModel(result.current, agent, undefined)).toBeDefined(),
     );
+    dialog.rerender(
+      <NewAgentModelDialog catalog={result.current} finish={vi.fn()} />,
+    );
+    expect(screen.getByRole("button", { name: label })).toBeVisible();
   });
   it("keeps the current catalog visible through a slow background refresh then replaces it", async () => {
     const { client, queryClient, discover } = surfaces();
@@ -347,4 +357,62 @@ describe("the editor's model catalog and a chat's discovery", () => {
 
     expect(asked()).toEqual([true, false]);
   });
+});
+it("rechecks after reconnect", async () => {
+  const { client, state, discover, queryClient } = surfaces();
+  const agent = AGENT_REF.opencode;
+  const { result } = renderHookWithClient(
+    useWorkflowAgentModels,
+    client,
+    queryClient,
+  );
+  const pick = () => newAgentModel(result.current, agent, undefined)?.modelId;
+  await waitFor(() => expect(pick()).toBeTruthy());
+  discover.mockImplementation(async () => ({
+    models: [{ id: "replacement", displayName: "Replacement", default: true }],
+  }));
+  for (const status of ["starting", "ready"] as const) {
+    state.agentRuntimeStatuses = state.agentRuntimeStatuses.map((s) =>
+      s.agentRef === agent ? { ...s, status } : s,
+    );
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: agentRuntimeKeys.agentRuntimeStatus,
+      });
+    });
+    await waitFor(() =>
+      expect(result.current.cliStatus[agent]?.isLoading).toBe(
+        status === "starting",
+      ),
+    );
+  }
+  await waitFor(() => expect(pick()).toBe("replacement"));
+});
+it("keeps retry on workspace query failure", async () => {
+  const { client, queryClient } = surfaces();
+  queryClient.setDefaultOptions({ queries: { retry: false } });
+  vi.spyOn(client.workspace, "list").mockRejectedValueOnce(
+    new Error("offline"),
+  );
+  const { result } = renderHookWithClient(
+    useWorkflowAgentModels,
+    client,
+    queryClient,
+  );
+  await waitFor(() =>
+    expect(
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .some((q) => q.state.status === "error"),
+    ).toBe(true),
+  );
+  await waitFor(() => expect(result.current.isLoading).toBe(false));
+  expect(result.current.missingWorkspace).toBe(false);
+  await act(async () => {
+    result.current.refetch();
+  });
+  await waitFor(() =>
+    expect(result.current.modelsByCli.has(AGENT_REF.opencode)).toBe(true),
+  );
 });

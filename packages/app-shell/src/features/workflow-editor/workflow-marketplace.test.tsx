@@ -548,3 +548,46 @@ it("saves the personal default in nested nodes and retains a manual top-level ch
     { timeout: 4000 },
   );
 });
+it("restores the chosen model across undo, redo, first save and reopen", async () => {
+  const { user, state } = await openEditor(undefined, Promise.resolve());
+  const store = () => useWorkflowEditorStore.getState();
+  await waitFor(() => expect(store().selectedWorkflowId).toBeTruthy());
+  const first = store().selectedWorkflowId!;
+  const second = state.workflows.find((w) => w.workflow.id !== first)!.workflow
+    .id;
+  const agentCli = state.installedPlugins.find((p) => p.kind === "agent")!.id;
+  act(() => useSettingsStore.getState().updateSettings({ agentCli }));
+  const click = async (name: string) =>
+    user.click(screen.getByRole("button", { name }));
+  await click("Agent");
+  await user.click(await screen.findByLabelText("Agent 模型"));
+  await user.click(await screen.findByRole("option", { name: "Small Pickle" }));
+  const verify = async () => {
+    await click("撤销");
+    expect(
+      await screen.findByLabelText("Agent节点: Agent 1"),
+    ).toHaveTextContent("Big Pickle");
+    await click("重做");
+    expect(
+      await screen.findByLabelText("Agent节点: Agent 1"),
+    ).toHaveTextContent("Small Pickle");
+  };
+  await verify();
+  await act(async () => {
+    await store().actions!.saveDraft(first);
+  });
+  await verify();
+  await act(async () => {
+    await store().actions!.saveDraft(first);
+  });
+  act(() => store().setSelectedWorkflowId(second));
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Agent节点: Agent 1")).toBeNull(),
+  );
+  act(() => store().setSelectedWorkflowId(first));
+  const card = await screen.findByLabelText("Agent节点: Agent 1");
+  await user.click(card.closest(".react-flow__node") ?? card);
+  expect(await screen.findByLabelText("Agent节点: Agent 1")).toHaveTextContent(
+    "Small Pickle",
+  );
+});

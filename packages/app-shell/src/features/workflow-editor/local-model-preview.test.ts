@@ -28,6 +28,24 @@ function catalog(...ids: string[]): WorkflowAgentModelsCatalog {
   };
 }
 describe("marketplace workflow local preview", () => {
+  it.each([
+    { isPending: true, isLoadingError: false },
+    { isPending: false, isLoadingError: true },
+  ])(
+    "suppresses fallback while installed plugins are unknown (%o)",
+    (plugins) => {
+      const available = catalog(code);
+      expect(
+        localModelPreview(available, code, plugins)(request),
+      ).toBeUndefined();
+      expect(
+        localModelPreview(available, code, {
+          isPending: false,
+          isLoadingError: false,
+        })(request)?.agentCli,
+      ).toBe(code);
+    },
+  );
   it("keeps priority stable across removal, empty catalogs, default changes and registration order", () => {
     const ids = [code, "personal", "a", "z"];
     // Four states per agent: absent, empty, usable, usable with stale default.

@@ -47,7 +47,9 @@ function firstCandidate(catalog: WorkflowAgentModelsCatalog, order: string[]) {
 export function localModelPreview(
   catalog: WorkflowAgentModelsCatalog,
   preferred?: string | null,
+  plugins?: { isPending: boolean; isLoadingError: boolean },
 ): Preview {
+  if (plugins?.isPending || plugins?.isLoadingError) return noPreview;
   const { modelsByCli, cliStatus } = catalog;
   const order = candidateOrder(catalog, preferred);
   return (request) => {
