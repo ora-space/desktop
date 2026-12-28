@@ -140,7 +140,8 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
       selection.projectId !== null &&
       workspacesQuery.isPending) ||
     (workspaceId !== null &&
-      modelQueries.some((query) => query.isPending || query.isFetching));
+      // Keep the last complete selection visible during a background refetch.
+      modelQueries.some((query) => query.isPending));
   const isError =
     workspaceId !== null &&
     !isLoading &&

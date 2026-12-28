@@ -34,6 +34,7 @@ const STATIC_FIELD_CLASS =
 
 interface RunActAgentConfigProps {
   config: WorkflowAgentConfig;
+  unbound?: boolean;
 }
 
 /**
@@ -45,6 +46,7 @@ interface RunActAgentConfigProps {
  */
 export function RunActAgentConfig({
   config: rawConfig,
+  unbound,
 }: RunActAgentConfigProps) {
   const config = normalizeWorkflowAgentConfig(rawConfig);
   const { t } = useTranslation();
@@ -66,15 +68,18 @@ export function RunActAgentConfig({
   const role = roleId ? agentByName.get(roleId) : undefined;
   const roleLabel = role?.name ?? roleId;
   const roleDescription = role?.description?.trim() ?? "";
-  const modelLabel = config.executor
-    ? formatAgentExecutorLabel(config.executor, agentCatalog)
-    : "—";
+  const modelLabel =
+    !unbound && config.executor
+      ? formatAgentExecutorLabel(config.executor, agentCatalog)
+      : "—";
   const enabledSkills = (config.skills ?? []).filter((skill) => skill.enabled);
   const enabledMcps = (config.mcps ?? []).filter((mcp) => mcp.enabled);
-  const agentLogo = config.executor
-    ? agentCatalog.find((agent) => agent.agentRef === config.executor.agentCli)
-        ?.logo
-    : undefined;
+  const agentLogo =
+    !unbound && config.executor
+      ? agentCatalog.find(
+          (agent) => agent.agentRef === config.executor.agentCli,
+        )?.logo
+      : undefined;
   const prompt = config.prompt ?? "";
   const retry = resolveAgentRetryDisplay(config);
   const retryText =

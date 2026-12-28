@@ -14,6 +14,7 @@ import {
   WorkflowNodeCardShell,
 } from "../workflow-node-chrome";
 import {
+  isAwaitingExecutor,
   resolveTheaterActDetail,
   resolveTheaterActDetailKind,
   resolveTheaterActInstruction,
@@ -120,7 +121,7 @@ export function RunTheaterActCard({
   const detail = resolveTheaterActDetail(
     data,
     agentCatalog,
-    state.effectiveExecutor,
+    isAwaitingExecutor(state) ? null : state.effectiveExecutor,
   );
   const detailKind = resolveTheaterActDetailKind(data);
   const instruction = resolveTheaterActInstruction(data);

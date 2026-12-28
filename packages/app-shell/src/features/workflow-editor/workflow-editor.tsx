@@ -1,7 +1,10 @@
+import { SummaryCatalog } from "./workflow-flow/summary-catalog";
 import { StageProvider } from "./workflow-stage-navigation";
 import { StageEditContext } from "./workflow-stage-context";
 import { readStages, copyStages, type StageLayout } from "./workflow-stages";
 import {
+  AutomaticModelPreview,
+  automaticModelPreview,
   LocalModelPreview,
   localModelPreview,
   noPreview,
@@ -474,7 +477,10 @@ function WorkflowEditorContent({
         return { id: workspace.id, label };
       });
   }, [projectsQuery.data, workspacesQuery.data]);
-  const { deleteElements, toObject } = useReactFlow<WorkflowCanvasNode, Edge>();
+  const { deleteElements, getViewport, toObject } = useReactFlow<
+    WorkflowCanvasNode,
+    Edge
+  >();
   const locale =
     i18n.resolvedLanguage === "en-US" ? ("en-US" as const) : ("zh-CN" as const);
   /**
@@ -831,11 +837,9 @@ function WorkflowEditorContent({
     setWorkflow(hydratedWorkflow);
     setHydratedWorkflowId(draftQuery.data.workflow.id);
     // Capture the server name in the same hydrate turn so autosave can skip no-op renames.
-    // eslint-disable-next-line react-hooks/refs -- render-phase hydrate pairs this with setState
     persistedNameRef.current = draftQuery.data.workflow.name;
     // Carry the drop report out of the render pass; the effect below raises the notice once
     // this hydrate has committed, so a discarded render cannot produce a toast.
-    // eslint-disable-next-line react-hooks/refs -- render-phase hydrate pairs this with setState
     droppedNodesRef.current = parsed.droppedNodeCount > 0 ? parsed : null;
   }
 
@@ -1727,7 +1731,7 @@ function WorkflowEditorContent({
     if (workflowId === resolvedWorkflowId) {
       return;
     }
-    const saved = await autosave.flush({ force: true });
+    const saved = await saveWorkflow();
     if (!saved) {
       // Stay on the current draft so a failed write cannot drop unsaved edits.
       return;
@@ -1741,7 +1745,7 @@ function WorkflowEditorContent({
   async function createWorkflow(name: string): Promise<boolean> {
     setManagerError(null);
     try {
-      const saved = await autosave.flush({ force: true });
+      const saved = await saveWorkflow();
       if (!saved) {
         return false;
       }
@@ -1764,7 +1768,7 @@ function WorkflowEditorContent({
   async function copyWorkflow(workflowId: string): Promise<boolean> {
     setManagerError(null);
     try {
-      const saved = await autosave.flush({ force: true });
+      const saved = await saveWorkflow();
       if (!saved) {
         return false;
       }
@@ -1838,6 +1842,25 @@ function WorkflowEditorContent({
 
   /** Immediately persists the current draft, including viewport-only changes. */
   async function saveWorkflow(): Promise<boolean> {
+    // A clean plugin draft may contain fields from a newer publisher. Re-serializing it
+    // just to navigate away would drop those fields and change its modification time.
+    // Dirty edits still drain normally, and a viewport-only edit still needs a write.
+    const draft = workflowRef.current;
+    const pluginDraft =
+      draft &&
+      library.data?.some(
+        (entry) => entry.id === draft.id && entry.sourcePluginId != null,
+      );
+    if (draft && pluginDraft) {
+      const { x, y, zoom } = getViewport();
+      if (
+        x === draft.viewport.x &&
+        y === draft.viewport.y &&
+        zoom === draft.viewport.zoom
+      ) {
+        return autosave.flush();
+      }
+    }
     return autosave.flush({ force: true });
   }
 
@@ -2047,7 +2070,7 @@ function WorkflowEditorContent({
         setImportError(t("settings.workflow.replacement.stale"));
         return;
       }
-      const saved = await autosave.flush({ force: true });
+      const saved = await saveWorkflow();
       if (!saved) {
         setImportError(
           useWorkflowEditorStore.getState().managerError ??
@@ -2210,7 +2233,7 @@ function WorkflowEditorContent({
     version: MockWorkflowVersion | null,
   ): Promise<void> {
     // Persist pending edits before leaving the editable draft; preview disables autosave.
-    const saved = await autosave.flush({ force: true });
+    const saved = await saveWorkflow();
     if (!saved) {
       return;
     }
@@ -3270,7 +3293,7 @@ function WorkflowEditorContent({
   async function leaveEditor(
     isCurrent: () => boolean = leaveRegistrationRef.current,
   ): Promise<void> {
-    const saved = await autosave.flush({ force: true });
+    const saved = await saveWorkflow();
     if (!saved) {
       toast.error(
         useWorkflowEditorStore.getState().managerError ??
@@ -3556,6 +3579,7 @@ function WorkflowEditorContent({
                         ? focusExpansion.iterationIds
                         : undefined
                     }
+                    onViewportEdit={markWorkflowDirty}
                     onNodesChange={changeNodes}
                     onEdgesChange={changeEdges}
                     onAddNode={addNode}
@@ -3983,18 +4007,36 @@ function WorkflowEditorContent({
         )}
     </main>
   );
-  const fromPlugin =
-    library.data?.find((entry) => entry.id === workflow?.id)?.sourcePluginId !=
-      null && capabilitiesOverride === undefined;
   return (
     <LocalModelPreview.Provider
       value={
-        fromPlugin
+        capabilitiesOverride === undefined
           ? localModelPreview(agentModelsCatalog, preferredAgent)
           : noPreview
       }
     >
-      {editor}
+      <AutomaticModelPreview.Provider
+        value={
+          capabilitiesOverride === undefined
+            ? automaticModelPreview(
+                {
+                  ...agentModelsCatalog,
+                  isLoading:
+                    agentModelsCatalog.isLoading || pluginsQuery.isPending,
+                  previewBlocked:
+                    agentModelsCatalog.previewBlocked ||
+                    pluginsQuery.isLoadingError,
+                },
+                preferredAgent,
+                t,
+              )
+            : undefined
+        }
+      >
+        <SummaryCatalog.Provider value={capabilities}>
+          {editor}
+        </SummaryCatalog.Provider>
+      </AutomaticModelPreview.Provider>
     </LocalModelPreview.Provider>
   );
 }

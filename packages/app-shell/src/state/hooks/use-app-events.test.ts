@@ -24,12 +24,18 @@ describe("useAppEvents", () => {
     const message = vi.spyOn(toast, "message").mockReturnValue("notice");
     const client = createTestClient({
       watchAppEvents: async function* (): AsyncGenerator<AppEvent> {
-        for (const run_id of ["first", "first", "second"])
+        for (const [run_id, model_id] of [
+          ["first", "available"],
+          ["first", "available"],
+          ["first", "other"],
+          ["first", "available"],
+          ["second", "available"],
+        ] as const)
           yield {
             type: "workflow_model_switched",
             run_id,
             agent_ref: "official/example",
-            model_id: "available",
+            model_id,
           };
       },
     });
@@ -39,10 +45,15 @@ describe("useAppEvents", () => {
       createTestQueryClient(),
     );
     try {
-      await waitFor(() => expect(message).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(message).toHaveBeenCalledTimes(3));
+      expect(message.mock.calls.map(([, options]) => options?.id)).toEqual([
+        "workflow-model-first",
+        "workflow-model-first",
+        "workflow-model-second",
+      ]);
       expect(message).toHaveBeenCalledWith(
         expect.stringContaining("available"),
-        expect.objectContaining({ position: "bottom-right" }),
+        expect.objectContaining({ position: "bottom-right", duration: 3500 }),
       );
     } finally {
       unmount();

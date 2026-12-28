@@ -1,9 +1,12 @@
-import { useLocalModelPreview } from "./local-model-preview";
+import {
+  AutomaticModelPreview,
+  useLocalModelPreview,
+} from "./local-model-preview";
 import {
   automaticExecutor,
   followsRunner,
 } from "../../state/data/workflow-executor";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   IconRobot,
@@ -86,7 +89,17 @@ export function AgentExecutionFields({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const offeredAgents = agents ?? [];
   const preview = useLocalModelPreview()(config.executor);
-  const currentAgentCli = preview?.agentCli ?? config.executor.agentCli;
+  const automatic = followsRunner(config.executor);
+  const estimate = useContext(AutomaticModelPreview);
+  const matched =
+    automatic && typeof estimate === "object" ? estimate : preview;
+  // Preview the same candidate as the canvas, but edit the configured Agent
+  // whenever it is installed, even if its catalog is empty.
+  const currentAgentCli =
+    !automatic &&
+    offeredAgents.some((agent) => agent.agentRef === config.executor.agentCli)
+      ? config.executor.agentCli
+      : (matched?.agentCli ?? config.executor.agentCli);
   const configuredModel = capabilities.agentModels.find(
     (model) =>
       model.agentCli === config.executor.agentCli &&
@@ -107,17 +120,13 @@ export function AgentExecutionFields({
   // group below is still on its way rather than genuinely empty.
   const selectedCliLoading =
     modelsLoading || selectedCliStatus?.isLoading === true;
-  // A node always shows its model name; when the executor is not backed by a
-  // discovered model (e.g. a CLI that failed to report one) the full
-  // `agent · model` pair is shown instead so the agent pick stays legible.
-  const automatic = followsRunner(config.executor);
   const selectedModelName =
-    preview?.label ??
+    matched?.label ??
     (automatic
-      ? t("settings.workflow.automaticModel")
-      : configuredModel === undefined
-        ? selectedModel.label
-        : workflowModelDisplayName(selectedModel, offeredAgents));
+      ? typeof estimate === "string"
+        ? estimate
+        : t("settings.workflow.autoModelUnknown")
+      : selectedModel.label);
   /**
    * Switches the node onto another agent. Keeps the current model id when that
    * agent offers it; otherwise falls back to the first discovered model so the
@@ -126,14 +135,18 @@ export function AgentExecutionFields({
    * empty state and the pick stays visible (never reverted).
    */
   function selectAgentCli(agentCli: string): void {
-    if (agentCli === currentAgentCli) {
+    if (agentCli === currentAgentCli && !automatic) {
       return;
     }
     const models =
       modelsByCli?.get(agentCli) ??
       capabilities.agentModels.filter((model) => model.agentCli === agentCli);
     const kept = models.find(
-      (model) => model.modelId === config.executor.modelId,
+      (model) =>
+        model.modelId ===
+        (automatic && agentCli === currentAgentCli
+          ? matched?.modelId
+          : config.executor.modelId),
     );
     onChange({
       executor: {
@@ -155,9 +168,10 @@ export function AgentExecutionFields({
             render={
               <Button
                 id="workflow-agent-model"
+                title={selectedModelName}
                 type="button"
                 variant="outline"
-                className="h-9 w-full min-w-0 shrink justify-between overflow-hidden px-3 font-normal"
+                className="h-auto min-h-9 w-full min-w-0 shrink justify-between overflow-hidden px-3 py-2 font-normal"
                 disabled={
                   !allowAutomatic &&
                   (automatic ||
@@ -173,13 +187,17 @@ export function AgentExecutionFields({
                 <PluginLogoMark
                   logo={
                     offeredAgents.find(
-                      (agent) => agent.agentRef === currentAgentCli,
+                      (agent) =>
+                        agent.agentRef ===
+                        (matched?.agentCli ?? currentAgentCli),
                     )?.logo
                   }
                   fallback={IconRobot}
                   className="size-3.5 shrink-0 object-contain"
                 />
-                <span className="min-w-0 truncate">{selectedModelName}</span>
+                <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
+                  {selectedModelName}
+                </span>
               </span>
               {selectedCliLoading ? (
                 <IconLoader2
@@ -225,7 +243,7 @@ export function AgentExecutionFields({
                 {allowAutomatic && (
                   <CommandGroup>
                     <CommandItem
-                      value={t("settings.workflow.automaticModel")}
+                      value={t("settings.workflow.autoModelOption")}
                       className="text-xs"
                       onSelect={() => {
                         if (!automatic)
@@ -233,7 +251,7 @@ export function AgentExecutionFields({
                         setModelPickerOpen(false);
                       }}
                     >
-                      {t("settings.workflow.automaticModel")}
+                      {t("settings.workflow.autoModelOption")}
                       {automatic && <IconCheck className="ml-auto size-4" />}
                     </CommandItem>
                   </CommandGroup>
@@ -275,11 +293,14 @@ export function AgentExecutionFields({
                 </CommandGroup>
                 <CommandGroup
                   heading={
-                    automatic ? undefined : t("chat.modelSelector.model")
+                    automatic && !matched
+                      ? undefined
+                      : t("chat.modelSelector.model")
                   }
                   className="**:[[cmdk-group-heading]]:font-normal"
                 >
-                  {automatic ? null : modelsForSelectedCli.length === 0 ? (
+                  {automatic &&
+                  !matched ? null : modelsForSelectedCli.length === 0 ? (
                     <p className="px-2 py-4 text-center text-xs text-muted-foreground">
                       {t(
                         selectedCliLoading
@@ -310,10 +331,13 @@ export function AgentExecutionFields({
                           }}
                         >
                           {name}
-                          {model.modelId ===
-                            (preview?.modelId ?? config.executor.modelId) && (
-                            <IconCheck className="ml-auto size-4 shrink-0" />
-                          )}
+                          {!automatic &&
+                            model.modelId ===
+                              (matched?.agentCli === currentAgentCli
+                                ? matched.modelId
+                                : config.executor.modelId) && (
+                              <IconCheck className="ml-auto size-4 shrink-0" />
+                            )}
                         </CommandItem>
                       );
                     })
@@ -344,7 +368,11 @@ export function AgentExecutionFields({
                 })
               }
             />
-            {t("settings.workflow.onlyAgent")}
+            {preview && preview.agentCli !== config.executor.agentCli
+              ? t("settings.workflow.onlyOriginalAgent", {
+                  agent: agentLabel(offeredAgents, config.executor.agentCli),
+                })
+              : t("settings.workflow.onlyAgent")}
           </label>
         )}
       </InspectorField>
