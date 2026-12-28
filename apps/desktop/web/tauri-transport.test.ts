@@ -512,7 +512,7 @@ describe("createTauriTransport", () => {
     );
   });
 
-  it("fails a channel stream when its bounded consumer queue overflows", async () => {
+  it("fails a channel stream when a runaway producer exceeds the safety ceiling", async () => {
     const invoke = vi
       .fn()
       .mockImplementation(
@@ -521,7 +521,7 @@ describe("createTauriTransport", () => {
             const channel = args.onEvent as {
               onmessage: (frame: unknown) => void;
             };
-            for (let index = 0; index < 257; index += 1) {
+            for (let index = 0; index < 4097; index += 1) {
               channel.onmessage({ type: "data", data: { index } });
             }
           }
@@ -543,5 +543,221 @@ describe("createTauriTransport", () => {
         void event;
       }
     }).rejects.toBeInstanceOf(LocalTransportError);
+  });
+
+  it("unpacks batch frames in order and replenishes credits via ack_contract_stream", async () => {
+    const acks: Array<{ streamCallId: string; credits: number }> = [];
+    const invoke = vi
+      .fn()
+      .mockImplementation(
+        async (command: string, args: Record<string, unknown>) => {
+          if (command === "stream_contract") {
+            const channel = args.onEvent as {
+              onmessage: (frame: unknown) => void;
+            };
+            queueMicrotask(() => {
+              const firstBatch = Array.from({ length: 64 }, (_, i) => i);
+              const secondBatch = Array.from({ length: 64 }, (_, i) => i + 64);
+              const thirdBatch = Array.from({ length: 32 }, (_, i) => i + 128);
+              channel.onmessage({ type: "batch", items: firstBatch });
+              channel.onmessage({ type: "batch", items: secondBatch });
+              channel.onmessage({ type: "batch", items: thirdBatch });
+              channel.onmessage({ type: "end" });
+            });
+          } else if (command === "ack_contract_stream") {
+            acks.push({
+              streamCallId: args.streamCallId as string,
+              credits: args.credits as number,
+            });
+          }
+        },
+      );
+    const transport = createTauriTransport(invoke, () => ({
+      onmessage: () => undefined,
+    }));
+    const stream = transport.stream<number>({
+      operationName: "loadSession",
+      request: { sessionId: "session-batch" },
+    });
+
+    const received: number[] = [];
+    for await (const event of stream) received.push(event);
+
+    expect(received).toEqual(Array.from({ length: 160 }, (_, i) => i));
+    expect(acks).toEqual([{ streamCallId: expect.any(String), credits: 128 }]);
+  });
+
+  it("wakes a blocked consumer when a credit acknowledgement fails", async () => {
+    let failAcknowledgement!: (error: Error) => void;
+    const acknowledgement = new Promise<void>((_resolve, reject) => {
+      failAcknowledgement = reject;
+    });
+    const invoke = vi
+      .fn()
+      .mockImplementation(
+        async (command: string, args: Record<string, unknown>) => {
+          if (command === "stream_contract") {
+            const channel = args.onEvent as {
+              onmessage: (frame: unknown) => void;
+            };
+            channel.onmessage({
+              type: "batch",
+              items: Array.from({ length: 128 }, (_, index) => index),
+            });
+          } else if (command === "ack_contract_stream") {
+            return acknowledgement;
+          }
+        },
+      );
+    const transport = createTauriTransport(invoke, () => ({
+      onmessage: () => undefined,
+    }));
+    const stream = transport.stream<number>({
+      operationName: "loadSession",
+      request: { sessionId: "s" },
+    });
+    const iterator = stream[Symbol.asyncIterator]();
+    for (let index = 0; index < 128; index += 1) {
+      expect(await iterator.next()).toEqual({ done: false, value: index });
+    }
+    const waiting = iterator.next();
+    const failure = expect(waiting).rejects.toMatchObject({
+      kind: "tauri_invoke_failure",
+    });
+    expect(invoke).toHaveBeenLastCalledWith("ack_contract_stream", {
+      streamCallId: expect.any(String),
+      credits: 128,
+    });
+    failAcknowledgement(new Error("IPC failed"));
+    await failure;
+    expect(invoke).toHaveBeenLastCalledWith("cancel_contract_stream", {
+      streamCallId: expect.any(String),
+    });
+  });
+
+  it("receives prompt output queued during a pause without sending credit ACKs", async () => {
+    const events = Array.from({ length: 1024 }, (_, index) => index);
+    const invoke = vi
+      .fn()
+      .mockImplementation(
+        async (command: string, args: Record<string, unknown>) => {
+          if (command !== "stream_contract") return;
+          const channel = args.onEvent as {
+            onmessage: (frame: unknown) => void;
+          };
+          for (let offset = 0; offset < events.length; offset += 64) {
+            channel.onmessage({
+              type: "batch",
+              items: events.slice(offset, offset + 64),
+            });
+          }
+          channel.onmessage({ type: "end" });
+        },
+      );
+    const transport = createTauriTransport(invoke, () => ({
+      onmessage: () => undefined,
+    }));
+    const received: number[] = [];
+    for await (const event of transport.stream<number>({
+      operationName: "promptSession",
+      request: { sessionId: "s", prompt: [] },
+    })) {
+      received.push(event);
+    }
+    expect(received).toEqual(events);
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+      "stream_contract",
+      "cancel_contract_stream",
+    ]);
+  });
+
+  it("stress: handles 50 concurrent high-throughput streams under credit flow control without overflow", async () => {
+    const STREAM_COUNT = 50;
+    const EVENTS_PER_STREAM = 2_000;
+    const INITIAL_CREDITS = 512;
+    const BATCH_SIZE = 64;
+
+    const states = new Map<
+      string,
+      {
+        channel: { onmessage: (frame: unknown) => void };
+        credits: number;
+        nextIndex: number;
+        ended: boolean;
+      }
+    >();
+
+    const pump = (streamCallId: string) => {
+      const state = states.get(streamCallId);
+      if (!state || state.ended) return;
+      while (state.credits > 0 && state.nextIndex < EVENTS_PER_STREAM) {
+        const count = Math.min(
+          BATCH_SIZE,
+          state.credits,
+          EVENTS_PER_STREAM - state.nextIndex,
+        );
+        const items: number[] = [];
+        for (let i = 0; i < count; i += 1) {
+          items.push(state.nextIndex + i);
+        }
+        state.nextIndex += count;
+        state.credits -= count;
+        state.channel.onmessage({ type: "batch", items });
+      }
+      if (state.nextIndex >= EVENTS_PER_STREAM && !state.ended) {
+        state.ended = true;
+        state.channel.onmessage({ type: "end" });
+      }
+    };
+
+    const invoke = vi
+      .fn()
+      .mockImplementation(
+        async (command: string, args: Record<string, unknown>) => {
+          const streamCallId = args.streamCallId as string;
+          if (command === "stream_contract") {
+            const channel = args.onEvent as {
+              onmessage: (frame: unknown) => void;
+            };
+            states.set(streamCallId, {
+              channel,
+              credits: INITIAL_CREDITS,
+              nextIndex: 0,
+              ended: false,
+            });
+            // Simulate backend pushing initial window immediately before invoke resolves.
+            pump(streamCallId);
+          } else if (command === "ack_contract_stream") {
+            const state = states.get(streamCallId);
+            if (state) {
+              state.credits += args.credits as number;
+              queueMicrotask(() => pump(streamCallId));
+            }
+          } else if (command === "cancel_contract_stream") {
+            states.delete(streamCallId);
+          }
+        },
+      );
+
+    const transport = createTauriTransport(invoke, () => ({
+      onmessage: () => undefined,
+    }));
+
+    const results = await Promise.all(
+      Array.from({ length: STREAM_COUNT }, async (_, streamIndex) => {
+        const stream = transport.stream<number>({
+          operationName: "loadSession",
+          request: { sessionId: `workflow-session-${streamIndex}` },
+        });
+        let expected = 0;
+        for await (const value of stream) {
+          expect(value).toBe(expected);
+          expected += 1;
+        }
+        return expected;
+      }),
+    );
+
+    expect(results).toEqual(Array(STREAM_COUNT).fill(EVENTS_PER_STREAM));
   });
 });

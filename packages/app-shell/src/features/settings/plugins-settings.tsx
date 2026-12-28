@@ -42,6 +42,7 @@ import {
   IconLoader2,
   IconRefresh,
   IconSettings,
+  IconTrash,
 } from "@tabler/icons-react";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { usePlatform } from "../../platform";
@@ -814,15 +815,16 @@ function InstalledPacksSection({
                     </span>
                   )}
                   <Button
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
-                    className="shrink-0"
+                    className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
                     disabled={operationConflicts(activities, [
                       pack.packId,
                       ...pack.members.map((member) => member.memberId),
                     ])}
                     onClick={() => onUninstall(pack.packId)}
                   >
+                    <IconTrash aria-hidden="true" />
                     {t("settings.plugins.packUninstall")}
                   </Button>
                 </div>
