@@ -357,7 +357,7 @@ export function RunTheaterRegionNavigator({
         />
       )}
       {!isLoop && (
-        <div className="scrollbar-hide overflow-x-auto pb-0.5">
+        <div className="theater-scroll-x overflow-x-auto pb-0.5">
           <ol
             className="flex w-max items-stretch gap-2"
             aria-label={regionLabel}

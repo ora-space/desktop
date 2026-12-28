@@ -93,6 +93,36 @@
   );
 }
 
+/* Long theater rails keep a slim, visible scrollbar so a plain mouse can drag
+   the track; hiding it left vertical-wheel users no way to reach later nodes.
+   Custom WebKit rules opt out of overlay scrollbars, which stay invisible
+   until scrolled on Windows 11 and macOS. */
+.theater-scroll-x::-webkit-scrollbar {
+  height: 8px;
+}
+
+.theater-scroll-x::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.theater-scroll-x::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--muted-foreground) 40%, transparent);
+}
+
+/* Firefox (and engines without WebKit pseudo-elements) use the standard properties. */
+@supports not selector(::-webkit-scrollbar) {
+  .theater-scroll-x {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(
+        in oklab,
+        var(--muted-foreground) 45%,
+        transparent
+      )
+      transparent;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .theater-live-breathe::after,
   .theater-live-breathe-amber::after,

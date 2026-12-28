@@ -165,7 +165,7 @@ export function RunTheaterPathRail({
           </p>
         </div>
         <div
-          className="theater-scroll-fade scrollbar-hide -mx-2.5 overflow-x-auto px-2.5"
+          className="theater-scroll-fade theater-scroll-x -mx-2.5 overflow-x-auto px-2.5"
           data-slot="theater-path-rail"
         >
           <ol
