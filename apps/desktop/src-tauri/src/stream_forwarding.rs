@@ -90,16 +90,8 @@ impl<Event: Send + 'static> ContractEventSource<Event> for ora_backend::SessionE
 /// How forwarding reacts to credit starvation and an outgoing WebView document.
 #[derive(Clone, Copy)]
 pub(crate) enum EventFlow {
-    Credited,
     DocumentCredited,
     BufferedPrompt,
-}
-
-impl EventFlow {
-    /// Indicates that navigating away ends the subscription itself.
-    pub(crate) fn cancels_on_navigation(self) -> bool {
-        matches!(self, Self::DocumentCredited)
-    }
 }
 
 /// Forwards ordered data, batch, and terminal frames using the producer's flow policy.
@@ -129,19 +121,19 @@ async fn forward_event_source<Event, Source>(
     let cancellation = registration.cancellation().clone();
     let credits = registration.credits();
     let (outcome, cleanup) = match flow {
-        EventFlow::Credited | EventFlow::DocumentCredited => {
+        EventFlow::DocumentCredited => {
             let outcome = tokio::select! {
                 biased;
                 // Interrupt both credit starvation and backend reads. The normal cleanup below
-                // joins the cancelled load relay before publishing its receipt.
-                () = registration.document().cancelled(), if flow.cancels_on_navigation() => StreamEnd::Cancelled,
+                // joins the cancelled subscription before publishing its receipt.
+                () = registration.document().cancelled() => StreamEnd::Cancelled,
                 outcome = collect_frames(
                     &mut stream,
                     &cancellation,
                     Some(&credits),
                     &on_event,
                     /*delivery*/ None,
-                    flow.cancels_on_navigation().then_some(registration.document()),
+                    Some(registration.document()),
                 ) => outcome,
             };
             (outcome, stream.cancel_and_wait().await)
@@ -183,9 +175,7 @@ async fn forward_event_source<Event, Source>(
             }
         }
     };
-    let terminal_channel = (matches!(flow, EventFlow::Credited)
-        || !registration.document().is_cancelled())
-    .then_some(on_event);
+    let terminal_channel = (!registration.document().is_cancelled()).then_some(on_event);
     finish_contract_stream(outcome, cleanup, registration, terminal_channel, lifecycle);
 }
 
@@ -378,7 +368,7 @@ impl From<DeliveryError> for StreamEnd {
     }
 }
 
-/// Forwards debounced native workspace changes until the Desktop stream is cancelled.
+/// Forwards debounced native file changes until cancellation or document replacement.
 pub(crate) async fn forward_workspace_watch(
     watcher: ora_fs::WorkspaceWatcher,
     registration: StreamRegistration,
@@ -386,21 +376,24 @@ pub(crate) async fn forward_workspace_watch(
     lifecycle: RequestLifecycle,
 ) {
     let cancellation = registration.cancellation().clone();
-    let watch_cancellation = cancellation.clone();
+    let document = registration.document().clone();
     let terminal_channel = on_event.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let stopped = || cancellation.is_cancelled() || document.is_cancelled();
         // Return the native owner on errors and closed channels too, so every exit awaits close.
         let outcome = (|| {
-            while !watch_cancellation.is_cancelled() {
+            while !stopped() {
                 match watcher.receive_batch(Duration::from_millis(100)) {
                     Ok(Some(changes)) if !changes.is_empty() => {
                         let data = WorkspaceFileEventBatch {
                             changes: changes.into_iter().map(to_contract_change).collect(),
                         };
-                        if on_event
-                            .send(serde_json::json!({ "type": "data", "data": data }))
-                            .is_err()
-                        {
+                        let frame = serde_json::json!({ "type": "data", "data": data });
+                        // A native read may have overlapped navigation.
+                        if stopped() {
+                            break;
+                        }
+                        if on_event.send(frame).is_err() {
                             return Err(WatchStop::ChannelClosed);
                         }
                     }
@@ -428,8 +421,7 @@ pub(crate) async fn forward_workspace_watch(
         }
     };
     let outcome = match result {
-        Ok(Ok(())) if cancellation.is_cancelled() => StreamEnd::Cancelled,
-        Ok(Ok(())) => StreamEnd::Finished,
+        Ok(Ok(())) => StreamEnd::Cancelled,
         Ok(Err(WatchStop::ChannelClosed)) => StreamEnd::Cancelled,
         Ok(Err(WatchStop::Watcher(error))) => {
             StreamEnd::Failed(workspace_file_backend_error(error))
@@ -439,13 +431,8 @@ pub(crate) async fn forward_workspace_watch(
             error,
         )),
     };
-    finish_contract_stream(
-        outcome,
-        cleanup,
-        registration,
-        Some(terminal_channel),
-        lifecycle,
-    );
+    let terminal_channel = (!registration.document().is_cancelled()).then_some(terminal_channel);
+    finish_contract_stream(outcome, cleanup, registration, terminal_channel, lifecycle);
 }
 
 /// Distinguishes the two reasons the blocking watch loop stops before cancellation.
@@ -512,7 +499,7 @@ mod tests {
                     registration,
                     disconnected_channel(send_attempts.clone()),
                     RequestLifecycle::start("test_stream", &UuidRequestIdGenerator),
-                    EventFlow::Credited,
+                    EventFlow::DocumentCredited,
                 )
                 .await;
             });
@@ -544,7 +531,7 @@ mod tests {
                     registration,
                     connected_channel(),
                     RequestLifecycle::start("test_stream", &UuidRequestIdGenerator),
-                    EventFlow::Credited,
+                    EventFlow::DocumentCredited,
                 )
                 .await;
             });
@@ -552,6 +539,73 @@ mod tests {
 
         assert_eq!(recorder.outcomes(), vec!["cancelled".to_string()]);
         assert!(registry.register(STREAM_CALL_ID.to_string()).is_ok());
+    }
+
+    /// Navigation releases a real app event subscription even when no new invalidation arrives.
+    #[test]
+    fn reload_cleans_up_an_idle_application_event_subscription() {
+        ora_logging::with_trace_logging(|| {
+            runtime().block_on(async {
+                let registry = StreamRegistry::default();
+                let registration = registry.register("app-event-page".to_owned()).unwrap();
+                let hub = AppEventHub::new();
+                let (sender, mut frames) = tokio::sync::mpsc::unbounded_channel();
+                let channel = Channel::new(move |body| {
+                    sender
+                        .send(body.deserialize::<serde_json::Value>().unwrap())
+                        .unwrap();
+                    Ok(())
+                });
+                let mut task = tokio::spawn(forward_contract_stream(
+                    hub.subscribe(),
+                    registration,
+                    channel,
+                    RequestLifecycle::start("app_events_reload", &UuidRequestIdGenerator),
+                    EventFlow::DocumentCredited,
+                ));
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(2), frames.recv())
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    serde_json::json!({"type":"data", "data":{"type":"ready"}}),
+                );
+                registry.replace_document();
+                let result = tokio::time::timeout(Duration::from_secs(2), &mut task).await;
+                registry.cancel_and_wait("app-event-page").await.unwrap();
+                result
+                    .expect("reload must stop an idle application subscription")
+                    .unwrap();
+                assert!(frames.recv().await.is_none());
+            });
+        });
+    }
+
+    /// A native watch must close on navigation even while no filesystem changes arrive.
+    #[test]
+    fn reload_closes_an_idle_native_watch_and_confirms_cleanup() {
+        ora_logging::with_trace_logging(|| {
+            runtime().block_on(async {
+                let root = tempfile::tempdir().unwrap();
+                let registry = StreamRegistry::default();
+                let registration = registry.register("file-watch-page".to_owned()).unwrap();
+                let watcher = ora_fs::WorkspaceWatcher::start(root.path()).unwrap();
+                let mut task = tokio::spawn(forward_workspace_watch(
+                    watcher,
+                    registration,
+                    connected_channel(),
+                    RequestLifecycle::start("native_watch_reload", &UuidRequestIdGenerator),
+                ));
+                tokio::task::yield_now().await;
+                assert!(!task.is_finished());
+                registry.replace_document();
+                let result = tokio::time::timeout(NATIVE_EVENT_TIMEOUT, &mut task).await;
+                registry.cancel_and_wait("file-watch-page").await.unwrap();
+                result
+                    .expect("reload must close a live native watch")
+                    .unwrap();
+            });
+        });
     }
 
     /// A watch stream whose frontend Channel disconnects completes as cancelled, not success.
@@ -1064,7 +1118,7 @@ mod tests {
                     registration,
                     channel,
                     RequestLifecycle::start("credit_window", &UuidRequestIdGenerator),
-                    EventFlow::Credited,
+                    EventFlow::DocumentCredited,
                 ));
 
                 // Wait until the initial credit window is exhausted; forwarding must pause cleanly.
@@ -1147,7 +1201,7 @@ mod tests {
                     registration,
                     channel,
                     RequestLifecycle::start("zero_credit_cancel", &UuidRequestIdGenerator),
-                    EventFlow::Credited,
+                    EventFlow::DocumentCredited,
                 ));
                 tokio::time::timeout(Duration::from_secs(5), async {
                     while delivered.load(Ordering::SeqCst)
@@ -1262,7 +1316,7 @@ mod tests {
                                 format!("stress_{stream_idx}"),
                                 &UuidRequestIdGenerator,
                             ),
-                            EventFlow::Credited,
+                            EventFlow::DocumentCredited,
                         )
                         .await;
 
@@ -1348,7 +1402,7 @@ mod tests {
                     registration,
                     channel,
                     RequestLifecycle::start("byte_budget", &UuidRequestIdGenerator),
-                    EventFlow::Credited,
+                    EventFlow::DocumentCredited,
                 )
                 .await;
 

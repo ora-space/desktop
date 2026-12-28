@@ -56,7 +56,8 @@ impl StreamStart {
             source,
             || {
                 self.registration.cancellation().is_cancelled()
-                    || (flow.cancels_on_navigation() && self.registration.document().is_cancelled())
+                    || (matches!(flow, EventFlow::DocumentCredited)
+                        && self.registration.document().is_cancelled())
             },
             &self.lifecycle,
             |mut stream: SessionEventStream<T>| async move { stream.cancel_and_wait().await },
@@ -91,7 +92,10 @@ impl StreamStart {
     ) -> Result<(), CommandError> {
         match settle_startup(
             source,
-            || self.registration.cancellation().is_cancelled(),
+            || {
+                self.registration.cancellation().is_cancelled()
+                    || self.registration.document().is_cancelled()
+            },
             &self.lifecycle,
             |watcher| async move {
                 watcher
