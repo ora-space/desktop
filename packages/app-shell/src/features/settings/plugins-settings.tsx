@@ -1,4 +1,9 @@
 import {
+  useCatalogNavigation,
+  useCatalogScroll,
+} from "./use-catalog-navigation";
+import { Catalog, CatalogSearch } from "./catalog";
+import {
   operationConflicts,
   packOperationIds,
   usePluginOperationConflict,
@@ -26,7 +31,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  Input,
   ScrollArea,
   toast,
 } from "@ora/ui";
@@ -37,7 +41,6 @@ import {
   IconDownload,
   IconLoader2,
   IconRefresh,
-  IconSearch,
   IconSettings,
   IconTrash,
 } from "@tabler/icons-react";
@@ -111,6 +114,8 @@ const MARKETPLACE_KIND_LABELS: Record<string, string> = {
   skill: "Skill",
   mcp: "MCP",
   hook: "Hook",
+  workflow: "Workflow",
+  pack: "Pack",
 };
 
 /** The manager opens on the complete installed list; navigation replaces this with a target. */
@@ -216,6 +221,7 @@ export function PluginsSettings({
   }, [available.data]);
 
   const needle = query.trim().toLowerCase();
+  const [category, setCategory] = useState<string | null>(null);
   const visiblePlugins = useMemo(
     () =>
       (available.data?.plugins ?? []).filter(
@@ -252,6 +258,19 @@ export function PluginsSettings({
     });
   }, [visiblePlugins]);
 
+  const [searchCategory, setSearchCategory] = useState<string | null>(null);
+  const selected = needle ? searchCategory : category;
+  const activeKind =
+    groupedPlugins.length >= 3 &&
+    groupedPlugins.some(([kind]) => kind === selected)
+      ? selected
+      : null;
+  const groups = activeKind
+    ? groupedPlugins.filter(([kind]) => kind === activeKind)
+    : groupedPlugins;
+  const scope = activeKind ? JSON.stringify([activeKind, needle]) : needle;
+  const navigation = useCatalogNavigation(scope);
+  const contentRef = useCatalogScroll(scope);
   const updatedAt = available.data?.updatedAt;
   // The host keeps serving the listings a source published before its refresh failed, so the
   // page states which sources those stale listings come from instead of presenting them as fresh.
@@ -288,6 +307,8 @@ export function PluginsSettings({
         // Missing MCPs and Skills are installed from the marketplace, which is this pane's list.
         setConfigurationPlugin(null);
         setManaging(false);
+        setCategory(null);
+        setSearchCategory(null);
         setQuery(
           dependency.kind === "skill"
             ? workflowSkillInstallQuery(dependency.id)
@@ -569,18 +590,16 @@ export function PluginsSettings({
           </DropdownMenu>
         </div>
 
-        <div className="mt-5 space-y-3">
+        <div className="mt-3 space-y-3">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-            <div className="relative min-w-0 flex-1">
-              <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder={t("settings.plugins.search")}
-                aria-label={t("settings.plugins.search")}
-                className="pl-8"
-              />
-            </div>
+            <CatalogSearch
+              label={t("settings.plugins.search")}
+              value={query}
+              onChange={(value) => {
+                setSearchCategory(null);
+                setQuery(value);
+              }}
+            />
             <Button
               variant="ghost"
               size="sm"
@@ -623,13 +642,38 @@ export function PluginsSettings({
             </Button>
           </div>
 
-          <span className="block text-xs text-muted-foreground">
-            {lastSynced}
-          </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {groupedPlugins.length >= 3 && (
+              <div className="flex flex-wrap gap-1">
+                {[null, ...groupedPlugins.map(([kind]) => kind)].map((kind) => {
+                  const label = kind
+                    ? (MARKETPLACE_KIND_LABELS[kind] ?? kind)
+                    : t("settings.catalog.all");
+                  return (
+                    <button
+                      key={kind ?? "all"}
+                      type="button"
+                      aria-label={
+                        kind ? t("settings.catalog.filter", { label }) : label
+                      }
+                      aria-pressed={activeKind === kind}
+                      onClick={() =>
+                        needle ? setSearchCategory(kind) : setCategory(kind)
+                      }
+                      className="rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-foreground aria-pressed:text-background"
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <span className="text-xs text-muted-foreground">{lastSynced}</span>
+          </div>
         </div>
       </header>
       <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-5 px-5 pt-5 pb-12 sm:px-8">
+        <div ref={contentRef} className="space-y-5 px-5 pt-2 pb-12 sm:px-8">
           {syncFailures.length > 0 && (
             <Alert>
               <IconAlertTriangle />
@@ -657,33 +701,40 @@ export function PluginsSettings({
             </p>
           ) : (
             <div className="space-y-6">
-              {groupedPlugins.map(([kind, plugins]) => (
-                <section key={kind}>
-                  <h3 className="mb-2 text-sm font-semibold">
-                    {MARKETPLACE_KIND_LABELS[kind] ?? kind}
-                  </h3>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {plugins.map((plugin) => (
-                      <AvailablePluginCard
-                        key={plugin.id}
-                        plugin={plugin}
-                        installed={installedById.get(plugin.id)}
-                        onSelect={(listing) => setReadmePluginId(listing.id)}
-                        onWorkflowReport={setImportReport}
-                      />
-                    ))}
-                  </div>
-                </section>
+              {groups.map(([kind, plugins]) => (
+                <Catalog
+                  key={kind}
+                  navigation={navigation(kind)}
+                  label={MARKETPLACE_KIND_LABELS[kind] ?? kind}
+                  items={plugins}
+                  preview={4}
+                >
+                  {(visible) => (
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-3">
+                      {visible.map((plugin) => (
+                        <AvailablePluginCard
+                          key={plugin.id}
+                          plugin={plugin}
+                          installed={installedById.get(plugin.id)}
+                          onSelect={(listing) => setReadmePluginId(listing.id)}
+                          onWorkflowReport={setImportReport}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </Catalog>
               ))}
             </div>
           )}
 
-          <InstalledPacksSection
-            packs={packInstallations.data ?? []}
-            availableById={availableById}
-            listingsPending={available.isPending}
-            onUninstall={(packId) => setUninstallingPack(packId)}
-          />
+          {!activeKind && (
+            <InstalledPacksSection
+              packs={packInstallations.data ?? []}
+              availableById={availableById}
+              listingsPending={available.isPending}
+              onUninstall={(packId) => setUninstallingPack(packId)}
+            />
+          )}
 
           {uninstallingPack !== null && (
             <PackUninstallConfirm
@@ -749,98 +800,133 @@ function InstalledPacksSection({
   const { t } = useTranslation();
   const pluginDisplayName = usePluginDisplayName(packs.length > 0);
   const activities = usePluginOperationStore((state) => state.activities);
+  const navigation = useCatalogNavigation();
   if (packs.length === 0) return null;
 
   return (
-    <section>
-      <h3 className="mb-2 text-sm font-semibold">
-        {t("settings.plugins.packsSection")}
-      </h3>
-      <div className="space-y-3">
-        {packs.map((pack) => {
-          const listing = availableById.get(pack.packId);
-          return (
-            <div
-              key={pack.packId}
-              className="rounded-lg border border-border p-3"
-            >
-              <div className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <OverflowText
-                    text={packTitle(pack.packId, availableById)}
-                    className="text-sm font-medium"
-                  />
-                  {listing !== undefined ? (
-                    <div className="mt-0.5 flex min-w-0">
-                      <OriginTag
-                        origin={pluginOriginDisplay(
-                          listing.origin,
-                          listing.title,
-                        )}
-                      />
-                    </div>
-                  ) : (
-                    // Only the listing carries a marketplace label. Once it is gone, the journaled
-                    // address is all that separates two packs sharing an identifier.
-                    !listingsPending && (
-                      <OverflowText
-                        text={pack.sourceUrl}
-                        className="mt-0.5 text-xs text-muted-foreground"
-                      />
-                    )
-                  )}
-                </div>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {t("settings.plugins.packMembersCount", {
-                    count: pack.members.length,
-                  })}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  disabled={operationConflicts(activities, [
-                    pack.packId,
-                    ...pack.members.map((member) => member.memberId),
-                  ])}
-                  onClick={() => onUninstall(pack.packId)}
-                >
-                  <IconTrash aria-hidden="true" />
-                  {t("settings.plugins.packUninstall")}
-                </Button>
-              </div>
-              <ul className="mt-2 space-y-1">
-                {pack.members.map((member) => (
-                  <li
-                    key={member.memberId}
-                    className="flex items-center justify-between gap-2 text-xs"
-                  >
+    <Catalog
+      navigation={navigation()}
+      label={t("settings.plugins.packsSection")}
+      items={packs}
+      preview={4}
+    >
+      {(visible) => (
+        <div className="space-y-3">
+          {visible.map((pack) => {
+            const listing = availableById.get(pack.packId);
+            // Keep reconciliation warnings visible without requiring a disclosure.
+            const foldMembers =
+              pack.members.length > 6 &&
+              pack.members.every(
+                (member) => member.state.state === "expected_and_present",
+              );
+            return (
+              <div
+                key={pack.packId}
+                className="rounded-lg border border-border p-3"
+              >
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
                     <OverflowText
-                      text={[
-                        packMemberLabel(member.memberId, pluginDisplayName),
-                        ...(member.ownership === "pre_existing"
-                          ? [t("settings.plugins.packMemberPreExisting")]
-                          : []),
-                      ].join(" · ")}
-                      className="text-muted-foreground"
+                      text={packTitle(pack.packId, availableById)}
+                      className="text-sm font-medium"
                     />
-                    {member.ownership === "adopted" && (
-                      <Badge variant="secondary">
-                        {t("settings.plugins.packMemberAdopted")}
-                      </Badge>
+                    {listing !== undefined ? (
+                      <div className="mt-0.5 flex min-w-0">
+                        <OriginTag
+                          origin={pluginOriginDisplay(
+                            listing.origin,
+                            listing.title,
+                          )}
+                        />
+                      </div>
+                    ) : (
+                      // Only the listing carries a marketplace label. Once it is gone, the journaled
+                      // address is all that separates two packs sharing an identifier.
+                      !listingsPending && (
+                        <OverflowText
+                          text={pack.sourceUrl}
+                          className="mt-0.5 text-xs text-muted-foreground"
+                        />
+                      )
                     )}
-                    <PackMemberStateBadge
-                      state={member.state}
-                      versionAtInstall={member.versionAtInstall}
-                    />
-                  </li>
-                ))}
-              </ul>
-            </div>
-          );
-        })}
-      </div>
-    </section>
+                  </div>
+                  {!foldMembers && (
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {t("settings.plugins.packMembersCount", {
+                        count: pack.members.length,
+                      })}
+                    </span>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    disabled={operationConflicts(activities, [
+                      pack.packId,
+                      ...pack.members.map((member) => member.memberId),
+                    ])}
+                    onClick={() => onUninstall(pack.packId)}
+                  >
+                    <IconTrash aria-hidden="true" />
+                    {t("settings.plugins.packUninstall")}
+                  </Button>
+                </div>
+                <PackMembers count={pack.members.length} fold={foldMembers}>
+                  {pack.members.map((member) => (
+                    <li
+                      key={member.memberId}
+                      className="flex items-center justify-between gap-2 text-xs"
+                    >
+                      <OverflowText
+                        text={[
+                          packMemberLabel(member.memberId, pluginDisplayName),
+                          ...(member.ownership === "pre_existing"
+                            ? [t("settings.plugins.packMemberPreExisting")]
+                            : []),
+                        ].join(" · ")}
+                        className="text-muted-foreground"
+                      />
+                      {member.ownership === "adopted" && (
+                        <Badge variant="secondary">
+                          {t("settings.plugins.packMemberAdopted")}
+                        </Badge>
+                      )}
+                      <PackMemberStateBadge
+                        state={member.state}
+                        versionAtInstall={member.versionAtInstall}
+                      />
+                    </li>
+                  ))}
+                </PackMembers>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Catalog>
+  );
+}
+
+function PackMembers({
+  count,
+  children,
+  fold,
+}: {
+  count: number;
+  children: ReactNode;
+  fold: boolean;
+}) {
+  const { t } = useTranslation();
+  const members = <ul className="mt-2 space-y-1">{children}</ul>;
+  if (!fold) return members;
+  return (
+    <details className="mt-2">
+      <summary className="cursor-pointer rounded-sm text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+        {t("settings.plugins.packMembersCount", { count })}
+      </summary>
+      {members}
+    </details>
   );
 }
 
@@ -969,25 +1055,27 @@ function AvailablePluginCard({
       setConfirmAction(action);
       return;
     }
+    execute(action, false);
+  };
+  // A card can unmount during search or collapse. Promise handlers still deliver
+  // the outcome to the pane even when its mutation observer has gone away.
+  const execute = (
+    action: HookExecutionAction,
+    hookExecutionAcknowledged: boolean,
+  ) => {
     if (action === "install") {
-      install.mutate({}, { onError: failInstall, onSuccess: succeedInstall });
-      return;
+      void install
+        .mutateAsync({ hookExecutionAcknowledged })
+        .then(succeedInstall, failInstall);
+    } else {
+      void update
+        .mutateAsync({ hookExecutionAcknowledged })
+        .then(succeedUpdate, failUpdate);
     }
-    update.mutate({}, { onError: failUpdate, onSuccess: succeedUpdate });
   };
   const confirm = (action: HookExecutionAction) => {
     setConfirmAction(null);
-    if (action === "install") {
-      install.mutate(
-        { hookExecutionAcknowledged: true },
-        { onError: failInstall, onSuccess: succeedInstall },
-      );
-      return;
-    }
-    update.mutate(
-      { hookExecutionAcknowledged: true },
-      { onError: failUpdate, onSuccess: succeedUpdate },
-    );
+    execute(action, true);
   };
 
   return (

@@ -8,6 +8,8 @@ and installs packs of plugins together. Source checkouts and the index live unde
 `ora-plugin-registry`; source configuration, sync and installation are composed in `ora-backend`.
 The package model is in [Plugin system](plugin-system.md).
 
+The marketplace previews up to four plugins per category. Expand or collapse individual categories, or select a category above the list to focus on it. Search covers the whole marketplace. Clearing the search restores the original groups. Manage plugins previews up to six entries. Choose Show all to scroll through the list, or search all installed plugins at any time.
+
 ## Sources
 
 A source is an HTTPS Git URL, a branch (default `main`), a proxy switch, an `enabled` flag and an
