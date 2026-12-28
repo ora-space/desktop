@@ -1,3 +1,5 @@
+import { NewAgentModelDialog } from "./new-agent-model";
+import { useWorkflowEditorStore } from "./workflow-editor-store";
 import { env } from "node:process";
 import { readFileSync, writeFileSync } from "node:fs";
 import type {
@@ -60,12 +62,12 @@ interface Fixture {
   expected: string;
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  useSettingsStore.getState().resetSettings();
+  await act(async () => useSettingsStore.getState().resetSettings());
 });
 
-async function openEditor(data?: Fixture) {
+async function openEditor(data?: Fixture, delay?: Promise<void>) {
   await appI18n.changeLanguage("zh-CN");
   for (const size of ["clientWidth", "clientHeight"] as const) {
     vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(800);
@@ -128,6 +130,18 @@ async function openEditor(data?: Fixture) {
     ...agentRuntimeHandlers(state),
     ...workflowHandlers(state),
     updateDraft,
+    ...(delay
+      ? {
+          discoverAgent: async (req: DiscoverAgentRequest) => {
+            if (
+              req.agentRef ===
+              state.installedPlugins.find((p) => p.kind === "agent")!.id
+            )
+              await delay;
+            return agentRuntimeHandlers(state).discoverAgent(req);
+          },
+        }
+      : {}),
     ...(data
       ? {
           discoverAgent: async (req: DiscoverAgentRequest) => {
@@ -154,6 +168,11 @@ async function openEditor(data?: Fixture) {
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
       }),
+    });
+  if (delay)
+    await client.workflow.create({
+      name: "Second",
+      graph: state.workflows[0]!.draft.graph,
     });
   const cache = createTestQueryClient();
   const Wrapper = createHookWrapper(
@@ -249,6 +268,83 @@ it.runIf(fixture)(
   },
 );
 
+it("offers ready models while another provider is still loading", async () => {
+  await appI18n.changeLanguage("zh-CN");
+  const model = { agentCli: "local/ready", modelId: "m", label: "Ready · M" };
+  const finish = vi.fn();
+  render(
+    <AppI18nProvider>
+      <NewAgentModelDialog
+        catalog={{
+          agents: [
+            { agentRef: "local/slow", label: "Slow", logo: null },
+            { agentRef: model.agentCli, label: "Ready", logo: null },
+          ],
+          cliStatus: {
+            "local/slow": { isLoading: true, isError: false },
+            [model.agentCli]: { isLoading: false, isError: false },
+          },
+          agentModels: [model],
+          modelsByCli: new Map([[model.agentCli, [model]]]),
+          isLoading: true,
+          isError: false,
+          refetch: vi.fn(),
+        }}
+        finish={finish}
+      />
+    </AppI18nProvider>,
+  );
+  expect(screen.getByRole("status")).toHaveTextContent("Slow");
+  await userEvent.click(screen.getByRole("button", { name: model.label }));
+  expect(finish).toHaveBeenCalledExactlyOnceWith(model);
+});
+
+it.each([false, true])(
+  "consumes a delayed default once unless the workflow changed (%s)",
+  async (switchWorkflow) => {
+    let release!: () => void;
+    const delay = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { user, state, refresh } = await openEditor(undefined, delay);
+    const store = () => useWorkflowEditorStore.getState();
+    await waitFor(() => expect(store().selectedWorkflowId).toBeTruthy());
+    const first = store().selectedWorkflowId!;
+    const other = state.workflows.find((w) => w.workflow.id !== first)!.workflow
+      .id;
+    const agentCli = state.installedPlugins.find((p) => p.kind === "agent")!.id;
+    act(() => useSettingsStore.getState().updateSettings({ agentCli }));
+    await user.click(screen.getByRole("button", { name: "Agent" }));
+    await screen.findByRole("dialog");
+    if (switchWorkflow) {
+      act(() => store().setSelectedWorkflowId(other));
+      await screen.findByLabelText("工作流画布");
+      expect(store().selectedWorkflowId).toBe(other);
+      act(() => store().setSelectedWorkflowId(first));
+      await screen.findByLabelText("工作流画布");
+      expect(store().selectedWorkflowId).toBe(first);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+    await act(async () => release());
+    await refresh();
+    if (!switchWorkflow) await screen.findByLabelText("Agent 模型");
+    await refresh();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    if (switchWorkflow)
+      expect(screen.queryByLabelText("Agent节点: Agent 1")).toBeNull();
+    await waitFor(
+      () =>
+        expect(
+          state.workflows.flatMap((w) =>
+            (
+              JSON.parse(w.draft.graph) as { nodes: WorkflowDefinitionNode[] }
+            ).nodes.filter((n) => n.data.kind === "agent"),
+          ),
+        ).toHaveLength(switchWorkflow ? 0 : 1),
+      { timeout: 4000 },
+    );
+  },
+);
 it("waits for an explicit choice when no personal default is configured", async () => {
   const { user, state } = await openEditor();
   const original = state.workflows[0]!.draft.graph;

@@ -10,7 +10,7 @@ export function newAgentModel(
   agent: string | null,
   remembered: string | undefined,
 ) {
-  if (!agent || !valid(agent) || catalog.isLoading || catalog.isError) return;
+  if (!agent || !valid(agent)) return;
   const status = catalog.cliStatus[agent];
   if (!status || status.isError || status.isLoading) return;
   const models = catalog.modelsByCli.get(agent);

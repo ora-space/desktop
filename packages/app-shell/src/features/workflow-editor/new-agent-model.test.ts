@@ -47,8 +47,29 @@ describe("new Agent model", () => {
     expect(
       newAgentModel({ ...data, defaultIds: new Map() }, "local/a", "retired"),
     ).toBeUndefined();
+    const loading = {
+      ...data,
+      isLoading: true,
+      cliStatus: {
+        ...data.cliStatus,
+        "local/b": { isLoading: true, isError: false },
+      },
+    };
+    expect(newAgentModel(loading, "local/a", "remembered")?.modelId).toBe(
+      "remembered",
+    );
     expect(
-      newAgentModel({ ...data, isLoading: true }, "local/a", "remembered"),
+      newAgentModel({ ...data, cliStatus: {} }, "local/a", "remembered"),
+    ).toBeUndefined();
+    expect(
+      newAgentModel(
+        {
+          ...data,
+          cliStatus: { "local/a": { isLoading: true, isError: false } },
+        },
+        "local/a",
+        "remembered",
+      ),
     ).toBeUndefined();
     data.cliStatus["local/a"]!.isError = true;
     expect(newAgentModel(data, "local/a", "remembered")).toBeUndefined();

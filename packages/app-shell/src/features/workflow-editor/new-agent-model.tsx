@@ -26,8 +26,16 @@ export function NewAgentModelDialog({
   const consumed = useRef(false);
   useEffect(() => {
     if (!preferred || consumed.current) return;
-    consumed.current = true;
-    finish(preferred);
+    // Let the editor finish syncing its draft ref before applying the edit.
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || consumed.current) return;
+      consumed.current = true;
+      finish(preferred);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [preferred, finish]);
   function choose(model?: WorkflowAgentModel) {
     if (consumed.current) return;
@@ -38,7 +46,8 @@ export function NewAgentModelDialog({
     (m) =>
       valid(m.agentCli) &&
       valid(m.modelId) &&
-      !catalog.cliStatus[m.agentCli]?.isError,
+      catalog.cliStatus[m.agentCli]?.isError === false &&
+      !catalog.cliStatus[m.agentCli]?.isLoading,
   );
   return (
     <Dialog
@@ -51,15 +60,22 @@ export function NewAgentModelDialog({
         <DialogHeader>
           <DialogTitle>{t("settings.workflow.field.agentModel")}</DialogTitle>
           <DialogDescription>
-            {catalog.isLoading
-              ? t("chat.modelSelector.loading")
-              : choices.length
-                ? t("settings.workflow.chooseCreationModel")
+            {choices.length
+              ? t("settings.workflow.chooseCreationModel")
+              : catalog.isLoading
+                ? t("chat.modelSelector.loading")
                 : t("settings.workflow.noAvailableAgentModels")}
           </DialogDescription>
         </DialogHeader>
-        {!catalog.isLoading && (
+        {(choices.length > 0 || catalog.isLoading) && (
           <div className="flex max-h-64 flex-col overflow-y-auto">
+            {catalog.agents
+              .filter((a) => catalog.cliStatus[a.agentRef]?.isLoading)
+              .map((a) => (
+                <span key={a.agentRef} role="status">
+                  {a.label} · {t("chat.modelSelector.loading")}
+                </span>
+              ))}
             {choices.map((m) => (
               <Button
                 key={JSON.stringify([m.agentCli, m.modelId])}
