@@ -116,6 +116,7 @@
   border-color: color-mix(in oklab, var(--foreground) 64%, transparent);
 }
 
+/* The transparent 24×24px hit target never shrinks; only the visible dot scales. */
 .workflow-flow .workflow-port::after {
   width: 24px;
   height: 24px;
@@ -123,7 +124,7 @@
   background: var(--wf-accent-soft);
   opacity: 0;
   pointer-events: auto;
-  transform: translate(-50%, -50%) scale(0.82);
+  transform: translate(-50%, -50%);
   transition:
     opacity 160ms var(--wf-ease-out),
     transform 160ms var(--wf-ease-out);
