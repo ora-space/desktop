@@ -1094,7 +1094,8 @@ function AvailablePluginCard({
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            onSelect(plugin);
+            // A held expansion key can repeat on the newly focused card.
+            if (!event.repeat) onSelect(plugin);
           }
         }}
         className="flex cursor-pointer items-center gap-3 rounded-lg border border-border p-3 outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
