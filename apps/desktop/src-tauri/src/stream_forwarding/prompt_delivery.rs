@@ -30,6 +30,7 @@ struct State {
 
 pub(super) enum DeliveryError {
     Closed,
+    Capacity(BackendError),
     Buffer(BackendError),
 }
 
@@ -39,6 +40,7 @@ pub(super) struct PromptDelivery {
     credits: Arc<Semaphore>,
     cancellation: CancellationToken,
     document: CancellationToken,
+    exhausted: CancellationToken,
     state: Mutex<State>,
     changed: Notify,
     memory_budget: Arc<Semaphore>,
@@ -57,6 +59,7 @@ impl PromptDelivery {
             credits,
             cancellation,
             document,
+            exhausted: CancellationToken::new(),
             state: Mutex::default(),
             changed: Notify::new(),
             memory_budget: MEMORY_BUDGET
@@ -65,9 +68,9 @@ impl PromptDelivery {
         }
     }
 
-    /// Stops delivery after navigation while the originating turn continues in the backend.
+    /// Stops browser delivery while the originating turn continues in the backend.
     pub(super) fn is_detached(&self) -> bool {
-        self.document.is_cancelled()
+        self.document.is_cancelled() || self.exhausted.is_cancelled()
     }
 
     /// Sends immediately only if there is no earlier queued frame to overtake.
@@ -94,16 +97,21 @@ impl PromptDelivery {
         let length = super::serialized_json_bytes(&frame);
         let charge = length.saturating_add(FRAME_OVERHEAD);
         if charge > STREAM_BYTES - state.bytes {
-            return Err(buffer_error("prompt stream buffer capacity exhausted"));
+            return Err(DeliveryError::Capacity(retention_error(
+                "prompt stream buffer capacity exhausted",
+            )));
         }
         let memory = self
             .memory_budget
             .clone()
             .try_acquire_many_owned(charge as u32)
-            .map_err(|_| buffer_error("global prompt buffer capacity exhausted"))?;
+            .map_err(|_| {
+                DeliveryError::Capacity(retention_error("global prompt buffer capacity exhausted"))
+            })?;
         let mut bytes = Vec::with_capacity(length);
-        serde_json::to_writer(&mut bytes, &frame)
-            .map_err(|_| buffer_error("could not encode prompt stream frame"))?;
+        serde_json::to_writer(&mut bytes, &frame).map_err(|_| {
+            DeliveryError::Buffer(retention_error("could not encode prompt stream frame"))
+        })?;
         debug_assert_eq!(bytes.len(), length);
         state.pending.push_back(PendingFrame {
             bytes: bytes.into_boxed_slice(),
@@ -128,11 +136,18 @@ impl PromptDelivery {
         state.bytes = 0;
     }
 
+    /// Frees the backlog and wakes a drain that might never receive another credit.
+    pub(super) async fn detach_after_capacity_failure(&self) {
+        self.exhausted.cancel();
+        self.dispose().await;
+    }
+
     /// Sends queued frames in order while the producer may still be adding new ones.
     pub(super) async fn drain(&self) -> Result<(), DeliveryError> {
         tokio::select! {
             biased;
             () = self.document.cancelled() => Ok(()),
+            () = self.exhausted.cancelled() => Ok(()),
             result = self.drain_queue() => result,
         }
     }
@@ -162,6 +177,9 @@ impl PromptDelivery {
             if self.cancellation.is_cancelled() {
                 return Err(DeliveryError::Closed);
             }
+            if self.is_detached() {
+                return Ok(());
+            }
             let frame = state
                 .pending
                 .pop_front()
@@ -170,8 +188,11 @@ impl PromptDelivery {
             if state.pending.is_empty() {
                 state.pending = VecDeque::new();
             }
-            let value = serde_json::from_slice::<Value>(&frame.bytes)
-                .map_err(|_| buffer_error("could not decode retained prompt stream frame"))?;
+            let value = serde_json::from_slice::<Value>(&frame.bytes).map_err(|_| {
+                DeliveryError::Buffer(retention_error(
+                    "could not decode retained prompt stream frame",
+                ))
+            })?;
             self.channel
                 .send(value)
                 .map_err(|_| DeliveryError::Closed)?;
@@ -181,11 +202,11 @@ impl PromptDelivery {
 }
 
 /// Reports a private delivery failure without including prompt contents in diagnostics.
-fn buffer_error(message: &'static str) -> DeliveryError {
-    DeliveryError::Buffer(BackendError::internal(
+fn retention_error(message: &'static str) -> BackendError {
+    BackendError::internal(
         "could not retain prompt stream output",
         io::Error::other(message),
-    ))
+    )
 }
 
 #[cfg(test)]
