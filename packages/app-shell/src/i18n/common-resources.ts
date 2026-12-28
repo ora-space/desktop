@@ -41,7 +41,8 @@ export const commonTranslations = {
     "errors.diagnosticsExportFailed": "导出失败，请稍后重试。",
     "errors.transport.tauri_invoke_failure": "桌面命令调用失败。",
     "errors.transport.malformed_response": "Ora 返回了无法识别的响应。",
-    "errors.transport.stream_queue_overflow": "数据流消费速度过慢。",
+    "errors.transport.stream_queue_overflow":
+      "对话数据流同步中断，请点击重试重新加载。",
     "errors.transport.stream_already_consumed": "该数据流已被读取。",
     "errors.transport.cancelled": "操作已取消。",
     "common.cancel": "取消",
@@ -111,7 +112,7 @@ export const commonTranslations = {
     "errors.transport.malformed_response":
       "Ora returned an unrecognized response.",
     "errors.transport.stream_queue_overflow":
-      "The stream consumer could not keep up.",
+      "The stream sync was interrupted. Retry to reload.",
     "errors.transport.stream_already_consumed":
       "This stream has already been consumed.",
     "errors.transport.cancelled": "The operation was cancelled.",

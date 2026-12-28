@@ -146,9 +146,8 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
                 #[cfg(any(unix, windows))]
                 if close_after_new {
-                    // Keep the output pipe alive so the host observes the successful setup reply.
-                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
-                    return Ok(());
+                    // Only the host should end this process after detecting the broken input.
+                    return std::future::pending().await;
                 }
             }
         }
