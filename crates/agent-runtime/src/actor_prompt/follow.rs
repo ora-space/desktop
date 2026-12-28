@@ -8,6 +8,27 @@ pub(super) enum OwnerDeliveryError {
     Full,
 }
 
+impl OwnerDeliveryError {
+    /// Classifies a failed setup delivery before the provider has a prompt to cancel.
+    pub(super) fn before_send(self) -> (PromptEndCause, Option<TurnEndedBy>, Option<RuntimeError>) {
+        match self {
+            Self::Closed => (
+                PromptEndCause::StreamDropped,
+                Some(TurnEndedBy::SessionEnd),
+                None,
+            ),
+            Self::Full => (
+                PromptEndCause::Unknown,
+                None,
+                Some(
+                    session_event_overflow("prompt output queue overflowed")
+                        .with_turn_failure(crate::turn_failure::internal_failure()),
+                ),
+            ),
+        }
+    }
+}
+
 /// Publish the live view only after the unmodified provider update has been recorded.
 /// A disconnected owner ends the turn, even if other views are still following.
 pub(super) fn forward_update(

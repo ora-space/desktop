@@ -27,21 +27,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             let Err(delivery) = follow::send_owner_update(events, update, None) else {
                 continue;
             };
-            let (cause, ended_by, error) = match delivery {
-                follow::OwnerDeliveryError::Closed => (
-                    PromptEndCause::StreamDropped,
-                    Some(TurnEndedBy::SessionEnd),
-                    None,
-                ),
-                follow::OwnerDeliveryError::Full => (
-                    PromptEndCause::Unknown,
-                    None,
-                    Some(
-                        session_event_overflow("prompt output queue overflowed")
-                            .with_turn_failure(crate::turn_failure::internal_failure()),
-                    ),
-                ),
-            };
+            let (cause, ended_by, error) = delivery.before_send();
             end_report.record(cause);
             self.end_on_channel(channel, TurnChannelEnd::Untold).await;
             if attempt.skip_record {
