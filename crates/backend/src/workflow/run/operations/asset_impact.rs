@@ -104,8 +104,9 @@ impl WorkflowRuns {
             let plugin_affected = if bound.peek().is_some() {
                 bound.any(|(_, agent)| request.plugin_ids.contains(agent))
             } else {
-                AgentRef::parse(&config.executor.agent_cli)
-                    .is_ok_and(|agent| request.plugin_ids.iter().any(|id| id == agent.as_str()))
+                config.executor.is_explicit()
+                    && AgentRef::parse(&config.executor.agent_cli)
+                        .is_ok_and(|agent| request.plugin_ids.iter().any(|id| id == agent.as_str()))
             } || config.mcps.iter().any(|binding| {
                 binding.enabled && request.plugin_ids.contains(&binding.mcp_id.canonical())
             });

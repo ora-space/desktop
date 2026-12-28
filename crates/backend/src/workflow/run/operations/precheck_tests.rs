@@ -104,6 +104,51 @@ async fn asset_impact_reads_frozen_skill_and_agent_identity() {
     );
 }
 
+/// Legacy or incomplete preferences cannot bind an Agent, but actual bindings still count.
+#[tokio::test]
+async fn asset_impact_ignores_incomplete_preferences_until_bound() {
+    let fixture = Fixture::open(&MCP_GRAPH.replace(r#""modelId":"m""#, r#""modelId":" @auto ""#));
+    let run = fixture.create_run();
+    let impact = |id: &str| {
+        fixture
+            .runs
+            .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+                plugin_ids: vec![id.to_owned()],
+                skill_ids: vec![],
+            })
+            .unwrap()
+    };
+    assert_eq!(impact("official/ora-space.opencode").runs.len(), 0);
+    assert_eq!(impact("local/github").runs.len(), 1);
+    let repo = ora_db::SqliteWorkflowRunEngineRepository::new(fixture.runs.pool.clone());
+    let run_id = ora_domain::WorkflowRunId::new(&run);
+    let context = repo.find_execution_context(&run_id).unwrap().unwrap();
+    repo.start_run(
+        &run_id,
+        &ora_application::NodeRunToStart {
+            id: ora_domain::WorkflowNodeRunId::new("bound-reviewer"),
+            scope_id: context.root_scope_id,
+            node_id: "reviewer".into(),
+            node_type: "agent".into(),
+            input: None,
+            iteration: None,
+        },
+        50,
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(fixture.temporary.path().join("ora.sqlite3")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE workflow_node_runs SET payload=?1 WHERE id='bound-reviewer'",
+            [r#"{"effectiveExecutor":{"agentCli":"local/bound","modelId":"working"}}"#]
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(impact("local/bound").runs.len(), 1);
+    assert_eq!(impact("official/ora-space.opencode").runs.len(), 0);
+}
+
 /// A corrupt active payload contributes uncertainty without discarding confirmed matches.
 #[tokio::test]
 async fn asset_impact_preserves_confirmed_matches_when_payload_is_unreadable() {
