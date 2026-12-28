@@ -180,8 +180,8 @@ pub(super) struct WireAgentConfig {
     /// degrading the whole graph to "not valid JSON".
     #[serde(default)]
     schema_version: Option<serde_json::Value>,
-    /// Kept raw so unsupported subfields (`criteria`, `checklist`, typos) are rejected with the
-    /// node and field in the reason rather than silently ignored by serde.
+    /// Kept raw so unsupported or malformed subfields (`criteria`, malformed `checklist`, typos)
+    /// are rejected with the node and field in the reason rather than silently ignored by serde.
     #[serde(default)]
     completion: Option<serde_json::Value>,
     #[serde(default)]
@@ -580,19 +580,19 @@ fn parse_completion(
             });
         }
     };
+    let files_present = wire.files.is_some();
     let wire_files = wire.files.unwrap_or_default();
-    if wire_files.is_empty() {
-        if !checklist {
-            return Err(GraphError::InvalidNode {
-                reason: format!(
-                    "node {node_id} must declare completion.files or completion.checklist true"
-                ),
-            });
-        }
-    } else if wire_files.len() > MAX_COMPLETION_FILES {
+    if files_present && (wire_files.is_empty() || wire_files.len() > MAX_COMPLETION_FILES) {
         return Err(GraphError::InvalidNode {
             reason: format!(
                 "node {node_id} must declare between 1 and {MAX_COMPLETION_FILES} completion.files entries"
+            ),
+        });
+    }
+    if !files_present && wire_files.is_empty() && !checklist {
+        return Err(GraphError::InvalidNode {
+            reason: format!(
+                "node {node_id} must declare completion.files or completion.checklist true"
             ),
         });
     }
@@ -1329,6 +1329,11 @@ mod tests {
                 "completionSignal": "agent",
                 "completion": {}
             }),
+            {
+                let mut value = base.clone();
+                value["completion"] = json!({ "checklist": true, "files": [] });
+                value
+            },
         ] {
             assert!(
                 parse_config(invalid.clone()).is_err(),
