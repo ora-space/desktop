@@ -161,7 +161,7 @@ test("CDP cleanup failure preserves the first error and the native samples", asy
 });
 
 function fixtureRound({ renderedSession = targetNode.sessionId, initialStatus = "pending",
-  terminalStatus = "succeeded" } = {}) {
+  terminalStatus = "succeeded", detailOverrides = {} } = {}) {
   const round = planRound(1);
   const native = { samples: [samples[0]], latest: () => native.samples.at(-1) };
   const trace = [];
@@ -193,13 +193,19 @@ function fixtureRound({ renderedSession = targetNode.sessionId, initialStatus = 
         started.add(request.runId);
         return {};
       }
-      assert.equal(command, "list_workflow_node_runs");
-      assert.equal(request.runId, round.render.runId);
+      assert.equal(command, "get_workflow_run");
       assert.equal(measuring, false);
       assert.equal(started.size, 24);
-      trace.push("post-window binding");
-      return { nodes: [targetNode] };
+      trace.push(`post-window detail ${request.runId}`);
+      return {
+        run: { id: request.runId, status: terminalStatus },
+        projectId: round.projectId,
+        nodes: [{ ...targetNode, runId: request.runId }],
+        failedAttempts: [],
+        ...detailOverrides[request.runId],
+      };
     } } },
+      assert.ok(native.latest().atMs >= browser.finishedAtMs);
   };
   const cdp = { eval: async (fn, ...args) => {
     if (fn.name === "startFrames") {
@@ -231,14 +237,55 @@ test("samples fresh runs with summaries and binds the observed output after the 
   assert.deepEqual(attempt.evidence.observedSessions, [{ sessionId: "bound-after-start", atMs: 1150 }]);
   assert.equal(attempt.evidence.runs.length, 24);
   assert.deepEqual(trace, [
-    "preflight summaries", "frames begin", "measured summaries", "frames end", "post-window binding",
+    "preflight summaries", "frames begin", "measured summaries", "frames end",
+    ...round.runIds.map((runId) => `post-window detail ${runId}`),
   ]);
 });
+  assert.deepEqual(attempt.evidence.runAttempts, round.runIds.map((runId) => ({
+    runId, status: "succeeded", failedAttempts: [], automaticRetries: [], failedNodes: [],
+  })));
 
 test("wrong-session output and failed workflows retain samples as diagnostic only", async () => {
   for (const options of [{ renderedSession: "wrong" }, { terminalStatus: "failed" }]) {
     const { cdp, native, round } = fixtureRound(options);
     const attempt = await runRound(cdp, native, round);
+test("reports both automatic retries and unclassified failed attempts on other runs that succeed", async () => {
+  const failure = { nodeRunId: "original", nodeId: targetNode.nodeId, attempt: 1,
+    kind: "session_failed", message: "interrupted" };
+  const { cdp, native, round } = fixtureRound({ detailOverrides: {
+    "1-1": {
+      failedAttempts: [failure],
+      nodes: [{ ...targetNode, runId: "1-1", startedAt: 1120, payload: JSON.stringify({
+        auto_retry: { retry: 1, max_retries: 2 }, retry_chain: ["original"],
+      }) }],
+    },
+    "1-2": { failedAttempts: [{ ...failure, nodeRunId: "unclassified" }] },
+  } });
+  const attempt = await runRound(cdp, native, round);
+  assert.equal(attempt.passed, true);
+  assert.deepEqual(attempt.evidence.runAttempts[1], {
+    runId: "1-1", status: "succeeded", failedAttempts: [failure], failedNodes: [],
+    automaticRetries: [{ nodeRunId: targetNode.id, nodeId: targetNode.nodeId,
+      retry: 1, maxRetries: 2, priorNodeRunIds: ["original"], startedAt: 1120 }],
+  });
+  assert.equal(attempt.evidence.runAttempts[2].failedAttempts.length, 1);
+  assert.deepEqual(attempt.evidence.runAttempts[2].automaticRetries, []);
+});
+
+test("missing history is recorded as unavailable and other runs retain their evidence", async () => {
+  const { cdp, native, round } = fixtureRound({ detailOverrides: {
+    "1-1": { failedAttempts: undefined },
+  } });
+  const attempt = await runRound(cdp, native, round);
+  assert.equal(attempt.diagnosticOnly, true);
+  assert.equal(attempt.passed, false);
+  assert.match(attempt.error, /1-1.*failure history unavailable/);
+  assert.deepEqual(attempt.evidence.runAttempts[1], {
+    runId: "1-1", error: "AssertionError [ERR_ASSERTION]: workflow failure history unavailable",
+  });
+  assert.deepEqual(attempt.evidence.runAttempts.at(-1).failedAttempts, []);
+});
+
     assert.match(attempt.error, /bound session|workflow failed/);
     assert.equal(attempt.valid, false);
     assert.equal(attempt.passed, false);
@@ -248,6 +295,7 @@ test("wrong-session output and failed workflows retain samples as diagnostic onl
 });
 
 test("a warm run fails preflight before frames or workload start", async () => {
+    assert.equal(attempt.evidence.runAttempts.length, round.runIds.length);
   const { cdp, native, round, trace } = fixtureRound({ initialStatus: "succeeded" });
   const attempt = await runRound(cdp, native, round);
   assert.match(attempt.error, /fresh and pending/);
