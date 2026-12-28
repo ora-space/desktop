@@ -85,9 +85,15 @@ ones. The rules are in `remote_connection/draft.rs`:
 - Changing the login method or the key removes the credential that no longer applies. The interface
   says so when the secure store does not remove it, as it does for forgetting a credential and for
   deleting a connection.
-- A connection that a project or session uses cannot be deleted. The transaction that deletes it
-  checks this again and names the dependents.
-- A deletion can also remove what Ora keeps on the server. The rules are in "Deleting sessions,
+- Before a connection that a project or session uses is deleted, the dialog names them. They stay
+  after the deletion unless the user has them deleted along with it; one choice covers these
+  projects, their sessions and what Ora keeps on the server. It is off by default while
+  something uses the connection. A request that
+  does not say the connection may be in use is refused: the transaction that deletes it checks
+  again and names the dependents, so nothing that started using it a moment ago is cut off
+  unseen.
+- The same choice removes what Ora keeps on the server, and it is on by default while nothing
+  uses the connection. The rules are in "Deleting sessions,
   projects and connections" of [the tools of server projects](../agents/remote-tools.md).
 
 ## The embedded programs

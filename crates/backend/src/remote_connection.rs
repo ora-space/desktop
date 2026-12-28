@@ -369,17 +369,25 @@ impl RemoteConnections {
         Ok(dependents.into_iter().map(view::dependent).collect())
     }
 
-    /// Deletes the connection and its credential, unless a project or session still uses it. What
-    /// still runs on the server is ended first. If the server was to be cleaned and could not be,
-    /// nothing is deleted, since nobody could do it later.
+    /// Deletes the connection and its credential. One that a project or session still uses is
+    /// deleted only if the request says so; they stay and can do nothing on the server any more.
+    /// What still runs on the server is ended first. If the server was to be cleaned and could not
+    /// be, nothing is deleted, since nobody could do it later.
     pub async fn delete(
         &self,
         request: DeleteRemoteConnectionRequest,
     ) -> Result<DeleteRemoteConnectionResponse, BackendError> {
-        let DeleteRemoteConnectionRequest { id, clean_server } = request;
-        let dependents = self.dependents(&id).await?;
-        if !dependents.is_empty() {
-            return Ok(DeleteRemoteConnectionResponse::InUse { dependents });
+        let DeleteRemoteConnectionRequest {
+            id,
+            clean_server,
+            even_if_in_use,
+        } = request;
+        // Before anything is ended on the server. The transaction that deletes checks again.
+        if !even_if_in_use {
+            let dependents = self.dependents(&id).await?;
+            if !dependents.is_empty() {
+                return Ok(DeleteRemoteConnectionResponse::InUse { dependents });
+            }
         }
         let id = RemoteConnectionId::new(id);
         self.find(&id).await?;
@@ -393,7 +401,7 @@ impl RemoteConnections {
         } else {
             may_run = leftovers::end(&self.0.operations, &id).await?;
         }
-        self.remove(id, may_run).await
+        self.remove(id, may_run, even_if_in_use).await
     }
 
     /// Removes the connection and its credential from this computer.
@@ -401,12 +409,14 @@ impl RemoteConnections {
         &self,
         id: RemoteConnectionId,
         may_run: Vec<String>,
+        even_if_in_use: bool,
     ) -> Result<DeleteRemoteConnectionResponse, BackendError> {
         let active = self.active(&id);
         // Ends a change that waits for the person.
         active.connection.disconnect().await;
         let _editing = active.editing.lock().await;
-        self.remove_locked(&active, id, may_run).await
+        self.remove_locked(&active, id, may_run, even_if_in_use)
+            .await
     }
 
     /// Does the same for a caller that holds `editing`.
@@ -415,6 +425,7 @@ impl RemoteConnections {
         active: &Active,
         id: RemoteConnectionId,
         may_run: Vec<String>,
+        even_if_in_use: bool,
     ) -> Result<DeleteRemoteConnectionResponse, BackendError> {
         // Whatever needs the server has to happen before this point: from here on nobody can log
         // in with the remembered credential any more.
@@ -424,7 +435,7 @@ impl RemoteConnections {
             // Checked again in the transaction that deletes.
             match inner
                 .repository
-                .delete(&target, inner.clock.now_timestamp_millis())
+                .delete(&target, inner.clock.now_timestamp_millis(), even_if_in_use)
                 .map_err(storage_failed)?
             {
                 // Without a credential the secure store is left alone. A system that has none would

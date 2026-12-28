@@ -117,6 +117,7 @@ impl Case {
             .delete(DeleteRemoteConnectionRequest {
                 id: connection().to_string(),
                 clean_server,
+                even_if_in_use: false,
             })
             .await
             .expect("delete")

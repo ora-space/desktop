@@ -125,7 +125,7 @@ pub struct RemoteConnection {
     pub audit_fields: AuditFields,
 }
 
-/// A project or session that keeps a connection from being deleted.
+/// A project or session that uses a connection and can do nothing without it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteConnectionDependent {
     Project {

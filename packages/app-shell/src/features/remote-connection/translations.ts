@@ -79,8 +79,9 @@ export const remoteConnectionTranslations = {
     "remote.details.loginOutput": "登录时服务器输出的文字",
     "remote.cleanup.endsProcesses": "这台服务器在断线后会终止命令。",
     "remote.cleanup.unknown": "无法确认断线后命令是否继续运行。",
-    "remote.dependent.project": "项目：{{name}}",
-    "remote.dependent.session": "会话：{{title}}（项目 {{project}}）",
+    "remote.dependent.list": "在用这个连接的项目和会话",
+    "remote.dependent.project": "项目",
+    "remote.dependent.session": "会话",
     "remote.dependent.untitled": "未命名会话",
 
     "remote.step.checkConfig": "检查 SSH 配置",
@@ -176,22 +177,22 @@ export const remoteConnectionTranslations = {
 
     "remote.delete.title": "删除 {{name}}",
     "remote.delete.description": "会断开连接，并删除已记住的密码或口令。",
-    "remote.delete.clean":
-      "同时清理服务器上由 Ora 保存的内容（{{directory}} 里这个连接的记录和文件）。项目文件不受影响。",
+    "remote.delete.clean": "同时删除服务器上的相关记录",
+    "remote.delete.cleaned": "服务器上的项目文件不会删除。",
     "remote.delete.notCleaned":
-      "Ora 保存的内容会留在服务器的 {{directory}}，以后需要自己清理。",
+      "Ora 在服务器上的记录会留在 {{directory}}，以后需要自己清理。",
     "remote.delete.cannotClean":
-      "现在没有连接，不能清理服务器：Ora 保存的内容会留在 {{directory}}。如果还有命令在运行，长期没有登录后会自动终止。",
+      "现在没有连接，Ora 在服务器上的记录会留在 {{directory}}。还在运行的命令，长期没有登录后会自动终止。",
     "remote.delete.mayRun":
       "连接已删除，但不能确认这些命令已经停止。长期没有登录后它们会自动终止。",
     "remote.delete.problem.stillRunning":
-      "没有删除：不能确认这些命令已经停止，所以服务器上的记录保留着。可以再试一次，或者取消清理后删除。",
+      "没有删除：不能确认这些命令已经停止，所以服务器上的记录保留着。可以再试一次，或者取消勾选后再删除。",
     "remote.delete.problem.unreadable_one":
       "另有 {{count}} 条操作的记录已损坏，不能确认是否仍在运行。",
     "remote.delete.problem.unreadable_other":
       "另有 {{count}} 条操作的记录已损坏，不能确认是否仍在运行。",
     "remote.delete.problem.unavailable":
-      "没有删除：服务器现在不可用，没能清理。可以等它恢复后再试，或者取消清理后删除。",
+      "没有删除：服务器现在不可用，没能清理。可以等它恢复后再试，或者取消勾选后再删除。",
     "remote.delete.problem.refused": "没有删除：清理服务器失败。{{detail}}",
     "remote.running.ends": "服务器上还有命令在运行，删除会直接终止它们：",
     "remote.running.uncertain":
@@ -201,9 +202,11 @@ export const remoteConnectionTranslations = {
     "remote.running.failed":
       "查不到服务器上还有哪些命令在运行：{{problem}}。仍可以删除，还在运行的会被终止。",
     "remote.delete.inUse":
-      "还有项目或会话在使用这个连接，不能删除。请先删除它们：",
+      "还有 {{projects}} 个项目、{{sessions}} 个会话在用这个连接。删除后它们会保留，但不能再对话：",
+    "remote.delete.withAll": "同时删除这些项目、会话和相关记录",
+    "remote.delete.dependentsKept":
+      "连接已删除，但有项目或会话没能删除。可以在侧边栏里手动删除。",
     "remote.delete.confirm": "删除连接",
-    "remote.delete.close": "关闭",
     "remote.delete.credentialKept":
       "连接已删除，但密码没有从系统的安全存储里删掉。Ora 不会再使用它，下次启动时会再删一次。",
     "remote.forget.kept":
@@ -311,8 +314,9 @@ export const remoteConnectionTranslations = {
       "This server ends commands when the connection is lost.",
     "remote.cleanup.unknown":
       "It is unclear whether commands keep running when the connection is lost.",
-    "remote.dependent.project": "Project: {{name}}",
-    "remote.dependent.session": "Session: {{title}} (project {{project}})",
+    "remote.dependent.list": "Projects and sessions that use this connection",
+    "remote.dependent.project": "Project",
+    "remote.dependent.session": "Session",
     "remote.dependent.untitled": "Untitled session",
 
     "remote.step.checkConfig": "Check the SSH configuration",
@@ -419,22 +423,22 @@ export const remoteConnectionTranslations = {
     "remote.delete.title": "Delete {{name}}",
     "remote.delete.description":
       "This disconnects and removes a remembered password or passphrase.",
-    "remote.delete.clean":
-      "Also remove what Ora keeps on the server (the records and files of this connection in {{directory}}). Project files are not affected.",
+    "remote.delete.clean": "Also delete the related records on the server",
+    "remote.delete.cleaned": "The project files on the server are not deleted.",
     "remote.delete.notCleaned":
       "What Ora keeps on the server stays in {{directory}}. You would have to remove it yourself.",
     "remote.delete.cannotClean":
-      "The server is not connected, so it cannot be cleaned: what Ora keeps stays in {{directory}}. Commands that still run end on their own after a long time without a login.",
+      "The server is not connected, so what Ora keeps on it stays in {{directory}}. Commands that still run end on their own after a long time without a login.",
     "remote.delete.mayRun":
       "The connection was deleted, but these commands could not be confirmed to have stopped. They end on their own after a long time without a login.",
     "remote.delete.problem.stillRunning":
-      "Nothing was deleted: these commands could not be confirmed to have stopped, so their records stay on the server. Try again, or delete without cleaning.",
+      "Nothing was deleted: these commands could not be confirmed to have stopped, so their records stay on the server. Try again, or clear the checkbox and delete.",
     "remote.delete.problem.unreadable_one":
       "The record of {{count}} more operation is damaged. It may still be running.",
     "remote.delete.problem.unreadable_other":
       "The records of {{count}} more operations are damaged. They may still be running.",
     "remote.delete.problem.unavailable":
-      "Nothing was deleted: the server is not available now and could not be cleaned. Try again once it is back, or delete without cleaning.",
+      "Nothing was deleted: the server is not available now and could not be cleaned. Try again once it is back, or clear the checkbox and delete.",
     "remote.delete.problem.refused":
       "Nothing was deleted: the server could not be cleaned. {{detail}}",
     "remote.running.ends":
@@ -446,9 +450,12 @@ export const remoteConnectionTranslations = {
     "remote.running.failed":
       "It could not be checked which commands still run on the server: {{problem}}. You can delete anyway; what still runs is ended.",
     "remote.delete.inUse":
-      "Projects or sessions still use this connection, so it cannot be deleted. Delete these first:",
+      "Projects ({{projects}}) and sessions ({{sessions}}) still use this connection. They stay after it is deleted, but you can no longer chat in them:",
+    "remote.delete.withAll":
+      "Also delete these projects, sessions and related records",
+    "remote.delete.dependentsKept":
+      "The connection was deleted, but some projects or sessions could not be. You can delete them in the sidebar.",
     "remote.delete.confirm": "Delete connection",
-    "remote.delete.close": "Close",
     "remote.delete.credentialKept":
       "The connection was deleted, but the password was not removed from the system's secure store. Ora no longer uses it and tries to remove it again at the next start.",
     "remote.forget.kept":

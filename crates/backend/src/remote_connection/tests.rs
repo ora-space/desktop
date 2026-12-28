@@ -338,7 +338,7 @@ async fn a_draft_is_either_saved_or_discarded() {
     let other = connections.active(&id).editing.lock_owned().await;
     let (kept, ()) = tokio::join!(connections.keep_draft(&discarded), async {
         tokio::time::sleep(soon).await;
-        repository.delete(&id, 2).expect("delete");
+        repository.delete(&id, 2, false).expect("delete");
         drop(other);
     });
     assert!(kept.is_err());
@@ -477,11 +477,12 @@ fn deletion(id: &str) -> DeleteRemoteConnectionRequest {
     DeleteRemoteConnectionRequest {
         id: id.to_owned(),
         clean_server: false,
+        even_if_in_use: false,
     }
 }
 
 #[tokio::test]
-async fn connection_in_use_is_not_deleted() {
+async fn connection_in_use_is_deleted_only_when_told_to() {
     let fixture = Fixture::new();
     let id = fixture.create().await;
     fixture.remember(&id);
@@ -496,9 +497,30 @@ async fn connection_in_use_is_not_deleted() {
             .delete(deletion(&id))
             .await
             .expect("answer"),
-        DeleteRemoteConnectionResponse::InUse { dependents }
+        DeleteRemoteConnectionResponse::InUse {
+            dependents: dependents.clone()
+        }
     );
     assert!(fixture.is_saved(&id).await);
+
+    // Told to, it goes with its secret. The project stays and is still listed as using it.
+    let request = DeleteRemoteConnectionRequest {
+        even_if_in_use: true,
+        ..deletion(&id)
+    };
+    assert_eq!(
+        fixture.connections.delete(request).await.expect("answer"),
+        DeleteRemoteConnectionResponse::Deleted {
+            credential_removed: true,
+            may_run: Vec::new()
+        }
+    );
+    assert!(fixture.connections.get(&id).await.is_err());
+    assert!(!fixture.is_stored(&id));
+    assert_eq!(
+        fixture.connections.dependents(&id).await.expect("list"),
+        dependents
+    );
 }
 
 /// A secret the store does not let go is reported, never used again, and removed later.

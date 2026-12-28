@@ -60,7 +60,7 @@ fn a_draft_becomes_a_saved_connection() {
     let mut deleted = connection("c2");
     deleted.is_draft = true;
     repository.insert(&deleted).expect("insert");
-    repository.delete(&deleted.id, 4).expect("delete");
+    repository.delete(&deleted.id, 4, false).expect("delete");
     assert!(!repository.keep(&deleted.id, 5).expect("deleted"));
 }
 
@@ -164,11 +164,11 @@ fn refuses_to_delete_a_connection_in_use() {
     ];
     assert_eq!(repository.dependents(&used).expect("list"), dependents);
     assert_eq!(
-        repository.delete(&used, 2).expect("delete"),
+        repository.delete(&used, 2, false).expect("delete"),
         DeleteRemoteConnection::InUse(dependents)
     );
     assert_eq!(
-        repository.delete(&unused, 2).expect("delete"),
+        repository.delete(&unused, 2, false).expect("delete"),
         DeleteRemoteConnection::Deleted {
             had_credential: false
         }
@@ -177,16 +177,56 @@ fn refuses_to_delete_a_connection_in_use() {
         .delete_project(&project.id, 3)
         .expect("delete the project");
     assert_eq!(
-        repository.delete(&used, 4).expect("delete"),
+        repository.delete(&used, 4, false).expect("delete"),
         DeleteRemoteConnection::Deleted {
             had_credential: false
         }
     );
     assert_eq!(
-        repository.delete(&used, 5).expect("delete"),
+        repository.delete(&used, 5, false).expect("delete"),
         DeleteRemoteConnection::NotFound
     );
     assert_eq!(repository.list().expect("list"), vec![]);
+}
+
+/// Told to, a connection goes although a project uses it. The project stays and still names it.
+#[test]
+fn deletes_a_connection_in_use_when_told_to() {
+    let pool = pool();
+    let repository = SqliteRemoteConnectionRepository::new(pool.clone());
+    repository.insert(&connection("c1")).expect("insert");
+    let used = RemoteConnectionId::new("c1");
+    let project = Project::new(ProjectId::new("p"), "Remote", AuditFields::new(1, 1, false));
+    let projects = SqliteProjectRepository::new(pool);
+    projects
+        .create_project(
+            project.clone(),
+            WorkspaceLocation::Ssh {
+                connection_id: used.clone(),
+                path: ora_domain::RemotePath::parse("/srv/app").expect("server path"),
+            },
+        )
+        .expect("project");
+    assert_eq!(
+        repository.delete(&used, 2, true).expect("delete"),
+        DeleteRemoteConnection::Deleted {
+            had_credential: false
+        }
+    );
+    assert_eq!(repository.find(&used).expect("find"), None);
+    assert_eq!(
+        repository.dependents(&used).expect("list"),
+        vec![RemoteConnectionDependent::Project {
+            id: project.id.clone(),
+            name: "Remote".to_owned(),
+        }]
+    );
+    assert!(
+        projects
+            .find_project(&project.id)
+            .expect("find the project")
+            .is_some()
+    );
 }
 
 /// Servers keep this computer's records under its name, so it never changes once given.
@@ -211,7 +251,7 @@ fn lists_credentials_that_are_out_of_use() {
             .expect("save");
     }
     assert_eq!(repository.leftover_credentials().expect("list"), vec![]);
-    repository.delete(&deleted, 2).expect("delete");
+    repository.delete(&deleted, 2, false).expect("delete");
     assert_eq!(
         repository.leftover_credentials().expect("list"),
         vec![deleted.clone()]

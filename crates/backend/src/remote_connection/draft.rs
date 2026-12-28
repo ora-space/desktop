@@ -100,7 +100,7 @@ impl RemoteConnections {
             .await?;
         for draft in stored.into_iter().filter(|stored| stored.is_draft) {
             if !self.lock_drafts().contains(&draft.id) {
-                self.remove(draft.id, Vec::new()).await?;
+                self.remove(draft.id, Vec::new(), false).await?;
             }
         }
         Ok(())
@@ -122,7 +122,8 @@ impl RemoteConnections {
             return Ok(());
         }
         self.leave_server(&active, id).await;
-        self.remove_locked(&active, id.clone(), Vec::new()).await?;
+        self.remove_locked(&active, id.clone(), Vec::new(), false)
+            .await?;
         self.lock_drafts().remove(id);
         Ok(())
     }

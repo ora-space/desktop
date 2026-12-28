@@ -142,7 +142,7 @@ remote_command!(
     delete_remote_connection,
     DeleteRemoteConnectionRequest,
     DeleteRemoteConnectionResponse,
-    "Deletes a connection nothing uses, together with its credential.",
+    "Deletes a connection together with its credential; one in use only when told to.",
     |connections, request| connections.delete(request).await
 );
 

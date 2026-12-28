@@ -35,6 +35,11 @@ export type DeleteRemoteConnectionRequest = {
    * Also remove what Ora keeps for the connection on the server.
    */
   cleanServer: boolean;
+  /**
+   * Delete it although projects or sessions still use it. They stay, and nothing can be done
+   * in them any more. Without this such a connection is not deleted and they are listed.
+   */
+  evenIfInUse: boolean;
 };
 
 /**
@@ -140,7 +145,7 @@ export type RemoteConnection = {
 export type RemoteConnectionAccepted = Record<symbol, never>;
 
 /**
- * A project or session that keeps a connection from being deleted.
+ * A project or session that uses a connection and can do nothing without it.
  */
 export type RemoteConnectionDependent = {
   "kind": "project";

@@ -24,7 +24,7 @@ pub enum DeleteRemoteConnection {
         had_credential: bool,
     },
     NotFound,
-    /// Nothing was changed because these still use the connection.
+    /// Nothing was changed because these use the connection and it was not to be deleted then.
     InUse(Vec<RemoteConnectionDependent>),
 }
 
@@ -245,19 +245,24 @@ impl SqliteRemoteConnectionRepository {
             .with_connection(|connection| dependents(connection, id))
     }
 
-    /// Deletes the connection unless something still uses it. The check and the change share one
-    /// write transaction, so nothing can start using the connection in between. A remembered
-    /// credential is out of use from then on and listed by [`Self::leftover_credentials`].
+    /// Deletes the connection. One that projects or sessions use is deleted only with
+    /// `even_if_in_use`; they keep pointing at it and can do nothing any more. The check and the
+    /// change share one write transaction, so nothing can start using the connection in between.
+    /// A remembered credential is out of use from then on and listed by
+    /// [`Self::leftover_credentials`].
     pub fn delete(
         &self,
         id: &RemoteConnectionId,
         now: i64,
+        even_if_in_use: bool,
     ) -> Result<DeleteRemoteConnection, DatabaseError> {
         self.pool.with_connection_mut(|connection| {
             let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
-            let dependents = dependents(&transaction, id)?;
-            if !dependents.is_empty() {
-                return Ok(DeleteRemoteConnection::InUse(dependents));
+            if !even_if_in_use {
+                let dependents = dependents(&transaction, id)?;
+                if !dependents.is_empty() {
+                    return Ok(DeleteRemoteConnection::InUse(dependents));
+                }
             }
             let had_credential = transaction
                 .query_row(

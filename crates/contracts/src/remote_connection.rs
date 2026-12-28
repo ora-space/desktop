@@ -311,6 +311,9 @@ pub struct DeleteRemoteConnectionRequest {
     pub id: String,
     /// Also remove what Ora keeps for the connection on the server.
     pub clean_server: bool,
+    /// Delete it although projects or sessions still use it. They stay, and nothing can be done
+    /// in them any more. Without this such a connection is not deleted and they are listed.
+    pub even_if_in_use: bool,
 }
 
 /// How far one step of a connection test came.
@@ -351,7 +354,7 @@ pub struct ForgetRemoteCredentialResponse {
     pub removed: bool,
 }
 
-/// A project or session that keeps a connection from being deleted.
+/// A project or session that uses a connection and can do nothing without it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
@@ -397,7 +400,8 @@ pub enum DeleteRemoteConnectionResponse {
     },
     /// Nothing was deleted, because the server was to be cleaned and could not be.
     NotCleaned { problem: RemoteCleaningProblem },
-    /// Nothing was changed; these have to be deleted first.
+    /// Nothing was changed: these use the connection, and the request did not say to delete it
+    /// all the same.
     InUse {
         dependents: Vec<RemoteConnectionDependent>,
     },

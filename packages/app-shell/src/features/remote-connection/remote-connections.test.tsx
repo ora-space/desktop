@@ -148,8 +148,12 @@ function createHost(initial: RemoteConnection[]) {
       return host.reports.shift() ?? reportOf(null);
     },
     listRunningRemoteOperations: async () => host.running,
-    deleteRemoteConnection: async ({ id, cleanServer }) => {
-      host.calls.push(`delete ${id}${cleanServer ? " and clean" : ""}`);
+    deleteRemoteConnection: async ({ id, cleanServer, evenIfInUse }) => {
+      host.calls.push(
+        `delete ${id}${cleanServer ? " and clean" : ""}${evenIfInUse ? " although in use" : ""}`,
+      );
+      if (host.dependents.length > 0 && !evenIfInUse)
+        return { kind: "inUse", dependents: host.dependents };
       const problem = host.problems.shift();
       if (problem !== undefined) return { kind: "notCleaned", problem };
       host.connections = host.connections.filter((entry) => entry.id !== id);
@@ -162,6 +166,14 @@ function createHost(initial: RemoteConnection[]) {
     listRemoteConnectionDependents: async () => ({
       dependents: host.dependents,
     }),
+    deleteSession: async ({ sessionId }) => {
+      host.calls.push(`delete session ${sessionId}`);
+      return { sessionId };
+    },
+    deleteProject: async ({ projectId }) => {
+      host.calls.push(`delete project ${projectId}`);
+      return { projectId };
+    },
     setRemoteLogin: async ({ id, login }) => {
       host.calls.push(`login ${id} ${login.kind}`);
       return { credentialRemoved: host.removesCredentials };
@@ -563,41 +575,98 @@ it("says what comes next according to the state of the connection", async () => 
   ]);
 });
 
-it("lists what uses a connection instead of deleting it", async () => {
-  const { host, user } = await renderPage([connectionOf({})]);
-  host.dependents = [
-    { kind: "project", id: "p", name: "App" },
-    {
-      kind: "session",
-      id: "s",
-      title: "Fix the build",
-      projectId: "p",
-      projectName: "App",
-    },
-  ];
-  const openDelete = async () => {
-    await user.click(screen.getByRole("button", { name: /更多操作/ }));
-    await user.click(await screen.findByRole("menuitem", { name: "删除连接" }));
-    return screen.findByRole("alertdialog");
-  };
-  let dialog = await openDelete();
-  await within(dialog).findByText("项目：App");
-  expect(
-    within(dialog).getByText("会话：Fix the build（项目 App）"),
-  ).toBeVisible();
-  expect(within(dialog).queryByRole("button", { name: "删除连接" })).toBeNull();
-  await user.click(within(dialog).getByRole("button", { name: "关闭" }));
-  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+const IN_USE: RemoteConnectionDependent[] = [
+  { kind: "project", id: "p", name: "App" },
+  {
+    kind: "session",
+    id: "s",
+    title: "Fix the build",
+    projectId: "p",
+    projectName: "App",
+  },
+];
 
-  host.dependents = [];
-  dialog = await openDelete();
-  const confirm = await within(dialog).findByRole("button", {
-    name: "删除连接",
-  });
-  await waitFor(() => expect(confirm).toBeEnabled());
+it("deletes a connection in use after naming what can no longer be used", async () => {
+  const { host, user } = await renderPage([connectionOf({})]);
+  host.dependents = IN_USE;
+  const { dialog, confirm } = await openDeletion(user);
+  expect(
+    within(dialog).getByText(
+      /还有 1 个项目、1 个会话在用这个连接。删除后它们会保留，但不能再对话/,
+    ),
+  ).toBeVisible();
+  // Each session is named under its project.
+  const [projects, sessions] = within(dialog).getAllByRole("list");
+  expect(within(projects).getByRole("img", { name: "项目" })).toBeVisible();
+  expect(within(projects).getByText("App")).toBeVisible();
+  expect(within(sessions).getByRole("img", { name: "会话" })).toBeVisible();
+  expect(within(sessions).getByText("Fix the build")).toBeVisible();
+  // They are kept unless the person says otherwise.
+  expect(
+    within(dialog).getByRole("checkbox", {
+      name: "同时删除这些项目、会话和相关记录",
+    }),
+  ).not.toBeChecked();
+
   await user.click(confirm);
   await screen.findByText("还没有添加服务器。");
-  expect(host.calls).toEqual(["delete c1"]);
+  expect(host.calls).toEqual(["delete c1 although in use"]);
+});
+
+it("deletes everything that goes with a connection when asked", async () => {
+  const { host, user } = await renderPage([
+    connectionOf({ state: { kind: "connected", server: SERVER } }),
+  ]);
+  host.dependents = IN_USE;
+  const { dialog, confirm } = await openDeletion(user);
+  // One choice for the projects, the sessions and what Ora keeps on the server.
+  const all = within(dialog).getByRole("checkbox");
+  expect(all).not.toBeChecked();
+  expect(within(dialog).getByText(/Ora 在服务器上的记录会留在/)).toBeVisible();
+  await user.click(all);
+  expect(
+    within(dialog).getByText("服务器上的项目文件不会删除。"),
+  ).toBeVisible();
+  await user.click(confirm);
+  await screen.findByText("还没有添加服务器。");
+  // The connection first, so that a refusal costs nothing; a session before its project.
+  expect(host.calls).toEqual([
+    "delete c1 and clean although in use",
+    "delete session s",
+    "delete project p",
+  ]);
+});
+
+it("leaves the server alone with the projects and sessions of a connection", async () => {
+  const { host, user } = await renderPage([
+    connectionOf({ state: { kind: "connected", server: SERVER } }),
+  ]);
+  host.dependents = IN_USE;
+  const { confirm } = await openDeletion(user);
+  await user.click(confirm);
+  await screen.findByText("还没有添加服务器。");
+  expect(host.calls).toEqual(["delete c1 although in use"]);
+});
+
+it("deletes the projects and sessions of a server that cannot be reached", async () => {
+  const { host, user } = await renderPage([connectionOf({})]);
+  host.dependents = IN_USE;
+  const { dialog, confirm } = await openDeletion(user);
+  await user.click(within(dialog).getByRole("checkbox"));
+  expect(within(dialog).getByText(/现在没有连接/)).toBeVisible();
+  await user.click(confirm);
+  await screen.findByText("还没有添加服务器。");
+  expect(host.calls).toEqual([
+    "delete c1 although in use",
+    "delete session s",
+    "delete project p",
+  ]);
+});
+
+it("offers nothing to delete along while nothing uses a connection", async () => {
+  const { user } = await renderPage([connectionOf({})]);
+  const { dialog } = await openDeletion(user);
+  expect(within(dialog).queryByRole("checkbox")).toBeNull();
 });
 
 /** Opens the dialog that deletes the only connection. */
@@ -639,7 +708,7 @@ it("says what is unknown when a server without a connection is deleted", async (
   expect(
     within(dialog).getByText(/无法确认这些命令是否仍在运行/),
   ).toBeVisible();
-  expect(within(dialog).getByText(/不能清理服务器/)).toBeVisible();
+  expect(within(dialog).getByText(/现在没有连接/)).toBeVisible();
   expect(within(dialog).queryByRole("checkbox")).toBeNull();
 });
 
