@@ -4,8 +4,15 @@ export interface FlowPoint {
   y: number;
 }
 
-/** Converts a client-space point (e.g. a measured handle center) into flow space. */
-export type ScreenToFlowPoint = (point: FlowPoint) => FlowPoint;
+/**
+ * Converts a client-space point (e.g. a measured handle center) into flow space.
+ * Accepts React Flow's conversion options so callers can opt out of canvas
+ * snapping when exact screen geometry must survive the conversion.
+ */
+export type ScreenToFlowPoint = (
+  point: FlowPoint,
+  options?: { snapToGrid?: boolean },
+) => FlowPoint;
 
 /** Escapes one node id for use inside a quoted attribute selector. */
 function escapeAttributeValue(value: string): string {
@@ -43,8 +50,14 @@ export function measureCandidateHandlePoint(
   if (rect.width <= 0 || rect.height <= 0) {
     return null;
   }
-  return screenToFlowPosition({
-    x: rect.left + rect.width / 2,
-    y: rect.top + rect.height / 2,
-  });
+  // A measured port is already exact geometry. React Flow's conversion
+  // inherits the canvas `snapToGrid`, which would round this center onto the
+  // grid and make the preview (and whole-card snap) drift from the port.
+  return screenToFlowPosition(
+    {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    },
+    { snapToGrid: false },
+  );
 }

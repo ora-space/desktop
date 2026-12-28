@@ -45,7 +45,10 @@ describe("measureCandidateHandlePoint", () => {
       screenToFlowPosition,
     );
 
-    expect(screenToFlowPosition).toHaveBeenCalledWith({ x: 105, y: 205 });
+    expect(screenToFlowPosition).toHaveBeenCalledWith(
+      { x: 105, y: 205 },
+      { snapToGrid: false },
+    );
     expect(result).toEqual({ x: 106.25, y: 206.25 });
   });
 
