@@ -458,6 +458,17 @@ fn a_stopped_step_blocks_completion_and_continues_after_a_restart() -> TestResul
 /// explicitly reports an unknown session before producing output, so the runtime rebuilds and retries it once.
 #[test]
 fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult {
+    verify_first_loaded_prompt_rebuild("[unknown-once] carry on")
+}
+
+/// An explicitly closed provider session also permits one rebuild and resend after a successful load.
+#[test]
+fn a_closed_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult {
+    verify_first_loaded_prompt_rebuild("[closed-once] carry on")
+}
+
+/// Checks the physical ACP requests, workflow completion and history for a first-prompt rejection.
+fn verify_first_loaded_prompt_rebuild(follow_up: &str) -> TestResult {
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let package_root: PathBuf =
@@ -485,25 +496,26 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
             .sessions()
             .prompt(PromptSessionRequest {
                 session_id: session_id.clone(),
-                prompt: vec![ContentBlock::Text(TextContent::new(
-                    "[unknown-once] carry on",
-                ))],
+                prompt: vec![ContentBlock::Text(TextContent::new(follow_up))],
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: None,
             })
             .await?;
         let mut config_option_updates = 0;
+        let mut stop_reasons = Vec::new();
         while let Some(event) = stream.recv().await {
-            if let PromptSessionEvent::SessionUpdate {
-                update: SessionUpdate::ConfigOptionUpdate(_),
-                ..
-            } = event?
-            {
-                config_option_updates += 1;
+            match event? {
+                PromptSessionEvent::SessionUpdate {
+                    update: SessionUpdate::ConfigOptionUpdate(_),
+                    ..
+                } => config_option_updates += 1,
+                PromptSessionEvent::Completed { stop_reason, .. } => stop_reasons.push(stop_reason),
+                _ => {}
             }
         }
         drop(stream);
+        assert_eq!(stop_reasons, [StopReason::EndTurn]);
         assert!(
             config_option_updates >= 2,
             "the load and the rebuilt session both publish config setup to the waiting prompt (got {config_option_updates})"
@@ -522,7 +534,7 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
                 HistoryRecord::Update { update, .. } => {
                     matches!(update.as_ref(), SessionUpdate::UserMessageChunk(_))
                         && serde_json::to_string(update)
-                            .is_ok_and(|record| record.contains("carry on"))
+                            .is_ok_and(|record| record.contains(follow_up))
                 }
                 _ => false,
             })
@@ -533,22 +545,38 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
         );
 
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
-        assert_eq!(
-            calls.matches("session/new").count(),
-            2,
-            "the failed first prompt after a successful load rebuilds the provider session exactly once: {calls}"
-        );
-        let load = calls.find("session/load").ok_or("the restart loads the session")?;
-        let rebuild = calls.rfind("session/new").ok_or("the retry rebuilds")?;
-        assert!(
-            load < rebuild,
-            "the retry rebuilds after the load that claimed success: {calls}"
-        );
+        // The fake records prompt calls before session validation, including rejected requests.
+        let lifecycle_calls: Vec<_> = calls
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(method, _)| matches!(*method, "session/new" | "session/load" | "session/prompt"))
+            .collect();
+        let [("session/new", original), ("session/prompt", opening), ("session/load", loaded), ("session/prompt", rejected), ("session/new", rebuilt), ("session/prompt", resent)] =
+            lifecycle_calls.as_slice()
+        else {
+            panic!("expected one opening prompt, one rejected prompt and one resend: {calls}");
+        };
+        assert_eq!([opening, loaded, rejected], [original; 3]);
+        assert_ne!(rebuilt, original, "the replacement needs a new provider ID");
+        assert_eq!(resent, rebuilt);
+
         let prompts = std::fs::read_to_string(package_root.join("acp_prompts.jsonl"))?;
-        assert!(
-            prompts.matches("[unknown-once]").count() >= 2,
-            "the retry resends the same prompt after the rebuild: {prompts}"
-        );
+        let prompt_records: Vec<Value> = prompts
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        let [_, rejected_prompt, resent_prompt] = prompt_records.as_slice() else {
+            panic!("expected one opening prompt and two follow-up payloads: {prompts}");
+        };
+        for (record, provider_id) in [(rejected_prompt, rejected), (resent_prompt, resent)] {
+            assert_eq!(record["sessionId"].as_str(), Some(*provider_id));
+            assert!(
+                record["prompt"]
+                    .as_str()
+                    .is_some_and(|prompt| prompt.ends_with(follow_up)),
+                "expected the same follow-up in both ACP requests: {record}"
+            );
+        }
         // A stale-`session/load` retry rebuild is a same-agent rebuild: the handoff still carries
         // the pre-restart transcript, but its preamble only states that the provider session was
         // rebuilt and must not claim that a different coding agent handled the conversation
