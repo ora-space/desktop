@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Whether the owner stopped receiving or its bounded queue could not accept the update.
+pub(super) enum OwnerDeliveryError {
+    Closed,
+    Full,
+}
+
 /// Publish the live view only after the unmodified provider update has been recorded.
 /// A disconnected owner ends the turn, even if other views are still following.
 pub(super) fn forward_update(
@@ -10,7 +16,7 @@ pub(super) fn forward_update(
     events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     mut update: SessionUpdate,
     tool_timing: Option<ora_contracts::ToolCallTiming>,
-) -> bool {
+) -> Result<(), OwnerDeliveryError> {
     if let SessionUpdate::ConfigOptionUpdate(config) = &mut update {
         config.config_options = channel.view_options(&config.config_options);
     }
@@ -21,7 +27,10 @@ pub(super) fn forward_update(
             tool_timing,
             seq: None,
         }))
-        .is_ok()
+        .map_err(|error| match error {
+            mpsc::error::TrySendError::Closed(_) => OwnerDeliveryError::Closed,
+            mpsc::error::TrySendError::Full(_) => OwnerDeliveryError::Full,
+        })
 }
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {

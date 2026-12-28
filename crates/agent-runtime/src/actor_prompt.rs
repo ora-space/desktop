@@ -460,29 +460,50 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         None => self.recorder.record_update(&update),
                     };
                     self.settle_record(outcome);
-                    if !follow::forward_update(
+                    let Err(delivery) = follow::forward_update(
                         &channel,
                         &mut followers,
                         &events,
                         update,
                         tool_timing,
-                    ) {
-                        // The turn's owner stopped reading, so nobody is left to answer it: the
-                        // host only does so when it ends the session or exits (D1).
-                        end_report.record(PromptEndCause::StreamDropped);
-                        self.end_timed_turn_with(
-                            StopReason::Cancelled,
-                            &tool_timings,
+                    ) else {
+                        continue;
+                    };
+                    let (cause, ended_by, error) = match delivery {
+                        follow::OwnerDeliveryError::Closed => (
+                            PromptEndCause::StreamDropped,
                             Some(TurnEndedBy::SessionEnd),
                             None,
-                            false,
-                        );
-                        followers.finish(StopReason::Cancelled);
-                        self.accept_changes_on(&mut channel);
-                        self.cancel(&client, &permissions.pending).await;
-                        self.isolate_channel(channel).await;
-                        return;
+                        ),
+                        // The provider update is already recorded. Signal Ora's failure to the
+                        // still-live owner after the admitted prefix via its bounded terminal slot.
+                        follow::OwnerDeliveryError::Full => (
+                            PromptEndCause::Unknown,
+                            None,
+                            Some(
+                                session_event_overflow("prompt output queue overflowed")
+                                    .with_turn_failure(crate::turn_failure::internal_failure()),
+                            ),
+                        ),
+                    };
+                    end_report.record(cause);
+                    self.end_timed_turn_with(
+                        StopReason::Cancelled,
+                        &tool_timings,
+                        ended_by,
+                        error
+                            .as_ref()
+                            .and_then(|failure| failure.turn_failure().cloned()),
+                        error.is_some() && saw_output,
+                    );
+                    followers.finish(StopReason::Cancelled);
+                    self.accept_changes_on(&mut channel);
+                    self.cancel(&client, &permissions.pending).await;
+                    if let Some(error) = error {
+                        let _ = end_report.send_terminal(&events, Err(error));
                     }
+                    self.isolate_channel(channel).await;
+                    return;
                 }
                 ActiveInput::Event(SessionEvent::Permission(permission)) => {
                     permission_seen = true;

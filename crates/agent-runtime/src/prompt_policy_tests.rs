@@ -8,6 +8,8 @@ mod load_follower_pause;
 mod pending_tool_liveness;
 #[path = "plugin_replacement_tests.rs"]
 mod plugin_replacement_tests;
+#[path = "prompt_policy_tests/prompt_output_overflow.rs"]
+mod prompt_output_overflow;
 #[path = "prompt_policy_tests/restore_replay.rs"]
 mod restore_replay;
 #[path = "skill_catalog_runtime_tests.rs"]
