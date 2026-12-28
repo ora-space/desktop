@@ -130,6 +130,8 @@ export const workflowRunTranslations = {
       "本轮产出已变化，请刷新运行后重新确认。",
     "errors.workflow_node_signal_changed":
       "本轮完成信号已变化，请刷新运行后重新确认。",
+    "errors.workflow_node_checklist_changed":
+      "交付物清单已变化，请刷新运行后重新确认。",
     "errors.workflow_node_not_diagnosable":
       "只有失败的智能体节点才能做 AI 分析。",
     "errors.workflow_debug_stale_preview":
@@ -1034,6 +1036,8 @@ export const workflowRunTranslations = {
       "This turn's output changed. Refresh the run and try again.",
     "errors.workflow_node_signal_changed":
       "This turn's completion signal changed. Refresh the run and try again.",
+    "errors.workflow_node_checklist_changed":
+      "The deliverable checklist changed. Refresh the run and try again.",
     "errors.workflow_node_not_diagnosable":
       "AI analysis is only available for a failed agent node.",
     "errors.workflow_debug_stale_preview":
