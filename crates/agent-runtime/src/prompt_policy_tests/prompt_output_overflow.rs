@@ -80,6 +80,11 @@ fn pending_provider_updates_report_overflow_without_writing_a_prompt() {
 fn prompt_output_overflow_delivers_an_ordered_prefix_and_explicit_error() {
     run_case(async {
         let mut fixture = Fixture::new().await;
+        let mut connection = fixture.supervisor.current().unwrap();
+        connection.close_session_supported = true;
+        fixture
+            .state
+            .send_replace(super::ConnectionState::Ready(connection));
         fixture.add_session(OWNER);
         fixture.add_session(NEIGHBOR);
         let mut owner = opened(fixture.manager.prompt_session(prompt(OWNER)).await.unwrap()).await;
@@ -174,6 +179,38 @@ fn prompt_output_overflow_delivers_an_ordered_prefix_and_explicit_error() {
         );
         assert!(follower.recv().await.is_none());
 
+        let permission = fixture.next_frame().await;
+        assert_eq!(
+            (
+                &permission["id"],
+                &permission["result"]["outcome"]["outcome"]
+            ),
+            (&json!("queued-at-overflow"), &json!("cancelled"))
+        );
+        // Hold isolation open after the drain. A late request must take the orphan route.
+        let close = fixture.next_frame().await;
+        assert_eq!(close["method"], "session/close");
+        fixture
+            .agent
+            .send(AgentInput::Permission {
+                session_id: OWNER.to_owned(),
+                tool_call: json!({"toolCallId":"after-drain"}),
+            })
+            .unwrap();
+        let late = tokio::time::timeout(std::time::Duration::from_secs(1), fixture.next_frame())
+            .await
+            .expect("late permission must not wait for close");
+        assert_eq!(
+            (&late["id"], &late["result"]["outcome"]["outcome"]),
+            (&json!(format!("permission-{OWNER}")), &json!("cancelled"))
+        );
+        fixture
+            .agent
+            .send(AgentInput::RawFrame(
+                json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
+            ))
+            .unwrap();
+
         // The actor must settle the prompt before handling this replay. Keep the owner's queue
         // full until then so its terminal result must use the deferred slot.
         let mut replay = fixture.manager.load_session(load()).await.unwrap();
@@ -193,16 +230,9 @@ fn prompt_output_overflow_delivers_an_ordered_prefix_and_explicit_error() {
         let expected_text = updates.iter().filter_map(message_text).collect::<String>();
         assert_eq!(replayed, expected_text);
         assert_eq!(replay_terminal, vec![StopReason::Cancelled]);
-        let permission = fixture
-            .frames
-            .try_recv()
-            .expect("the queued permission receives a response");
-        assert_eq!(
-            (
-                &permission["id"],
-                &permission["result"]["outcome"]["outcome"]
-            ),
-            (&json!("queued-at-overflow"), &json!("cancelled"))
+        assert!(
+            fixture.frames.try_recv().is_err(),
+            "no duplicate replies or resend"
         );
 
         for expected in &updates[..capacity] {
