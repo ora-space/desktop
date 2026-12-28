@@ -88,19 +88,18 @@ export function AgentExecutionFields({
   const { t } = useTranslation();
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const offeredAgents = agents ?? [];
-  // Keep an explicitly opened empty catalog visible so the user can retry or switch.
-  const [emptySelection, setEmptySelection] = useState<string | null>(null);
-  const localPreview = useLocalModelPreview();
-  const preview =
-    emptySelection === config.executor.agentCli &&
-    !capabilities.agentModels.some((model) => model.agentCli === emptySelection)
-      ? undefined
-      : localPreview(config.executor);
+  const preview = useLocalModelPreview()(config.executor);
   const automatic = followsRunner(config.executor);
   const estimate = useContext(AutomaticModelPreview);
   const matched =
     automatic && typeof estimate === "object" ? estimate : preview;
-  const currentAgentCli = matched?.agentCli ?? config.executor.agentCli;
+  // Preview the same candidate as the canvas, but edit the configured Agent
+  // whenever it is installed, even if its catalog is empty.
+  const currentAgentCli =
+    !automatic &&
+    offeredAgents.some((agent) => agent.agentRef === config.executor.agentCli)
+      ? config.executor.agentCli
+      : (matched?.agentCli ?? config.executor.agentCli);
   const configuredModel = capabilities.agentModels.find(
     (model) =>
       model.agentCli === config.executor.agentCli &&
@@ -142,7 +141,6 @@ export function AgentExecutionFields({
     const models =
       modelsByCli?.get(agentCli) ??
       capabilities.agentModels.filter((model) => model.agentCli === agentCli);
-    setEmptySelection(models.length === 0 ? agentCli : null);
     const kept = models.find(
       (model) =>
         model.modelId ===
@@ -189,7 +187,9 @@ export function AgentExecutionFields({
                 <PluginLogoMark
                   logo={
                     offeredAgents.find(
-                      (agent) => agent.agentRef === currentAgentCli,
+                      (agent) =>
+                        agent.agentRef ===
+                        (matched?.agentCli ?? currentAgentCli),
                     )?.logo
                   }
                   fallback={IconRobot}
@@ -333,7 +333,9 @@ export function AgentExecutionFields({
                           {name}
                           {!automatic &&
                             model.modelId ===
-                              (matched?.modelId ?? config.executor.modelId) && (
+                              (matched?.agentCli === currentAgentCli
+                                ? matched.modelId
+                                : config.executor.modelId) && (
                               <IconCheck className="ml-auto size-4 shrink-0" />
                             )}
                         </CommandItem>

@@ -3849,13 +3849,19 @@ describe("WorkflowEditor", () => {
     await user.click(modelSelect);
     await user.click(screen.getByRole("option", { name: /NGA/ }));
 
-    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(/NGA/);
     expect(screen.getByText("没有可用 Agent 模型")).toBeInTheDocument();
 
     await user.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(/NGA/);
-    });
+    const preview = within(reviewNode).getByLabelText("配置参数");
+    const estimate = screen.getByLabelText("Agent 模型").textContent!;
+    expect(preview).toHaveTextContent(estimate);
+    expect(screen.getByText(/本机自动匹配.*NGA/)).toBeVisible();
+    const other = screen.getByLabelText("Agent节点: 理解改动");
+    await user.click(other.closest(".react-flow__node") ?? other);
+    await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
+    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(estimate);
+    await user.click(screen.getByLabelText("Agent 模型"));
+    expect(await screen.findByText("没有可用 Agent 模型")).toBeVisible();
   });
 
   it("keeps new Agent nodes automatic after catalog discovery", async () => {
