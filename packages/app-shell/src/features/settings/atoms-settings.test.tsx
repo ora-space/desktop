@@ -2133,27 +2133,59 @@ function renderRestoreImportDialog(session: SkillImportSession) {
     </Wrapper>,
   );
 }
+function renderCatalogEntries(kind: "agent" | "skill", length: number) {
+  const rows = Array.from({ length }, (_, i) => ({
+    id: String(i),
+    namespace: "local",
+    name: "entry-" + i,
+    description: "Description",
+  }));
+  renderSettings(kind, (handlers) => {
+    handlers.listAgents = async () => ({ agents: rows });
+    handlers.listSkills = async () => ({
+      storageRootReachable: true,
+      skills: rows.map((row) => ({
+        ...row,
+        source: { kind: "local" as const },
+        availability: "available" as const,
+      })),
+    });
+  });
+}
+
+it.each(["agent", "skill"] as const)(
+  "tabs through newly revealed %s actions after expanding eight entries",
+  async (kind) => {
+    const user = userEvent.setup();
+    renderCatalogEntries(kind, 8);
+    const toggle = await screen.findByRole("button", {
+      name: /展开全部|Show all/,
+    });
+    const last = screen.getAllByRole("listitem")[5]!;
+    within(last).getAllByRole("button").at(-1)!.focus();
+    await user.tab();
+    expect(toggle).toHaveFocus();
+    await user.keyboard("{Enter}");
+    const items = screen.getAllByRole("listitem");
+    expect(items[6]).toHaveFocus();
+    for (const item of items.slice(6)) {
+      for (const action of within(item).getAllByRole("button")) {
+        await user.tab();
+        expect(action).toHaveFocus();
+      }
+    }
+    await user.tab();
+    expect(toggle).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveFocus();
+    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+  },
+);
 it.each(["agent", "skill"] as const)(
   "progressively reveals %s results and searches the entire catalog",
   async (kind) => {
     const user = userEvent.setup();
-    const rows = Array.from({ length: 101 }, (_, i) => ({
-      id: String(i),
-      namespace: "local",
-      name: "entry-" + i,
-      description: "Description",
-    }));
-    renderSettings(kind, (handlers) => {
-      handlers.listAgents = async () => ({ agents: [...rows] });
-      handlers.listSkills = async () => ({
-        storageRootReachable: true,
-        skills: rows.map((row) => ({
-          ...row,
-          source: { kind: "local" as const },
-          availability: "available" as const,
-        })),
-      });
-    });
+    renderCatalogEntries(kind, 101);
     await screen.findByText("entry-0");
     expect(screen.getAllByRole("listitem")).toHaveLength(6);
     const toggle = screen.getByRole("button", {
@@ -2162,6 +2194,7 @@ it.each(["agent", "skill"] as const)(
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveFocus();
     expect(screen.getAllByRole("listitem")).toHaveLength(12);
     await user.click(
       screen.getByRole("button", { name: /继续显示|Show more/ }),

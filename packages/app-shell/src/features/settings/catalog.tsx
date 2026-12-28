@@ -3,6 +3,7 @@ import {
   startTransition,
   useRef,
   useEffect,
+  useLayoutEffect,
   type ReactNode,
 } from "react";
 import type { CatalogNavigation } from "./use-catalog-navigation";
@@ -183,6 +184,19 @@ export function Catalog<T>({
   }, [navigation.query, compact, collapsed, browseHeights, searchHeights]);
   const section = useRef<HTMLElement>(null);
   const sentinel = useRef<HTMLButtonElement>(null);
+  const keyboardExpansion = useRef(false);
+  // Newly revealed rows precede the footer in tab order. Focus the row itself
+  // before paint so the next Tab reaches its first action, even across batches.
+  useLayoutEffect(() => {
+    if (!keyboardExpansion.current) return;
+    keyboardExpansion.current = false;
+    if (!compact && !collapsed && threshold !== undefined) {
+      const rows = section.current?.querySelectorAll<HTMLElement>(
+        "[data-catalog-item]",
+      );
+      rows?.[threshold]?.focus();
+    }
+  }, [compact, collapsed, threshold]);
 
   // Load ahead inside the settings viewport. The button also works for keyboard
   // navigation and in environments without intersection observation.
@@ -298,9 +312,11 @@ export function Catalog<T>({
           type="button"
           aria-expanded={!compact}
           className="mx-auto mt-2 flex items-center justify-center gap-1 rounded-lg px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() =>
-            compact ? change({ limit: batch }) : fold({ limit: 0 })
-          }
+          onClick={(event) => {
+            if (!compact) return fold({ limit: 0 });
+            keyboardExpansion.current = event.detail === 0;
+            change({ limit: batch });
+          }}
         >
           {compact
             ? t("settings.catalog.expand")

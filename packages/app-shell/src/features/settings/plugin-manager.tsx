@@ -404,7 +404,11 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
 
   return (
     <>
-      <div className="flex items-center gap-3 py-3">
+      <div
+        data-catalog-item
+        tabIndex={-1}
+        className="flex items-center gap-3 py-3"
+      >
         <PluginLogo logo={plugin.logo} />
         <span className="min-w-0 flex-1">
           <OverflowText
