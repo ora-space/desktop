@@ -11,6 +11,7 @@ mod blocked_completion;
 #[cfg(test)]
 mod cleanup_tests;
 mod completion;
+pub(super) use completion::effective_graph_for_attempt;
 mod completion_files;
 pub(crate) use completion_files::completion_file_changes_with_status;
 mod completion_server;

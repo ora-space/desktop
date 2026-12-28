@@ -700,6 +700,29 @@ async fn a_skill_plugin_with_the_selected_mcp_id_blocks_start() {
     assert_eq!(fixture.get(&run_id).run.status, WorkflowRunStatus::Pending);
 }
 
+/// Reject an incomplete target snapshot before replacing any failed attempts.
+#[tokio::test]
+async fn incomplete_executor_prevents_resume() {
+    let original = MCP_GRAPH.replace(r#""enabled":true"#, r#""enabled":false"#);
+    let fixture = Fixture::open(&original);
+    let run_id = fixture.create_run();
+    fixture.start_and_settle(&run_id).await;
+    let before = fixture.get(&run_id);
+    fixture.publish_target(&original.replace(r#""modelId":"m""#, r#""modelId":"""#));
+    let error = fixture
+        .runs
+        .resume_from_failure(ResumeWorkflowRunRequest {
+            run_id: run_id.clone(),
+            rollback_confirmation: None,
+            rollback: None,
+            snapshot_id: Some("snapshot-2".into()),
+            script_confirmation_fingerprint: None,
+        })
+        .unwrap_err();
+    assert_eq!(error.public_error().code(), "workflow_executor_required");
+    assert_eq!(fixture.get(&run_id).nodes, before.nodes);
+}
+
 /// Both kinds of missing target dependency must be refused before a real checkpoint restore.
 #[tokio::test]
 async fn target_dependencies_are_checked_before_checkpoint_rollback() {
