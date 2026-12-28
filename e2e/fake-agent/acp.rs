@@ -514,14 +514,23 @@ impl FakeAcpAgent {
         if let Some(delay) = prompt_delay(&prompt) {
             std::thread::sleep(std::time::Duration::from_millis(delay));
         }
-        if prompt.contains("[unknown-once]") && planned_prompt_failure("[fail-times:1]").is_some() {
+        let invalid_session_message = if prompt.contains("[unknown-once]") {
+            Some("unknown session")
+        } else if prompt.contains("[closed-once]") {
+            Some("session is closed")
+        } else {
+            None
+        };
+        if let Some(message) = invalid_session_message
+            && planned_prompt_failure("[fail-times:1]").is_some()
+        {
             if prompt.contains("[reject-rebuild]") {
                 std::fs::write("reject_model_selection", "")
                     .map_err(|e| AcpError::invalid_params(method, e))?;
             }
             return Err(AcpError {
                 code: INTERNAL_ERROR_CODE,
-                message: "unknown session".into(),
+                message: message.into(),
             });
         }
         if let Some(error) = planned_prompt_failure(&prompt) {
