@@ -1,6 +1,6 @@
 //! Verify marketplace provenance, the saved executor and the first ACP delivery together.
 use super::workflow_resume::wait_run_status;
-use super::workflow_retry::{TestError, prompted_sessions, single_agent_graph, worker};
+use super::workflow_retry::{Published, TestError, prompted_sessions, single_agent_graph, worker};
 use super::{
     agent_ref, current_thread_runtime, install_fake_opencode_plugin, open_ready_backend,
     seed_workspace,
@@ -25,27 +25,7 @@ const DEFAULT: &str = "anthropic/claude-sonnet-4";
 const MANUAL: &str = "openai/gpt-5";
 type ResultTest = Result<(), TestError>;
 
-/// Stage a cached Git listing and a digest-matched release without any remote access.
-async fn install(home: &Path, backend: &Backend, executor: &Value) -> Result<String, TestError> {
-    let checkout = RegistrySource::try_from_git(
-        "https://github.com/ora-space/marketplace",
-        ora_domain::PluginNamespace::official(),
-        "main",
-        home.join("plugins").join("sources"),
-    )?;
-    let root = checkout.checkout_dir();
-    let listing = root.join("registry").join("f").join("fixture.routing");
-    fs::create_dir_all(&listing)?;
-    let manifest = r#"resolver = 1
-identifier = "fixture.routing"
-kind = "workflow"
-version = "1.0.0"
-description = "Routing"
-"#;
-    let artifact = home.join("routing.orax");
-    let mut zip = ZipWriter::new(fs::File::create(&artifact)?);
-    zip.start_file("orax.toml", SimpleFileOptions::default())?;
-    zip.write_all(manifest.as_bytes())?;
+fn portable_graph(executor: &Value) -> Result<Value, TestError> {
     let mut graph: Value = serde_json::from_str(&single_agent_graph(
         json!({"executor":executor,"prompt":"[observe-model] review"}),
     ))?;
@@ -71,6 +51,91 @@ description = "Routing"
         e["type"] = json!("workflow");
         e["id"] = json!(format!("edge-{i}"));
     }
+    Ok(graph)
+}
+
+/// Import a real JSON file through the editor, then give its published graph
+/// to a fresh Desktop database. The two launches must deliver exactly once.
+#[test]
+fn file_import_delivery() -> ResultTest {
+    if std::env::var_os("ORA_CHECK_WORKFLOW_EDITOR").is_none() {
+        return Ok(());
+    }
+    let shell = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("workspace")?
+        .join("packages/app-shell");
+    let file = tempfile::NamedTempFile::new()?;
+    let mut document = portable_graph(&json!({"agentCli":"foreign/author","modelId":"old-model"}))?;
+    document["name"] = json!("Portable");
+    let graph = document.to_string();
+    fs::write(file.path(), &graph)?;
+    for inspect in [false, true] {
+        let result = tempfile::NamedTempFile::new()?;
+        let status = Command::new("deno")
+            .current_dir(&shell)
+            .env("ORA_WORKFLOW_IMPORT", file.path())
+            .env("ORA_WORKFLOW_RESULT", result.path())
+            .env("ORA_WORKFLOW_INSPECT", inspect.to_string())
+            .env("ORA_WORKFLOW_AGENT", agent_ref())
+            .env("ORA_WORKFLOW_DEFAULT", DEFAULT)
+            .args([
+                "run",
+                "-A",
+                "../../scripts/run-with-clean-stderr.ts",
+                "vitest run workflow-marketplace.test.tsx -t imports",
+            ])
+            .status()?;
+        assert!(status.success());
+        assert_eq!(fs::read_to_string(file.path())?, graph);
+        let imported = fs::read_to_string(result.path())?;
+        let setup = DesktopTestSetup::new()?;
+        current_thread_runtime()?.block_on(async {
+            let published = Published::new(&setup, imported)?;
+            let run = published.start_run(None)?;
+            let detail = published.settle(&run, WorkflowRunStatus::Succeeded).await?;
+            let payload = worker(&detail)?.1;
+            assert_eq!(
+                payload["executorRoute"]["requested"]["modelId"],
+                "old-model"
+            );
+            assert_eq!(
+                payload["effectiveExecutor"],
+                json!({"agentCli":agent_ref(),"modelId":DEFAULT})
+            );
+            assert_eq!(prompted_sessions(&published.package_root).len(), 1);
+            assert_eq!(
+                fs::read_to_string(published.package_root.join("observed-model.txt"))?,
+                DEFAULT
+            );
+            Ok::<_, TestError>(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Stage a cached Git listing and a digest-matched release without any remote access.
+async fn install(home: &Path, backend: &Backend, executor: &Value) -> Result<String, TestError> {
+    let checkout = RegistrySource::try_from_git(
+        "https://github.com/ora-space/marketplace",
+        ora_domain::PluginNamespace::official(),
+        "main",
+        home.join("plugins").join("sources"),
+    )?;
+    let root = checkout.checkout_dir();
+    let listing = root.join("registry").join("f").join("fixture.routing");
+    fs::create_dir_all(&listing)?;
+    let manifest = r#"resolver = 1
+identifier = "fixture.routing"
+kind = "workflow"
+version = "1.0.0"
+description = "Routing"
+"#;
+    let artifact = home.join("routing.orax");
+    let mut zip = ZipWriter::new(fs::File::create(&artifact)?);
+    zip.start_file("orax.toml", SimpleFileOptions::default())?;
+    zip.write_all(manifest.as_bytes())?;
+    let graph = portable_graph(executor)?;
     zip.start_file("assets/workflows/1.0.0.json", SimpleFileOptions::default())?;
     serde_json::to_writer(&mut zip, &graph)?;
     zip.finish()?;
@@ -136,6 +201,7 @@ enum Case {
     Missing,
     Unavailable,
     Retired,
+    RetiredAfterPreview,
     NodeLocked,
     RunLocked,
     Empty,
@@ -287,7 +353,7 @@ fn first_launch(setup: &DesktopTestSetup, case: Case) -> ResultTest {
     let mut executor = json!({"agentCli":agent_ref(),"modelId":MANUAL});
     let mut other = None;
     match case {
-        Case::Valid => {}
+        Case::Valid | Case::RetiredAfterPreview => {}
         Case::Missing | Case::NodeLocked | Case::RunLocked | Case::Unavailable => {
             executor["agentCli"] = json!("official/test.other");
             if case == Case::NodeLocked {
@@ -304,11 +370,14 @@ fn first_launch(setup: &DesktopTestSetup, case: Case) -> ResultTest {
     }
     let expected = match case {
         Case::Valid => Some(MANUAL),
-        Case::Missing | Case::Retired | Case::Unavailable => Some(DEFAULT),
+        Case::Missing | Case::Retired | Case::RetiredAfterPreview | Case::Unavailable => {
+            Some(DEFAULT)
+        }
         Case::RunLocked | Case::NodeLocked | Case::Empty => None,
     };
     let display = match case {
         Case::RunLocked => DEFAULT,
+        Case::RetiredAfterPreview => MANUAL,
         _ => expected.unwrap_or(MANUAL),
     };
     let (before, workspace_id) = current_thread_runtime()?.block_on(async {
@@ -351,6 +420,9 @@ fn first_launch(setup: &DesktopTestSetup, case: Case) -> ResultTest {
             assert_eq!(node["data"]["agentConfig"]["executor"], executor);
         }
         preview(&backend, &workspace_id, &before, display).await?;
+        if case == Case::RetiredAfterPreview {
+            fs::write(package.join("retire_gpt"), "")?;
+        }
         dispatch(&backend, &workspace_id, &before, case, expected, &package).await?;
         assert_eq!(backend.workflows().get(get)?, before);
         Ok::<_, TestError>((before, workspace_id))
@@ -389,7 +461,7 @@ fn check(case: Case) -> ResultTest {
     if case == Case::Empty {
         fs::rename(home.join("offline"), &package)?;
     }
-    if case == Case::Retired {
+    if matches!(case, Case::Retired | Case::RetiredAfterPreview) {
         fs::remove_file(package.join("retire_gpt"))?;
     }
     current_thread_runtime()?.block_on(async {
@@ -401,7 +473,10 @@ fn check(case: Case) -> ResultTest {
         };
         assert_eq!(read()?, before);
         assert_eq!(prompted_sessions(&package).len(), count);
-        if matches!(case, Case::Retired | Case::Empty) {
+        if matches!(
+            case,
+            Case::Retired | Case::RetiredAfterPreview | Case::Empty
+        ) {
             preview(&backend, &workspace_id, &before, MANUAL).await?;
             dispatch(
                 &backend,
@@ -429,6 +504,7 @@ fn market_binding() -> ResultTest {
             return first_launch(&DesktopTestSetup::in_shared_root(root)?, case);
         }
         for case in [
+            Case::RetiredAfterPreview,
             Case::Unavailable,
             Case::Empty,
             Case::Valid,

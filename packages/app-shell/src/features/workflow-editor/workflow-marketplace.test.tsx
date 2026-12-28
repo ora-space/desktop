@@ -1,5 +1,5 @@
 import { env } from "node:process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import type {
   DiscoverAgentRequest,
   GetWorkflowResponse,
@@ -8,7 +8,14 @@ import type {
   AgentRuntimeStatus,
   DiscoverAgentResponse,
 } from "@ora/contracts";
-import { act, render, screen, within, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  within,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { WorkflowDefinitionNode } from "@ora/workflow-runtime";
 import { it, expect, vi, afterEach } from "vitest";
@@ -41,6 +48,7 @@ import { createStubPlatform } from "../../test/stub-platform";
 import { agentRuntimeKeys } from "../../state/data/agent-runtime";
 import { useSettingsStore } from "../../state/stores/settings-store";
 import { WorkflowEditor } from "./workflow-editor";
+import { WorkflowEditorList } from "./workflow-editor-list";
 
 interface Fixture {
   record: GetWorkflowResponse;
@@ -71,6 +79,26 @@ async function openEditor(data?: Fixture) {
     ...createWorkflowMemory(),
   };
   state.projects = [{ id: "p1", name: "Routing" }];
+  if (env.ORA_WORKFLOW_IMPORT) {
+    const model = env.ORA_WORKFLOW_DEFAULT!;
+    state.agentModelsByCli = Object.fromEntries(
+      state.installedPlugins.map((p) => [
+        p.id,
+        p.id === env.ORA_WORKFLOW_AGENT
+          ? [
+              {
+                id: "model",
+                category: "model",
+                name: "Model",
+                type: "select",
+                currentValue: model,
+                options: [{ value: model, name: model }],
+              },
+            ]
+          : null,
+      ]),
+    );
+  }
   if (data) {
     state.workspaces = [
       {
@@ -113,7 +141,16 @@ async function openEditor(data?: Fixture) {
     await client.workflow.create({
       name: "Routing",
       graph: JSON.stringify({
-        nodes: [],
+        nodes: env.ORA_WORKFLOW_IMPORT
+          ? [
+              {
+                id: "start",
+                type: "workflow",
+                position: { x: 0, y: 0 },
+                data: { kind: "start", title: "Start" },
+              },
+            ]
+          : [],
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
       }),
@@ -130,6 +167,7 @@ async function openEditor(data?: Fixture) {
       <PlatformProvider adapter={createStubPlatform()}>
         <AppI18nProvider>
           <TooltipProvider>
+            {env.ORA_WORKFLOW_IMPORT && <WorkflowEditorList />}
             <WorkflowEditor />
           </TooltipProvider>
         </AppI18nProvider>
@@ -145,6 +183,40 @@ async function openEditor(data?: Fixture) {
     });
   return { user, view, updateDraft, state, refresh };
 }
+
+it.runIf(env.ORA_WORKFLOW_IMPORT)(
+  "imports a portable JSON file for Desktop dispatch",
+  async () => {
+    const { user, state } = await openEditor();
+    const source = readFileSync(env.ORA_WORKFLOW_IMPORT!, "utf8");
+    fireEvent.click(screen.getByRole("button", { name: "新建或导入工作流" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "导入工作流…" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.upload(
+      within(dialog).getByLabelText("拖入文件，或点击选择"),
+      new File([source], "Portable.v1.reactflow.json", {
+        type: "application/json",
+      }),
+    );
+    await screen.findByText("确认导入");
+    await user.click(screen.getByRole("button", { name: /^(仍然)?导入$/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await screen.findByDisplayValue("Portable");
+    if (env.ORA_WORKFLOW_INSPECT === "true") {
+      const node = await screen.findByLabelText("Agent节点: worker");
+      await user.click(node.closest(".react-flow__node") ?? node);
+      expect(await screen.findByText(/本机自动匹配.*old-model/)).toBeVisible();
+      expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(
+        env.ORA_WORKFLOW_DEFAULT!,
+      );
+    }
+    const record = state.workflows.find((w) => w.workflow.name === "Portable")!;
+    expect(record.sourcePluginId).toBeFalsy();
+    writeFileSync(env.ORA_WORKFLOW_RESULT!, record.published[0]!.graph);
+  },
+);
 
 // The Desktop E2E supplies the actual marketplace reads before starting the run.
 const fixture = env.ORA_MARKET_WORKFLOW;
