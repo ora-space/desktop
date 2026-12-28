@@ -918,9 +918,20 @@ mod tests {
         }
     }
 
-    /// A capacity failure keeps reading without credits and reports its error after source EOF.
+    /// A capacity failure leaves the source readable and cancellable without browser credits.
     #[test]
     fn buffered_prompt_keeps_draining_after_capacity_failure_without_credits() {
+        assert_prompt_after_capacity_failure(/*cancel_after_exhaustion*/ false);
+    }
+
+    /// A user can obtain a cleanup receipt after exhaustion while the source is still active.
+    #[test]
+    fn buffered_prompt_can_be_explicitly_cancelled_after_capacity_failure() {
+        assert_prompt_after_capacity_failure(/*cancel_after_exhaustion*/ true);
+    }
+
+    /// Holds a source open with zero credit and checks how its owner settles after exhaustion.
+    fn assert_prompt_after_capacity_failure(cancel_after_exhaustion: bool) {
         ora_logging::with_trace_logging(|| {
             runtime().block_on(async {
                 let registry = StreamRegistry::default();
@@ -959,10 +970,23 @@ mod tests {
                         .expect("tail drained without credits");
                     assert!(receive.try_recv().is_err());
                     drop(empty);
-                    drop(tx);
-                    let terminal = receive.recv().await.unwrap();
-                    assert_eq!(terminal["type"], "error");
-                    assert_eq!(terminal["error"]["code"], "internal_error");
+                    assert!(
+                        !tx.is_closed(),
+                        "the source is still active before settlement"
+                    );
+                    if cancel_after_exhaustion {
+                        registry.cancel_and_wait(id).await.unwrap();
+                        assert!(tx.is_closed(), "the cleanup receipt follows source closure");
+                        assert!(
+                            receive.try_recv().is_err(),
+                            "explicit cancel takes precedence"
+                        );
+                    } else {
+                        drop(tx);
+                        let terminal = receive.recv().await.unwrap();
+                        assert_eq!(terminal["type"], "error");
+                        assert_eq!(terminal["error"]["code"], "internal_error");
+                    }
                 };
                 tokio::time::timeout(Duration::from_secs(10), async {
                     tokio::join!(forwarding, consumer);
