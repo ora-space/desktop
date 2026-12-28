@@ -31,20 +31,47 @@ struct RegistrationEntry {
 struct RegistryState {
     registrations: Mutex<HashMap<String, RegistrationEntry>>,
     shutdown: CancellationToken,
-    document: Mutex<CancellationToken>,
+    document: Mutex<Arc<CancellationToken>>,
 }
 
 /// Holds exclusive ownership of a stream id until startup or forwarding releases it.
 pub(crate) struct StreamRegistration {
     cancellation: CancellationToken,
-    document: CancellationToken,
+    document: Arc<CancellationToken>,
     completion: watch::Sender<Option<Result<(), BackendError>>>,
     credits: Arc<Semaphore>,
 }
 
 impl StreamRegistry {
-    /// Claims an id before startup so duplicate or cancelled calls cannot create untracked work.
+    #[cfg(test)]
     pub(crate) fn register(&self, id: String) -> Result<StreamRegistration, BackendError> {
+        self.register_for_document(id, &self.capture_document())
+            .map(|registration| registration.expect("test document replaced during registration"))
+    }
+
+    /// Captures the document at IPC ingress, before Tauri schedules asynchronous startup.
+    pub(crate) fn capture_document(&self) -> Arc<CancellationToken> {
+        self.inner
+            .document
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Claims an id only if its originating document is still current.
+    pub(crate) fn register_for_document(
+        &self,
+        id: String,
+        document: &Arc<CancellationToken>,
+    ) -> Result<Option<StreamRegistration>, BackendError> {
+        let current = self
+            .inner
+            .document
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !Arc::ptr_eq(&current, document) {
+            return Ok(None);
+        }
         let mut registrations = self.inner.registrations.lock().map_err(|_poisoned| {
             BackendError::internal(
                 "stream registry is unavailable",
@@ -85,29 +112,22 @@ impl StreamRegistry {
                 credits: credits.clone(),
             },
         );
-        Ok(StreamRegistration {
+        Ok(Some(StreamRegistration {
             cancellation,
-            document: self
-                .inner
-                .document
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
+            document: document.clone(),
             completion,
             credits,
-        })
+        }))
     }
 
     /// Detaches the outgoing main document without cancelling its active prompt turns.
     pub(crate) fn replace_document(&self) {
-        let previous = std::mem::take(
-            &mut *self
-                .inner
-                .document
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        previous.cancel();
+        let mut current = self
+            .inner
+            .document
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *current).cancel();
     }
 
     /// Replenishes consumer credits for a live stream so forwarding can resume sending events.
@@ -238,6 +258,25 @@ mod tests {
     use ora_backend::ErrorClassification;
     use ora_logging::with_trace_logging;
     use pretty_assertions::assert_eq;
+
+    /// Pauses an old invoke after ingress, then lets it reach registration after navigation.
+    #[test]
+    fn invocation_delayed_across_reload_cannot_claim_the_new_document() {
+        let registry = StreamRegistry::default();
+        let already_running = registry.register("running".to_owned()).unwrap();
+        let at_ingress = registry.capture_document();
+
+        registry.replace_document();
+
+        assert!(at_ingress.is_cancelled());
+        let register_delayed = || registry.register_for_document("late".to_owned(), &at_ingress);
+        assert!(register_delayed().unwrap().is_none());
+        let fresh = registry.register("late".to_owned()).unwrap();
+        assert!(register_delayed().unwrap().is_none());
+        assert!(!fresh.document().is_cancelled());
+        assert!(already_running.document().is_cancelled());
+        assert!(!already_running.cancellation().is_cancelled());
+    }
 
     /// A duplicate id is contended state, so its classification and public code must agree.
     #[test]

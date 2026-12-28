@@ -9,7 +9,14 @@ use ora_backend::{
 };
 use ora_contracts::{EmptyErrorParams, LoadSessionRequest, PromptSessionRequest, PublicError};
 use std::future::Future;
-use tauri::{State, ipc::Channel};
+use std::sync::Arc;
+use tauri::{
+    State,
+    ipc::{Channel, CommandArg, CommandItem, Invoke, InvokeError},
+};
+use tokio_util::sync::CancellationToken;
+
+pub(crate) const STREAM_CONTRACT_COMMAND: &str = "stream_contract";
 
 /// Owns a request and registration until startup transfers them to a forwarding task.
 pub(super) struct StreamStart {
@@ -152,14 +159,66 @@ async fn settle_startup<T, F: Future<Output = Result<(), BackendError>>>(
     }
 }
 
+/// Snapshots the originating document in Tauri's synchronous invoke handler.
+pub(crate) fn stream_contract(invoke: Invoke) -> bool {
+    let Invoke {
+        message,
+        resolver,
+        acl,
+    } = invoke;
+    let state = State::<DesktopState>::from_command(CommandItem {
+        plugin: None,
+        name: STREAM_CONTRACT_COMMAND,
+        key: "state",
+        message: &message,
+        acl: &acl,
+    });
+    let document = match state {
+        Ok(state) => state.streams.capture_document(),
+        Err(error) => {
+            resolver.invoke_error(error);
+            return true;
+        }
+    };
+    tauri::async_runtime::spawn(Box::pin(async move {
+        if document.is_cancelled() {
+            return;
+        }
+        let result = async {
+            let argument = |key| CommandItem {
+                plugin: None,
+                name: STREAM_CONTRACT_COMMAND,
+                key,
+                message: &message,
+                acl: &acl,
+            };
+            start_stream_contract(
+                State::from_command(argument("state"))?,
+                String::from_command(argument("operationName"))?,
+                serde_json::Value::from_command(argument("request"))?,
+                String::from_command(argument("streamCallId"))?,
+                Channel::from_command(argument("onEvent"))?,
+                &document,
+            )
+            .await
+            .map_err(InvokeError::from)
+        }
+        .await;
+        if !document.is_cancelled() {
+            resolver.respond(result);
+        }
+    }));
+    true
+}
+
 /// Validates a typed request and claims its id before any domain startup work can run.
-#[tauri::command]
-pub async fn stream_contract(
+async fn start_stream_contract(
     state: State<'_, DesktopState>,
     operation_name: String,
     request: serde_json::Value,
     stream_call_id: String,
     on_event: Channel<serde_json::Value>,
+    document: &Arc<CancellationToken>,
 ) -> Result<(), CommandError> {
     let lifecycle = RequestLifecycle::start(
         format!("stream_contract:{operation_name}"),
@@ -179,10 +238,14 @@ pub async fn stream_contract(
             &lifecycle,
         )
     })?;
-    let registration = state
+    let Some(registration) = state
         .streams
-        .register(stream_call_id)
-        .map_err(|error| CommandError::from_backend_with_lifecycle(error, &lifecycle))?;
+        .register_for_document(stream_call_id, document)
+        .map_err(|error| CommandError::from_backend_with_lifecycle(error, &lifecycle))?
+    else {
+        lifecycle.complete_cancellation();
+        return Ok(());
+    };
     // Stream startup dispatches into the session/runtime start chains, which are deep enough
     // to threaten the IPC main thread's stack if materialized unboxed there; see
     // `commands::run_async_backend` for the constraint.
