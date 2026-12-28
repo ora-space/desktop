@@ -42,9 +42,17 @@ use tauri::{Emitter, Manager, webview::PageLoadEvent};
 /// The build script reads the same file to produce the ACL manifest, so a command cannot be
 /// registered here without also entering ACL enforcement.
 macro_rules! desktop_command_registry {
-    ($($command:path),* $(,)?) => {
-        tauri::generate_handler![$($command),*]
-    };
+    (@stream $stream:path, $($command:path),* $(,)?) => {{
+        let fallback: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
+            tauri::generate_handler![$($command),*];
+        move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+            if invoke.message.command() == commands::stream::STREAM_CONTRACT_COMMAND {
+                $stream(invoke)
+            } else {
+                fallback(invoke)
+            }
+        }
+    }};
 }
 
 /// Logs emitted before storage opens use the same explicit default as an unset preference.
