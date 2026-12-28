@@ -2,7 +2,7 @@
 
 use super::stream_routes::{self, StreamOperation};
 use crate::stream_forwarding::{EventFlow, forward_contract_stream, forward_workspace_watch};
-use crate::stream_registry::StreamRegistration;
+use crate::stream_registry::{StreamRegistration, StreamRegistry};
 use crate::{error::CommandError, state::DesktopState};
 use ora_backend::{
     BackendError, ErrorClassification, RequestLifecycle, SessionEventStream, UuidRequestIdGenerator,
@@ -173,18 +173,16 @@ pub(crate) fn stream_contract(invoke: Invoke) -> bool {
         message: &message,
         acl: &acl,
     });
-    let document = match state {
-        Ok(state) => state.streams.capture_document(),
+    let streams = match state {
+        Ok(state) => state.streams.clone(),
         Err(error) => {
             resolver.invoke_error(error);
             return true;
         }
     };
-    tauri::async_runtime::spawn(Box::pin(async move {
-        if document.is_cancelled() {
-            return;
-        }
-        let result = async {
+    resolver.respond_async(Box::pin(stream_invoke_response(
+        &streams,
+        move |document| async move {
             let argument = |key| CommandItem {
                 plugin: None,
                 name: STREAM_CONTRACT_COMMAND,
@@ -202,13 +200,32 @@ pub(crate) fn stream_contract(invoke: Invoke) -> bool {
             )
             .await
             .map_err(InvokeError::from)
-        }
-        .await;
-        if !document.is_cancelled() {
-            resolver.respond(result);
-        }
-    }));
+        },
+    )));
     true
+}
+
+/// Binds the document before the response future can be scheduled. Stale calls still respond
+/// so the Windows IPC transport can complete its WebView2 request deferral on the UI thread.
+fn stream_invoke_response<F, Fut>(
+    streams: &StreamRegistry,
+    start: F,
+) -> impl Future<Output = Result<(), InvokeError>> + use<F, Fut>
+where
+    F: FnOnce(Arc<CancellationToken>) -> Fut,
+    Fut: Future<Output = Result<(), InvokeError>>,
+{
+    let document = streams.capture_document();
+    async move {
+        if document.is_cancelled() {
+            return Ok(());
+        }
+        let result = start(document.clone()).await;
+        if document.is_cancelled() {
+            return Ok(());
+        }
+        result
+    }
 }
 
 /// Validates a typed request and claims its id before any domain startup work can run.
@@ -297,7 +314,8 @@ pub async fn ack_contract_stream(
 #[cfg(test)]
 mod tests {
     use super::super::stream_routes::StreamOperation;
-    use super::{Startup, settle_startup};
+    use super::{Startup, settle_startup, stream_invoke_response};
+    use crate::stream_registry::StreamRegistry;
     use ora_backend::{BackendError, RequestLifecycle, UuidRequestIdGenerator};
     use ora_logging::with_trace_logging;
     use pretty_assertions::assert_eq;
@@ -306,6 +324,36 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use tokio_util::sync::CancellationToken;
+
+    /// An IPC response prepared before navigation must settle without starting the old route.
+    #[tokio::test]
+    async fn the_response_future_keeps_the_document_captured_at_ingress() {
+        let registry = StreamRegistry::default();
+        let old_response = stream_invoke_response(&registry, |_| async {
+            panic!("an old request cannot enter the route after navigation");
+        });
+        registry.replace_document();
+        assert!(old_response.await.is_ok());
+
+        let current_response = stream_invoke_response(&registry, |document| async move {
+            assert!(!document.is_cancelled());
+            Err(tauri::ipc::InvokeError::from("current route started"))
+        });
+        assert!(current_response.await.is_err());
+    }
+
+    /// Navigation while startup is active also completes the old transport request.
+    #[tokio::test]
+    async fn navigation_during_startup_returns_a_neutral_response() {
+        let registry = StreamRegistry::default();
+        let streams = &registry;
+        let response = stream_invoke_response(streams, |document| async move {
+            assert!(!document.is_cancelled());
+            streams.replace_document();
+            Err(tauri::ipc::InvokeError::from("outgoing startup failed"))
+        });
+        assert!(response.await.is_ok());
+    }
 
     struct Resource(Arc<AtomicUsize>);
 
