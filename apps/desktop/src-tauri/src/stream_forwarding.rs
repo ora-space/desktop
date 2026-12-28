@@ -188,6 +188,7 @@ where
             break StreamEnd::Cancelled;
         }
         if delivery.is_some_and(PromptDelivery::is_detached) {
+            drop(deferred.take());
             // The actor still owns this turn and persists its history. Keep its output queue
             // moving without serializing or retaining frames for the outgoing document.
             break loop {
@@ -773,6 +774,62 @@ mod tests {
             receive.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
         ));
+    }
+
+    /// Detaching releases both the delivery queue and the batcher's separately held event.
+    #[tokio::test]
+    async fn reload_releases_the_deferred_batch_event_before_the_prompt_ends() {
+        #[derive(serde::Serialize)]
+        struct Event {
+            text: String,
+            #[serde(skip)]
+            dropped: Option<tokio::sync::oneshot::Sender<()>>,
+        }
+
+        impl Drop for Event {
+            fn drop(&mut self) {
+                if let Some(dropped) = self.dropped.take() {
+                    let _ = dropped.send(());
+                }
+            }
+        }
+
+        let registry = StreamRegistry::default();
+        let registration = registry.register("deferred".to_owned()).unwrap();
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        let (dropped, released) = tokio::sync::oneshot::channel();
+        for dropped in [None, Some(dropped)] {
+            sender
+                .send(Ok(Event {
+                    text: "x".repeat(super::MAX_BATCH_BYTES * 3 / 4),
+                    dropped,
+                }))
+                .await
+                .unwrap();
+        }
+        let channel = Channel::new(move |_| {
+            // Sending the first frame means the second event is already held by the batcher.
+            registry.replace_document();
+            Ok(())
+        });
+        let stream = TestEventSource {
+            receiver,
+            producer: None,
+        };
+        let forwarding = tokio::spawn(super::forward_event_source(
+            stream,
+            registration,
+            channel,
+            RequestLifecycle::start("deferred_reload", &UuidRequestIdGenerator),
+            EventFlow::BufferedPrompt,
+        ));
+        tokio::time::timeout(Duration::from_secs(2), released)
+            .await
+            .expect("reload did not release the deferred event while the prompt was open")
+            .unwrap();
+        assert!(!forwarding.is_finished());
+        drop(sender);
+        forwarding.await.unwrap();
     }
 
     /// Forwarding must pause strictly at the credit window, resume on grant, and batch ready items.
