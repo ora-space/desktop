@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
-import { Button, Input, Switch } from "@ora/ui";
+import { Button, Input, Label, Switch } from "@ora/ui";
 import {
   WORKFLOW_FIELD_ERROR_CLASS,
   WORKFLOW_FIELD_HELPER_CLASS,
@@ -11,11 +11,16 @@ import {
 import {
   WORKFLOW_AGENT_COMPLETION_MAX_FILES,
   WORKFLOW_AGENT_COMPLETION_MAX_PATH_BYTES,
+  workflowAgentChecklistIssue,
   workflowAgentConfigVersion,
   workflowAgentCompletionPathIssue,
   type WorkflowAgentCompletionFile,
   type WorkflowAgentConfig,
 } from "@ora/workflow-mock";
+import {
+  mergeAgentCompletionFiles,
+  withoutAgentChecklist,
+} from "./workflow-agent-completion-declaration";
 
 /** Narrows one stored completion row without trusting malformed imported data. */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -49,13 +54,30 @@ export function WorkflowAgentCompletionFields({
   // An empty row is valid while the author is typing; show its error after the first blur, while
   // every non-empty invalid path is explained immediately.
   const [touched, setTouched] = useState<ReadonlySet<number>>(new Set());
+  const checklistEnabled = isRecord(config.completion)
+    ? config.completion.checklist === true
+    : false;
+  const rawChecklist = isRecord(config.completion)
+    ? config.completion.checklist
+    : undefined;
+  // The runtime checklist is v1-only for a root interactive Agent with an explicit agent signal.
+  const checklistUnavailableReason =
+    config.interactive !== true
+      ? "nonInteractive"
+      : inContainer
+        ? "container"
+        : config.completionSignal === "end_turn"
+          ? "endTurn"
+          : null;
+  const checklistInvalid =
+    rawChecklist !== undefined &&
+    (rawChecklist !== true ||
+      workflowAgentChecklistIssue(config, inContainer ? "loop" : "root") !==
+        null);
 
   /** Writes the whole declaration, including the version its presence requires. */
   function commit(next: unknown[]): void {
-    const completion =
-      next.length > 0
-        ? { files: next as WorkflowAgentCompletionFile[] }
-        : undefined;
+    const completion = mergeAgentCompletionFiles(config.completion, next);
     onChange({
       ...config,
       // Removing the last file may not downgrade a node that still carries the completion policy.
@@ -64,6 +86,37 @@ export function WorkflowAgentCompletionFields({
         inContainer,
       ),
       completion,
+    });
+  }
+
+  /** Enables or disables the runtime checklist while keeping the rest of the declaration. */
+  function updateChecklist(enabled: boolean): void {
+    if (enabled) {
+      const next: WorkflowAgentConfig = {
+        ...config,
+        // Enabling requires an explicit agent completion signal and schemaVersion 10.
+        completionSignal: "agent",
+        completion: {
+          ...(isRecord(config.completion) ? config.completion : {}),
+          checklist: true,
+        },
+      };
+      onChange({
+        ...next,
+        schemaVersion: workflowAgentConfigVersion(next, inContainer),
+      });
+      return;
+    }
+    const completion = withoutAgentChecklist(config.completion);
+    const next: WorkflowAgentConfig = { ...config };
+    if (completion === undefined) {
+      delete next.completion;
+    } else {
+      next.completion = completion;
+    }
+    onChange({
+      ...next,
+      schemaVersion: workflowAgentConfigVersion(next, inContainer),
     });
   }
 
@@ -110,6 +163,52 @@ export function WorkflowAgentCompletionFields({
       >
         {t("settings.workflow.completion.hint")}
       </p>
+      <div className="space-y-1 rounded-md border border-border px-2.5 py-2">
+        <div className="flex items-center justify-between gap-3">
+          <Label
+            htmlFor="workflow-agent-completion-checklist"
+            className="text-[11px]"
+          >
+            {t("settings.workflow.completion.checklist.toggle")}
+          </Label>
+          <Switch
+            id="workflow-agent-completion-checklist"
+            size="sm"
+            className="shrink-0 data-checked:bg-blue-600 hover:data-checked:bg-blue-700"
+            checked={checklistEnabled}
+            // An unsupported node cannot enable the checklist, but an imported invalid
+            // configuration may still be turned off so the author can repair it.
+            disabled={!checklistEnabled && checklistUnavailableReason !== null}
+            onCheckedChange={(checked) => updateChecklist(checked === true)}
+          />
+        </div>
+        <p
+          id="workflow-agent-completion-checklist-hint"
+          className="text-[10px] leading-relaxed text-muted-foreground"
+        >
+          {checklistUnavailableReason !== null
+            ? t(
+                `settings.workflow.completion.checklist.unavailable.${checklistUnavailableReason}`,
+              )
+            : t("settings.workflow.completion.checklist.hint")}
+        </p>
+        {rawChecklist !== undefined && rawChecklist !== true && (
+          <p
+            role="alert"
+            className="text-[10px] leading-relaxed text-destructive"
+          >
+            {t("settings.workflow.completion.checklist.invalidValue")}
+          </p>
+        )}
+        {rawChecklist === true && checklistInvalid && (
+          <p
+            role="alert"
+            className="text-[10px] leading-relaxed text-destructive"
+          >
+            {t("settings.workflow.completion.checklist.invalid")}
+          </p>
+        )}
+      </div>
       <div className="min-w-0 divide-y divide-border/60 overflow-hidden rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)]/45">
         {files.map((file, index) => {
           const malformed = !isRecord(file) || typeof file.path !== "string";

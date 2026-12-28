@@ -671,6 +671,21 @@ export const workflowEditorTranslations = {
     "settings.workflow.completion.remove": "移除文件 {{index}}",
     "settings.workflow.completion.add": "添加文件",
     "settings.workflow.completion.count": "{{count}} / {{max}} 个文件",
+    "settings.workflow.completion.checklist.toggle": "运行时交付物清单",
+    "settings.workflow.completion.checklist.hint":
+      "启用后，Agent 在运行时声明文件交付物清单，由你确认后按该修订验收；启用会写入 schemaVersion 10。",
+    "settings.workflow.completion.checklist.unavailable.nonInteractive":
+      "交付物清单仅支持交互式 Agent 节点。",
+    "settings.workflow.completion.checklist.unavailable.container":
+      "交付物清单仅支持根级 Agent 节点，容器内成员暂不支持。",
+    "settings.workflow.completion.checklist.unavailable.endTurn":
+      "交付物清单需要完成判定为“智能体显式上报完成”。",
+    "settings.workflow.completion.checklist.invalid":
+      "当前配置不满足交付物清单的启用条件（根级交互式 Agent、completionSignal: agent、schemaVersion 10）。",
+    "settings.workflow.completion.checklist.invalidValue":
+      "completion.checklist 只能显式为 true；false、null 或其他值都会被图校验拒绝。",
+    "settings.workflow.completionSignal.checklistRequiresAgent":
+      "已启用交付物清单，完成判定必须保持为“智能体显式上报完成”；如需切换，请先关闭交付物清单。",
     "settings.workflow.completion.pathIssue.empty": "请填写文件路径。",
     "settings.workflow.completion.pathIssue.tooLong":
       "路径不能超过 {{max}} 个 UTF-8 字节。",
@@ -1505,6 +1520,22 @@ export const workflowEditorTranslations = {
     "settings.workflow.completion.remove": "Remove file {{index}}",
     "settings.workflow.completion.add": "Add file",
     "settings.workflow.completion.count": "{{count}} / {{max}} files",
+    "settings.workflow.completion.checklist.toggle":
+      "Runtime deliverable checklist",
+    "settings.workflow.completion.checklist.hint":
+      "When enabled, the Agent declares a file deliverable checklist at runtime, you confirm it, and completion is checked against that revision. Enabling writes schemaVersion 10.",
+    "settings.workflow.completion.checklist.unavailable.nonInteractive":
+      "The deliverable checklist is only supported on interactive Agent nodes.",
+    "settings.workflow.completion.checklist.unavailable.container":
+      "The deliverable checklist is only supported on root-level Agent nodes; container members are not supported yet.",
+    "settings.workflow.completion.checklist.unavailable.endTurn":
+      'The deliverable checklist requires the completion rule "agent explicit signal".',
+    "settings.workflow.completion.checklist.invalid":
+      "This configuration cannot keep the deliverable checklist (it needs a root interactive Agent, completionSignal: agent and schemaVersion 10).",
+    "settings.workflow.completion.checklist.invalidValue":
+      "completion.checklist must be explicitly true; false, null or other values are rejected by graph validation.",
+    "settings.workflow.completionSignal.checklistRequiresAgent":
+      'The runtime deliverable checklist is enabled, so the completion rule must stay "agent explicit signal"; turn off the checklist first to switch it.',
     "settings.workflow.completion.pathIssue.empty": "Enter a file path.",
     "settings.workflow.completion.pathIssue.tooLong":
       "The path must not exceed {{max}} UTF-8 bytes.",
