@@ -573,15 +573,31 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
 /// Failure after load does not authorize a second send of a workflow message.
 #[test]
 fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
-    verify_rejected_rebuild(/*automatic*/ false)
+    verify_rejected_rebuild(false, 1, "")
+}
+
+#[test]
+fn a_stale_loaded_workflow_with_zero_retry_budget_does_not_rebuild() -> TestResult {
+    verify_rejected_rebuild(true, 0, "")
+}
+
+/// Visible output, tool activity and permission traffic independently block replay.
+#[test]
+fn a_stale_loaded_workflow_with_activity_does_not_rebuild() -> TestResult {
+    for activity in ["[restore-text]", "[restore-tool]", "[restore-permission]"] {
+        verify_rejected_rebuild(true, 1, activity)?;
+    }
+    Ok(())
 }
 
 #[test]
 fn a_failed_automatic_rebuild_keeps_the_model_for_the_next_manual_input() -> TestResult {
-    verify_rejected_rebuild(/*automatic*/ true)
+    verify_rejected_rebuild(true, 1, "")
 }
 
-fn verify_rejected_rebuild(automatic: bool) -> TestResult {
+/// Verify the provider's original error as well as the replay boundary.
+fn verify_rejected_rebuild(enabled: bool, max_retries: u32, activity: &str) -> TestResult {
+    let attempts_rebuild = enabled && max_retries > 0 && activity.is_empty();
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let package_root: PathBuf =
@@ -591,7 +607,7 @@ fn verify_rejected_rebuild(automatic: bool) -> TestResult {
             let workspace_id = seed_workspace(&setup, &backend)?;
             let mut graph = interactive_graph("review the plan");
             graph["nodes"][1]["data"]["agentConfig"]["retry"] =
-                serde_json::json!({"enabled":automatic,"maxRetries":1,"initialDelaySeconds":0});
+                serde_json::json!({"enabled":enabled,"maxRetries":max_retries,"initialDelaySeconds":0});
             let run_id = start_interactive_graph(&backend, &workspace_id, graph)?;
             let parked = wait_for_node(&backend, &run_id, "agent", |node| {
                 node.status == WorkflowNodeStatus::Pending
@@ -610,22 +626,43 @@ fn verify_rejected_rebuild(automatic: bool) -> TestResult {
             .sessions()
             .prompt(PromptSessionRequest {
                 session_id: session_id.clone(),
-                prompt: vec![ContentBlock::Text(TextContent::new(if automatic {
-                    "[unknown-once] carry on [reject-rebuild]"
+                prompt: vec![ContentBlock::Text(TextContent::new(if attempts_rebuild {
+                    "[unknown-once] carry on [reject-rebuild]".to_owned()
                 } else {
-                    "[unknown-once] carry on"
+                    format!("[unknown-once] carry on {activity}")
                 }))],
                 record_prompt: None,
                 selected_skills: Vec::new(),
                 model: Some("openai/gpt-5".to_owned()),
             })
             .await?;
-        let mut failed = false;
-        while let Some(event) = stream.recv().await {
-            failed |= event.is_err();
-        }
+        let errors = tokio::time::timeout(RUN_DEADLINE, async {
+            let mut errors = Vec::new();
+            while let Some(event) = stream.recv().await {
+                match (activity, event) {
+                    (_, Err(error)) => errors.push(format!("{error:?}")),
+                    ("[restore-text]", Ok(PromptSessionEvent::SessionUpdate {
+                        update: SessionUpdate::AgentMessageChunk(_), ..
+                    }))
+                    | ("[restore-tool]", Ok(PromptSessionEvent::SessionUpdate {
+                        update: SessionUpdate::ToolCall(_), ..
+                    })) => std::fs::write(package_root.join("restore_activity_seen"), "")?,
+                    (_, Ok(PromptSessionEvent::Retrying { .. } | PromptSessionEvent::Completed { .. })) => {
+                        panic!("the first loaded prompt should surface the provider error: {activity}");
+                    }
+                    _ => {}
+                }
+            }
+            Ok::<_, std::io::Error>(errors)
+        }).await??;
         drop(stream);
-        assert!(failed);
+        assert_eq!(errors.len(), 1, "{activity}: {errors:?}");
+        assert!(errors[0].contains("unknown session"), "{activity}: {errors:?}");
+        if activity == "[restore-permission]" {
+            assert!(package_root.join("restore_permission_answered").exists());
+        } else if !activity.is_empty() {
+            assert!(package_root.join("restore_activity_seen").exists());
+        }
         wait_for_node(&backend, &run_id, "agent", |node| {
             node.status == WorkflowNodeStatus::Pending
         })
@@ -652,9 +689,10 @@ fn verify_rejected_rebuild(automatic: bool) -> TestResult {
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
         assert_eq!(
             calls.matches("session/new").count(),
-            1 + usize::from(automatic)
+            1 + usize::from(attempts_rebuild)
         );
-        assert!(calls.contains("session/load"));
+        assert_eq!(calls.matches("session/load ").count(), 1, "{calls}");
+        assert_eq!(calls.matches("session/prompt ").count(), 2, "{calls}");
         let prompts = std::fs::read_to_string(package_root.join("acp_prompts.jsonl"))?;
         assert_eq!(prompts.matches("[unknown-once]").count(), 1);
         // If the replacement refuses the previous model, do not run the new
@@ -683,7 +721,7 @@ fn verify_rejected_rebuild(automatic: bool) -> TestResult {
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
         assert_eq!(
             calls.matches("session/new").count(),
-            3 + usize::from(automatic),
+            3 + usize::from(attempts_rebuild),
             "{calls}"
         );
         assert_eq!(calls.matches("session/load").count(), 1, "{calls}");
@@ -908,115 +946,189 @@ fn a_plain_conversation_saying_continue_does_not_advance_a_node() -> TestResult 
     })
 }
 
-/// A cancelled first prompt consumes the loaded channel's one rebuild retry.
+/// Cancellation spends the only chance to rebuild after a successful load.
 #[test]
 fn a_cancelled_first_loaded_prompt_consumes_the_rebuild_retry() -> TestResult {
+    verify_later_loaded_prompt_failure(FirstLoadedTurn::Stopped(StopReason::Cancelled))
+}
+
+/// Normal completion also spends the only chance to rebuild after a successful load.
+#[test]
+fn a_completed_first_loaded_prompt_consumes_the_rebuild_retry() -> TestResult {
+    verify_later_loaded_prompt_failure(FirstLoadedTurn::Stopped(StopReason::EndTurn))
+}
+
+/// A generic provider error spends the load's first-request eligibility too.
+#[test]
+fn an_ordinary_first_loaded_prompt_failure_consumes_the_rebuild_retry() -> TestResult {
+    verify_later_loaded_prompt_failure(FirstLoadedTurn::OrdinaryError)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FirstLoadedTurn {
+    Stopped(StopReason),
+    OrdinaryError,
+}
+
+/// Exercise both provider errors independently so an invalidation cannot affect the next case.
+fn verify_later_loaded_prompt_failure(first_turn: FirstLoadedTurn) -> TestResult {
     current_thread_runtime()?.block_on(async {
-        let setup = DesktopTestSetup::new()?;
-        let package_root = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
-        let (run_id, session_id) = {
+        for (marker, expected_error) in [
+            ("[fail-times:1]", "fake agent failed prompt 1 of 1 on purpose"),
+            ("[unknown-once]", "unknown session"),
+        ] {
+            if first_turn == FirstLoadedTurn::OrdinaryError && marker != "[unknown-once]" {
+                continue;
+            }
+            let setup = DesktopTestSetup::new()?;
+            let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+            let (run_id, session_id) = {
+                let backend = open_ready_backend(&setup)?;
+                let workspace_id = seed_workspace(&setup, &backend)?;
+                let mut graph = interactive_graph("review the plan");
+                graph["nodes"][1]["data"]["agentConfig"]["retry"] =
+                    json!({"enabled": true, "maxRetries": 1, "initialDelaySeconds": 0});
+                let run_id = start_interactive_graph(&backend, &workspace_id, graph)?;
+                let parked = wait_for_node(&backend, &run_id, "agent", |node| {
+                    node.status == WorkflowNodeStatus::Pending
+                })
+                .await?;
+                (run_id, parked.session_id.ok_or("node must own a session")?)
+            };
             let backend = open_ready_backend(&setup)?;
-            let workspace_id = seed_workspace(&setup, &backend)?;
-            let run_id = start_interactive_run(&backend, &workspace_id)?;
-            let parked = wait_for_node(&backend, &run_id, "agent", |node| {
+            drain_load(backend.sessions().load(LoadSessionRequest {
+                session_id: session_id.clone(),
+            }))
+            .await?;
+
+            let cancel = first_turn == FirstLoadedTurn::Stopped(StopReason::Cancelled);
+            let first_prompt = match first_turn {
+                FirstLoadedTurn::Stopped(StopReason::Cancelled) => {
+                    "first loaded human turn [fake-agent-drop]"
+                }
+                FirstLoadedTurn::Stopped(_) => "first loaded human turn",
+                FirstLoadedTurn::OrdinaryError => "[fail-times:2] first loaded human turn",
+            };
+            let mut first = backend
+                .sessions()
+                .prompt(PromptSessionRequest {
+                    session_id: session_id.clone(),
+                    selected_skills: Vec::new(),
+                    prompt: vec![ContentBlock::Text(TextContent::new(first_prompt))],
+                    // Keep the fake hold marker out of replayable history.
+                    record_prompt: Some(vec![ContentBlock::Text(TextContent::new(
+                        "first loaded human turn",
+                    ))]),
+                    model: None,
+                })
+                .await?;
+            if cancel {
+                super::abnormal_support::wait_for_prompt_marker(&package, first_prompt).await?;
+                backend.sessions().cancel_prompt(CancelSessionPromptRequest {
+                    session_id: session_id.clone(),
+                    node_run_id: None,
+                    turn_id: None,
+                })?;
+            }
+            let (stops, errors) = tokio::time::timeout(RUN_DEADLINE, async {
+                let mut stops = Vec::new();
+                let mut errors = Vec::new();
+                while let Some(event) = first.recv().await {
+                    match event {
+                        Ok(PromptSessionEvent::Completed { stop_reason, .. }) => {
+                            stops.push(stop_reason);
+                        }
+                        Err(error) => errors.push(format!("{error:?}")),
+                        Ok(PromptSessionEvent::Retrying { .. }) => panic!("the first loaded prompt must not be resent"),
+                        Ok(_) => {}
+                    }
+                }
+                (stops, errors)
+            })
+            .await?;
+            match first_turn {
+                FirstLoadedTurn::Stopped(reason) => {
+                    assert_eq!(stops.as_slice(), std::slice::from_ref(&reason));
+                    assert!(errors.is_empty(), "{errors:?}");
+                }
+                FirstLoadedTurn::OrdinaryError => {
+                    assert!(stops.is_empty(), "{stops:?}");
+                    assert_eq!(errors.len(), 1, "{errors:?}");
+                    assert!(errors[0].contains("fake agent failed prompt 1 of 2 on purpose"), "{errors:?}");
+                }
+            }
+            drop(first);
+            wait_for_node(&backend, &run_id, "agent", |node| {
                 node.status == WorkflowNodeStatus::Pending
             })
             .await?;
-            (run_id, parked.session_id.ok_or("node must own a session")?)
-        };
-        let backend = open_ready_backend(&setup)?;
-        drain_load(backend.sessions().load(LoadSessionRequest {
-            session_id: session_id.clone(),
-        }))
-        .await?;
 
-        // The hold marker must not enter durable history, or a retry would replay it and hold.
-        let marker = "review-771-first-loaded-turn [fake-agent-drop]";
-        let mut first = backend
-            .sessions()
-            .prompt(PromptSessionRequest {
-                session_id: session_id.clone(),
-                selected_skills: Vec::new(),
-                prompt: vec![ContentBlock::Text(TextContent::new(marker))],
-                record_prompt: Some(vec![ContentBlock::Text(TextContent::new(
-                    "first human turn",
-                ))]),
-                model: None,
-            })
-            .await?;
-        super::abnormal_support::wait_for_prompt_marker(&package_root, marker).await?;
-        backend
-            .sessions()
-            .cancel_prompt(CancelSessionPromptRequest {
-                session_id: session_id.clone(),
-                node_run_id: None,
-                turn_id: None,
-            })?;
-        tokio::time::timeout(RUN_DEADLINE, async {
-            while let Some(event) = first.recv().await {
-                event?;
-            }
-            Ok::<(), BackendError>(())
-        })
-        .await??;
-        drop(first);
-        wait_for_node(&backend, &run_id, "agent", |node| {
-            node.status == WorkflowNodeStatus::Pending
-        })
-        .await?;
+            let calls = || std::fs::read_to_string(package.join("acp_calls.txt"));
+            let before = calls()?;
+            assert_eq!(before.matches("session/load ").count(), 1, "{before}");
+            assert_eq!(before.matches("session/new ").count(), 1, "{before}");
+            let first_provider_prompt = before
+                .lines()
+                .rev()
+                .find(|line| line.starts_with("session/prompt "))
+                .ok_or("missing first loaded prompt")?;
 
-        let before = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
-        let before_new = before.matches("session/new").count();
-        let before_load = before.matches("session/load").count();
-        assert_eq!(before_load, 1, "the first human turn used session/load: {before}");
-
-        let mut second = backend
-            .sessions()
-            .prompt(PromptSessionRequest {
-                session_id: session_id.clone(),
-                prompt: vec![ContentBlock::Text(TextContent::new(
-                    "[fail-times:1] second human turn",
-                ))],
-                record_prompt: None,
-                selected_skills: Vec::new(),
-                model: None,
-            })
-            .await?;
-        let errors = tokio::time::timeout(RUN_DEADLINE, async {
-            let mut errors = Vec::new();
-            while let Some(event) = second.recv().await {
-                if let Err(error) = event {
-                    errors.push(format!("{error:?}"));
+            let mut second = backend
+                .sessions()
+                .prompt(PromptSessionRequest {
+                    session_id: session_id.clone(),
+                    selected_skills: Vec::new(),
+                    prompt: vec![ContentBlock::Text(TextContent::new(format!(
+                        "{marker} second human turn"
+                    )))],
+                    record_prompt: None,
+                    model: None,
+                })
+                .await?;
+            let errors = tokio::time::timeout(RUN_DEADLINE, async {
+                let mut errors = Vec::new();
+                while let Some(event) = second.recv().await {
+                    match event {
+                        Err(error) => errors.push(format!("{error:?}")),
+                        Ok(PromptSessionEvent::Retrying { .. } | PromptSessionEvent::Completed { .. }) => {
+                            panic!("second turn must surface the provider error: {first_turn:?}, {marker}");
+                        }
+                        Ok(_) => {}
+                    }
                 }
-            }
-            errors
-        })
-        .await?;
-        drop(second);
-        wait_for_node(&backend, &run_id, "agent", |node| {
-            node.status == WorkflowNodeStatus::Pending
-        })
-        .await?;
+                errors
+            })
+            .await?;
+            assert_eq!(errors.len(), 1, "{first_turn:?}, {marker}: {errors:?}");
+            assert!(
+                errors[0].contains(expected_error),
+                "{first_turn:?}, {marker}: expected original provider error, got {errors:?}"
+            );
+            drop(second);
+            wait_for_node(&backend, &run_id, "agent", |node| {
+                node.status == WorkflowNodeStatus::Pending
+            })
+            .await?;
 
-        let after = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
-        assert_eq!(
-            after.matches("session/load").count(),
-            before_load,
-            "the second turn reuses the same loaded channel: {after}"
-        );
-        assert_eq!(
-            (after.matches("session/new").count() - before_new, errors.len()),
-            (0, 1),
-            "a cancelled first prompt consumes eligibility; the second failure must surface: {after} {errors:?}"
-        );
-        assert!(
-            errors[0].contains("fake agent failed prompt 1 of 1 on purpose"),
-            "the original second-turn error survives: {errors:?}"
-        );
+            let after = calls()?;
+            let new_requests = after.strip_prefix(&before).ok_or("ACP journal was rewritten")?;
+            let dispatches: Vec<_> = new_requests
+                .lines()
+                .filter(|line| {
+                    line.starts_with("session/new ")
+                        || line.starts_with("session/load ")
+                        || line.starts_with("session/prompt ")
+                })
+                .collect();
+            assert_eq!(
+                dispatches,
+                [first_provider_prompt],
+                "{first_turn:?}, {marker}: the second turn must send once to the loaded session"
+            );
+        }
         Ok(())
     })
 }
-
 /// The opening turn completes only when the user explicitly confirms it; force cannot stand in.
 #[test]
 fn the_opening_turn_completes_only_by_explicit_confirmation() -> TestResult {

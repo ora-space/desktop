@@ -33,8 +33,8 @@ interface WorkflowCanvasInspectorRestoreProps {
 
 /**
  * Pans the current zoom so the selected card sits in the middle of the canvas.
- * Measures the rendered card, because iteration members are drawn inside a
- * parent frame and their graph position is not the on-screen position.
+ * Uses the rendered card when available and the absolute flow position when
+ * virtualization has unmounted it.
  */
 export function WorkflowScrollSelectedNode({
   onRevealHiddenSelection,
@@ -117,34 +117,37 @@ export function WorkflowScrollSelectedNode({
   }
   const ids = liveIds.length > 0 ? liveIds : rememberedIds;
 
-  /** Pans to the rendered cards. Returns false when none are measurable yet. */
+  /** Pans to selected cards with a known position. */
   const panToIds = (targetIds: readonly string[]): boolean => {
+    const pane = document.querySelector(".workflow-flow");
+    if (!(pane instanceof HTMLElement)) return false;
+
+    const paneRect = pane.getBoundingClientRect();
+    const viewport = getViewport();
     const boxes = targetIds.flatMap((id) => {
-      const card = document.querySelector(
+      const card = pane.querySelector(
         `[data-workflow-node-id="${CSS.escape(id)}"]`,
       );
-      if (!(card instanceof HTMLElement)) {
-        return [];
-      }
-      const rect = card.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) {
-        return [];
-      }
+      const rect = card?.getBoundingClientRect();
+      if (rect && (rect.width > 0 || rect.height > 0)) return [rect];
+
+      const node = getInternalNode(id);
+      if (!node || node.hidden) return [];
+      const { x, y } = node.internals.positionAbsolute;
+      const width = node.measured.width ?? node.width ?? node.initialWidth ?? 0;
+      const height =
+        node.measured.height ?? node.height ?? node.initialHeight ?? 0;
       return [
         {
-          left: rect.left,
-          top: rect.top,
-          width: rect.width,
-          height: rect.height,
+          left: paneRect.left + viewport.x + x * viewport.zoom,
+          top: paneRect.top + viewport.y + y * viewport.zoom,
+          width: width * viewport.zoom,
+          height: height * viewport.zoom,
         },
       ];
     });
     const target = unionScreenBox(boxes);
-    const pane = document.querySelector(".workflow-flow");
-    if (target === null || !(pane instanceof HTMLElement)) {
-      return false;
-    }
-    const paneRect = pane.getBoundingClientRect();
+    if (target === null) return false;
     const delta = viewportDeltaToCenter(
       {
         left: paneRect.left,
@@ -154,7 +157,6 @@ export function WorkflowScrollSelectedNode({
       },
       target,
     );
-    const viewport = getViewport();
     void setViewport(
       {
         x: viewport.x + delta.x,

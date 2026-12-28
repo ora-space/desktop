@@ -2,10 +2,14 @@
 
 #[path = "discovery_tests.rs"]
 mod discovery_tests;
+#[path = "prompt_policy_tests/load_follower_pause.rs"]
+mod load_follower_pause;
 #[path = "prompt_policy_tests/pending_tool_liveness.rs"]
 mod pending_tool_liveness;
 #[path = "plugin_replacement_tests.rs"]
 mod plugin_replacement_tests;
+#[path = "prompt_policy_tests/prompt_output_overflow.rs"]
+mod prompt_output_overflow;
 #[path = "prompt_policy_tests/restore_replay.rs"]
 mod restore_replay;
 #[path = "skill_catalog_runtime_tests.rs"]
@@ -333,9 +337,19 @@ impl Fixture {
         id: &str,
         title_acquisition: crate::TitleAcquisition,
     ) {
+        let channel = self.supervisor.open_session_channel(id, id).unwrap();
+        self.add_session_with_channel(id, title_acquisition, channel);
+    }
+
+    /// Starts a fixture actor with the provider state left by setup.
+    fn add_session_with_channel(
+        &self,
+        id: &str,
+        title_acquisition: crate::TitleAcquisition,
+        channel: crate::routing::SessionChannel,
+    ) {
         let session = self.seed_session(id);
         let recorder = self.manager.open_recorder(&session).unwrap().recorder;
-        let channel = self.supervisor.open_session_channel(id, id).unwrap();
         self.manager
             .insert_actor(
                 session,

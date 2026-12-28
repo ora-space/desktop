@@ -4,6 +4,8 @@
 
 Marketplace 列出发布在 Git 仓库（"源"）中的插件，负责安装和更新它们，也可以一起安装由多个插件组成的扩展包。源的 checkout 和索引位于 `~/.ora/plugins/sources/` 和 `~/.ora/plugins/cache/registry_index.json`。索引构建归 `ora-plugin-registry`；源配置、同步和安装在 `ora-backend` 中组装。包模型见[插件系统](plugin-system.zh.md)。
 
+插件市场每类预览最多 4 项，可独立展开和收起，也可以从顶部选择类别，只看这一类。搜索覆盖整个市场，清空搜索会恢复原来的分组状态。管理插件默认显示前 6 项。长列表底部可展开全部或收起列表，搜索覆盖所有已安装的插件。
+
 ## 源
 
 一个源由 HTTPS Git URL、分支（默认 `main`）、代理开关、`enabled` 标志和制品获取方式组成。操作：`listMarketplaceSources`、`addMarketplaceSource`、`updateMarketplaceSource`、`deleteMarketplaceSource`。

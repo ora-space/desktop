@@ -19,6 +19,9 @@ use serde::Serialize;
 use std::time::Duration;
 use tauri::ipc::Channel;
 
+mod prompt_delivery;
+use prompt_delivery::{DeliveryError, PromptDelivery};
+
 /// Maximum number of ready events coalesced into one IPC batch frame.
 const MAX_BATCH_EVENTS: usize = 64;
 
@@ -84,11 +87,11 @@ impl<Event: Send + 'static> ContractEventSource<Event> for ora_backend::SessionE
     }
 }
 
-/// Whether forwarding may wait for the WebView to acknowledge events.
+/// How forwarding reacts to credit starvation and an outgoing WebView document.
 #[derive(Clone, Copy)]
 pub(crate) enum EventFlow {
-    Credited,
-    Eager,
+    DocumentCredited,
+    BufferedPrompt,
 }
 
 /// Forwards ordered data, batch, and terminal frames using the producer's flow policy.
@@ -116,23 +119,108 @@ async fn forward_event_source<Event, Source>(
     Source: ContractEventSource<Event>,
 {
     let cancellation = registration.cancellation().clone();
-    let credits = match flow {
-        EventFlow::Credited => Some(registration.credits()),
-        EventFlow::Eager => None,
+    let credits = registration.credits();
+    let (outcome, cleanup) = match flow {
+        EventFlow::DocumentCredited => {
+            let outcome = tokio::select! {
+                biased;
+                // Interrupt both credit starvation and backend reads. The normal cleanup below
+                // joins the cancelled subscription before publishing its receipt.
+                () = registration.document().cancelled() => StreamEnd::Cancelled,
+                outcome = collect_frames(
+                    &mut stream,
+                    &cancellation,
+                    Some(&credits),
+                    &on_event,
+                    /*delivery*/ None,
+                    Some(registration.document()),
+                ) => outcome,
+            };
+            (outcome, stream.cancel_and_wait().await)
+        }
+        EventFlow::BufferedPrompt => {
+            let delivery = PromptDelivery::new(
+                on_event.clone(),
+                credits,
+                cancellation.clone(),
+                registration.document().clone(),
+            );
+            let (produced, delivered) = tokio::join!(
+                async {
+                    let outcome = collect_frames(
+                        &mut stream,
+                        &cancellation,
+                        None,
+                        &on_event,
+                        Some(&delivery),
+                        /*document*/ None,
+                    )
+                    .await;
+                    let cleanup = stream.cancel_and_wait().await;
+                    delivery.finish().await;
+                    (outcome, cleanup)
+                },
+                async {
+                    let result = delivery.drain().await;
+                    if result.is_err() {
+                        cancellation.cancel();
+                    }
+                    delivery.dispose().await;
+                    result
+                },
+            );
+            match delivered {
+                Ok(()) => produced,
+                Err(error) => (error.into(), produced.1),
+            }
+        }
     };
+    let terminal_channel = (!registration.document().is_cancelled()).then_some(on_event);
+    finish_contract_stream(outcome, cleanup, registration, terminal_channel, lifecycle);
+}
+
+/// Batches runtime frames; prompt delivery can queue without stalling the actor on credits.
+async fn collect_frames<Event, Source>(
+    stream: &mut Source,
+    cancellation: &tokio_util::sync::CancellationToken,
+    credits: Option<&std::sync::Arc<tokio::sync::Semaphore>>,
+    on_event: &Channel<serde_json::Value>,
+    delivery: Option<&PromptDelivery>,
+    document: Option<&tokio_util::sync::CancellationToken>,
+) -> StreamEnd
+where
+    Event: Serialize + Send + 'static,
+    Source: ContractEventSource<Event>,
+{
     // An event pulled during greedy drain whose size would exceed `MAX_BATCH_BYTES` stays here
     // with its credit already accounted for, so the next outer iteration sends it immediately.
     let mut deferred: Option<(Event, usize)> = None;
-    let outcome = loop {
+    loop {
         if cancellation.is_cancelled() {
             break StreamEnd::Cancelled;
+        }
+        if delivery.is_some_and(PromptDelivery::is_detached) {
+            drop(deferred.take());
+            // The actor still owns this turn and persists its history. Keep its output queue
+            // moving without serializing or retaining frames for the outgoing document.
+            break loop {
+                tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => break StreamEnd::Cancelled,
+                    event = stream.recv() => match event {
+                        Some(Ok(_)) => {}
+                        Some(Err(error)) => break StreamEnd::Failed(error),
+                        None => break StreamEnd::Finished,
+                    },
+                }
+            };
         }
         let (first_data, mut batch_bytes) = if let Some(item) = deferred.take() {
             item
         } else {
             // Wait for at least one consumer credit before pulling from the backend stream so
             // backpressure propagates naturally into bounded Rust channels and replay workers.
-            let first_permit = if let Some(credits) = &credits {
+            let first_permit = if let Some(credits) = credits {
                 Some(tokio::select! {
                     () = cancellation.cancelled() => break StreamEnd::Cancelled,
                     permit = credits.clone().acquire_owned() => match permit {
@@ -170,7 +258,7 @@ async fn forward_event_source<Event, Source>(
         // staying within both the remaining credit window and the per-frame byte budget.
         let mut terminal = None;
         while batch.len() < MAX_BATCH_EVENTS && batch_bytes < MAX_BATCH_BYTES {
-            let permit = if let Some(credits) = &credits {
+            let permit = if let Some(credits) = credits {
                 let Ok(permit) = credits.clone().try_acquire_owned() else {
                     break;
                 };
@@ -207,21 +295,27 @@ async fn forward_event_source<Event, Source>(
                 }
             }
         }
-        let frame = if batch.len() == 1 {
+        let events = batch.len();
+        let frame = if events == 1 {
             let data = batch.pop().expect("single-item batch");
             serde_json::json!({ "type": "data", "data": data })
         } else {
             serde_json::json!({ "type": "batch", "items": batch })
         };
-        if on_event.send(frame).is_err() {
+        // A hot stream can send multiple ready batches in one poll, so check the page at send time.
+        if let Some(delivery) = delivery {
+            if let Err(error) = delivery.send(frame, events as u32).await {
+                break error.into();
+            }
+        } else if document.is_some_and(|document| document.is_cancelled())
+            || on_event.send(frame).is_err()
+        {
             break StreamEnd::Cancelled;
         }
         if let Some(end) = terminal {
             break end;
         }
-    };
-    let cleanup = stream.cancel_and_wait().await;
-    finish_contract_stream(outcome, cleanup, registration, on_event, lifecycle);
+    }
 }
 
 /// Settles the business outcome and the independent cleanup receipt at the transport boundary.
@@ -229,7 +323,7 @@ fn finish_contract_stream(
     outcome: StreamEnd,
     cleanup: Result<(), BackendError>,
     registration: StreamRegistration,
-    on_event: Channel<serde_json::Value>,
+    on_event: Option<Channel<serde_json::Value>>,
     lifecycle: RequestLifecycle,
 ) {
     let outcome = match (outcome, &cleanup) {
@@ -243,11 +337,15 @@ fn finish_contract_stream(
         StreamEnd::Cancelled => lifecycle.complete_cancellation(),
         StreamEnd::Finished => {
             lifecycle.complete_success();
-            let _ = on_event.send(serde_json::json!({ "type": "end" }));
+            if let Some(on_event) = on_event {
+                let _ = on_event.send(serde_json::json!({ "type": "end" }));
+            }
         }
         StreamEnd::Failed(error) => {
             lifecycle.complete_failure(&error);
-            let _ = on_event.send(serde_json::json!({ "type": "error", "error": error.contract_error(lifecycle.request_id()) }));
+            if let Some(on_event) = on_event {
+                let _ = on_event.send(serde_json::json!({ "type": "error", "error": error.contract_error(lifecycle.request_id()) }));
+            }
         }
     }
     registration.finish(cleanup);
@@ -260,7 +358,17 @@ enum StreamEnd {
     Failed(BackendError),
 }
 
-/// Forwards debounced native workspace changes until the Desktop stream is cancelled.
+impl From<DeliveryError> for StreamEnd {
+    /// Translates private delivery errors into the existing stream lifecycle outcomes.
+    fn from(error: DeliveryError) -> Self {
+        match error {
+            DeliveryError::Closed => Self::Cancelled,
+            DeliveryError::Buffer(error) => Self::Failed(error),
+        }
+    }
+}
+
+/// Forwards debounced native file changes until cancellation or document replacement.
 pub(crate) async fn forward_workspace_watch(
     watcher: ora_fs::WorkspaceWatcher,
     registration: StreamRegistration,
@@ -268,21 +376,24 @@ pub(crate) async fn forward_workspace_watch(
     lifecycle: RequestLifecycle,
 ) {
     let cancellation = registration.cancellation().clone();
-    let watch_cancellation = cancellation.clone();
+    let document = registration.document().clone();
     let terminal_channel = on_event.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let stopped = || cancellation.is_cancelled() || document.is_cancelled();
         // Return the native owner on errors and closed channels too, so every exit awaits close.
         let outcome = (|| {
-            while !watch_cancellation.is_cancelled() {
+            while !stopped() {
                 match watcher.receive_batch(Duration::from_millis(100)) {
                     Ok(Some(changes)) if !changes.is_empty() => {
                         let data = WorkspaceFileEventBatch {
                             changes: changes.into_iter().map(to_contract_change).collect(),
                         };
-                        if on_event
-                            .send(serde_json::json!({ "type": "data", "data": data }))
-                            .is_err()
-                        {
+                        let frame = serde_json::json!({ "type": "data", "data": data });
+                        // A native read may have overlapped navigation.
+                        if stopped() {
+                            break;
+                        }
+                        if on_event.send(frame).is_err() {
                             return Err(WatchStop::ChannelClosed);
                         }
                     }
@@ -310,8 +421,7 @@ pub(crate) async fn forward_workspace_watch(
         }
     };
     let outcome = match result {
-        Ok(Ok(())) if cancellation.is_cancelled() => StreamEnd::Cancelled,
-        Ok(Ok(())) => StreamEnd::Finished,
+        Ok(Ok(())) => StreamEnd::Cancelled,
         Ok(Err(WatchStop::ChannelClosed)) => StreamEnd::Cancelled,
         Ok(Err(WatchStop::Watcher(error))) => {
             StreamEnd::Failed(workspace_file_backend_error(error))
@@ -321,6 +431,7 @@ pub(crate) async fn forward_workspace_watch(
             error,
         )),
     };
+    let terminal_channel = (!registration.document().is_cancelled()).then_some(terminal_channel);
     finish_contract_stream(outcome, cleanup, registration, terminal_channel, lifecycle);
 }
 
@@ -388,7 +499,7 @@ mod tests {
                     registration,
                     disconnected_channel(send_attempts.clone()),
                     RequestLifecycle::start("test_stream", &UuidRequestIdGenerator),
-                    EventFlow::Credited,
+                    EventFlow::DocumentCredited,
                 )
                 .await;
             });
@@ -420,7 +531,7 @@ mod tests {
                     registration,
                     connected_channel(),
                     RequestLifecycle::start("test_stream", &UuidRequestIdGenerator),
-                    EventFlow::Credited,
+                    EventFlow::DocumentCredited,
                 )
                 .await;
             });
@@ -428,6 +539,73 @@ mod tests {
 
         assert_eq!(recorder.outcomes(), vec!["cancelled".to_string()]);
         assert!(registry.register(STREAM_CALL_ID.to_string()).is_ok());
+    }
+
+    /// Navigation releases a real app event subscription even when no new invalidation arrives.
+    #[test]
+    fn reload_cleans_up_an_idle_application_event_subscription() {
+        ora_logging::with_trace_logging(|| {
+            runtime().block_on(async {
+                let registry = StreamRegistry::default();
+                let registration = registry.register("app-event-page".to_owned()).unwrap();
+                let hub = AppEventHub::new();
+                let (sender, mut frames) = tokio::sync::mpsc::unbounded_channel();
+                let channel = Channel::new(move |body| {
+                    sender
+                        .send(body.deserialize::<serde_json::Value>().unwrap())
+                        .unwrap();
+                    Ok(())
+                });
+                let mut task = tokio::spawn(forward_contract_stream(
+                    hub.subscribe(),
+                    registration,
+                    channel,
+                    RequestLifecycle::start("app_events_reload", &UuidRequestIdGenerator),
+                    EventFlow::DocumentCredited,
+                ));
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(2), frames.recv())
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    serde_json::json!({"type":"data", "data":{"type":"ready"}}),
+                );
+                registry.replace_document();
+                let result = tokio::time::timeout(Duration::from_secs(2), &mut task).await;
+                registry.cancel_and_wait("app-event-page").await.unwrap();
+                result
+                    .expect("reload must stop an idle application subscription")
+                    .unwrap();
+                assert!(frames.recv().await.is_none());
+            });
+        });
+    }
+
+    /// A native watch must close on navigation even while no filesystem changes arrive.
+    #[test]
+    fn reload_closes_an_idle_native_watch_and_confirms_cleanup() {
+        ora_logging::with_trace_logging(|| {
+            runtime().block_on(async {
+                let root = tempfile::tempdir().unwrap();
+                let registry = StreamRegistry::default();
+                let registration = registry.register("file-watch-page".to_owned()).unwrap();
+                let watcher = ora_fs::WorkspaceWatcher::start(root.path()).unwrap();
+                let mut task = tokio::spawn(forward_workspace_watch(
+                    watcher,
+                    registration,
+                    connected_channel(),
+                    RequestLifecycle::start("native_watch_reload", &UuidRequestIdGenerator),
+                ));
+                tokio::task::yield_now().await;
+                assert!(!task.is_finished());
+                registry.replace_document();
+                let result = tokio::time::timeout(NATIVE_EVENT_TIMEOUT, &mut task).await;
+                registry.cancel_and_wait("file-watch-page").await.unwrap();
+                result
+                    .expect("reload must close a live native watch")
+                    .unwrap();
+            });
+        });
     }
 
     /// A watch stream whose frontend Channel disconnects completes as cancelled, not success.
@@ -534,7 +712,7 @@ mod tests {
             let request_id = lifecycle.request_id().clone();
             let failure = ora_backend::BackendError::new(ora_backend::ErrorClassification::Conflict, ora_contracts::PublicError::SessionHistoryDegraded(ora_contracts::EmptyErrorParams {}), "history is degraded");
             let cleanup = ora_backend::BackendError::new(ora_backend::ErrorClassification::Internal, ora_contracts::PublicError::AgentRuntimeUnavailable(ora_contracts::EmptyErrorParams {}), "cleanup unconfirmed");
-            super::finish_contract_stream(super::StreamEnd::Failed(failure), Err(cleanup), registration, channel, lifecycle);
+            super::finish_contract_stream(super::StreamEnd::Failed(failure), Err(cleanup), registration, Some(channel), lifecycle);
             assert_eq!(*frames.lock().unwrap(), vec![serde_json::json!({"type":"error", "error":{"code":"session_history_degraded", "params":{}, "requestId":request_id}})]);
             assert_eq!(registry.cancel_and_wait("both-failed").await.unwrap_err().public_error(), &ora_contracts::PublicError::AgentRuntimeUnavailable(ora_contracts::EmptyErrorParams {}));
         })
@@ -545,6 +723,155 @@ mod tests {
     struct TestEventSource<Event> {
         receiver: tokio::sync::mpsc::Receiver<Result<Event, ora_backend::BackendError>>,
         producer: Option<tokio::task::JoinHandle<()>>,
+    }
+
+    /// Models the upstream budget held by a live follower until its owner confirms cleanup.
+    struct BudgetedFollower {
+        source: TestEventSource<u32>,
+        pending: Option<tokio::sync::OwnedSemaphorePermit>,
+    }
+
+    impl Drop for BudgetedFollower {
+        /// Distinguishes confirmed cleanup from an implicit refund when the forwarding task exits.
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                assert!(
+                    self.pending.is_none(),
+                    "follower dropped without cleanup confirmation"
+                );
+            }
+        }
+    }
+
+    impl super::ContractEventSource<u32> for BudgetedFollower {
+        async fn recv(&mut self) -> Option<Result<u32, ora_backend::BackendError>> {
+            self.source.recv().await
+        }
+
+        fn try_recv(&mut self) -> Option<Result<u32, ora_backend::BackendError>> {
+            self.source.try_recv()
+        }
+
+        async fn cancel_and_wait(&mut self) -> Result<(), ora_backend::BackendError> {
+            self.source.cancel_and_wait().await?;
+            drop(self.pending.take());
+            Ok(())
+        }
+    }
+
+    /// Credit starvation cannot retain a stale follower until the turn or new view finishes.
+    #[tokio::test]
+    async fn reload_releases_the_old_follower_budget_while_the_turn_is_running() {
+        let registry = StreamRegistry::default();
+        let old = registry.register("old-view".to_owned()).unwrap();
+        old.credits()
+            .try_acquire_many(crate::stream_registry::INITIAL_STREAM_CREDITS as u32)
+            .unwrap()
+            .forget();
+        let budget = Arc::new(tokio::sync::Semaphore::new(1));
+        let (old_sender, receiver) = tokio::sync::mpsc::channel(1);
+        old_sender.send(Ok(1)).await.unwrap();
+        let old_source = BudgetedFollower {
+            source: TestEventSource {
+                receiver,
+                producer: None,
+            },
+            pending: Some(budget.clone().try_acquire_owned().unwrap()),
+        };
+        let channel = Channel::new(|_| panic!("the old document has no credits"));
+        let old_stream = tokio::spawn(super::forward_event_source(
+            old_source,
+            old,
+            channel,
+            RequestLifecycle::start("old_load", &UuidRequestIdGenerator),
+            EventFlow::DocumentCredited,
+        ));
+        tokio::task::yield_now().await;
+        assert!(!old_stream.is_finished());
+        assert_eq!(budget.available_permits(), 0);
+
+        registry.replace_document();
+        let new = registry.register("new-view".to_owned()).unwrap();
+        assert!(!new.document().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(2), old_stream)
+            .await
+            .expect("navigation must clean up an old zero-credit follower")
+            .unwrap();
+        assert!(old_sender.is_closed());
+        registry.cancel_and_wait("old-view").await.unwrap();
+
+        // The stale upstream sender is still in scope while its replacement reuses the budget.
+        let pending = budget.clone().try_acquire_owned().unwrap();
+        let (new_sender, receiver) = tokio::sync::mpsc::channel(1);
+        let (frames, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let channel = Channel::new(move |body| {
+            frames
+                .send(body.deserialize::<serde_json::Value>().unwrap())
+                .unwrap();
+            Ok(())
+        });
+        let new_stream = tokio::spawn(super::forward_event_source(
+            BudgetedFollower {
+                source: TestEventSource {
+                    receiver,
+                    producer: None,
+                },
+                pending: Some(pending),
+            },
+            new,
+            channel,
+            RequestLifecycle::start("new_load", &UuidRequestIdGenerator),
+            EventFlow::DocumentCredited,
+        ));
+        new_sender.send(Ok(2)).await.unwrap();
+        assert_eq!(
+            observed.recv().await.unwrap(),
+            serde_json::json!({"type": "data", "data": 2})
+        );
+        assert!(!new_stream.is_finished());
+        drop(new_sender);
+        new_stream.await.unwrap();
+        assert_eq!(budget.available_permits(), 1);
+    }
+
+    /// Stops a second ready batch even when the old view still has delivery credits.
+    #[tokio::test]
+    async fn reload_stops_ready_batches_for_old_followers_with_remaining_credits() {
+        let registry = StreamRegistry::default();
+        let registration = registry.register("old-ready-view".to_owned()).unwrap();
+        let (sender, receiver) = tokio::sync::mpsc::channel(super::MAX_BATCH_EVENTS + 1);
+        for index in 0..=super::MAX_BATCH_EVENTS {
+            sender.try_send(Ok(index)).unwrap();
+        }
+        drop(sender);
+        let (observed, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let channel = Channel::new(move |body| {
+            observed
+                .send(body.deserialize::<serde_json::Value>().unwrap())
+                .unwrap();
+            registry.replace_document();
+            Ok(())
+        });
+
+        super::forward_event_source(
+            TestEventSource {
+                receiver,
+                producer: None,
+            },
+            registration,
+            channel,
+            RequestLifecycle::start("old_ready_load", &UuidRequestIdGenerator),
+            EventFlow::DocumentCredited,
+        )
+        .await;
+        assert_eq!(
+            frames.try_recv().unwrap(),
+            serde_json::json!({"type":"batch", "items": (0..super::MAX_BATCH_EVENTS).collect::<Vec<_>>()})
+        );
+        assert!(matches!(
+            frames.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        ));
     }
 
     impl<Event: Send + 'static> super::ContractEventSource<Event> for TestEventSource<Event> {
@@ -563,6 +890,174 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    /// A capacity failure reports its error after the admitted frames, even after a pause.
+    #[test]
+    fn buffered_prompt_drains_before_reporting_capacity_failure() {
+        ora_logging::with_trace_logging(|| {
+            runtime().block_on(async {
+                let registry = StreamRegistry::default();
+                let id = "prompt-capacity";
+                let registration = registry.register(id.to_owned()).unwrap();
+                let credits = registration.credits();
+                credits
+                    .try_acquire_many(crate::stream_registry::INITIAL_STREAM_CREDITS as u32)
+                    .unwrap()
+                    .forget();
+                let (tx, receiver) = tokio::sync::mpsc::channel(2);
+                tx.try_send(Ok("retained".to_owned())).unwrap();
+                tx.try_send(Ok("x".repeat(16 * 1024 * 1024))).unwrap();
+                let stream = TestEventSource {
+                    receiver,
+                    producer: None,
+                };
+                let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+                let channel = Channel::new(move |body| {
+                    send.send(body.deserialize::<serde_json::Value>().unwrap())
+                        .unwrap();
+                    Ok(())
+                });
+                let forwarding = super::forward_event_source(
+                    stream,
+                    registration,
+                    channel,
+                    RequestLifecycle::start("prompt_capacity", &UuidRequestIdGenerator),
+                    EventFlow::BufferedPrompt,
+                );
+                let consumer = async {
+                    // Cleanup proves the producer already hit the buffer failure.
+                    tx.closed().await;
+                    assert!(receive.try_recv().is_err());
+                    registry.grant_credits(id, 1).unwrap();
+                    let retained = receive.recv().await.unwrap();
+                    let terminal = receive.recv().await.unwrap();
+                    assert_eq!(
+                        retained,
+                        serde_json::json!({"type": "data", "data": "retained"})
+                    );
+                    assert_eq!(terminal["type"], "error");
+                    assert_eq!(terminal["error"]["code"], "internal_error");
+                };
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    tokio::join!(forwarding, consumer);
+                })
+                .await
+                .unwrap();
+            });
+        });
+    }
+
+    /// Replacing the document releases the old forwarding path while runtime output keeps moving.
+    #[tokio::test]
+    async fn reloaded_document_keeps_draining_an_active_prompt_without_sending_frames() {
+        let registry = StreamRegistry::default();
+        let registration = registry.register("old".to_owned()).unwrap();
+        registration
+            .credits()
+            .try_acquire_many(crate::stream_registry::INITIAL_STREAM_CREDITS as u32)
+            .unwrap()
+            .forget();
+        let (tx, receiver) = tokio::sync::mpsc::channel(1);
+        tx.send(Ok("retained".to_owned())).await.unwrap();
+        let stream = TestEventSource {
+            receiver,
+            producer: None,
+        };
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+        let channel = Channel::new(move |body| {
+            send.send(body.deserialize::<serde_json::Value>().unwrap())
+                .unwrap();
+            Ok(())
+        });
+        let forwarding = super::forward_event_source(
+            stream,
+            registration,
+            channel,
+            RequestLifecycle::start("prompt_reload", &UuidRequestIdGenerator),
+            EventFlow::BufferedPrompt,
+        );
+        let reload = async {
+            // One slot guarantees the original frame was read before the document is replaced.
+            let next = tx.reserve().await.unwrap();
+            assert!(receive.try_recv().is_err());
+            registry.replace_document();
+            let replacement = registry.register("new".to_owned()).unwrap();
+            assert!(!replacement.document().is_cancelled());
+            let payload = "x".repeat(16 * 1024 * 1024);
+            next.send(Ok(payload));
+            tx.send(Ok("continued after reload".to_owned()))
+                .await
+                .unwrap();
+            // A third send can succeed only after the old owner has consumed the continuation.
+            tx.send(Ok("last update".to_owned())).await.unwrap();
+            drop(tx);
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(forwarding, reload);
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            receive.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        ));
+    }
+
+    /// Detaching releases both the delivery queue and the batcher's separately held event.
+    #[tokio::test]
+    async fn reload_releases_the_deferred_batch_event_before_the_prompt_ends() {
+        #[derive(serde::Serialize)]
+        struct Event {
+            text: String,
+            #[serde(skip)]
+            dropped: Option<tokio::sync::oneshot::Sender<()>>,
+        }
+
+        impl Drop for Event {
+            fn drop(&mut self) {
+                if let Some(dropped) = self.dropped.take() {
+                    let _ = dropped.send(());
+                }
+            }
+        }
+
+        let registry = StreamRegistry::default();
+        let registration = registry.register("deferred".to_owned()).unwrap();
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        let (dropped, released) = tokio::sync::oneshot::channel();
+        for dropped in [None, Some(dropped)] {
+            sender
+                .send(Ok(Event {
+                    text: "x".repeat(super::MAX_BATCH_BYTES * 3 / 4),
+                    dropped,
+                }))
+                .await
+                .unwrap();
+        }
+        let channel = Channel::new(move |_| {
+            // Sending the first frame means the second event is already held by the batcher.
+            registry.replace_document();
+            Ok(())
+        });
+        let stream = TestEventSource {
+            receiver,
+            producer: None,
+        };
+        let forwarding = tokio::spawn(super::forward_event_source(
+            stream,
+            registration,
+            channel,
+            RequestLifecycle::start("deferred_reload", &UuidRequestIdGenerator),
+            EventFlow::BufferedPrompt,
+        ));
+        tokio::time::timeout(Duration::from_secs(2), released)
+            .await
+            .expect("reload did not release the deferred event while the prompt was open")
+            .unwrap();
+        assert!(!forwarding.is_finished());
+        drop(sender);
+        forwarding.await.unwrap();
     }
 
     /// Forwarding must pause strictly at the credit window, resume on grant, and batch ready items.
@@ -623,7 +1118,7 @@ mod tests {
                     registration,
                     channel,
                     RequestLifecycle::start("credit_window", &UuidRequestIdGenerator),
-                    EventFlow::Credited,
+                    EventFlow::DocumentCredited,
                 ));
 
                 // Wait until the initial credit window is exhausted; forwarding must pause cleanly.
@@ -706,7 +1201,7 @@ mod tests {
                     registration,
                     channel,
                     RequestLifecycle::start("zero_credit_cancel", &UuidRequestIdGenerator),
-                    EventFlow::Credited,
+                    EventFlow::DocumentCredited,
                 ));
                 tokio::time::timeout(Duration::from_secs(5), async {
                     while delivered.load(Ordering::SeqCst)
@@ -821,7 +1316,7 @@ mod tests {
                                 format!("stress_{stream_idx}"),
                                 &UuidRequestIdGenerator,
                             ),
-                            EventFlow::Credited,
+                            EventFlow::DocumentCredited,
                         )
                         .await;
 
@@ -907,7 +1402,7 @@ mod tests {
                     registration,
                     channel,
                     RequestLifecycle::start("byte_budget", &UuidRequestIdGenerator),
-                    EventFlow::Credited,
+                    EventFlow::DocumentCredited,
                 )
                 .await;
 

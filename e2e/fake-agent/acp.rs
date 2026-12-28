@@ -293,6 +293,13 @@ impl FakeAcpAgent {
             if Path::new(LOAD_REFUSAL_MARKER).exists() {
                 return Err(AcpError::unknown_session(&session_id));
             }
+            // A provider session restored into a fresh process still reserves its original ID.
+            if let Some(number) = session_id
+                .strip_prefix("fake-session-")
+                .and_then(|number| number.parse::<u64>().ok())
+            {
+                self.next_session_id = self.next_session_id.max(number);
+            }
             let session = self
                 .sessions
                 .entry(session_id)

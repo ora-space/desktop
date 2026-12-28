@@ -1,5 +1,10 @@
+import {
+  useCatalogNavigation,
+  useCatalogScroll,
+} from "./use-catalog-navigation";
+import { Catalog, CatalogSearch } from "./catalog";
 import { usePluginOperationConflict } from "../../state/stores/plugin-operation-store";
-import { useMemo, useRef, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   AvailablePlugin,
@@ -27,7 +32,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  Input,
   toast,
 } from "@ora/ui";
 import {
@@ -35,11 +39,9 @@ import {
   IconDots,
   IconLoader2,
   IconRefresh,
-  IconSearch,
   IconSettingsBolt,
   IconTrash,
   IconUpload,
-  IconX,
 } from "@tabler/icons-react";
 import {
   filterInstalledPlugins,
@@ -116,6 +118,8 @@ export function PluginManager({
   onFilterChange: (filter: InstalledPluginFilter) => void;
 }) {
   const { t } = useTranslation();
+  const [importReport, setImportReport] =
+    useState<WorkflowImportReportInput | null>(null);
   const scan = usePluginScan();
   // Plugin log controls are developer tooling: they only appear once developer mode is on.
   const developerTools = useDeveloperMode().state?.enabled === true;
@@ -127,12 +131,11 @@ export function PluginManager({
   // A located id stays in the box so the user sees why the list is narrowed; the first edit turns
   // it back into an ordinary fuzzy search.
   const searchText = filter.kind === "locate" ? filter.pluginId : filter.text;
-  // The clear button leaves together with the text it cleared, which would drop focus to the body;
-  // the box is where the next search starts, so it takes the focus back.
-  const searchBox = useRef<HTMLInputElement>(null);
+  const navigation = useCatalogNavigation(searchText);
+  const contentRef = useCatalogScroll(searchText);
 
   return (
-    <div className="space-y-5">
+    <div ref={contentRef} className="space-y-5">
       <Breadcrumb>
         <BreadcrumbList>
           <BreadcrumbItem>
@@ -150,52 +153,28 @@ export function PluginManager({
       </Breadcrumb>
 
       <header>
-        <h2 className="text-lg font-semibold">
-          {t("settings.plugins.manageInstalled")}
-        </h2>
+        <div className="flex items-center gap-2">
+          <h2 className="text-lg font-semibold">
+            {t("settings.plugins.manageInstalled")}
+          </h2>
+          <span
+            aria-live="polite"
+            className="rounded-md bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground"
+          >
+            {visible.length}
+          </span>
+        </div>
         <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">
           {t("settings.plugins.manageDescription")}
         </p>
       </header>
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <Badge
-          variant="secondary"
-          className="h-7 shrink-0 gap-1.5 rounded-lg px-2.5 text-sm font-medium"
-        >
-          {t("settings.plugins.installed")}
-          <span className="font-normal text-muted-foreground">
-            {plugins.length}
-          </span>
-        </Badge>
-        <div className="relative min-w-0 flex-1 sm:max-w-xs sm:ml-auto">
-          <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            ref={searchBox}
-            value={searchText}
-            onChange={(event) =>
-              onFilterChange({ kind: "search", text: event.target.value })
-            }
-            placeholder={t("settings.plugins.search")}
-            aria-label={t("settings.plugins.search")}
-            className="px-8"
-          />
-          {searchText !== "" && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="absolute right-1 top-1/2 -translate-y-1/2"
-              aria-label={t("settings.plugins.clearSearch")}
-              onClick={() => {
-                onFilterChange({ kind: "search", text: "" });
-                searchBox.current?.focus();
-              }}
-            >
-              <IconX />
-            </Button>
-          )}
-        </div>
+      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover py-2 sm:pr-4">
+        <CatalogSearch
+          label={t("settings.plugins.search")}
+          value={searchText}
+          onChange={(text) => onFilterChange({ kind: "search", text })}
+        />
         <Button
           variant="outline"
           size="sm"
@@ -235,45 +214,72 @@ export function PluginManager({
             : t("settings.plugins.empty")}
         </p>
       ) : (
-        <div className="divide-y divide-border border-y border-border">
-          {visible.map((plugin) => (
-            <InstalledPluginRow
-              key={plugin.id}
-              plugin={plugin}
-              onConfigure={onConfigure}
-              onResolveDependency={onResolveDependency}
-              available={availableById?.get(plugin.id)}
-              packTitles={packsProviding(plugin.id, packs).map((pack) =>
-                packTitle(pack.packId, availableById),
-              )}
-              developerTools={developerTools}
-            />
-          ))}
-        </div>
+        <Catalog
+          hideHeader
+          navigation={navigation()}
+          label={t("settings.plugins.installed")}
+          items={visible}
+        >
+          {(rows) => (
+            <div className="divide-y divide-border border-y border-border">
+              {rows.map((plugin) => (
+                <InstalledPluginRow
+                  key={plugin.id}
+                  plugin={plugin}
+                  onConfigure={onConfigure}
+                  onReport={setImportReport}
+                  available={availableById?.get(plugin.id)}
+                  packs={packs}
+                  availableById={availableById}
+                  developerTools={developerTools}
+                />
+              ))}
+            </div>
+          )}
+        </Catalog>
+      )}
+      {importReport !== null && (
+        // The manager borrows the same report the local import uses, so a user reads one set of
+        // per-document outcomes whichever entry point delivered them.
+        <WorkflowImportReportDialog
+          input={importReport}
+          onClose={() => setImportReport(null)}
+          onResolve={
+            onResolveDependency === undefined
+              ? undefined
+              : (dependency, fix) => {
+                  setImportReport(null);
+                  onResolveDependency(dependency, fix);
+                }
+          }
+        />
       )}
     </div>
   );
 }
 
-function InstalledPluginRow({
+const InstalledPluginRow = memo(function InstalledPluginRow({
   plugin,
   onConfigure,
-  onResolveDependency,
+  onReport,
   available,
-  packTitles,
+  packs,
+  availableById,
   developerTools,
 }: {
   plugin: InstalledPlugin;
   onConfigure: (plugin: Pick<InstalledPlugin, "id" | "displayName">) => void;
-  onResolveDependency:
-    | ((dependency: WorkflowDependency, fix: WorkflowDependencyFix) => void)
-    | undefined;
+  onReport: (report: WorkflowImportReportInput) => void;
   available: AvailablePlugin | undefined;
   /** Titles of the packs that brought this plugin in. */
-  packTitles: string[];
+  packs: readonly PackInstallationStatus[];
+  availableById?: ReadonlyMap<string, AvailablePlugin>;
   developerTools: boolean;
 }) {
   const { t } = useTranslation();
+  const packTitles = packsProviding(plugin.id, packs).map((pack) =>
+    packTitle(pack.packId, availableById),
+  );
   const showContractError = useContractErrorToast();
   const update = useUpdatePlugin(plugin.id);
   const mutations = usePluginMutations(
@@ -281,7 +287,9 @@ function InstalledPluginRow({
     plugin.kind === "agent" ? plugin.id : undefined,
   );
   const isHook = plugin.kind === "hook";
-  const initialize = useInitializeHook(plugin.id);
+  const initialize = useInitializeHook(plugin.id, (cause) =>
+    showContractError(cause, t("settings.plugins.hook.initializeFailed")),
+  );
   const retryImport = useRetryWorkflowImport(plugin.id);
   const reports = useHookLifecycleReports(isHook);
   // Only an `init` result answers "is this Hook initialized": a `deinit` result belongs to a
@@ -300,8 +308,7 @@ function InstalledPluginRow({
   const [uninstallOpen, setUninstallOpen] = useState(false);
   const [deleteData, setDeleteData] = useState(true);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [importReport, setImportReport] =
-    useState<WorkflowImportReportInput | null>(null);
+
   const uninstallImpact = useWorkflowUninstallImpact(
     [plugin.id],
     uninstallOpen &&
@@ -336,13 +343,10 @@ function InstalledPluginRow({
       response.workflows,
       "update",
     );
-    if (report !== null) setImportReport(report);
+    if (report !== null) onReport(report);
   };
   const failUninstall = (cause: unknown) => {
     showContractError(cause, t("settings.plugins.uninstallFailed"));
-  };
-  const failInitialize = (cause: unknown) => {
-    showContractError(cause, t("settings.plugins.hook.initializeFailed"));
   };
   const failRetryImport = (cause: unknown) => {
     showContractError(cause, t("settings.plugins.retryWorkflowImportFailed"));
@@ -376,7 +380,7 @@ function InstalledPluginRow({
       response.workflows,
       "retry",
     );
-    if (report !== null) setImportReport(report);
+    if (report !== null) onReport(report);
   };
   /**
    * Runs the update the user just authorized.
@@ -389,19 +393,22 @@ function InstalledPluginRow({
       setConfirmOpen(true);
       return;
     }
-    update.mutate({}, { onError: failUpdate, onSuccess: succeedUpdate });
+    void update.mutateAsync({}).then(succeedUpdate, failUpdate);
   };
   const confirmUpdate = () => {
     setConfirmOpen(false);
-    update.mutate(
-      { hookExecutionAcknowledged: true },
-      { onError: failUpdate, onSuccess: succeedUpdate },
-    );
+    void update
+      .mutateAsync({ hookExecutionAcknowledged: true })
+      .then(succeedUpdate, failUpdate);
   };
 
   return (
     <>
-      <div className="flex items-center gap-3 py-3">
+      <div
+        data-catalog-item
+        tabIndex={-1}
+        className="flex items-center gap-3 py-3"
+      >
         <PluginLogo logo={plugin.logo} />
         <span className="min-w-0 flex-1">
           <OverflowText
@@ -495,9 +502,7 @@ function InstalledPluginRow({
                   variant="ghost"
                   size="sm"
                   disabled={busy}
-                  onClick={() =>
-                    initialize.mutate(undefined, { onError: failInitialize })
-                  }
+                  onClick={() => initialize.mutate()}
                 >
                   {initialize.isPending ? (
                     <IconLoader2 className="animate-spin" />
@@ -546,10 +551,9 @@ function InstalledPluginRow({
                 size="sm"
                 disabled={busy}
                 onClick={() =>
-                  retryImport.mutate(undefined, {
-                    onError: failRetryImport,
-                    onSuccess: succeedRetryImport,
-                  })
+                  void retryImport
+                    .mutateAsync()
+                    .then(succeedRetryImport, failRetryImport)
                 }
               >
                 {retryImport.isPending ? (
@@ -712,22 +716,6 @@ function InstalledPluginRow({
           busy={busy}
         />
       )}
-      {importReport !== null && (
-        // The manager borrows the same report the local import uses, so a user reads one set of
-        // per-document outcomes whichever entry point delivered them.
-        <WorkflowImportReportDialog
-          input={importReport}
-          onClose={() => setImportReport(null)}
-          onResolve={
-            onResolveDependency === undefined
-              ? undefined
-              : (dependency, fix) => {
-                  setImportReport(null);
-                  onResolveDependency(dependency, fix);
-                }
-          }
-        />
-      )}
     </>
   );
-}
+});

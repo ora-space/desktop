@@ -157,7 +157,13 @@ fn insert_command(
 /// Emits the registry consumed by both Tauri's build script and runtime invoke handler.
 fn render_commands(catalog: &DesktopCatalog<'_>) -> String {
     let mut source = format!("{GENERATED_FILE_HEADER}desktop_command_registry! {{\n");
-    for (handler, _) in catalog.commands.values() {
+    if let Some((handler, _)) = catalog.commands.get("stream_contract") {
+        source.push_str(&format!("    @stream\n    {handler},\n"));
+    }
+    for (command, (handler, _)) in &catalog.commands {
+        if *command == "stream_contract" {
+            continue;
+        }
         source.push_str(&format!("    {handler},\n"));
     }
     source.push_str("}\n");

@@ -12,14 +12,19 @@ and `end` frames over a Tauri Channel. High-throughput bursts coalesce ready eve
 frames (up to 64 events and 256 KiB per IPC message; oversized single events travel solo) without
 adding latency to low-rate streams.
 
-`loadSession` and `watchAppEvents` use a per-stream credit window of 512 events. Forwarding
-pauses at zero credits, and the frontend replenishes credits via `ack_contract_stream` as it
-consumes events. If an acknowledgement fails, the frontend surfaces the failure after draining
-the received frames. `promptSession` continues forwarding during a WebView pause because filling
-the prompt actor's output queue cancels the active turn. The frontend's transport queue still
-has a safety limit. Native project and workspace watchers forward debounced file changes.
-Cancelling a paused stream wakes forwarding immediately. A private call id lets an
-`AbortSignal` cancel exactly that stream, while a separate request id correlates its logs.
+`loadSession`, `watchAppEvents`, and `promptSession` start with 512 events of delivery credit.
+The frontend replenishes credit via `ack_contract_stream` as it consumes events. If an
+acknowledgement fails, the frontend drains received frames and reports the failure.
+
+While the WebView is paused, `promptSession` can continue draining the actor into an
+in-memory FIFO. Delivery stays ordered and credit-gated. Queued frames consume their
+actual byte charge, up to 16 MiB per stream and 64 MiB per process. Delivery returns the
+frame's budget. On exhaustion the active source is cleaned up and the error follows the
+frames already retained. Explicit cancellation discards unread frames before acknowledging
+cleanup.
+
+Native project and workspace watchers forward debounced file changes. A private call id lets
+an `AbortSignal` cancel exactly that stream, while a separate request id correlates its logs.
 
 The stream registry (`apps/desktop/src-tauri/src/stream_registry.rs`) claims the call id before
 domain startup and keeps it until the owning registration is dropped; cancellation signals the

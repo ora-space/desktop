@@ -174,42 +174,23 @@ fn a_closed_control_queue_fails_as_agent_unavailable() {
     });
 }
 
-/// Case 9: an owner that no longer takes the turn's events is the host ending the session, so
-/// the turn is attributed to the session end rather than left without attribution.
+/// Case 9: an owner releasing its stream ends the turn on the host's behalf.
 #[test]
-fn an_owner_that_stops_taking_events_ends_the_turn_as_session_end() {
+fn an_owner_that_releases_its_stream_ends_the_turn_as_session_end() {
     run_case(async {
         let mut fixture = Fixture::new().await;
-        let (stream, _) = started(&mut fixture, "unread").await;
-        let update = || {
-            crate::routing::SessionEvent::update(SessionNotification::new(
-                "unread",
-                SessionUpdate::AgentMessageChunk(
-                    agent_client_protocol_schema::v1::ContentChunk::new(ContentBlock::Text(
-                        TextContent::new("output nobody reads"),
-                    )),
-                ),
-            ))
-        };
-        // Fill the owner's queue in batches the actor can forward, without reading any of it.
-        for _ in 0..3 {
-            for _ in 0..128 {
-                fixture.supervisor.routes.route_event(update()).unwrap();
-            }
-            for _ in 0..16 {
-                tokio::task::yield_now().await;
-            }
-        }
+        let (mut stream, _) = started(&mut fixture, "released").await;
+        stream.cancel_and_wait().await.unwrap();
         assert_eq!(fixture.next_frame().await["method"], "session/cancel");
         assert_eq!(
-            recorded_turn_end(&fixture, "unread"),
+            recorded_turn_end(&fixture, "released"),
             HistoryRecord::TurnEnded {
                 stop_reason: StopReason::Cancelled,
                 ended_by: Some(TurnEndedBy::SessionEnd),
                 failure: None,
             }
         );
-        drop(stream);
+        assert_eq!(stream.end_cause(), Some(PromptEndCause::StreamDropped));
         fixture.shutdown().await;
     });
 }

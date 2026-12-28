@@ -37,8 +37,11 @@ for await (const input of decodeFrames(Deno.stdin.readable)) {
   } else if (request.method === "session/new") {
     await acp({ id: request.id, result: { sessionId: "prompt-fixture" } });
   } else if (request.method === "session/prompt") {
-    const hold = JSON.stringify(params.prompt).includes("hold for cancel");
-    for (let index = 0; index < (hold ? 1 : 1024); index += 1) {
+    const prompt = JSON.stringify(params.prompt);
+    const slow = prompt.includes("slow consumer");
+    const hold = prompt.includes("hold");
+    const updates = slow ? 5000 : hold ? 1 : 1024;
+    for (let index = 0; index < updates; index += 1) {
       await acp({
         method: "session/update",
         params: {
@@ -49,6 +52,10 @@ for await (const input of decodeFrames(Deno.stdin.readable)) {
           },
         },
       });
+      // Pace the ACP input burst while the test keeps WebView acknowledgements paused.
+      if ((index + 1) % 32 === 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      }
     }
     if (hold) held = request.id;
     else await acp({ id: request.id, result: { stopReason: "end_turn" } });

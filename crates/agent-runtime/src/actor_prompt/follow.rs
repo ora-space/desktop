@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Whether the owner stopped receiving or its bounded queue could not accept the update.
+pub(super) enum OwnerDeliveryError {
+    Closed,
+    Full,
+}
+
 /// Publish the live view only after the unmodified provider update has been recorded.
 /// A disconnected owner ends the turn, even if other views are still following.
 pub(super) fn forward_update(
@@ -10,21 +16,62 @@ pub(super) fn forward_update(
     events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     mut update: SessionUpdate,
     tool_timing: Option<ora_contracts::ToolCallTiming>,
-) -> bool {
+) -> Result<(), OwnerDeliveryError> {
     if let SessionUpdate::ConfigOptionUpdate(config) = &mut update {
         config.config_options = channel.view_options(&config.config_options);
     }
     followers.send_update(&update, tool_timing.clone());
+    send_owner_update(events, update, tool_timing)
+}
+
+/// Preserves the difference between a stalled owner and one that released its stream.
+pub(super) fn send_owner_update(
+    events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
+    update: SessionUpdate,
+    tool_timing: Option<ora_contracts::ToolCallTiming>,
+) -> Result<(), OwnerDeliveryError> {
     events
         .try_send(Ok(PromptSessionEvent::SessionUpdate {
             update,
             tool_timing,
             seq: None,
         }))
-        .is_ok()
+        .map_err(|error| match error {
+            mpsc::error::TrySendError::Closed(_) => OwnerDeliveryError::Closed,
+            mpsc::error::TrySendError::Full(_) => OwnerDeliveryError::Full,
+        })
 }
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
+    /// Ends a running prompt after the owner closed its stream or its output queue filled.
+    pub(super) async fn finish_owner_delivery_failure(
+        &mut self,
+        mut channel: SessionChannel,
+        stop: crate::turn_cancel::PromptStop<'_>,
+        delivery: OwnerDeliveryError,
+    ) {
+        self.accept_changes_on(&mut channel);
+        match delivery {
+            OwnerDeliveryError::Full => {
+                self.fail_overflowed_prompt(channel, stop, "prompt output queue overflowed")
+                    .await;
+            }
+            OwnerDeliveryError::Closed => {
+                stop.end_report.record(PromptEndCause::StreamDropped);
+                self.end_timed_turn_with(
+                    StopReason::Cancelled,
+                    stop.tool_timings,
+                    Some(TurnEndedBy::SessionEnd),
+                    None,
+                    false,
+                );
+                stop.followers.finish(StopReason::Cancelled);
+                self.cancel(stop.client, stop.permissions).await;
+                self.isolate_channel(channel).await;
+            }
+        }
+    }
+
     /// Extends the running prompt to one more view of its session.
     ///
     /// The durable cutoff, the in-progress pending records, and the live follower registration are

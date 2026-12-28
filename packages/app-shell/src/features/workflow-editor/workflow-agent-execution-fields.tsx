@@ -175,9 +175,10 @@ export function AgentExecutionFields({
             render={
               <Button
                 id="workflow-agent-model"
+                title={selectedModelName}
                 type="button"
                 variant="outline"
-                className="h-9 w-full min-w-0 shrink justify-between overflow-hidden px-3 font-normal"
+                className="h-auto min-h-9 w-full min-w-0 shrink justify-between overflow-hidden px-3 py-2 font-normal"
                 disabled={
                   !allowAgentRestriction &&
                   (needsChoice ||
@@ -201,7 +202,9 @@ export function AgentExecutionFields({
                   fallback={IconRobot}
                   className="size-3.5 shrink-0 object-contain"
                 />
-                <span className="min-w-0 truncate">{selectedModelName}</span>
+                <span className="min-w-0 whitespace-normal break-words">
+                  {selectedModelName}
+                </span>
               </span>
               {selectedCliLoading ? (
                 <IconLoader2
@@ -352,7 +355,11 @@ export function AgentExecutionFields({
                 })
               }
             />
-            {t("settings.workflow.onlyAgent")}
+            {preview && preview.agentCli !== config.executor.agentCli
+              ? t("settings.workflow.onlyOriginalAgent", {
+                  agent: agentLabel(offeredAgents, config.executor.agentCli),
+                })
+              : t("settings.workflow.onlyAgent")}
           </label>
         )}
       </InspectorField>

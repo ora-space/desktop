@@ -1,4 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCatalogNavigation,
+  useCatalogScroll,
+} from "./use-catalog-navigation";
+import { Catalog, CatalogSearch } from "./catalog";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   type Agent,
@@ -50,7 +62,6 @@ import {
   IconPlus,
   IconRefresh,
   IconRobot,
-  IconSearch,
   IconSparkles,
   IconTrash,
   IconUpload,
@@ -100,7 +111,7 @@ interface AtomManagerConfig {
     name: string,
     description: string,
     content: string,
-  ) => Promise<void>;
+  ) => Promise<AtomRecord>;
   onUpdate: (
     item: AtomRecord,
     name: string,
@@ -165,9 +176,7 @@ export function RolesSettings() {
           </Button>
         }
         onCreate={(name, description, content) =>
-          createAgent
-            .mutateAsync({ name, description, content })
-            .then(() => undefined)
+          createAgent.mutateAsync({ name, description, content })
         }
         onUpdate={(item, name, description, content) =>
           updateAgent
@@ -377,9 +386,7 @@ export function SkillsSettings({
           if ("availability" in item) setRecoverTarget(item);
         }}
         onCreate={(name, description, content) =>
-          createSkill
-            .mutateAsync({ name, description, content })
-            .then(() => undefined)
+          createSkill.mutateAsync({ name, description, content })
         }
         onUpdate={(item, name, description, content) =>
           updateSkill
@@ -542,28 +549,20 @@ function DeletePluginSkillsDialog({
  * The list-and-editor surface shared by both panes. While creating or editing, the toolbar and
  * list are replaced entirely by {@link AtomEditor}; leaving the editor brings the list back.
  */
-function AtomManager({
-  tPrefix,
-  icon,
-  loadContent,
-  items,
-  loading,
-  error,
-  onCreate,
-  onUpdate,
-  onDelete,
-  extraAction,
-  notice,
-  isItemUnavailable,
-  isItemReadOnly,
-
-  getItemSource,
-  getItemActions,
-  onActivateUnavailable,
-  isItemUnknown,
-  onRetryUnknown,
-  presentation = "list",
-}: AtomManagerConfig) {
+function AtomManager(config: AtomManagerConfig) {
+  const {
+    tPrefix,
+    loadContent,
+    items,
+    loading,
+    error,
+    onCreate,
+    onUpdate,
+    onDelete,
+    extraAction,
+    notice,
+    presentation = "list",
+  } = config;
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   // `null` = list view; `{ item: null }` = creating; `{ item }` = editing that record.
@@ -573,20 +572,31 @@ function AtomManager({
   const [deleteTarget, setDeleteTarget] = useState<AtomRecord | null>(null);
 
   const needle = query.trim().toLowerCase();
-  const visibleItems = useMemo(
-    () =>
-      items.filter(
-        (item) =>
-          !needle ||
-          item.name.toLowerCase().includes(needle) ||
-          item.description.toLowerCase().includes(needle),
-      ),
-    [needle, items],
-  );
+  const navigation = useCatalogNavigation(needle);
+  const [createdId, setCreatedId] = useState<string>();
+  const contentRef = useCatalogScroll(needle, createdId);
+  const visibleItems = useMemo(() => {
+    const filtered = items.filter(
+      (item) =>
+        !needle ||
+        item.name.toLowerCase().includes(needle) ||
+        item.description.toLowerCase().includes(needle),
+    );
+    // Keep a newly saved item in view even when the refreshed catalog sorts it last.
+    const index = createdId
+      ? filtered.findIndex((item) => item.id === createdId)
+      : -1;
+    if (index > 0) filtered.unshift(...filtered.splice(index, 1));
+    return filtered;
+  }, [needle, items, createdId]);
 
   const save = async (name: string, description: string, content: string) => {
     if (editing?.item) await onUpdate(editing.item, name, description, content);
-    else await onCreate(name, description, content);
+    else {
+      const created = await onCreate(name, description, content);
+      setCreatedId(created.id);
+      setQuery("");
+    }
     setEditing(null);
   };
 
@@ -608,21 +618,31 @@ function AtomManager({
   }
 
   return (
-    <div className="space-y-5">
-      <SettingsHeading title={t(`${tPrefix}.title`)} />
+    <div ref={contentRef} className="space-y-3">
+      <div className="flex items-center gap-2">
+        <SettingsHeading title={t(`${tPrefix}.title`)} />
+        {!loading && !error && (
+          <span
+            aria-live="polite"
+            className="rounded-md bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground"
+          >
+            {visibleItems.length}
+          </span>
+        )}
+      </div>
 
       {notice}
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <div className="relative min-w-0 flex-1">
-          <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t(`${tPrefix}.search`)}
-            className="pl-8"
-          />
-        </div>
+      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover py-2 sm:pr-4">
+        <CatalogSearch
+          wide
+          label={t(`${tPrefix}.search`)}
+          value={query}
+          onChange={(text) => {
+            setCreatedId(undefined);
+            setQuery(text);
+          }}
+        />
         <div className="flex shrink-0 gap-2">
           {extraAction}
           <Button
@@ -636,195 +656,73 @@ function AtomManager({
         </div>
       </div>
 
-      <div
-        className={cn(
-          presentation === "list" &&
-            "overflow-hidden rounded-lg border border-border",
-        )}
+      <Catalog
+        hideHeader
+        navigation={navigation()}
+        items={visibleItems}
+        label={t(`${tPrefix}.sectionLabel`)}
       >
-        <div
-          className={cn(
-            "flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-muted-foreground",
-            presentation === "list"
-              ? "border-b border-border bg-muted/40 px-3 py-2"
-              : "px-1 py-1",
-          )}
-        >
-          <span>{t(`${tPrefix}.sectionLabel`)}</span>
-          <span className="tabular-nums">{items.length}</span>
-        </div>
-        <div
-          role="list"
-          aria-label={t(`${tPrefix}.sectionLabel`)}
-          className={cn(
-            presentation === "grid" && "mt-2 grid gap-3 md:grid-cols-2",
-          )}
-        >
-          {loading && (
-            <p
-              className={cn(
-                "px-4 py-10 text-center text-sm text-muted-foreground",
-                presentation === "grid" &&
-                  "rounded-lg border border-border md:col-span-2",
-              )}
-            >
-              {t(`${tPrefix}.loading`)}
-            </p>
-          )}
-          {!loading && error && (
-            <p
-              className={cn(
-                "px-4 py-10 text-center text-sm text-muted-foreground",
-                presentation === "grid" &&
-                  "rounded-lg border border-border md:col-span-2",
-              )}
-            >
-              {t(`${tPrefix}.loadError`)}
-            </p>
-          )}
-          {!loading && !error && visibleItems.length === 0 && (
-            <p
-              className={cn(
-                "px-4 py-10 text-center text-sm text-muted-foreground",
-                presentation === "grid" &&
-                  "rounded-lg border border-border md:col-span-2",
-              )}
-            >
-              {t(`${tPrefix}.empty`)}
-            </p>
-          )}
-          {!loading &&
-            !error &&
-            visibleItems.map((item) => {
-              const Icon = icon;
-              const unavailable = isItemUnavailable?.(item) === true;
-              const unknown = isItemUnknown?.(item) === true;
-              const readOnly = isItemReadOnly?.(item) === true;
-
-              const itemSource = getItemSource?.(item);
-              return (
-                <div
+        {(visible) => (
+          <div
+            role="list"
+            aria-label={t(`${tPrefix}.sectionLabel`)}
+            className={cn(
+              presentation === "list" &&
+                "overflow-hidden rounded-lg border border-border",
+              presentation === "grid" &&
+                "grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-3",
+            )}
+          >
+            {loading && (
+              <p
+                className={cn(
+                  "px-4 py-10 text-center text-sm text-muted-foreground",
+                  presentation === "grid" &&
+                    "col-span-full rounded-lg border border-border",
+                )}
+              >
+                {t(`${tPrefix}.loading`)}
+              </p>
+            )}
+            {!loading && error && (
+              <p
+                className={cn(
+                  "px-4 py-10 text-center text-sm text-muted-foreground",
+                  presentation === "grid" &&
+                    "col-span-full rounded-lg border border-border",
+                )}
+              >
+                {t(`${tPrefix}.loadError`)}
+              </p>
+            )}
+            {!loading && !error && visibleItems.length === 0 && (
+              <p
+                className={cn(
+                  "px-4 py-10 text-center text-sm text-muted-foreground",
+                  presentation === "grid" &&
+                    "col-span-full rounded-lg border border-border",
+                )}
+              >
+                {needle
+                  ? t("settings.catalog.noResults")
+                  : t(`${tPrefix}.empty`)}
+              </p>
+            )}
+            {!loading &&
+              !error &&
+              visible.map((item) => (
+                <AtomRow
                   key={item.id}
-                  role="listitem"
-                  className={cn(
-                    "grid grid-cols-[minmax(0,1fr)_auto] gap-3 px-3 py-2 hover:bg-muted/30",
-                    presentation === "list"
-                      ? "min-h-16 items-center border-b border-border last:border-b-0"
-                      : "min-h-28 items-start rounded-lg border bg-background p-3",
-                    unavailable || unknown
-                      ? "cursor-pointer border-amber-300/80 dark:border-amber-700/80"
-                      : "border-border",
-                  )}
-                  onClick={() => unavailable && onActivateUnavailable?.(item)}
-                >
-                  <div className="flex min-w-0 items-start gap-3">
-                    <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40 text-muted-foreground">
-                      <Icon className="size-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <OverflowText
-                          text={item.name}
-                          className="text-sm font-medium"
-                        />
-                        {unavailable && (
-                          <Badge
-                            variant="outline"
-                            className="border-amber-300 text-amber-800 dark:border-amber-700 dark:text-amber-300"
-                          >
-                            {t(`${tPrefix}.unavailable`)}
-                          </Badge>
-                        )}
-                        {unknown && (
-                          <Badge
-                            variant="outline"
-                            className="border-amber-300 text-amber-800 dark:border-amber-700 dark:text-amber-300"
-                          >
-                            {t(`${tPrefix}.unknown`)}
-                          </Badge>
-                        )}
-                      </div>
-                      {itemSource !== undefined && (
-                        <div className="mt-1 flex min-w-0">{itemSource}</div>
-                      )}
-                      <p
-                        className={cn(
-                          "mt-0.5 text-xs leading-5 text-muted-foreground",
-                          presentation === "grid"
-                            ? "line-clamp-3"
-                            : "line-clamp-2",
-                        )}
-                      >
-                        {item.description}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-start justify-end gap-1">
-                    {unavailable && !unknown && (
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        className="text-muted-foreground"
-                        aria-label={t(`${tPrefix}.unavailableAction`)}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onActivateUnavailable?.(item);
-                        }}
-                      >
-                        <IconAlertTriangle />
-                      </Button>
-                    )}
-                    {getItemActions?.(item)}
-                    {unknown && (
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        className="text-muted-foreground"
-                        aria-label={t(`${tPrefix}.unknownAction`)}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onRetryUnknown?.(item);
-                        }}
-                      >
-                        <IconRefresh />
-                      </Button>
-                    )}
-                    {!readOnly && (
-                      <>
-                        {!unknown && !unavailable && (
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            className="text-muted-foreground"
-                            aria-label={t("common.edit")}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              setEditing({ item });
-                            }}
-                          >
-                            <IconPencil />
-                          </Button>
-                        )}
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                          aria-label={t("common.delete")}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setDeleteTarget(item);
-                          }}
-                        >
-                          <IconTrash />
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-        </div>
-      </div>
+                  item={item}
+                  config={config}
+                  createdId={createdId}
+                  setEditing={setEditing}
+                  setDeleteTarget={setDeleteTarget}
+                />
+              ))}
+          </div>
+        )}
+      </Catalog>
 
       <DeleteAtomDialog
         tPrefix={tPrefix}
@@ -836,6 +734,169 @@ function AtomManager({
     </div>
   );
 }
+
+// Extending the visible range should mount only the new rows and their tooltips.
+const AtomRow = memo(function AtomRow({
+  item,
+  config,
+  createdId,
+  setEditing,
+  setDeleteTarget,
+}: {
+  item: AtomRecord;
+  config: AtomManagerConfig;
+  createdId: string | undefined;
+  setEditing: (editing: { item: AtomRecord }) => void;
+  setDeleteTarget: (item: AtomRecord) => void;
+}) {
+  const { t } = useTranslation();
+  const {
+    tPrefix,
+    icon,
+    isItemUnavailable,
+    isItemReadOnly,
+    getItemSource,
+    getItemActions,
+    onActivateUnavailable,
+    isItemUnknown,
+    onRetryUnknown,
+    presentation = "list",
+  } = config;
+
+  const Icon = icon;
+  const unavailable = isItemUnavailable?.(item) === true;
+  const unknown = isItemUnknown?.(item) === true;
+  const readOnly = isItemReadOnly?.(item) === true;
+
+  const itemSource = getItemSource?.(item);
+  return (
+    <div
+      role="listitem"
+      data-catalog-item
+      tabIndex={-1}
+      className={cn(
+        "group/atom grid grid-cols-[minmax(0,1fr)_auto] gap-2 px-3 py-2 transition-colors hover:bg-muted/40 focus-within:bg-muted/40",
+        presentation === "list"
+          ? "min-h-16 items-center border-b border-border last:border-b-0"
+          : "items-start rounded-xl border bg-background p-3 hover:border-foreground/20",
+        unavailable || unknown
+          ? "cursor-pointer border-amber-300/80 dark:border-amber-700/80"
+          : "border-border",
+      )}
+      onClick={() => unavailable && onActivateUnavailable?.(item)}
+    >
+      <div className="flex min-w-0 items-start gap-3">
+        <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40 text-muted-foreground">
+          <Icon className="size-4" />
+        </div>
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-2">
+            <OverflowText text={item.name} className="text-sm font-medium" />
+            {createdId === item.id && (
+              <Badge variant="secondary">{t("settings.catalog.created")}</Badge>
+            )}
+            {unavailable && (
+              <Badge
+                variant="outline"
+                className="border-amber-300 text-amber-800 dark:border-amber-700 dark:text-amber-300"
+              >
+                {t(`${tPrefix}.unavailable`)}
+              </Badge>
+            )}
+            {unknown && (
+              <Badge
+                variant="outline"
+                className="border-amber-300 text-amber-800 dark:border-amber-700 dark:text-amber-300"
+              >
+                {t(`${tPrefix}.unknown`)}
+              </Badge>
+            )}
+          </div>
+          {itemSource !== undefined && (
+            <div className="mt-1 flex min-w-0">{itemSource}</div>
+          )}
+          <p
+            className={cn(
+              "mt-0.5 text-xs leading-5 text-muted-foreground",
+              presentation === "grid" ? "line-clamp-3" : "line-clamp-2",
+            )}
+          >
+            {item.description}
+          </p>
+        </div>
+      </div>
+      <div
+        className={cn(
+          "flex items-start justify-end gap-1 transition-opacity",
+          !unavailable &&
+            !unknown &&
+            !readOnly &&
+            "opacity-70 group-hover/atom:opacity-100 group-focus-within/atom:opacity-100",
+        )}
+      >
+        {unavailable && !unknown && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground"
+            aria-label={t(`${tPrefix}.unavailableAction`)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onActivateUnavailable?.(item);
+            }}
+          >
+            <IconAlertTriangle />
+          </Button>
+        )}
+        {getItemActions?.(item)}
+        {unknown && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground"
+            aria-label={t(`${tPrefix}.unknownAction`)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onRetryUnknown?.(item);
+            }}
+          >
+            <IconRefresh />
+          </Button>
+        )}
+        {!readOnly && (
+          <>
+            {!unknown && !unavailable && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground"
+                aria-label={t("common.edit")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setEditing({ item });
+                }}
+              >
+                <IconPencil />
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:text-destructive"
+              aria-label={t("common.delete")}
+              onClick={(event) => {
+                event.stopPropagation();
+                setDeleteTarget(item);
+              }}
+            >
+              <IconTrash />
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+});
 
 /** Borderless field styling so name and description read as inline text inside the card. */
 const INLINE_FIELD =

@@ -1,6 +1,13 @@
 import { useState } from "react";
 import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   onlineManager,
@@ -1063,7 +1070,9 @@ it("disables Pack install and uninstall while a member is busy and restores them
     },
   ]);
   renderSettings(client);
-  const install = await screen.findByRole("button", { name: /安装|Install/ });
+  const install = await screen.findByRole("button", {
+    name: /^(安装|Install)$/,
+  });
   const uninstall = await screen.findByRole("button", {
     name: /卸载集合包|Uninstall pack/,
   });
@@ -6831,3 +6840,262 @@ it.each(["pack_uninstall_plan_changed", "plugin_operation_busy"] as const)(
     await waitFor(() => expect(state.packInstallations).toHaveLength(0));
   },
 );
+function clientWithExpandableMarketplace() {
+  const { client, state } = clientWithWeather();
+  const base = state.availablePlugins[0]!;
+  for (let i = 1; i <= 6; i++)
+    state.availablePlugins.push({
+      ...base,
+      id: "official/item" + i,
+      name: "item" + i,
+      title: "Item " + i,
+      kind: i === 6 ? "skill" : "agent",
+    });
+  return { client, state };
+}
+
+it("ignores held Enter after marketplace expansion until a fresh press", async () => {
+  const user = userEvent.setup();
+  const { client, state } = clientWithExpandableMarketplace();
+  state.pluginReadmes.set("official/item4", "Fourth item details");
+  renderSettings(client);
+  const expand = await screen.findByRole("button", {
+    name: /^(展开全部|Show all)$/,
+  });
+  expand.focus();
+  await user.keyboard("{Enter>}");
+  const card = screen.getByRole("button", { name: /Item 4/ });
+  expect(card).toHaveFocus();
+  fireEvent.keyDown(card, { key: "Enter", code: "Enter", repeat: true });
+  expect(card).toHaveFocus();
+  await user.keyboard("{/Enter}{Enter}");
+  expect(await screen.findByText("Fourth item details")).toBeVisible();
+});
+
+it("browses marketplace groups independently and reveals hidden matches", async () => {
+  const user = userEvent.setup();
+  const { client } = clientWithExpandableMarketplace();
+  renderSettings(client);
+  const group = await screen.findByRole("button", { name: "Agent" });
+  expect(screen.queryByText("Item 5")).toBeNull();
+  screen.getByRole("button", { name: /^(展开全部|Show all)$/ }).focus();
+  await user.keyboard(" ");
+  expect(screen.getByRole("button", { name: /Item 4/ })).toHaveFocus();
+  expect(screen.getByText("Item 5")).toBeVisible();
+  await user.click(group);
+  expect(screen.queryByText("Item 5")).toBeNull();
+  expect(screen.getByText("Item 6")).toBeVisible();
+  await user.type(screen.getByRole("textbox"), "item5");
+  expect(screen.getByText("Item 5")).toBeVisible();
+  await user.clear(screen.getByRole("textbox"));
+  const restored = screen.getByRole("button", { name: "Agent" });
+  expect(restored).toHaveAttribute("aria-expanded", "false");
+  await user.click(restored);
+  expect(screen.getByText("Item 5")).toBeVisible();
+  await user.click(
+    screen.getByRole("button", { name: /收起列表|Collapse list/ }),
+  );
+  expect(screen.queryByText("Item 5")).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: /^(展开全部|Show all)$/ }),
+  );
+  expect(screen.getByText("Item 5")).toBeVisible();
+});
+it("tabs into the fifth installed pack after keyboard expansion", async () => {
+  const user = userEvent.setup();
+  const { client, state } = clientWithPack();
+  state.packInstallations = Array.from({ length: 5 }, (_, i) => ({
+    packId: "official/pack-" + i,
+    sourceUrl: "https://github.com/ora-space/marketplace",
+    members: [],
+  }));
+  renderSettings(client);
+  const expand = await screen.findByRole("button", {
+    name: /^(展开全部|Show all)$/,
+  });
+  expand.focus();
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toHaveTextContent("pack-4");
+  await user.tab();
+  expect(
+    screen.getAllByRole("button", { name: /卸载集合包|Uninstall pack/ })[4],
+  ).toHaveFocus();
+});
+it("folds large healthy packs and expands the member list on demand", async () => {
+  const { client, state } = clientWithPack();
+  const members = Array.from({ length: 8 }, (_, i) => ({
+    memberId: "official/member" + i,
+    versionAtInstall: "1.0.0",
+    ownership: "managed_by_pack" as const,
+    state: { state: "expected_and_present" as const },
+  }));
+  seedInstalledPack(state, members);
+  renderSettings(client);
+  const summary = await screen.findByText(/8 个成员|8 members/);
+  const list = summary.closest("details");
+  expect(list).not.toBeNull();
+  expect(list).not.toHaveAttribute("open");
+  await userEvent.setup().click(summary);
+  expect(list).toHaveAttribute("open");
+});
+it("searches installed plugins beyond the visible rows", async () => {
+  const user = userEvent.setup();
+  const { client, state } = clientWithWeather();
+  state.installedPlugins = Array.from({ length: 38 }, (_, i) => ({
+    ...weatherInstalled(),
+    id: "official/weather" + i,
+    name: "weather" + i,
+    displayName: "Weather " + i,
+  }));
+  renderSettings(client);
+  await openManagePlugins(user);
+  await screen.findByText("Weather 0");
+  expect(screen.queryByText("Weather 37")).toBeNull();
+  await user.keyboard("{Control>}f{/Control}");
+  expect(screen.getByRole("textbox")).toHaveFocus();
+  expect(screen.queryByText("Weather 6")).toBeNull();
+  const toggle = screen.getByRole("button", {
+    name: /^(展开全部|Show all)$/,
+  });
+  toggle.focus();
+  await user.keyboard("{Enter}");
+  expect(screen.getByText("Weather 6")).toBeVisible();
+  await user.tab();
+  expect(screen.getByRole("button", { name: /Weather 6/ })).toHaveFocus();
+  expect(toggle).toHaveAccessibleName(/^(收起列表|Collapse list)$/);
+  await user.click(toggle);
+  expect(screen.queryByText("Weather 6")).toBeNull();
+  await user.type(screen.getByRole("textbox"), "weather37");
+  expect(await screen.findByText("Weather 37")).toBeVisible();
+  expect(screen.queryByRole("combobox")).toBeNull();
+});
+it("delivers install failures even when the category is collapsed", async () => {
+  const user = userEvent.setup();
+  const { client, handlers } = clientWithWeather();
+  let fail!: (e: Error) => void;
+  const install = vi.spyOn(handlers, "installPlugin").mockImplementation(
+    () =>
+      new Promise<never>((_, reject) => {
+        fail = reject;
+      }),
+  );
+  const toastError = vi
+    .spyOn(toast, "error")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+  await user.click(
+    await screen.findByRole("button", { name: /^(安装|Install)$/ }),
+  );
+  await waitFor(() => expect(install).toHaveBeenCalled());
+  await user.click(screen.getByRole("button", { name: "Agent" }));
+  expect(screen.queryByText("Weather")).toBeNull();
+  await act(async () => {
+    fail(new Error("install failed"));
+  });
+  await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+});
+it("keeps the workflow report when searching during an install", async () => {
+  const user = userEvent.setup();
+  const { client, state, handlers } = clientWithWorkflowPackage();
+  state.installedPlugins = [];
+  state.availablePlugins = [workflowListing()];
+  state.installedWorkflows = [
+    {
+      state: "imported",
+      pluginId: WORKFLOW_PLUGIN_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+      workflowId: "workflow-1",
+      name: "导入流程",
+      version: "1.0.0",
+    },
+  ];
+  const original = handlers.installPlugin!;
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const install = vi
+    .spyOn(handlers, "installPlugin")
+    .mockImplementation(async (req, options) => {
+      await gate;
+      return original(req, options);
+    });
+  renderSettings(client);
+  await user.click(
+    await screen.findByRole("button", { name: /^(安装|Install)$/ }),
+  );
+  await waitFor(() => expect(install).toHaveBeenCalled());
+  await user.type(screen.getByRole("textbox"), "notfound");
+  expect(screen.queryByRole("button", { name: /^(安装|Install)$/ })).toBeNull();
+  await act(async () => resume());
+  expect(
+    await screen.findByText(/工作流导入结果|Workflow import result/),
+  ).toBeVisible();
+});
+it("filters a category directly and searches across categories with the keyboard", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithWeather();
+  const base = state.availablePlugins[0]!;
+  state.availablePlugins.push(
+    { ...base, kind: "mcp", id: "official/maps", name: "maps", title: "Maps" },
+    {
+      ...base,
+      kind: "skill",
+      id: "official/review",
+      name: "review",
+      title: "Review",
+    },
+  );
+  renderSettings(client);
+  const filter = await screen.findByRole("button", {
+    name: /只看 Skill|Show only Skill/,
+  });
+  await user.click(filter);
+  expect(screen.queryByText("Maps")).toBeNull();
+  expect(screen.getByText("Review")).toBeVisible();
+  await user.keyboard("{Control>}f{/Control}");
+  expect(screen.getByRole("textbox")).toHaveFocus();
+  await user.keyboard("maps");
+  expect(screen.getByText("Maps")).toBeVisible();
+  expect(screen.queryByText("Review")).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByText("Maps")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: /只看 Skill|Show only Skill/ }),
+  ).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByText("Review")).toBeVisible();
+  expect(screen.getByRole("textbox")).toHaveValue("");
+});
+it("reports initialization failure after the installed row is filtered out", async () => {
+  const user = userEvent.setup();
+  const { client, handlers } = clientWithInstalledHook();
+  let fail!: (e: Error) => void;
+  const init = vi.spyOn(handlers, "initializeHook").mockImplementation(
+    () =>
+      new Promise<never>((_, reject) => {
+        fail = reject;
+      }),
+  );
+  const toastError = vi
+    .spyOn(toast, "error")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+  await openManagePlugins(user);
+  await user.click(
+    await screen.findByRole("button", { name: /初始化|Initialize/ }),
+  );
+  await waitFor(() => expect(init).toHaveBeenCalled());
+  await user.type(screen.getByRole("textbox"), "notfound");
+  expect(
+    screen.queryByRole("button", { name: /初始化|Initialize/ }),
+  ).toBeNull();
+  await act(async () => fail(new Error("initialization failed")));
+  await waitFor(() =>
+    expect(toastError).toHaveBeenCalledWith(
+      expect.stringMatching(/初始化失败|Initialization failed/),
+      expect.anything(),
+    ),
+  );
+});

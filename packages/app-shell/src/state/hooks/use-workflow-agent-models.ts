@@ -161,7 +161,7 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
     (selection.taskId === null &&
       selection.projectId !== null &&
       workspacesQuery.isPending) ||
-    (workspaceId !== null && modelQueries.some((query) => query.isFetching));
+    (workspaceId !== null && modelQueries.some((query) => query.isLoading));
   const isError =
     workspaceId !== null &&
     !isLoading &&
