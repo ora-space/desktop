@@ -1435,7 +1435,7 @@ fn combined_condition_iteration_loop_pipeline() -> TestResult {
             for node in graph["nodes"].as_array_mut().ok_or("missing pipeline nodes")? {
                 let preference = match node["id"].as_str() {
                     Some("body") => json!({"agentCli":"foreign/author","modelId":"retired"}),
-                    Some("writer") => json!({"agentCli":"@auto","modelId":"@auto"}),
+                    Some("writer") => json!({"agentCli":AGENT_CLI,"modelId":"delisted"}),
                     _ => continue,
                 };
                 node["data"]["agentConfig"]["executor"] = preference;
@@ -1452,8 +1452,9 @@ fn combined_condition_iteration_loop_pipeline() -> TestResult {
             let mut routed = Vec::new();
             for node in run.detail.nodes.iter().filter(|node| matches!(node.node_id.as_str(), "body" | "writer") && node.session_id.is_some()) {
                 let payload: Value = serde_json::from_str(node.payload.as_deref().ok_or("missing route")?)?;
-                let expected = if node.node_id == "body" { "foreign/author" } else { "@auto" };
+                let (expected, model) = if node.node_id == "body" { ("foreign/author", "retired") } else { (AGENT_CLI, "delisted") };
                 assert_eq!(payload["executorRoute"]["requested"]["agentCli"], expected);
+                assert_eq!(payload["executorRoute"]["requested"]["modelId"], model);
                 assert_eq!(payload["effectiveExecutor"], json!({"agentCli":AGENT_CLI,"modelId":"anthropic/claude-sonnet-4"}));
                 routed.push(node.node_id.as_str());
             }
