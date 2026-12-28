@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import {
   assessRound,
+  collectToNewReport,
   measureRound,
   parsePlan,
   renderedSessions,
@@ -195,6 +199,7 @@ function fixtureRound({ renderedSession = targetNode.sessionId, initialStatus = 
       }
       assert.equal(command, "get_workflow_run");
       assert.equal(measuring, false);
+      assert.ok(native.latest().atMs >= browser.finishedAtMs);
       assert.equal(started.size, 24);
       trace.push(`post-window detail ${request.runId}`);
       return {
@@ -205,7 +210,6 @@ function fixtureRound({ renderedSession = targetNode.sessionId, initialStatus = 
         ...detailOverrides[request.runId],
       };
     } } },
-      assert.ok(native.latest().atMs >= browser.finishedAtMs);
   };
   const cdp = { eval: async (fn, ...args) => {
     if (fn.name === "startFrames") {
@@ -236,19 +240,15 @@ test("samples fresh runs with summaries and binds the observed output after the 
   });
   assert.deepEqual(attempt.evidence.observedSessions, [{ sessionId: "bound-after-start", atMs: 1150 }]);
   assert.equal(attempt.evidence.runs.length, 24);
+  assert.deepEqual(attempt.evidence.runAttempts, round.runIds.map((runId) => ({
+    runId, status: "succeeded", failedAttempts: [], automaticRetries: [], failedNodes: [],
+  })));
   assert.deepEqual(trace, [
     "preflight summaries", "frames begin", "measured summaries", "frames end",
     ...round.runIds.map((runId) => `post-window detail ${runId}`),
   ]);
 });
-  assert.deepEqual(attempt.evidence.runAttempts, round.runIds.map((runId) => ({
-    runId, status: "succeeded", failedAttempts: [], automaticRetries: [], failedNodes: [],
-  })));
 
-test("wrong-session output and failed workflows retain samples as diagnostic only", async () => {
-  for (const options of [{ renderedSession: "wrong" }, { terminalStatus: "failed" }]) {
-    const { cdp, native, round } = fixtureRound(options);
-    const attempt = await runRound(cdp, native, round);
 test("reports both automatic retries and unclassified failed attempts on other runs that succeed", async () => {
   const failure = { nodeRunId: "original", nodeId: targetNode.nodeId, attempt: 1,
     kind: "session_failed", message: "interrupted" };
@@ -286,19 +286,62 @@ test("missing history is recorded as unavailable and other runs retain their evi
   assert.deepEqual(attempt.evidence.runAttempts.at(-1).failedAttempts, []);
 });
 
+test("wrong-session output and failed workflows retain samples as diagnostic only", async () => {
+  for (const options of [{ renderedSession: "wrong" }, { terminalStatus: "failed" }]) {
+    const { cdp, native, round } = fixtureRound(options);
+    const attempt = await runRound(cdp, native, round);
     assert.match(attempt.error, /bound session|workflow failed/);
     assert.equal(attempt.valid, false);
     assert.equal(attempt.passed, false);
     assert.equal(attempt.diagnosticOnly, true);
     assert.deepEqual(attempt.samples, samples);
+    assert.equal(attempt.evidence.runAttempts.length, round.runIds.length);
   }
 });
 
 test("a warm run fails preflight before frames or workload start", async () => {
-    assert.equal(attempt.evidence.runAttempts.length, round.runIds.length);
   const { cdp, native, round, trace } = fixtureRound({ initialStatus: "succeeded" });
   const attempt = await runRound(cdp, native, round);
   assert.match(attempt.error, /fresh and pending/);
   assert.equal(attempt.diagnosticOnly, true);
   assert.deepEqual(trace, ["preflight summaries"]);
+});
+
+async function temporaryReport(t) {
+  const directory = await mkdtemp(join(tmpdir(), "ora-release-report-"));
+  const output = join(directory, "samples.json");
+  t.after(async () => {
+    await rm(output, { force: true });
+    await rmdir(directory);
+  });
+  return output;
+}
+
+test("an existing report prevents collection and retains its original bytes", async (t) => {
+  const output = await temporaryReport(t);
+  await writeFile(output, "prior evidence");
+  await assert.rejects(collectToNewReport(output, () => assert.fail("collection started")), {
+    code: "EEXIST",
+  });
+  assert.equal(await readFile(output, "utf8"), "prior evidence");
+});
+
+test("concurrent collections cannot claim the same report before it has been written", async (t) => {
+  const output = await temporaryReport(t);
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const first = collectToNewReport(output, () => {
+    started.resolve();
+    return finish.promise;
+  });
+  try {
+    await Promise.race([started.promise, first]);
+    await assert.rejects(collectToNewReport(output, () => assert.fail("second collection started")), {
+      code: "EEXIST",
+    });
+  } finally {
+    finish.resolve({ rounds: [1] });
+    await first;
+  }
+  assert.deepEqual(JSON.parse(await readFile(output, "utf8")), { rounds: [1] });
 });

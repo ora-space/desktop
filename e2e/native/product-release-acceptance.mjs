@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile, writeFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -400,16 +400,22 @@ export async function runRound(cdp, native, round) {
   return { ...attempt, evidence, diagnosticOnly: !attempt.valid };
 }
 
-async function main() {
-  const [pidText, portText, fixturePath, output] = process.argv.slice(2);
-  const pid = Number(pidText);
-  const port = Number(portText);
-  assert.ok(process.platform === "win32", "Windows Release benchmark only");
-  assert.ok(Number.isInteger(pid) && pid > 0);
-  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
-  const plan = parsePlan(await readFile(fixturePath, "utf8"));
+// Reserve the destination before the callback starts the sampler or any fixture workloads.
+export async function collectToNewReport(output, collect) {
+  const report = await open(output, "wx");
+  try {
+    const result = await collect();
+    await report.writeFile(JSON.stringify(result, null, 2) + "\n");
+    return result;
+  } finally {
+    await report.close();
+  }
+}
+
+async function collectReport(pid, port, plan, executableSha256) {
   const result = {
     baseline: plan.baseline,
+    executableSha256,
     maxAllowedGapMs: MAX_FRAME_GAP_MS,
     workflowSummaryIntervalMs: SUMMARY_INTERVAL_MS,
     verifiesOutputCount: false,
@@ -438,8 +444,22 @@ async function main() {
       result.rounds.every((round) => round.passed);
     native.stop();
     cdp?.close();
-    await writeFile(output, JSON.stringify(result, null, 2) + "\n");
   }
+  return result;
+}
+
+async function main() {
+  const [pidText, portText, fixturePath, output, executableSha256] = process.argv.slice(2);
+  const pid = Number(pidText);
+  const port = Number(portText);
+  assert.ok(process.platform === "win32", "Windows Release benchmark only");
+  assert.ok(Number.isInteger(pid) && pid > 0);
+  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
+  assert.match(executableSha256 ?? "", /^[0-9a-f]{64}$/i,
+    "the PowerShell entry point must supply the executable SHA-256");
+  const plan = parsePlan(await readFile(fixturePath, "utf8"));
+  const result = await collectToNewReport(output, () =>
+    collectReport(pid, port, plan, executableSha256.toLowerCase()));
   assert.ok(result.frameGatePassed, result.error ?? "one or more rounds failed the foreground/frame gate");
 }
 
