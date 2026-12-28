@@ -823,6 +823,8 @@ function InstalledPacksSection({
             return (
               <div
                 key={pack.packId}
+                data-catalog-item
+                tabIndex={-1}
                 className="rounded-lg border border-border p-3"
               >
                 <div className="flex items-center gap-2">
@@ -1082,6 +1084,7 @@ function AvailablePluginCard({
     <>
       <div
         role="button"
+        data-catalog-item
         tabIndex={0}
         aria-label={t("settings.plugins.viewReadme", {
           title: plugin.title || plugin.name,

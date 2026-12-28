@@ -772,6 +772,8 @@ const AtomRow = memo(function AtomRow({
   return (
     <div
       role="listitem"
+      data-catalog-item
+      tabIndex={-1}
       className={cn(
         "group/atom grid grid-cols-[minmax(0,1fr)_auto] gap-2 px-3 py-2 transition-colors hover:bg-muted/40 focus-within:bg-muted/40",
         presentation === "list"

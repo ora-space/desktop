@@ -6848,9 +6848,9 @@ it("browses marketplace groups independently and reveals hidden matches", async 
   renderSettings(client);
   const group = await screen.findByRole("button", { name: "Agent" });
   expect(screen.queryByText("Item 5")).toBeNull();
-  await user.click(
-    screen.getByRole("button", { name: /^(展开全部|Show all)$/ }),
-  );
+  screen.getByRole("button", { name: /^(展开全部|Show all)$/ }).focus();
+  await user.keyboard(" ");
+  expect(screen.getByRole("button", { name: /Item 4/ })).toHaveFocus();
   expect(screen.getByText("Item 5")).toBeVisible();
   await user.click(group);
   expect(screen.queryByText("Item 5")).toBeNull();
@@ -6870,6 +6870,26 @@ it("browses marketplace groups independently and reveals hidden matches", async 
     screen.getByRole("button", { name: /^(展开全部|Show all)$/ }),
   );
   expect(screen.getByText("Item 5")).toBeVisible();
+});
+it("tabs into the fifth installed pack after keyboard expansion", async () => {
+  const user = userEvent.setup();
+  const { client, state } = clientWithPack();
+  state.packInstallations = Array.from({ length: 5 }, (_, i) => ({
+    packId: "official/pack-" + i,
+    sourceUrl: "https://github.com/ora-space/marketplace",
+    members: [],
+  }));
+  renderSettings(client);
+  const expand = await screen.findByRole("button", {
+    name: /^(展开全部|Show all)$/,
+  });
+  expand.focus();
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toHaveTextContent("pack-4");
+  await user.tab();
+  expect(
+    screen.getAllByRole("button", { name: /卸载集合包|Uninstall pack/ })[4],
+  ).toHaveFocus();
 });
 it("folds large healthy packs and expands the member list on demand", async () => {
   const { client, state } = clientWithPack();
@@ -6907,8 +6927,11 @@ it("searches installed plugins beyond the visible rows", async () => {
   const toggle = screen.getByRole("button", {
     name: /^(展开全部|Show all)$/,
   });
-  await user.click(toggle);
+  toggle.focus();
+  await user.keyboard("{Enter}");
   expect(screen.getByText("Weather 6")).toBeVisible();
+  await user.tab();
+  expect(screen.getByRole("button", { name: /Weather 6/ })).toHaveFocus();
   expect(toggle).toHaveAccessibleName(/^(收起列表|Collapse list)$/);
   await user.click(toggle);
   expect(screen.queryByText("Weather 6")).toBeNull();
