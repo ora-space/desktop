@@ -141,6 +141,12 @@ export function RunTheater({
   const inspectorAnimationRef = useRef<number | null>(null);
   const inspectorWidthRef = useRef(DEFAULT_INSPECTOR_WIDTH);
   const inspectorCurrentWidthRef = useRef(0);
+  /**
+   * The user's intended open state. Animation frames keep the visible width
+   * above zero while the rail is closing, so width re-fits must follow this
+   * intent instead of the in-flight frame width.
+   */
+  const inspectorOpenIntentRef = useRef(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const stageWidthRef = useRef(0);
   /** Last measured stage width already applied to an open rail, so each change settles once. */
@@ -563,11 +569,15 @@ export function RunTheater({
       return;
     }
     fittedStageWidthRef.current = stageWidth;
-    const current = inspectorCurrentWidthRef.current;
-    if (current < 1) {
+    if (!inspectorOpenIntentRef.current) {
       return;
     }
+    const current = inspectorCurrentWidthRef.current;
     const target = fitInspectorWidth(inspectorWidthRef.current, stageWidth);
+    if (target < MIN_INSPECTOR_WIDTH) {
+      // No room left: the rail yields and stays closed until reopened.
+      inspectorOpenIntentRef.current = false;
+    }
     if (Math.abs(target - current) < 1) {
       return;
     }
@@ -600,9 +610,6 @@ export function RunTheater({
     if (reason === "automatic" && reviewPanelOpen) {
       return;
     }
-    if (hitlExpanded) {
-      collapseHitl();
-    }
     const targetWidth = fitInspectorWidth(
       inspectorWidthRef.current,
       stageWidthRef.current,
@@ -610,6 +617,11 @@ export function RunTheater({
     if (targetWidth < MIN_INSPECTOR_WIDTH) {
       return;
     }
+    // Only fold an expanded HITL once the rail is certain to take its place.
+    if (hitlExpanded) {
+      collapseHitl();
+    }
+    inspectorOpenIntentRef.current = true;
     setInspectorCollapsed(false);
     animateOverlayWidth({
       animationRef: inspectorAnimationRef,
@@ -622,6 +634,7 @@ export function RunTheater({
   }
 
   function closeInspector(): void {
+    inspectorOpenIntentRef.current = false;
     animateOverlayWidth({
       animationRef: inspectorAnimationRef,
       duration: PANEL_SETTLE_DURATION,
@@ -634,7 +647,7 @@ export function RunTheater({
 
   /** Uses the card's persistent header control as the single inspector toggle. */
   function toggleInspector(): void {
-    if (inspectorCollapsed) {
+    if (!inspectorOpenIntentRef.current) {
       openInspector("user");
       return;
     }
@@ -696,6 +709,7 @@ export function RunTheater({
       width < INSPECTOR_COLLAPSE_THRESHOLD ? 0 : MIN_INSPECTOR_WIDTH,
       stageWidthRef.current,
     );
+    inspectorOpenIntentRef.current = targetWidth >= MIN_INSPECTOR_WIDTH;
     animateOverlayWidth({
       animationRef: inspectorAnimationRef,
       duration: PANEL_SETTLE_DURATION,
@@ -711,6 +725,7 @@ export function RunTheater({
       return;
     }
     cancelOverlayWidthAnimation(inspectorAnimationRef);
+    inspectorOpenIntentRef.current = true;
     resizeDragRef.current = {
       startX: event.clientX,
       startWidth: inspectorCurrentWidthRef.current,
@@ -1040,16 +1055,19 @@ export function RunTheater({
               onDoubleClick={() => {
                 cancelOverlayWidthAnimation(inspectorAnimationRef);
                 inspectorWidthRef.current = DEFAULT_INSPECTOR_WIDTH;
+                const resetWidth = fitInspectorWidth(
+                  DEFAULT_INSPECTOR_WIDTH,
+                  stageWidthRef.current,
+                );
+                inspectorOpenIntentRef.current =
+                  resetWidth >= MIN_INSPECTOR_WIDTH;
                 animateOverlayWidth({
                   animationRef: inspectorAnimationRef,
                   duration: PANEL_SETTLE_DURATION,
                   fromWidth: inspectorCurrentWidthRef.current,
                   onCollapsed: () => setInspectorCollapsed(true),
                   onFrame: (width) => applyInspectorWidth(width),
-                  targetWidth: fitInspectorWidth(
-                    DEFAULT_INSPECTOR_WIDTH,
-                    stageWidthRef.current,
-                  ),
+                  targetWidth: resetWidth,
                 });
               }}
               onKeyDown={(event) => {

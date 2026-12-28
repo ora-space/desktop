@@ -2,7 +2,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
-import type { GraphWorkflowRun } from "@ora/workflow-runtime";
+import type { GraphWorkflowRun, HitlRequest } from "@ora/workflow-runtime";
 import { appI18n } from "../../i18n/i18n-instance";
 import { useRunNodeFocusStore } from "../../state/stores/run-node-focus-store";
 import { responsiveReviewWidth } from "../../state/stores/review-layout";
@@ -66,17 +66,36 @@ class ManualResizeObserver implements ResizeObserver {
 
 const originalResizeObserver = globalThis.ResizeObserver;
 
-function fixture(): GraphWorkflowRun {
+function openHitlRequest(): HitlRequest {
+  return {
+    id: "hitl-writer",
+    runId: "run-narrow",
+    nodeId: "writer",
+    schema: {
+      kind: "clarify",
+      title: "Clarify",
+      fields: [
+        { name: "answer", type: "text", label: "Answer", required: true },
+      ],
+    },
+    blocking: true,
+    policy: "wait",
+    status: "open",
+    createdAt: "2026-09-28T10:00:00+08:00",
+  };
+}
+
+function fixture({ hitl = false }: { hitl?: boolean } = {}): GraphWorkflowRun {
   const now = "2026-09-28T10:00:00+08:00";
   return {
     id: "run-narrow",
     projectId: "project",
     definitionId: "definition",
     name: "Narrow theater",
-    status: "running",
+    status: hitl ? "awaiting_input" : "running",
     createdAt: now,
     updatedAt: now,
-    openHitls: [],
+    openHitls: hitl ? [openHitlRequest()] : [],
     definitionSnapshot: {
       id: "definition",
       name: "Narrow theater",
@@ -106,14 +125,17 @@ function fixture(): GraphWorkflowRun {
     },
     nodeStates: {
       start: { status: "succeeded" },
-      writer: { status: "succeeded", output: { summary: "draft" } },
+      writer: hitl
+        ? { status: "awaiting_input" }
+        : { status: "succeeded", output: { summary: "draft" } },
     },
   };
 }
 
 function mountTheater({
   reviewPanelOpen = false,
-}: { reviewPanelOpen?: boolean } = {}) {
+  hitl = false,
+}: { reviewPanelOpen?: boolean; hitl?: boolean } = {}) {
   const state = { ...createPluginMemory(), ...createAgentMemory() };
   const client = createTestClient({
     ...pluginHandlers(state),
@@ -122,7 +144,7 @@ function mountTheater({
   const chat = createChatStore(client.session);
   return render(
     <RunTheater
-      run={fixture()}
+      run={fixture({ hitl })}
       focusNodeId="writer"
       onFocusNode={vi.fn()}
       artifacts={[]}
@@ -163,6 +185,47 @@ function inspectorRail(): HTMLElement {
     throw new Error("theater inspector rail is missing");
   }
   return rail;
+}
+
+/** Drives the inspector width animation frame by frame without a real clock. */
+function installFramePump() {
+  let now = 0;
+  let nextId = 1;
+  const pending = new Map<number, FrameRequestCallback>();
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    const id = nextId++;
+    pending.set(id, callback);
+    return id;
+  });
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    pending.delete(id);
+  });
+  vi.spyOn(window.performance, "now").mockImplementation(() => now);
+  return {
+    advance(ms: number): void {
+      now += ms;
+      const callbacks = [...pending.values()];
+      pending.clear();
+      act(() => {
+        for (const callback of callbacks) {
+          callback(now);
+        }
+      });
+    },
+  };
+}
+
+/** Turns the global reduced-motion shim off so width settle animates. */
+function enableMotion(): void {
+  const mocked = vi.mocked(window.matchMedia);
+  const previous = mocked.getMockImplementation();
+  mocked.mockImplementation(
+    (query) =>
+      ({
+        ...previous?.(query),
+        matches: false,
+      }) as MediaQueryList,
+  );
 }
 
 function setStageWidth(width: number): void {
@@ -294,5 +357,49 @@ describe("RunTheater narrow stage inspector", () => {
     await user.click(screen.getByRole("button", { name: "打开节点详情" }));
     expect(inspectorRail().style.width).toBe("320px");
     expect(stageContent().style.right).toBe("320px");
+  });
+
+  it("keeps an expanded HITL form when the stage has no room for the inspector", async () => {
+    const user = userEvent.setup();
+    const reviewWidth = responsiveReviewWidth(900);
+    mountTheater({ reviewPanelOpen: true, hitl: true });
+    setStageWidth(900 - reviewWidth);
+
+    // The focused act owns an open gate, so the composer starts expanded.
+    expect(document.querySelector("[data-hitl-collapse]")).not.toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "打开节点详情" }));
+
+    expect(inspectorRail()).toHaveAttribute("aria-hidden", "true");
+    expect(inspectorRail().style.width).toBe("0px");
+    expect(document.querySelector("[data-hitl-collapse]")).not.toBeNull();
+  });
+
+  it("stays closed when the stage widens during the closing animation", async () => {
+    enableMotion();
+    const frames = installFramePump();
+    const user = userEvent.setup();
+    mountTheater();
+    setStageWidth(900);
+
+    await user.click(screen.getByRole("button", { name: "打开节点详情" }));
+    // 0 → 320 over 180ms: a zero-progress frame, a partial frame, then settle.
+    frames.advance(0);
+    frames.advance(90);
+    frames.advance(90);
+    expect(inspectorRail().style.width).toBe("320px");
+
+    await user.click(screen.getByRole("button", { name: "关闭阶段详情" }));
+    frames.advance(60);
+    // Still mid-close: the rail is visibly narrowing but the user closed it.
+    expect(Number.parseFloat(inspectorRail().style.width)).toBeGreaterThan(1);
+
+    setStageWidth(1270);
+    frames.advance(60);
+    frames.advance(60);
+
+    expect(inspectorRail().style.width).toBe("0px");
+    expect(inspectorRail()).toHaveAttribute("aria-hidden", "true");
+    expect(stageContent().style.right).toBe("0px");
   });
 });
