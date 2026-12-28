@@ -47,6 +47,7 @@ export function NewAgentModelDialog({
       valid(m.agentCli) &&
       valid(m.modelId) &&
       catalog.cliStatus[m.agentCli]?.isError === false &&
+      !catalog.cliStatus[m.agentCli]?.isRefetchError &&
       !catalog.cliStatus[m.agentCli]?.isLoading &&
       !catalog.cliStatus[m.agentCli]?.isFetching,
   );

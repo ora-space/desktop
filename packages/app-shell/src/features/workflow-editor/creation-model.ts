@@ -12,7 +12,13 @@ export function newAgentModel(
 ) {
   if (!agent || !valid(agent)) return;
   const status = catalog.cliStatus[agent];
-  if (!status || status.isError || status.isLoading || status.isFetching)
+  if (
+    !status ||
+    status.isError ||
+    status.isRefetchError ||
+    status.isLoading ||
+    status.isFetching
+  )
     return;
   const models = catalog.modelsByCli.get(agent);
   for (const id of [remembered, catalog.defaultIds?.get(agent)]) {

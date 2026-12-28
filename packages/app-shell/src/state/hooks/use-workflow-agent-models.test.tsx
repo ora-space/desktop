@@ -1,3 +1,4 @@
+import { localModelPreview } from "../../features/workflow-editor/local-model-preview";
 import { newAgentModel } from "../../features/workflow-editor/creation-model";
 import { act, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -223,6 +224,38 @@ describe("the editor's model catalog and a chat's discovery", () => {
       });
     }
     await waitFor(() => expect(pick()).toBe("replacement"));
+  });
+  it("keeps a preview after a failed refresh without persisting a stale default", async () => {
+    const { client, queryClient, discover } = surfaces();
+    const { result } = renderHookWithClient(
+      useWorkflowAgentModels,
+      client,
+      queryClient,
+    );
+    const agent = AGENT_REF.opencode;
+    const preview = () =>
+      localModelPreview(result.current)({
+        agentCli: agent,
+        modelId: "retired",
+        onlyAgent: true,
+      });
+    await waitFor(() => expect(preview()).toBeDefined());
+    const previous = preview();
+    discover.mockRejectedValueOnce(new Error("stale catalog"));
+    await act(async () => {
+      await invalidateAgentModels(queryClient, agent);
+    });
+    await waitFor(() =>
+      expect(result.current.cliStatus[agent]?.isRefetchError).toBe(true),
+    );
+    expect(preview()).toEqual(previous);
+    expect(newAgentModel(result.current, agent, undefined)).toBeUndefined();
+    await act(async () => {
+      await invalidateAgentModels(queryClient, agent);
+    });
+    await waitFor(() =>
+      expect(newAgentModel(result.current, agent, undefined)).toBeDefined(),
+    );
   });
   it("keeps the current catalog visible through a slow background refresh then replaces it", async () => {
     const { client, queryClient, discover } = surfaces();

@@ -14,6 +14,7 @@ import { useWorkspaces } from "./use-workspaces";
 /** Per-agent discovery state so the inspector can show a spinner or retry per row. */
 export interface WorkflowAgentCliStatus {
   isFetching?: boolean;
+  isRefetchError?: boolean;
   defaultId?: string;
   isLoading: boolean;
   isError: boolean;
@@ -147,7 +148,8 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
               defaultId: query?.data?.models.find(
                 (m) => m.default && m.id.trim(),
               )?.id,
-              isError: runtime.isError || query?.isError === true,
+              isRefetchError: query?.isRefetchError === true,
+              isError: runtime.isError || query?.isLoadingError === true,
             },
           ];
         }),
