@@ -100,7 +100,7 @@ pub(super) fn load_input(
         .as_ref()
         .ok_or(ApplicationError::WorkflowNodeNotDiagnosable)?;
     if node_run.session_id.is_none()
-        && (config.executor.agent_cli == "@auto"
+        && (!config.executor.is_explicit()
             || node_run
                 .payload
                 .as_deref()

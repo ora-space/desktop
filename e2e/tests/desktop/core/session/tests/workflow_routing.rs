@@ -35,7 +35,7 @@ fn startup_admission_obeys_provider_and_run_policy() -> Result<(), TestError> {
             fs::write(first.join(marker), "")?;
             let mut config = json!({"executor":{"agentCli":agent,"modelId":MODEL},"prompt":"check","retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0}});
             if agent == CODE {
-                config["executor"] = json!({"agentCli":"@auto","modelId":"@auto"});
+                config["executor"] = json!({"agentCli":"foreign/missing","modelId":MODEL});
             }
             if marker == "disable_load" {
                 install_mcp_plugin(home, "first")?;

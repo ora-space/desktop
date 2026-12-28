@@ -13,7 +13,6 @@ use std::{fs, time::Duration};
 fn workflow_routes_portable_models_before_prompt() -> Result<(), TestError> {
     run_case(async {
         for (agent, model, expected) in [
-            ("@auto".to_owned(), "@auto", "anthropic/claude-sonnet-4"),
             (
                 agent_ref().to_string(),
                 "retired",
@@ -51,6 +50,36 @@ fn workflow_routes_portable_models_before_prompt() -> Result<(), TestError> {
                 usize::from(model == "retired")
             );
             assert_eq!(prompt_texts(&published.package_root)?.len(), 1);
+        }
+        Ok(())
+    })
+}
+
+/// Incomplete author intent is a repair request, unlike a complete foreign pair.
+#[test]
+fn workflow_rejects_incomplete_executors_before_prompt() -> Result<(), TestError> {
+    run_case(async {
+        for executor in [
+            json!(null),
+            json!({"agentCli": "@auto", "modelId": "@auto"}),
+            json!({"agentCli": agent_ref(), "modelId": "@auto"}),
+            json!({"agentCli": "@auto", "modelId": "known"}),
+            json!({"agentCli": agent_ref()}),
+            json!({"agentCli": " ", "modelId": "known"}),
+            json!({"agentCli": agent_ref(), "modelId": "  "}),
+        ] {
+            let setup = DesktopTestSetup::new()?;
+            let graph = single_agent_graph(json!({"executor": executor, "prompt": "never send"}));
+            let published = Published::new(&setup, graph)?;
+            let error = published.start_run(None).expect_err("invalid executor");
+            let error = error
+                .downcast_ref::<ora_backend::BackendError>()
+                .ok_or("backend error")?;
+            let PublicError::WorkflowExecutorRequired(params) = error.public_error() else {
+                return Err(format!("unexpected error: {error:?}").into());
+            };
+            assert_eq!(params.nodes, "worker");
+            assert!(prompt_texts(&published.package_root)?.is_empty());
         }
         Ok(())
     })

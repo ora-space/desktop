@@ -50,6 +50,8 @@ export const workflowRunTranslations = {
     "workflowRun.archiveCheckpoint": "回滚前检查点：{{checkpoint}}",
     "errors.workflow_run_graph_parse": "工作流图解析失败。",
     "errors.workflow_run_validation": "工作流运行校验失败。",
+    "errors.workflow_executor_required":
+      "请在草稿中为以下节点重新选择 Agent 和模型，然后重新发布并运行：{{nodes}}",
     "errors.workflow_run_input_invalid":
       "启动变量 {{variable}} 的输入无效：{{reason}}",
     "workflowRun.localSkillName": "{{name}}（本地）",
@@ -932,6 +934,8 @@ export const workflowRunTranslations = {
     "workflowRun.archiveCheckpoint": "Pre-rollback checkpoint: {{checkpoint}}",
     "errors.workflow_run_graph_parse": "Failed to parse the workflow graph.",
     "errors.workflow_run_validation": "Workflow run validation failed.",
+    "errors.workflow_executor_required":
+      "Choose an Agent and model for these nodes in the draft, then republish and run: {{nodes}}",
     "errors.workflow_run_input_invalid":
       "Invalid input for start variable '{{variable}}': {{reason}}",
     "workflowRun.localSkillName": "{{name}} (local)",

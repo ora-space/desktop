@@ -164,6 +164,14 @@ pub struct WorkflowRunInputInvalidParams {
     pub reason: String,
 }
 
+/// Display names of nodes without an explicit executor in the scheduled scope.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct WorkflowExecutorRequiredParams {
+    pub nodes: String,
+}
+
 /// Names the Skill a message picked that can no longer be used, so nothing was sent.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -537,6 +545,7 @@ pub enum PublicError {
     WorkflowRunGraphParse(EmptyErrorParams),
     WorkflowRunValidation(EmptyErrorParams),
     WorkflowRunInputInvalid(WorkflowRunInputInvalidParams),
+    WorkflowExecutorRequired(WorkflowExecutorRequiredParams),
     WorkflowSkillNotFound(Box<WorkflowSkillNotFoundParams>),
     WorkflowLocalSkillReadFailed(Box<WorkflowLocalSkillReadFailedParams>),
     WorkflowSkillAmbiguous(Box<WorkflowSkillAmbiguousParams>),
@@ -733,6 +742,7 @@ impl PublicError {
             Self::WorkflowRunGraphParse(_) => "workflow_run_graph_parse",
             Self::WorkflowRunValidation(_) => "workflow_run_validation",
             Self::WorkflowRunInputInvalid(_) => "workflow_run_input_invalid",
+            Self::WorkflowExecutorRequired(_) => "workflow_executor_required",
             Self::WorkflowSkillNotFound(_) => "workflow_skill_not_found",
             Self::WorkflowLocalSkillReadFailed(_) => "workflow_local_skill_read_failed",
             Self::WorkflowSkillAmbiguous(_) => "workflow_skill_ambiguous",
@@ -799,6 +809,7 @@ pub(crate) fn export(config: &Config) -> Result<(), ExportError> {
     WorkflowDebugPatchInvalidParams::export_all(config)?;
     WorkflowDebugTargetRejectedParams::export_all(config)?;
     WorkflowRunInputInvalidParams::export_all(config)?;
+    WorkflowExecutorRequiredParams::export_all(config)?;
     TaskBaseBranchNotFoundParams::export_all(config)?;
     PackMemberParams::export_all(config)?;
     PluginConfigurationFieldError::export_all(config)?;
@@ -1060,6 +1071,9 @@ mod tests {
                     pre_rollback_checkpoint: None,
                 },
             ),
+            PublicError::WorkflowExecutorRequired(super::WorkflowExecutorRequiredParams {
+                nodes: "Review, Publish".to_string(),
+            }),
             PublicError::WorkflowRunInputInvalid(WorkflowRunInputInvalidParams {
                 variable: "count".to_string(),
                 reason: "value does not match the declared type number".to_string(),
@@ -1298,6 +1312,7 @@ mod tests {
                 | PublicError::WorkflowRunGraphParse(_)
                 | PublicError::WorkflowRunValidation(_)
                 | PublicError::WorkflowRunInputInvalid(_)
+                | PublicError::WorkflowExecutorRequired(_)
                 | PublicError::WorkflowSkillNotFound(_)
                 | PublicError::WorkflowLocalSkillReadFailed(_)
                 | PublicError::WorkflowSkillAmbiguous(_)

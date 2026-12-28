@@ -51,6 +51,10 @@ export const workflowRunInputInvalidParamsSchema = z.object({
     reason: z.string()
 });
 
+export const workflowExecutorRequiredParamsSchema = z.object({
+    nodes: z.string()
+});
+
 export const workflowSkillNotFoundParamsSchema = z.object({
     nodeId: z.string(),
     nodeTitle: z.string(),
@@ -687,6 +691,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workflow_run_input_invalid"),
         "params": workflowRunInputInvalidParamsSchema
     }), z.object({
+        "code": z.literal("workflow_executor_required"),
+        "params": workflowExecutorRequiredParamsSchema
+    }), z.object({
         "code": z.literal("workflow_skill_not_found"),
         "params": workflowSkillNotFoundParamsSchema
     }), z.object({
@@ -1215,6 +1222,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("workflow_run_input_invalid"),
         "params": workflowRunInputInvalidParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_executor_required"),
+        "params": workflowExecutorRequiredParamsSchema
     }), z.object({
         "code": z.literal("workflow_skill_not_found"),
         "params": workflowSkillNotFoundParamsSchema

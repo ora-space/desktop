@@ -237,6 +237,10 @@ export type ContractError =
       "params": WorkflowRunInputInvalidParams;
     }
     | {
+      "code": "workflow_executor_required";
+      "params": WorkflowExecutorRequiredParams;
+    }
+    | {
       "code": "workflow_skill_not_found";
       "params": WorkflowSkillNotFoundParams;
     }
@@ -592,6 +596,10 @@ export type PublicError =
     "params": WorkflowRunInputInvalidParams;
   }
   | {
+    "code": "workflow_executor_required";
+    "params": WorkflowExecutorRequiredParams;
+  }
+  | {
     "code": "workflow_skill_not_found";
     "params": WorkflowSkillNotFoundParams;
   }
@@ -811,6 +819,11 @@ export type WorkflowDebugTargetRejectedParams = {
   detail?: WorkflowDebugReason;
   reason: string;
 };
+
+/**
+ * Display names of nodes without an explicit executor in the scheduled scope.
+ */
+export type WorkflowExecutorRequiredParams = { nodes: string };
 
 /**
  * Names the node and the local Skill whose package could not be read.

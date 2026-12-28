@@ -136,7 +136,6 @@ enum Case {
     Missing,
     Unavailable,
     Retired,
-    Automatic,
     NodeLocked,
     RunLocked,
     Empty,
@@ -301,16 +300,14 @@ fn first_launch(setup: &DesktopTestSetup, case: Case) -> ResultTest {
             }
         }
         Case::Retired => fs::write(package.join("retire_gpt"), "")?,
-        Case::Automatic => executor = json!({"agentCli":"@auto","modelId":"@auto"}),
         Case::Empty => fs::rename(&package, home.join("offline"))?,
     }
     let expected = match case {
         Case::Valid => Some(MANUAL),
-        Case::Missing | Case::Retired | Case::Automatic | Case::Unavailable => Some(DEFAULT),
+        Case::Missing | Case::Retired | Case::Unavailable => Some(DEFAULT),
         Case::RunLocked | Case::NodeLocked | Case::Empty => None,
     };
     let display = match case {
-        Case::Automatic => "@auto",
         Case::RunLocked => DEFAULT,
         _ => expected.unwrap_or(MANUAL),
     };
@@ -437,7 +434,6 @@ fn market_binding() -> ResultTest {
             Case::Valid,
             Case::Missing,
             Case::Retired,
-            Case::Automatic,
             Case::NodeLocked,
             Case::RunLocked,
         ] {
