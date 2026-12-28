@@ -12,6 +12,7 @@ const LONG_FRAME_MS = 50;
 const ROUND_COUNT = 5;
 const MIN_RUN_COUNT = 24;
 const MAX_SAMPLE_INTERVAL_MS = 300;
+const SUMMARY_INTERVAL_MS = 500;
 const samplerPath = fileURLToPath(
   new URL("./product-release-sampler.ps1", import.meta.url),
 );
@@ -22,12 +23,15 @@ export function assessRound(browser, samples) {
       index === 0 || (sample.atMs > samples[index - 1].atMs &&
         sample.atMs - samples[index - 1].atMs <= MAX_SAMPLE_INTERVAL_MS)
     );
-  const valid = browser.gaps.length > 0 && !browser.lostForeground &&
+  const measured = samples.filter(({ atMs }) =>
+    atMs >= browser.startedAtMs && atMs <= browser.finishedAtMs
+  );
+  const valid = browser.gaps.length > 0 && measured.length > 0 && !browser.lostForeground &&
     covered && samples.every((sample) =>
       sample.foreground && sample.webviewProcesses > 0
     );
   const maxGapMs = Math.max(0, ...browser.gaps);
-  const peak = (key) => Math.max(0, ...samples.map((sample) => sample[key]));
+  const peak = (key) => Math.max(0, ...measured.map((sample) => sample[key]));
   return {
     valid,
     passed: valid && maxGapMs <= MAX_FRAME_GAP_MS,
@@ -37,7 +41,7 @@ export function assessRound(browser, samples) {
     webviewPeakBytes: peak("webviewWorkingSet"),
     combinedPeakBytes: Math.max(
       0,
-      ...samples.map((sample) => sample.desktopWorkingSet + sample.webviewWorkingSet),
+      ...measured.map((sample) => sample.desktopWorkingSet + sample.webviewWorkingSet),
     ),
   };
 }
@@ -46,17 +50,24 @@ export function assessRound(browser, samples) {
 export function validatePlan(plan) {
   assert.equal(plan.rounds.length, ROUND_COUNT, "exactly five prepared rounds required");
   const ids = new Set();
-  const markers = new Set();
+  const markers = [];
   for (const round of plan.rounds) {
     assert.ok(round.runIds.length >= MIN_RUN_COUNT, "at least 24 runs per round");
+    assert.ok(typeof round.projectId === "string" && round.projectId.trim(),
+      "a dedicated fixture projectId is required");
     assert.ok(round.expectedOutputCount > 512, "each fixture run must exceed initial credit");
     assert.ok(["independent_message_ids", "tool_updates"].includes(round.eventShape));
     const { render } = round;
-    assert.ok(render?.selector && typeof render.text === "string" && render.text.trim() &&
-      typeof render.sessionId === "string" && render.sessionId.length &&
-      round.runIds.includes(render.runId), "a session and run bound rendering witness is required");
-    assert.ok(!markers.has(render.text), "each round must use a distinct output marker");
-    markers.add(render.text);
+    assert.ok(typeof render?.selector === "string" && render.selector.trim() &&
+      typeof render.text === "string" && render.text.trim() &&
+      round.runIds.includes(render.runId), "a run bound rendering witness is required");
+    const targetKeys = ["nodeId", "nodeRunId"].filter((key) => Object.hasOwn(render, key));
+    assert.ok(targetKeys.length === 1 && typeof render[targetKeys[0]] === "string" &&
+      render[targetKeys[0]].trim(), "specify exactly one target nodeId or nodeRunId");
+    assert.ok(!Object.hasOwn(render, "sessionId"), "sessionId is discovered after starting");
+    assert.ok(!markers.some((marker) => marker.includes(render.text) || render.text.includes(marker)),
+      "each round must use a distinct output marker");
+    markers.push(render.text);
     for (const id of round.runIds) {
       assert.equal(typeof id, "string");
       assert.ok(id.length && !ids.has(id), "each round must consume fresh runs");
@@ -71,12 +82,12 @@ export function parsePlan(source) {
   return plan;
 }
 
-async function eventually(description, check, timeout = 45_000) {
+async function eventually(description, check, timeout = 45_000, interval = 100) {
   const deadline = Date.now() + timeout;
   do {
     const result = await check();
     if (result) return result;
-    await delay(100);
+    await delay(interval);
   } while (Date.now() < deadline);
   throw new Error(`Timed out: ${description}`);
 }
@@ -231,24 +242,63 @@ export async function measureRound(cdp, native, run) {
   return { ...metrics, browser, samples, error, collectionError };
 }
 
-export function hasRenderedWitness(root, states, render) {
-  const state = states.find(({ run }) => run.id === render.runId);
-  if (!state?.nodes.some((node) => node.sessionId === render.sessionId)) return false;
-  const transcripts = root.querySelectorAll("[data-session-transcript]");
-  return [...transcripts].some((transcript) =>
-    transcript.getAttribute("data-session-transcript") === render.sessionId &&
-    [...transcript.querySelectorAll(render.selector)].some((element) =>
-      element.getClientRects().length > 0 && element.textContent.includes(render.text)
-    )
+export function renderedSessions(root, render) {
+  return [...root.querySelectorAll("[data-session-transcript]")].flatMap((transcript) => {
+    const sessionId = transcript.getAttribute("data-session-transcript");
+    const rendered = [...transcript.querySelectorAll(render.selector)].some((element) =>
+      element.closest("[data-session-transcript]") === transcript &&
+      element.getClientRects().length > 0 &&
+      element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+      element.textContent.includes(render.text)
+    );
+    return sessionId && rendered ? [sessionId] : [];
+  });
+}
+
+async function readRunSummaries({ projectId, runIds }) {
+  const { runs } = await window.__TAURI_INTERNALS__.invoke("list_workflow_runs", {
+    request: { projectId },
+  });
+  const expected = new Set(runIds);
+  return runs.filter((run) => run.projectId === projectId && expected.has(run.id)).map(
+    ({ id, status, startedAt, finishedAt }) => ({ id, status, startedAt, finishedAt }),
   );
 }
 
-async function runRound(cdp, native, round) {
-  return measureRound(cdp, native, async () => {
+export function resolveRenderBinding(nodes, render) {
+  const matches = nodes.filter((node) => node.runId === render.runId &&
+    (render.nodeRunId === undefined ? node.nodeId === render.nodeId : node.id === render.nodeRunId)
+  );
+  assert.equal(matches.length, 1, "expected exactly one target node execution in this run");
+  const [node] = matches;
+  assert.ok(node.id && node.status === "succeeded" && node.sessionId,
+    "target node execution did not succeed with a bound session");
+  assert.ok(!nodes.some((other) => other !== node && other.sessionId === node.sessionId),
+    "target session is shared by multiple node executions");
+  return { runId: node.runId, nodeRunId: node.id, sessionId: node.sessionId };
+}
+
+export async function runRound(cdp, native, round) {
+  const { projectId, runIds, render } = round;
+  const scope = { projectId, runIds };
+  const evidence = { projectId, render, observedSessions: [], runs: [] };
+  const observed = new Map();
+  try {
+    const prepared = await cdp.eval(readRunSummaries, scope);
+    assert.ok(new Set(prepared.map(({ id }) => id)).size === runIds.length &&
+      prepared.length === runIds.length && prepared.every(({ status, startedAt, finishedAt }) =>
+        status === "pending" && startedAt === null && finishedAt === null
+      ), "all fixture runs must be fresh and pending in the dedicated project");
+  } catch (reason) {
+    return { ...assessRound({ gaps: [], lostForeground: true }, []),
+      samples: [], evidence, diagnosticOnly: true, error: String(reason) };
+  }
+
+  const attempt = await measureRound(cdp, native, async () => {
     // Production invocation starts the same prepared workflows used by the product sidebar.
     await cdp.eval((ids) => Promise.all(ids.map((runId) =>
       window.__TAURI_INTERNALS__.invoke("start_workflow_run", { request: { runId } })
-    )), round.runIds);
+    )), runIds);
     for (const action of round.openConversation ?? []) {
       const point = await eventually("visible product conversation control", async () => {
         assert.ok(native.latest()?.foreground, "foreground lost before product input");
@@ -269,19 +319,43 @@ async function runRound(cdp, native, round) {
         await cdp.send("Input.dispatchMouseEvent", { ...point, type, button: "left", clickCount: 1 });
       }
     }
-    await eventually("actual rendered output and terminal workflow states", async () => {
+    await eventually("rendered output and successful workflow summaries", async () => {
       assert.ok(native.latest()?.foreground, "foreground lost during workflow measurement");
-      return cdp.eval(async ({ runIds, render }, hasWitness) => {
-        const states = await Promise.all(runIds.map((runId) =>
-          window.__TAURI_INTERNALS__.invoke("get_workflow_run", { request: { runId } })
-        ));
-        const failures = states.filter((state) => state.run.status === "failed");
-        if (failures.length) throw new Error(`${failures.length} fixture workflows failed`);
-        return states.every((state) => state.run.status === "succeeded") &&
-          hasWitness(document, states, render);
-      }, round, hasRenderedWitness);
-    });
+      const observation = await cdp.eval(async function observeRound(scope, render, readRuns, findSessions) {
+        const runs = await readRuns(scope);
+        const sessions = findSessions(document, render);
+        return { runs, sessions, atMs: Date.now() };
+      }, scope, render, readRunSummaries, renderedSessions);
+      evidence.runs = observation.runs;
+      for (const sessionId of observation.sessions) {
+        if (!observed.has(sessionId)) observed.set(sessionId, observation.atMs);
+      }
+      const failures = evidence.runs.filter(({ status }) => status === "failed" || status === "cancelled");
+      assert.equal(failures.length, 0, "fixture workflow failed or was cancelled");
+      return observed.size > 0 && evidence.runs.length === runIds.length &&
+        new Set(evidence.runs.map(({ id }) => id)).size === runIds.length &&
+        evidence.runs.every(({ status }) => status === "succeeded");
+    }, 45_000, SUMMARY_INTERVAL_MS);
   });
+
+  evidence.observedSessions = [...observed].map(([sessionId, atMs]) => ({ sessionId, atMs }));
+  if (!attempt.error && !attempt.collectionError) {
+    try {
+      // Validate attribution only after both collectors have closed the measurement interval.
+      const { nodes } = await cdp.eval(function readTargetNodes(runId) {
+        return window.__TAURI_INTERNALS__.invoke("list_workflow_node_runs", { request: { runId } });
+      }, render.runId);
+      evidence.binding = resolveRenderBinding(nodes, render);
+      const atMs = observed.get(evidence.binding.sessionId);
+      assert.ok(observed.size === 1 && attempt.browser && atMs >= attempt.browser.startedAtMs &&
+        atMs <= attempt.browser.finishedAtMs, "marker was not uniquely rendered in the bound session during measurement");
+    } catch (reason) {
+      attempt.error = String(reason);
+      attempt.valid = false;
+      attempt.passed = false;
+    }
+  }
+  return { ...attempt, evidence, diagnosticOnly: !attempt.valid };
 }
 
 async function main() {
@@ -295,6 +369,7 @@ async function main() {
   const result = {
     baseline: plan.baseline,
     maxAllowedGapMs: MAX_FRAME_GAP_MS,
+    workflowSummaryIntervalMs: SUMMARY_INTERVAL_MS,
     verifiesOutputCount: false,
     verifiesHistoryTransition: false,
     verifiesNodeRecovery: false,
