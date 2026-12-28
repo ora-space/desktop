@@ -11,7 +11,7 @@ use super::completion::{CompletionApproval, prepare_completion};
 use super::{ChecklistAttempt, settle_ended_workflow_turn};
 use crate::workflow::run::completion_snapshot::{
     AgentSignal, CompletionBlocker, CompletionBlockerKind, CompletionConfirmation, CompletionMeta,
-    CompletionPolicy, CompletionSnapshot, ConfirmationBy, TurnKey, TurnOrigin,
+    CompletionPolicy, CompletionSnapshot, ConfirmationBy, ParkKind, StopCause, TurnKey, TurnOrigin,
     completion_payload_with_meta, parse_completion_snapshot,
 };
 use crate::workflow::run::test_fixture::{
@@ -31,7 +31,7 @@ use ora_contracts::{
     WorkflowRunLocale,
 };
 use ora_db::SqliteWorkflowRunEngineRepository;
-use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId};
+use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus};
 use ora_utils::hash::sha256_hex;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
@@ -1650,6 +1650,102 @@ fn compensated_cancelled_park_restores_previously_sealed_checklist() {
                 .unwrap(),
             AdvanceWorkflowRunResult::Advanced
         );
+        let compensated = repository
+            .find_node_run_by_id(&fixture.node_run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(compensated.status, WorkflowNodeStatus::Cancelled);
+        let payload: serde_json::Value =
+            serde_json::from_str(compensated.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload["deliverableChecklist"],
+            sealed["deliverableChecklist"]
+        );
+        assert_eq!(
+            parse_checklist(compensated.payload.as_deref()).state,
+            ChecklistState::Confirmed
+        );
+    });
+}
+
+/// A stale park that carries no checklist replacement at all (provisional snapshot) still keeps
+/// the sealed checklist and human confirmation when the node is compensated to Cancelled.
+#[test]
+fn compensated_cancelled_park_without_checklist_patch_keeps_sealed_checklist() {
+    run_test(async {
+        let fixture = fixture_on(CHECKLIST_VERDICT_GRAPH, &[("reports/static.md", "same\\n")]);
+        let repository =
+            SqliteWorkflowRunEngineRepository::new(fixture.runs.pool_for_test().clone());
+        seed_current(
+            &fixture,
+            vec![item("reports/static.md", false)],
+            Some("confirmed"),
+        );
+        let sealed: serde_json::Value = serde_json::from_str(
+            repository
+                .find_node_run_by_id(&fixture.node_run_id)
+                .unwrap()
+                .unwrap()
+                .payload
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            repository
+                .transition_node_run_status(
+                    &fixture.node_run_id,
+                    WorkflowNodeStatus::Pending,
+                    WorkflowNodeStatus::Running,
+                    180,
+                )
+                .unwrap(),
+            AdvanceWorkflowRunResult::Advanced
+        );
+        let db = rusqlite::Connection::open(fixture.temp.path().join("ora.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE workflow_runs SET run_status = ?1, error = \x27sibling failed\x27, finished_at = 190 WHERE id = ?2",
+            rusqlite::params![
+                WorkflowRunStatus::Failed.database_value(),
+                fixture.run_id.as_ref()
+            ],
+        )
+        .unwrap();
+        drop(db);
+
+        // A provisional late park: its patch has completion facts but no deliverableChecklist key.
+        let snapshot = CompletionSnapshot {
+            user_seq: Some(0),
+            turn_key: Some(TurnKey {
+                user_seq: 0,
+                ended_seq: 2,
+            }),
+            stop_reason: Some("cancelled".to_string()),
+            turn_origin: Some(TurnOrigin::Human),
+            stop_cause: Some(StopCause::StreamDropped),
+            park_kind: Some(ParkKind::Abnormal),
+            blockers: vec![CompletionBlocker::new(CompletionBlockerKind::TurnUnknown)],
+            warnings: Vec::new(),
+            output_digest: None,
+            provisional: true,
+        };
+        let payload = completion_payload_with_meta(
+            &snapshot,
+            &CompletionMeta {
+                policy: CompletionPolicy::Agent,
+                agent_signal: None,
+                confirmation: None,
+                auto_accept: false,
+            },
+        );
+        assert!(payload.get("deliverableChecklist").is_none());
+        assert_eq!(
+            repository
+                .park_node_run(&fixture.node_run_id, &payload, 230)
+                .unwrap(),
+            AdvanceWorkflowRunResult::Advanced
+        );
+
         let compensated = repository
             .find_node_run_by_id(&fixture.node_run_id)
             .unwrap()

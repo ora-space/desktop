@@ -21,21 +21,19 @@ impl SqliteWorkflowRunEngineRepository {
         self.pool
             .with_connection_mut(|connection| {
                 let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
-                // Only a park carrying a checklist replacement can need the pre-park value when the
-                // attempt is compensated to Cancelled below.
-                let prior_checklist = if parts.checklist.is_some() {
-                    let payload: Option<String> = transaction
-                        .query_row(
-                            "SELECT payload FROM workflow_node_runs WHERE id = ?1",
-                            params![node_run_id.as_ref()],
-                            |row| row.get::<_, Option<String>>(0),
-                        )
-                        .optional()?
-                        .flatten();
-                    super::payload_json::prior_deliverable_checklist(payload.as_deref())
-                } else {
-                    None
-                };
+                // Stale parks can compensate the node to Cancelled even when the patch leaves its
+                // checklist alone (for example a provisional snapshot without `deliverableChecklist`),
+                // so the pre-park value is always read and restored by the compensation SQL.
+                let payload: Option<String> = transaction
+                    .query_row(
+                        "SELECT payload FROM workflow_node_runs WHERE id = ?1",
+                        params![node_run_id.as_ref()],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten();
+                let prior_checklist =
+                    super::payload_json::prior_deliverable_checklist(payload.as_deref());
                 let updated = transaction.execute(
                     "UPDATE workflow_node_runs
                      SET status = ?3,
