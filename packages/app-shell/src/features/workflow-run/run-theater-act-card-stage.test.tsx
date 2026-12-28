@@ -14,7 +14,7 @@ import { createPluginMemory, pluginHandlers } from "../../test/memory/plugins";
 import { createAgentMemory, agentHandlers } from "../../test/memory/agents";
 import { appI18n } from "../../i18n/i18n-instance";
 import { AGENT_REF } from "../../test/agent-identity";
-import { automaticExecutor } from "../../state/data/workflow-executor";
+
 import { RunTheaterActCard } from "./run-theater-act-card";
 
 const AGENT_NODE: WorkflowNodeData = {
@@ -110,13 +110,13 @@ describe("RunTheaterActCard stage detail", () => {
     expect(screen.getByText("2m 10s")).toBeInTheDocument();
   });
 
-  it("reports the selection an automatic node actually ran on", async () => {
+  it("reports the actual binding of a legacy snapshot", async () => {
     renderCard(
       {
         ...AGENT_NODE,
         agentConfig: {
           ...AGENT_NODE.agentConfig!,
-          executor: automaticExecutor,
+          executor: { agentCli: "@auto", modelId: "@auto" },
         },
       },
       {
@@ -133,18 +133,19 @@ describe("RunTheaterActCard stage detail", () => {
     expect(screen.getByText("执行器")).toBeInTheDocument();
   });
 
-  it("names automatic routing before the run settles on a selection", () => {
+  it("does not expose retired markers in an unbound historical snapshot", () => {
     renderCard(
       {
         ...AGENT_NODE,
         agentConfig: {
           ...AGENT_NODE.agentConfig!,
-          executor: automaticExecutor,
+          executor: { agentCli: "@auto", modelId: "@auto" },
         },
       },
       { status: "idle" },
     );
-    expect(screen.getByText("自动 · 跟随运行者")).toBeInTheDocument();
+    expect(screen.queryByText(/@auto/)).toBeNull();
+    expect(screen.queryByText(/请重新选择/)).toBeNull();
   });
 
   it("reports a running node's start without inventing a duration", () => {

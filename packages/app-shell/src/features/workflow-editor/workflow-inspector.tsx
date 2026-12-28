@@ -600,7 +600,7 @@ function AgentConfigurationFields({
   return (
     <>
       <AgentExecutionFields
-        allowAutomatic
+        allowAgentRestriction
         {...{
           config,
           capabilities,

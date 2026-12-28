@@ -506,7 +506,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.instruction": "执行指令",
     "settings.workflow.onlyAgent": "仅限此 Agent",
     "settings.workflow.localModelPreview": "本机自动匹配 · 原配置 {{original}}",
-    "settings.workflow.automaticModel": "自动 · 跟随运行者",
+    "settings.workflow.chooseAgentModel": "请重新选择 Agent 和模型",
     "settings.workflow.field.agentModel": "Agent 模型",
     "settings.workflow.field.role": "角色",
     "settings.workflow.nodeParameters": "配置参数",
@@ -1314,7 +1314,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.onlyAgent": "Only use this agent",
     "settings.workflow.localModelPreview":
       "Matched locally · Original {{original}}",
-    "settings.workflow.automaticModel": "Auto · Runner’s default",
+    "settings.workflow.chooseAgentModel": "Choose an Agent and model",
     "settings.workflow.field.agentModel": "Agent model",
     "settings.workflow.field.role": "Role",
     "settings.workflow.nodeParameters": "Configured parameters",

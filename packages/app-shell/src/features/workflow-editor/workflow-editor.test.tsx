@@ -947,7 +947,7 @@ describe("WorkflowEditor", () => {
     });
   });
 
-  it("opens a draft whose agent node carries a null agentConfig as the default binding", async () => {
+  it("opens a null agentConfig for repair without filling in a local default", async () => {
     const state = createFixtureState();
     seedDemoWorkflows(state);
     // A workflow package ships its graph JSON verbatim, so a stored draft can carry
@@ -975,15 +975,18 @@ describe("WorkflowEditor", () => {
     const user = userEvent.setup();
     renderEditor(undefined, state, undefined, false);
 
-    // The unbound node hydrates with the same default executor a new Agent node gets.
     const node = await screen.findByLabelText("Agent节点: 理解改动");
     expect(within(node).getByLabelText("配置参数")).toHaveTextContent(
-      "自动 · 跟随运行者",
+      "请重新选择 Agent 和模型",
     );
 
-    // Selecting the node opens the inspector on the same default config.
     await user.click(node.closest(".react-flow__node") ?? node);
-    expect(screen.getByLabelText("Agent 模型")).toBeInTheDocument();
+    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent("请重新选择");
+    expect(
+      parseWorkflowGraph(record.draft.graph).nodes.find(
+        (n) => n.id === agentNode.id,
+      )?.data.agentConfig,
+    ).toBeNull();
     expect(screen.getByRole("button", { name: "角色" })).toHaveTextContent(
       "无角色",
     );
@@ -3466,7 +3469,20 @@ describe("WorkflowEditor", () => {
 
   it("edits the existing Agent node through its structured execution contract", async () => {
     const user = userEvent.setup();
-    renderEditor();
+    const state = createFixtureState();
+    state.agentModelsByCli = {
+      [AGENT_REF.codeagentcli]: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "gpt-5",
+          options: [{ value: "gpt-5", name: "gpt-5" }],
+        },
+      ],
+    };
+    renderEditor(undefined, state);
 
     const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
     expect(within(reviewNode).getByText("review")).toBeInTheDocument();
@@ -3485,9 +3501,7 @@ describe("WorkflowEditor", () => {
     ).not.toBeChecked();
     expect(screen.queryByText("使用输出策略")).not.toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(
-        "CodeAgentCLI · gpt-5",
-      );
+      expect(screen.getByLabelText("Agent 模型")).toHaveTextContent("gpt-5");
     });
     const configuredParameters = within(reviewNode).getByLabelText("配置参数");
     expect(configuredParameters).toHaveTextContent("角色Reviewer");
@@ -3677,16 +3691,16 @@ describe("WorkflowEditor", () => {
     await user.click(modelSelect);
     await user.click(screen.getByRole("option", { name: /NGA/ }));
 
-    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(/NGA/);
+    expect(screen.getByText(/本机自动匹配.*NGA/)).toBeInTheDocument();
     expect(screen.getByText("没有可用 Agent 模型")).toBeInTheDocument();
 
     await user.keyboard("{Escape}");
     await waitFor(() => {
-      expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(/NGA/);
+      expect(screen.getByText(/本机自动匹配.*NGA/)).toBeVisible();
     });
   });
 
-  it("keeps new Agent nodes automatic after catalog discovery", async () => {
+  it("creates new Agent nodes with the personal default and offers no automatic selection", async () => {
     const user = userEvent.setup();
     renderEditor();
 
@@ -3703,7 +3717,12 @@ describe("WorkflowEditor", () => {
       within(screen.getByLabelText("Agent节点: Agent 1")).getByLabelText(
         "配置参数",
       ),
-    ).toHaveTextContent("自动 · 跟随运行者");
+    ).toHaveTextContent("opencode/big-pickle");
+    await user.click(screen.getByLabelText("Agent 模型"));
+    expect(
+      await screen.findByRole("option", { name: "Big Pickle" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("option", { name: /自动/ })).toBeNull();
   });
 
   it("shows an unreadable Skill as read failed in the editor instead of unavailable", async () => {
@@ -4801,6 +4820,58 @@ describe("WorkflowEditor", () => {
     });
     expect(await screen.findByDisplayValue("导入的审查")).toBeInTheDocument();
     expect(screen.getByText("新导入")).toBeInTheDocument();
+  });
+
+  it("previews an imported file with a missing provider without replacing its executor", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    await screen.findByLabelText("工作流画布");
+    const imported = createMockWorkflow("zh-CN");
+    imported.name = "跨机器导入";
+    const agent = imported.nodes.find((node) => node.data.kind === "agent")!;
+    const original = { agentCli: "foreign/author", modelId: "old-model" };
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      executor: original,
+      skills: [],
+      mcps: [],
+    };
+    fireEvent.click(screen.getByRole("button", { name: "新建或导入工作流" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "导入工作流…" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.upload(
+      within(dialog).getByLabelText("拖入文件，或点击选择"),
+      new File([JSON.stringify(imported)], "跨机器导入.v1.reactflow.json", {
+        type: "application/json",
+      }),
+    );
+    await screen.findByText("确认导入");
+    await user.click(screen.getByRole("button", { name: /^(仍然)?导入$/ }));
+    await screen.findByDisplayValue("跨机器导入");
+    const node = await screen.findByLabelText("Agent节点: " + agent.data.title);
+    await user.click(node.closest(".react-flow__node") ?? node);
+    expect(await screen.findByText(/本机自动匹配.*old-model/)).toBeVisible();
+    expect(screen.getByLabelText("Agent 模型")).toHaveTextContent(
+      "OpenCode · Big Pickle",
+    );
+    expect(within(node).getByLabelText("配置参数")).toHaveTextContent(
+      "OpenCode · Big Pickle",
+    );
+    await act(async () => {
+      await leaveWorkflowEditor();
+    });
+    const record = state.workflows.find(
+      (row) => row.workflow.name === imported.name,
+    )!;
+    for (const snapshot of [record.draft, ...record.published]) {
+      expect(
+        parseWorkflowGraph(snapshot.graph).nodes.find((n) => n.id === agent.id)
+          ?.data.agentConfig?.executor,
+      ).toEqual(original);
+    }
   });
 
   it("previews a workflow dropped onto the import picker", async () => {

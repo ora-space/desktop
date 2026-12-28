@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { localModelPreview } from "./local-model-preview";
-import { automaticExecutor } from "../../state/data/workflow-executor";
+
 import type { WorkflowAgentModelsCatalog } from "../../state/hooks/use-workflow-agent-models";
 
 const code = "official/ora-space.codeagent";
@@ -41,7 +41,10 @@ describe("marketplace workflow local preview", () => {
       ?.push({ ...request, label: "Original" });
     expect(resolve(request)).toBeUndefined();
     expect(resolve({ ...request, agentCli: " other/author " })).toBeUndefined();
-    expect(resolve(automaticExecutor)).toBeUndefined();
+    for (const id of ["", " ", "@auto"]) {
+      expect(resolve({ ...request, agentCli: id })).toBeUndefined();
+      expect(resolve({ ...request, modelId: id })).toBeUndefined();
+    }
   });
   it("honors agent boundaries and personal preference", () => {
     const resolve = localModelPreview(catalog("a", "personal"), " personal ");

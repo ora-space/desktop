@@ -2054,7 +2054,9 @@ function WorkflowEditorContent({
         return;
       }
       const definition = normalizeWorkflowDocument({
-        id: imported.id,
+        // Portable files may lack a database ID. This document ID is only
+        // used for validation; createWorkflow assigns the persisted identity.
+        id: imported.id.trim() ? imported.id : crypto.randomUUID(),
         name: choices.name,
         description: imported.description,
         updatedAt: imported.updatedAt,
@@ -4034,17 +4036,12 @@ function WorkflowEditorContent({
       )}
     </main>
   );
-  const fromPlugin =
-    library.data?.find((entry) => entry.id === workflow?.id)?.sourcePluginId !=
-      null && capabilitiesOverride === undefined;
+  // File imports and installed packages share the same explicit preferences.
+  const preview = capabilitiesOverride
+    ? noPreview
+    : localModelPreview(agentModelsCatalog, preferredAgent);
   return (
-    <LocalModelPreview.Provider
-      value={
-        fromPlugin
-          ? localModelPreview(agentModelsCatalog, preferredAgent)
-          : noPreview
-      }
-    >
+    <LocalModelPreview.Provider value={preview}>
       {editor}
     </LocalModelPreview.Provider>
   );

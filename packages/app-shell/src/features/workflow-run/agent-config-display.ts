@@ -1,5 +1,3 @@
-import { followsRunner } from "../../state/data/workflow-executor";
-import { appI18n } from "../../i18n/i18n-instance";
 import {
   resolveWorkflowAgentRetryPolicy,
   workflowAgentRetryApplies,
@@ -24,8 +22,11 @@ export function formatAgentExecutorLabel(
   agents: readonly AgentEntry[],
 ): string {
   if (!executor) return "—";
-  if (followsRunner(executor))
-    return appI18n.t("settings.workflow.automaticModel");
+  if (
+    executor.agentCli?.trim() === "@auto" ||
+    executor.modelId?.trim() === "@auto"
+  )
+    return "—";
   // Runtime snapshots may predate the current executor contract, so each identity
   // component degrades to an em dash instead of rendering the string "undefined".
   const cliLabel =

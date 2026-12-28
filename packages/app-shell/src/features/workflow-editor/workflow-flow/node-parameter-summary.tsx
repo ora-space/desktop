@@ -1,5 +1,5 @@
 import { useLocalModelPreview, type Preview } from "../local-model-preview";
-import { followsRunner } from "../../../state/data/workflow-executor";
+import { needsExecutorChoice } from "../../../state/data/workflow-executor";
 import {
   localSkillNameForReference,
   resolveWorkflowSkill,
@@ -186,8 +186,8 @@ function configuredParameters(
     }
     return parameters;
   }
-  if (data.kind === "agent" && data.agentConfig != null) {
-    const config = normalizeWorkflowAgentConfig(data.agentConfig);
+  if (data.kind === "agent") {
+    const config = normalizeWorkflowAgentConfig(data.agentConfig ?? null);
     const enabledSkills = config.skills
       .filter((skill) => skill.enabled)
       .map(
@@ -211,8 +211,8 @@ function configuredParameters(
           {
             label:
               preview(config.executor)?.label ??
-              (followsRunner(config.executor)
-                ? t("settings.workflow.automaticModel")
+              (needsExecutorChoice(config.executor)
+                ? t("settings.workflow.chooseAgentModel")
                 : `${config.executor.agentCli || "—"} · ${config.executor.modelId || "—"}`),
           },
         ],

@@ -121,7 +121,7 @@ it("drops the pending member's draft when only its foreach index changes", async
   expect(input.onSubmit).not.toHaveBeenCalled();
 });
 
-it("keeps automatic routing intact when debugging a prompt", async () => {
+it("does not allow a model-only repair of a retired marker in debug", async () => {
   const user = userEvent.setup();
   const input = props({
     kind: "agent",

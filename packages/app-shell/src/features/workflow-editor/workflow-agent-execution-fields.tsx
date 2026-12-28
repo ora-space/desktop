@@ -1,8 +1,5 @@
 import { useLocalModelPreview } from "./local-model-preview";
-import {
-  automaticExecutor,
-  followsRunner,
-} from "../../state/data/workflow-executor";
+import { needsExecutorChoice } from "../../state/data/workflow-executor";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -54,7 +51,7 @@ function workflowModelDisplayName(
 }
 
 export function AgentExecutionFields({
-  allowAutomatic = false,
+  allowAgentRestriction = false,
   showValidation,
   config,
   capabilities,
@@ -67,7 +64,7 @@ export function AgentExecutionFields({
   variableCatalog,
   onChange,
 }: {
-  allowAutomatic?: boolean;
+  allowAgentRestriction?: boolean;
   showValidation?: boolean;
   config: Pick<WorkflowAgentConfig, "executor" | "prompt">;
   capabilities: Pick<WorkflowCapabilities, "agentModels">;
@@ -86,7 +83,11 @@ export function AgentExecutionFields({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const offeredAgents = agents ?? [];
   const preview = useLocalModelPreview()(config.executor);
-  const currentAgentCli = preview?.agentCli ?? config.executor.agentCli;
+  const currentAgentCli = offeredAgents.some(
+    (a) => a.agentRef === config.executor.agentCli,
+  )
+    ? config.executor.agentCli
+    : (preview?.agentCli ?? config.executor.agentCli);
   const configuredModel = capabilities.agentModels.find(
     (model) =>
       model.agentCli === config.executor.agentCli &&
@@ -110,11 +111,11 @@ export function AgentExecutionFields({
   // A node always shows its model name; when the executor is not backed by a
   // discovered model (e.g. a CLI that failed to report one) the full
   // `agent · model` pair is shown instead so the agent pick stays legible.
-  const automatic = followsRunner(config.executor);
+  const needsChoice = needsExecutorChoice(config.executor);
   const selectedModelName =
     preview?.label ??
-    (automatic
-      ? t("settings.workflow.automaticModel")
+    (needsChoice
+      ? t("settings.workflow.chooseAgentModel")
       : configuredModel === undefined
         ? selectedModel.label
         : workflowModelDisplayName(selectedModel, offeredAgents));
@@ -159,8 +160,8 @@ export function AgentExecutionFields({
                 variant="outline"
                 className="h-9 w-full min-w-0 shrink justify-between overflow-hidden px-3 font-normal"
                 disabled={
-                  !allowAutomatic &&
-                  (automatic ||
+                  !allowAgentRestriction &&
+                  (needsChoice ||
                     (capabilities.agentModels.length === 0 &&
                       !selectedCliLoading))
                 }
@@ -173,7 +174,9 @@ export function AgentExecutionFields({
                 <PluginLogoMark
                   logo={
                     offeredAgents.find(
-                      (agent) => agent.agentRef === currentAgentCli,
+                      (agent) =>
+                        agent.agentRef ===
+                        (preview?.agentCli ?? currentAgentCli),
                     )?.logo
                   }
                   fallback={IconRobot}
@@ -222,22 +225,7 @@ export function AgentExecutionFields({
                     )}
                   </div>
                 </CommandEmpty>
-                {allowAutomatic && (
-                  <CommandGroup>
-                    <CommandItem
-                      value={t("settings.workflow.automaticModel")}
-                      className="text-xs"
-                      onSelect={() => {
-                        if (!automatic)
-                          onChange({ executor: { ...automaticExecutor } });
-                        setModelPickerOpen(false);
-                      }}
-                    >
-                      {t("settings.workflow.automaticModel")}
-                      {automatic && <IconCheck className="ml-auto size-4" />}
-                    </CommandItem>
-                  </CommandGroup>
-                )}
+
                 <CommandGroup
                   heading={t("chat.modelSelector.agent")}
                   className="**:[[cmdk-group-heading]]:font-normal"
@@ -249,7 +237,7 @@ export function AgentExecutionFields({
                       <CommandItem
                         key={agent.agentRef}
                         disabled={
-                          automatic &&
+                          needsChoice &&
                           !capabilities.agentModels.some(
                             (model) => model.agentCli === agent.agentRef,
                           )
@@ -274,12 +262,10 @@ export function AgentExecutionFields({
                   })}
                 </CommandGroup>
                 <CommandGroup
-                  heading={
-                    automatic ? undefined : t("chat.modelSelector.model")
-                  }
+                  heading={t("chat.modelSelector.model")}
                   className="**:[[cmdk-group-heading]]:font-normal"
                 >
-                  {automatic ? null : modelsForSelectedCli.length === 0 ? (
+                  {modelsForSelectedCli.length === 0 ? (
                     <p className="px-2 py-4 text-center text-xs text-muted-foreground">
                       {t(
                         selectedCliLoading
@@ -311,7 +297,9 @@ export function AgentExecutionFields({
                         >
                           {name}
                           {model.modelId ===
-                            (preview?.modelId ?? config.executor.modelId) && (
+                            (preview?.agentCli === currentAgentCli
+                              ? preview.modelId
+                              : config.executor.modelId) && (
                             <IconCheck className="ml-auto size-4 shrink-0" />
                           )}
                         </CommandItem>
@@ -330,7 +318,7 @@ export function AgentExecutionFields({
             })}
           </p>
         )}
-        {allowAutomatic && !automatic && (
+        {allowAgentRestriction && !needsChoice && (
           <label className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
             <Switch
               size="sm"

@@ -4,7 +4,7 @@ import type {
   WorkflowAgentConfig,
 } from "@ora/workflow-mock";
 import type { WorkflowAgentModelsCatalog } from "../../state/hooks/use-workflow-agent-models";
-import { followsRunner } from "../../state/data/workflow-executor";
+import { needsExecutorChoice } from "../../state/data/workflow-executor";
 
 type Executor = WorkflowAgentConfig["executor"];
 const code = "official/ora-space.codeagent";
@@ -31,7 +31,7 @@ export function localModelPreview(
   return (request) => {
     const agent = request.agentCli.trim();
     if (
-      followsRunner(request) ||
+      needsExecutorChoice(request) ||
       !agent ||
       !request.modelId ||
       catalog.isLoading ||

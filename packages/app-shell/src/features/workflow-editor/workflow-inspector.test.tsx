@@ -158,7 +158,7 @@ describe("WorkflowInspector layout", () => {
     });
   });
 
-  it("allows returning to the runner default even when no models are discoverable", async () => {
+  it("never offers an automatic executor for an empty catalog", async () => {
     await appI18n.changeLanguage("zh-CN");
     const user = userEvent.setup();
     const updates: unknown[] = [];
@@ -179,12 +179,8 @@ describe("WorkflowInspector layout", () => {
       data: { agentConfig: { executor: { onlyAgent: true } } },
     });
     await user.click(screen.getByLabelText("Agent 模型"));
-    await user.click(await screen.findByText("自动 · 跟随运行者"));
-    expect(updates.at(-1)).toMatchObject({
-      data: {
-        agentConfig: { executor: { agentCli: "@auto", modelId: "@auto" } },
-      },
-    });
+    expect(screen.queryByRole("option", { name: /自动/ })).toBeNull();
+    expect(JSON.stringify(updates)).not.toContain("@auto");
   });
 
   it("keeps picker chevrons and skill controls inside a narrow clipped rail", async () => {
