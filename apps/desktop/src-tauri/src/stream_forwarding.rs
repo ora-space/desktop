@@ -203,17 +203,7 @@ where
             drop(deferred.take());
             // The actor still owns this turn and persists its history. Keep its output queue
             // moving without serializing or retaining frames for the outgoing document.
-            break loop {
-                tokio::select! {
-                    biased;
-                    () = cancellation.cancelled() => break StreamEnd::Cancelled,
-                    event = stream.recv() => match event {
-                        Some(Ok(_)) => {}
-                        Some(Err(error)) => break StreamEnd::Failed(error),
-                        None => break StreamEnd::Finished,
-                    },
-                }
-            };
+            break drain_detached(stream, cancellation).await;
         }
         let (first_data, mut batch_bytes) = if let Some(item) = deferred.take() {
             item
@@ -304,8 +294,23 @@ where
         };
         // A hot stream can send multiple ready batches in one poll, so check the page at send time.
         if let Some(delivery) = delivery {
-            if let Err(error) = delivery.send(frame, events as u32).await {
-                break error.into();
+            match delivery.send(frame, events as u32).await {
+                Ok(()) => {}
+                Err(DeliveryError::Capacity(error)) => {
+                    drop(deferred.take());
+                    delivery.detach_after_capacity_failure().await;
+                    // Returning an IPC error now would make the frontend cancel this same
+                    // registration. Keep it available for an actual user stop until EOF.
+                    let outcome = match terminal {
+                        Some(outcome) => outcome,
+                        None => drain_detached(stream, cancellation).await,
+                    };
+                    break match outcome {
+                        StreamEnd::Finished => StreamEnd::Failed(error),
+                        outcome => outcome,
+                    };
+                }
+                Err(error) => break error.into(),
             }
         } else if document.is_some_and(|document| document.is_cancelled())
             || on_event.send(frame).is_err()
@@ -314,6 +319,27 @@ where
         }
         if let Some(end) = terminal {
             break end;
+        }
+    }
+}
+
+/// Reads remaining provider events without retaining them, while preserving explicit cancellation.
+async fn drain_detached<Event, Source>(
+    stream: &mut Source,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> StreamEnd
+where
+    Source: ContractEventSource<Event>,
+{
+    loop {
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return StreamEnd::Cancelled,
+            event = stream.recv() => match event {
+                Some(Ok(_)) => {}
+                Some(Err(error)) => return StreamEnd::Failed(error),
+                None => return StreamEnd::Finished,
+            },
         }
     }
 }
@@ -363,7 +389,7 @@ impl From<DeliveryError> for StreamEnd {
     fn from(error: DeliveryError) -> Self {
         match error {
             DeliveryError::Closed => Self::Cancelled,
-            DeliveryError::Buffer(error) => Self::Failed(error),
+            DeliveryError::Capacity(error) | DeliveryError::Buffer(error) => Self::Failed(error),
         }
     }
 }
@@ -892,9 +918,9 @@ mod tests {
         }
     }
 
-    /// A capacity failure reports its error after the admitted frames, even after a pause.
+    /// A capacity failure keeps reading without credits and reports its error after source EOF.
     #[test]
-    fn buffered_prompt_drains_before_reporting_capacity_failure() {
+    fn buffered_prompt_keeps_draining_after_capacity_failure_without_credits() {
         ora_logging::with_trace_logging(|| {
             runtime().block_on(async {
                 let registry = StreamRegistry::default();
@@ -926,16 +952,15 @@ mod tests {
                     EventFlow::BufferedPrompt,
                 );
                 let consumer = async {
-                    // Cleanup proves the producer already hit the buffer failure.
-                    tx.closed().await;
+                    tx.send(Ok("tail".to_owned())).await.unwrap();
+                    let empty = tx
+                        .reserve_many(2)
+                        .await
+                        .expect("tail drained without credits");
                     assert!(receive.try_recv().is_err());
-                    registry.grant_credits(id, 1).unwrap();
-                    let retained = receive.recv().await.unwrap();
+                    drop(empty);
+                    drop(tx);
                     let terminal = receive.recv().await.unwrap();
-                    assert_eq!(
-                        retained,
-                        serde_json::json!({"type": "data", "data": "retained"})
-                    );
                     assert_eq!(terminal["type"], "error");
                     assert_eq!(terminal["error"]["code"], "internal_error");
                 };
