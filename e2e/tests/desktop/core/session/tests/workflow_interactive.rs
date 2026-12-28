@@ -573,15 +573,21 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
 /// Failure after load does not authorize a second send of a workflow message.
 #[test]
 fn a_stale_loaded_workflow_session_records_one_failed_input() -> TestResult {
-    verify_rejected_rebuild(/*automatic*/ false)
+    verify_rejected_rebuild(false, 1)
+}
+
+#[test]
+fn a_stale_loaded_workflow_with_zero_retry_budget_does_not_rebuild() -> TestResult {
+    verify_rejected_rebuild(true, 0)
 }
 
 #[test]
 fn a_failed_automatic_rebuild_keeps_the_model_for_the_next_manual_input() -> TestResult {
-    verify_rejected_rebuild(/*automatic*/ true)
+    verify_rejected_rebuild(true, 1)
 }
 
-fn verify_rejected_rebuild(automatic: bool) -> TestResult {
+fn verify_rejected_rebuild(enabled: bool, max_retries: u32) -> TestResult {
+    let automatic = enabled && max_retries > 0;
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let package_root: PathBuf =
@@ -591,7 +597,7 @@ fn verify_rejected_rebuild(automatic: bool) -> TestResult {
             let workspace_id = seed_workspace(&setup, &backend)?;
             let mut graph = interactive_graph("review the plan");
             graph["nodes"][1]["data"]["agentConfig"]["retry"] =
-                serde_json::json!({"enabled":automatic,"maxRetries":1,"initialDelaySeconds":0});
+                serde_json::json!({"enabled":enabled,"maxRetries":max_retries,"initialDelaySeconds":0});
             let run_id = start_interactive_graph(&backend, &workspace_id, graph)?;
             let parked = wait_for_node(&backend, &run_id, "agent", |node| {
                 node.status == WorkflowNodeStatus::Pending
@@ -911,22 +917,37 @@ fn a_plain_conversation_saying_continue_does_not_advance_a_node() -> TestResult 
 /// Cancellation spends the only chance to rebuild after a successful load.
 #[test]
 fn a_cancelled_first_loaded_prompt_consumes_the_rebuild_retry() -> TestResult {
-    verify_later_loaded_prompt_failure(StopReason::Cancelled)
+    verify_later_loaded_prompt_failure(FirstLoadedTurn::Stopped(StopReason::Cancelled))
 }
 
 /// Normal completion also spends the only chance to rebuild after a successful load.
 #[test]
 fn a_completed_first_loaded_prompt_consumes_the_rebuild_retry() -> TestResult {
-    verify_later_loaded_prompt_failure(StopReason::EndTurn)
+    verify_later_loaded_prompt_failure(FirstLoadedTurn::Stopped(StopReason::EndTurn))
+}
+
+/// A generic provider error spends the load's first-request eligibility too.
+#[test]
+fn an_ordinary_first_loaded_prompt_failure_consumes_the_rebuild_retry() -> TestResult {
+    verify_later_loaded_prompt_failure(FirstLoadedTurn::OrdinaryError)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FirstLoadedTurn {
+    Stopped(StopReason),
+    OrdinaryError,
 }
 
 /// Exercise both provider errors independently so an invalidation cannot affect the next case.
-fn verify_later_loaded_prompt_failure(first_stop: StopReason) -> TestResult {
+fn verify_later_loaded_prompt_failure(first_turn: FirstLoadedTurn) -> TestResult {
     current_thread_runtime()?.block_on(async {
         for (marker, expected_error) in [
             ("[fail-times:1]", "fake agent failed prompt 1 of 1 on purpose"),
             ("[unknown-once]", "unknown session"),
         ] {
+            if first_turn == FirstLoadedTurn::OrdinaryError && marker != "[unknown-once]" {
+                continue;
+            }
             let setup = DesktopTestSetup::new()?;
             let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
             let (run_id, session_id) = {
@@ -948,11 +969,13 @@ fn verify_later_loaded_prompt_failure(first_stop: StopReason) -> TestResult {
             }))
             .await?;
 
-            let cancel = first_stop == StopReason::Cancelled;
-            let first_prompt = if cancel {
-                "first loaded human turn [fake-agent-drop]"
-            } else {
-                "first loaded human turn"
+            let cancel = first_turn == FirstLoadedTurn::Stopped(StopReason::Cancelled);
+            let first_prompt = match first_turn {
+                FirstLoadedTurn::Stopped(StopReason::Cancelled) => {
+                    "first loaded human turn [fake-agent-drop]"
+                }
+                FirstLoadedTurn::Stopped(_) => "first loaded human turn",
+                FirstLoadedTurn::OrdinaryError => "[fail-times:2] first loaded human turn",
             };
             let mut first = backend
                 .sessions()
@@ -975,17 +998,33 @@ fn verify_later_loaded_prompt_failure(first_stop: StopReason) -> TestResult {
                     turn_id: None,
                 })?;
             }
-            let stops = tokio::time::timeout(RUN_DEADLINE, async {
+            let (stops, errors) = tokio::time::timeout(RUN_DEADLINE, async {
                 let mut stops = Vec::new();
+                let mut errors = Vec::new();
                 while let Some(event) = first.recv().await {
-                    if let PromptSessionEvent::Completed { stop_reason, .. } = event? {
-                        stops.push(stop_reason);
+                    match event {
+                        Ok(PromptSessionEvent::Completed { stop_reason, .. }) => {
+                            stops.push(stop_reason);
+                        }
+                        Err(error) => errors.push(format!("{error:?}")),
+                        Ok(PromptSessionEvent::Retrying { .. }) => panic!("the first loaded prompt must not be resent"),
+                        Ok(_) => {}
                     }
                 }
-                Ok::<_, BackendError>(stops)
+                (stops, errors)
             })
-            .await??;
-            assert_eq!(stops.as_slice(), std::slice::from_ref(&first_stop));
+            .await?;
+            match first_turn {
+                FirstLoadedTurn::Stopped(reason) => {
+                    assert_eq!(stops.as_slice(), std::slice::from_ref(&reason));
+                    assert!(errors.is_empty(), "{errors:?}");
+                }
+                FirstLoadedTurn::OrdinaryError => {
+                    assert!(stops.is_empty(), "{stops:?}");
+                    assert_eq!(errors.len(), 1, "{errors:?}");
+                    assert!(errors[0].contains("fake agent failed prompt 1 of 2 on purpose"), "{errors:?}");
+                }
+            }
             drop(first);
             wait_for_node(&backend, &run_id, "agent", |node| {
                 node.status == WorkflowNodeStatus::Pending
@@ -1020,7 +1059,7 @@ fn verify_later_loaded_prompt_failure(first_stop: StopReason) -> TestResult {
                     match event {
                         Err(error) => errors.push(format!("{error:?}")),
                         Ok(PromptSessionEvent::Retrying { .. } | PromptSessionEvent::Completed { .. }) => {
-                            panic!("second turn must surface the provider error: {first_stop:?}, {marker}");
+                            panic!("second turn must surface the provider error: {first_turn:?}, {marker}");
                         }
                         Ok(_) => {}
                     }
@@ -1028,10 +1067,10 @@ fn verify_later_loaded_prompt_failure(first_stop: StopReason) -> TestResult {
                 errors
             })
             .await?;
-            assert_eq!(errors.len(), 1, "{first_stop:?}, {marker}: {errors:?}");
+            assert_eq!(errors.len(), 1, "{first_turn:?}, {marker}: {errors:?}");
             assert!(
                 errors[0].contains(expected_error),
-                "{first_stop:?}, {marker}: expected original provider error, got {errors:?}"
+                "{first_turn:?}, {marker}: expected original provider error, got {errors:?}"
             );
             drop(second);
             wait_for_node(&backend, &run_id, "agent", |node| {
@@ -1052,7 +1091,7 @@ fn verify_later_loaded_prompt_failure(first_stop: StopReason) -> TestResult {
             assert_eq!(
                 dispatches,
                 [first_provider_prompt],
-                "{first_stop:?}, {marker}: the second turn must send once to the loaded session"
+                "{first_turn:?}, {marker}: the second turn must send once to the loaded session"
             );
         }
         Ok(())
