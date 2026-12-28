@@ -21,6 +21,20 @@ impl SqliteWorkflowRunEngineRepository {
         self.pool
             .with_connection_mut(|connection| {
                 let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
+                // Only a park carrying a checklist replacement can need the pre-park value when the
+                // attempt is compensated to Cancelled below.
+                let prior_checklist = if parts.checklist.is_some() {
+                    let payload: Option<String> = transaction
+                        .query_row(
+                            "SELECT payload FROM workflow_node_runs WHERE id = ?1",
+                            params![node_run_id.as_ref()],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    super::payload_json::prior_deliverable_checklist(payload.as_deref())
+                } else {
+                    None
+                };
                 let updated = transaction.execute(
                     "UPDATE workflow_node_runs
                      SET status = ?3,
@@ -72,7 +86,7 @@ impl SqliteWorkflowRunEngineRepository {
                             super::failure_detail::fail_invalid_pending_run(&transaction, &row.run_id, now)?;
                         } else {
                             super::blocked_retry::preserve_candidate(&transaction, row.id.as_ref(), row.payload.as_deref())?;
-                            transaction.execute("UPDATE workflow_node_runs SET status=?2,finished_at=?3,updated_at=?3 WHERE id=?1",params![row.id.as_ref(),WorkflowNodeStatus::Cancelled.database_value(),now])?;
+                            transaction.execute(super::payload_json::RESTORE_CHECKLIST_WITH_CANCEL_SQL, params![row.id.as_ref(), WorkflowNodeStatus::Cancelled.database_value(), now, prior_checklist.as_deref()])?;
                         }
                     } else if !is_task_block
                         && let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)?
@@ -88,14 +102,17 @@ impl SqliteWorkflowRunEngineRepository {
                             super::blocked_retry::cancel_failed_iteration_candidates(&transaction, &row, now)?;
                         } else {
                             super::blocked_retry::preserve_candidate(&transaction, row.id.as_ref(), row.payload.as_deref())?;
-                            transaction.execute("UPDATE workflow_node_runs SET status=?2,finished_at=?3,updated_at=?3 WHERE id=?1", params![row.id.as_ref(), WorkflowNodeStatus::Cancelled.database_value(), now])?;
+                            transaction.execute(super::payload_json::RESTORE_CHECKLIST_WITH_CANCEL_SQL, params![row.id.as_ref(), WorkflowNodeStatus::Cancelled.database_value(), now, prior_checklist.as_deref()])?;
                         }
                     }
                     transaction.commit()?;
                     return Ok(AdvanceWorkflowRunResult::Advanced);
                 }
                 // A cancelled attempt can receive its final observed evidence, but never its
-                // former operation eligibility or any output in the variable pool. Report the
+                // former operation eligibility or any output in the variable pool. A declaration
+                // sealed from memory after cancellation has no effect on a cancelled node either:
+                // `parts.patch` already excludes `deliverableChecklist`, so the sealed revision and
+                // confirmation (or their absence) stay byte-for-byte as persisted. Report the
                 // persisted evidence as a committed advancement so readers refresh their view.
                 if is_task_block
                     && let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)?
@@ -104,20 +121,10 @@ impl SqliteWorkflowRunEngineRepository {
                 {
                     transaction.execute(
                         "UPDATE workflow_node_runs
-                         SET payload = CASE WHEN ?4 IS NULL
-                                 THEN json_patch(COALESCE(NULLIF(payload, ''), '{}'), ?2)
-                                 ELSE json_set(
-                                     json_patch(
-                                         json_remove(COALESCE(NULLIF(payload, ''), '{}'), '$.deliverableChecklist'),
-                                         ?2
-                                     ),
-                                     '$.deliverableChecklist',
-                                     json(?4)
-                                 )
-                             END,
+                         SET payload = json_patch(COALESCE(NULLIF(payload, ''), '{}'), ?2),
                              updated_at = ?3
                          WHERE id = ?1",
-                        params![row.id.as_ref(), parts.patch, now, parts.checklist],
+                        params![row.id.as_ref(), parts.patch, now],
                     )?;
                     if let Some(row) = super::super::workflow_run::find_node_run_by_id(&transaction, node_run_id)? {
                         super::blocked_retry::preserve_candidate(&transaction,row.id.as_ref(),row.payload.as_deref())?;

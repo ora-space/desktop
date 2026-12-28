@@ -157,6 +157,7 @@ impl WorkflowRuns {
         .with_skills_root(setup.skills_root.clone())
         .with_script_attempts(setup.script_attempts.clone())
         .with_driver_tasks(setup.driver_tasks.clone())
+        .with_agent_signals(setup.agent_signals.clone())
         .with_cancel_fences(cancel_fences.clone());
         Self {
             records: WorkflowRunApi::new(

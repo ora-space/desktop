@@ -21,13 +21,13 @@ use crate::workflow::run::worktree::{
     reset_declared_capture_count, worktree_baseline_path,
 };
 use crate::{Backend, test_backend::backend_paths};
-use ora_application::{WorkflowGraph, WorkflowRunEngineRepository};
+use ora_application::{AdvanceWorkflowRunResult, WorkflowGraph, WorkflowRunEngineRepository};
 use ora_contracts::{
     CompleteWorkflowNodeRequest, ConfirmAgentCompletion, ConfirmWorkflowNodeChecklistRequest,
     PublicError, WorkflowNodeCompletionBlockerKind,
 };
 use ora_db::SqliteWorkflowRunEngineRepository;
-use ora_domain::{WorkflowNodeRunId, WorkflowRunId};
+use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId};
 use ora_utils::hash::sha256_hex;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
@@ -1422,6 +1422,30 @@ fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
     assert!(evaluation.blockers.is_empty());
 }
 
+/// Builds one sealed `current` revision with the given items and revision number.
+fn current_revision(
+    revision: u32,
+    items: Vec<ChecklistItem>,
+    confirmation: Option<&str>,
+) -> serde_json::Value {
+    let items = canonicalize_items(items).unwrap();
+    let digest = checklist_digest(&items);
+    let current = super::checklist::ChecklistCurrent {
+        revision,
+        declaration_id: format!("declaration-{revision}"),
+        attempt_id: "attempt-1".to_string(),
+        turn_key: TurnKey {
+            user_seq: 0,
+            ended_seq: 2,
+        },
+        declared_at: 100,
+        digest,
+        items,
+    };
+    let confirmation = confirmation.map(|_| confirmation_snapshot(&current, 150));
+    checklist_payload_replacement(&current, confirmation.as_ref(), None)
+}
+
 /// A node without the checklist keeps the pre-checklist baseline shape so an older Desktop can
 /// still restore it, and its static `mustChange` gate keeps rejecting the unchanged file.
 #[test]
@@ -1476,6 +1500,166 @@ fn non_checklist_park_writes_old_reader_baseline_and_static_must_change_still_re
                     path: Some("reports/needed.md".to_string())
                 })
             )]
+        );
+    });
+}
+
+/// A late park of an already cancelled attempt keeps its late verdict evidence but never writes
+/// or rewrites `deliverableChecklist`, so the sealed revision and confirmation stay intact.
+#[test]
+fn late_park_of_cancelled_attempt_keeps_verdict_evidence_without_rewriting_checklist() {
+    run_test(async {
+        let fixture = fixture_on(CHECKLIST_VERDICT_GRAPH, &[("reports/static.md", "same\n")]);
+        let repository =
+            SqliteWorkflowRunEngineRepository::new(fixture.runs.pool_for_test().clone());
+        seed_current(
+            &fixture,
+            vec![item("reports/static.md", true)],
+            Some("confirmed"),
+        );
+        let sealed: serde_json::Value = serde_json::from_str(
+            repository
+                .find_node_run_by_id(&fixture.node_run_id)
+                .unwrap()
+                .unwrap()
+                .payload
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            parse_checklist(Some(&sealed.to_string())).state,
+            ChecklistState::Confirmed
+        );
+
+        // The cancellation commits first; the settled turn's declaration was already taken from
+        // memory, so its late park arrives with blocked-verdict evidence and a new revision.
+        assert_eq!(
+            repository
+                .transition_node_run_status(
+                    &fixture.node_run_id,
+                    WorkflowNodeStatus::Pending,
+                    WorkflowNodeStatus::Cancelled,
+                    200,
+                )
+                .unwrap(),
+            AdvanceWorkflowRunResult::Advanced
+        );
+        let late = serde_json::json!({
+            "taskVerdict": {"status": "failed", "reason": "late verdict"},
+            "completion": {"turnKey": {"userSeq": 0, "endedSeq": 9}, "blockers": []},
+            "deliverableChecklist": current_revision(2, vec![item("reports/other.md", true)], None)["deliverableChecklist"]
+        });
+        assert_eq!(
+            repository
+                .park_node_run(&fixture.node_run_id, &late, 210)
+                .unwrap(),
+            AdvanceWorkflowRunResult::Advanced
+        );
+
+        let cancelled = repository
+            .find_node_run_by_id(&fixture.node_run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cancelled.status, WorkflowNodeStatus::Cancelled);
+        let payload: serde_json::Value =
+            serde_json::from_str(cancelled.payload.as_deref().unwrap()).unwrap();
+        // Late verdict evidence is still recorded on the cancelled row...
+        assert_eq!(payload["taskVerdict"]["status"], "failed");
+        assert_eq!(payload["completion"]["turnKey"]["endedSeq"], 9);
+        // ...but the sealed checklist and its human confirmation are untouched.
+        assert_eq!(
+            payload["deliverableChecklist"],
+            sealed["deliverableChecklist"]
+        );
+        let view = parse_checklist(cancelled.payload.as_deref());
+        assert_eq!(view.state, ChecklistState::Confirmed);
+        assert_eq!(view.valid_current().unwrap().revision, 1);
+    });
+}
+
+/// A park that loses its execution position is compensated to Cancelled: it keeps the late
+/// evidence but restores the checklist sealed before the park instead of leaking a new revision.
+#[test]
+fn compensated_cancelled_park_restores_previously_sealed_checklist() {
+    run_test(async {
+        let fixture = fixture_on(CHECKLIST_VERDICT_GRAPH, &[("reports/static.md", "same\n")]);
+        let repository =
+            SqliteWorkflowRunEngineRepository::new(fixture.runs.pool_for_test().clone());
+        seed_current(
+            &fixture,
+            vec![item("reports/static.md", true)],
+            Some("confirmed"),
+        );
+        let sealed_raw = repository
+            .find_node_run_by_id(&fixture.node_run_id)
+            .unwrap()
+            .unwrap()
+            .payload
+            .unwrap();
+        let sealed: serde_json::Value = serde_json::from_str(&sealed_raw).unwrap();
+        // The attempt is Running again (a follow-up turn) while the run has already failed.
+        assert_eq!(
+            repository
+                .transition_node_run_status(
+                    &fixture.node_run_id,
+                    WorkflowNodeStatus::Pending,
+                    WorkflowNodeStatus::Running,
+                    180,
+                )
+                .unwrap(),
+            AdvanceWorkflowRunResult::Advanced
+        );
+        let db = rusqlite::Connection::open(fixture.temp.path().join("ora.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE workflow_runs SET run_status = ?1, error = 'sibling failed', finished_at = 190 WHERE id = ?2",
+            rusqlite::params![
+                ora_domain::WorkflowRunStatus::Failed.database_value(),
+                fixture.run_id.as_ref()
+            ],
+        )
+        .unwrap();
+        drop(db);
+
+        let completion = checklist_completion();
+        let sealed_park = seal_checklist_at_park(
+            Some(sealed_raw.as_str()),
+            Some(PendingDeclaration {
+                declaration_id: "declaration-2".to_string(),
+                items: canonicalize_items(vec![item("reports/other.md", true)]).unwrap(),
+            }),
+            Some("attempt-2"),
+            &settled_snapshot(Vec::new()),
+            220,
+            Some(&completion),
+            &fixture.node_run_id,
+            &fixture.baselines_root,
+            Some(&fixture.workspace),
+        );
+        assert_eq!(
+            repository
+                .park_node_run(
+                    &fixture.node_run_id,
+                    &sealed_park.payload_patch.unwrap(),
+                    230
+                )
+                .unwrap(),
+            AdvanceWorkflowRunResult::Advanced
+        );
+        let compensated = repository
+            .find_node_run_by_id(&fixture.node_run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(compensated.status, WorkflowNodeStatus::Cancelled);
+        let payload: serde_json::Value =
+            serde_json::from_str(compensated.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload["deliverableChecklist"],
+            sealed["deliverableChecklist"]
+        );
+        assert_eq!(
+            parse_checklist(compensated.payload.as_deref()).state,
+            ChecklistState::Confirmed
         );
     });
 }

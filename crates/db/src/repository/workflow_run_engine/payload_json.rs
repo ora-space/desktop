@@ -40,6 +40,19 @@ pub(super) const REPAIR_GUARDED_PAYLOAD_SQL: &str = "UPDATE workflow_node_runs
                            SELECT 1 FROM workflow_debug_boot_protected WHERE id = ?1
                        )";
 
+/// Guarded pending-park payload SQL that restores the pre-park checklist on a stale position.
+///
+/// A park that is compensated to Cancelled keeps its late evidence but must never leave a
+/// declaration sealed into a cancelled row: `?4` is the previously persisted
+/// `deliverableChecklist` value (or NULL to remove the key when none existed).
+pub(super) const RESTORE_CHECKLIST_WITH_CANCEL_SQL: &str = "UPDATE workflow_node_runs
+                     SET payload = CASE WHEN ?4 IS NULL
+                             THEN json_remove(payload, '$.deliverableChecklist')
+                             ELSE json_set(payload, '$.deliverableChecklist', json(?4))
+                         END,
+                         status = ?2, finished_at = ?3, updated_at = ?3
+                     WHERE id = ?1";
+
 /// Splits a node payload patch into its mergeable keys and an atomic checklist replacement.
 ///
 /// RFC 7396 `json_patch` recursively merges nested objects, so a reserved checklist object must
@@ -47,6 +60,15 @@ pub(super) const REPAIR_GUARDED_PAYLOAD_SQL: &str = "UPDATE workflow_node_runs
 pub(super) struct PayloadPatchParts {
     pub(super) patch: String,
     pub(super) checklist: Option<String>,
+}
+
+/// Extracts the currently persisted `deliverableChecklist` value as a replacement payload string.
+pub(super) fn prior_deliverable_checklist(payload: Option<&str>) -> Option<String> {
+    let payload: serde_json::Value = serde_json::from_str(payload?).ok()?;
+    payload
+        .get("deliverableChecklist")
+        .filter(|value| !value.is_null())
+        .map(serde_json::Value::to_string)
 }
 
 /// Removes `deliverableChecklist` from the merge patch and returns it as a replacement value.
