@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { startTransition, useRef, useEffect, type ReactNode } from "react";
 import type { CatalogNavigation } from "./use-catalog-navigation";
 import { useTranslation } from "react-i18next";
 import { Button, Input } from "@ora/ui";
@@ -7,7 +7,6 @@ import {
   IconX,
   IconChevronDown,
   IconChevronRight,
-  IconChevronLeft,
 } from "@tabler/icons-react";
 
 export function CatalogSearch({
@@ -23,6 +22,30 @@ export function CatalogSearch({
 }) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const element = input.current;
+    if (!element) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        !(event.ctrlKey || event.metaKey) ||
+        event.key.toLowerCase() !== "f" ||
+        event.altKey ||
+        event.shiftKey ||
+        event.defaultPrevented
+      )
+        return;
+      if (
+        element.closest('[role="dialog"]') !==
+        document.activeElement?.closest('[role="dialog"]')
+      )
+        return;
+      event.preventDefault();
+      element.focus();
+      element.select();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
   return (
     <div
       className={
@@ -34,10 +57,29 @@ export function CatalogSearch({
         ref={input}
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (
+            event.key === "Escape" &&
+            value &&
+            !event.nativeEvent.isComposing
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            onChange("");
+          }
+        }}
         placeholder={label}
         aria-label={label}
-        className="px-8"
+        className="px-8 placeholder:truncate"
       />
+      {value === "" && (
+        <kbd
+          aria-hidden="true"
+          className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded border border-border px-1.5 py-0.5 font-sans text-[10px] text-muted-foreground lg:block"
+        >
+          Ctrl F
+        </kbd>
+      )}
       {value !== "" && (
         <Button
           type="button"
@@ -57,86 +99,125 @@ export function CatalogSearch({
   );
 }
 
+const batch = 12;
+
 export function Catalog<T>({
   navigation,
   items,
   label,
-  size = 8,
-  collapsible = false,
+  preview,
+  hideHeader,
   children,
 }: {
   navigation: CatalogNavigation;
   items: readonly T[];
   label: string;
-  size?: number;
-  collapsible?: boolean;
-  children: (page: readonly T[]) => ReactNode;
+  preview?: number;
+  hideHeader?: boolean;
+  children: (visible: readonly T[]) => ReactNode;
 }) {
   const { t } = useTranslation();
-  const { collapsed, change } = navigation;
+  const { collapsed, change, limit } = navigation;
   const count = items.length;
-  const last = Math.max(0, Math.ceil(count / size) - 1);
-  // Deleting the last item of a page must leave the previous page accessible.
-  const page = Math.min(navigation.page, last);
-  const start = page * size;
+  const compact = preview !== undefined && count > preview && limit === 0;
+  const shown = compact ? preview : Math.max(limit, batch);
+  const sentinel = useRef<HTMLButtonElement>(null);
+  const header = useRef<HTMLDivElement>(null);
+  // Load ahead inside the settings viewport. The button also works for keyboard
+  // navigation and in environments without intersection observation.
+  useEffect(() => {
+    const target = sentinel.current;
+    if (!target || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          startTransition(() => change({ limit: shown + batch }));
+        }
+      },
+      {
+        root: target.closest('[data-slot="scroll-area-viewport"]'),
+        rootMargin: "0px 0px 440px",
+      },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [change, shown]);
   const Chevron = collapsed ? IconChevronRight : IconChevronDown;
+  const fold = (
+    patch: Partial<Pick<CatalogNavigation, "collapsed" | "limit">>,
+  ) => {
+    const element = header.current;
+    const viewport = element?.closest('[data-slot="scroll-area-viewport"]');
+    if (
+      viewport &&
+      element &&
+      element.parentElement &&
+      element.parentElement.getBoundingClientRect().top <
+        viewport.getBoundingClientRect().top
+    ) {
+      viewport.scrollTop +=
+        element.parentElement.getBoundingClientRect().top -
+        viewport.getBoundingClientRect().top;
+    }
+    change(patch);
+  };
   return (
     <section aria-label={label}>
-      <div className="mb-2 flex min-h-7 flex-wrap items-center gap-2">
-        <h3 className="min-w-0 text-sm font-medium">
-          {collapsible ? (
+      {!hideHeader && (
+        <div
+          ref={header}
+          className={
+            preview
+              ? "sticky top-0 z-10 flex min-h-10 items-center gap-2 bg-popover py-1"
+              : "mb-2 flex items-center gap-2 text-muted-foreground"
+          }
+        >
+          <h3 className="min-w-0 text-sm font-medium">
+            {preview ? (
+              <button
+                type="button"
+                aria-expanded={!collapsed}
+                className="flex items-center gap-1 rounded-md py-1 pr-1 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => fold({ collapsed: !collapsed })}
+              >
+                <Chevron className="size-4 text-muted-foreground" />
+                {label}
+              </button>
+            ) : (
+              label
+            )}
+          </h3>
+          <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
+            {count}
+          </span>
+          {preview && !collapsed && count > preview && (
             <button
               type="button"
-              aria-expanded={!collapsed}
-              className="flex items-center gap-1 rounded-md py-1 pr-2 text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => change({ collapsed: !collapsed })}
+              className="ml-auto flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => fold({ limit: compact ? batch : 0 })}
             >
-              <Chevron className="size-4 text-muted-foreground" />
-              {label}
+              {compact
+                ? t("settings.catalog.expand", { count })
+                : t("settings.catalog.preview", { count: preview })}
+              <IconChevronDown
+                className={compact ? "size-3.5" : "size-3.5 rotate-180"}
+              />
             </button>
-          ) : (
-            label
           )}
-        </h3>
-        <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
-          {count}
-        </span>
-        {!collapsed && last > 0 && (
-          <div className="ml-auto flex items-center gap-1 text-muted-foreground">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              disabled={page === 0}
-              aria-label={t("settings.catalog.previous", { label })}
-              onClick={() => change({ page: page - 1 })}
-            >
-              <IconChevronLeft />
-            </Button>
-            <select
-              className="h-7 cursor-pointer rounded-md border border-border bg-background px-1 text-xs tabular-nums hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              aria-label={t("settings.catalog.range", { label })}
-              value={page}
-              onChange={(event) => change({ page: Number(event.target.value) })}
-            >
-              {Array.from({ length: last + 1 }, (_, index) => (
-                <option key={index} value={index}>
-                  {index * size + 1}–{Math.min(count, (index + 1) * size)}
-                </option>
-              ))}
-            </select>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              disabled={page === last}
-              aria-label={t("settings.catalog.next", { label })}
-              onClick={() => change({ page: page + 1 })}
-            >
-              <IconChevronRight />
-            </Button>
-          </div>
-        )}
-      </div>
-      {!collapsed && children(items.slice(start, start + size))}
+        </div>
+      )}
+      {!collapsed && children(items.slice(0, shown))}
+      {!collapsed && !compact && count > shown && (
+        <button
+          type="button"
+          ref={sentinel}
+          className="mt-2 w-full rounded-md py-2 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => change({ limit: shown + batch })}
+        >
+          {t("settings.catalog.more")}
+        </button>
+      )}
     </section>
   );
 }

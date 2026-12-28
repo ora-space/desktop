@@ -8,7 +8,7 @@ and installs packs of plugins together. Source checkouts and the index live unde
 `ora-plugin-registry`; source configuration, sync and installation are composed in `ora-backend`.
 The package model is in [Plugin system](plugin-system.md).
 
-In Settings, each marketplace category can be collapsed or browsed independently in groups of four. Search covers the entire marketplace. Clearing it restores each category’s page and collapse state. Manage plugins shows up to eight entries per page.
+The marketplace previews up to four plugins per category. Expand or collapse individual categories, or select a category above the list to focus on it. Search covers the whole marketplace. Clearing the search restores the original groups. Long lists load more entries as you scroll.
 
 ## Sources
 

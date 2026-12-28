@@ -2,9 +2,12 @@
 export const settingsTranslations = {
   "zh-CN": {
     "settings.catalog.clear": "清除搜索",
-    "settings.catalog.previous": "{{label}}上一页",
-    "settings.catalog.next": "{{label}}下一页",
-    "settings.catalog.range": "{{label}}显示范围",
+    "settings.catalog.all": "全部",
+    "settings.catalog.filter": "只看 {{label}}",
+    "settings.catalog.expand": "展开全部 {{count}} 项",
+    "settings.catalog.preview": "仅看前 {{count}} 项",
+    "settings.catalog.more": "继续显示",
+    "settings.catalog.created": "刚刚创建",
     "settings.catalog.noResults": "没有匹配项，请尝试其他关键词。",
     "settings.description":
       "配置 Ora 的界面、角色、技能、模型和 Agent 执行策略。",
@@ -228,9 +231,12 @@ export const settingsTranslations = {
   },
   "en-US": {
     "settings.catalog.clear": "Clear search",
-    "settings.catalog.previous": "Previous page of {{label}}",
-    "settings.catalog.next": "Next page of {{label}}",
-    "settings.catalog.range": "Range of {{label}}",
+    "settings.catalog.all": "All",
+    "settings.catalog.filter": "Show only {{label}}",
+    "settings.catalog.expand": "Show all {{count}}",
+    "settings.catalog.preview": "Show first {{count}}",
+    "settings.catalog.more": "Show more",
+    "settings.catalog.created": "Just created",
     "settings.catalog.noResults": "No matches. Try a different search.",
     "settings.description":
       "Configure Ora appearance, roles, skills, models, and agent execution policies.",

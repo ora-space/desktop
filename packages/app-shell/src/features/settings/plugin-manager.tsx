@@ -118,6 +118,8 @@ export function PluginManager({
   onFilterChange: (filter: InstalledPluginFilter) => void;
 }) {
   const { t } = useTranslation();
+  const [importReport, setImportReport] =
+    useState<WorkflowImportReportInput | null>(null);
   const scan = usePluginScan();
   // Plugin log controls are developer tooling: they only appear once developer mode is on.
   const developerTools = useDeveloperMode().state?.enabled === true;
@@ -209,14 +211,14 @@ export function PluginManager({
           label={t("settings.plugins.installed")}
           items={visible}
         >
-          {(page) => (
+          {(rows) => (
             <div className="divide-y divide-border border-y border-border">
-              {page.map((plugin) => (
+              {rows.map((plugin) => (
                 <InstalledPluginRow
                   key={plugin.id}
                   plugin={plugin}
                   onConfigure={onConfigure}
-                  onResolveDependency={onResolveDependency}
+                  onReport={setImportReport}
                   available={availableById?.get(plugin.id)}
                   packTitles={packsProviding(plugin.id, packs).map((pack) =>
                     packTitle(pack.packId, availableById),
@@ -228,6 +230,22 @@ export function PluginManager({
           )}
         </Catalog>
       )}
+      {importReport !== null && (
+        // The manager borrows the same report the local import uses, so a user reads one set of
+        // per-document outcomes whichever entry point delivered them.
+        <WorkflowImportReportDialog
+          input={importReport}
+          onClose={() => setImportReport(null)}
+          onResolve={
+            onResolveDependency === undefined
+              ? undefined
+              : (dependency, fix) => {
+                  setImportReport(null);
+                  onResolveDependency(dependency, fix);
+                }
+          }
+        />
+      )}
     </div>
   );
 }
@@ -235,16 +253,14 @@ export function PluginManager({
 function InstalledPluginRow({
   plugin,
   onConfigure,
-  onResolveDependency,
+  onReport,
   available,
   packTitles,
   developerTools,
 }: {
   plugin: InstalledPlugin;
   onConfigure: (plugin: Pick<InstalledPlugin, "id" | "displayName">) => void;
-  onResolveDependency:
-    | ((dependency: WorkflowDependency, fix: WorkflowDependencyFix) => void)
-    | undefined;
+  onReport: (report: WorkflowImportReportInput) => void;
   available: AvailablePlugin | undefined;
   /** Titles of the packs that brought this plugin in. */
   packTitles: string[];
@@ -258,7 +274,9 @@ function InstalledPluginRow({
     plugin.kind === "agent" ? plugin.id : undefined,
   );
   const isHook = plugin.kind === "hook";
-  const initialize = useInitializeHook(plugin.id);
+  const initialize = useInitializeHook(plugin.id, (cause) =>
+    showContractError(cause, t("settings.plugins.hook.initializeFailed")),
+  );
   const retryImport = useRetryWorkflowImport(plugin.id);
   const reports = useHookLifecycleReports(isHook);
   // Only an `init` result answers "is this Hook initialized": a `deinit` result belongs to a
@@ -277,8 +295,7 @@ function InstalledPluginRow({
   const [uninstallOpen, setUninstallOpen] = useState(false);
   const [deleteData, setDeleteData] = useState(true);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [importReport, setImportReport] =
-    useState<WorkflowImportReportInput | null>(null);
+
   const uninstallImpact = useWorkflowUninstallImpact(
     [plugin.id],
     uninstallOpen &&
@@ -313,13 +330,10 @@ function InstalledPluginRow({
       response.workflows,
       "update",
     );
-    if (report !== null) setImportReport(report);
+    if (report !== null) onReport(report);
   };
   const failUninstall = (cause: unknown) => {
     showContractError(cause, t("settings.plugins.uninstallFailed"));
-  };
-  const failInitialize = (cause: unknown) => {
-    showContractError(cause, t("settings.plugins.hook.initializeFailed"));
   };
   const failRetryImport = (cause: unknown) => {
     showContractError(cause, t("settings.plugins.retryWorkflowImportFailed"));
@@ -353,7 +367,7 @@ function InstalledPluginRow({
       response.workflows,
       "retry",
     );
-    if (report !== null) setImportReport(report);
+    if (report !== null) onReport(report);
   };
   /**
    * Runs the update the user just authorized.
@@ -366,14 +380,13 @@ function InstalledPluginRow({
       setConfirmOpen(true);
       return;
     }
-    update.mutate({}, { onError: failUpdate, onSuccess: succeedUpdate });
+    void update.mutateAsync({}).then(succeedUpdate, failUpdate);
   };
   const confirmUpdate = () => {
     setConfirmOpen(false);
-    update.mutate(
-      { hookExecutionAcknowledged: true },
-      { onError: failUpdate, onSuccess: succeedUpdate },
-    );
+    void update
+      .mutateAsync({ hookExecutionAcknowledged: true })
+      .then(succeedUpdate, failUpdate);
   };
 
   return (
@@ -472,9 +485,7 @@ function InstalledPluginRow({
                   variant="ghost"
                   size="sm"
                   disabled={busy}
-                  onClick={() =>
-                    initialize.mutate(undefined, { onError: failInitialize })
-                  }
+                  onClick={() => initialize.mutate()}
                 >
                   {initialize.isPending ? (
                     <IconLoader2 className="animate-spin" />
@@ -523,10 +534,9 @@ function InstalledPluginRow({
                 size="sm"
                 disabled={busy}
                 onClick={() =>
-                  retryImport.mutate(undefined, {
-                    onError: failRetryImport,
-                    onSuccess: succeedRetryImport,
-                  })
+                  void retryImport
+                    .mutateAsync()
+                    .then(succeedRetryImport, failRetryImport)
                 }
               >
                 {retryImport.isPending ? (
@@ -687,22 +697,6 @@ function InstalledPluginRow({
           onOpenChange={setConfirmOpen}
           onConfirm={confirmUpdate}
           busy={busy}
-        />
-      )}
-      {importReport !== null && (
-        // The manager borrows the same report the local import uses, so a user reads one set of
-        // per-document outcomes whichever entry point delivered them.
-        <WorkflowImportReportDialog
-          input={importReport}
-          onClose={() => setImportReport(null)}
-          onResolve={
-            onResolveDependency === undefined
-              ? undefined
-              : (dependency, fix) => {
-                  setImportReport(null);
-                  onResolveDependency(dependency, fix);
-                }
-          }
         />
       )}
     </>

@@ -6849,7 +6849,7 @@ it("browses marketplace groups independently and reveals hidden matches", async 
   const group = await screen.findByRole("button", { name: "Agent" });
   expect(screen.queryByText("Item 5")).toBeNull();
   await user.click(
-    screen.getByRole("button", { name: /Agent下一页|Next page of Agent/ }),
+    screen.getByRole("button", { name: /展开全部 6 项|Show all 6/ }),
   );
   expect(screen.getByText("Item 5")).toBeVisible();
   await user.click(group);
@@ -6858,8 +6858,9 @@ it("browses marketplace groups independently and reveals hidden matches", async 
   await user.type(screen.getByRole("textbox"), "item5");
   expect(screen.getByText("Item 5")).toBeVisible();
   await user.clear(screen.getByRole("textbox"));
-  expect(group).toHaveAttribute("aria-expanded", "false");
-  await user.click(group);
+  const restored = screen.getByRole("button", { name: "Agent" });
+  expect(restored).toHaveAttribute("aria-expanded", "false");
+  await user.click(restored);
   expect(screen.getByText("Item 5")).toBeVisible();
 });
 it("folds large healthy packs and expands the member list on demand", async () => {
@@ -6879,10 +6880,10 @@ it("folds large healthy packs and expands the member list on demand", async () =
   await userEvent.setup().click(summary);
   expect(list).toHaveAttribute("open");
 });
-it("searches installed plugins across pages", async () => {
+it("searches installed plugins beyond the visible rows", async () => {
   const user = userEvent.setup();
   const { client, state } = clientWithWeather();
-  state.installedPlugins = Array.from({ length: 18 }, (_, i) => ({
+  state.installedPlugins = Array.from({ length: 38 }, (_, i) => ({
     ...weatherInstalled(),
     id: "official/weather" + i,
     name: "weather" + i,
@@ -6890,9 +6891,135 @@ it("searches installed plugins across pages", async () => {
   }));
   renderSettings(client);
   await openManagePlugins(user);
-  await screen.findByRole("combobox");
-  expect(screen.queryByText("Weather 17")).toBeNull();
-  await user.type(screen.getByRole("textbox"), "weather17");
-  expect(await screen.findByText("Weather 17")).toBeVisible();
+  await screen.findByText("Weather 0");
+  expect(screen.queryByText("Weather 37")).toBeNull();
+  await user.type(screen.getByRole("textbox"), "weather37");
+  expect(await screen.findByText("Weather 37")).toBeVisible();
   expect(screen.queryByRole("combobox")).toBeNull();
+});
+it("delivers install failures even when the category is collapsed", async () => {
+  const user = userEvent.setup();
+  const { client, handlers } = clientWithWeather();
+  let fail!: (e: Error) => void;
+  const install = vi.spyOn(handlers, "installPlugin").mockImplementation(
+    () =>
+      new Promise<never>((_, reject) => {
+        fail = reject;
+      }),
+  );
+  const toastError = vi
+    .spyOn(toast, "error")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+  await user.click(
+    await screen.findByRole("button", { name: /^(安装|Install)$/ }),
+  );
+  await waitFor(() => expect(install).toHaveBeenCalled());
+  await user.click(screen.getByRole("button", { name: "Agent" }));
+  expect(screen.queryByText("Weather")).toBeNull();
+  await act(async () => {
+    fail(new Error("install failed"));
+  });
+  await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+});
+it("keeps the workflow report when searching during an install", async () => {
+  const user = userEvent.setup();
+  const { client, state, handlers } = clientWithWorkflowPackage();
+  state.installedPlugins = [];
+  state.availablePlugins = [workflowListing()];
+  state.installedWorkflows = [
+    {
+      state: "imported",
+      pluginId: WORKFLOW_PLUGIN_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+      workflowId: "workflow-1",
+      name: "导入流程",
+      version: "1.0.0",
+    },
+  ];
+  const original = handlers.installPlugin!;
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const install = vi
+    .spyOn(handlers, "installPlugin")
+    .mockImplementation(async (req, options) => {
+      await gate;
+      return original(req, options);
+    });
+  renderSettings(client);
+  await user.click(
+    await screen.findByRole("button", { name: /^(安装|Install)$/ }),
+  );
+  await waitFor(() => expect(install).toHaveBeenCalled());
+  await user.type(screen.getByRole("textbox"), "notfound");
+  expect(screen.queryByRole("button", { name: /^(安装|Install)$/ })).toBeNull();
+  await act(async () => resume());
+  expect(
+    await screen.findByText(/工作流导入结果|Workflow import result/),
+  ).toBeVisible();
+});
+it("filters a category directly and searches across categories with the keyboard", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithWeather();
+  const base = state.availablePlugins[0]!;
+  state.availablePlugins.push(
+    { ...base, kind: "mcp", id: "official/maps", name: "maps", title: "Maps" },
+    {
+      ...base,
+      kind: "skill",
+      id: "official/review",
+      name: "review",
+      title: "Review",
+    },
+  );
+  renderSettings(client);
+  const filter = await screen.findByRole("button", {
+    name: /只看 Skill|Show only Skill/,
+  });
+  await user.click(filter);
+  expect(screen.queryByText("Maps")).toBeNull();
+  expect(screen.getByText("Review")).toBeVisible();
+  await user.keyboard("{Control>}f{/Control}");
+  expect(screen.getByRole("textbox")).toHaveFocus();
+  await user.keyboard("maps");
+  expect(screen.getByText("Maps")).toBeVisible();
+  expect(screen.queryByText("Review")).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(screen.getByText("Review")).toBeVisible();
+  expect(screen.getByRole("textbox")).toHaveValue("");
+});
+it("reports initialization failure after the installed row is filtered out", async () => {
+  const user = userEvent.setup();
+  const { client, handlers } = clientWithInstalledHook();
+  let fail!: (e: Error) => void;
+  const init = vi.spyOn(handlers, "initializeHook").mockImplementation(
+    () =>
+      new Promise<never>((_, reject) => {
+        fail = reject;
+      }),
+  );
+  const toastError = vi
+    .spyOn(toast, "error")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+  await openManagePlugins(user);
+  await user.click(
+    await screen.findByRole("button", { name: /初始化|Initialize/ }),
+  );
+  await waitFor(() => expect(init).toHaveBeenCalled());
+  await user.type(screen.getByRole("textbox"), "notfound");
+  expect(
+    screen.queryByRole("button", { name: /初始化|Initialize/ }),
+  ).toBeNull();
+  await act(async () => fail(new Error("initialization failed")));
+  await waitFor(() =>
+    expect(toastError).toHaveBeenCalledWith(
+      expect.stringMatching(/初始化失败|Initialization failed/),
+      expect.anything(),
+    ),
+  );
 });

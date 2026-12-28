@@ -2134,7 +2134,7 @@ function renderRestoreImportDialog(session: SkillImportSession) {
   );
 }
 it.each(["agent", "skill"] as const)(
-  "pages %s results and searches beyond the current page",
+  "progressively reveals %s results and searches the entire catalog",
   async (kind) => {
     const user = userEvent.setup();
     const rows = Array.from({ length: 101 }, (_, i) => ({
@@ -2144,7 +2144,7 @@ it.each(["agent", "skill"] as const)(
       description: "Description",
     }));
     renderSettings(kind, (handlers) => {
-      handlers.listAgents = async () => ({ agents: rows });
+      handlers.listAgents = async () => ({ agents: [...rows] });
       handlers.listSkills = async () => ({
         storageRootReachable: true,
         skills: rows.map((row) => ({
@@ -2155,13 +2155,14 @@ it.each(["agent", "skill"] as const)(
       });
     });
     await screen.findByText("entry-0");
-    expect(screen.getAllByRole("listitem")).toHaveLength(8);
-    const ranges = screen.getByRole("combobox");
-    await user.selectOptions(ranges, "12");
-    expect(screen.getByText("entry-100")).toBeVisible();
+    expect(screen.getAllByRole("listitem")).toHaveLength(12);
+    await user.click(
+      screen.getByRole("button", { name: /继续显示|Show more/ }),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(24);
     const search = screen.getByRole("textbox");
-    await user.type(search, "entry-42");
-    expect(screen.getByText("entry-42")).toBeVisible();
+    await user.type(search, "entry-99");
+    expect(screen.getByText("entry-99")).toBeVisible();
     expect(screen.queryByRole("combobox")).toBeNull();
     await user.type(search, "x");
     expect(screen.getByText(/没有匹配项|No matches/)).toBeVisible();
@@ -2169,6 +2170,54 @@ it.each(["agent", "skill"] as const)(
       screen.getByRole("button", { name: /清除搜索|Clear search/ }),
     );
     expect(search).toHaveFocus();
-    expect(screen.getByText("entry-100")).toBeVisible();
+    expect(screen.getByText("entry-23")).toBeVisible();
+  },
+);
+it.each(["agent", "skill"] as const)(
+  "puts a newly created %s above the previous results",
+  async (kind) => {
+    const user = userEvent.setup();
+    const rows = Array.from({ length: 40 }, (_, i) => ({
+      id: String(i),
+      namespace: "local",
+      name: "existing-" + i,
+      description: "Example",
+      source: { kind: "local" as const },
+      availability: "available" as const,
+    }));
+    renderSettings(kind, (handlers) => {
+      handlers.listAgents = async () => ({ agents: [...rows] });
+      handlers.listSkills = async () => ({
+        skills: [...rows],
+        storageRootReachable: true,
+      });
+      handlers.createAgent = async (req) => {
+        const agent = { ...rows[0]!, ...req, id: "new" };
+        rows.push(agent);
+        return { agent };
+      };
+      handlers.createSkill = async (req) => {
+        const skill = { ...rows[0]!, ...req, id: "new" };
+        rows.push(skill);
+        return { skill };
+      };
+    });
+    await screen.findByText("existing-0");
+    await user.type(screen.getByRole("textbox"), "existing-2");
+    await user.click(
+      screen.getByRole("button", {
+        name: kind === "agent" ? "新建 Role" : "新建 Skill",
+      }),
+    );
+    await user.type(
+      screen.getByLabelText(kind === "agent" ? "标题" : "名称"),
+      "new-record",
+    );
+    await user.type(screen.getByLabelText("描述"), "Fresh");
+    await user.type(screen.getByLabelText("内容"), "Instructions");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByText("new-record");
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("new-record");
   },
 );

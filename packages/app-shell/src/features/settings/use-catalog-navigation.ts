@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 
-type Position = { page: number; collapsed: boolean };
+type Position = { limit: number; collapsed: boolean };
 
 export type CatalogNavigation = Position & {
   change: (patch: Partial<Position>) => void;
@@ -19,16 +19,25 @@ export function useCatalogNavigation(query = "") {
   if (search.query !== query) setSearch({ query, groups: new Map() });
   return (group = ""): CatalogNavigation => {
     const position = (query ? search.groups : browse).get(group) ?? {
-      page: 0,
+      limit: 0,
       collapsed: false,
     };
     return {
       ...position,
       change: (patch: Partial<Position>) => {
-        const next = { ...position, ...patch };
+        const apply = (groups: ReadonlyMap<string, Position>) =>
+          new Map(groups).set(group, {
+            ...position,
+            ...groups.get(group),
+            ...patch,
+          });
         if (query)
-          setSearch({ query, groups: new Map(search.groups).set(group, next) });
-        else setBrowse(new Map(browse).set(group, next));
+          setSearch((current) =>
+            current.query === query
+              ? { query, groups: apply(current.groups) }
+              : current,
+          );
+        else setBrowse(apply);
       },
     };
   };
@@ -36,22 +45,24 @@ export function useCatalogNavigation(query = "") {
 
 /** A narrowed list starts at its first result. Remember the unfiltered offset before
  * the browser clamps it to a shorter result set, including while a detail replaces the list. */
-export function useCatalogScroll(query: string) {
-  const browseTop = useRef(0);
+export function useCatalogScroll(query: string, resetKey?: string) {
+  const browseTop = useRef({ key: resetKey, top: 0 });
   return useCallback(
     (content: HTMLDivElement | null) => {
       const viewport = content?.closest<HTMLElement>(
         '[data-slot="scroll-area-viewport"]',
       );
       if (!viewport) return;
-      viewport.scrollTop = query ? 0 : browseTop.current;
+      if (browseTop.current.key !== resetKey)
+        browseTop.current = { key: resetKey, top: 0 };
+      viewport.scrollTop = query ? 0 : browseTop.current.top;
       if (query) return;
       const remember = () => {
-        browseTop.current = viewport.scrollTop;
+        browseTop.current.top = viewport.scrollTop;
       };
       viewport.addEventListener("scroll", remember);
       return () => viewport.removeEventListener("scroll", remember);
     },
-    [query],
+    [query, resetKey],
   );
 }
