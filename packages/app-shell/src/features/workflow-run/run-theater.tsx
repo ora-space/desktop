@@ -702,7 +702,13 @@ export function RunTheater({
 
   function settleInspectorAfterUserResize(): void {
     const width = inspectorCurrentWidthRef.current;
-    if (width <= 0 || width >= MIN_INSPECTOR_WIDTH) {
+    if (width <= 0) {
+      // Dragged all the way shut: close clears the open intent recorded at
+      // pointer-down, so a later stage widen cannot reopen the rail.
+      closeInspector();
+      return;
+    }
+    if (width >= MIN_INSPECTOR_WIDTH) {
       return;
     }
     const targetWidth = fitInspectorWidth(

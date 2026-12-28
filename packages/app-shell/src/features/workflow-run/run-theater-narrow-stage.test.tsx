@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
@@ -401,5 +401,41 @@ describe("RunTheater narrow stage inspector", () => {
     expect(inspectorRail().style.width).toBe("0px");
     expect(inspectorRail()).toHaveAttribute("aria-hidden", "true");
     expect(stageContent().style.right).toBe("0px");
+  });
+
+  it("stays closed after dragging the rail to zero and then widening the stage", async () => {
+    const user = userEvent.setup();
+    mountTheater({ reviewPanelOpen: true });
+    // A 1270px window with Files open leaves the stage room for the 320px rail.
+    setStageWidth(698);
+
+    await user.click(screen.getByRole("button", { name: "打开节点详情" }));
+    expect(inspectorRail().style.width).toBe("320px");
+
+    // Drag the separator right until the rail has no visible width left.
+    const separator = screen.getByRole("separator");
+    separator.setPointerCapture = vi.fn();
+    separator.hasPointerCapture = vi.fn(() => false);
+    separator.releasePointerCapture = vi.fn();
+    fireEvent.pointerDown(separator, {
+      pointerId: 1,
+      button: 0,
+      clientX: 500,
+    });
+    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 820 });
+    fireEvent.pointerUp(separator, { pointerId: 1, clientX: 820 });
+    expect(inspectorRail().style.width).toBe("0px");
+    expect(inspectorRail()).toHaveAttribute("aria-hidden", "true");
+
+    // Widening the window (1320px) must not reopen the rail behind the user.
+    setStageWidth(726);
+    expect(inspectorRail().style.width).toBe("0px");
+    expect(inspectorRail()).toHaveAttribute("aria-hidden", "true");
+    expect(stageContent().style.right).toBe("0px");
+
+    // The first click after the drag opens the rail again instead of closing.
+    await user.click(screen.getByRole("button", { name: "打开节点详情" }));
+    expect(inspectorRail().style.width).toBe("320px");
+    expect(stageContent().style.right).toBe("320px");
   });
 });
