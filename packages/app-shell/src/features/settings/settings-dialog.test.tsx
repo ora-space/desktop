@@ -604,3 +604,30 @@ function renderDialog(
     queryClient,
   };
 }
+it("reveals the first result after scrolling and restores the browsing position on clear", async () => {
+  const user = userEvent.setup();
+  useUiStore.setState({ settingsOpen: true, settingsCategory: "skills" });
+  const state = createFixtureState();
+  state.skills = Array.from({ length: 30 }, (_, i) => ({
+    id: String(i),
+    name: "tool" + i,
+    namespace: "local",
+    description: "",
+    source: { kind: "local" as const },
+    availability: "available" as const,
+  }));
+  renderDialog(createTestClient(createFixtureHandlers(state)));
+  const list = await screen.findByRole("list", { name: "Skills" });
+  const viewport = list.closest<HTMLElement>(
+    '[data-slot="scroll-area-viewport"]',
+  )!;
+  await screen.findByText("tool0");
+  viewport.scrollTop = 310;
+  viewport.dispatchEvent(new Event("scroll"));
+  await user.type(screen.getByRole("textbox"), "tool2");
+  expect(viewport.scrollTop).toBe(0);
+  await user.click(
+    screen.getByRole("button", { name: /Clear search|清除搜索/ }),
+  );
+  expect(viewport.scrollTop).toBe(310);
+});

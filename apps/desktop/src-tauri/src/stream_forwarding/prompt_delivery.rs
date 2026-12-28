@@ -38,6 +38,7 @@ pub(super) struct PromptDelivery {
     channel: Channel<Value>,
     credits: Arc<Semaphore>,
     cancellation: CancellationToken,
+    document: CancellationToken,
     state: Mutex<State>,
     changed: Notify,
     memory_budget: Arc<Semaphore>,
@@ -49,11 +50,13 @@ impl PromptDelivery {
         channel: Channel<Value>,
         credits: Arc<Semaphore>,
         cancellation: CancellationToken,
+        document: CancellationToken,
     ) -> Self {
         Self {
             channel,
             credits,
             cancellation,
+            document,
             state: Mutex::default(),
             changed: Notify::new(),
             memory_budget: MEMORY_BUDGET
@@ -62,11 +65,19 @@ impl PromptDelivery {
         }
     }
 
+    /// Stops delivery after navigation while the originating turn continues in the backend.
+    pub(super) fn is_detached(&self) -> bool {
+        self.document.is_cancelled()
+    }
+
     /// Sends immediately only if there is no earlier queued frame to overtake.
     pub(super) async fn send(&self, frame: Value, events: u32) -> Result<(), DeliveryError> {
         let mut state = self.state.lock().await;
         if self.cancellation.is_cancelled() {
             return Err(DeliveryError::Closed);
+        }
+        if self.is_detached() {
+            return Ok(());
         }
         if state.pending.is_empty()
             && let Ok(permit) = self.credits.clone().try_acquire_many_owned(events)
@@ -119,6 +130,15 @@ impl PromptDelivery {
 
     /// Sends queued frames in order while the producer may still be adding new ones.
     pub(super) async fn drain(&self) -> Result<(), DeliveryError> {
+        tokio::select! {
+            biased;
+            () = self.document.cancelled() => Ok(()),
+            result = self.drain_queue() => result,
+        }
+    }
+
+    /// Sends queued frames while the document is still present.
+    async fn drain_queue(&self) -> Result<(), DeliveryError> {
         loop {
             let state = self.state.lock().await;
             let Some(events) = state.pending.front().map(|frame| frame.events) else {
@@ -237,6 +257,24 @@ mod tests {
         assert!(received.try_recv().is_err());
     }
 
+    /// The old queue returns its permits immediately, even if the prompt is still generating.
+    #[tokio::test]
+    async fn navigation_releases_shared_budget_without_cancelling_the_turn() {
+        let (mut delivery, mut received) = fixture();
+        let limit = FRAME_OVERHEAD + 8;
+        delivery.memory_budget = Arc::new(Semaphore::new(limit));
+        assert!(delivery.send(json!("hello"), 1).await.is_ok());
+        assert_eq!(delivery.memory_budget.available_permits(), 1);
+
+        delivery.document.cancel();
+        assert!(delivery.drain().await.is_ok());
+        delivery.dispose().await;
+        assert!(!delivery.cancellation.is_cancelled());
+        assert!(delivery.send(json!("later"), 1).await.is_ok());
+        assert_eq!(delivery.memory_budget.available_permits(), limit);
+        assert!(received.try_recv().is_err());
+    }
+
     /// Creates a test delivery channel without initial credits.
     fn fixture() -> (PromptDelivery, tokio::sync::mpsc::UnboundedReceiver<Value>) {
         let (send, receive) = tokio::sync::mpsc::unbounded_channel();
@@ -248,6 +286,7 @@ mod tests {
             PromptDelivery::new(
                 channel,
                 Arc::new(Semaphore::new(0)),
+                CancellationToken::new(),
                 CancellationToken::new(),
             ),
             receive,

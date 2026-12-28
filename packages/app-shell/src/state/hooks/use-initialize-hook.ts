@@ -11,7 +11,10 @@ import { invalidateHookLifecycleReports } from "../data/plugins";
  * carries, so the store admits one initialization per plugin at a time like every other lifecycle
  * action.
  */
-export function useInitializeHook(pluginId: string) {
+export function useInitializeHook(
+  pluginId: string,
+  onError: (error: unknown) => void,
+) {
   const client = useContractsClient();
   const queryClient = useQueryClient();
   const activity = usePluginOperationStore(
@@ -24,6 +27,8 @@ export function useInitializeHook(pluginId: string) {
         pluginId,
         hookExecutionAcknowledged: true,
       }),
+    // A search may remove the row before initialization completes.
+    onError,
     onSettled: async () => {
       try {
         await invalidateHookLifecycleReports(queryClient);

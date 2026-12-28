@@ -31,11 +31,13 @@ struct RegistrationEntry {
 struct RegistryState {
     registrations: Mutex<HashMap<String, RegistrationEntry>>,
     shutdown: CancellationToken,
+    document: Mutex<CancellationToken>,
 }
 
 /// Holds exclusive ownership of a stream id until startup or forwarding releases it.
 pub(crate) struct StreamRegistration {
     cancellation: CancellationToken,
+    document: CancellationToken,
     completion: watch::Sender<Option<Result<(), BackendError>>>,
     credits: Arc<Semaphore>,
 }
@@ -85,9 +87,27 @@ impl StreamRegistry {
         );
         Ok(StreamRegistration {
             cancellation,
+            document: self
+                .inner
+                .document
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
             completion,
             credits,
         })
+    }
+
+    /// Detaches the outgoing main document without cancelling its active prompt turns.
+    pub(crate) fn replace_document(&self) {
+        let previous = std::mem::take(
+            &mut *self
+                .inner
+                .document
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        previous.cancel();
     }
 
     /// Replenishes consumer credits for a live stream so forwarding can resume sending events.
@@ -185,6 +205,11 @@ impl StreamRegistration {
     /// Lets startup and forwarding observe the same cancellation, including application shutdown.
     pub(crate) fn cancellation(&self) -> &CancellationToken {
         &self.cancellation
+    }
+
+    /// Signals that the subscribing document was replaced by a navigation.
+    pub(crate) fn document(&self) -> &CancellationToken {
+        &self.document
     }
 
     /// Shares the per-stream credit semaphore between forwarding and frontend credit acks.
