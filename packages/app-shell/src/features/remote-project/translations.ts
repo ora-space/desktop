@@ -2,6 +2,8 @@
 export const remoteProjectTranslations = {
   "zh-CN": {
     "errors.remote_connection_unavailable": "服务器没有连接，请先连接服务器。",
+    "errors.remote_connection_deleted":
+      "这个项目的服务器连接已删除，不能再对话，也读不到它的文件。",
     "errors.remote_tools_unavailable":
       "没有启动会话：Ora 没能提供在服务器上工作的工具。请重启 Ora 后再试。",
     "errors.remote_tools_unsupported":
@@ -53,6 +55,7 @@ export const remoteProjectTranslations = {
     "remoteProject.machine.local": "本机",
     "remoteProject.machine.localHint": "这个项目在你的电脑上",
     "remoteProject.machine.server": "服务器",
+    "remoteProject.machine.deleted": "服务器已删除",
     "remoteProject.machine.select": "选择项目所在的机器",
     "remoteProject.machine.menu": "{{name}} 的连接操作",
     "remoteProject.machine.address": "登录地址",
@@ -71,10 +74,14 @@ export const remoteProjectTranslations = {
     "remoteProject.banner.detail":
       "连上之前，Agent 不能读写服务器上的文件，也不能在上面执行命令。",
     "remoteProject.sendWaits": "正在重连服务器，恢复后可以发送",
+    "remoteProject.deleted.hint":
+      "这个项目的服务器连接已删除。会话记录还能查看，但不能再对话。",
   },
   "en-US": {
     "errors.remote_connection_unavailable":
       "The server is not connected. Connect it first.",
+    "errors.remote_connection_deleted":
+      "The connection to this project's server was deleted. You can no longer chat here or read its files.",
     "errors.remote_tools_unavailable":
       "The session was not started because Ora could not offer its tools for the server. Restart Ora and try again.",
     "errors.remote_tools_unsupported":
@@ -126,6 +133,7 @@ export const remoteProjectTranslations = {
     "remoteProject.machine.local": "This computer",
     "remoteProject.machine.localHint": "This project is on your computer",
     "remoteProject.machine.server": "Server",
+    "remoteProject.machine.deleted": "Server deleted",
     "remoteProject.machine.select": "Choose the machine the project is on",
     "remoteProject.machine.menu": "Connection actions for {{name}}",
     "remoteProject.machine.address": "Login address",
@@ -146,5 +154,7 @@ export const remoteProjectTranslations = {
       "Until it is connected, the agent can neither access files nor run commands on the server.",
     "remoteProject.sendWaits":
       "Reconnecting to the server. You can send once it is back.",
+    "remoteProject.deleted.hint":
+      "The connection to this project's server was deleted. You can still read its sessions, but no longer chat in them.",
   },
 } as const;

@@ -4,11 +4,14 @@ use crate::agent_runtime::{AgentRuntimeManager, SessionEventStream};
 use crate::app_event::AppEventPublisher;
 use crate::clock::SystemClock;
 use crate::error::BackendError;
-use crate::remote_agent::RemoteAgents;
+use crate::remote_agent::{RemoteAgents, refuse_deleted_connection};
 use crate::workflow::run::interactive::WorkflowSessionTurns;
-use ora_application::{GetSessionHandler, ListSessionsHandler, RenameSessionHandler};
+use ora_application::{
+    GetSessionHandler, ListSessionsHandler, RenameSessionHandler, SessionRepository as _,
+};
 use ora_contracts::*;
 use ora_db::{RepositoryPool, SqliteSessionRepository, SqliteSkillRepository};
+use ora_domain::{SessionId, WorkspaceId};
 use std::sync::Arc;
 
 pub(crate) mod bindings;
@@ -100,6 +103,7 @@ impl Sessions {
         &self,
         request: StartSessionRequest,
     ) -> Result<StartSessionResponse, BackendError> {
+        refuse_deleted_connection(&self.pool, &WorkspaceId::new(&request.workspace_id))?;
         Ok(self.agent_runtime.start_session(request).await?)
     }
 
@@ -163,6 +167,18 @@ impl Sessions {
         Ok(self.agent_runtime.load_session(request).await?.into())
     }
 
+    /// A session of a project whose SSH connection was deleted can be read, but not continued.
+    fn refuse_without_server(&self, session: &SessionId) -> Result<(), BackendError> {
+        let session = self
+            .repository
+            .find_session(session)
+            .map_err(|error| BackendError::internal("read the session of a message", error))?;
+        match session {
+            Some(session) => refuse_deleted_connection(&self.pool, &session.workspace_id),
+            None => Ok(()),
+        }
+    }
+
     /// Streams a human prompt with workflow admission and drop cleanup owned by the run module.
     ///
     /// Picked Skills resolve before admission, so a message refused over one leaves an awaiting
@@ -171,6 +187,7 @@ impl Sessions {
         &self,
         request: PromptSessionRequest,
     ) -> Result<SessionEventStream<PromptSessionEvent>, BackendError> {
+        self.refuse_without_server(&SessionId::new(&request.session_id))?;
         let request = selected_skills::point_at_selected_skills(
             request,
             &self.skills_root,

@@ -1,6 +1,7 @@
 //! Agents whose project is on a server: the tools they get and what they are told about it.
 
 mod card;
+mod deleted;
 mod follow_up;
 mod missed;
 mod operation_view;
@@ -28,7 +29,7 @@ use ora_contracts::{
 use ora_db::RepositoryPool;
 use ora_domain::{RemoteConnectionId, RemoteMissedCall, SessionId, WorkspaceId};
 use ora_logging::ora_warn;
-use ora_remote::{ConnectionStatus, HelperLink};
+use ora_remote::HelperLink;
 use ora_remote_operations::Operation;
 use ora_remote_protocol::RemotePath;
 use ora_remote_tools::{
@@ -45,6 +46,7 @@ use crate::repository_work::spawn_repository_work;
 use crate::task::remote_workspace;
 use crate::{BackendError, ErrorClassification};
 use card::{TurnCards, remote_tool};
+pub(crate) use deleted::refuse_deleted_connection;
 use follow_up::FollowUps;
 use missed::{MissedCalls, missed_call};
 use operation_view::operation_view;
@@ -120,7 +122,7 @@ impl Servers for SavedServers {
     async fn name(&self, id: &RemoteConnectionId) -> String {
         match self.connections.get(id.as_ref()).await {
             Ok(connection) => connection.name,
-            // The session may outlive its connection for a moment while both are deleted.
+            // A session stays when its connection is deleted.
             Err(_) => "deleted server".to_owned(),
         }
     }
@@ -132,7 +134,8 @@ impl Servers for SavedServers {
     async fn standing(&self, id: &RemoteConnectionId) -> Standing {
         match self.connections.status(id).await {
             Ok(status) => Standing::of(&status.borrow(), self.last_usable.get(id)),
-            Err(_) => Standing::of(&ConnectionStatus::default(), 0),
+            // Its sessions stay when a connection is deleted, and one of them may be running.
+            Err(_) => Standing::deleted(),
         }
     }
 }

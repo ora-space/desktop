@@ -66,5 +66,5 @@ Git 评审、worktree、工作流、定时任务、本机打开和写文件，�
 ## 界面
 
 `features/remote-project` 负责创建流程、标题栏的机器标识、输入框里选择机器的菜单，以及连接状态提示。`useRemoteWorkspace` 把
-Workspace 和它的连接合在一起，是判断“这个项目是否在服务器上”的唯一入口。所有能走到添加服务器的地方都由
+Workspace 和它的连接合在一起，是判断“这个项目是否在服务器上”以及“它的连接是否已删除”的唯一入口。所有能走到添加服务器的地方都由
 `SSH_CONNECTIONS_AVAILABLE` 控制，见 [SSH 连接](ssh-connections.zh.md)。

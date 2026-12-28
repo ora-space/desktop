@@ -73,6 +73,16 @@ pub(crate) fn location_unsupported() -> BackendError {
     )
 }
 
+/// Reports work in a project whose SSH connection was deleted. The project and its sessions stay
+/// so that they can be read, and this is all that can be said about its server from then on.
+pub(crate) fn connection_deleted() -> BackendError {
+    BackendError::new(
+        ErrorClassification::Conflict,
+        PublicError::RemoteConnectionDeleted(EmptyErrorParams {}),
+        "the SSH connection of this project was deleted",
+    )
+}
+
 /// The result of one request to a server.
 pub type RemoteFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, RemoteExecutionError>> + Send + 'a>>;

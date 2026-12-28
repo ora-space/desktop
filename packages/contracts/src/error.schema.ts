@@ -509,6 +509,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("remote_connection_unavailable"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("remote_connection_deleted"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("remote_tools_unavailable"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -1045,6 +1048,9 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("remote_connection_unavailable"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("remote_connection_deleted"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("remote_tools_unavailable"),

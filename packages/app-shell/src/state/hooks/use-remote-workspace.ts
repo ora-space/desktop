@@ -11,8 +11,13 @@ export interface RemoteLocation {
 
 /** A project directory on a server together with what is known about that server right now. */
 export interface RemoteWorkspace extends RemoteLocation {
-  /** Undefined until the connection list has loaded. */
+  /** Undefined until the connection list has loaded, and for a connection that was deleted. */
   connection: RemoteConnection | undefined;
+  /**
+   * The connection was deleted while this project stayed. Its sessions can still be read, but
+   * nothing can be done on the server any more.
+   */
+  isConnectionDeleted: boolean;
   /** Whether the server can be asked for something now. */
   isConnected: boolean;
 }
@@ -34,10 +39,15 @@ function useRemoteLocation(
   workspace: Workspace | undefined,
 ): RemoteWorkspace | null {
   const location = remoteLocation(workspace);
-  const { data: connections } = useRemoteConnections(location !== null);
+  const { data: connections, isFetching } = useRemoteConnections(
+    location !== null,
+  );
   const connection = connections?.find(
     (candidate) => candidate.id === location?.connectionId,
   );
+  // A list that is being read again may not have a server yet that was added a moment ago.
+  const isConnectionDeleted =
+    connections !== undefined && !isFetching && connection === undefined;
   const connectionId = location?.connectionId;
   const path = location?.path;
   return useMemo(
@@ -48,9 +58,10 @@ function useRemoteLocation(
             connectionId,
             path,
             connection,
+            isConnectionDeleted,
             isConnected: connection?.state.kind === "connected",
           },
-    [connection, connectionId, path],
+    [connection, connectionId, isConnectionDeleted, path],
   );
 }
 

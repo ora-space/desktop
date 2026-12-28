@@ -92,6 +92,9 @@ ones. The rules are in `remote_connection/draft.rs`:
   does not say the connection may be in use is refused: the transaction that deletes it checks
   again and names the dependents, so nothing that started using it a moment ago is cut off
   unseen.
+- A project whose connection was deleted is marked "Server deleted". Its sessions can still be
+  read, but no session is started or continued in it and its files cannot be listed or read; the
+  backend refuses with `remote_connection_deleted`. An Agent that was running is told that the server is gone for good.
 - The same choice removes what Ora keeps on the server, and it is on by default while nothing
   uses the connection. The rules are in "Deleting sessions,
   projects and connections" of [the tools of server projects](../agents/remote-tools.md).

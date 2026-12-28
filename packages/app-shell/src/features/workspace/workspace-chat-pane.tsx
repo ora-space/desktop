@@ -157,9 +157,11 @@ export function WorkspaceChatPane({
       ? t("chat.workspaceDirectoryMissing")
       : canChat && targetAgentReadiness === "blocked"
         ? t("chat.pickAvailableAgent")
-        : canChat && remote?.connection?.state.kind === "reconnecting"
-          ? t("remoteProject.sendWaits")
-          : undefined;
+        : canChat && remote?.isConnectionDeleted
+          ? t("remoteProject.deleted.hint")
+          : canChat && remote?.connection?.state.kind === "reconnecting"
+            ? t("remoteProject.sendWaits")
+            : undefined;
   // A failed background session-create settles onto the draft conversation, so
   // the conversation error already covers the start-up failure path. A pending
   // send has no conversation to settle onto and carries its own.
@@ -301,11 +303,13 @@ export function WorkspaceChatPane({
       landingHint={
         remote === null
           ? undefined
-          : t("remoteProject.mode.landing", {
-              name:
-                remote.connection?.name ?? t("remoteProject.machine.server"),
-              path: remote.path,
-            })
+          : remote.isConnectionDeleted
+            ? t("remoteProject.deleted.hint")
+            : t("remoteProject.mode.landing", {
+                name:
+                  remote.connection?.name ?? t("remoteProject.machine.server"),
+                path: remote.path,
+              })
       }
       // Failures land in chatError; the rejection also lets the composer
       // restore unsent text when the surface never left the draft.

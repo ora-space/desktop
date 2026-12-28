@@ -130,6 +130,10 @@ fn obstacle(place: &Place) -> String {
             "Ora is not connected to the server \"{server}\". The user has to connect again in \
              Ora."
         ),
+        ServerState::Deleted => "The user deleted the connection to this project's server in Ora. \
+                                 Nothing can be done on that server from this conversation any \
+                                 more. Tell the user so."
+            .to_owned(),
     }
 }
 
@@ -152,7 +156,9 @@ fn checking(availability: &Availability, server: &str) -> String {
 
 /// How the agent gets to know that it can go on.
 fn what_next(standing: &Standing) -> &'static str {
-    if standing.resumes.is_some() {
+    if standing.state == ServerState::Deleted {
+        "It does not come back, so do not wait for it."
+    } else if standing.resumes.is_some() {
         "Ora tells you by itself as soon as the server can be used again."
     } else {
         "You are not told by yourself when the server can be used again: the user decides when you \

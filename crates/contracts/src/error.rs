@@ -477,6 +477,7 @@ pub enum PublicError {
     FileSystemFileTooLarge(EmptyErrorParams),
     FileSystemFileNotText(EmptyErrorParams),
     RemoteConnectionUnavailable(EmptyErrorParams),
+    RemoteConnectionDeleted(EmptyErrorParams),
     RemoteToolsUnavailable(EmptyErrorParams),
     RemoteToolsUnsupported(EmptyErrorParams),
     WorktreeRootNotAbsolute(EmptyErrorParams),
@@ -672,6 +673,7 @@ impl PublicError {
             Self::FileSystemFileTooLarge(_) => "file_system_file_too_large",
             Self::FileSystemFileNotText(_) => "file_system_file_not_text",
             Self::RemoteConnectionUnavailable(_) => "remote_connection_unavailable",
+            Self::RemoteConnectionDeleted(_) => "remote_connection_deleted",
             Self::RemoteToolsUnavailable(_) => "remote_tools_unavailable",
             Self::RemoteToolsUnsupported(_) => "remote_tools_unsupported",
             Self::WorktreeRootNotAbsolute(_) => "worktree_root_not_absolute",
@@ -989,6 +991,7 @@ mod tests {
             PublicError::FileSystemFileTooLarge(empty),
             PublicError::FileSystemFileNotText(empty),
             PublicError::RemoteConnectionUnavailable(empty),
+            PublicError::RemoteConnectionDeleted(empty),
             PublicError::RemoteToolsUnavailable(empty),
             PublicError::RemoteToolsUnsupported(empty),
             PublicError::WorktreeRootNotAbsolute(empty),
@@ -1238,6 +1241,7 @@ mod tests {
                 | PublicError::FileSystemFileTooLarge(_)
                 | PublicError::FileSystemFileNotText(_)
                 | PublicError::RemoteConnectionUnavailable(_)
+                | PublicError::RemoteConnectionDeleted(_)
                 | PublicError::RemoteToolsUnavailable(_)
                 | PublicError::RemoteToolsUnsupported(_)
                 | PublicError::WorktreeRootNotAbsolute(_)
@@ -1340,7 +1344,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 171);
+        assert_eq!(samples.len(), 172);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

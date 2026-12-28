@@ -79,7 +79,9 @@ export function MachineMenu({ className }: { className: string }) {
   const name =
     remote === null
       ? t("remoteProject.machine.local")
-      : (remote.connection?.name ?? t("remoteProject.machine.server"));
+      : remote.isConnectionDeleted
+        ? t("remoteProject.machine.deleted")
+        : (remote.connection?.name ?? t("remoteProject.machine.server"));
   const state = remote?.connection?.state;
   const open = (id: string) =>
     startSessionDraft({ projectId: id, taskId: null });

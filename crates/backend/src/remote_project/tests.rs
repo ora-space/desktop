@@ -11,10 +11,11 @@ use crate::workspace::{
 };
 use crate::{Backend, CredentialStore, CredentialStoreError};
 use ora_contracts::{
-    CreateRemoteProjectRequest, DeleteProjectRequest, DraftRemoteConnectionRequest,
-    EmptyErrorParams, ListProjectsRequest, ListWorkspaceDirectoryResponse, ListWorkspacesRequest,
-    PublicError, RemoteLoginMethod, SearchWorkspaceResponse, WorkspaceDirectory, WorkspaceEntry,
-    WorkspaceEntryKind, WorkspaceEntryProblem, WorkspaceSearchKind, WorkspaceSearchResult,
+    CreateRemoteProjectRequest, DeleteProjectRequest, DeleteRemoteConnectionRequest,
+    DraftRemoteConnectionRequest, EmptyErrorParams, ListProjectsRequest,
+    ListWorkspaceDirectoryResponse, ListWorkspacesRequest, PublicError, RemoteLoginMethod,
+    SearchWorkspaceResponse, WorkspaceDirectory, WorkspaceEntry, WorkspaceEntryKind,
+    WorkspaceEntryProblem, WorkspaceSearchKind, WorkspaceSearchResult,
 };
 use ora_domain::{RemoteConnectionId, RemotePath, WorkspaceId};
 use ora_remote::{AskpassProgram, HelperPackages, Secret, SshClient, Timing};
@@ -392,6 +393,23 @@ async fn the_panel_is_told_what_it_does_not_show() {
             PublicError::FileSystemPathOutsideWorkspace(empty),
             PublicError::RemoteConnectionUnavailable(empty),
         ],
+    );
+
+    // The project stays when its connection is deleted, and then there is nothing to connect.
+    let deletion = DeleteRemoteConnectionRequest {
+        id: fixture.connection_id.clone(),
+        clean_server: false,
+        even_if_in_use: true,
+    };
+    fixture
+        .connections
+        .delete(deletion)
+        .await
+        .expect("delete the connection");
+    let error = fixture.projects.read_file(&workspace, "other").await;
+    assert_eq!(
+        error.expect_err("refused").public_error(),
+        &PublicError::RemoteConnectionDeleted(empty)
     );
 }
 

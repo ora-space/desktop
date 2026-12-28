@@ -27,6 +27,8 @@ pub enum ServerState {
     },
     /// Nobody is trying to connect.
     Disconnected,
+    /// The user deleted the connection. Its sessions stay, and none can use the server again.
+    Deleted,
 }
 
 impl Standing {
@@ -51,13 +53,22 @@ impl Standing {
             // Calls that wait for the check count from the moment the connection broke.
             ServerState::Connected => status.person_turns == turns_when_usable,
             ServerState::Reconnecting { .. } | ServerState::Connecting => !status.by_person,
-            ServerState::LoginRequired | ServerState::Failed { .. } | ServerState::Disconnected => {
-                false
-            }
+            ServerState::LoginRequired
+            | ServerState::Failed { .. }
+            | ServerState::Disconnected
+            | ServerState::Deleted => false,
         };
         Self {
             state,
             resumes: resumes.then_some(status.person_turns),
+        }
+    }
+
+    /// Of a connection that was deleted while its session stayed.
+    pub fn deleted() -> Self {
+        Self {
+            state: ServerState::Deleted,
+            resumes: None,
         }
     }
 

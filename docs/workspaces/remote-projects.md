@@ -95,5 +95,6 @@ for both. The differences:
 
 `features/remote-project` owns the creation flow, the machine badge in the title bar, the composer
 menu that chooses a machine, and the connection notice. `useRemoteWorkspace` joins a Workspace with
-its connection and is the one way to ask whether a project is on a server. Everything that leads to
+its connection and is the one way to ask whether a project is on a server, and whether the
+connection of that server was deleted. Everything that leads to
 adding a server is behind `SSH_CONNECTIONS_AVAILABLE`; see [SSH connections](ssh-connections.md).

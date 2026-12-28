@@ -142,7 +142,7 @@ Nothing watches the files on a server. When an operation of the session is over,
 If commands still run, they are listed before the deletion, and the user can cancel. Without a connection Ora says that it cannot tell, and the deletion is still possible.
 
 - **Sessions and projects**: the Agent is stopped first, then the commands. Without a connection the wish to stop them stays on record until the next one. If Ora ends unexpectedly right after the deletion, this is made up for at the next start.
-- **Connections**: the commands are ended first. While connected, the user can choose to remove what Ora keeps on the server as well. If that fails, the connection is not deleted, since nobody could clean up later. Without cleaning, commands that could not be confirmed to have stopped are listed; the supervisor on the server ends them after a long time without a login. Projects and sessions that used the connection stay (when the user has them deleted along, they go after the connection was deleted), without their record of operations.
+- **Connections**: the commands are ended first. While connected, the user can choose to remove what Ora keeps on the server as well. If that fails, the connection is not deleted, since nobody could clean up later. Without cleaning, commands that could not be confirmed to have stopped are listed; the supervisor on the server ends them after a long time without a login. Projects and sessions that used the connection stay (when the user has them deleted along, they go after the connection was deleted), without their record of operations, and a tool call from one of them is answered with the fact that the server was deleted and does not come back.
 
 ## While the server cannot be used
 

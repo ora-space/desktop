@@ -279,6 +279,37 @@ it("says what does not work on a server that is connected", async () => {
   );
 });
 
+it("says that the server was deleted, and sends nothing to its session any more", async () => {
+  const user = userEvent.setup();
+  const prompted = vi.fn();
+  const session = await openSession({
+    promptSession: async function* (): AsyncGenerator<PromptSessionEvent> {
+      prompted();
+      yield { type: "completed", stopReason: "end_turn" };
+    },
+  });
+  session.remote.connections = [];
+  session.memory.answer = { ...session.memory.answer, operations: [] };
+  await session.announce();
+  await waitFor(() =>
+    expect(
+      session.container.querySelector('[data-machine="deleted"]'),
+    ).toHaveTextContent("服务器已删除"),
+  );
+  expect(screen.getByText("test it")).toBeVisible();
+
+  await user.type(screen.getByRole("textbox"), "go on");
+  await user.click(screen.getByRole("button", { name: "发送消息" }));
+  expect(
+    await screen.findByText(
+      "这个项目的服务器连接已删除。会话记录还能查看，但不能再对话。",
+    ),
+  ).toBeVisible();
+  expect(prompted).not.toHaveBeenCalled();
+  // What was typed is kept for the session, and the next test types into the same one.
+  await user.clear(screen.getByRole("textbox"));
+});
+
 it("says so when a turn could not be stopped, and lets it go on", async () => {
   let finish = () => {};
   const finished = new Promise<void>((resolve) => (finish = resolve));

@@ -14,7 +14,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@ora/ui";
-import { IconDeviceLaptop, IconServer } from "@tabler/icons-react";
+import {
+  IconDeviceLaptop,
+  IconServer,
+  IconServerOff,
+} from "@tabler/icons-react";
 import type {
   RemoteConnection,
   TestRemoteConnectionResponse,
@@ -73,7 +77,7 @@ export function MachineBadge({
 /** The server's name and state, its real address on hover, and what can be done about it. */
 function ServerBadge({ remote }: { remote: RemoteWorkspace }) {
   const { t } = useTranslation();
-  const { connection, path } = remote;
+  const { connection, isConnectionDeleted, path } = remote;
   const [open, setOpen] = useState<"rename" | "test" | null>(null);
   const showError = useContractErrorToast();
   const connect = useRemoteConnectionAction((client, id: string) =>
@@ -86,6 +90,23 @@ function ServerBadge({ remote }: { remote: RemoteWorkspace }) {
     await client.disconnect({ id });
     return client.connect({ id });
   });
+
+  // Nothing can be done about a server whose connection is gone, so there is no menu.
+  if (isConnectionDeleted) {
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={<span className={BADGE_CLASS} data-machine="deleted" />}
+        >
+          <IconServerOff className="size-3.5 shrink-0" aria-hidden="true" />
+          {t("remoteProject.machine.deleted")}
+        </TooltipTrigger>
+        <TooltipContent side="bottom" className="max-w-80 leading-5">
+          {t("remoteProject.deleted.hint")}
+        </TooltipContent>
+      </Tooltip>
+    );
+  }
 
   // Still loading the connections: the project is known to be on a server already.
   if (connection === undefined) {
