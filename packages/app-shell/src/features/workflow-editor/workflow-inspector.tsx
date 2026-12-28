@@ -221,7 +221,11 @@ function WorkflowNodeInspector({
       `Missing workflow capability for node kind "${node.data.kind}"`,
     );
   }
-  const agentConfig = node.data.agentConfig;
+  const agentConfig =
+    node.data.agentConfig ??
+    (node.data.kind === "agent"
+      ? normalizeWorkflowAgentConfig(null)
+      : undefined);
   // Agent and output keep their dedicated flat editors; the remaining kinds
   // use the Dify-style grouped layout so their details read as sections.
   const usesFlatLayout =

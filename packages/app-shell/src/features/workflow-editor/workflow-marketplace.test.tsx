@@ -39,6 +39,7 @@ import {
 } from "../../test/memory/workflows";
 import { createStubPlatform } from "../../test/stub-platform";
 import { agentRuntimeKeys } from "../../state/data/agent-runtime";
+import { useSettingsStore } from "../../state/stores/settings-store";
 import { WorkflowEditor } from "./workflow-editor";
 
 interface Fixture {
@@ -51,11 +52,9 @@ interface Fixture {
   expected: string;
 }
 
-// Automatic selection may show either the mode or a live estimate. Neither may
-// become a persisted explicit executor without a user selection.
-const automatic = /自动 · 跟随运行者| · claude-sonnet-4$/;
 afterEach(() => {
   vi.restoreAllMocks();
+  useSettingsStore.getState().resetSettings();
 });
 
 async function openEditor(data?: Fixture) {
@@ -160,10 +159,7 @@ it.runIf(fixture)(
     const model = Object.values(data.discovery)
       .flatMap((d) => d.models)
       .find((m) => m.id === data.expected);
-    const label =
-      data.expected === "@auto"
-        ? automatic
-        : (model?.displayName ?? data.expected);
+    const label = model?.displayName ?? data.expected;
     await waitFor(() => expect(button).toHaveTextContent(label));
     expect(within(card).getByLabelText("配置参数")).toHaveTextContent(
       button.textContent!,
@@ -181,10 +177,12 @@ it.runIf(fixture)(
   },
 );
 
-it("saves automatic executors in nested nodes and retains a manual top-level choice", async () => {
+it("saves the personal default in nested nodes and retains a manual top-level choice", async () => {
   const { user, state, refresh } = await openEditor();
   const add = async (name: string) =>
     user.click(screen.getByRole("button", { name }));
+  const agentCli = state.installedPlugins.find((p) => p.kind === "agent")!.id;
+  act(() => useSettingsStore.getState().updateSettings({ agentCli }));
   await add("Agent");
   const button = await screen.findByLabelText("Agent 模型");
   await waitFor(
@@ -194,7 +192,7 @@ it("saves automatic executors in nested nodes and retains a manual top-level cho
       };
       expect(
         graph.nodes.find((n) => n.id === "agent-1")?.data.agentConfig?.executor,
-      ).toEqual({ agentCli: "@auto", modelId: "@auto" });
+      ).toEqual({ agentCli, modelId: "opencode/big-pickle" });
     },
     { timeout: 4000 },
   );
@@ -233,8 +231,8 @@ it("saves automatic executors in nested nodes and retains a manual top-level cho
       ).toEqual(["iteration-1", "loop-1", "loop-1"]);
       for (const node of nested)
         expect(node.data.agentConfig?.executor).toEqual({
-          agentCli: "@auto",
-          modelId: "@auto",
+          agentCli,
+          modelId: "opencode/big-pickle",
         });
     },
     { timeout: 4000 },
