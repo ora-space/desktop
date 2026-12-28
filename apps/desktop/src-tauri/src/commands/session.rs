@@ -1,6 +1,6 @@
 //! Desktop session operations.
 
-use crate::{error::CommandError, state::DesktopState, stream_forwarding::EventFlow};
+use crate::{error::CommandError, state::DesktopState};
 use ora_contracts::*;
 use tauri::State;
 
@@ -10,9 +10,7 @@ pub(super) async fn start_load(
     request: LoadSessionRequest,
     context: super::stream::StreamStart,
 ) -> Result<(), CommandError> {
-    context
-        .events(state.backend.sessions().load(request), EventFlow::Credited)
-        .await
+    context.load(&state.backend.sessions(), request).await
 }
 
 /// Starts a prompt using the session-owned backend while the context owns stream cancellation.

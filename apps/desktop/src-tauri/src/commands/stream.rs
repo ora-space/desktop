@@ -7,10 +7,9 @@ use crate::{error::CommandError, state::DesktopState};
 use ora_backend::{
     BackendError, ErrorClassification, RequestLifecycle, SessionEventStream, UuidRequestIdGenerator,
 };
-use ora_contracts::{EmptyErrorParams, PromptSessionRequest, PublicError};
+use ora_contracts::{EmptyErrorParams, LoadSessionRequest, PromptSessionRequest, PublicError};
 use std::future::Future;
 use tauri::{State, ipc::Channel};
-use tokio_util::sync::CancellationToken;
 
 /// Owns a request and registration until startup transfers them to a forwarding task.
 pub(super) struct StreamStart {
@@ -26,6 +25,16 @@ enum Startup<T> {
 }
 
 impl StreamStart {
+    /// A load belongs to the subscribing document, even when it follows an independently owned turn.
+    pub(super) async fn load(
+        self,
+        sessions: &ora_backend::Sessions,
+        request: LoadSessionRequest,
+    ) -> Result<(), CommandError> {
+        self.events(sessions.load(request), EventFlow::DocumentCredited)
+            .await
+    }
+
     /// Drains prompt output independently of acknowledgements because a full actor queue
     /// cancels the active turn.
     pub(super) async fn prompt(
@@ -45,7 +54,10 @@ impl StreamStart {
     ) -> Result<(), CommandError> {
         match settle_startup(
             source,
-            self.registration.cancellation(),
+            || {
+                self.registration.cancellation().is_cancelled()
+                    || (flow.cancels_on_navigation() && self.registration.document().is_cancelled())
+            },
             &self.lifecycle,
             |mut stream: SessionEventStream<T>| async move { stream.cancel_and_wait().await },
         )
@@ -79,7 +91,7 @@ impl StreamStart {
     ) -> Result<(), CommandError> {
         match settle_startup(
             source,
-            self.registration.cancellation(),
+            || self.registration.cancellation().is_cancelled(),
             &self.lifecycle,
             |watcher| async move {
                 watcher
@@ -118,16 +130,16 @@ mod prompt_tests;
 /// already have committed actor side effects and are not safe to abandon midway through creation.
 async fn settle_startup<T, F: Future<Output = Result<(), BackendError>>>(
     source: impl Future<Output = Result<T, BackendError>>,
-    cancellation: &CancellationToken,
+    is_cancelled: impl Fn() -> bool,
     lifecycle: &RequestLifecycle,
     cleanup: impl FnOnce(T) -> F,
 ) -> Result<Startup<T>, BackendError> {
-    if cancellation.is_cancelled() {
+    if is_cancelled() {
         lifecycle.complete_cancellation();
         return Ok(Startup::Cancelled);
     }
     let resource = source.await?;
-    if cancellation.is_cancelled() {
+    if is_cancelled() {
         cleanup(resource).await?;
         lifecycle.complete_cancellation();
         Ok(Startup::Cancelled)
@@ -251,7 +263,7 @@ mod tests {
                         polls.fetch_add(1, Ordering::SeqCst);
                         Ok::<(), BackendError>(())
                     },
-                    &token,
+                    || token.is_cancelled(),
                     &lifecycle,
                     |_resource| async move { Ok(()) },
                 )
@@ -269,7 +281,7 @@ mod tests {
                         token.cancel();
                         Ok(Resource(drops.clone()))
                     },
-                    &token,
+                    || token.is_cancelled(),
                     &lifecycle,
                     |resource| async move {
                         drop(resource);
@@ -300,7 +312,7 @@ mod tests {
                             creating.await.expect("creation released");
                             Ok(())
                         },
-                        &token,
+                        || token.is_cancelled(),
                         &lifecycle,
                         |()| async {
                             cleaning.await.expect("cleanup released");
@@ -397,7 +409,7 @@ mod tests {
                             std::io::Error::other("failed"),
                         ))
                     },
-                    &token,
+                    || token.is_cancelled(),
                     &lifecycle,
                     |_resource| async move { Ok(()) },
                 )

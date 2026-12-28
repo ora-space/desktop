@@ -87,11 +87,19 @@ impl<Event: Send + 'static> ContractEventSource<Event> for ora_backend::SessionE
     }
 }
 
-/// Whether forwarding may wait for the WebView to acknowledge events.
+/// How forwarding reacts to credit starvation and an outgoing WebView document.
 #[derive(Clone, Copy)]
 pub(crate) enum EventFlow {
     Credited,
+    DocumentCredited,
     BufferedPrompt,
+}
+
+impl EventFlow {
+    /// Indicates that navigating away ends the subscription itself.
+    pub(crate) fn cancels_on_navigation(self) -> bool {
+        matches!(self, Self::DocumentCredited)
+    }
 }
 
 /// Forwards ordered data, batch, and terminal frames using the producer's flow policy.
@@ -121,9 +129,14 @@ async fn forward_event_source<Event, Source>(
     let cancellation = registration.cancellation().clone();
     let credits = registration.credits();
     let (outcome, cleanup) = match flow {
-        EventFlow::Credited => {
-            let outcome =
-                collect_frames(&mut stream, &cancellation, Some(&credits), &on_event, None).await;
+        EventFlow::Credited | EventFlow::DocumentCredited => {
+            let outcome = tokio::select! {
+                biased;
+                // Interrupt both credit starvation and backend reads. The normal cleanup below
+                // joins the cancelled load relay before publishing its receipt.
+                () = registration.document().cancelled(), if flow.cancels_on_navigation() => StreamEnd::Cancelled,
+                outcome = collect_frames(&mut stream, &cancellation, Some(&credits), &on_event, None) => outcome,
+            };
             (outcome, stream.cancel_and_wait().await)
         }
         EventFlow::BufferedPrompt => {
@@ -162,7 +175,7 @@ async fn forward_event_source<Event, Source>(
             }
         }
     };
-    let terminal_channel = (!matches!(flow, EventFlow::BufferedPrompt)
+    let terminal_channel = (matches!(flow, EventFlow::Credited)
         || !registration.document().is_cancelled())
     .then_some(on_event);
     finish_contract_stream(outcome, cleanup, registration, terminal_channel, lifecycle);
@@ -644,6 +657,103 @@ mod tests {
     struct TestEventSource<Event> {
         receiver: tokio::sync::mpsc::Receiver<Result<Event, ora_backend::BackendError>>,
         producer: Option<tokio::task::JoinHandle<()>>,
+    }
+
+    /// Models the upstream budget held by a live follower until its owner confirms cleanup.
+    struct BudgetedFollower {
+        source: TestEventSource<u32>,
+        pending: Option<tokio::sync::OwnedSemaphorePermit>,
+    }
+
+    impl super::ContractEventSource<u32> for BudgetedFollower {
+        async fn recv(&mut self) -> Option<Result<u32, ora_backend::BackendError>> {
+            self.source.recv().await
+        }
+
+        fn try_recv(&mut self) -> Option<Result<u32, ora_backend::BackendError>> {
+            self.source.try_recv()
+        }
+
+        async fn cancel_and_wait(&mut self) -> Result<(), ora_backend::BackendError> {
+            self.source.cancel_and_wait().await?;
+            drop(self.pending.take());
+            Ok(())
+        }
+    }
+
+    /// Credit starvation cannot retain a stale follower until the turn or new view finishes.
+    #[tokio::test]
+    async fn reload_releases_the_old_follower_budget_while_the_turn_is_running() {
+        let registry = StreamRegistry::default();
+        let old = registry.register("old-view".to_owned()).unwrap();
+        old.credits()
+            .try_acquire_many(crate::stream_registry::INITIAL_STREAM_CREDITS as u32)
+            .unwrap()
+            .forget();
+        let budget = Arc::new(tokio::sync::Semaphore::new(1));
+        let (old_sender, receiver) = tokio::sync::mpsc::channel(1);
+        old_sender.send(Ok(1)).await.unwrap();
+        let old_source = BudgetedFollower {
+            source: TestEventSource {
+                receiver,
+                producer: None,
+            },
+            pending: Some(budget.clone().try_acquire_owned().unwrap()),
+        };
+        let channel = Channel::new(|_| panic!("the old document has no credits"));
+        let old_stream = tokio::spawn(super::forward_event_source(
+            old_source,
+            old,
+            channel,
+            RequestLifecycle::start("old_load", &UuidRequestIdGenerator),
+            EventFlow::DocumentCredited,
+        ));
+        tokio::task::yield_now().await;
+        assert!(!old_stream.is_finished());
+        assert_eq!(budget.available_permits(), 0);
+
+        registry.replace_document();
+        let new = registry.register("new-view".to_owned()).unwrap();
+        assert!(!new.document().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(2), old_stream)
+            .await
+            .expect("navigation must clean up an old zero-credit follower")
+            .unwrap();
+        assert!(old_sender.is_closed());
+        registry.cancel_and_wait("old-view").await.unwrap();
+
+        // The stale upstream sender is still in scope while its replacement reuses the budget.
+        let pending = budget.clone().try_acquire_owned().unwrap();
+        let (new_sender, receiver) = tokio::sync::mpsc::channel(1);
+        let (frames, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let channel = Channel::new(move |body| {
+            frames
+                .send(body.deserialize::<serde_json::Value>().unwrap())
+                .unwrap();
+            Ok(())
+        });
+        let new_stream = tokio::spawn(super::forward_event_source(
+            BudgetedFollower {
+                source: TestEventSource {
+                    receiver,
+                    producer: None,
+                },
+                pending: Some(pending),
+            },
+            new,
+            channel,
+            RequestLifecycle::start("new_load", &UuidRequestIdGenerator),
+            EventFlow::DocumentCredited,
+        ));
+        new_sender.send(Ok(2)).await.unwrap();
+        assert_eq!(
+            observed.recv().await.unwrap(),
+            serde_json::json!({"type": "data", "data": 2})
+        );
+        assert!(!new_stream.is_finished());
+        drop(new_sender);
+        new_stream.await.unwrap();
+        assert_eq!(budget.available_permits(), 1);
     }
 
     impl<Event: Send + 'static> super::ContractEventSource<Event> for TestEventSource<Event> {
