@@ -4,6 +4,7 @@ import {
   useRef,
   useEffect,
   useLayoutEffect,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import type { CatalogNavigation } from "./use-catalog-navigation";
@@ -110,6 +111,11 @@ export function CatalogSearch({
 const batch = 12;
 const initialRows = 6;
 
+// Native buttons synthesize a click for every repeated Enter keydown.
+function preventRepeatedToggle(event: ReactKeyboardEvent<HTMLButtonElement>) {
+  if (event.key === "Enter" && event.repeat) event.preventDefault();
+}
+
 // Measure whole batches so varying descriptions and responsive grids need no
 // guessed row height. Keep focused controls mounted during keyboard navigation.
 function CatalogBlock({
@@ -184,13 +190,19 @@ export function Catalog<T>({
   }, [navigation.query, compact, collapsed, browseHeights, searchHeights]);
   const section = useRef<HTMLElement>(null);
   const sentinel = useRef<HTMLButtonElement>(null);
-  const keyboardExpansion = useRef(false);
-  // Newly revealed rows precede the footer in tab order. Focus the row itself
-  // before paint so the next Tab reaches its first action, even across batches.
+  const keyboardToggle = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
-    if (!keyboardExpansion.current) return;
-    keyboardExpansion.current = false;
-    if (!compact && !collapsed && threshold !== undefined) {
+    const button = keyboardToggle.current;
+    keyboardToggle.current = null;
+    if (!button || collapsed) return;
+    // The preview can still be taller than the viewport after collapsing.
+    if (compact) {
+      button.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    // Newly revealed rows precede the footer in tab order. Focus the row itself
+    // before paint so the next Tab reaches its first action, even across batches.
+    if (threshold !== undefined) {
       const rows = section.current?.querySelectorAll<HTMLElement>(
         "[data-catalog-item]",
       );
@@ -256,6 +268,7 @@ export function Catalog<T>({
               <button
                 type="button"
                 aria-expanded={!collapsed}
+                onKeyDown={preventRepeatedToggle}
                 className="flex items-center gap-1 rounded-md py-1 pr-1 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => fold({ collapsed: !collapsed })}
               >
@@ -311,10 +324,12 @@ export function Catalog<T>({
         <button
           type="button"
           aria-expanded={!compact}
+          onKeyDown={preventRepeatedToggle}
           className="mx-auto mt-2 flex items-center justify-center gap-1 rounded-lg px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           onClick={(event) => {
+            keyboardToggle.current =
+              event.detail === 0 ? event.currentTarget : null;
             if (!compact) return fold({ limit: 0 });
-            keyboardExpansion.current = event.detail === 0;
             change({ limit: batch });
           }}
         >

@@ -6872,6 +6872,46 @@ it("ignores held Enter after marketplace expansion until a fresh press", async (
   expect(await screen.findByText("Fourth item details")).toBeVisible();
 });
 
+it("keeps the marketplace group and preview folded during repeated Enter keydowns", async () => {
+  const user = userEvent.setup();
+  const { client } = clientWithExpandableMarketplace();
+  renderSettings(client);
+  const group = await screen.findByRole("button", { name: "Agent" });
+  const footer = screen.getByRole("button", { name: /^(展开全部|Show all)$/ });
+  await user.click(footer);
+  expect(footer).toHaveAttribute("aria-expanded", "true");
+  for (const button of [footer, group]) {
+    button.focus();
+    await user.keyboard("{Enter>}");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    // A cancelled keydown suppresses the browser's repeated native click.
+    expect(
+      fireEvent.keyDown(button, { key: "Enter", code: "Enter", repeat: true }),
+    ).toBe(false);
+    expect(button).toHaveFocus();
+    await user.keyboard("{/Enter}{Enter}");
+    expect(button).toHaveAttribute("aria-expanded", "true");
+  }
+});
+
+it("keeps the footer in view only when collapsing by keyboard", async () => {
+  const user = userEvent.setup();
+  const { client } = clientWithExpandableMarketplace();
+  renderSettings(client);
+  const footer = await screen.findByRole("button", {
+    name: /^(展开全部|Show all)$/,
+  });
+  const revealFooter = vi.fn();
+  footer.scrollIntoView = revealFooter;
+  await user.click(footer);
+  await user.keyboard("{Enter}");
+  expect(revealFooter).toHaveBeenCalledWith({ block: "nearest" });
+  await user.click(footer);
+  await user.click(footer);
+  expect(footer).toHaveAttribute("aria-expanded", "false");
+  expect(revealFooter).toHaveBeenCalledTimes(1);
+});
+
 it("browses marketplace groups independently and reveals hidden matches", async () => {
   const user = userEvent.setup();
   const { client } = clientWithExpandableMarketplace();
