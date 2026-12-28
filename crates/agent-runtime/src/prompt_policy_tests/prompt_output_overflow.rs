@@ -306,3 +306,55 @@ fn message_text(update: &SessionUpdate) -> Option<&str> {
     }
     None
 }
+
+/// A busy plugin can send more than one FIFO's worth without waiting for a
+/// response. A continuously reading owner sees both tool and text updates in order.
+#[test]
+fn running_owner_drains_a_burst_larger_than_its_queue() {
+    use agent_client_protocol_schema::v1::{ToolCall, ToolCallStatus};
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        fixture.add_session(OWNER);
+        let mut owner = opened(fixture.manager.prompt_session(prompt(OWNER)).await.unwrap()).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        let count = 2 * crate::CONTRACT_QUEUE_CAPACITY;
+        let updates = (0..count)
+            .map(|i| {
+                let id = format!("item-{i}");
+                if i % 2 == 0 {
+                    SessionUpdate::ToolCall(
+                        ToolCall::new(id, "read").status(ToolCallStatus::Completed),
+                    )
+                } else {
+                    let mut chunk =
+                        ContentChunk::new(ContentBlock::Text(TextContent::new(id.clone())));
+                    chunk.message_id = Some(id.into());
+                    SessionUpdate::AgentMessageChunk(chunk)
+                }
+            })
+            .collect::<Vec<_>>();
+        for update in &updates {
+            fixture
+                .agent
+                .send(AgentInput::Update(SessionNotification::new(
+                    OWNER,
+                    update.clone(),
+                )))
+                .unwrap();
+        }
+        fixture
+            .agent
+            .send(AgentInput::Finish(OWNER.to_string(), StopReason::EndTurn))
+            .unwrap();
+        for expected in updates {
+            match owner.recv().await.expect("admitted update").unwrap() {
+                PromptSessionEvent::SessionUpdate { update, .. } => assert_eq!(update, expected),
+                other => panic!("unexpected item: {other:?}"),
+            }
+        }
+        assert_eq!(completion(&mut owner).await, StopReason::EndTurn);
+        assert!(owner.recv().await.is_none());
+        assert!(fixture.frames.try_recv().is_err());
+        fixture.shutdown().await;
+    });
+}
