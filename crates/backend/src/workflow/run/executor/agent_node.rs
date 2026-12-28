@@ -4,6 +4,7 @@
 //! independently reviewable; it owns prompt assembly, host instruction issuance, streaming and the
 //! attempt's handoff/file-change observation.
 
+use super::attempt_instructions::{checklist_host_capability, open_checklist_attempt_instruction};
 use super::first_turn_park::{FirstTurnPark, park_first_interactive_turn};
 use super::payload::parse_workflow_run_payload;
 use super::*;
@@ -49,26 +50,6 @@ struct HandoffAttemptMeta {
     attempt: u32,
     agent_cli: String,
     supported: bool,
-}
-
-/// Joins command, verdict and handoff host instructions into the one block a send carries.
-pub(crate) fn compose_attempt_instructions(
-    instructions: Vec<ora_agent_runtime::AttemptInstruction>,
-) -> Option<ora_agent_runtime::AttemptInstruction> {
-    match instructions.len() {
-        0 => None,
-        1 => instructions.into_iter().next(),
-        _ => Some(Box::new(move || {
-            use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
-            let mut texts = Vec::new();
-            for instruction in &instructions {
-                if let ContentBlock::Text(text) = instruction() {
-                    texts.push(text.text);
-                }
-            }
-            ContentBlock::Text(TextContent::new(texts.join("\n\n")))
-        })),
-    }
 }
 
 /// Runs the start → prompt → stop session chain for one agent node.
@@ -129,6 +110,7 @@ pub(super) async fn drive_agent_node(
     if config.handoff {
         host_capabilities = host_capabilities.union(SessionHostCapabilities::WorkflowHandoff);
     }
+    host_capabilities = host_capabilities.union(checklist_host_capability(config));
     if !config.interactive {
         // Automatic sessions never persist their one-shot host tools; a restored row keeps none.
         host_capabilities = host_capabilities.union(SessionHostCapabilities::RuntimeOnly);
@@ -141,6 +123,7 @@ pub(super) async fn drive_agent_node(
     if !config.retry.permits_agent_attempt(&repository, current)? {
         return Err(NodeExecutionError::SessionBindingRejected);
     }
+    let existing_payload = attempt.as_ref().and_then(|row| row.payload.clone());
     let pinned =
         super::routing::retry_binding(&repository, attempt.as_ref(), scope_id, node, config)?;
     let mut route = super::routing::Route::default();
@@ -170,6 +153,7 @@ pub(super) async fn drive_agent_node(
 
     // Kept outside the attempt block so a failed or abandoned attempt still revokes its token.
     let mut attempt_to_revoke: Option<String> = None;
+    let mut checklist_attempt: Option<ChecklistAttempt> = None;
     let mut handoff_attempt: Option<HandoffAttempt> = None;
     let mut handoff_meta: Option<HandoffAttemptMeta> = None;
     let mut handoff_started = false;
@@ -311,6 +295,19 @@ pub(super) async fn drive_agent_node(
             instructions.push(
                 agent_signals.prompt_instruction(node_run_id.to_string(), turn.clone()),
             );
+        }
+        if let Some(turn) = completion_attempt.as_ref()
+            && let Some((handle, instruction)) = open_checklist_attempt_instruction(
+                config,
+                agent_signals,
+                node_run_id.as_ref(),
+                turn,
+                run_payload.locale,
+                existing_payload.as_deref(),
+            )
+        {
+            instructions.push(instruction);
+            checklist_attempt = Some(handle);
         }
         if let Some(supported) = http_mcp_supported {
             if supported {
@@ -486,10 +483,17 @@ pub(super) async fn drive_agent_node(
             }
         }
         // Seal immediately after the terminal event, before stopping the provider or diffing files.
-        let (verdict, handoff_submission) = agent_signals.task_verdicts.serialize_host_attempt(|| {
-            if let Some(attempt) = completion_attempt.as_deref() { agent_signals.retire_attempt_token(node_run_id.as_ref(), attempt); }
-            (verdict_attempt.and_then(TaskVerdictAttempt::seal), handoff_attempt.as_ref().and_then(HandoffAttempt::seal))
-        });
+        let (verdict, handoff_submission, checklist_declaration) =
+            agent_signals.task_verdicts.serialize_host_attempt(|| {
+                if let Some(attempt) = completion_attempt.as_deref() {
+                    agent_signals.retire_attempt_token(node_run_id.as_ref(), attempt);
+                }
+                (
+                    verdict_attempt.and_then(TaskVerdictAttempt::seal),
+                    handoff_attempt.as_ref().and_then(HandoffAttempt::seal),
+                    checklist_attempt.as_ref().and_then(ChecklistAttempt::seal),
+                )
+            });
         let handoff_record = if handoff_started {
             handoff_meta.as_ref().map(|meta| {
                 if meta.supported {
@@ -552,6 +556,10 @@ pub(super) async fn drive_agent_node(
                     baseline_available,
                     handoff: handoff_record.clone(),
                     verdict: config.failure_block_criteria.as_ref().map(|criteria| InteractiveVerdictPark { criteria: criteria.clone(), verdict, workspace_root: Some(workspace_root.clone()), evaluated_at: clock.now_timestamp_millis() }),
+                    baselines_root: baselines_root.to_path_buf(),
+                    worktree_root: workspace_root.clone(),
+                    existing_payload,
+                    checklist: checklist_declaration,
                     // A first turn the user stopped must still park as awaiting them, so the cause
                     // travels with the park instead of being read back from the stop reason.
                     stop_cause: super::super::completion_snapshot::stop_cause_of_prompt_end(
@@ -673,6 +681,9 @@ pub(super) async fn drive_agent_node(
     // The attempt is over whether it parked, completed, or failed: no token may survive it.
     if let Some(attempt) = attempt_to_revoke.as_deref() {
         agent_signals.revoke_attempt(&format!("{node_run_id}"), attempt);
+        agent_signals
+            .checklists
+            .revoke_attempt(node_run_id.as_ref(), attempt);
     }
     outcome
 }

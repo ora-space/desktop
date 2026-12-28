@@ -146,6 +146,8 @@ struct Fixture {
     invalidations: Arc<Invalidations>,
     /// The engine's own run events, including every run end it announced.
     run_events: Arc<super::test_fixture::RecordingInvalidations>,
+    /// Shared host-attempt token store wired into the coordinator.
+    agent_signals: Arc<super::interactive::AgentSignalStore>,
 }
 
 impl Fixture {
@@ -217,6 +219,7 @@ impl Fixture {
                     .unwrap();
             }
         }
+        let agent_signals = Arc::new(super::interactive::AgentSignalStore::default());
         let coordinator = WorkflowDebugCoordinator::new(
             pool.clone(),
             run_locks.clone(),
@@ -225,7 +228,8 @@ impl Fixture {
             transitions,
             SystemClock,
         )
-        .with_skills_root(temp.path().join("skills"));
+        .with_skills_root(temp.path().join("skills"))
+        .with_agent_signals(agent_signals.clone());
         Self {
             _temp: temp,
             pool,
@@ -237,6 +241,7 @@ impl Fixture {
             store,
             invalidations,
             run_events,
+            agent_signals,
         }
     }
 
@@ -1075,6 +1080,114 @@ fn confirmed_edit_stops_only_the_target_and_redispatches_under_the_new_revision(
         let out = out_rows(&f.pool, &f.run_id);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].status, WorkflowNodeStatus::Succeeded);
+    });
+}
+
+/// Retracting a running attempt revokes its live checklist token together with the committed
+/// status change, and the replacement attempt inherits no checklist or confirmation.
+#[test]
+fn debug_retraction_revokes_live_checklist_token_and_replacement_inherits_no_checklist() {
+    run_test(async {
+        use agent_client_protocol_schema::v1::ContentBlock;
+        use ora_contracts::WorkflowRunLocale;
+
+        let f = Fixture::new(Arc::new(NoSessions));
+        let old_x = f.row("x");
+        assert_eq!(old_x.status, WorkflowNodeStatus::Running);
+        // The live attempt already rotated a checklist token and accepted a declaration.
+        let attempt = super::interactive::ChecklistAttempt::begin(
+            f.agent_signals.checklists.clone(),
+            old_x.id.as_ref(),
+            "attempt-1",
+            WorkflowRunLocale::EnUs,
+            None,
+        );
+        let token = {
+            let instruction = attempt.instruction();
+            let ContentBlock::Text(content) = instruction() else {
+                panic!("expected checklist instruction text");
+            };
+            content
+                .text
+                .split_whitespace()
+                .find_map(|word| uuid::Uuid::parse_str(word).ok())
+                .expect("token in checklist instruction")
+                .to_string()
+        };
+        let _ = f
+            .agent_signals
+            .checklists
+            .accept(json!({
+                "attemptToken": token,
+                "items": [{"path": "reports/a.md", "mustChange": true}]
+            }))
+            .unwrap();
+        // The old attempt had sealed a checklist with a human confirmation before being retracted.
+        let sealed_checklist = json!({
+            "current": {"revision": 1},
+            "confirmation": {"by": "human", "revision": 1}
+        });
+        {
+            let db = rusqlite::Connection::open(f._temp.path().join("repository.sqlite3")).unwrap();
+            db.execute(
+                "UPDATE workflow_node_runs
+                 SET payload = json_set(COALESCE(NULLIF(payload, ''), '{}'), '$.deliverableChecklist', json(?1))
+                 WHERE id = ?2",
+                rusqlite::params![sealed_checklist.to_string(), old_x.id.as_ref()],
+            )
+            .unwrap();
+        }
+
+        let preview = f.preview(old_x.id.as_ref(), 0);
+        let operation = f
+            .coordinator
+            .commit(f.commit_request(&preview, "confirm"))
+            .await
+            .unwrap();
+        assert_eq!(operation.phase, WorkflowDebugPhase::Applied { revision: 1 });
+
+        // The retraction revoked the live token and its pending declaration in the same gate as
+        // the status change: a late tool call from the agent is rejected, not accepted.
+        let rejected = f
+            .agent_signals
+            .checklists
+            .accept(json!({
+                "attemptToken": token,
+                "items": [{"path": "reports/a.md", "mustChange": true}]
+            }))
+            .unwrap_err();
+        assert_eq!(rejected.message(), "not_awaiting");
+        // Keep the live attempt handle alive until the assertions: its Drop is not the revocation.
+        drop(attempt);
+
+        // The retired row is soft-deleted from the live projection; read it back directly.
+        let db = rusqlite::Connection::open(f._temp.path().join("repository.sqlite3")).unwrap();
+        let (status, payload): (i64, Option<String>) = db
+            .query_row(
+                "SELECT status, payload FROM workflow_node_runs WHERE id = ?1",
+                [old_x.id.as_ref()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, WorkflowNodeStatus::Cancelled.database_value());
+        let retired_payload: serde_json::Value =
+            serde_json::from_str(payload.as_deref().unwrap()).unwrap();
+        assert_eq!(retired_payload["deliverableChecklist"], sealed_checklist);
+        drop(db);
+
+        // The replacement attempt runs on a fresh payload and inherits neither checklist nor confirmation.
+        let new_x = f.row("x");
+        assert_eq!(new_x.status, WorkflowNodeStatus::Running);
+        assert_ne!(new_x.id, old_x.id);
+        assert!(
+            !new_x
+                .payload
+                .as_deref()
+                .unwrap_or_default()
+                .contains("deliverableChecklist"),
+            "replacement attempt inherited the retired checklist: {:?}",
+            new_x.payload
+        );
     });
 }
 

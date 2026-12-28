@@ -127,6 +127,8 @@ pub(crate) struct AgentRuntimeSetup {
     pub task_verdict_server: Option<agent_client_protocol_schema::v1::McpServer>,
     /// Ephemeral server reserved for node-handoff submissions.
     pub handoff_server: Option<agent_client_protocol_schema::v1::McpServer>,
+    /// Ephemeral server reserved for runtime deliverable checklist declarations.
+    pub checklist_server: Option<agent_client_protocol_schema::v1::McpServer>,
 }
 
 /// Builds the Desktop runtime, reconciling stale rows and starting one supervisor per agent.
@@ -148,6 +150,7 @@ pub(crate) fn open_agent_runtime(
         host_mcp_servers,
         task_verdict_server,
         handoff_server,
+        checklist_server,
     } = setup;
     let skill_catalog =
         DesktopSkillCatalog::new(pool.clone(), skills_root, &home_directory, skill_revision);
@@ -157,6 +160,7 @@ pub(crate) fn open_agent_runtime(
                 host_mcp_servers,
                 task_verdict_server,
                 handoff_server,
+                checklist_server,
             ),
             attach: plugin_host.clone(),
             redactions: plugin_host.lifecycle().redaction_registry(),
@@ -317,6 +321,10 @@ impl SessionSetup for SessionMcpHost {
 
     fn handoff_view(&self, selection: SessionMcpSelection) -> Self {
         SessionMcpHost::handoff_view(self, selection)
+    }
+
+    fn checklist_view(&self, selection: SessionMcpSelection) -> Self {
+        SessionMcpHost::checklist_view(self, selection)
     }
 
     fn view_for_session(

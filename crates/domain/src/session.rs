@@ -95,10 +95,8 @@ impl SessionHostCapabilities {
     const COMPLETION: u8 = 1;
     const HANDOFF: u8 = 2;
     const TASK_VERDICT: u8 = 4;
-    const RUNTIME_ONLY: u8 = 8;
-    const COMPLETION_HANDOFF: u8 = Self::COMPLETION | Self::HANDOFF;
-    const COMPLETION_VERDICT: u8 = Self::COMPLETION | Self::TASK_VERDICT;
-    const HANDOFF_VERDICT: u8 = Self::HANDOFF | Self::TASK_VERDICT;
+    const CHECKLIST: u8 = 8;
+    const RUNTIME_ONLY: u8 = 16;
 
     /// No host-only MCP server is injected.
     pub const None: Self = Self(0);
@@ -108,6 +106,8 @@ impl SessionHostCapabilities {
     pub const WorkflowHandoff: Self = Self(Self::HANDOFF);
     /// The task verdict MCP server is injected for verdict-enabled workflow turns.
     pub const WorkflowTaskVerdict: Self = Self(Self::TASK_VERDICT);
+    /// The runtime checklist declaration MCP server is injected for checklist-enabled turns.
+    pub const WorkflowChecklist: Self = Self(Self::CHECKLIST);
     /// Marks every member of this set as runtime-only; automatic workflow sessions persist `none`.
     pub const RuntimeOnly: Self = Self(Self::RUNTIME_ONLY);
 
@@ -134,7 +134,7 @@ impl SessionHostCapabilities {
         if (self.0 & Self::RUNTIME_ONLY) != 0 {
             0
         } else {
-            self.0 & (Self::COMPLETION | Self::HANDOFF | Self::TASK_VERDICT)
+            self.0 & (Self::COMPLETION | Self::HANDOFF | Self::TASK_VERDICT | Self::CHECKLIST)
         }
     }
 
@@ -144,39 +144,75 @@ impl SessionHostCapabilities {
     pub fn database_value(self) -> &'static str {
         match self.persisted() {
             0 => "none",
-            Self::COMPLETION => "workflow_completion",
-            Self::HANDOFF => "workflow_handoff",
-            Self::COMPLETION_HANDOFF => "workflow_completion,workflow_handoff",
-            Self::TASK_VERDICT => "workflow_task_verdict",
-            Self::COMPLETION_VERDICT => "workflow_completion,workflow_task_verdict",
-            Self::HANDOFF_VERDICT => "workflow_handoff,workflow_task_verdict",
-            _ => "workflow_completion,workflow_handoff,workflow_task_verdict",
+            1 => "workflow_completion",
+            2 => "workflow_handoff",
+            3 => "workflow_completion,workflow_handoff",
+            4 => "workflow_task_verdict",
+            5 => "workflow_completion,workflow_task_verdict",
+            6 => "workflow_handoff,workflow_task_verdict",
+            7 => "workflow_completion,workflow_handoff,workflow_task_verdict",
+            8 => "workflow_checklist",
+            9 => "workflow_completion,workflow_checklist",
+            10 => "workflow_handoff,workflow_checklist",
+            11 => "workflow_completion,workflow_handoff,workflow_checklist",
+            12 => "workflow_task_verdict,workflow_checklist",
+            13 => "workflow_completion,workflow_task_verdict,workflow_checklist",
+            14 => "workflow_handoff,workflow_task_verdict,workflow_checklist",
+            _ => "workflow_completion,workflow_handoff,workflow_task_verdict,workflow_checklist",
         }
     }
 
     /// Restores the capability set from its persisted column value, failing closed on unknowns.
     pub fn from_database_value(value: &str) -> Result<Self, DomainModelError> {
-        match value {
-            "none" => Ok(Self::None),
-            "workflow_completion" => Ok(Self::WorkflowCompletion),
-            "workflow_handoff" => Ok(Self::WorkflowHandoff),
+        let capabilities = match value {
+            "none" => Self::None,
+            "workflow_completion" => Self::WorkflowCompletion,
+            "workflow_handoff" => Self::WorkflowHandoff,
             "workflow_completion,workflow_handoff" => {
-                Ok(Self::WorkflowCompletion.union(Self::WorkflowHandoff))
+                Self::WorkflowCompletion | Self::WorkflowHandoff
             }
-            "workflow_task_verdict" => Ok(Self::WorkflowTaskVerdict),
+            "workflow_task_verdict" => Self::WorkflowTaskVerdict,
             "workflow_completion,workflow_task_verdict" => {
-                Ok(Self::WorkflowCompletion | Self::WorkflowTaskVerdict)
+                Self::WorkflowCompletion | Self::WorkflowTaskVerdict
             }
             "workflow_handoff,workflow_task_verdict" => {
-                Ok(Self::WorkflowHandoff | Self::WorkflowTaskVerdict)
+                Self::WorkflowHandoff | Self::WorkflowTaskVerdict
             }
             "workflow_completion,workflow_handoff,workflow_task_verdict" => {
-                Ok(Self::WorkflowCompletion | Self::WorkflowHandoff | Self::WorkflowTaskVerdict)
+                Self::WorkflowCompletion | Self::WorkflowHandoff | Self::WorkflowTaskVerdict
             }
-            _ => Err(DomainModelError::InvalidSessionHostCapabilities(
-                value.to_string(),
-            )),
-        }
+            "workflow_checklist" => Self::WorkflowChecklist,
+            "workflow_completion,workflow_checklist" => {
+                Self::WorkflowCompletion | Self::WorkflowChecklist
+            }
+            "workflow_handoff,workflow_checklist" => {
+                Self::WorkflowHandoff | Self::WorkflowChecklist
+            }
+            "workflow_completion,workflow_handoff,workflow_checklist" => {
+                Self::WorkflowCompletion | Self::WorkflowHandoff | Self::WorkflowChecklist
+            }
+            "workflow_task_verdict,workflow_checklist" => {
+                Self::WorkflowTaskVerdict | Self::WorkflowChecklist
+            }
+            "workflow_completion,workflow_task_verdict,workflow_checklist" => {
+                Self::WorkflowCompletion | Self::WorkflowTaskVerdict | Self::WorkflowChecklist
+            }
+            "workflow_handoff,workflow_task_verdict,workflow_checklist" => {
+                Self::WorkflowHandoff | Self::WorkflowTaskVerdict | Self::WorkflowChecklist
+            }
+            "workflow_completion,workflow_handoff,workflow_task_verdict,workflow_checklist" => {
+                Self::WorkflowCompletion
+                    | Self::WorkflowHandoff
+                    | Self::WorkflowTaskVerdict
+                    | Self::WorkflowChecklist
+            }
+            _ => {
+                return Err(DomainModelError::InvalidSessionHostCapabilities(
+                    value.to_string(),
+                ));
+            }
+        };
+        Ok(capabilities)
     }
 
     /// Encodes every member in canonical order for serialization.
@@ -190,6 +226,9 @@ impl SessionHostCapabilities {
         }
         if self.contains(Self::WorkflowTaskVerdict) {
             parts.push("workflow_task_verdict");
+        }
+        if self.contains(Self::WorkflowChecklist) {
+            parts.push("workflow_checklist");
         }
         if (self.0 & Self::RUNTIME_ONLY) != 0 {
             parts.push("runtime_only");
@@ -212,6 +251,7 @@ impl SessionHostCapabilities {
                 "workflow_completion" => set.union(Self::WorkflowCompletion),
                 "workflow_handoff" => set.union(Self::WorkflowHandoff),
                 "workflow_task_verdict" => set.union(Self::WorkflowTaskVerdict),
+                "workflow_checklist" => set.union(Self::WorkflowChecklist),
                 "runtime_only" => set.union(Self::RuntimeOnly),
                 other => return Err(other.to_string()),
             };

@@ -6,6 +6,7 @@
 //! later binds it to the turn that attempt settled.
 
 use super::agent_signal::AgentSignalStore;
+use super::checklist::CHECKLIST_TOOL;
 use super::task_verdict::{Report, TOOL_NAME};
 use crate::workflow::run::handoff::HANDOFF_TOOL;
 use serde_json::{Value, json};
@@ -68,6 +69,11 @@ impl CompletionMcpServer {
         format!("http://{}/mcp/handoff/{}", self.addr, self.token)
     }
 
+    /// Returns the isolated runtime-checklist endpoint for checklist-enabled Agent nodes.
+    pub(crate) fn checklist_endpoint(&self) -> String {
+        format!("http://{}/mcp/checklist/{}", self.addr, self.token)
+    }
+
     /// Returns the endpoint URL the session MCP snapshot should carry.
     pub(crate) fn endpoint(&self) -> String {
         format!("http://{}/mcp/{}", self.addr, self.token)
@@ -111,6 +117,8 @@ fn serve_connection(
         HostTool::Verdict
     } else if path == format!("/mcp/handoff/{server_token}") {
         HostTool::Handoff
+    } else if path == format!("/mcp/checklist/{server_token}") {
+        HostTool::Checklist
     } else {
         return write_response(&mut stream, 401, None);
     };
@@ -203,6 +211,7 @@ enum HostTool {
     Completion,
     Verdict,
     Handoff,
+    Checklist,
 }
 
 impl HostTool {
@@ -232,6 +241,33 @@ impl HostTool {
                         "assumptions": { "type": "string", "minLength": 1, "maxLength": 10000 }
                     },
                     "required": ["attemptToken", "decisions", "verified", "deadEnds", "assumptions"],
+                    "additionalProperties": false
+                }
+            }),
+            Self::Checklist => json!({
+                "name": CHECKLIST_TOOL,
+                "description": "Declare or revise this node's runtime deliverable checklist. Pass the checklist attempt token and 1-32 file items; only the last legal declaration of the attempt takes effect. Declaring is not a completion signal and never completes the node. Do not include credentials, secrets or tokens.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "attemptToken": { "type": "string" },
+                        "items": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 32,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "path": { "type": "string" },
+                                    "mustChange": { "type": "boolean" },
+                                    "description": { "type": "string" }
+                                },
+                                "required": ["path"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "required": ["attemptToken", "items"],
                     "additionalProperties": false
                 }
             }),
@@ -302,6 +338,27 @@ fn handle_rpc(store: &Arc<AgentSignalStore>, message: &Value, tool: HostTool) ->
                         }
                         tool_response(id, &body.to_string(), false)
                     }
+                    Err(rejection) => tool_response(id, &rejection.message(), true),
+                };
+            }
+            if matches!(tool, HostTool::Checklist) {
+                if name != CHECKLIST_TOOL {
+                    return rpc_error(id, -32602, "unknown tool");
+                }
+                let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+                return match store
+                    .task_verdicts
+                    .serialize_host_attempt(|| store.checklists.accept(arguments))
+                {
+                    Ok(accepted) => tool_response(
+                        id,
+                        &json!({
+                            "accepted": true,
+                            "declarationId": accepted.declaration_id,
+                        })
+                        .to_string(),
+                        false,
+                    ),
                     Err(rejection) => tool_response(id, &rejection.message(), true),
                 };
             }
@@ -689,5 +746,95 @@ mod tests {
         );
         assert_eq!(status, 200);
         assert_eq!(rejected["result"]["isError"], json!(true));
+    }
+
+    /// The checklist endpoint exposes only its own tool and keeps other endpoints isolated.
+    #[test]
+    fn checklist_endpoint_lists_only_its_tool_and_accepts_an_idempotent_declaration() {
+        use super::super::checklist::CHECKLIST_TOOL;
+        use super::super::checklist_store::ChecklistAttempt;
+        use ora_contracts::WorkflowRunLocale;
+        let store = Arc::new(AgentSignalStore::new());
+        let attempt = ChecklistAttempt::begin(
+            store.checklists.clone(),
+            "node-1",
+            "attempt-1",
+            WorkflowRunLocale::EnUs,
+            None,
+        );
+        let instruction = attempt.instruction();
+        let agent_client_protocol_schema::v1::ContentBlock::Text(text) = instruction() else {
+            panic!("expected text instruction");
+        };
+        let token = text
+            .text
+            .split_whitespace()
+            .find_map(|word| uuid::Uuid::parse_str(word).ok())
+            .expect("token in instruction")
+            .to_string();
+        let server = CompletionMcpServer::start(store.clone()).expect("server");
+        let (status, list) = post(
+            &server.checklist_endpoint(),
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(list["result"]["tools"][0]["name"], json!(CHECKLIST_TOOL));
+        for endpoint in [
+            server.endpoint(),
+            server.verdict_endpoint(),
+            server.handoff_endpoint(),
+        ] {
+            let (status, wrong) = post(
+                &endpoint,
+                &json!({
+                    "jsonrpc":"2.0","id":2,"method":"tools/call",
+                    "params":{"name": CHECKLIST_TOOL, "arguments": {}}
+                }),
+            );
+            assert_eq!(status, 200);
+            assert_eq!(
+                wrong["error"],
+                json!({"code": -32602, "message": "unknown tool"})
+            );
+        }
+        let arguments = json!({
+            "attemptToken": token,
+            "items": [{ "path": "reports/final.md", "mustChange": true }]
+        });
+        let call = |id: u64| {
+            post(
+                &server.checklist_endpoint(),
+                &json!({
+                    "jsonrpc":"2.0","id":id,"method":"tools/call",
+                    "params":{"name": CHECKLIST_TOOL, "arguments": arguments.clone()}
+                }),
+            )
+        };
+        let (status, first) = call(3);
+        assert_eq!(status, 200);
+        assert_eq!(first["result"]["isError"], json!(false));
+        let body: serde_json::Value =
+            serde_json::from_str(first["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["accepted"], json!(true));
+        let first_id = body["declarationId"].as_str().unwrap().to_string();
+        let (_, second) = call(4);
+        let body: serde_json::Value =
+            serde_json::from_str(second["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["declarationId"], json!(first_id));
+
+        let (status, rejected) = post(
+            &server.checklist_endpoint(),
+            &json!({
+                "jsonrpc":"2.0","id":5,"method":"tools/call",
+                "params":{"name": CHECKLIST_TOOL, "arguments": {"attemptToken": "missing", "items": [{"path": "a.md"}]}}
+            }),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(rejected["result"]["isError"], json!(true));
+        assert_eq!(
+            rejected["result"]["content"][0]["text"],
+            json!("unknown attempt token")
+        );
     }
 }

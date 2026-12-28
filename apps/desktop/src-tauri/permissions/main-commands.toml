@@ -24,6 +24,7 @@ commands.allow = [
     "commit_workflow_debug",
     "commit_workspace_changes",
     "complete_workflow_node",
+    "confirm_workflow_node_checklist",
     "confirm_workflow_run_scripts",
     "copy_project_entry",
     "copy_workspace_entry",

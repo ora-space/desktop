@@ -631,6 +631,29 @@ pub struct CompleteWorkflowNodeResponse {
     pub run: WorkflowRun,
 }
 
+/// Confirms the current runtime deliverable checklist revision of one awaiting node.
+///
+/// The confirmation binds to the exact revision and digest the client saw, so a stale page cannot
+/// confirm a newer declaration and a concurrent completion is serialized by the per-run gate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct ConfirmWorkflowNodeChecklistRequest {
+    pub run_id: String,
+    pub node_id: String,
+    pub node_run_id: String,
+    pub revision: u32,
+    pub digest: String,
+}
+
+/// Returns the run after the checklist confirmation committed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct ConfirmWorkflowNodeChecklistResponse {
+    pub run: WorkflowRun,
+}
+
 /// Identifies the failed agent node whose one-off AI diagnosis should be generated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -801,6 +824,8 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     RetryBlockedWorkflowNodeResponse::export(config)?;
     CompleteWorkflowNodeRequest::export(config)?;
     CompleteWorkflowNodeResponse::export(config)?;
+    ConfirmWorkflowNodeChecklistRequest::export(config)?;
+    ConfirmWorkflowNodeChecklistResponse::export(config)?;
     DiagnoseWorkflowNodeFailureRequest::export(config)?;
     WorkflowNodeAiDiagnosis::export(config)?;
     DiagnoseWorkflowNodeFailureResponse::export(config)?;

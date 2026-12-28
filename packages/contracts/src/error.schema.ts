@@ -116,6 +116,14 @@ export const workflowNodeSignalChangedParamsSchema = z.object({
     actual: z.string().nullable()
 });
 
+export const workflowNodeChecklistChangedParamsSchema = z.object({
+    nodeId: z.string(),
+    expectedRevision: z.number(),
+    expectedDigest: z.string(),
+    actualRevision: z.number().nullable(),
+    actualDigest: z.string().nullable()
+});
+
 export const openLocationTargetSchema = z.union([z.literal("explorer"), z.literal("terminal"), z.literal("vscode")]);
 
 export const pluginConfigurationFieldErrorSchema = z.object({
@@ -209,7 +217,7 @@ export const workflowDebugTargetRejectedParamsSchema = z.object({
     reason: z.string()
 });
 
-export const workflowNodeCompletionBlockerKindSchema = z.union([z.literal("turn_stopped"), z.literal("turn_truncated"), z.literal("turn_refused"), z.literal("turn_unknown"), z.literal("turn_unconfirmed"), z.literal("agent_signal_pending"), z.literal("agent_confirmation_pending"), z.literal("task_verdict_failed"), z.literal("task_verdict_missing"), z.literal("task_verdict_expired"), z.literal("structured_invalid"), z.literal("output_missing"), z.literal("file_missing"), z.literal("file_unchanged")]);
+export const workflowNodeCompletionBlockerKindSchema = z.union([z.literal("turn_stopped"), z.literal("turn_truncated"), z.literal("turn_refused"), z.literal("turn_unknown"), z.literal("turn_unconfirmed"), z.literal("agent_signal_pending"), z.literal("agent_confirmation_pending"), z.literal("task_verdict_failed"), z.literal("task_verdict_missing"), z.literal("task_verdict_expired"), z.literal("structured_invalid"), z.literal("output_missing"), z.literal("file_missing"), z.literal("file_unchanged"), z.literal("checklist_missing"), z.literal("checklist_confirmation_pending"), z.literal("checklist_item_missing"), z.literal("checklist_item_unchanged")]);
 
 export const workflowNodeCompletionBlockerParamsSchema = z.object({
     path: z.string().optional()
@@ -763,6 +771,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workflow_node_signal_changed"),
         "params": workflowNodeSignalChangedParamsSchema
     }), z.object({
+        "code": z.literal("workflow_node_checklist_changed"),
+        "params": workflowNodeChecklistChangedParamsSchema
+    }), z.object({
         "code": z.literal("workflow_debug_stale_preview"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -1294,6 +1305,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("workflow_node_signal_changed"),
         "params": workflowNodeSignalChangedParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_node_checklist_changed"),
+        "params": workflowNodeChecklistChangedParamsSchema
     }), z.object({
         "code": z.literal("workflow_debug_stale_preview"),
         "params": emptyErrorParamsSchema

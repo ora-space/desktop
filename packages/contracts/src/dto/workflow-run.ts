@@ -77,6 +77,25 @@ export type CompleteWorkflowNodeResponse = { run: WorkflowRun };
 export type ConfirmAgentCompletion = { signalId: string };
 
 /**
+ * Confirms the current runtime deliverable checklist revision of one awaiting node.
+ *
+ * The confirmation binds to the exact revision and digest the client saw, so a stale page cannot
+ * confirm a newer declaration and a concurrent completion is serialized by the per-run gate.
+ */
+export type ConfirmWorkflowNodeChecklistRequest = {
+  runId: string;
+  nodeId: string;
+  nodeRunId: string;
+  revision: number;
+  digest: string;
+};
+
+/**
+ * Returns the run after the checklist confirmation committed.
+ */
+export type ConfirmWorkflowNodeChecklistResponse = { run: WorkflowRun };
+
+/**
  * Persists explicit user confirmation for every script node in a workflow run.
  */
 export type ConfirmWorkflowRunScriptsRequest = {

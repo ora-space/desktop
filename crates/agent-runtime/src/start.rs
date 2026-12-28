@@ -185,6 +185,15 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             )
             .before_provider_session());
         }
+        if host_capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowChecklist)
+            && !session_mcp
+                .has_host_capability(ora_domain::SessionHostCapabilities::WorkflowChecklist)
+        {
+            return Err(crate::support::runtime_unavailable_because(
+                "workflow checklist MCP server is unavailable",
+            )
+            .before_provider_session());
+        }
         self.start_session_with_visibility(
             SessionId::new(uuid::Uuid::new_v4().to_string()),
             request,

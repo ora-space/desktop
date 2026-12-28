@@ -1,14 +1,16 @@
 //! Minimal but complete ACP agent behavior behind the plugin's `agent/acp` channel.
 
 use super::journal::{
-    record_acp_call, record_completion_call, record_handoff_call, record_mcp_call, record_prompt,
-    record_setup_call,
+    record_acp_call, record_checklist_call, record_completion_call, record_handoff_call,
+    record_mcp_call, record_prompt, record_setup_call,
 };
 use super::mcp_http::post_mcp;
+mod checklist;
 mod gates;
 mod handoff;
 mod reply;
 use agent_client_protocol_schema::v1::*;
+use checklist::{CHECKLIST_SERVER_NAME, declare_requested_checklist};
 use handoff::{HANDOFF_SERVER_NAME, SKIP_HANDOFF_MARKER, handoff_call, handoff_token};
 use ora_plugin_protocol::{
     AgentModel, INTERNAL_ERROR_CODE, INVALID_PARAMS_CODE, JSON_RPC_VERSION, METHOD_NOT_FOUND_CODE,
@@ -73,6 +75,7 @@ struct FakeSession {
     completion_endpoint: Option<String>,
     verdict_endpoint: Option<String>,
     handoff_endpoint: Option<String>,
+    checklist_endpoint: Option<String>,
 }
 
 /// One successfully handled ACP request plus notifications that must precede its response.
@@ -270,6 +273,7 @@ impl FakeAcpAgent {
                         "ora-workflow-task-verdict",
                     ),
                     handoff_endpoint: host_endpoint(&request.mcp_servers, HANDOFF_SERVER_NAME),
+                    checklist_endpoint: host_endpoint(&request.mcp_servers, CHECKLIST_SERVER_NAME),
                 },
             );
             record_acp_call(method, &session_id);
@@ -313,6 +317,7 @@ impl FakeAcpAgent {
                     completion_endpoint: None,
                     verdict_endpoint: None,
                     handoff_endpoint: None,
+                    checklist_endpoint: None,
                 });
             session.cwd = request.cwd;
             session.additional_directories = request.additional_directories;
@@ -321,6 +326,7 @@ impl FakeAcpAgent {
             session.verdict_endpoint =
                 host_endpoint(&request.mcp_servers, "ora-workflow-task-verdict");
             session.handoff_endpoint = host_endpoint(&request.mcp_servers, HANDOFF_SERVER_NAME);
+            session.checklist_endpoint = host_endpoint(&request.mcp_servers, CHECKLIST_SERVER_NAME);
             session.active = true;
             return success(
                 LoadSessionResponse::new().config_options(config_options(&session.model)),
@@ -580,6 +586,11 @@ impl FakeAcpAgent {
             && !prompt.contains(SKIP_HANDOFF_MARKER)
         {
             record_handoff_call(handoff_call(endpoint, token));
+        }
+        if let Some(outcome) =
+            declare_requested_checklist(&prompt, session.checklist_endpoint.as_deref())
+        {
+            record_checklist_call(outcome);
         }
         let response = reply::fake_reply(&prompt);
         if session.title.is_none() {

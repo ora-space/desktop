@@ -74,6 +74,14 @@ pub enum CompletionBlockerKind {
     FileMissing,
     /// A `mustChange` declaration has existing matches but none differ from the node baseline.
     FileUnchanged,
+    /// The checklist-enabled node has no valid sealed deliverable checklist revision.
+    ChecklistMissing,
+    /// A valid checklist revision exists but is not confirmed at its current revision and digest.
+    ChecklistConfirmationPending,
+    /// No existing workspace file matched a runtime checklist declaration.
+    ChecklistItemMissing,
+    /// A runtime checklist `mustChange` declaration matched files but none changed.
+    ChecklistItemUnchanged,
 }
 
 impl CompletionBlockerKind {

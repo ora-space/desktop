@@ -190,22 +190,17 @@ impl SqliteWorkflowRunEngineRepository {
         patch: &serde_json::Value,
         now: i64,
     ) -> Result<bool, RepositoryError> {
-        let patch = patch.to_string();
+        let parts = payload_json::split_deliverable_checklist(patch);
         self.pool
             .with_connection(|connection| {
                 let updated = connection.execute(
-                    "UPDATE workflow_node_runs
-                     SET payload = json_patch(COALESCE(NULLIF(payload, ''), '{}'), ?2),
-                         updated_at = ?3
-                     WHERE id = ?1 AND status = ?4 AND is_deleted = 0
-                       AND NOT EXISTS (
-                           SELECT 1 FROM workflow_debug_boot_protected WHERE id = ?1
-                       )",
+                    payload_json::REPAIR_GUARDED_PAYLOAD_SQL,
                     params![
                         node_run_id.as_ref(),
-                        patch,
+                        parts.patch,
                         now,
                         WorkflowNodeStatus::Pending.database_value(),
+                        parts.checklist,
                     ],
                 )?;
                 Ok(updated > 0)

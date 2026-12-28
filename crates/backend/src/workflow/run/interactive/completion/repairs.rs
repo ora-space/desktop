@@ -84,6 +84,15 @@ fn persist_derived_snapshot(
     derived
 }
 
+/// Persists a completion-time checklist observation replacement while the row stays Pending.
+pub(super) fn persist_checklist_observation(
+    repository: &SqliteWorkflowRunEngineRepository,
+    node_run_id: &WorkflowNodeRunId,
+    patch: &serde_json::Value,
+) {
+    persist_patch(repository, node_run_id, patch);
+}
+
 /// Writes the frozen completion policy onto a payload that predates the field.
 pub(super) fn persist_completion_policy(
     repository: &SqliteWorkflowRunEngineRepository,

@@ -201,6 +201,11 @@ pub trait SessionSetup: Clone + Send + Sync + 'static {
         self.with_selection(selection)
     }
 
+    /// Creates a workflow-owned view carrying the runtime checklist capability.
+    fn checklist_view(&self, selection: SessionMcpSelection) -> Self {
+        self.with_selection(selection)
+    }
+
     /// Creates the session view implied by the capability set the session was created with.
     ///
     /// The frozen node decides which host tools are present and the persisted session carries
@@ -214,6 +219,7 @@ pub trait SessionSetup: Clone + Send + Sync + 'static {
             (SessionHostCapabilities::WorkflowCompletion, 0_u8),
             (SessionHostCapabilities::WorkflowTaskVerdict, 1),
             (SessionHostCapabilities::WorkflowHandoff, 2),
+            (SessionHostCapabilities::WorkflowChecklist, 3),
         ];
         let active: Vec<u8> = requested
             .iter()
@@ -225,6 +231,7 @@ pub trait SessionSetup: Clone + Send + Sync + 'static {
             [0] => self.workflow_view(selection),
             [1] => self.task_verdict_view(selection),
             [2] => self.handoff_view(selection),
+            [3] => self.checklist_view(selection),
             _ => self.composed_view(selection, capabilities),
         }
     }
