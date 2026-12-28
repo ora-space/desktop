@@ -45,6 +45,11 @@ impl WorkflowRuns {
                 }
                 .into());
             }
+            // A deleted workflow takes precedence over stale attempt or executor errors.
+            // The write transaction checks again in case deletion races admission.
+            ora_db::SqliteWorkflowRunRepository::new(pool.clone())
+                .ensure_workflow_live(run_id.as_ref())
+                .map_err(BackendError::from_debug_store)?;
             let repository = SqliteWorkflowRunEngineRepository::new(pool);
             let store_error = |source| ApplicationError::WorkflowRunRepository { source };
             let rejected = || ApplicationError::WorkflowNodeNotAwaitingInput {
