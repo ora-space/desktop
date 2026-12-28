@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, webview::PageLoadEvent};
 
 /// Expands the shared command registry (`app_commands.rs`) into the Tauri invoke handler.
 ///
@@ -79,7 +79,13 @@ pub fn run() {
         // Reveal the main window only once its splash has painted, so the logo is
         // centered from the moment the interface opens instead of showing a blank
         // window while the shell (and backend) initialize.
-        .on_page_load(|webview, _payload| {
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && payload.event() == PageLoadEvent::Started
+                && let Some(state) = webview.app_handle().try_state::<DesktopState>()
+            {
+                state.streams.replace_document();
+            }
             if webview.label() == "main"
                 && webview
                     .app_handle()
