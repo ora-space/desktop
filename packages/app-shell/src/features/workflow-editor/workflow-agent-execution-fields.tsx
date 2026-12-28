@@ -83,11 +83,14 @@ export function AgentExecutionFields({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const offeredAgents = agents ?? [];
   const preview = useLocalModelPreview()(config.executor);
-  const currentAgentCli = offeredAgents.some(
-    (a) => a.agentRef === config.executor.agentCli,
-  )
-    ? config.executor.agentCli
-    : (preview?.agentCli ?? config.executor.agentCli);
+  const [browsing, setBrowsing] = useState<string | null>(null);
+  const needsChoice = needsExecutorChoice(config.executor);
+  const currentAgentCli =
+    needsChoice && browsing
+      ? browsing
+      : offeredAgents.some((a) => a.agentRef === config.executor.agentCli)
+        ? config.executor.agentCli
+        : (preview?.agentCli ?? config.executor.agentCli);
   const configuredModel = capabilities.agentModels.find(
     (model) =>
       model.agentCli === config.executor.agentCli &&
@@ -111,7 +114,6 @@ export function AgentExecutionFields({
   // A node always shows its model name; when the executor is not backed by a
   // discovered model (e.g. a CLI that failed to report one) the full
   // `agent · model` pair is shown instead so the agent pick stays legible.
-  const needsChoice = needsExecutorChoice(config.executor);
   const selectedModelName =
     preview?.label ??
     (needsChoice
@@ -121,7 +123,7 @@ export function AgentExecutionFields({
         : workflowModelDisplayName(selectedModel, offeredAgents));
   /**
    * Switches the node onto another agent. Keeps the current model id when that
-   * agent offers it; otherwise falls back to the first discovered model so the
+   * agent offers it; otherwise prefer the declared default before the first model so the
    * executor pair stays catalog-backed. An agent with no discovered models keeps
    * the current id rather than inventing one — the model group then shows the
    * empty state and the pick stays visible (never reverted).
@@ -130,17 +132,28 @@ export function AgentExecutionFields({
     if (agentCli === currentAgentCli) {
       return;
     }
+    if (needsChoice) {
+      setBrowsing(agentCli);
+      return;
+    }
     const models =
       modelsByCli?.get(agentCli) ??
       capabilities.agentModels.filter((model) => model.agentCli === agentCli);
     const kept = models.find(
       (model) => model.modelId === config.executor.modelId,
     );
+    const preferred = models.find(
+      (model) => model.modelId === cliStatus?.[agentCli]?.defaultId,
+    );
     onChange({
       executor: {
         ...config.executor,
         agentCli,
-        modelId: kept?.modelId ?? models[0]?.modelId ?? config.executor.modelId,
+        modelId:
+          kept?.modelId ??
+          preferred?.modelId ??
+          models[0]?.modelId ??
+          config.executor.modelId,
       },
     });
   }
@@ -151,7 +164,13 @@ export function AgentExecutionFields({
         label={t("settings.workflow.field.agentModel")}
         htmlFor="workflow-agent-model"
       >
-        <Popover open={modelPickerOpen} onOpenChange={setModelPickerOpen}>
+        <Popover
+          open={modelPickerOpen}
+          onOpenChange={(open) => {
+            setModelPickerOpen(open);
+            if (!open) setBrowsing(null);
+          }}
+        >
           <PopoverTrigger
             render={
               <Button
@@ -292,6 +311,7 @@ export function AgentExecutionFields({
                                 modelId: model.modelId,
                               },
                             });
+                            setBrowsing(null);
                             setModelPickerOpen(false);
                           }}
                         >
@@ -346,7 +366,9 @@ export function AgentExecutionFields({
           variableCatalog={variableCatalog}
           ariaLabel={t("settings.workflow.field.prompt")}
           insertVariableLabel={t("settings.workflow.field.insertVariable")}
-          onChange={(prompt) => onChange({ prompt })}
+          onChange={(prompt) => {
+            if (prompt !== config.prompt) onChange({ prompt });
+          }}
         />
       </InspectorField>
     </>

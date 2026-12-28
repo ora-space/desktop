@@ -1,4 +1,5 @@
-import { waitFor } from "@testing-library/react";
+import { newAgentModel } from "../../features/workflow-editor/creation-model";
+import { act, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import "../../i18n/i18n-instance";
 import { AGENT_REF } from "../../test/agent-identity";
@@ -17,6 +18,7 @@ import {
   workspaceHandlers,
 } from "../../test/memory/workspaces";
 import {
+  agentRuntimeKeys,
   invalidateAgentCommands,
   invalidateAgentModels,
 } from "../data/agent-runtime";
@@ -47,6 +49,9 @@ function surfaces() {
   queryClient.setDefaultOptions({ queries: { staleTime: 30_000 } });
   return {
     queryClient,
+    client,
+    state,
+    discover,
     /** Whether each OpenCode discovery so far asked for commands. */
     asked: () =>
       discover.mock.calls
@@ -84,6 +89,141 @@ function surfaces() {
 }
 
 describe("the editor's model catalog and a chat's discovery", () => {
+  it("can retry runtime status after a failed first read without discovering an unknown Agent", async () => {
+    const { client, queryClient, asked } = surfaces();
+    const getStatus = vi
+      .spyOn(client.agentRuntime, "getStatus")
+      .mockRejectedValueOnce(new Error("status offline"));
+    const { result } = renderHookWithClient(
+      useWorkflowAgentModels,
+      client,
+      queryClient,
+    );
+    await waitFor(() =>
+      expect(result.current.cliStatus[AGENT_REF.opencode]?.isError).toBe(true),
+    );
+    expect(result.current.cliStatus[AGENT_REF.opencode]?.isLoading).toBe(false);
+    expect(asked()).toEqual([]);
+    act(() => result.current.refetch());
+    await waitFor(() =>
+      expect(result.current.modelsByCli.has(AGENT_REF.opencode)).toBe(true),
+    );
+    expect(getStatus).toHaveBeenCalledTimes(2);
+    expect(asked()).toEqual([false]);
+  });
+  it.each(["ready", "unavailable"] as const)(
+    "does not query a starting Agent and follows the transition to %s",
+    async (next) => {
+      const { client, state, queryClient, asked } = surfaces();
+      const agent = AGENT_REF.opencode;
+      const status = state.agentRuntimeStatuses.find(
+        (s) => s.agentRef === agent,
+      )!;
+      status.status = "starting";
+      const { result } = renderHookWithClient(
+        useWorkflowAgentModels,
+        client,
+        queryClient,
+      );
+      await waitFor(() =>
+        expect(result.current.agents.some((a) => a.agentRef === agent)).toBe(
+          true,
+        ),
+      );
+      await act(async () => {
+        result.current.refetch();
+        await queryClient.refetchQueries({ type: "active" });
+      });
+      expect(asked()).toEqual([]);
+      expect(result.current.cliStatus[agent]?.isLoading).toBe(true);
+      expect(newAgentModel(result.current, agent, undefined)).toBeUndefined();
+      state.agentRuntimeStatuses = state.agentRuntimeStatuses.map((s) =>
+        s.agentRef === agent ? { ...s, status: next } : s,
+      );
+      await act(async () => {
+        await queryClient.invalidateQueries({
+          queryKey: agentRuntimeKeys.agentRuntimeStatus,
+        });
+      });
+      if (next === "ready") {
+        await waitFor(() =>
+          expect(newAgentModel(result.current, agent, undefined)).toBeDefined(),
+        );
+        expect(asked()).toEqual([false]);
+      } else {
+        await waitFor(() =>
+          expect(result.current.cliStatus[agent]).toBeUndefined(),
+        );
+        expect(asked()).toEqual([]);
+      }
+    },
+  );
+  it("does not discover with an empty workspace on retry and recovers when a workspace arrives", async () => {
+    const { client, state, queryClient, discover } = surfaces();
+    state.projects = [];
+    const { result } = renderHookWithClient(
+      useWorkflowAgentModels,
+      client,
+      queryClient,
+    );
+    await waitFor(() => {
+      expect(result.current.agents.length).toBeGreaterThan(0);
+      expect(result.current.missingWorkspace).toBe(true);
+    });
+    await act(async () => {
+      result.current.refetch();
+      await queryClient.refetchQueries({ type: "active" });
+    });
+    expect(discover).not.toHaveBeenCalled();
+    state.projects = [{ id: "p1", name: "Ora" }];
+    await act(async () => {
+      result.current.refetch();
+    });
+    await waitFor(() =>
+      expect(result.current.modelsByCli.has(AGENT_REF.opencode)).toBe(true),
+    );
+    expect(
+      discover.mock.calls.every(([req]) => req.workspaceId === "workspace-p1"),
+    ).toBe(true);
+  });
+  it("waits for the preferred Agent to finish retiring a cached model", async () => {
+    const { client, queryClient, discover } = surfaces();
+    const { result } = renderHookWithClient(
+      useWorkflowAgentModels,
+      client,
+      queryClient,
+    );
+    const agent = AGENT_REF.opencode;
+
+    const pick = () => newAgentModel(result.current, agent, undefined)?.modelId;
+    await waitFor(() => expect(pick()).toBeTruthy());
+    let release!: () => void;
+    const delay = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    discover.mockImplementation(async () => {
+      await delay;
+      return {
+        models: [
+          { id: "replacement", displayName: "Replacement", default: true },
+        ],
+      };
+    });
+    let pending!: Promise<unknown>;
+    act(() => {
+      pending = invalidateAgentModels(queryClient, agent);
+    });
+    try {
+      await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0));
+      await waitFor(() => expect(pick()).toBeUndefined());
+    } finally {
+      await act(async () => {
+        release();
+        await pending;
+      });
+    }
+    await waitFor(() => expect(pick()).toBe("replacement"));
+  });
   it("never lets a models-only answer hide the commands", async () => {
     const { editor, chat, asked } = surfaces();
 

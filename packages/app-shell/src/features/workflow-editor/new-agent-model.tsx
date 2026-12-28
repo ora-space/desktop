@@ -47,8 +47,12 @@ export function NewAgentModelDialog({
       valid(m.agentCli) &&
       valid(m.modelId) &&
       catalog.cliStatus[m.agentCli]?.isError === false &&
-      !catalog.cliStatus[m.agentCli]?.isLoading,
+      !catalog.cliStatus[m.agentCli]?.isLoading &&
+      !catalog.cliStatus[m.agentCli]?.isFetching,
   );
+  const loading =
+    catalog.isLoading ||
+    Object.values(catalog.cliStatus).some((s) => s.isFetching || s.isLoading);
   return (
     <Dialog
       open
@@ -60,17 +64,23 @@ export function NewAgentModelDialog({
         <DialogHeader>
           <DialogTitle>{t("settings.workflow.field.agentModel")}</DialogTitle>
           <DialogDescription>
-            {choices.length
-              ? t("settings.workflow.chooseCreationModel")
-              : catalog.isLoading
-                ? t("chat.modelSelector.loading")
-                : t("settings.workflow.noAvailableAgentModels")}
+            {catalog.missingWorkspace
+              ? t("settings.workflow.creationWorkspace")
+              : choices.length
+                ? t("settings.workflow.chooseCreationModel")
+                : loading
+                  ? t("chat.modelSelector.loading")
+                  : t("settings.workflow.noAvailableAgentModels")}
           </DialogDescription>
         </DialogHeader>
-        {(choices.length > 0 || catalog.isLoading) && (
+        {(choices.length > 0 || loading) && (
           <div className="flex max-h-64 flex-col overflow-y-auto">
             {catalog.agents
-              .filter((a) => catalog.cliStatus[a.agentRef]?.isLoading)
+              .filter(
+                (a) =>
+                  catalog.cliStatus[a.agentRef]?.isLoading ||
+                  catalog.cliStatus[a.agentRef]?.isFetching,
+              )
               .map((a) => (
                 <span key={a.agentRef} role="status">
                   {a.label} · {t("chat.modelSelector.loading")}
@@ -92,7 +102,7 @@ export function NewAgentModelDialog({
           <Button variant="outline" onClick={() => choose()}>
             {t("common.cancel")}
           </Button>
-          {!catalog.isLoading && (
+          {!loading && !catalog.missingWorkspace && (
             <Button onClick={catalog.refetch}>{t("common.retry")}</Button>
           )}
         </div>

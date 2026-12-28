@@ -67,7 +67,11 @@ afterEach(async () => {
   await act(async () => useSettingsStore.getState().resetSettings());
 });
 
-async function openEditor(data?: Fixture, delay?: Promise<void>) {
+async function openEditor(
+  data?: Fixture,
+  delay?: Promise<void>,
+  repair?: "missing" | "legacy",
+) {
   await appI18n.changeLanguage("zh-CN");
   for (const size of ["clientWidth", "clientHeight"] as const) {
     vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(800);
@@ -146,7 +150,10 @@ async function openEditor(data?: Fixture, delay?: Promise<void>) {
       ? {
           discoverAgent: async (req: DiscoverAgentRequest) => {
             expect(req.workspaceId).toBe(data.workspaceId);
-            return data.discovery[req.agentRef]!;
+            const response = data.discovery[req.agentRef];
+            if (!response)
+              throw new Error("Unexpected discovery for " + req.agentRef);
+            return response;
           },
         }
       : {}),
@@ -155,24 +162,52 @@ async function openEditor(data?: Fixture, delay?: Promise<void>) {
     await client.workflow.create({
       name: "Routing",
       graph: JSON.stringify({
-        nodes: env.ORA_WORKFLOW_IMPORT
+        nodes: repair
           ? [
               {
-                id: "start",
+                id: "repair",
                 type: "workflow",
                 position: { x: 0, y: 0 },
-                data: { kind: "start", title: "Start" },
+                data: {
+                  kind: "agent",
+                  title: "Repair",
+                  agentConfig:
+                    repair === "missing"
+                      ? null
+                      : {
+                          executor: {
+                            agentCli: "foreign/agent",
+                            modelId: "@auto",
+                          },
+                          prompt: "review",
+                        },
+                },
               },
             ]
-          : [],
+          : env.ORA_WORKFLOW_IMPORT
+            ? [
+                {
+                  id: "start",
+                  type: "workflow",
+                  position: { x: 0, y: 0 },
+                  data: { kind: "start", title: "Start" },
+                },
+              ]
+            : [],
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
       }),
     });
-  if (delay)
+  if (delay || repair)
     await client.workflow.create({
       name: "Second",
-      graph: state.workflows[0]!.draft.graph,
+      graph: repair
+        ? JSON.stringify({
+            nodes: [],
+            edges: [],
+            viewport: { x: 0, y: 0, zoom: 1 },
+          })
+        : state.workflows[0]!.draft.graph,
     });
   const cache = createTestQueryClient();
   const Wrapper = createHookWrapper(
@@ -200,7 +235,7 @@ async function openEditor(data?: Fixture, delay?: Promise<void>) {
         queryKey: agentRuntimeKeys.agentDiscoveries,
       });
     });
-  return { user, view, updateDraft, state, refresh };
+  return { user, view, updateDraft, state, refresh, cache };
 }
 
 it.runIf(env.ORA_WORKFLOW_IMPORT)(
@@ -243,10 +278,35 @@ it.runIf(fixture)(
   "opens the installed workflow before first dispatch",
   async () => {
     const data = JSON.parse(readFileSync(fixture!, "utf8")) as Fixture;
-    const { user, view, updateDraft, refresh } = await openEditor(data);
+    // Play the supervisor's transient retry before the stable public snapshot.
+    const retrying = data.statuses.some(
+      (s) => s.agentRef === "official/test.other" && s.status === "unavailable",
+    );
+    const initial = retrying
+      ? {
+          ...data,
+          statuses: data.statuses.map((s) =>
+            s.agentRef === "official/test.other"
+              ? { ...s, status: "starting" as const }
+              : s,
+          ),
+        }
+      : data;
+    const { user, view, updateDraft, refresh, state, cache } =
+      await openEditor(initial);
     const card = await screen.findByLabelText("Agent节点: worker");
     await user.click(card.closest(".react-flow__node") ?? card);
     const button = await screen.findByLabelText("Agent 模型");
+    if (retrying) {
+      expect(button).toHaveTextContent("openai/gpt-5");
+      expect(screen.queryByText(/本机自动匹配/)).toBeNull();
+      await act(async () => {
+        state.agentRuntimeStatuses = data.statuses;
+        await cache.invalidateQueries({
+          queryKey: agentRuntimeKeys.agentRuntimeStatus,
+        });
+      });
+    }
     const model = Object.values(data.discovery)
       .flatMap((d) => d.models)
       .find((m) => m.id === data.expected);
@@ -343,6 +403,51 @@ it.each([false, true])(
         ).toHaveLength(switchWorkflow ? 0 : 1),
       { timeout: 4000 },
     );
+  },
+);
+it.each(["missing", "legacy"] as const)(
+  "keeps the original draft across cancelled model repair and saves only a deliberate choice (%s)",
+  async (repair) => {
+    const { user, state } = await openEditor(undefined, undefined, repair);
+    const draft = state.workflows.find((w) => w.workflow.name === "Routing")!;
+    const other = state.workflows.find((w) => w.workflow.name === "Second")!;
+    const select = async (id: string) => {
+      if (id === other.workflow.id)
+        await act(async () => {
+          await useWorkflowEditorStore
+            .getState()
+            .actions!.saveDraft(draft.workflow.id);
+        });
+      act(() => useWorkflowEditorStore.getState().setSelectedWorkflowId(id));
+      await waitFor(() =>
+        expect(useWorkflowEditorStore.getState().selectedWorkflowId).toBe(id),
+      );
+    };
+    const inspect = async () => {
+      await select(draft.workflow.id);
+      const card = await screen.findByLabelText("Agent节点: Repair");
+      await user.click(card.closest(".react-flow__node") ?? card);
+      return screen.findByLabelText("Agent 模型");
+    };
+    const browse = async () => {
+      const button = await inspect();
+      expect(button).toHaveTextContent("请重新选择");
+      await user.click(button);
+      await user.click(await screen.findByRole("option", { name: "OpenCode" }));
+      await screen.findByRole("option", { name: "Small Pickle" });
+    };
+    const before = draft.draft.graph;
+    await browse();
+    await user.keyboard("{Escape}");
+    await select(other.workflow.id);
+    expect(draft.draft.graph).toBe(before);
+    await browse();
+    await user.click(screen.getByRole("option", { name: "Small Pickle" }));
+    await select(other.workflow.id);
+    expect(
+      JSON.parse(draft.draft.graph).nodes[0].data.agentConfig.executor.modelId,
+    ).toBe("opencode/small-pickle");
+    expect(await inspect()).toHaveTextContent("Small Pickle");
   },
 );
 it("waits for an explicit choice when no personal default is configured", async () => {

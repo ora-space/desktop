@@ -215,6 +215,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.emptyDescription":
       "新建或导入一个工作流，开始在画布中编排节点。",
     "settings.workflow.loading": "正在加载工作流…",
+    "settings.workflow.creationWorkspace":
+      "请先创建或选择工作区，再添加 Agent 节点。",
     "settings.workflow.chooseCreationModel": "请选择这个节点使用的模型。",
     "settings.workflow.loadError": "无法加载工作流。",
     "settings.workflow.canvas": "工作流画布",
@@ -992,6 +994,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.emptyDescription":
       "Create or import a workflow to start arranging nodes on the canvas.",
     "settings.workflow.loading": "Loading workflow…",
+    "settings.workflow.creationWorkspace":
+      "Create or select a workspace before adding an Agent node.",
     "settings.workflow.chooseCreationModel": "Choose a model for this node.",
     "settings.workflow.loadError": "Unable to load the workflow.",
     "settings.workflow.canvas": "Workflow canvas",
