@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 type Position = { page: number; collapsed: boolean };
 
@@ -32,4 +32,26 @@ export function useCatalogNavigation(query = "") {
       },
     };
   };
+}
+
+/** A narrowed list starts at its first result. Remember the unfiltered offset before
+ * the browser clamps it to a shorter result set, including while a detail replaces the list. */
+export function useCatalogScroll(query: string) {
+  const browseTop = useRef(0);
+  return useCallback(
+    (content: HTMLDivElement | null) => {
+      const viewport = content?.closest<HTMLElement>(
+        '[data-slot="scroll-area-viewport"]',
+      );
+      if (!viewport) return;
+      viewport.scrollTop = query ? 0 : browseTop.current;
+      if (query) return;
+      const remember = () => {
+        browseTop.current = viewport.scrollTop;
+      };
+      viewport.addEventListener("scroll", remember);
+      return () => viewport.removeEventListener("scroll", remember);
+    },
+    [query],
+  );
 }

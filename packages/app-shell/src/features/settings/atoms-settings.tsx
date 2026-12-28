@@ -1,4 +1,7 @@
-import { useCatalogNavigation } from "./use-catalog-navigation";
+import {
+  useCatalogNavigation,
+  useCatalogScroll,
+} from "./use-catalog-navigation";
 import { Catalog, CatalogSearch } from "./catalog";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -575,6 +578,7 @@ function AtomManager({
 
   const needle = query.trim().toLowerCase();
   const navigation = useCatalogNavigation(needle);
+  const contentRef = useCatalogScroll(needle);
   const visibleItems = useMemo(
     () =>
       items.filter(
@@ -610,13 +614,14 @@ function AtomManager({
   }
 
   return (
-    <div className="space-y-5">
+    <div ref={contentRef} className="space-y-5">
       <SettingsHeading title={t(`${tPrefix}.title`)} />
 
       {notice}
 
-      <div className="sticky top-0 z-10 flex flex-col gap-3 bg-background py-2 sm:flex-row sm:items-center">
+      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover py-2 sm:pr-4">
         <CatalogSearch
+          wide
           label={t(`${tPrefix}.search`)}
           value={query}
           onChange={setQuery}
@@ -702,7 +707,7 @@ function AtomManager({
                       "grid grid-cols-[minmax(0,1fr)_auto] gap-3 px-3 py-2 transition-colors hover:bg-muted/40 focus-within:bg-muted/40",
                       presentation === "list"
                         ? "min-h-16 items-center border-b border-border last:border-b-0"
-                        : "min-h-28 items-start rounded-lg border bg-background p-3",
+                        : "items-start rounded-lg border bg-background p-3",
                       unavailable || unknown
                         ? "cursor-pointer border-amber-300/80 dark:border-amber-700/80"
                         : "border-border",

@@ -1,4 +1,7 @@
-import { useCatalogNavigation } from "./use-catalog-navigation";
+import {
+  useCatalogNavigation,
+  useCatalogScroll,
+} from "./use-catalog-navigation";
 import { Catalog, CatalogSearch } from "./catalog";
 import { usePluginOperationConflict } from "../../state/stores/plugin-operation-store";
 import { useMemo, useState } from "react";
@@ -127,9 +130,10 @@ export function PluginManager({
   // it back into an ordinary fuzzy search.
   const searchText = filter.kind === "locate" ? filter.pluginId : filter.text;
   const navigation = useCatalogNavigation(searchText);
+  const contentRef = useCatalogScroll(searchText);
 
   return (
-    <div className="space-y-5">
+    <div ref={contentRef} className="space-y-5">
       <Breadcrumb>
         <BreadcrumbList>
           <BreadcrumbItem>
@@ -155,7 +159,7 @@ export function PluginManager({
         </p>
       </header>
 
-      <div className="sticky top-0 z-10 flex flex-col gap-3 bg-background py-2 sm:flex-row sm:items-center">
+      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover py-2 sm:pr-4">
         <CatalogSearch
           label={t("settings.plugins.search")}
           value={searchText}

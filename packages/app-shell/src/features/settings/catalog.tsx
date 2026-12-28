@@ -13,16 +13,22 @@ import {
 export function CatalogSearch({
   label,
   value,
+  wide = false,
   onChange,
 }: {
   label: string;
   value: string;
+  wide?: boolean;
   onChange: (text: string) => void;
 }) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   return (
-    <div className="relative min-w-0 flex-1">
+    <div
+      className={
+        wide ? "relative min-w-0 grow basis-64" : "relative min-w-0 flex-1"
+      }
+    >
       <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
       <Input
         ref={input}

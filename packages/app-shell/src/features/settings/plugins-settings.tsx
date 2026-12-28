@@ -1,4 +1,7 @@
-import { useCatalogNavigation } from "./use-catalog-navigation";
+import {
+  useCatalogNavigation,
+  useCatalogScroll,
+} from "./use-catalog-navigation";
 import { Catalog, CatalogSearch } from "./catalog";
 import {
   operationConflicts,
@@ -216,6 +219,7 @@ export function PluginsSettings({
 
   const needle = query.trim().toLowerCase();
   const navigation = useCatalogNavigation(needle);
+  const contentRef = useCatalogScroll(needle);
   const visiblePlugins = useMemo(
     () =>
       (available.data?.plugins ?? []).filter(
@@ -624,7 +628,7 @@ export function PluginsSettings({
         </div>
       </header>
       <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-5 px-5 pt-5 pb-12 sm:px-8">
+        <div ref={contentRef} className="space-y-5 px-5 pt-5 pb-12 sm:px-8">
           {syncFailures.length > 0 && (
             <Alert>
               <IconAlertTriangle />
