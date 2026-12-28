@@ -4,7 +4,6 @@
 //! failure, and the single retry of a stale restored session — stay readable together.
 
 use super::*;
-use crate::actor::publish_setup;
 use crate::config_changes::{SessionAfterTurn, TurnChannelEnd, TurnReceiver};
 use crate::support::{map_prompt_error, provider_session_invalid};
 
@@ -55,18 +54,27 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     for update in &setup {
                         followers.send_update(update, None);
                     }
-                    if !publish_setup(&events, setup) {
+                    // Unlike initial admission, the first attempt may have filled the queue.
+                    if let Err(delivery) = setup
+                        .into_iter()
+                        .try_for_each(|update| follow::send_owner_update(&events, update, None))
+                    {
                         self.record_cleanup(operation_id, Ok(()));
-                        end_report.record(PromptEndCause::StreamDropped);
-                        // The host stopped reading this recorded turn's events (D1).
+                        let (cause, ended_by, error) = delivery.before_send();
+                        end_report.record(cause);
                         self.end_timed_turn_with(
                             StopReason::Cancelled,
                             tool_timings,
-                            Some(TurnEndedBy::SessionEnd),
-                            None,
+                            ended_by,
+                            error
+                                .as_ref()
+                                .and_then(|error| error.turn_failure().cloned()),
                             false,
                         );
                         followers.finish(StopReason::Cancelled);
+                        if let Some(error) = error {
+                            let _ = end_report.send_terminal(&events, Err(error));
+                        }
                         return;
                     }
                     return Box::pin(self.run_prompt_attempt(
