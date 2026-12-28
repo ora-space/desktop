@@ -46,6 +46,11 @@ import {
   cancelOverlayWidthAnimation,
 } from "./theater-overlay-motion";
 import { useTheaterHitl } from "./use-theater-hitl";
+import {
+  DEFAULT_INSPECTOR_WIDTH,
+  MIN_INSPECTOR_WIDTH,
+  fitInspectorWidth,
+} from "./run-theater-inspector-layout";
 import type {
   GraphWorkflowRun,
   WorkflowArtifact,
@@ -53,9 +58,6 @@ import type {
 } from "@ora/workflow-runtime";
 import "./theater-motion.css";
 
-const DEFAULT_INSPECTOR_WIDTH = 320;
-const MIN_INSPECTOR_WIDTH = 240;
-const MAX_INSPECTOR_WIDTH = 480;
 const INSPECTOR_COLLAPSE_THRESHOLD = 180;
 const INSPECTOR_FADE_START = 120;
 const PANEL_SETTLE_DURATION = 180;
@@ -139,6 +141,11 @@ export function RunTheater({
   const inspectorAnimationRef = useRef<number | null>(null);
   const inspectorWidthRef = useRef(DEFAULT_INSPECTOR_WIDTH);
   const inspectorCurrentWidthRef = useRef(0);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const stageWidthRef = useRef(0);
+  /** Last measured stage width already applied to an open rail, so each change settles once. */
+  const fittedStageWidthRef = useRef(0);
+  const [stageWidth, setStageWidth] = useState(0);
   const resizeDragRef = useRef<{ startX: number; startWidth: number } | null>(
     null,
   );
@@ -523,19 +530,71 @@ export function RunTheater({
     return () => cancelOverlayWidthAnimation(inspectorAnimationRef);
   }, []);
 
-  function applyInspectorWidth(width: number): void {
-    const next = Math.max(0, Math.min(MAX_INSPECTOR_WIDTH, width));
+  // Enforce the stage floor against the theater's real column width, so the
+  // inspector follows window, sidebar, and review-panel changes without a
+  // hardcoded window breakpoint.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (stage === null || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target !== stage) {
+          continue;
+        }
+        const next = Math.max(0, Math.round(entry.contentRect.width));
+        if (next === stageWidthRef.current) {
+          continue;
+        }
+        stageWidthRef.current = next;
+        setStageWidth(next);
+      }
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
+
+  // Re-fit the open rail whenever the shared column changes: it clamps to the
+  // room above the stage floor, or yields entirely when even its minimum width
+  // no longer fits. Collapsed rails stay closed; only an explicit open reopens.
+  useEffect(() => {
+    if (stageWidth <= 0 || stageWidth === fittedStageWidthRef.current) {
+      return;
+    }
+    fittedStageWidthRef.current = stageWidth;
+    const current = inspectorCurrentWidthRef.current;
+    if (current < 1) {
+      return;
+    }
+    const target = fitInspectorWidth(inspectorWidthRef.current, stageWidth);
+    if (Math.abs(target - current) < 1) {
+      return;
+    }
+    animateOverlayWidth({
+      animationRef: inspectorAnimationRef,
+      duration: PANEL_SETTLE_DURATION,
+      fromWidth: current,
+      onCollapsed: () => setInspectorCollapsed(true),
+      onFrame: (width) => applyInspectorWidth(width),
+      targetWidth: target,
+    });
+  }, [stageWidth]);
+
+  function applyInspectorWidth(width: number, recordPreferred = false): void {
+    const next = fitInspectorWidth(width, stageWidthRef.current);
     inspectorCurrentWidthRef.current = next;
     setInspectorVisualWidth(next);
     setInspectorCollapsed(next < 1);
-    if (next >= MIN_INSPECTOR_WIDTH) {
+    if (recordPreferred && next >= MIN_INSPECTOR_WIDTH) {
       inspectorWidthRef.current = next;
     }
   }
 
   /**
    * Opens the act inspector. Automatic triggers stay quiet while Diff/Files is
-   * open; explicit user actions always open so the rail can sit beside an open Diff.
+   * open; explicit user actions open the rail beside an open Diff as long as the
+   * stage keeps its readable floor. When no usable width remains, the rail yields.
    */
   function openInspector(reason: "automatic" | "user"): void {
     if (reason === "automatic" && reviewPanelOpen) {
@@ -544,14 +603,21 @@ export function RunTheater({
     if (hitlExpanded) {
       collapseHitl();
     }
+    const targetWidth = fitInspectorWidth(
+      inspectorWidthRef.current,
+      stageWidthRef.current,
+    );
+    if (targetWidth < MIN_INSPECTOR_WIDTH) {
+      return;
+    }
     setInspectorCollapsed(false);
     animateOverlayWidth({
       animationRef: inspectorAnimationRef,
       duration: PANEL_SETTLE_DURATION,
       fromWidth: inspectorCurrentWidthRef.current,
       onCollapsed: () => setInspectorCollapsed(true),
-      onFrame: applyInspectorWidth,
-      targetWidth: inspectorWidthRef.current,
+      onFrame: (width) => applyInspectorWidth(width),
+      targetWidth,
     });
   }
 
@@ -561,7 +627,7 @@ export function RunTheater({
       duration: PANEL_SETTLE_DURATION,
       fromWidth: inspectorCurrentWidthRef.current,
       onCollapsed: () => setInspectorCollapsed(true),
-      onFrame: applyInspectorWidth,
+      onFrame: (width) => applyInspectorWidth(width),
       targetWidth: 0,
     });
   }
@@ -626,14 +692,17 @@ export function RunTheater({
     if (width <= 0 || width >= MIN_INSPECTOR_WIDTH) {
       return;
     }
+    const targetWidth = fitInspectorWidth(
+      width < INSPECTOR_COLLAPSE_THRESHOLD ? 0 : MIN_INSPECTOR_WIDTH,
+      stageWidthRef.current,
+    );
     animateOverlayWidth({
       animationRef: inspectorAnimationRef,
       duration: PANEL_SETTLE_DURATION,
       fromWidth: width,
       onCollapsed: () => setInspectorCollapsed(true),
-      onFrame: applyInspectorWidth,
-      targetWidth:
-        width < INSPECTOR_COLLAPSE_THRESHOLD ? 0 : MIN_INSPECTOR_WIDTH,
+      onFrame: (next) => applyInspectorWidth(next, true),
+      targetWidth,
     });
   }
 
@@ -654,7 +723,7 @@ export function RunTheater({
     if (drag === null) {
       return;
     }
-    applyInspectorWidth(drag.startWidth + (drag.startX - event.clientX));
+    applyInspectorWidth(drag.startWidth + (drag.startX - event.clientX), true);
   }
 
   function onResizePointerUp(event: ReactPointerEvent<HTMLDivElement>): void {
@@ -711,6 +780,8 @@ export function RunTheater({
   const primaryConversationOpen =
     primaryNode?.data.kind === "agent" &&
     sessionConversationNodeId === primaryNode.id;
+  const inspectorBlockedByWidth =
+    stageWidth > 0 && fitInspectorWidth(MIN_INSPECTOR_WIDTH, stageWidth) < 1;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -749,8 +820,13 @@ export function RunTheater({
       />
 
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={stageRef}
+          data-slot="theater-stage"
+          className="relative min-h-0 flex-1 overflow-hidden"
+        >
           <div
+            data-slot="theater-stage-content"
             className={cn(
               "absolute inset-0 flex flex-col p-6",
               primaryConversationOpen ? "overflow-hidden" : "overflow-auto",
@@ -925,15 +1001,18 @@ export function RunTheater({
                 <p className="mt-3 text-center text-[10px] text-muted-foreground/70">
                   {hitlExpanded
                     ? t("workflowRun.theater.hitlHint")
-                    : inspectorCollapsed
-                      ? t("workflowRun.theater.inspectorHint")
-                      : t("workflowRun.theater.returnOverviewHint")}
+                    : inspectorBlockedByWidth
+                      ? t("workflowRun.theater.inspectorNarrowHint")
+                      : inspectorCollapsed
+                        ? t("workflowRun.theater.inspectorHint")
+                        : t("workflowRun.theater.returnOverviewHint")}
                 </p>
               )}
             </div>
           </div>
 
           <aside
+            data-slot="theater-inspector"
             className={cn(
               "absolute inset-y-0 right-0 z-30 flex",
               inspectorVisualWidth < 1 && "pointer-events-none",
@@ -966,18 +1045,27 @@ export function RunTheater({
                   duration: PANEL_SETTLE_DURATION,
                   fromWidth: inspectorCurrentWidthRef.current,
                   onCollapsed: () => setInspectorCollapsed(true),
-                  onFrame: applyInspectorWidth,
-                  targetWidth: DEFAULT_INSPECTOR_WIDTH,
+                  onFrame: (width) => applyInspectorWidth(width),
+                  targetWidth: fitInspectorWidth(
+                    DEFAULT_INSPECTOR_WIDTH,
+                    stageWidthRef.current,
+                  ),
                 });
               }}
               onKeyDown={(event) => {
                 if (event.key === "ArrowLeft") {
                   event.preventDefault();
-                  applyInspectorWidth(inspectorCurrentWidthRef.current + 16);
+                  applyInspectorWidth(
+                    inspectorCurrentWidthRef.current + 16,
+                    true,
+                  );
                 }
                 if (event.key === "ArrowRight") {
                   event.preventDefault();
-                  applyInspectorWidth(inspectorCurrentWidthRef.current - 16);
+                  applyInspectorWidth(
+                    inspectorCurrentWidthRef.current - 16,
+                    true,
+                  );
                   settleInspectorAfterUserResize();
                 }
               }}

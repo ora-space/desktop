@@ -367,6 +367,8 @@ export const workflowRunTranslations = {
     "workflowRun.theater.parallelDragHint": "左右拖拽切换",
     "workflowRun.theater.returnOverviewHint": "按 Esc 返回全图",
     "workflowRun.theater.inspectorHint": "点击卡片右上角按钮查看阶段详情",
+    "workflowRun.theater.inspectorNarrowHint":
+      "窗口较窄，节点详情让位以保留舞台；请加宽窗口或收起文件/变更面板",
     "workflowRun.theater.hitlHint": "点击卡片右上角按钮查看阶段详情",
     "workflowRun.theater.openInspector": "打开节点详情",
     "workflowRun.conversation.label": "节点会话",
@@ -1275,6 +1277,8 @@ export const workflowRunTranslations = {
     "workflowRun.theater.returnOverviewHint": "Press Esc for Overview",
     "workflowRun.theater.inspectorHint":
       "Use the button in the card's top-right corner to open act details",
+    "workflowRun.theater.inspectorNarrowHint":
+      "Window too narrow for node details; widen the window or close Files/Changes to keep the stage readable",
     "workflowRun.theater.hitlHint":
       "Use the button in the card's top-right corner to open act details",
     "workflowRun.theater.openInspector": "Open node details",
