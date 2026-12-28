@@ -182,10 +182,15 @@ from the frozen snapshot without rewriting it.
 
 ## Agent node configuration
 
-New Agent nodes use **Auto · Runner’s default**. At dispatch, Desktop prefers official CodeAgent,
-then the personal default captured when creating the run, then other available enabled agents.
-Turn off agent switching when creating a run to restrict automatic nodes to the personal default.
-For an explicit selection, choose **Only use this agent** to restrict that node.
+New Agent nodes save a specific model from your personal default Agent. Desktop uses the last
+model you selected for that Agent if it is still available, then the Agent’s declared default.
+If neither is available, choose a model. Changing your personal default later leaves existing
+nodes unchanged. Older nodes with missing settings or an experimental `@auto` value need a new
+selection before you can run them. For a published workflow, fix the draft and publish it again.
+
+Select **Only use this agent** to prevent a node from switching Agents, or turn off Agent
+switching when creating a run to apply that restriction to the entire run. A replacement
+model from the same Agent is still allowed.
 
 Existing graphs keep their explicit selections as preferences. If a model retires, Desktop tries
 a usable default before the first prompt and shows a quiet notice after a switch. Run details show
