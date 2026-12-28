@@ -483,6 +483,7 @@ export function createChatStore(
       updateConversation(store.setState, oraSessionId, (conversation) => ({
         ...conversation,
         error: describeError(error),
+        errorSource: "action",
       }));
       throw error;
     }
@@ -493,6 +494,7 @@ export function createChatStore(
       ...conversation,
       modelChanges: markChange(sync, conversation),
       error: null,
+      errorSource: undefined,
     }));
     return "made";
   };
@@ -557,6 +559,7 @@ export function createChatStore(
         isLoaded: true,
         isLoading: false,
         error: null,
+        errorSource: undefined,
       }));
     },
 
@@ -690,6 +693,7 @@ export function createChatStore(
         ...(previous.diagnostics ? { diagnostics: undefined } : {}),
         isLoading: true,
         error: null,
+        errorSource: undefined,
       }));
       try {
         for await (const event of staged.read(
@@ -758,15 +762,17 @@ export function createChatStore(
           modelChanges: [],
         }));
       } catch (error) {
+        const aborted = isAbortError(error);
         updateConversation(set, oraSessionId, () => ({
           ...previous,
           configOptions: liveConfigOptions(),
           providerLost: liveProviderLost(),
           usage: reloadedUsage,
           ...(previous.diagnostics ? { diagnostics: undefined } : {}),
-          error: isAbortError(error) ? previous.error : describeError(error),
+          error: aborted ? previous.error : describeError(error),
+          errorSource: aborted ? previous.errorSource : "load",
         }));
-        if (!isAbortError(error)) throw error;
+        if (!aborted) throw error;
       } finally {
         if (pendingPreviewTimer !== null) {
           clearTimeout(pendingPreviewTimer);
@@ -976,6 +982,7 @@ export function createChatStore(
         diagnostics: {},
         isResponding: true,
         error: null,
+        errorSource: undefined,
       }));
       if (prepare) {
         let prepared: PreparedSession;
@@ -993,6 +1000,7 @@ export function createChatStore(
             ...conversation,
             isResponding: false,
             error: message,
+            errorSource: "action",
           }));
           operations.delete(key);
           updateConversation(set, key, (conversation) =>
@@ -1280,6 +1288,7 @@ export function createChatStore(
           updateConversation(set, key, (conversation) => ({
             ...conversation,
             error: message,
+            errorSource: "action",
           }));
           throw error;
         }
@@ -1349,11 +1358,13 @@ export function createChatStore(
             (request) => request.permissionRequestId !== permissionRequestId,
           ),
           error: null,
+          errorSource: undefined,
         }));
       } catch (error) {
         updateConversation(set, oraSessionId, (conversation) => ({
           ...conversation,
           error: describeError(error),
+          errorSource: "action",
         }));
         throw error;
       }

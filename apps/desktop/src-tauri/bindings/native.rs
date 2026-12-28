@@ -12,6 +12,10 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Native {
+        handler: "commands::stream::ack_contract_stream",
+        permission: Permission::MainWebview,
+    },
+    Binding::Native {
         handler: "commands::workspace::get_worktree_root",
         permission: Permission::MainWebview,
     },

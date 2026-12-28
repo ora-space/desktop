@@ -1,7 +1,7 @@
 //! Application event subscriptions at the Desktop stream seam.
 
 use super::stream::StreamStart;
-use crate::{error::CommandError, state::DesktopState};
+use crate::{error::CommandError, state::DesktopState, stream_forwarding::EventFlow};
 use ora_contracts::WatchAppEventsRequest;
 use tauri::State;
 
@@ -12,6 +12,9 @@ pub(super) async fn start_watch(
     context: StreamStart,
 ) -> Result<(), CommandError> {
     context
-        .events(async { Ok(state.backend.app_events().subscribe()) })
+        .events(
+            async { Ok(state.backend.app_events().subscribe()) },
+            EventFlow::Credited,
+        )
         .await
 }
