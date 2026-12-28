@@ -273,10 +273,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let mut saw_output = false;
         let mut permission_seen = false;
         let mut tool_timings = ToolTimings::default();
+        let mut priority_stop = None;
         loop {
             // At expiry, drain only the inputs already ready at the boundary. A flowing
             // queue of unrelated notifications must not postpone a timeout indefinitely.
-            let input = if let Some(deadline) = liveness.wait_deadline() {
+            let input = if let Some(stop) = priority_stop.take() {
+                Some(stop)
+            } else if let Some(deadline) = liveness.wait_deadline() {
                 let boundary = input_state.boundary_deadline().unwrap_or(deadline);
                 if tokio::time::Instant::now() >= boundary {
                     let next = input_state.at_wait_deadline(
@@ -430,14 +433,21 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         None => self.recorder.record_update(&update),
                     };
                     self.settle_record(outcome);
-                    let Err(delivery) = follow::forward_update(
+                    let delivery = match follow::forward_update(
                         &channel,
                         &mut followers,
                         &events,
                         update,
                         tool_timing,
-                    ) else {
-                        continue;
+                        self.commands.wait_for_prompt_stop(operation_id, &turn_id),
+                    )
+                    .await
+                    {
+                        Ok(stop) => {
+                            priority_stop = stop;
+                            continue;
+                        }
+                        Err(delivery) => delivery,
                     };
                     self.finish_owner_delivery_failure(
                         channel,

@@ -130,6 +130,35 @@ impl CommandQueue {
         Self::new(mpsc::unbounded_channel().1)
     }
 
+    /// Wait for a stop of this prompt only. A cancelled wait leaves all other commands
+    /// in FIFO order for the active loop, including cancels of following views.
+    pub(crate) async fn wait_for_prompt_stop(
+        &mut self,
+        operation_id: u64,
+        turn_id: &str,
+    ) -> Option<RuntimeCommand> {
+        let matches_stop = |command: &RuntimeCommand| match command {
+            RuntimeCommand::Stop { .. } => true,
+            RuntimeCommand::Cancel {
+                operation_id: id, ..
+            } => *id == operation_id,
+            RuntimeCommand::CancelActivePrompt { target_turn_id } => {
+                target_turn_id.as_deref().is_none_or(|id| id == turn_id)
+            }
+            _ => false,
+        };
+        if let Some(index) = self.returned.iter().position(matches_stop) {
+            return self.returned.remove(index);
+        }
+        while let Some(command) = self.recv_new().await {
+            if matches_stop(&command) {
+                return Some(command);
+            }
+            self.hand_back(command);
+        }
+        None
+    }
+
     /// Receives the next command, a handed-back one first; `None` once the host dropped its handle.
     pub(crate) async fn recv(&mut self) -> Option<RuntimeCommand> {
         match self.returned.pop_front() {

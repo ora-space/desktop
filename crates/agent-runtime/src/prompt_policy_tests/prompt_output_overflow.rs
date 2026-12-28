@@ -358,3 +358,131 @@ fn running_owner_drains_a_burst_larger_than_its_queue() {
         fixture.shutdown().await;
     });
 }
+
+/// An owner returning before the deadline receives the held update exactly once.
+#[test]
+fn a_free_slot_resumes_the_full_owner_in_order() {
+    exercise_full_owner(false);
+}
+
+/// The target stop interrupts the capacity wait even behind a stale turn cancel.
+#[test]
+fn a_queued_stop_beats_output_overflow_and_preserves_the_prefix() {
+    exercise_full_owner(true);
+}
+
+/// The follower observes the recorded update before the actor waits on its full owner.
+fn exercise_full_owner(stop: bool) {
+    run_case(async move {
+        let mut fixture = Fixture::new().await;
+        fixture.add_session(OWNER);
+        let (mut owner, turn) = super::opened_with_turn_id(
+            fixture.manager.prompt_session(prompt(OWNER)).await.unwrap(),
+        )
+        .await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        let mut follower = fixture
+            .manager
+            .load_session(LoadSessionRequest {
+                session_id: OWNER.into(),
+            })
+            .await
+            .unwrap();
+        while !matches!(
+            follower.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::TurnStarted { .. }
+        ) {}
+        let capacity = crate::CONTRACT_QUEUE_CAPACITY;
+        for i in 0..capacity {
+            let update = numbered_chunk(i);
+            fixture
+                .agent
+                .send(AgentInput::Update(SessionNotification::new(
+                    OWNER,
+                    update.clone(),
+                )))
+                .unwrap();
+            assert_eq!(
+                follower.recv().await.unwrap().unwrap(),
+                LoadSessionEvent::session_update(update)
+            );
+        }
+        fixture
+            .supervisor
+            .routes
+            .route_event(SessionEvent::update(SessionNotification::new(
+                OWNER,
+                numbered_chunk(capacity),
+            )))
+            .unwrap();
+        assert_eq!(
+            follower.recv().await.unwrap().unwrap(),
+            LoadSessionEvent::session_update(numbered_chunk(capacity))
+        );
+        let started = tokio::time::Instant::now();
+        if !stop {
+            for i in 0..=capacity {
+                match owner.recv().await.unwrap().unwrap() {
+                    PromptSessionEvent::SessionUpdate { update, .. } => {
+                        assert_eq!(update, numbered_chunk(i))
+                    }
+                    other => panic!("unexpected item: {other:?}"),
+                }
+            }
+            fixture
+                .agent
+                .send(AgentInput::Finish(OWNER.to_string(), StopReason::EndTurn))
+                .unwrap();
+            assert_eq!(completion(&mut owner).await, StopReason::EndTurn);
+            assert!(owner.recv().await.is_none());
+            assert!(fixture.frames.try_recv().is_err());
+            fixture.shutdown().await;
+            return;
+        }
+        for id in ["stale".to_string(), turn] {
+            fixture
+                .manager
+                .cancel_session_prompt(ora_contracts::CancelSessionPromptRequest {
+                    session_id: OWNER.to_string(),
+                    node_run_id: None,
+                    turn_id: Some(id),
+                })
+                .unwrap();
+        }
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        assert_eq!(tokio::time::Instant::now(), started);
+        while let Some(event) = follower.recv().await {
+            event.unwrap();
+        }
+        for i in 0..capacity {
+            match owner.recv().await.unwrap().unwrap() {
+                PromptSessionEvent::SessionUpdate { update, .. } => {
+                    assert_eq!(update, numbered_chunk(i))
+                }
+                other => panic!("unexpected item: {other:?}"),
+            }
+        }
+        assert!(matches!(
+            owner.recv().await.unwrap().unwrap(),
+            PromptSessionEvent::Completed {
+                stop_reason: StopReason::Cancelled,
+                ..
+            }
+        ));
+        assert!(owner.recv().await.is_none());
+        assert_eq!(owner.end_cause(), Some(crate::PromptEndCause::UserStopped));
+        assert!(fixture.frames.try_recv().is_err());
+        let h =
+            ora_history::read_session_history(&fixture._directory.path().join("sessions"), OWNER)
+                .unwrap();
+        assert!(matches!(
+            h.lines.last().map(|l| &l.record),
+            Some(HistoryRecord::TurnEnded {
+                stop_reason: StopReason::Cancelled,
+                ended_by: Some(ora_history::TurnEndedBy::CallerCancel),
+                failure: None
+            })
+        ));
+        fixture.shutdown().await;
+    });
+}
