@@ -1,0 +1,99 @@
+param([Parameter(Mandatory)][int]$DesktopPid, [int]$IntervalMs = 100, [int]$DebugPort)
+$ErrorActionPreference = 'Stop'
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class OraReleaseWindow {
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr window);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint process);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern bool Process32FirstW(IntPtr snapshot, ref ProcessEntry entry);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern bool Process32NextW(IntPtr snapshot, ref ProcessEntry entry);
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessEntry {
+        public uint size, usage, pid;
+        public IntPtr heap;
+        public uint module, threads, parent;
+        public int priority;
+        public uint flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string executable;
+    }
+
+    public static bool IsForeground(int pid) {
+        var window = GetForegroundWindow();
+        if (window == IntPtr.Zero || !IsWindowVisible(window) || IsIconic(window)) return false;
+        uint owner;
+        GetWindowThreadProcessId(window, out owner);
+        return owner == (uint)pid;
+    }
+
+    // Enumerate descendants only; never inspect other applications' command lines or data.
+    public static List<int> WebViewChildren(int root) {
+        var entries = new List<ProcessEntry>();
+        var snapshot = CreateToolhelp32Snapshot(2, 0);
+        if (snapshot == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            var entry = new ProcessEntry { size = (uint)Marshal.SizeOf(typeof(ProcessEntry)) };
+            if (!Process32FirstW(snapshot, ref entry)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            do { entries.Add(entry); } while (Process32NextW(snapshot, ref entry));
+        } finally { CloseHandle(snapshot); }
+        var parents = new HashSet<uint> { (uint)root };
+        bool changed;
+        do {
+            changed = false;
+            foreach (var entry in entries)
+                if (parents.Contains(entry.parent) && parents.Add(entry.pid)) changed = true;
+        } while (changed);
+        var result = new List<int>();
+        foreach (var entry in entries)
+            if (parents.Contains(entry.pid) &&
+                string.Equals(entry.executable, "msedgewebview2.exe", StringComparison.OrdinalIgnoreCase))
+                result.Add((int)entry.pid);
+        return result;
+    }
+}
+'@
+
+$desktop = Get-Process -Id $DesktopPid
+$startedAt = $desktop.StartTime
+if ($DebugPort) {
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $DebugPort)
+    $webviewIds = [OraReleaseWindow]::WebViewChildren($DesktopPid)
+    if ($listeners.Count -eq 0 -or @($listeners | Where-Object {
+        $_.LocalAddress -notin @('127.0.0.1', '::1') -or !$webviewIds.Contains([int]$_.OwningProcess)
+    }).Count -gt 0) {
+        throw 'The debug listener must bind loopback and belong to the target WebView2 process tree.'
+    }
+}
+while (!$desktop.HasExited) {
+    $desktop.Refresh()
+    if ($desktop.StartTime -ne $startedAt) { break }
+    $webviews = @([OraReleaseWindow]::WebViewChildren($DesktopPid) | ForEach-Object {
+        Get-Process -Id $_ -ErrorAction SilentlyContinue
+    })
+    $webviewBytes = ($webviews | Measure-Object -Property WorkingSet64 -Sum).Sum
+    [pscustomobject]@{
+        atMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        foreground = [OraReleaseWindow]::IsForeground($DesktopPid)
+        desktopWorkingSet = $desktop.WorkingSet64
+        webviewWorkingSet = [long]$webviewBytes
+        webviewProcesses = $webviews.Count
+    } | ConvertTo-Json -Compress
+    Start-Sleep -Milliseconds $IntervalMs
+}
