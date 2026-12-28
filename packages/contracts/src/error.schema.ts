@@ -229,6 +229,11 @@ export const workflowNodeCompletionBlockerSchema = z.object({
     params: workflowNodeCompletionBlockerParamsSchema.optional()
 });
 
+export const workflowNodeChecklistIdentitySchema = z.object({
+    revision: z.number(),
+    digest: z.string()
+});
+
 export const workflowNodeTurnKeySchema = z.object({
     userSeq: z.number(),
     endedSeq: z.number()
@@ -261,6 +266,12 @@ export const workflowNodeTurnChangedParamsSchema = z.object({
     nodeId: z.string(),
     expected: workflowNodeTurnKeySchema.nullable(),
     actual: workflowNodeTurnKeySchema.nullable()
+});
+
+export const workflowNodeChecklistChangedParamsSchema = z.object({
+    nodeId: z.string(),
+    expected: workflowNodeChecklistIdentitySchema.nullable(),
+    actual: workflowNodeChecklistIdentitySchema.nullable()
 });
 
 export const workflowDebugPatchInvalidParamsSchema = z.object({

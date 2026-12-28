@@ -190,6 +190,12 @@ export function RunTheaterActCard({
           ...(state.taskVerdict !== undefined
             ? { taskVerdict: state.taskVerdict }
             : {}),
+          ...(data.agentConfig?.completion?.checklist === true
+            ? { checklistEnabled: true }
+            : {}),
+          ...(state.checklist !== undefined
+            ? { checklist: state.checklist }
+            : {}),
         }
       : undefined;
   const hasHitl = interaction !== undefined;

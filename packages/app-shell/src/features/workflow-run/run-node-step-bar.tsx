@@ -36,6 +36,8 @@ export interface RunNodeStepBarProps {
   summary: string;
   /** Reasons and warnings, rendered only when there is something to explain. */
   noteGroups?: StepBarNoteGroup[];
+  /** Structured block rendered between the action row and the notes, e.g. the checklist. */
+  details?: ReactNode;
   /** Quiet actions, ordered left to right before the primary one. */
   secondary?: StepBarAction[];
   /** The recommended action, rendered solid at the trailing edge. */
@@ -67,6 +69,7 @@ export function RunNodeStepBar({
   tone,
   summary,
   noteGroups = [],
+  details,
   secondary = [],
   primary,
 }: RunNodeStepBarProps) {
@@ -138,6 +141,11 @@ export function RunNodeStepBar({
           </div>
         )}
       </div>
+      {details !== undefined && (
+        <div data-testid="node-step-bar-details" className="min-w-0">
+          {details}
+        </div>
+      )}
       {noteGroups.length > 0 && (
         // Long reason lists stay inside a bounded, scrollable region: the transcript and the
         // composer's input and actions must remain reachable even when a verdict lists dozens

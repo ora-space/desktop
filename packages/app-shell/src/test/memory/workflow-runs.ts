@@ -199,6 +199,14 @@ export function workflowRunHandlers(
       record.status = "succeeded";
       return { run: mockWorkflowRun(record) };
     },
+    confirmWorkflowNodeChecklist: async (req) => {
+      const record = state.workflowRuns.find(
+        (candidate) => candidate.id === req.runId,
+      );
+      if (record === undefined)
+        throw new Error(`workflow run ${req.runId} not found`);
+      return { run: mockWorkflowRun(record) };
+    },
     listWorkflowRuns: async (req) => ({
       runs: state.workflowRuns
         .filter((record) => record.projectId === req.projectId)

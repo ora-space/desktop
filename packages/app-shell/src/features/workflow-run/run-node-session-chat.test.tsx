@@ -11,6 +11,7 @@ import type {
   GraphWorkflowNodeStatus,
   WorkflowNodeCompletion,
   WorkflowNodeCompletionBlockerKind,
+  WorkflowNodeDeliverableChecklist,
 } from "@ora/workflow-runtime";
 import { appI18n } from "../../i18n/i18n-instance";
 import { AGENT_REF } from "../../test/agent-identity";
@@ -43,6 +44,7 @@ import {
   workflowRunHandlers,
 } from "../../test/memory/workflow-runs";
 import { RunNodeSessionChat } from "./run-node-session-chat";
+import { workflowRunKeys } from "../../state/data/workflow-runs";
 
 /** State for this test surface; no unrelated domain fixtures are initialized. */
 function createFixtureState() {
@@ -179,17 +181,27 @@ function renderDock(
   completion?: WorkflowNodeCompletion,
   nextNodeTitles?: string[],
   handoffPending?: boolean,
+  checklist?: {
+    enabled?: boolean;
+    state?: WorkflowNodeDeliverableChecklist;
+  },
 ) {
   const clientHandlers: TestHandlers =
     createFixtureHandlers(createFixtureState());
   const client = createTestClient(clientHandlers);
+  const queryClient = createTestQueryClient();
   const chatStore = createChatStore(client.session);
   chatStore.setState({
     conversations: {
       [sessionId]: seededConversation(isResponding, turns, configOptions),
     },
   });
-  const view = render(
+  /** Builds the dock element for one interaction snapshot. */
+  const dock = (overrides?: {
+    completion?: WorkflowNodeCompletion;
+    checklistEnabled?: boolean;
+    checklist?: WorkflowNodeDeliverableChecklist;
+  }) => (
     <RunNodeSessionChat
       sessionId={sessionId}
       status={status}
@@ -197,18 +209,37 @@ function renderDock(
         runId,
         nodeId,
         nodeRunId: "shown-attempt",
-        ...(completion !== undefined ? { completion } : {}),
+        ...((overrides?.completion ?? completion) !== undefined
+          ? { completion: overrides?.completion ?? completion }
+          : {}),
         ...(nextNodeTitles !== undefined ? { nextNodeTitles } : {}),
         ...(handoffPending === true ? { handoffPending: true } : {}),
+        ...((overrides?.checklistEnabled ?? checklist?.enabled) === true
+          ? { checklistEnabled: true }
+          : {}),
+        ...((overrides?.checklist ?? checklist?.state) !== undefined
+          ? { checklist: overrides?.checklist ?? checklist?.state }
+          : {}),
       }}
       sessionActions={sessionActions}
       onNodeCompleted={onNodeCompleted}
-    />,
-    {
-      wrapper: createHookWrapper(client, createTestQueryClient(), chatStore),
-    },
+    />
   );
-  return { client, handlers: clientHandlers, chatStore, unmount: view.unmount };
+  const view = render(dock(), {
+    wrapper: createHookWrapper(client, queryClient, chatStore),
+  });
+  return {
+    client,
+    handlers: clientHandlers,
+    chatStore,
+    queryClient,
+    unmount: view.unmount,
+    rerenderDock: (overrides?: {
+      completion?: WorkflowNodeCompletion;
+      checklistEnabled?: boolean;
+      checklist?: WorkflowNodeDeliverableChecklist;
+    }) => view.rerender(dock(overrides)),
+  };
 }
 
 /** Renders the same session surface without granting node interaction controls. */
@@ -2206,5 +2237,588 @@ describe("RunNodeSessionChat", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("RunNodeSessionChat runtime deliverable checklist", () => {
+  const checklistItems = [
+    { path: "reports/final.md", mustChange: true, description: "最终报告" },
+    { path: "reports/appendix.md" },
+  ];
+  const checklistCurrent = {
+    revision: 2,
+    declarationId: "decl-1",
+    attemptId: "attempt-1",
+    turnKey: { userSeq: 1, endedSeq: 2 },
+    declaredAt: 1730000000000,
+    digest: "sha256:current",
+    items: checklistItems,
+  };
+
+  /** Builds a confirmed checklist projection for the card. */
+  function confirmedChecklist(): WorkflowNodeDeliverableChecklist {
+    return {
+      status: "confirmed",
+      current: checklistCurrent,
+      confirmation: {
+        revision: 2,
+        digest: "sha256:current",
+        by: "human",
+        at: 1730000005000,
+        items: checklistItems,
+      },
+      diff: { added: [], removed: [], changed: [], unchanged: true },
+    };
+  }
+
+  /** Builds an unconfirmed checklist projection with a stale snapshot, diff and observation. */
+  function unconfirmedChecklist(): WorkflowNodeDeliverableChecklist {
+    return {
+      status: "unconfirmed",
+      current: checklistCurrent,
+      confirmation: {
+        revision: 1,
+        digest: "sha256:previous",
+        by: "human",
+        at: 1730000001000,
+        items: [
+          {
+            path: "reports/final.md",
+            mustChange: false,
+            description: "最终报告",
+          },
+          { path: "reports/old.md" },
+        ],
+      },
+      observation: {
+        revision: 2,
+        turnKey: { userSeq: 1, endedSeq: 2 },
+        undecidablePaths: ["reports/appendix.md"],
+      },
+      diff: {
+        added: [{ path: "reports/appendix.md" }],
+        removed: [{ path: "reports/old.md" }],
+        changed: [
+          {
+            path: "reports/final.md",
+            fields: ["mustChange"],
+            previous: {
+              path: "reports/final.md",
+              mustChange: false,
+              description: "最终报告",
+            },
+            current: {
+              path: "reports/final.md",
+              mustChange: true,
+              description: "最终报告",
+            },
+          },
+        ],
+        unchanged: false,
+      },
+    };
+  }
+
+  /** The parked agent-policy completion these checklist cards sit beside. */
+  function parkedCompletion() {
+    return blockedCompletion("agent_signal_pending", false, {
+      awaitsAgentSignal: true,
+      completionPolicy: "agent",
+    });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("offers continue and force for a missing checklist without offering an ordinary completion", () => {
+    renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      parkedCompletion(),
+      undefined,
+      undefined,
+      { enabled: true },
+    );
+
+    const bar = screen.getByTestId("node-step-bar");
+    expect(bar).toHaveAttribute("data-tone", "waiting");
+    expect(bar).toHaveTextContent("尚未声明交付物清单");
+    expect(screen.getByTestId("continue-current-step")).toHaveTextContent(
+      "继续当前步骤",
+    );
+    expect(screen.getByTestId("force-complete-node")).toBeInTheDocument();
+    expect(screen.queryByTestId("confirm-agent-completion")).toBeNull();
+    expect(screen.queryByTestId("confirm-initial-turn")).toBeNull();
+    expect(screen.queryByTestId("complete-ready-node")).toBeNull();
+    expect(screen.queryByTestId("confirm-deliverable-checklist")).toBeNull();
+    const block = screen.getByTestId("deliverable-checklist");
+    expect(block).toHaveAttribute("data-status", "missing");
+    expect(
+      within(block).getByText(
+        "等待 Agent 在当前或后续回合声明交付物清单；也可以继续当前步骤或强制完成。",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("offers continue and force for a corrupt checklist", () => {
+    renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      parkedCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: { status: "invalid" } },
+    );
+
+    const bar = screen.getByTestId("node-step-bar");
+    expect(bar).toHaveAttribute("data-tone", "danger");
+    expect(bar).toHaveTextContent("交付物清单无法解析");
+    expect(screen.getByTestId("continue-current-step")).toBeInTheDocument();
+    expect(screen.getByTestId("force-complete-node")).toBeInTheDocument();
+    expect(screen.queryByTestId("confirm-agent-completion")).toBeNull();
+    expect(screen.queryByTestId("complete-ready-node")).toBeNull();
+    const block = screen.getByTestId("deliverable-checklist");
+    expect(block).toHaveAttribute("data-status", "invalid");
+    expect(within(block).getByRole("alert")).toHaveTextContent(
+      "已保存的清单数据无法解析，按未声明处理；Agent 需重新声明。",
+    );
+  });
+
+  it("shows the checklist content, diff and undecidable items before confirmation", () => {
+    renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      parkedCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: unconfirmedChecklist() },
+    );
+
+    const bar = screen.getByTestId("node-step-bar");
+    expect(bar).toHaveAttribute("data-tone", "waiting");
+    expect(bar).toHaveTextContent("交付物清单等待你的确认");
+    expect(
+      screen.getByTestId("confirm-deliverable-checklist"),
+    ).toHaveTextContent("确认清单");
+    expect(screen.getByTestId("force-complete-node")).toBeInTheDocument();
+    expect(screen.queryByTestId("confirm-agent-completion")).toBeNull();
+    expect(screen.queryByTestId("complete-ready-node")).toBeNull();
+
+    const block = screen.getByTestId("deliverable-checklist");
+    expect(block).toHaveTextContent("交付物清单");
+    expect(block).toHaveTextContent("待确认");
+    expect(block).toHaveTextContent("第 2 次声明");
+    expect(block).toHaveTextContent(
+      "当前清单已修订，之前的确认已失效，请重新确认。",
+    );
+    const finalItem = within(block).getByTestId(
+      "deliverable-checklist-item-reports/final.md",
+    );
+    expect(finalItem).toHaveTextContent("reports/final.md");
+    expect(finalItem).toHaveTextContent("最终报告");
+    expect(finalItem).toHaveTextContent("必须变更");
+    expect(finalItem).toHaveAttribute("data-undecidable", "false");
+    const appendixItem = within(block).getByTestId(
+      "deliverable-checklist-item-reports/appendix.md",
+    );
+    expect(appendixItem).toHaveAttribute("data-undecidable", "true");
+    expect(appendixItem).toHaveTextContent("无法验证是否变更（基线不可判定）");
+    const diff = within(block).getByTestId("deliverable-checklist-diff");
+    expect(diff).toHaveTextContent("新增：reports/appendix.md");
+    expect(diff).toHaveTextContent("移除：reports/old.md");
+    expect(diff).toHaveTextContent("变更：reports/final.md（必须变更）");
+    const source = within(block).getByTestId("deliverable-checklist-source");
+    expect(source).toHaveTextContent("声明来源");
+    expect(source).toHaveTextContent("decl-1");
+    expect(source).toHaveTextContent("attempt-1");
+    expect(source).toHaveTextContent("sha256:current");
+  });
+
+  it("confirms the current revision and digest, then refreshes the run projection", async () => {
+    const { client, queryClient } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      parkedCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: unconfirmedChecklist() },
+    );
+    const confirmSpy = vi.spyOn(client.workflowRun, "confirmNodeChecklist");
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    await userEvent.click(screen.getByTestId("confirm-deliverable-checklist"));
+
+    await waitFor(() =>
+      expect(confirmSpy).toHaveBeenCalledWith({
+        runId,
+        nodeId,
+        nodeRunId: "shown-attempt",
+        revision: 2,
+        digest: "sha256:current",
+      }),
+    );
+    await waitFor(() =>
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: workflowRunKeys.detail(runId),
+      }),
+    );
+  });
+
+  it("reports a changed checklist and refreshes the run when confirmation is stale", async () => {
+    const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
+    const { handlers, queryClient } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      parkedCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: unconfirmedChecklist() },
+    );
+    handlers.confirmWorkflowNodeChecklist = async () => {
+      throw new RemoteContractError(
+        {
+          code: "workflow_node_checklist_changed",
+          params: {
+            nodeId,
+            expected: { revision: 2, digest: "sha256:current" },
+            actual: { revision: 3, digest: "sha256:next" },
+          },
+          requestId: "550e8400-e29b-41d4-a716-446655440042",
+        },
+        null,
+      );
+    };
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    await userEvent.click(screen.getByTestId("confirm-deliverable-checklist"));
+
+    await waitFor(() =>
+      expect(errorToast).toHaveBeenCalledWith(
+        "交付物清单已变化，请刷新运行后重新确认。",
+        { description: undefined, action: undefined },
+      ),
+    );
+    await waitFor(() =>
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: workflowRunKeys.detail(runId),
+      }),
+    );
+  });
+
+  it("restores the agent confirmation branch and the ready completion once confirmed", async () => {
+    const { client } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      blockedCompletion("agent_confirmation_pending", false, {
+        requiresAgentConfirmation: true,
+        completionPolicy: "agent",
+        agentSignal: {
+          signalId: "sig-1",
+          requestedAt: 10,
+          turnKey: { userSeq: 1, endedSeq: 2 },
+        },
+      }),
+      undefined,
+      undefined,
+      { enabled: true, state: confirmedChecklist() },
+    );
+    const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
+
+    expect(screen.getByTestId("node-step-bar")).toHaveTextContent(
+      "智能体已标记完成，等待你的确认",
+    );
+    expect(screen.queryByTestId("confirm-deliverable-checklist")).toBeNull();
+    expect(screen.getByTestId("deliverable-checklist")).toHaveAttribute(
+      "data-status",
+      "confirmed",
+    );
+    await userEvent.click(screen.getByTestId("confirm-agent-completion"));
+    await waitFor(() =>
+      expect(completeSpy).toHaveBeenCalledWith({
+        runId,
+        nodeId,
+        nodeRunId: "shown-attempt",
+        force: false,
+        confirmAgentCompletion: { signalId: "sig-1" },
+      }),
+    );
+  });
+
+  it("keeps the ordinary completion available for a confirmed ready step", () => {
+    renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      readyCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: confirmedChecklist() },
+    );
+
+    expect(screen.getByTestId("node-step-bar")).toHaveTextContent(
+      "本轮已完成，可以完成本步骤",
+    );
+    expect(screen.getByTestId("complete-ready-node")).toBeEnabled();
+    expect(screen.getByTestId("deliverable-checklist")).toHaveAttribute(
+      "data-status",
+      "confirmed",
+    );
+  });
+
+  it("switches to continue, force and a retry when a confirmed checklist refuses completion", async () => {
+    const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
+    const onNodeCompleted = vi.fn();
+    const { client, handlers } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      onNodeCompleted,
+      undefined,
+      readyCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: confirmedChecklist() },
+    );
+    handlers.completeWorkflowNode = async () => {
+      throw new RemoteContractError(
+        {
+          code: "workflow_node_incomplete",
+          params: {
+            nodeId,
+            blockers: [
+              {
+                kind: "checklist_item_missing",
+                params: { path: "reports/final.md" },
+              },
+            ],
+          },
+          requestId: "550e8400-e29b-41d4-a716-446655440043",
+        },
+        null,
+      );
+    };
+
+    await userEvent.click(screen.getByTestId("complete-ready-node"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("node-step-bar")).toHaveTextContent(
+        "清单项未通过完成检查",
+      ),
+    );
+    expect(screen.getByText("上次完成被拒绝")).toBeInTheDocument();
+    expect(
+      screen.getByText("清单项缺失：reports/final.md 不存在。"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("continue-current-step")).toBeInTheDocument();
+    expect(screen.getByTestId("force-complete-node")).toBeInTheDocument();
+    const retry = screen.getByTestId("retry-complete-node");
+    expect(retry).toHaveTextContent("重新完成");
+    expect(screen.queryByTestId("complete-ready-node")).toBeNull();
+
+    // The force dialog names the checklist blocker it overrides and the audit it records.
+    await userEvent.click(screen.getByTestId("force-complete-node"));
+    const dialog = await screen.findByRole("alertdialog");
+    const consequence = within(dialog).getByTestId(
+      "force-checklist-consequence",
+    );
+    expect(consequence).toHaveTextContent(
+      "仍然完成将覆盖清单检查（清单项缺失：reports/final.md 不存在。），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+    // Fixing the workspace and retrying sends the ordinary completion again.
+    const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
+    handlers.completeWorkflowNode = async () => ({
+      run: {
+        id: runId,
+        workspaceId: "workspace-1",
+        workflowId: "workflow-1",
+        snapshotId: "snapshot-1",
+        name: "Run 1",
+        status: "running" as const,
+        state: null,
+        input: null,
+        output: null,
+        error: null,
+        payload: null,
+        startedAt: 1n,
+        finishedAt: null,
+        createdAt: 1n,
+        updatedAt: 2n,
+      },
+    });
+    await userEvent.click(retry);
+
+    await waitFor(() =>
+      expect(completeSpy).toHaveBeenCalledWith({
+        runId,
+        nodeId,
+        nodeRunId: "shown-attempt",
+        force: false,
+      }),
+    );
+    await waitFor(() => expect(onNodeCompleted).toHaveBeenCalledWith(nodeId));
+    errorToast.mockRestore();
+  });
+
+  it("drops an old checklist refusal when the checklist revision or confirmation state changes", async () => {
+    const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
+    const { handlers, rerenderDock } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      readyCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: confirmedChecklist() },
+    );
+    handlers.completeWorkflowNode = async () => {
+      throw new RemoteContractError(
+        {
+          code: "workflow_node_incomplete",
+          params: {
+            nodeId,
+            blockers: [
+              {
+                kind: "checklist_item_unchanged",
+                params: { path: "reports/final.md" },
+              },
+            ],
+          },
+          requestId: "550e8400-e29b-41d4-a716-446655440044",
+        },
+        null,
+      );
+    };
+
+    await userEvent.click(screen.getByTestId("complete-ready-node"));
+    await waitFor(() =>
+      expect(screen.getByText("上次完成被拒绝")).toBeInTheDocument(),
+    );
+
+    // A new agent revision returns the card to the unconfirmed branch and clears the old refusal.
+    rerenderDock({
+      completion: parkedCompletion(),
+      checklistEnabled: true,
+      checklist: {
+        status: "unconfirmed",
+        current: { ...checklistCurrent, revision: 3, digest: "sha256:next" },
+      },
+    });
+
+    expect(screen.getByTestId("node-step-bar")).toHaveTextContent(
+      "交付物清单等待你的确认",
+    );
+    expect(screen.queryByText("上次完成被拒绝")).toBeNull();
+    expect(
+      screen.getByTestId("confirm-deliverable-checklist"),
+    ).toHaveTextContent("确认清单");
+    errorToast.mockRestore();
+  });
+
+  it("keeps abnormal parks first and still lets the user confirm the checklist inline", async () => {
+    const { client } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      blockedCompletion("turn_refused", false, {
+        turnOrigin: "human",
+        parkKind: "abnormal",
+      }),
+      undefined,
+      undefined,
+      { enabled: true, state: unconfirmedChecklist() },
+    );
+    const confirmSpy = vi.spyOn(client.workflowRun, "confirmNodeChecklist");
+
+    expect(screen.getByTestId("node-step-bar")).toHaveAttribute(
+      "data-tone",
+      "danger",
+    );
+    expect(screen.getByTestId("continue-current-step")).toBeInTheDocument();
+    expect(screen.getByTestId("force-complete-node")).toBeInTheDocument();
+    expect(screen.queryByTestId("complete-ready-node")).toBeNull();
+    const inlineConfirm = within(
+      screen.getByTestId("deliverable-checklist"),
+    ).getByTestId("confirm-deliverable-checklist");
+    await userEvent.click(inlineConfirm);
+    await waitFor(() =>
+      expect(confirmSpy).toHaveBeenCalledWith({
+        runId,
+        nodeId,
+        nodeRunId: "shown-attempt",
+        revision: 2,
+        digest: "sha256:current",
+      }),
+    );
+  });
+
+  it("explains the overridden checklist blockers in the force dialog", async () => {
+    const { client } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      parkedCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: unconfirmedChecklist() },
+    );
+    const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
+
+    await userEvent.click(screen.getByTestId("force-complete-node"));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog).getByTestId("force-checklist-consequence"),
+    ).toHaveTextContent(
+      "仍然完成将覆盖清单检查（交付物清单：当前修订尚未确认。），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
+    );
+    await userEvent.click(within(dialog).getByTestId("confirm-force-complete"));
+    await waitFor(() =>
+      expect(completeSpy).toHaveBeenCalledWith({
+        runId,
+        nodeId,
+        nodeRunId: "shown-attempt",
+        force: true,
+      }),
+    );
   });
 });

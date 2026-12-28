@@ -172,6 +172,7 @@ export type RequestByOperation = {
   restoreRollbackRecovery: RestoreRollbackRecoveryRequest;
   previewWorkflowRunScriptConfirmation: PreviewWorkflowRunScriptConfirmationRequest;
   confirmWorkflowRunScripts: ConfirmWorkflowRunScriptsRequest;
+  confirmWorkflowNodeChecklist: ConfirmWorkflowNodeChecklistRequest;
   updateWorkflowRunInput: UpdateWorkflowRunInputRequest;
   retryBlockedWorkflowNode: RetryBlockedWorkflowNodeRequest;
   completeWorkflowNode: CompleteWorkflowNodeRequest;
@@ -352,6 +353,7 @@ export type ResponseByOperation = {
   restoreRollbackRecovery: RestoreRollbackRecoveryResponse;
   previewWorkflowRunScriptConfirmation: PreviewWorkflowRunScriptConfirmationResponse;
   confirmWorkflowRunScripts: ConfirmWorkflowRunScriptsResponse;
+  confirmWorkflowNodeChecklist: ConfirmWorkflowNodeChecklistResponse;
   updateWorkflowRunInput: UpdateWorkflowRunInputResponse;
   retryBlockedWorkflowNode: RetryBlockedWorkflowNodeResponse;
   completeWorkflowNode: CompleteWorkflowNodeResponse;
