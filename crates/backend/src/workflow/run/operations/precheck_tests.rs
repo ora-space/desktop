@@ -999,6 +999,20 @@ async fn switched_snapshot_reports_the_distinct_target_skill_reference() {
         let run_id = fixture.create_run();
         fixture.start_and_settle(&run_id).await;
 
+        let row = ora_db::SqliteWorkflowRunRepository::new(fixture.runs.pool.clone())
+            .find_run(&ora_domain::WorkflowRunId::new(&run_id))
+            .unwrap()
+            .unwrap();
+        let payload: ora_application::WorkflowRunPayload =
+            serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+        let bindings = payload.skill_receipt.bindings_for_node("reviewer");
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].skill_id, "local:source_review");
+        assert_eq!(
+            bindings[0].catalog_skill_id.as_deref(),
+            Some(source_id.as_str())
+        );
+
         let target_id = create_review_skill(&fixture.backend, "code_review");
         let target_ref = reference.unwrap_or(&target_id);
         assert_ne!(target_ref, source_id);
@@ -1011,7 +1025,10 @@ async fn switched_snapshot_reports_the_distinct_target_skill_reference() {
             fixture
                 .temporary
                 .path()
-                .join("atoms/skills/code_review/SKILL.md"),
+                .join("atoms")
+                .join("skills")
+                .join("code_review")
+                .join("SKILL.md"),
         )
         .unwrap();
 
