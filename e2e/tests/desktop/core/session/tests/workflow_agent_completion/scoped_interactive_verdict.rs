@@ -4,6 +4,9 @@ use super::*;
 use pretty_assertions::assert_eq;
 use std::time::{Duration, Instant};
 
+mod races;
+mod restart;
+
 const FIRST_REPAIR: &str = "[fake-pass-after-retry] repaired-first";
 const SECOND_REPAIR: &str = "[fake-pass-after-retry] repaired-second";
 
@@ -14,7 +17,7 @@ enum Container {
 }
 
 impl Container {
-    fn graph(self) -> Value {
+    fn graph(self) -> Result<Value, Box<dyn std::error::Error>> {
         let context = match self {
             Self::Foreach => "item={{#container.item#}}",
             Self::While => "draft={{#container.draft#}}",
@@ -45,15 +48,18 @@ impl Container {
                 graph["nodes"][2]["data"]["outputs"] =
                     json!([{"name": "result", "variableSelector": ["container", "output"]}]);
                 graph["globalVariables"] = json!([{"name": "global.items", "valueType": "array[string]", "value": ["first", "second"]}]);
-                graph["nodes"].as_array_mut().unwrap().push(json!({
+                graph["nodes"].as_array_mut().ok_or("nodes array")?.push(json!({
                     "id": "container", "data": {"kind": "iteration", "iterationConfig": {
                         "iteratorSelector": ["global", "items"], "collectSelector": ["consumer", "output"],
                         "errorStrategy": "continue", "maxIterations": 2
                     }}
                 }));
-                graph["edges"].as_array_mut().unwrap().push(json!({
-                    "source": "container", "target": "agent"
-                }));
+                graph["edges"]
+                    .as_array_mut()
+                    .ok_or("edges array")?
+                    .push(json!({
+                        "source": "container", "target": "agent"
+                    }));
             }
             Self::While => {
                 graph["schemaVersion"] = json!(2);
@@ -61,7 +67,7 @@ impl Container {
                 consumer["data"]["containerId"] = json!("container");
                 graph["nodes"][2]["data"]["outputs"] =
                     json!([{"name": "result", "variableSelector": ["container", "result"]}]);
-                graph["nodes"].as_array_mut().unwrap().extend([
+                graph["nodes"].as_array_mut().ok_or("nodes array")?.extend([
                     json!({"id": "container", "data": {"kind": "loop", "loopConfig": {
                         "maxIterations": 2, "maxIterationsBehavior": "succeed",
                         "variables": [{"name": "draft", "valueType": "string",
@@ -73,13 +79,19 @@ impl Container {
                     }}}),
                     json!({"id": "entry", "parentId": "container", "data": {"kind": "start", "containerId": "container"}}),
                 ]);
-                graph["edges"].as_array_mut().unwrap().push(json!({
-                    "source": "entry", "target": "agent"
-                }));
+                graph["edges"]
+                    .as_array_mut()
+                    .ok_or("edges array")?
+                    .push(json!({
+                        "source": "entry", "target": "agent"
+                    }));
             }
         }
-        graph["nodes"].as_array_mut().unwrap().push(consumer);
-        graph
+        graph["nodes"]
+            .as_array_mut()
+            .ok_or("nodes array")?
+            .push(consumer);
+        Ok(graph)
     }
 }
 
@@ -109,8 +121,12 @@ async fn wait_for_verdict(
         }
         assert!(
             Instant::now() < deadline && view.run.status != WorkflowRunStatus::Failed,
-            "expected pending {verdict} verdict, run status: {:?}",
-            view.run.status
+            "expected pending {verdict} verdict, run status: {:?}, node errors: {:?}",
+            view.run.status,
+            view.nodes
+                .iter()
+                .filter_map(|r| r.error.as_ref().map(|error| (&r.node_id, error)))
+                .collect::<Vec<_>>()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -220,7 +236,12 @@ fn assert_finished(
             .filter(|node| node.node_id == "consumer" && same_position(node, agent))
             .collect::<Vec<_>>();
         assert_eq!(consumers.len(), 1);
-        assert_eq!(consumers[0].status, WorkflowNodeStatus::Succeeded);
+        assert_eq!(
+            consumers[0].status,
+            WorkflowNodeStatus::Succeeded,
+            "{:?}",
+            consumers[0].error
+        );
         assert_eq!(consumers[0].output.as_deref(), Some("consumed"));
     }
     let outputs = backend
@@ -250,7 +271,7 @@ fn failure_then_repair_advances(container: Container) -> TestResult {
         let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
         let backend = open_ready_backend(&setup)?;
         let workspace = seeded_workspace(&setup, &backend)?;
-        let run_id = start_run_graph(&backend, &workspace, container.graph())?;
+        let run_id = start_run_graph(&backend, &workspace, container.graph()?)?;
         let first = wait_for_verdict(&backend, &run_id, "failed", |_| true).await?;
         let rejected = backend.workflow_runs().complete_node(approval(&first, /*confirm_initial*/ true)?).await
             .err().ok_or("ordinary confirmation must respect the failed verdict")?;
