@@ -80,7 +80,7 @@ fn workflow_rejects_incomplete_executors_before_prompt() -> Result<(), TestError
             let PublicError::WorkflowExecutorRequired(params) = error.public_error() else {
                 return Err(format!("unexpected error: {error:?}").into());
             };
-            assert_eq!(params.nodes, "worker");
+            assert_eq!(params.nodes, ["worker"]);
             assert!(prompt_texts(&published.package_root)?.is_empty());
         }
         Ok(())

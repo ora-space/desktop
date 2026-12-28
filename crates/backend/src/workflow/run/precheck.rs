@@ -372,9 +372,7 @@ pub(super) fn validate_executors<'a>(
     Err(BackendError::new(
         crate::error::ErrorClassification::InvalidRequest,
         ora_contracts::PublicError::WorkflowExecutorRequired(
-            ora_contracts::WorkflowExecutorRequiredParams {
-                nodes: missing.join(", "),
-            },
+            ora_contracts::WorkflowExecutorRequiredParams { nodes: missing },
         ),
         "workflow nodes require an explicit Agent and model",
     ))

@@ -823,7 +823,7 @@ export type WorkflowDebugTargetRejectedParams = {
 /**
  * Display names of nodes without an explicit executor in the scheduled scope.
  */
-export type WorkflowExecutorRequiredParams = { nodes: string };
+export type WorkflowExecutorRequiredParams = { nodes: Array<string> };
 
 /**
  * Names the node and the local Skill whose package could not be read.

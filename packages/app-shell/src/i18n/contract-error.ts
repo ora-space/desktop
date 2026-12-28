@@ -39,6 +39,13 @@ export function localizeContractError(error: unknown, t: TFunction): string {
   if (error instanceof RemoteContractError) {
     const payload = error.payload;
     const params = formatInterpolationParams(payload.params, lng);
+    if (payload.code === "workflow_executor_required") {
+      params.nodes = payload.params.nodes
+        .map((name) =>
+          lng === "zh-CN" ? "「" + name + "」" : "“" + name + "”",
+        )
+        .join(lng === "zh-CN" ? "、" : ", ");
+    }
     if (payload.code === "workspace_busy") {
       if (
         payload.params.holders.some(

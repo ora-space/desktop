@@ -102,7 +102,7 @@ fn mixed_nested_executor_repair() -> Result<(), TestError> {
             "nodes": [
                 {"id":"start","data":{"kind":"start"}},
                 {"id":"ready","data":{"kind":"agent","agentConfig":valid}},
-                {"id":"missing","data":{"kind":"agent","agentConfig":null}},
+                {"id":"missing","data":{"kind":"agent","title":"review, then publish","agentConfig":null}},
                 {"id":"loop","data":{"kind":"loop","loopConfig":{
                     "maxIterations":1,"variables":[],"until":{"logic":"and","conditions":[]},
                     "outputs":[{"name":"result","variableSelector":["legacy","output"]}]
@@ -132,9 +132,9 @@ fn mixed_nested_executor_repair() -> Result<(), TestError> {
         else {
             return Err(format!("unexpected error: {error:?}").into());
         };
-        let mut nodes = params.nodes.split(", ").collect::<Vec<_>>();
+        let mut nodes = params.nodes.clone();
         nodes.sort_unstable();
-        assert_eq!(nodes, ["legacy", "missing"]);
+        assert_eq!(nodes, ["legacy", "review, then publish"]);
         assert!(prompted_sessions(&published.package_root).is_empty());
 
         graph["nodes"][2]["data"]["agentConfig"] = valid.clone();

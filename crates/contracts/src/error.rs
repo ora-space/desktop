@@ -169,7 +169,7 @@ pub struct WorkflowRunInputInvalidParams {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "error.ts")]
 pub struct WorkflowExecutorRequiredParams {
-    pub nodes: String,
+    pub nodes: Vec<String>,
 }
 
 /// Names the Skill a message picked that can no longer be used, so nothing was sent.
@@ -1072,7 +1072,7 @@ mod tests {
                 },
             ),
             PublicError::WorkflowExecutorRequired(super::WorkflowExecutorRequiredParams {
-                nodes: "Review, Publish".to_string(),
+                nodes: vec!["Review, Publish".to_string(), "Check".to_string()],
             }),
             PublicError::WorkflowRunInputInvalid(WorkflowRunInputInvalidParams {
                 variable: "count".to_string(),

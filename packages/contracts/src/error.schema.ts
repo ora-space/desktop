@@ -52,7 +52,7 @@ export const workflowRunInputInvalidParamsSchema = z.object({
 });
 
 export const workflowExecutorRequiredParamsSchema = z.object({
-    nodes: z.string()
+    nodes: z.array(z.string())
 });
 
 export const workflowSkillNotFoundParamsSchema = z.object({
