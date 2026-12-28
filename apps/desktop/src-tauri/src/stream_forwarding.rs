@@ -135,7 +135,14 @@ async fn forward_event_source<Event, Source>(
                 // Interrupt both credit starvation and backend reads. The normal cleanup below
                 // joins the cancelled load relay before publishing its receipt.
                 () = registration.document().cancelled(), if flow.cancels_on_navigation() => StreamEnd::Cancelled,
-                outcome = collect_frames(&mut stream, &cancellation, Some(&credits), &on_event, None) => outcome,
+                outcome = collect_frames(
+                    &mut stream,
+                    &cancellation,
+                    Some(&credits),
+                    &on_event,
+                    /*delivery*/ None,
+                    flow.cancels_on_navigation().then_some(registration.document()),
+                ) => outcome,
             };
             (outcome, stream.cancel_and_wait().await)
         }
@@ -154,6 +161,7 @@ async fn forward_event_source<Event, Source>(
                         None,
                         &on_event,
                         Some(&delivery),
+                        /*document*/ None,
                     )
                     .await;
                     let cleanup = stream.cancel_and_wait().await;
@@ -188,6 +196,7 @@ async fn collect_frames<Event, Source>(
     credits: Option<&std::sync::Arc<tokio::sync::Semaphore>>,
     on_event: &Channel<serde_json::Value>,
     delivery: Option<&PromptDelivery>,
+    document: Option<&tokio_util::sync::CancellationToken>,
 ) -> StreamEnd
 where
     Event: Serialize + Send + 'static,
@@ -303,11 +312,14 @@ where
         } else {
             serde_json::json!({ "type": "batch", "items": batch })
         };
+        // A hot stream can send multiple ready batches in one poll, so check the page at send time.
         if let Some(delivery) = delivery {
             if let Err(error) = delivery.send(frame, events as u32).await {
                 break error.into();
             }
-        } else if on_event.send(frame).is_err() {
+        } else if document.is_some_and(|document| document.is_cancelled())
+            || on_event.send(frame).is_err()
+        {
             break StreamEnd::Cancelled;
         }
         if let Some(end) = terminal {
@@ -665,6 +677,18 @@ mod tests {
         pending: Option<tokio::sync::OwnedSemaphorePermit>,
     }
 
+    impl Drop for BudgetedFollower {
+        /// Distinguishes confirmed cleanup from an implicit refund when the forwarding task exits.
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                assert!(
+                    self.pending.is_none(),
+                    "follower dropped without cleanup confirmation"
+                );
+            }
+        }
+    }
+
     impl super::ContractEventSource<u32> for BudgetedFollower {
         async fn recv(&mut self) -> Option<Result<u32, ora_backend::BackendError>> {
             self.source.recv().await
@@ -754,6 +778,46 @@ mod tests {
         drop(new_sender);
         new_stream.await.unwrap();
         assert_eq!(budget.available_permits(), 1);
+    }
+
+    /// Stops a second ready batch even when the old view still has delivery credits.
+    #[tokio::test]
+    async fn reload_stops_ready_batches_for_old_followers_with_remaining_credits() {
+        let registry = StreamRegistry::default();
+        let registration = registry.register("old-ready-view".to_owned()).unwrap();
+        let (sender, receiver) = tokio::sync::mpsc::channel(super::MAX_BATCH_EVENTS + 1);
+        for index in 0..=super::MAX_BATCH_EVENTS {
+            sender.try_send(Ok(index)).unwrap();
+        }
+        drop(sender);
+        let (observed, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let channel = Channel::new(move |body| {
+            observed
+                .send(body.deserialize::<serde_json::Value>().unwrap())
+                .unwrap();
+            registry.replace_document();
+            Ok(())
+        });
+
+        super::forward_event_source(
+            TestEventSource {
+                receiver,
+                producer: None,
+            },
+            registration,
+            channel,
+            RequestLifecycle::start("old_ready_load", &UuidRequestIdGenerator),
+            EventFlow::DocumentCredited,
+        )
+        .await;
+        assert_eq!(
+            frames.try_recv().unwrap(),
+            serde_json::json!({"type":"batch", "items": (0..super::MAX_BATCH_EVENTS).collect::<Vec<_>>()})
+        );
+        assert!(matches!(
+            frames.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        ));
     }
 
     impl<Event: Send + 'static> super::ContractEventSource<Event> for TestEventSource<Event> {
