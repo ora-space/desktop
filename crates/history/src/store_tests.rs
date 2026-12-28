@@ -399,3 +399,97 @@ fn stamps_every_line_with_the_local_time_the_clock_reported() {
         Some(expected_timestamp().to_string()),
     );
 }
+
+/// Every update is visible immediately, while an earlier follower keeps its original cutoff.
+#[test]
+fn dense_updates_preserve_each_cutoff_and_release_the_file_at_turn_end()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let writer = writer(root.path());
+    let mut cutoffs = Vec::new();
+    for seq in 0..32 {
+        writer.append_record(seq, message(&seq.to_string()))?;
+        let cutoff = writer.durable_bytes();
+        assert_eq!(std::fs::metadata(writer.path())?.len(), cutoff);
+        cutoffs.push(cutoff);
+    }
+    writer.append_record(
+        32,
+        HistoryRecord::TurnEnded {
+            stop_reason: StopReason::EndTurn,
+            ended_by: None,
+            failure: None,
+        },
+    )?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(writer.path())?;
+    }
+    for (i, cutoff) in cutoffs.into_iter().enumerate() {
+        let prefix = read_session_history_up_to(root.path(), SESSION_ID, cutoff)?;
+        assert_eq!(prefix.lines.len(), i + 1);
+        assert_eq!(prefix.lines[i].record, message(&i.to_string()));
+    }
+    Ok(())
+}
+
+/// A writer must not acknowledge a write to a detached file after the path changes.
+#[test]
+fn a_replaced_history_receives_updates_and_a_failed_append_keeps_the_cutoff()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let writer = writer(root.path());
+    writer.append_record(0, message("original"))?;
+    let moved = writer.path().with_extension("moved");
+    std::fs::rename(writer.path(), &moved)?;
+    let original = std::fs::read(&moved)?;
+    std::fs::write(
+        writer.path(),
+        String::from_utf8(original.clone())?.replace("original", "replaced"),
+    )?;
+    writer.append_record(1, message("second"))?;
+    assert_eq!(std::fs::read(&moved)?, original);
+    let history = read_session_history(root.path(), SESSION_ID)?;
+    assert_eq!(
+        history
+            .lines
+            .into_iter()
+            .map(|l| l.record)
+            .collect::<Vec<_>>(),
+        vec![message("replaced"), message("second")]
+    );
+    let cutoff = writer.durable_bytes();
+    std::fs::remove_file(writer.path())?;
+    std::fs::create_dir(writer.path())?;
+    assert!(writer.append_record(2, message("third")).is_err());
+    assert_eq!(writer.durable_bytes(), cutoff);
+    Ok(())
+}
+
+/// A cached writer must honor a newly read-only path and retry only after it is writable again.
+#[cfg(windows)]
+#[test]
+fn read_only_history_rejects_a_cached_update_without_advancing_the_cutoff()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let writer = writer(root.path());
+    writer.append_record(0, message("first"))?;
+    let cutoff = writer.durable_bytes();
+    let original = std::fs::metadata(writer.path())?.permissions();
+    let mut protected = original.clone();
+    protected.set_readonly(true);
+    std::fs::set_permissions(writer.path(), protected)?;
+    let result = writer.append_record(1, message("rejected"));
+    std::fs::set_permissions(writer.path(), original)?;
+    assert!(result.is_err());
+    assert_eq!(writer.durable_bytes(), cutoff);
+    writer.append_record(1, message("accepted"))?;
+    let history = read_session_history(root.path(), SESSION_ID)?;
+    assert_eq!(history.lines.len(), 2);
+    assert_eq!(history.lines[1].record, message("accepted"));
+    Ok(())
+}
