@@ -129,7 +129,6 @@ export const pluginTranslations = {
     "settings.plugins.title": "插件",
     "settings.plugins.description": "在常用工具中使用 Ora Agent。",
     "settings.plugins.search": "搜索插件",
-    "settings.plugins.clearSearch": "清除搜索",
     "settings.plugins.installed": "已安装",
     "settings.plugins.noneInstalled": "尚未安装任何插件。",
     "settings.plugins.manageInstalled": "管理插件",
@@ -669,7 +668,6 @@ export const pluginTranslations = {
     "settings.plugins.description":
       "Use Ora agents inside your everyday tools.",
     "settings.plugins.search": "Search plugins",
-    "settings.plugins.clearSearch": "Clear search",
     "settings.plugins.installed": "Installed",
     "settings.plugins.noneInstalled": "No plugins installed yet.",
     "settings.plugins.manageInstalled": "Manage plugins",

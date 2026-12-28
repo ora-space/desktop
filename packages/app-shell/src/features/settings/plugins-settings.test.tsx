@@ -1063,7 +1063,9 @@ it("disables Pack install and uninstall while a member is busy and restores them
     },
   ]);
   renderSettings(client);
-  const install = await screen.findByRole("button", { name: /安装|Install/ });
+  const install = await screen.findByRole("button", {
+    name: /^(安装|Install)$/,
+  });
   const uninstall = await screen.findByRole("button", {
     name: /卸载集合包|Uninstall pack/,
   });
@@ -6831,3 +6833,66 @@ it.each(["pack_uninstall_plan_changed", "plugin_operation_busy"] as const)(
     await waitFor(() => expect(state.packInstallations).toHaveLength(0));
   },
 );
+it("browses marketplace groups independently and reveals hidden matches", async () => {
+  const user = userEvent.setup();
+  const { client, state } = clientWithWeather();
+  const base = state.availablePlugins[0]!;
+  for (let i = 1; i <= 6; i++)
+    state.availablePlugins.push({
+      ...base,
+      id: "official/item" + i,
+      name: "item" + i,
+      title: "Item " + i,
+      kind: i === 6 ? "skill" : "agent",
+    });
+  renderSettings(client);
+  const group = await screen.findByRole("button", { name: "Agent" });
+  expect(screen.queryByText("Item 5")).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: /Agent下一页|Next page of Agent/ }),
+  );
+  expect(screen.getByText("Item 5")).toBeVisible();
+  await user.click(group);
+  expect(screen.queryByText("Item 5")).toBeNull();
+  expect(screen.getByText("Item 6")).toBeVisible();
+  await user.type(screen.getByRole("textbox"), "item5");
+  expect(screen.getByText("Item 5")).toBeVisible();
+  await user.clear(screen.getByRole("textbox"));
+  expect(group).toHaveAttribute("aria-expanded", "false");
+  await user.click(group);
+  expect(screen.getByText("Item 5")).toBeVisible();
+});
+it("folds large healthy packs and expands the member list on demand", async () => {
+  const { client, state } = clientWithPack();
+  const members = Array.from({ length: 8 }, (_, i) => ({
+    memberId: "official/member" + i,
+    versionAtInstall: "1.0.0",
+    ownership: "managed_by_pack" as const,
+    state: { state: "expected_and_present" as const },
+  }));
+  seedInstalledPack(state, members);
+  renderSettings(client);
+  const summary = await screen.findByText(/8 个成员|8 members/);
+  const list = summary.closest("details");
+  expect(list).not.toBeNull();
+  expect(list).not.toHaveAttribute("open");
+  await userEvent.setup().click(summary);
+  expect(list).toHaveAttribute("open");
+});
+it("searches installed plugins across pages", async () => {
+  const user = userEvent.setup();
+  const { client, state } = clientWithWeather();
+  state.installedPlugins = Array.from({ length: 18 }, (_, i) => ({
+    ...weatherInstalled(),
+    id: "official/weather" + i,
+    name: "weather" + i,
+    displayName: "Weather " + i,
+  }));
+  renderSettings(client);
+  await openManagePlugins(user);
+  await screen.findByRole("combobox");
+  expect(screen.queryByText("Weather 17")).toBeNull();
+  await user.type(screen.getByRole("textbox"), "weather17");
+  expect(await screen.findByText("Weather 17")).toBeVisible();
+  expect(screen.queryByRole("combobox")).toBeNull();
+});

@@ -1,5 +1,7 @@
+import { useCatalogNavigation } from "./use-catalog-navigation";
+import { Catalog, CatalogSearch } from "./catalog";
 import { usePluginOperationConflict } from "../../state/stores/plugin-operation-store";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   AvailablePlugin,
@@ -27,7 +29,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  Input,
   toast,
 } from "@ora/ui";
 import {
@@ -35,11 +36,9 @@ import {
   IconDots,
   IconLoader2,
   IconRefresh,
-  IconSearch,
   IconSettingsBolt,
   IconTrash,
   IconUpload,
-  IconX,
 } from "@tabler/icons-react";
 import {
   filterInstalledPlugins,
@@ -127,9 +126,7 @@ export function PluginManager({
   // A located id stays in the box so the user sees why the list is narrowed; the first edit turns
   // it back into an ordinary fuzzy search.
   const searchText = filter.kind === "locate" ? filter.pluginId : filter.text;
-  // The clear button leaves together with the text it cleared, which would drop focus to the body;
-  // the box is where the next search starts, so it takes the focus back.
-  const searchBox = useRef<HTMLInputElement>(null);
+  const navigation = useCatalogNavigation(searchText);
 
   return (
     <div className="space-y-5">
@@ -158,44 +155,12 @@ export function PluginManager({
         </p>
       </header>
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <Badge
-          variant="secondary"
-          className="h-7 shrink-0 gap-1.5 rounded-lg px-2.5 text-sm font-medium"
-        >
-          {t("settings.plugins.installed")}
-          <span className="font-normal text-muted-foreground">
-            {plugins.length}
-          </span>
-        </Badge>
-        <div className="relative min-w-0 flex-1 sm:max-w-xs sm:ml-auto">
-          <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            ref={searchBox}
-            value={searchText}
-            onChange={(event) =>
-              onFilterChange({ kind: "search", text: event.target.value })
-            }
-            placeholder={t("settings.plugins.search")}
-            aria-label={t("settings.plugins.search")}
-            className="px-8"
-          />
-          {searchText !== "" && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="absolute right-1 top-1/2 -translate-y-1/2"
-              aria-label={t("settings.plugins.clearSearch")}
-              onClick={() => {
-                onFilterChange({ kind: "search", text: "" });
-                searchBox.current?.focus();
-              }}
-            >
-              <IconX />
-            </Button>
-          )}
-        </div>
+      <div className="sticky top-0 z-10 flex flex-col gap-3 bg-background py-2 sm:flex-row sm:items-center">
+        <CatalogSearch
+          label={t("settings.plugins.search")}
+          value={searchText}
+          onChange={(text) => onFilterChange({ kind: "search", text })}
+        />
         <Button
           variant="outline"
           size="sm"
@@ -235,21 +200,29 @@ export function PluginManager({
             : t("settings.plugins.empty")}
         </p>
       ) : (
-        <div className="divide-y divide-border border-y border-border">
-          {visible.map((plugin) => (
-            <InstalledPluginRow
-              key={plugin.id}
-              plugin={plugin}
-              onConfigure={onConfigure}
-              onResolveDependency={onResolveDependency}
-              available={availableById?.get(plugin.id)}
-              packTitles={packsProviding(plugin.id, packs).map((pack) =>
-                packTitle(pack.packId, availableById),
-              )}
-              developerTools={developerTools}
-            />
-          ))}
-        </div>
+        <Catalog
+          navigation={navigation()}
+          label={t("settings.plugins.installed")}
+          items={visible}
+        >
+          {(page) => (
+            <div className="divide-y divide-border border-y border-border">
+              {page.map((plugin) => (
+                <InstalledPluginRow
+                  key={plugin.id}
+                  plugin={plugin}
+                  onConfigure={onConfigure}
+                  onResolveDependency={onResolveDependency}
+                  available={availableById?.get(plugin.id)}
+                  packTitles={packsProviding(plugin.id, packs).map((pack) =>
+                    packTitle(pack.packId, availableById),
+                  )}
+                  developerTools={developerTools}
+                />
+              ))}
+            </div>
+          )}
+        </Catalog>
       )}
     </div>
   );
