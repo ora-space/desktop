@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile, writeFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -278,10 +278,23 @@ export function resolveRenderBinding(nodes, render) {
   return { runId: node.runId, nodeRunId: node.id, sessionId: node.sessionId };
 }
 
+async function readRunDetail(runId) {
+  const { run, projectId, nodes, failedAttempts } = await window.__TAURI_INTERNALS__.invoke(
+    "get_workflow_run", { request: { runId } },
+  );
+  return { id: run.id, status: run.status, projectId, failedAttempts, nodes: nodes.map(
+    ({ id, runId, nodeId, sessionId, status, error, startedAt, payload }) => {
+      const { auto_retry, retry_chain } = payload == null ? {} : (JSON.parse(payload) ?? {});
+      return { id, runId, nodeId, sessionId, status, error, startedAt,
+        autoRetry: auto_retry, retryChain: retry_chain };
+    },
+  ) };
+}
+
 export async function runRound(cdp, native, round) {
   const { projectId, runIds, render } = round;
   const scope = { projectId, runIds };
-  const evidence = { projectId, render, observedSessions: [], runs: [] };
+  const evidence = { projectId, render, observedSessions: [], runs: [], runAttempts: [] };
   const observed = new Map();
   try {
     const prepared = await cdp.eval(readRunSummaries, scope);
@@ -294,7 +307,9 @@ export async function runRound(cdp, native, round) {
       samples: [], evidence, diagnosticOnly: true, error: String(reason) };
   }
 
+  let workloadRequested = false;
   const attempt = await measureRound(cdp, native, async () => {
+    workloadRequested = true;
     // Production invocation starts the same prepared workflows used by the product sidebar.
     await cdp.eval((ids) => Promise.all(ids.map((runId) =>
       window.__TAURI_INTERNALS__.invoke("start_workflow_run", { request: { runId } })
@@ -339,35 +354,68 @@ export async function runRound(cdp, native, round) {
   });
 
   evidence.observedSessions = [...observed].map(([sessionId, atMs]) => ({ sessionId, atMs }));
+  let targetNodes;
+  if (workloadRequested && attempt.browser && !attempt.collectionError) {
+    const expectedSuccess = !attempt.error;
+    // Detail reads can be expensive. The browser and native end samples must already be in hand.
+    for (const runId of runIds) {
+      try {
+        const detail = await cdp.eval(readRunDetail, runId);
+        assert.ok(detail.id === runId && detail.projectId === projectId &&
+          detail.nodes.every((node) => node.runId === runId), "unexpected workflow detail identity");
+        assert.ok(!expectedSuccess || detail.status === "succeeded",
+          "workflow status changed after the sampling window");
+        assert.ok(Array.isArray(detail.failedAttempts), "workflow failure history unavailable");
+        const automaticRetries = detail.nodes.filter(({ autoRetry }) => autoRetry !== undefined)
+          .map(({ id, nodeId, autoRetry, retryChain, startedAt }) => ({
+            nodeRunId: id, nodeId, retry: autoRetry.retry, maxRetries: autoRetry.max_retries,
+            priorNodeRunIds: retryChain, startedAt,
+          }));
+        const failedNodes = detail.nodes.filter(({ status }) =>
+          status === "failed" || status === "failedHandled"
+        ).map(({ id, nodeId, status, error }) => ({ nodeRunId: id, nodeId, status, error }));
+        evidence.runAttempts.push({ runId, status: detail.status,
+          failedAttempts: detail.failedAttempts, automaticRetries, failedNodes });
+        if (runId === render.runId) targetNodes = detail.nodes;
+      } catch (reason) {
+        evidence.runAttempts.push({ runId, error: String(reason) });
+        attempt.error ??= `Workflow attempt evidence unavailable for ${runId}: ${reason}`;
+      }
+    }
+  }
   if (!attempt.error && !attempt.collectionError) {
     try {
-      // Validate attribution only after both collectors have closed the measurement interval.
-      const { nodes } = await cdp.eval(function readTargetNodes(runId) {
-        return window.__TAURI_INTERNALS__.invoke("list_workflow_node_runs", { request: { runId } });
-      }, render.runId);
-      evidence.binding = resolveRenderBinding(nodes, render);
+      evidence.binding = resolveRenderBinding(targetNodes, render);
       const atMs = observed.get(evidence.binding.sessionId);
       assert.ok(observed.size === 1 && attempt.browser && atMs >= attempt.browser.startedAtMs &&
         atMs <= attempt.browser.finishedAtMs, "marker was not uniquely rendered in the bound session during measurement");
     } catch (reason) {
       attempt.error = String(reason);
-      attempt.valid = false;
-      attempt.passed = false;
     }
+  }
+  if (attempt.error) {
+    attempt.valid = false;
+    attempt.passed = false;
   }
   return { ...attempt, evidence, diagnosticOnly: !attempt.valid };
 }
 
-async function main() {
-  const [pidText, portText, fixturePath, output] = process.argv.slice(2);
-  const pid = Number(pidText);
-  const port = Number(portText);
-  assert.ok(process.platform === "win32", "Windows Release benchmark only");
-  assert.ok(Number.isInteger(pid) && pid > 0);
-  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
-  const plan = parsePlan(await readFile(fixturePath, "utf8"));
+// Reserve the destination before the callback starts the sampler or any fixture workloads.
+export async function collectToNewReport(output, collect) {
+  const report = await open(output, "wx");
+  try {
+    const result = await collect();
+    await report.writeFile(JSON.stringify(result, null, 2) + "\n");
+    return result;
+  } finally {
+    await report.close();
+  }
+}
+
+async function collectReport(pid, port, plan, executableSha256) {
   const result = {
     baseline: plan.baseline,
+    executableSha256,
     maxAllowedGapMs: MAX_FRAME_GAP_MS,
     workflowSummaryIntervalMs: SUMMARY_INTERVAL_MS,
     verifiesOutputCount: false,
@@ -396,8 +444,22 @@ async function main() {
       result.rounds.every((round) => round.passed);
     native.stop();
     cdp?.close();
-    await writeFile(output, JSON.stringify(result, null, 2) + "\n");
   }
+  return result;
+}
+
+async function main() {
+  const [pidText, portText, fixturePath, output, executableSha256] = process.argv.slice(2);
+  const pid = Number(pidText);
+  const port = Number(portText);
+  assert.ok(process.platform === "win32", "Windows Release benchmark only");
+  assert.ok(Number.isInteger(pid) && pid > 0);
+  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
+  assert.match(executableSha256 ?? "", /^[0-9a-f]{64}$/i,
+    "the PowerShell entry point must supply the executable SHA-256");
+  const plan = parsePlan(await readFile(fixturePath, "utf8"));
+  const result = await collectToNewReport(output, () =>
+    collectReport(pid, port, plan, executableSha256.toLowerCase()));
   assert.ok(result.frameGatePassed, result.error ?? "one or more rounds failed the foreground/frame gate");
 }
 
