@@ -23,6 +23,24 @@ afterEach(async () => {
 });
 
 describe("contract error translations", () => {
+  it.each([
+    ["zh-CN", "「Review, publish」、「Check」"],
+    ["en-US", "“Review, publish”, “Check”"],
+  ] as const)(
+    "keeps commas inside executor repair titles in %s",
+    async (locale, expected) => {
+      await appI18n.changeLanguage(locale);
+      const error = new RemoteContractError(
+        {
+          code: "workflow_executor_required",
+          params: { nodes: ["Review, publish", "Check"] },
+          requestId: "00000000-0000-4000-8000-000000000001",
+        },
+        {},
+      );
+      expect(localizeContractError(error, appI18n.t)).toContain(expected);
+    },
+  );
   it("explains an installation admission rejection instead of presenting an occupied worktree", () => {
     const error = new RemoteContractError(
       {

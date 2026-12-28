@@ -4,16 +4,13 @@ import type {
   WorkflowAgentConfig,
 } from "@ora/workflow-mock";
 import type { WorkflowAgentModelsCatalog } from "../../state/hooks/use-workflow-agent-models";
-import { followsRunner } from "../../state/data/workflow-executor";
+import { needsExecutorChoice } from "../../state/data/workflow-executor";
 
 type Executor = WorkflowAgentConfig["executor"];
 const code = "official/ora-space.codeagent";
 export type Preview = (request: Executor) => WorkflowAgentModel | undefined;
 export const noPreview: Preview = () => undefined;
 export const LocalModelPreview = createContext<Preview>(noPreview);
-export const AutomaticModelPreview = createContext<
-  WorkflowAgentModel | string | undefined
->(undefined);
 export function useLocalModelPreview() {
   return useContext(LocalModelPreview);
 }
@@ -47,23 +44,6 @@ function firstCandidate(catalog: WorkflowAgentModelsCatalog, order: string[]) {
   return "empty";
 }
 
-// Resolve once for the whole editor. Never feed this estimate into the picker state.
-export function automaticModelPreview(
-  catalog: WorkflowAgentModelsCatalog,
-  preferred: string | null | undefined,
-  t: (key: string) => string,
-): WorkflowAgentModel | string {
-  const match = catalog.isLoading
-    ? "loading"
-    : catalog.previewBlocked || (catalog.isError && catalog.agents.length > 0)
-      ? "unknown"
-      : firstCandidate(catalog, candidateOrder(catalog, preferred));
-  if (match === "loading") return t("settings.workflow.autoModelLoading");
-  if (match === "unknown") return t("settings.workflow.autoModelUnknown");
-  if (match === "empty") return t("settings.workflow.autoModelEmpty");
-  return match;
-}
-
 export function localModelPreview(
   catalog: WorkflowAgentModelsCatalog,
   preferred?: string | null,
@@ -71,15 +51,9 @@ export function localModelPreview(
   const { modelsByCli, cliStatus } = catalog;
   const order = candidateOrder(catalog, preferred);
   return (request) => {
+    if (needsExecutorChoice(request)) return;
     const agent = request.agentCli.trim();
-    if (
-      followsRunner(request) ||
-      !agent ||
-      !request.modelId?.trim() ||
-      catalog.isLoading ||
-      catalog.previewBlocked
-    )
-      return;
+    if (catalog.isLoading || catalog.previewBlocked) return;
     const original = cliStatus[agent];
     if (
       original?.isError ||

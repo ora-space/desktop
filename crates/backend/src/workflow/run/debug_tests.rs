@@ -345,6 +345,57 @@ impl Fixture {
     }
 }
 
+/// A legacy parked node must survive both debug and retry admission failures.
+#[test]
+fn incomplete_executor_preserves_parked_attempt() {
+    run_test(async {
+        let mut graph: serde_json::Value = serde_json::from_str(GRAPH).unwrap();
+        let config = &mut graph["nodes"][1]["data"]["agentConfig"];
+        config["schemaVersion"] = json!(5);
+        config["failureBlock"] = json!({"criteria":"review"});
+        config["executor"]["modelId"] = json!("@auto");
+        let temp = tempfile::tempdir().unwrap();
+        let backend =
+            crate::Backend::open(crate::test_backend::backend_paths(temp.path(), temp.path()))
+                .unwrap();
+        let runs = backend.workflow_runs();
+        let f = Fixture::with_storage(
+            Arc::new(NoSessions),
+            &graph.to_string(),
+            Default::default(),
+            temp,
+            runs.pool_for_test().clone(),
+        );
+        let old = f.row("x");
+        let repository = SqliteWorkflowRunEngineRepository::new(f.pool.clone());
+        repository.park_node_run(&old.id, &json!({
+            "taskVerdict":{"status":"failed","reason":"criteria failed"},
+            "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[]}
+        }), 50).unwrap();
+        let before = node_runs(&f.pool, &f.run_id);
+        let preview = f.preview(old.id.as_ref(), 0);
+        let error = f
+            .coordinator
+            .commit(f.commit_request(&preview, "missing-model"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.public_error().code(), "workflow_executor_required");
+        assert!(f.store.history(f.run_id.as_ref()).unwrap().is_empty());
+        assert_eq!(node_runs(&f.pool, &f.run_id), before);
+        let error = runs
+            .retry_blocked_node(ora_contracts::RetryBlockedWorkflowNodeRequest {
+                run_id: f.run_id.to_string(),
+                node_run_id: old.id.to_string(),
+                additional_prompt: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.public_error().code(), "workflow_executor_required");
+        assert_eq!(node_runs(&f.pool, &f.run_id), before);
+        assert_eq!(dispatched(&f.executor, "x"), 1);
+    });
+}
+
 /// Revising a parked verdict's criteria replaces the row without recording a task failure.
 #[test]
 fn task_verdict_debug_recompute_retires_park_without_failure_history() {

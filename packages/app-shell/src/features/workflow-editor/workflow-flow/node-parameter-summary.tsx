@@ -1,11 +1,7 @@
 import { useContext } from "react";
 import { SummaryCatalog } from "./summary-catalog";
-import {
-  AutomaticModelPreview,
-  useLocalModelPreview,
-  type Preview,
-} from "../local-model-preview";
-import { followsRunner } from "../../../state/data/workflow-executor";
+import { useLocalModelPreview, type Preview } from "../local-model-preview";
+import { needsExecutorChoice } from "../../../state/data/workflow-executor";
 import { workflowSkillNameAndSource } from "../workflow-skill-reference";
 import { useTranslation } from "react-i18next";
 import { OverflowText } from "../../../components/overflow-text";
@@ -44,10 +40,8 @@ export function WorkflowNodeParameterSummary({
     i18n.resolvedLanguage === "en-US" ? ("en-US" as const) : ("zh-CN" as const);
   const labels = createWorkflowSummaryLabels(locale);
   const preview = useLocalModelPreview();
-  const estimate = useContext(AutomaticModelPreview);
   const parameters = configuredParameters(
     preview,
-    typeof estimate === "string" ? estimate : estimate?.label,
     data,
     t,
     catalog,
@@ -104,7 +98,6 @@ export function WorkflowNodeParameterSummary({
 /** Extracts only populated execution fields so cards summarize the saved configuration compactly. */
 function configuredParameters(
   preview: Preview,
-  automaticLabel: string | undefined,
   data: WorkflowNodeData,
   t: (key: string, options?: Record<string, unknown>) => string,
   catalog: React.ContextType<typeof SummaryCatalog>,
@@ -138,8 +131,8 @@ function configuredParameters(
     }
     return parameters;
   }
-  if (data.kind === "agent" && data.agentConfig != null) {
-    const config = normalizeWorkflowAgentConfig(data.agentConfig);
+  if (data.kind === "agent") {
+    const config = normalizeWorkflowAgentConfig(data.agentConfig ?? null);
     const enabledSkills = config.skills
       .filter((skill) => skill.enabled)
       .slice(0, 3)
@@ -170,8 +163,8 @@ function configuredParameters(
           {
             label:
               preview(config.executor)?.label ??
-              (followsRunner(config.executor)
-                ? (automaticLabel ?? t("settings.workflow.autoModelUnknown"))
+              (needsExecutorChoice(config.executor)
+                ? t("settings.workflow.chooseAgentModel")
                 : (catalog?.agentModels?.find(
                     (model) =>
                       model.agentCli === config.executor.agentCli &&

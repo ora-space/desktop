@@ -131,6 +131,17 @@ impl WorkflowDebugStore {
         &self,
         run_id: &str,
     ) -> Result<Vec<EffectiveScriptEntry>, DatabaseError> {
+        let graph = self.effective_graph_for_restart(run_id)?;
+        let mut entries = Vec::new();
+        collect_all_script_nodes(&graph, &mut entries);
+        Ok(entries)
+    }
+
+    /// The restart baseline retains top-level revisions but rebuilds containers.
+    pub fn effective_graph_for_restart(
+        &self,
+        run_id: &str,
+    ) -> Result<WorkflowGraph, DatabaseError> {
         self.pool.with_connection_mut(|connection| {
             let tx = connection.transaction()?;
             let (snapshot_id, raw_graph): (String, String) = tx.query_row(
@@ -145,10 +156,7 @@ impl WorkflowDebugStore {
             let ops = load_applied_ops(&tx, run_id, &snapshot_id, revision)?;
             let base_json = parse_and_normalize_graph(&raw_graph)?;
             // Full restart starts a new root: only top-level (container-less) overrides apply.
-            let top_level_graph = replay_in_memory(&base_json, &ops, None, None, None)?;
-            let mut entries = Vec::new();
-            collect_all_script_nodes(&top_level_graph, &mut entries);
-            Ok(entries)
+            replay_in_memory(&base_json, &ops, None, None, None)
         })
     }
 }

@@ -1,5 +1,5 @@
 import { StageBadge } from "../workflow-editor/workflow-stage-navigation";
-import { followsRunner } from "../../state/data/workflow-executor";
+import { needsExecutorChoice } from "../../state/data/workflow-executor";
 import { useEffect, useState } from "react";
 import { hashKey } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -584,8 +584,8 @@ function RunActInspectorPanel({
                 </summary>
                 <p className="mt-2 break-all">
                   {t("workflowRun.modelRequested")} ·{" "}
-                  {followsRunner(state.executorRoute.requested)
-                    ? t("settings.workflow.automaticModel")
+                  {needsExecutorChoice(state.executorRoute.requested)
+                    ? "—"
                     : state.executorRoute.requested.agentCli +
                       " · " +
                       state.executorRoute.requested.modelId}

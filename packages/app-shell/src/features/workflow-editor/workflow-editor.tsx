@@ -3,14 +3,14 @@ import { StageProvider } from "./workflow-stage-navigation";
 import { StageEditContext } from "./workflow-stage-context";
 import { readStages, copyStages, type StageLayout } from "./workflow-stages";
 import {
-  AutomaticModelPreview,
-  automaticModelPreview,
   LocalModelPreview,
   localModelPreview,
   noPreview,
 } from "./local-model-preview";
 import { useSettingsStore } from "../../state/stores/settings-store";
-import { automaticExecutor } from "../../state/data/workflow-executor";
+import { useAgentModelPreferenceStore } from "../../state/stores/agent-model-preference-store";
+import { NewAgentModelDialog } from "./new-agent-model";
+import { newAgentModel } from "./creation-model";
 import {
   localSkillNameForReference,
   localSkillReferenceName,
@@ -109,6 +109,7 @@ import {
   type WorkflowAnnotationNode,
   type WorkflowNodeData,
   type WorkflowNodeKind,
+  type WorkflowAgentConfig,
 } from "@ora/workflow-mock";
 import {
   normalizeWorkflowDocument,
@@ -458,6 +459,19 @@ function WorkflowEditorContent({
   const pluginSourceName = usePluginSourceName();
   const agentModelsCatalog = useWorkflowAgentModels();
   const preferredAgent = useSettingsStore((s) => s.settings.agentCli);
+  const remembered = useAgentModelPreferenceStore((s) =>
+    preferredAgent ? s.models[preferredAgent] : undefined,
+  );
+  const preferredModel = newAgentModel(
+    agentModelsCatalog,
+    preferredAgent,
+    remembered,
+  );
+  const [pendingCreation, setPendingCreation] = useState<{
+    workflowId: string;
+    kind: WorkflowNodeKind;
+    target: XYPosition | WorkflowContainerInsertion;
+  } | null>(null);
   const dryRunWorkspaces = useMemo(() => {
     const projectNames = new Map(
       (projectsQuery.data ?? []).map((project) => [project.id, project.name]),
@@ -543,7 +557,7 @@ function WorkflowEditorContent({
       mcps,
       defaultAgentConfig: {
         ...baseCapabilities.defaultAgentConfig,
-        executor: { ...automaticExecutor },
+        executor: { agentCli: "", modelId: "" },
         // Roles are optional; a new agent node starts with no role selected.
         roleId: "",
         mcps: [],
@@ -799,26 +813,8 @@ function WorkflowEditorContent({
   ) {
     const parsed = parseWorkflowGraphWithReport(draftQuery.data.draft.graph);
     const envelope = parsed.envelope;
-    // Persisted drafts may reference a model that is no longer available. Keep the
-    // selected CLI stable and only substitute a discovered model for that same CLI.
-    // Agent nodes without a contract (legacy prompt/model graphs folded into Agent
-    // on parse) get the default executor so the inspector stays editable.
-    const nodes = normalizeWorkflowNodeAgentConfigs(
-      envelope.nodes.map((node) => {
-        // A graph is JSON, so an Agent node can carry an explicit `null` config; like a
-        // missing contract it gets the default executor so the inspector stays editable.
-        if (node.data.kind !== "agent" || node.data.agentConfig != null) {
-          return node;
-        }
-        return {
-          ...node,
-          data: {
-            ...node.data,
-            agentConfig: capabilities.defaultAgentConfig,
-          },
-        };
-      }),
-    );
+    // Missing executors stay absent until the user edits the node.
+    const nodes = normalizeWorkflowNodeAgentConfigs(envelope.nodes);
     const hydratedWorkflow: DemoWorkflow = {
       id: draftQuery.data.workflow.id,
       name: draftQuery.data.workflow.name,
@@ -2079,7 +2075,9 @@ function WorkflowEditorContent({
         return;
       }
       const definition = normalizeWorkflowDocument({
-        id: imported.id,
+        // Portable files may lack a database ID. This document ID is only
+        // used for validation; createWorkflow assigns the persisted identity.
+        id: imported.id.trim() ? imported.id : crypto.randomUUID(),
         name: choices.name,
         description: imported.description,
         updatedAt: imported.updatedAt,
@@ -2344,8 +2342,38 @@ function WorkflowEditorContent({
     }
   }
 
-  /** Adds a catalog node at a canvas-provided position and selects it for immediate editing. */
-  function addNode(kind: WorkflowNodeKind, position: XYPosition): void {
+  function requestCreation(
+    kind: WorkflowNodeKind,
+    target: XYPosition | WorkflowContainerInsertion,
+    choice = preferredModel,
+  ) {
+    if (
+      !workflow ||
+      workflow.id !== resolvedWorkflowId ||
+      previewedVersion ||
+      draftRewriting
+    )
+      return;
+    let config = capabilities.defaultAgentConfig;
+    if (!capabilitiesOverride && (kind === "agent" || kind === "loop")) {
+      if (!choice) {
+        setPendingCreation({ workflowId: workflow.id, kind, target });
+        return;
+      }
+      config = {
+        ...config,
+        executor: { agentCli: choice.agentCli, modelId: choice.modelId },
+      };
+    }
+    if ("type" in target) insertContainerNode(kind, target, config);
+    else addNode(kind, target, config);
+  }
+
+  function addNode(
+    kind: WorkflowNodeKind,
+    position: XYPosition,
+    config: WorkflowAgentConfig,
+  ): void {
     const nodeType = capabilities.nodeTypes.find(
       (candidate) => candidate.kind === kind,
     );
@@ -2364,7 +2392,7 @@ function WorkflowEditorContent({
         sequence,
         position,
         locale,
-        agentConfig: capabilities.defaultAgentConfig,
+        agentConfig: config,
       });
       const loop = group.nodes[0]!;
       updateWorkflow(
@@ -2403,8 +2431,7 @@ function WorkflowEditorContent({
       sequence,
       position,
       locale,
-      agentConfig:
-        kind === "agent" ? capabilities.defaultAgentConfig : undefined,
+      agentConfig: kind === "agent" ? config : undefined,
     });
     updateWorkflow(
       (current) => ({
@@ -2436,9 +2463,10 @@ function WorkflowEditorContent({
   function insertContainerNode(
     kind: WorkflowNodeKind,
     insertion: WorkflowContainerInsertion,
+    config: WorkflowAgentConfig,
   ): void {
     if (insertion.type === "canvas-edge") {
-      insertCanvasNodeOnEdge(kind, insertion.edgeId);
+      insertCanvasNodeOnEdge(kind, insertion.edgeId, config);
       return;
     }
     const currentWorkflow = workflowRef.current ?? workflow;
@@ -2462,8 +2490,7 @@ function WorkflowEditorContent({
         sequence,
         position: { x: 0, y: 0 },
         locale,
-        agentConfig:
-          kind === "agent" ? capabilities.defaultAgentConfig : undefined,
+        agentConfig: kind === "agent" ? config : undefined,
       }),
       selected: true,
     };
@@ -2499,6 +2526,7 @@ function WorkflowEditorContent({
   function insertCanvasNodeOnEdge(
     kind: WorkflowNodeKind,
     edgeId: string,
+    config: WorkflowAgentConfig,
   ): void {
     const nodeType = capabilities.nodeTypes.find(
       (candidate) => candidate.kind === kind,
@@ -2520,7 +2548,7 @@ function WorkflowEditorContent({
         sequence,
         position: { x: 0, y: 0 },
         locale,
-        agentConfig: capabilities.defaultAgentConfig,
+        agentConfig: config,
       });
       const loop = group.nodes[0]!;
       updateWorkflow(
@@ -2560,8 +2588,7 @@ function WorkflowEditorContent({
         sequence,
         position: { x: 0, y: 0 },
         locale,
-        agentConfig:
-          kind === "agent" ? capabilities.defaultAgentConfig : undefined,
+        agentConfig: kind === "agent" ? config : undefined,
       }),
       selected: true,
     };
@@ -3363,6 +3390,15 @@ function WorkflowEditorContent({
     };
   }, []);
 
+  if (
+    pendingCreation &&
+    (pendingCreation.workflowId !== resolvedWorkflowId ||
+      draftRewriting ||
+      previewedVersion ||
+      !workflow)
+  ) {
+    setPendingCreation(null);
+  }
   const editor = (
     <main
       id="main-content"
@@ -3582,8 +3618,8 @@ function WorkflowEditorContent({
                     onViewportEdit={markWorkflowDirty}
                     onNodesChange={changeNodes}
                     onEdgesChange={changeEdges}
-                    onAddNode={addNode}
-                    onInsertContainerNode={insertContainerNode}
+                    onAddNode={requestCreation}
+                    onInsertContainerNode={requestCreation}
                     onToggleIterationCollapsed={toggleIterationCollapsed}
                     onAddAnnotation={addAnnotation}
                     onUpdateAnnotation={updateAnnotation}
@@ -4005,38 +4041,40 @@ function WorkflowEditorContent({
             onExport={(fileName) => void exportWorkflow(fileName)}
           />
         )}
+      {pendingCreation && pendingCreation.workflowId === resolvedWorkflowId && (
+        <NewAgentModelDialog
+          catalog={agentModelsCatalog}
+          preferred={preferredModel}
+          finish={(model) => {
+            setPendingCreation(null);
+            if (model)
+              requestCreation(
+                pendingCreation.kind,
+                pendingCreation.target,
+                model,
+              );
+          }}
+        />
+      )}
     </main>
   );
+  // File imports and installed packages share the same explicit preferences.
+  const preview = capabilitiesOverride
+    ? noPreview
+    : localModelPreview(
+        {
+          ...agentModelsCatalog,
+          isLoading: agentModelsCatalog.isLoading || pluginsQuery.isPending,
+          previewBlocked:
+            agentModelsCatalog.previewBlocked || pluginsQuery.isLoadingError,
+        },
+        preferredAgent,
+      );
   return (
-    <LocalModelPreview.Provider
-      value={
-        capabilitiesOverride === undefined
-          ? localModelPreview(agentModelsCatalog, preferredAgent)
-          : noPreview
-      }
-    >
-      <AutomaticModelPreview.Provider
-        value={
-          capabilitiesOverride === undefined
-            ? automaticModelPreview(
-                {
-                  ...agentModelsCatalog,
-                  isLoading:
-                    agentModelsCatalog.isLoading || pluginsQuery.isPending,
-                  previewBlocked:
-                    agentModelsCatalog.previewBlocked ||
-                    pluginsQuery.isLoadingError,
-                },
-                preferredAgent,
-                t,
-              )
-            : undefined
-        }
-      >
-        <SummaryCatalog.Provider value={capabilities}>
-          {editor}
-        </SummaryCatalog.Provider>
-      </AutomaticModelPreview.Provider>
+    <LocalModelPreview.Provider value={preview}>
+      <SummaryCatalog.Provider value={capabilities}>
+        {editor}
+      </SummaryCatalog.Provider>
     </LocalModelPreview.Provider>
   );
 }

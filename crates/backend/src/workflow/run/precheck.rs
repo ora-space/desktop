@@ -111,6 +111,21 @@ pub(super) fn ensure_dependencies_available(
         return Ok(());
     }
     let graph = WorkflowGraph::parse(&context.graph_json).map_err(ApplicationError::from)?;
+    let restart_graph;
+    let dispatch_graph = if operation == StartOperation::Restart {
+        restart_graph = ora_db::workflow_debug::WorkflowDebugStore::new(dependencies.pool.clone())
+            .effective_graph_for_restart(run_id.as_ref())
+            .map_err(BackendError::from_debug_store)?;
+        &restart_graph
+    } else {
+        &graph
+    };
+    validate_executors(
+        dispatch_graph
+            .execution_scopes()
+            .into_iter()
+            .flat_map(WorkflowGraph::nodes),
+    )?;
     let mut payload = match context.run.payload.as_deref() {
         Some(raw) => {
             let payload: WorkflowRunPayload = serde_json::from_str(raw).map_err(|error| {
@@ -326,6 +341,7 @@ impl DependencySources<'_> {
         nodes: &[&WorkflowGraphNode],
         frozen_receipt: Option<&WorkflowSkillReceipt>,
     ) -> Result<WorkflowSkillReceipt, BackendError> {
+        validate_executors(nodes.iter().copied())?;
         let receipt =
             SkillRoleWorkspaceInitializer::new(self.skills_root.to_path_buf(), self.pool.clone())
                 .resolve_nodes(nodes, frozen_receipt)
@@ -334,6 +350,32 @@ impl DependencySources<'_> {
             .map_err(ApplicationError::from_start_prerequisites_error)?;
         Ok(receipt)
     }
+}
+
+/// Validate only the dispatch scope. Never require the author's plugins locally.
+pub(super) fn validate_executors<'a>(
+    nodes: impl Iterator<Item = &'a WorkflowGraphNode>,
+) -> Result<(), BackendError> {
+    let missing: Vec<_> = nodes
+        .filter(|node| node.node_type == NodeType::Agent)
+        .filter(|node| {
+            !node
+                .agent_config
+                .as_ref()
+                .is_some_and(|c| c.executor.is_explicit())
+        })
+        .map(super::prerequisites::node_display_name)
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(BackendError::new(
+        crate::error::ErrorClassification::InvalidRequest,
+        ora_contracts::PublicError::WorkflowExecutorRequired(
+            ora_contracts::WorkflowExecutorRequiredParams { nodes: missing },
+        ),
+        "workflow nodes require an explicit Agent and model",
+    ))
 }
 
 /// Rejects every enabled MCP binding whose plugin is no longer installed.

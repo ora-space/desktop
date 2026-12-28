@@ -35,7 +35,7 @@ fn startup_admission_obeys_provider_and_run_policy() -> Result<(), TestError> {
             fs::write(first.join(marker), "")?;
             let mut config = json!({"executor":{"agentCli":agent,"modelId":MODEL},"prompt":"check","retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0}});
             if agent == CODE {
-                config["executor"] = json!({"agentCli":"@auto","modelId":"@auto"});
+                config["executor"] = json!({"agentCli":"foreign/missing","modelId":MODEL});
             }
             if marker == "disable_load" {
                 install_mcp_plugin(home, "first")?;
@@ -88,6 +88,62 @@ fn an_admitted_fallback_failure_stops_without_a_retry() -> Result<(), TestError>
         );
         assert_eq!(prompted_sessions(&first), Vec::<String>::new());
         assert_eq!(prompted_sessions(&published.package_root).len(), 1);
+        Ok(())
+    })
+}
+
+/// Report every broken node before sending to a valid predecessor.
+#[test]
+fn mixed_nested_executor_repair() -> Result<(), TestError> {
+    run_case(async {
+        let valid = json!({"executor":{"agentCli":agent_ref(),"modelId":MODEL},"prompt":"check"});
+        let mut graph = json!({
+            "schemaVersion": 2,
+            "nodes": [
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"ready","data":{"kind":"agent","agentConfig":valid}},
+                {"id":"missing","data":{"kind":"agent","title":"review, then publish","agentConfig":null}},
+                {"id":"loop","data":{"kind":"loop","loopConfig":{
+                    "maxIterations":1,"variables":[],"until":{"logic":"and","conditions":[]},
+                    "outputs":[{"name":"result","variableSelector":["legacy","output"]}]
+                }}},
+                {"id":"entry","data":{"kind":"start","containerId":"loop"}},
+                {"id":"legacy","data":{"kind":"agent","containerId":"loop","agentConfig":{
+                    "executor":{"agentCli":"@auto","modelId":"@auto"},"prompt":"check"
+                }}},
+                {"id":"exit","data":{"kind":"loopExit","containerId":"loop"}},
+                {"id":"output","data":{"kind":"output"}}
+            ],
+            "edges":[
+                {"source":"start","target":"ready"},{"source":"ready","target":"missing"},
+                {"source":"missing","target":"loop"},{"source":"loop","target":"output"},
+                {"source":"entry","target":"legacy"},{"source":"legacy","target":"exit"}
+            ]
+        });
+        let setup = DesktopTestSetup::new()?;
+        let published = Published::new(&setup, graph.to_string())?;
+        let Err(error) = published.start_run(None) else {
+            return Err("invalid mixed graph was dispatched".into());
+        };
+        let error = error
+            .downcast_ref::<ora_backend::BackendError>()
+            .ok_or("backend error")?;
+        let ora_contracts::PublicError::WorkflowExecutorRequired(params) = error.public_error()
+        else {
+            return Err(format!("unexpected error: {error:?}").into());
+        };
+        let mut nodes = params.nodes.clone();
+        nodes.sort_unstable();
+        assert_eq!(nodes, ["legacy", "review, then publish"]);
+        assert!(prompted_sessions(&published.package_root).is_empty());
+
+        graph["nodes"][2]["data"]["agentConfig"] = valid.clone();
+        graph["nodes"][5]["data"]["agentConfig"] = valid;
+        let repaired = DesktopTestSetup::new()?;
+        let fixed = Published::new(&repaired, graph.to_string())?;
+        let run = fixed.start_run(None)?;
+        fixed.settle(&run, Succeeded).await?;
+        assert_eq!(prompted_sessions(&fixed.package_root).len(), 3);
         Ok(())
     })
 }

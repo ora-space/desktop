@@ -176,6 +176,14 @@ impl WorkflowDebugCoordinator {
             let candidate = store
                 .effective_claim_dependencies(&request)
                 .map_err(store_error)?;
+            super::precheck::validate_executors(
+                candidate
+                    .graph
+                    .execution_scopes()
+                    .into_iter()
+                    .flat_map(WorkflowGraph::nodes)
+                    .filter(|node| candidate.node_ids.contains(&node.id)),
+            )?;
             check_scripts(&candidate.graph)?;
             let mut resolved = ora_application::WorkflowSkillReceipt::default();
             if let Some(initializer) = &self.skill_initializer {

@@ -3,7 +3,6 @@ use super::*;
 use ora_contracts::{AgentRuntimeStatus, AgentStatus, PublicError};
 
 const CODE_AGENT: &str = "official/ora-space.codeagent";
-pub(super) const AUTO: &str = "@auto";
 
 /// An explicit choice gets first refusal. Defaults are distinct attempts only if needed.
 fn candidates(
@@ -23,7 +22,7 @@ fn candidates(
     agents.sort();
     agents.sort_by_key(|agent| (agent != CODE_AGENT, Some(agent.as_str()) != preferred));
     // An empty catalog must not synthesize a startup attempt for an absent provider.
-    if requested != AUTO && agents.iter().any(|agent| agent == requested) {
+    if agents.iter().any(|agent| agent == requested) {
         agents.insert(0, requested.to_owned());
     }
     agents
@@ -65,7 +64,7 @@ impl Route {
             .push(serde_json::json!({"agent":agent, "reason":reason}));
     }
 
-    /// Normal automatic selection is silent, including when CodeAgent is not installed.
+    /// Report when the original selection or a candidate was excluded.
     pub(super) fn used_fallback(&self) -> bool {
         !self.skipped.is_empty()
     }
@@ -99,7 +98,7 @@ pub(super) fn retry_binding(
             if row.session_id.is_some() {
                 let previous = ora_application::AgentExecutor::from_attempt(row.payload.as_deref())
                     .unwrap_or_else(|| config.executor.clone());
-                if previous.agent_cli == AUTO
+                if !previous.is_explicit()
                     || pinned.as_ref().is_some_and(|prior| prior != &previous)
                 {
                     return Err(NodeExecutionError::SessionBindingRejected);
@@ -134,7 +133,7 @@ pub(super) async fn start_routed_session(
         agent_ref: requested.clone(),
         model_id: model.clone(),
     };
-    if model.trim().is_empty() || ((requested == AUTO) != (model == AUTO)) {
+    if !preference.is_explicit() {
         return Err(missing());
     }
     let mut agents = candidates(
@@ -145,14 +144,9 @@ pub(super) async fn start_routed_session(
     if pinned.is_some() {
         agents = vec![requested.clone()];
     } else if preference.only_agent == Some(true) || payload.allow_agent_switch == Some(false) {
-        let fixed = if requested == AUTO {
-            preferred
-        } else {
-            Some(requested.as_str())
-        };
-        agents.retain(|agent| Some(agent.as_str()) == fixed);
+        agents.retain(|agent| agent == &requested);
     }
-    if requested != AUTO && !agents.contains(&requested) {
+    if !agents.contains(&requested) {
         route.skip(&requested, "notReady");
     }
     let mut agents = agents.into_iter().enumerate().peekable();
@@ -337,7 +331,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            candidates(statuses, Some("personal"), AUTO),
+            candidates(statuses, Some("personal"), "foreign/missing"),
             ["official/ora-space.codeagent", "personal"]
         );
     }
@@ -352,7 +346,7 @@ mod tests {
         assert!(candidates(vec![failing("official/other")], None, "official/other").is_empty());
         // Managed startup errors must still reach the policy check.
         assert_eq!(
-            candidates(vec![failing(CODE_AGENT)], None, AUTO),
+            candidates(vec![failing(CODE_AGENT)], None, "foreign/missing"),
             [CODE_AGENT]
         );
     }
@@ -380,13 +374,12 @@ mod tests {
             candidates(statuses.clone(), Some("b"), "disabled"),
             ["disabled", CODE_AGENT, "b", "a", "disabled"]
         );
-        for choice in [AUTO, "dead", "missing"] {
+        for choice in ["dead", "missing"] {
             assert_eq!(
                 candidates(statuses.clone(), Some("b"), choice),
                 vec![CODE_AGENT, "b", "a"]
             );
         }
         assert!(candidates(Vec::new(), None, "unknown").is_empty());
-        assert!(candidates(Vec::new(), None, AUTO).is_empty());
     }
 }

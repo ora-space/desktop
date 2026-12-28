@@ -13,12 +13,16 @@ import { useWorkspaces } from "./use-workspaces";
 
 /** Per-agent discovery state so the inspector can show a spinner or retry per row. */
 export interface WorkflowAgentCliStatus {
+  isFetching?: boolean;
+  isRefetchError?: boolean;
+  defaultId?: string;
   isLoading: boolean;
   isError: boolean;
 }
 
 /** Discovered agent × model pairs for workflow node configuration. */
 export interface WorkflowAgentModelsCatalog {
+  missingWorkspace?: boolean;
   /** The agents this installation can offer, in the order the picker lists them. */
   previewBlocked?: boolean;
   defaultIds?: ReadonlyMap<string, string>;
@@ -61,6 +65,17 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
     selection.projectId === null &&
     selection.taskId === null;
 
+  // A supervisor retries a missing CLI in the background. Keep its picker row
+  // visible during startup, but wait for Ready before asking for models.
+  const ready = useMemo(
+    () =>
+      new Set(
+        runtime.data
+          ?.filter((s) => s.status === "ready")
+          .map((s) => s.agentRef),
+      ),
+    [runtime.data],
+  );
   const modelQueries = useQueries({
     queries: agents.map((agent) => ({
       queryKey: agentRuntimeKeys.agentDiscovery(
@@ -68,7 +83,7 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
         workspaceId,
         "models",
       ),
-      enabled: workspaceId !== null,
+      enabled: workspaceId !== null && ready.has(agent.agentRef),
       // A discovery made for a chat answers this too, so opening the editor right after one does
       // not start the agent again. The reverse never holds.
       initialData: () =>
@@ -91,6 +106,7 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
     // installed while Ora runs is discovered here too without a second list to sync.
     const models: WorkflowAgentModel[] = [];
     for (const [index, agent] of agents.entries()) {
+      if (!ready.has(agent.agentRef)) continue;
       const discovered = modelQueries[index]?.data?.models ?? [];
       for (const model of discovered) {
         models.push({
@@ -101,7 +117,7 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
       }
     }
     return models;
-  }, [agents, modelQueries]);
+  }, [agents, modelQueries, ready]);
 
   const modelsByCli = useMemo(() => {
     const byCli = new Map<string, WorkflowAgentModel[]>();
@@ -124,13 +140,21 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
           return [
             agent.agentRef,
             {
-              isLoading: query?.isPending === true,
-              isError: query?.isError === true,
+              isLoading:
+                !runtime.isError &&
+                workspaceId !== null &&
+                (!ready.has(agent.agentRef) || query?.isPending === true),
+              isFetching: query?.isFetching === true,
+              defaultId: query?.data?.models.find(
+                (m) => m.default && m.id.trim(),
+              )?.id,
+              isRefetchError: query?.isRefetchError === true,
+              isError: runtime.isError || query?.isLoadingError === true,
             },
           ];
         }),
       ),
-    [agents, modelQueries],
+    [agents, modelQueries, workspaceId, ready, runtime.isError],
   );
 
   const isLoading =
@@ -139,23 +163,20 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
     (selection.taskId === null &&
       selection.projectId !== null &&
       workspacesQuery.isPending) ||
-    (workspaceId !== null &&
-      // Keep the last complete selection visible during a background refetch.
-      modelQueries.some((query) => query.isPending));
+    (workspaceId !== null && modelQueries.some((query) => query.isLoading));
   const isError =
     workspaceId !== null &&
     !isLoading &&
-    modelQueries.every((query) => query.isError) &&
+    (runtime.isError || modelQueries.every((query) => query.isError)) &&
     agentModels.length === 0;
 
   const defaultIds = new Map<string, string>();
-  for (const [i, agent] of agents.entries()) {
-    const preferred = modelQueries[i]?.data?.models.find(
-      (m) => m.default && m.id.trim(),
-    );
-    if (preferred) defaultIds.set(agent.agentRef, preferred.id);
+  for (const agent of agents) {
+    const id = cliStatus[agent.agentRef]?.defaultId;
+    if (id) defaultIds.set(agent.agentRef, id);
   }
   return {
+    missingWorkspace: workspaceId === null && !isLoading,
     previewBlocked:
       workspaceId === null ||
       !runtime.data ||
@@ -176,8 +197,13 @@ export function useWorkflowAgentModels(): WorkflowAgentModelsCatalog {
       void projectsQuery.refetch();
       void tasksQuery.refetch();
       void workspacesQuery.refetch();
-      for (const query of modelQueries) {
-        void query.refetch();
+      if (runtime.isError) {
+        void runtime.refetch();
+        return;
+      }
+      if (workspaceId === null) return;
+      for (const [index, agent] of agents.entries()) {
+        if (ready.has(agent.agentRef)) void modelQueries[index]?.refetch();
       }
     },
   };

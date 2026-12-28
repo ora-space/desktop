@@ -19,6 +19,7 @@ import {
 import { appI18n } from "../../i18n/i18n-instance";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { LocalModelPreview } from "./local-model-preview";
+import { AgentExecutionFields } from "./workflow-agent-execution-fields";
 import { WorkflowInspector } from "./workflow-inspector";
 import { AGENT_REF } from "../../test/agent-identity";
 
@@ -127,6 +128,86 @@ function renderNarrowInspector(): HTMLElement {
 }
 
 describe("WorkflowInspector layout", () => {
+  it("prefers the declared default when changing an explicit Agent without a shared model", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const agentCli = "local/other";
+    const updates: unknown[] = [];
+    render(
+      <AppI18nProvider>
+        <AgentExecutionFields
+          allowAgentRestriction
+          config={{
+            executor: { agentCli: "local/original", modelId: "old" },
+            prompt: "review",
+          }}
+          capabilities={{
+            agentModels: ["first", "preferred"].map((modelId) => ({
+              agentCli,
+              modelId,
+              label: "Other · " + modelId,
+            })),
+          }}
+          agents={[{ agentRef: agentCli, label: "Other", logo: null }]}
+          cliStatus={{
+            [agentCli]: {
+              isLoading: false,
+              isError: false,
+              defaultId: "preferred",
+            },
+          }}
+          variableCatalog={[]}
+          onChange={(patch) => {
+            if (patch.executor) updates.push(patch.executor);
+          }}
+        />
+      </AppI18nProvider>,
+    );
+    await user.click(screen.getByLabelText("Agent 模型"));
+    await user.click(await screen.findByRole("option", { name: "Other" }));
+    expect(updates).toEqual([{ agentCli, modelId: "preferred" }]);
+  });
+  it.each(["", "@auto"])(
+    "only saves a repaired executor after choosing a model (%s)",
+    async (modelId) => {
+      await appI18n.changeLanguage("zh-CN");
+      const updates: unknown[] = [];
+      const user = userEvent.setup();
+      const agentCli = "local/other";
+      const agentModels = ["first", "second"].map((id) => ({
+        agentCli,
+        modelId: id,
+        label: "Other · " + id,
+      }));
+      render(
+        <AppI18nProvider>
+          <AgentExecutionFields
+            allowAgentRestriction
+            config={{
+              executor: { agentCli: "local/original", modelId },
+              prompt: "",
+            }}
+            capabilities={{ agentModels }}
+            agents={[{ agentRef: agentCli, label: "Other", logo: null }]}
+            variableCatalog={[]}
+            onChange={(patch) => {
+              if (patch.executor) updates.push(patch);
+            }}
+          />
+        </AppI18nProvider>,
+      );
+      const browse = async () => {
+        await user.click(screen.getByLabelText("Agent 模型"));
+        await user.click(await screen.findByRole("option", { name: "Other" }));
+      };
+      await browse();
+      await user.keyboard("{Escape}");
+      expect(updates).toEqual([]);
+      await browse();
+      await user.click(await screen.findByRole("option", { name: "second" }));
+      expect(updates).toEqual([{ executor: { agentCli, modelId: "second" } }]);
+    },
+  );
   it("keeps the original executor when restricting an agent with a local preview", async () => {
     await appI18n.changeLanguage("zh-CN");
     const node = createAgentNode();
@@ -158,7 +239,7 @@ describe("WorkflowInspector layout", () => {
     });
   });
 
-  it("allows returning to the runner default even when no models are discoverable", async () => {
+  it("never offers an automatic executor for an empty catalog", async () => {
     await appI18n.changeLanguage("zh-CN");
     const user = userEvent.setup();
     const updates: unknown[] = [];
@@ -179,12 +260,8 @@ describe("WorkflowInspector layout", () => {
       data: { agentConfig: { executor: { onlyAgent: true } } },
     });
     await user.click(screen.getByLabelText("Agent 模型"));
-    await user.click(await screen.findByText("自动选择模型"));
-    expect(updates.at(-1)).toMatchObject({
-      data: {
-        agentConfig: { executor: { agentCli: "@auto", modelId: "@auto" } },
-      },
-    });
+    expect(screen.queryByRole("option", { name: /自动/ })).toBeNull();
+    expect(JSON.stringify(updates)).not.toContain("@auto");
   });
 
   it("keeps picker chevrons and skill controls inside a narrow clipped rail", async () => {

@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  automaticModelPreview,
-  localModelPreview,
-} from "./local-model-preview";
-import { automaticExecutor } from "../../state/data/workflow-executor";
+import { localModelPreview } from "./local-model-preview";
 import type { WorkflowAgentModelsCatalog } from "../../state/hooks/use-workflow-agent-models";
 
 const code = "official/ora-space.codeagent";
@@ -31,43 +27,6 @@ function catalog(...ids: string[]): WorkflowAgentModelsCatalog {
     refetch: () => {},
   };
 }
-describe("automatic model display", () => {
-  const label = (local: WorkflowAgentModelsCatalog) => {
-    const match = automaticModelPreview(local, "personal", (key) => key);
-    return typeof match === "string" ? match : match.label;
-  };
-
-  it("refreshes the estimate without changing the automatic binding", () => {
-    const local = catalog("a", "personal", code);
-    expect(label(local)).toBe(code + " · preferred");
-    local.modelsByCli.get(code)?.splice(0);
-    expect(label(local)).toBe("personal · preferred");
-    local.defaultIds = new Map([["personal", "first"]]);
-    expect(label(local)).toBe("personal · first");
-    expect(label(catalog("a"))).toBe("a · preferred");
-    expect(automaticExecutor).toEqual({ agentCli: "@auto", modelId: "@auto" });
-  });
-
-  it("distinguishes pending, uncertain and empty catalogs", () => {
-    const local = catalog(code, "personal");
-    expect(label({ ...local, isLoading: true })).toBe(
-      "settings.workflow.autoModelLoading",
-    );
-    expect(label({ ...local, previewBlocked: true })).toBe(
-      "settings.workflow.autoModelUnknown",
-    );
-    expect(label({ ...catalog(), isError: true })).toBe(
-      "settings.workflow.autoModelEmpty",
-    );
-    local.cliStatus = {
-      ...local.cliStatus,
-      [code]: { isError: true, isLoading: false },
-    };
-    expect(label(local)).toBe("settings.workflow.autoModelUnknown");
-    expect(label(catalog())).toBe("settings.workflow.autoModelEmpty");
-  });
-});
-
 describe("marketplace workflow local preview", () => {
   it("keeps priority stable across removal, empty catalogs, default changes and registration order", () => {
     const ids = [code, "personal", "a", "z"];
@@ -109,8 +68,10 @@ describe("marketplace workflow local preview", () => {
       ?.push({ ...request, label: "Original" });
     expect(resolve(request)).toBeUndefined();
     expect(resolve({ ...request, agentCli: " other/author " })).toBeUndefined();
-    expect(resolve(automaticExecutor)).toBeUndefined();
-    expect(resolve({ ...request, modelId: "   " })).toBeUndefined();
+    for (const id of ["", "  ", "@auto"]) {
+      expect(resolve({ ...request, agentCli: id })).toBeUndefined();
+      expect(resolve({ ...request, modelId: id })).toBeUndefined();
+    }
   });
   it("does not confuse a matching label or a different plugin namespace with an installed preference", () => {
     const local = catalog("community/ora-space.codeagent", "personal", code);

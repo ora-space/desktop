@@ -221,7 +221,7 @@ pub(crate) fn claim_node_for_completion(
 
 /// Loads the effective graph for an attempt, preferring an applied debug revision over the
 /// frozen run snapshot graph.
-fn effective_graph_for_attempt(
+pub(in crate::workflow::run) fn effective_graph_for_attempt(
     repository: &SqliteWorkflowRunEngineRepository,
     run_id: &WorkflowRunId,
     attempt: &WorkflowNodeRunId,

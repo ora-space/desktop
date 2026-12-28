@@ -1,12 +1,6 @@
-import {
-  AutomaticModelPreview,
-  useLocalModelPreview,
-} from "./local-model-preview";
-import {
-  automaticExecutor,
-  followsRunner,
-} from "../../state/data/workflow-executor";
-import { useContext, useState } from "react";
+import { useLocalModelPreview } from "./local-model-preview";
+import { needsExecutorChoice } from "../../state/data/workflow-executor";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   IconRobot,
@@ -57,7 +51,7 @@ function workflowModelDisplayName(
 }
 
 export function AgentExecutionFields({
-  allowAutomatic = false,
+  allowAgentRestriction = false,
   showValidation,
   config,
   capabilities,
@@ -70,7 +64,7 @@ export function AgentExecutionFields({
   variableCatalog,
   onChange,
 }: {
-  allowAutomatic?: boolean;
+  allowAgentRestriction?: boolean;
   showValidation?: boolean;
   config: Pick<WorkflowAgentConfig, "executor" | "prompt">;
   capabilities: Pick<WorkflowCapabilities, "agentModels">;
@@ -89,17 +83,14 @@ export function AgentExecutionFields({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const offeredAgents = agents ?? [];
   const preview = useLocalModelPreview()(config.executor);
-  const automatic = followsRunner(config.executor);
-  const estimate = useContext(AutomaticModelPreview);
-  const matched =
-    automatic && typeof estimate === "object" ? estimate : preview;
-  // Preview the same candidate as the canvas, but edit the configured Agent
-  // whenever it is installed, even if its catalog is empty.
+  const [browsing, setBrowsing] = useState<string | null>(null);
+  const needsChoice = needsExecutorChoice(config.executor);
   const currentAgentCli =
-    !automatic &&
-    offeredAgents.some((agent) => agent.agentRef === config.executor.agentCli)
-      ? config.executor.agentCli
-      : (matched?.agentCli ?? config.executor.agentCli);
+    needsChoice && browsing
+      ? browsing
+      : offeredAgents.some((a) => a.agentRef === config.executor.agentCli)
+        ? config.executor.agentCli
+        : (preview?.agentCli ?? config.executor.agentCli);
   const configuredModel = capabilities.agentModels.find(
     (model) =>
       model.agentCli === config.executor.agentCli &&
@@ -121,38 +112,43 @@ export function AgentExecutionFields({
   const selectedCliLoading =
     modelsLoading || selectedCliStatus?.isLoading === true;
   const selectedModelName =
-    matched?.label ??
-    (automatic
-      ? typeof estimate === "string"
-        ? estimate
-        : t("settings.workflow.autoModelUnknown")
+    preview?.label ??
+    (needsChoice
+      ? t("settings.workflow.chooseAgentModel")
       : selectedModel.label);
   /**
    * Switches the node onto another agent. Keeps the current model id when that
-   * agent offers it; otherwise falls back to the first discovered model so the
+   * agent offers it; otherwise prefer the declared default before the first model so the
    * executor pair stays catalog-backed. An agent with no discovered models keeps
    * the current id rather than inventing one — the model group then shows the
    * empty state and the pick stays visible (never reverted).
    */
   function selectAgentCli(agentCli: string): void {
-    if (agentCli === currentAgentCli && !automatic) {
+    if (agentCli === currentAgentCli) {
+      return;
+    }
+    if (needsChoice) {
+      setBrowsing(agentCli);
       return;
     }
     const models =
       modelsByCli?.get(agentCli) ??
       capabilities.agentModels.filter((model) => model.agentCli === agentCli);
     const kept = models.find(
-      (model) =>
-        model.modelId ===
-        (automatic && agentCli === currentAgentCli
-          ? matched?.modelId
-          : config.executor.modelId),
+      (model) => model.modelId === config.executor.modelId,
+    );
+    const preferred = models.find(
+      (model) => model.modelId === cliStatus?.[agentCli]?.defaultId,
     );
     onChange({
       executor: {
         ...config.executor,
         agentCli,
-        modelId: kept?.modelId ?? models[0]?.modelId ?? config.executor.modelId,
+        modelId:
+          kept?.modelId ??
+          preferred?.modelId ??
+          models[0]?.modelId ??
+          config.executor.modelId,
       },
     });
   }
@@ -163,7 +159,13 @@ export function AgentExecutionFields({
         label={t("settings.workflow.field.agentModel")}
         htmlFor="workflow-agent-model"
       >
-        <Popover open={modelPickerOpen} onOpenChange={setModelPickerOpen}>
+        <Popover
+          open={modelPickerOpen}
+          onOpenChange={(open) => {
+            setModelPickerOpen(open);
+            if (!open) setBrowsing(null);
+          }}
+        >
           <PopoverTrigger
             render={
               <Button
@@ -173,8 +175,8 @@ export function AgentExecutionFields({
                 variant="outline"
                 className="h-auto min-h-9 w-full min-w-0 shrink justify-between overflow-hidden px-3 py-2 font-normal"
                 disabled={
-                  !allowAutomatic &&
-                  (automatic ||
+                  !allowAgentRestriction &&
+                  (needsChoice ||
                     (capabilities.agentModels.length === 0 &&
                       !selectedCliLoading))
                 }
@@ -189,13 +191,13 @@ export function AgentExecutionFields({
                     offeredAgents.find(
                       (agent) =>
                         agent.agentRef ===
-                        (matched?.agentCli ?? currentAgentCli),
+                        (preview?.agentCli ?? currentAgentCli),
                     )?.logo
                   }
                   fallback={IconRobot}
                   className="size-3.5 shrink-0 object-contain"
                 />
-                <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
+                <span className="min-w-0 whitespace-normal break-words">
                   {selectedModelName}
                 </span>
               </span>
@@ -240,22 +242,7 @@ export function AgentExecutionFields({
                     )}
                   </div>
                 </CommandEmpty>
-                {allowAutomatic && (
-                  <CommandGroup>
-                    <CommandItem
-                      value={t("settings.workflow.autoModelOption")}
-                      className="text-xs"
-                      onSelect={() => {
-                        if (!automatic)
-                          onChange({ executor: { ...automaticExecutor } });
-                        setModelPickerOpen(false);
-                      }}
-                    >
-                      {t("settings.workflow.autoModelOption")}
-                      {automatic && <IconCheck className="ml-auto size-4" />}
-                    </CommandItem>
-                  </CommandGroup>
-                )}
+
                 <CommandGroup
                   heading={t("chat.modelSelector.agent")}
                   className="**:[[cmdk-group-heading]]:font-normal"
@@ -267,7 +254,7 @@ export function AgentExecutionFields({
                       <CommandItem
                         key={agent.agentRef}
                         disabled={
-                          automatic &&
+                          needsChoice &&
                           !capabilities.agentModels.some(
                             (model) => model.agentCli === agent.agentRef,
                           )
@@ -292,15 +279,10 @@ export function AgentExecutionFields({
                   })}
                 </CommandGroup>
                 <CommandGroup
-                  heading={
-                    automatic && !matched
-                      ? undefined
-                      : t("chat.modelSelector.model")
-                  }
+                  heading={t("chat.modelSelector.model")}
                   className="**:[[cmdk-group-heading]]:font-normal"
                 >
-                  {automatic &&
-                  !matched ? null : modelsForSelectedCli.length === 0 ? (
+                  {modelsForSelectedCli.length === 0 ? (
                     <p className="px-2 py-4 text-center text-xs text-muted-foreground">
                       {t(
                         selectedCliLoading
@@ -327,17 +309,17 @@ export function AgentExecutionFields({
                                 modelId: model.modelId,
                               },
                             });
+                            setBrowsing(null);
                             setModelPickerOpen(false);
                           }}
                         >
                           {name}
-                          {!automatic &&
-                            model.modelId ===
-                              (matched?.agentCli === currentAgentCli
-                                ? matched.modelId
-                                : config.executor.modelId) && (
-                              <IconCheck className="ml-auto size-4 shrink-0" />
-                            )}
+                          {model.modelId ===
+                            (preview?.agentCli === currentAgentCli
+                              ? preview.modelId
+                              : config.executor.modelId) && (
+                            <IconCheck className="ml-auto size-4 shrink-0" />
+                          )}
                         </CommandItem>
                       );
                     })
@@ -354,7 +336,7 @@ export function AgentExecutionFields({
             })}
           </p>
         )}
-        {allowAutomatic && !automatic && (
+        {allowAgentRestriction && !needsChoice && (
           <label className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
             <Switch
               size="sm"
@@ -386,7 +368,9 @@ export function AgentExecutionFields({
           variableCatalog={variableCatalog}
           ariaLabel={t("settings.workflow.field.prompt")}
           insertVariableLabel={t("settings.workflow.field.insertVariable")}
-          onChange={(prompt) => onChange({ prompt })}
+          onChange={(prompt) => {
+            if (prompt !== config.prompt) onChange({ prompt });
+          }}
         />
       </InspectorField>
     </>

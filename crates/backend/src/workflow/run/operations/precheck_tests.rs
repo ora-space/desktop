@@ -104,6 +104,51 @@ async fn asset_impact_reads_frozen_skill_and_agent_identity() {
     );
 }
 
+/// Legacy or incomplete preferences cannot bind an Agent, but actual bindings still count.
+#[tokio::test]
+async fn asset_impact_ignores_incomplete_preferences_until_bound() {
+    let fixture = Fixture::open(&MCP_GRAPH.replace(r#""modelId":"m""#, r#""modelId":" @auto ""#));
+    let run = fixture.create_run();
+    let impact = |id: &str| {
+        fixture
+            .runs
+            .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+                plugin_ids: vec![id.to_owned()],
+                skill_ids: vec![],
+            })
+            .unwrap()
+    };
+    assert_eq!(impact("official/ora-space.opencode").runs.len(), 0);
+    assert_eq!(impact("local/github").runs.len(), 1);
+    let repo = ora_db::SqliteWorkflowRunEngineRepository::new(fixture.runs.pool.clone());
+    let run_id = ora_domain::WorkflowRunId::new(&run);
+    let context = repo.find_execution_context(&run_id).unwrap().unwrap();
+    repo.start_run(
+        &run_id,
+        &ora_application::NodeRunToStart {
+            id: ora_domain::WorkflowNodeRunId::new("bound-reviewer"),
+            scope_id: context.root_scope_id,
+            node_id: "reviewer".into(),
+            node_type: "agent".into(),
+            input: None,
+            iteration: None,
+        },
+        50,
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(fixture.temporary.path().join("ora.sqlite3")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE workflow_node_runs SET payload=?1 WHERE id='bound-reviewer'",
+            [r#"{"effectiveExecutor":{"agentCli":"local/bound","modelId":"working"}}"#]
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(impact("local/bound").runs.len(), 1);
+    assert_eq!(impact("official/ora-space.opencode").runs.len(), 0);
+}
+
 /// A corrupt active payload contributes uncertainty without discarding confirmed matches.
 #[tokio::test]
 async fn asset_impact_preserves_confirmed_matches_when_payload_is_unreadable() {
@@ -698,6 +743,29 @@ async fn a_skill_plugin_with_the_selected_mcp_id_blocks_start() {
         .unwrap_err();
     assert_eq!(error.public_error().code(), "workflow_mcp_not_found");
     assert_eq!(fixture.get(&run_id).run.status, WorkflowRunStatus::Pending);
+}
+
+/// Reject an incomplete target snapshot before replacing any failed attempts.
+#[tokio::test]
+async fn incomplete_executor_prevents_resume() {
+    let original = MCP_GRAPH.replace(r#""enabled":true"#, r#""enabled":false"#);
+    let fixture = Fixture::open(&original);
+    let run_id = fixture.create_run();
+    fixture.start_and_settle(&run_id).await;
+    let before = fixture.get(&run_id);
+    fixture.publish_target(&original.replace(r#""modelId":"m""#, r#""modelId":"""#));
+    let error = fixture
+        .runs
+        .resume_from_failure(ResumeWorkflowRunRequest {
+            run_id: run_id.clone(),
+            rollback_confirmation: None,
+            rollback: None,
+            snapshot_id: Some("snapshot-2".into()),
+            script_confirmation_fingerprint: None,
+        })
+        .unwrap_err();
+    assert_eq!(error.public_error().code(), "workflow_executor_required");
+    assert_eq!(fixture.get(&run_id).nodes, before.nodes);
 }
 
 /// Both kinds of missing target dependency must be refused before a real checkpoint restore.

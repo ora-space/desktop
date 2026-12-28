@@ -13,7 +13,6 @@ use std::{fs, time::Duration};
 fn workflow_routes_portable_models_before_prompt() -> Result<(), TestError> {
     run_case(async {
         for (agent, model, expected) in [
-            ("@auto".to_owned(), "@auto", "anthropic/claude-sonnet-4"),
             (
                 agent_ref().to_string(),
                 "retired",
@@ -51,6 +50,77 @@ fn workflow_routes_portable_models_before_prompt() -> Result<(), TestError> {
                 usize::from(model == "retired")
             );
             assert_eq!(prompt_texts(&published.package_root)?.len(), 1);
+        }
+        Ok(())
+    })
+}
+
+/// Incomplete author intent is a repair request, unlike a complete foreign pair.
+#[test]
+fn workflow_rejects_incomplete_executors_before_prompt() -> Result<(), TestError> {
+    run_case(async {
+        for executor in [
+            json!(null),
+            json!({"agentCli": "@auto", "modelId": "@auto"}),
+            json!({"agentCli": agent_ref(), "modelId": "@auto"}),
+            json!({"agentCli": "@auto", "modelId": "known"}),
+            json!({"agentCli": agent_ref()}),
+            json!({"agentCli": " ", "modelId": "known"}),
+            json!({"agentCli": agent_ref(), "modelId": "  "}),
+        ] {
+            let setup = DesktopTestSetup::new()?;
+            let graph = single_agent_graph(json!({"executor": executor, "prompt": "never send"}));
+            let published = Published::new(&setup, graph)?;
+            let Err(error) = published.start_run(None) else {
+                return Err("invalid executor was dispatched".into());
+            };
+            let error = error
+                .downcast_ref::<ora_backend::BackendError>()
+                .ok_or("backend error")?;
+            let PublicError::WorkflowExecutorRequired(params) = error.public_error() else {
+                return Err(format!("unexpected error: {error:?}").into());
+            };
+            assert_eq!(params.nodes, ["worker"]);
+            assert!(prompt_texts(&published.package_root)?.is_empty());
+        }
+        Ok(())
+    })
+}
+
+/// A deliberate whole-run restart rechecks the author's preference rather
+/// than persisting the temporary binding from a previous attempt.
+#[test]
+fn workflow_restart_rechecks_the_restored_model() -> Result<(), TestError> {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let original = "openai/gpt-5";
+        let graph = single_agent_graph(json!({
+            "executor":{"agentCli":agent_ref(),"modelId":original},
+            "prompt":"[observe-model] review"
+        }));
+        let published = Published::new(&setup, graph)?;
+        let marker = published.package_root.join("retire_gpt");
+        fs::write(&marker, "")?;
+        let run = published.start_run(None)?;
+        for (index, expected) in ["anthropic/claude-sonnet-4", original]
+            .into_iter()
+            .enumerate()
+        {
+            if index == 1 {
+                fs::remove_file(&marker)?;
+                published.runs.restart(RestartWorkflowRunRequest {
+                    run_id: run.clone(),
+                })?;
+            }
+            let detail = published.settle(&run, WorkflowRunStatus::Succeeded).await?;
+            let payload = worker(&detail)?.1;
+            assert_eq!(payload["executorRoute"]["requested"]["modelId"], original);
+            assert_eq!(payload["effectiveExecutor"]["modelId"], expected);
+            assert_eq!(
+                fs::read_to_string(published.package_root.join("observed-model.txt"))?,
+                expected
+            );
+            assert_eq!(prompt_texts(&published.package_root)?.len(), index + 1);
         }
         Ok(())
     })

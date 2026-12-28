@@ -215,6 +215,9 @@ export const workflowEditorTranslations = {
     "settings.workflow.emptyDescription":
       "新建或导入一个工作流，开始在画布中编排节点。",
     "settings.workflow.loading": "正在加载工作流…",
+    "settings.workflow.creationWorkspace":
+      "请先创建或选择工作区，再添加 Agent 节点。",
+    "settings.workflow.chooseCreationModel": "请选择这个节点使用的模型。",
     "settings.workflow.loadError": "无法加载工作流。",
     "settings.workflow.canvas": "工作流画布",
     "settings.workflow.duplicateNodes": "原位复制",
@@ -506,11 +509,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.onlyOriginalAgent": "仅限原 Agent（{{agent}}）",
     "settings.workflow.onlyAgent": "仅限此 Agent",
     "settings.workflow.localModelPreview": "本机自动匹配 · 原配置 {{original}}",
-    "settings.workflow.automaticModel": "自动 · 跟随运行者",
-    "settings.workflow.autoModelOption": "自动选择模型",
-    "settings.workflow.autoModelLoading": "正在匹配模型…",
-    "settings.workflow.autoModelUnknown": "运行时确认模型",
-    "settings.workflow.autoModelEmpty": "暂无可用模型",
+    "settings.workflow.chooseAgentModel": "请重新选择 Agent 和模型",
     "settings.workflow.field.agentModel": "Agent 模型",
     "settings.workflow.field.role": "角色",
     "settings.workflow.nodeParameters": "配置参数",
@@ -996,6 +995,9 @@ export const workflowEditorTranslations = {
     "settings.workflow.emptyDescription":
       "Create or import a workflow to start arranging nodes on the canvas.",
     "settings.workflow.loading": "Loading workflow…",
+    "settings.workflow.creationWorkspace":
+      "Create or select a workspace before adding an Agent node.",
+    "settings.workflow.chooseCreationModel": "Choose a model for this node.",
     "settings.workflow.loadError": "Unable to load the workflow.",
     "settings.workflow.canvas": "Workflow canvas",
     "settings.workflow.duplicateNodes": "Duplicate",
@@ -1319,11 +1321,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.onlyAgent": "Only use this agent",
     "settings.workflow.localModelPreview":
       "Matched locally · Original {{original}}",
-    "settings.workflow.automaticModel": "Auto · Runner’s default",
-    "settings.workflow.autoModelOption": "Select model automatically",
-    "settings.workflow.autoModelLoading": "Finding a model…",
-    "settings.workflow.autoModelUnknown": "Model determined at runtime",
-    "settings.workflow.autoModelEmpty": "No models available",
+    "settings.workflow.chooseAgentModel": "Choose an Agent and model",
     "settings.workflow.field.agentModel": "Agent model",
     "settings.workflow.field.role": "Role",
     "settings.workflow.nodeParameters": "Configured parameters",

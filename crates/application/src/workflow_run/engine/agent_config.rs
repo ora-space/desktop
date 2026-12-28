@@ -125,6 +125,14 @@ pub struct AgentExecutor {
 }
 
 impl AgentExecutor {
+    /// Check the saved intent only. An uninstalled Agent or a retired model is
+    /// still an explicit preference and must reach runtime fallback.
+    pub fn is_explicit(&self) -> bool {
+        [&self.agent_cli, &self.model_id]
+            .into_iter()
+            .all(|id| !matches!(id.trim(), "" | "@auto"))
+    }
+
     /// Old attempts lack this field and retain their original graph projection.
     pub fn from_attempt(payload: Option<&str>) -> Option<Self> {
         #[derive(Deserialize)]
