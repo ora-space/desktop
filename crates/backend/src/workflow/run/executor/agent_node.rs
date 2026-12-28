@@ -4,6 +4,7 @@
 //! independently reviewable; it owns prompt assembly, host instruction issuance, streaming and the
 //! attempt's handoff/file-change observation.
 
+use super::attempt_instructions::{begin_checklist_attempt, checklist_host_capability};
 use super::first_turn_park::{FirstTurnPark, park_first_interactive_turn};
 use super::payload::parse_workflow_run_payload;
 use super::*;
@@ -49,26 +50,6 @@ struct HandoffAttemptMeta {
     attempt: u32,
     agent_cli: String,
     supported: bool,
-}
-
-/// Joins command, verdict and handoff host instructions into the one block a send carries.
-pub(crate) fn compose_attempt_instructions(
-    instructions: Vec<ora_agent_runtime::AttemptInstruction>,
-) -> Option<ora_agent_runtime::AttemptInstruction> {
-    match instructions.len() {
-        0 => None,
-        1 => instructions.into_iter().next(),
-        _ => Some(Box::new(move || {
-            use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
-            let mut texts = Vec::new();
-            for instruction in &instructions {
-                if let ContentBlock::Text(text) = instruction() {
-                    texts.push(text.text);
-                }
-            }
-            ContentBlock::Text(TextContent::new(texts.join("\n\n")))
-        })),
-    }
 }
 
 /// Runs the start → prompt → stop session chain for one agent node.
@@ -129,13 +110,7 @@ pub(super) async fn drive_agent_node(
     if config.handoff {
         host_capabilities = host_capabilities.union(SessionHostCapabilities::WorkflowHandoff);
     }
-    if config
-        .completion
-        .as_ref()
-        .is_some_and(|completion| completion.checklist)
-    {
-        host_capabilities = host_capabilities.union(SessionHostCapabilities::WorkflowChecklist);
-    }
+    host_capabilities = host_capabilities.union(checklist_host_capability(config));
     if !config.interactive {
         // Automatic sessions never persist their one-shot host tools; a restored row keeps none.
         host_capabilities = host_capabilities.union(SessionHostCapabilities::RuntimeOnly);
@@ -321,19 +296,16 @@ pub(super) async fn drive_agent_node(
                 agent_signals.prompt_instruction(node_run_id.to_string(), turn.clone()),
             );
         }
-        if config
-            .completion
-            .as_ref()
-            .is_some_and(|completion| completion.checklist)
-            && let Some(turn) = completion_attempt.as_ref()
-        {
-            let handle = ChecklistAttempt::begin(
-                agent_signals.checklists.clone(),
+        if let Some(turn) = completion_attempt.as_ref()
+            && let Some(handle) = begin_checklist_attempt(
+                config,
+                agent_signals,
                 node_run_id.as_ref(),
                 turn,
                 run_payload.locale,
                 existing_payload.as_deref(),
-            );
+            )
+        {
             instructions.push(handle.instruction());
             checklist_attempt = Some(handle);
         }

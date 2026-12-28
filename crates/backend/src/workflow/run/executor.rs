@@ -59,6 +59,7 @@ mod error;
 mod first_turn_park;
 pub use error::NodeExecutionError;
 mod agent_node;
+mod attempt_instructions;
 #[cfg(test)]
 mod inactivity_tests;
 mod loop_exit;
@@ -67,11 +68,11 @@ mod output;
 mod payload;
 mod routing;
 mod session;
-pub(crate) use agent_node::compose_attempt_instructions;
 use agent_node::drive_agent_node;
 pub(crate) use agent_node::{AgentNodeOutcome, resolve_agent_ref};
 #[cfg(test)]
 pub(crate) use agent_node::{capture_agent_baseline, resolve_required_skills};
+pub(crate) use attempt_instructions::compose_attempt_instructions;
 pub(super) use output::AssistantOutputAccumulator;
 pub(crate) use output::apply_output_contract;
 use payload::report_outcome;

@@ -12,27 +12,30 @@ use super::super::completion_snapshot::{
     parse_completion_snapshot, trailing_assistant_text, unknown_completion_snapshot,
     with_file_check_warning,
 };
+mod checklist_gate;
+mod contract_mapping;
 mod repairs;
 use super::super::executor::apply_output_contract;
 use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
 use super::blocked_completion::{ensure_debug_inactive, prepare_blocked_completion};
-use super::checklist::{checklist_enabled, parse_checklist};
-use super::checklist_eval::{
-    ChecklistEvaluation, evaluate_checklist, observation_completion_patch,
-};
+use super::checklist::checklist_enabled;
 use super::completion_files::declared_file_blockers;
 use super::task_verdict::{interactive_verdict_blocker, is_interactive_verdict_turn};
 use crate::error::{BackendError, ErrorClassification};
 use crate::git_cleanup::KeyedResourceLocks;
+use checklist_gate::{
+    evaluate_live_checklist, force_initial_combination_invalid, merge_observation_patch,
+    validate_first_turn_force_confirmation,
+};
+use contract_mapping::{to_contract_blocker, to_contract_turn_key};
 use ora_application::{
     ApplicationError, BlockedTaskVerdict, FileChange, WorkflowGraph, WorkflowRunEngineRepository,
 };
 use ora_contracts::{
-    EmptyErrorParams, NodeCompletionRequester, PublicError, WorkflowNodeCompletionBlocker,
-    WorkflowNodeCompletionBlockerKind, WorkflowNodeCompletionBlockerParams,
-    WorkflowNodeIncompleteParams, WorkflowNodeOutputChangedParams, WorkflowNodeSignalChangedParams,
-    WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey,
+    EmptyErrorParams, NodeCompletionRequester, PublicError, WorkflowNodeIncompleteParams,
+    WorkflowNodeOutputChangedParams, WorkflowNodeSignalChangedParams,
+    WorkflowNodeTurnChangedParams,
 };
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{
@@ -40,8 +43,8 @@ use ora_domain::{
 };
 use ora_history::read_session_history;
 use repairs::{
-    payload_has_completion_policy, persist_checklist_observation, persist_completion_policy,
-    persist_file_warnings, settle_snapshot,
+    payload_has_completion_policy, persist_completion_policy, persist_file_warnings,
+    settle_snapshot,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -63,24 +66,6 @@ pub(crate) struct PreparedCompletion {
     pub confirmation: Option<CompletionConfirmation>,
     /// Who the server attributes this completion to, derived from the signal path.
     pub requester: NodeCompletionRequester,
-}
-
-/// Joins the completion-time checklist observation replacement into the commit patch.
-fn merge_checklist_observation_patch(
-    patch: Option<serde_json::Value>,
-    checklist: Option<serde_json::Value>,
-) -> Option<serde_json::Value> {
-    let Some(checklist) = checklist else {
-        return patch;
-    };
-    let mut object = match patch {
-        Some(serde_json::Value::Object(map)) => map,
-        _ => serde_json::Map::new(),
-    };
-    if let serde_json::Value::Object(checklist) = checklist {
-        object.extend(checklist);
-    }
-    Some(serde_json::Value::Object(object))
 }
 
 /// Merges the commit-time payload patch with the confirmation and server-derived requester.
@@ -272,39 +257,6 @@ fn completion_is_fenced(
         .debug_dispatch_fence(run_id)
         .map_err(repository_error)?
         .is_some_and(|fence| fence.affected_attempts.contains(attempt)))
-}
-
-/// Rejects a combined first-turn confirmation and force before the node is claimed.
-///
-/// The combination is only meaningful for an `agent` policy node whose opening turn is still
-/// unconfirmed. Without a signal, force covers the signal gate. An interactive verdict-enabled
-/// node with a signal is admitted to prepare, where live verdict expiry can be decided.
-fn validate_first_turn_force_confirmation(
-    node_run: &ora_domain::WorkflowNodeRun,
-    requires_verdict: bool,
-    checklist_enabled: bool,
-) -> Result<(), BackendError> {
-    let meta = CompletionMeta::from_payload(node_run.payload.as_deref());
-    let snapshot = parse_completion_snapshot(node_run.payload.as_deref());
-    let has_unconfirmed = snapshot.as_ref().is_some_and(|snapshot| {
-        snapshot
-            .blockers
-            .iter()
-            .any(|blocker| blocker.kind == CompletionBlockerKind::TurnUnconfirmed)
-    });
-    if meta.policy != CompletionPolicy::Agent || !has_unconfirmed {
-        return Err(completion_rejected(PublicError::InvalidRequest(
-            EmptyErrorParams {},
-        )));
-    }
-    // Checklist-enabled nodes defer the remaining-blocker check to prepare_completion, where the
-    // live checklist blockers are known (D6.6). Every other node keeps the original rule exactly.
-    if !checklist_enabled && meta.agent_signal.is_some() && !requires_verdict {
-        return Err(completion_rejected(PublicError::InvalidRequest(
-            EmptyErrorParams {},
-        )));
-    }
-    Ok(())
 }
 
 /// Re-validates under the per-run gate that the run is still `Running` and the node still
@@ -542,23 +494,22 @@ pub(crate) fn prepare_completion(
         worktree_root,
         requires_verdict && !checklist_enabled,
     );
+    let snapshot_for_turn = settle_snapshot(&repository, &node_run.id, stored.as_ref(), derived);
     // Checklist evaluation is a live completion gate like static files: its blockers and
     // undecidable-path warnings are computed here and never written into the completion snapshot.
-    let checklist_view = parse_checklist(node_run.payload.as_deref());
-    let checklist_eval = if checklist_enabled {
-        evaluate_checklist(
-            completion,
-            &checklist_view,
-            &node_run.id,
-            baselines_root,
-            worktree_root,
-            requires_verdict,
-        )
-    } else {
-        ChecklistEvaluation::default()
-    };
+    let checklist_gate = evaluate_live_checklist(
+        &repository,
+        &node_run.id,
+        node_run.payload.as_deref(),
+        completion,
+        checklist_enabled,
+        baselines_root,
+        worktree_root,
+        requires_verdict,
+        snapshot_for_turn.turn_key,
+    );
     let mut extra_warnings = file_check.warnings.clone();
-    for warning in &checklist_eval.warnings {
+    for warning in &checklist_gate.eval.warnings {
         if !extra_warnings.iter().any(|existing| existing == warning) {
             extra_warnings.push(warning.clone());
         }
@@ -566,23 +517,11 @@ pub(crate) fn prepare_completion(
     let snapshot = persist_file_warnings(
         &repository,
         &node_run.id,
-        settle_snapshot(&repository, &node_run.id, stored.as_ref(), derived),
+        snapshot_for_turn,
         completion,
         baseline_available,
         &extra_warnings,
     );
-    let checklist_observation_patch = if checklist_enabled {
-        observation_completion_patch(
-            &checklist_view,
-            snapshot.turn_key,
-            &checklist_eval.undecidable_paths,
-        )
-    } else {
-        None
-    };
-    if let Some(patch) = checklist_observation_patch.as_ref() {
-        persist_checklist_observation(&repository, &node_run.id, patch);
-    }
     let stop_reason = snapshot.stop_reason.clone();
     // A forced completion without a settled turn takes the last assistant reply as its output and
     // never claims a structured output; a settled turn always uses its own contract window.
@@ -600,9 +539,9 @@ pub(crate) fn prepare_completion(
     // File blockers join the same list as the turn and output-contract checks; runtime checklist
     // blockers follow static files so their source stays distinguishable in audit and UI.
     effective_blockers.extend(file_check.blockers);
-    effective_blockers.extend(checklist_eval.blockers.iter().cloned());
+    effective_blockers.extend(checklist_gate.eval.blockers.iter().cloned());
     let declared_file_digests = if checklist_enabled {
-        checklist_eval.declared_digests.clone()
+        checklist_gate.eval.declared_digests.clone()
     } else {
         file_check.declared_file_digests
     };
@@ -695,26 +634,12 @@ pub(crate) fn prepare_completion(
         let had_unconfirmed = effective_blockers
             .iter()
             .any(|blocker| blocker.kind == CompletionBlockerKind::TurnUnconfirmed);
-        let invalid = if checklist_enabled {
-            // Only checklist-enabled nodes use the narrowed rule: after excluding the lifted
-            // `turn_unconfirmed` and the confirmation-class `agent_confirmation_pending`, at least
-            // one coverable blocker (including `checklist_confirmation_pending`) must remain.
-            let has_coverable = unfulfilled.iter().any(|blocker| {
-                !matches!(
-                    blocker.kind,
-                    CompletionBlockerKind::TurnUnconfirmed
-                        | CompletionBlockerKind::AgentConfirmationPending
-                )
-            });
-            !had_unconfirmed || !has_coverable
-        } else {
-            let signaled_without_verdict_blocker = signal_matches
-                && !unfulfilled
-                    .iter()
-                    .any(|blocker| blocker.kind.is_task_verdict());
-            !had_unconfirmed || unfulfilled.is_empty() || signaled_without_verdict_blocker
-        };
-        if invalid {
+        if force_initial_combination_invalid(
+            checklist_enabled,
+            had_unconfirmed,
+            &unfulfilled,
+            signal_matches,
+        ) {
             return Err(completion_rejected(PublicError::InvalidRequest(
                 EmptyErrorParams {},
             )));
@@ -781,7 +706,7 @@ pub(crate) fn prepare_completion(
         structured_output,
         stop_reason,
         session_id: node_run.session_id,
-        payload_patch: merge_checklist_observation_patch(
+        payload_patch: merge_observation_patch(
             with_parked_handoff(
                 completion_payload_patch(
                     &snapshot,
@@ -789,7 +714,7 @@ pub(crate) fn prepare_completion(
                 ),
                 node_run.payload.as_deref(),
             ),
-            checklist_observation_patch,
+            checklist_gate.observation_patch,
         ),
         completion: completion.cloned(),
         confirmation,
@@ -841,75 +766,6 @@ fn completion_payload_patch(
         patch.extend(audit);
     }
     (!patch.is_empty()).then_some(serde_json::Value::Object(patch))
-}
-
-/// Maps one persisted blocker onto the contract shape carried by the rejection.
-fn to_contract_blocker(blocker: &CompletionBlocker) -> WorkflowNodeCompletionBlocker {
-    let kind = match blocker.kind {
-        CompletionBlockerKind::TurnStopped => WorkflowNodeCompletionBlockerKind::TurnStopped,
-        CompletionBlockerKind::TurnTruncated => WorkflowNodeCompletionBlockerKind::TurnTruncated,
-        CompletionBlockerKind::TurnRefused => WorkflowNodeCompletionBlockerKind::TurnRefused,
-        CompletionBlockerKind::TurnUnknown => WorkflowNodeCompletionBlockerKind::TurnUnknown,
-        CompletionBlockerKind::TurnUnconfirmed => {
-            WorkflowNodeCompletionBlockerKind::TurnUnconfirmed
-        }
-        CompletionBlockerKind::AgentSignalPending => {
-            WorkflowNodeCompletionBlockerKind::AgentSignalPending
-        }
-        CompletionBlockerKind::AgentConfirmationPending => {
-            WorkflowNodeCompletionBlockerKind::AgentConfirmationPending
-        }
-        CompletionBlockerKind::StructuredInvalid => {
-            WorkflowNodeCompletionBlockerKind::StructuredInvalid
-        }
-        CompletionBlockerKind::OutputMissing => WorkflowNodeCompletionBlockerKind::OutputMissing,
-        CompletionBlockerKind::FileMissing => WorkflowNodeCompletionBlockerKind::FileMissing,
-        CompletionBlockerKind::FileUnchanged => WorkflowNodeCompletionBlockerKind::FileUnchanged,
-        CompletionBlockerKind::ChecklistMissing => {
-            WorkflowNodeCompletionBlockerKind::ChecklistMissing
-        }
-        CompletionBlockerKind::ChecklistConfirmationPending => {
-            WorkflowNodeCompletionBlockerKind::ChecklistConfirmationPending
-        }
-        CompletionBlockerKind::ChecklistItemMissing => {
-            WorkflowNodeCompletionBlockerKind::ChecklistItemMissing
-        }
-        CompletionBlockerKind::ChecklistItemUnchanged => {
-            WorkflowNodeCompletionBlockerKind::ChecklistItemUnchanged
-        }
-        CompletionBlockerKind::TaskVerdictFailed => {
-            WorkflowNodeCompletionBlockerKind::TaskVerdictFailed
-        }
-        CompletionBlockerKind::TaskVerdictMissing => {
-            WorkflowNodeCompletionBlockerKind::TaskVerdictMissing
-        }
-        CompletionBlockerKind::TaskVerdictExpired => {
-            WorkflowNodeCompletionBlockerKind::TaskVerdictExpired
-        }
-    };
-    WorkflowNodeCompletionBlocker {
-        kind,
-        message: blocker
-            .params
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
-        params: blocker
-            .params
-            .get("path")
-            .and_then(serde_json::Value::as_str)
-            .map(|path| WorkflowNodeCompletionBlockerParams {
-                path: Some(path.to_string()),
-            }),
-    }
-}
-
-/// Maps one persisted turn key onto the contract shape carried by a conflict.
-fn to_contract_turn_key(key: super::super::completion_snapshot::TurnKey) -> WorkflowNodeTurnKey {
-    WorkflowNodeTurnKey {
-        user_seq: key.user_seq,
-        ended_seq: key.ended_seq,
-    }
 }
 
 /// Maps a workflow engine repository failure onto the public backend error.
