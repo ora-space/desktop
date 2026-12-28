@@ -25,6 +25,7 @@ mod interactive_task_verdict;
 mod io_evidence;
 mod remaining_evidence;
 mod scoped_concurrency_gates;
+mod scoped_interactive_verdict;
 mod scoped_task_verdict;
 mod task_verdict;
 
