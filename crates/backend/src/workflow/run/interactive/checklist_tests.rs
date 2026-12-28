@@ -1751,6 +1751,196 @@ fn fully_observed_item_after_over_quota_item_is_still_judged() {
     );
 }
 
+/// Builds the sealed-and-confirmed projection used by evaluation-only tests.
+fn confirmed_view(items: Vec<ChecklistItem>) -> super::checklist::ChecklistView {
+    let items = canonicalize_items(items).unwrap();
+    let digest = checklist_digest(&items);
+    super::checklist::ChecklistView {
+        state: ChecklistState::Confirmed,
+        current: Some(super::checklist::ChecklistCurrent {
+            revision: 1,
+            declaration_id: "d".to_string(),
+            attempt_id: "a".to_string(),
+            turn_key: TurnKey {
+                user_seq: 0,
+                ended_seq: 2,
+            },
+            declared_at: 1,
+            digest,
+            items,
+        }),
+        confirmation: None,
+        observation: None,
+    }
+}
+
+/// Unrelated workspace entries that are not portable paths (a nested repository Git lists with a
+/// trailing slash, a reserved device name in an ignored directory) never degrade checklist items
+/// or the task-verdict binding.
+#[test]
+fn unrelated_nested_repository_and_reserved_paths_do_not_degrade_checklist_items() {
+    let temp = TempDir::new().unwrap();
+    let workspace = init_git_workspace(&temp);
+    std::fs::create_dir_all(workspace.join("reports")).unwrap();
+    std::fs::write(workspace.join("reports/kept.md"), "same\n").unwrap();
+    std::fs::write(workspace.join("reports/changed.md"), "old\n").unwrap();
+    std::fs::write(workspace.join(".gitignore"), "node_modules/\n").unwrap();
+    // An untracked nested repository: Git lists it as `vendor/inner/` with a trailing slash.
+    let nested = workspace.join("vendor/inner");
+    std::fs::create_dir_all(&nested).unwrap();
+    run_git(&nested, &["init", "--initial-branch=main"]);
+    std::fs::write(nested.join("file.txt"), "nested\n").unwrap();
+    // A reserved device name inside an ignored directory, recorded only in the Git index so the
+    // fixture stays portable to hosts that refuse to create such a file on disk.
+    let blob = temp.path().join("reserved-blob.txt");
+    std::fs::write(&blob, "reserved").unwrap();
+    let hash = String::from_utf8(
+        std::process::Command::new("git")
+            .current_dir(&workspace)
+            .args(["hash-object", "-w"])
+            .arg(&blob)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    run_git(
+        &workspace,
+        &[
+            "-c",
+            "core.protectNTFS=false",
+            "-c",
+            "core.protectWindows=false",
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{},node_modules/aux.js", hash.trim()),
+        ],
+    );
+    let completion = checklist_completion();
+    let baseline = capture_completion_baseline(&workspace, Some(&completion)).unwrap();
+    let baselines = temp.path().join("baselines");
+    std::fs::create_dir_all(&baselines).unwrap();
+    let node_run_id = WorkflowNodeRunId::new("nested-repo-node");
+    persist_worktree_baseline(&baselines, &node_run_id, &baseline).unwrap();
+    std::fs::write(workspace.join("reports/changed.md"), "new\n").unwrap();
+
+    let evaluation = super::checklist_eval::evaluate_checklist(
+        Some(&completion),
+        &confirmed_view(vec![
+            item("reports/kept.md", true),
+            item("reports/changed.md", true),
+        ]),
+        &node_run_id,
+        &baselines,
+        &workspace,
+        true,
+    );
+    assert!(
+        evaluation.undecidable_paths.is_empty(),
+        "{:?}",
+        evaluation.undecidable_paths
+    );
+    assert!(evaluation.warnings.is_empty(), "{:?}", evaluation.warnings);
+    assert_eq!(
+        evaluation
+            .blockers
+            .iter()
+            .map(|blocker| (blocker.kind, blocker.params.clone()))
+            .collect::<Vec<_>>(),
+        vec![(
+            CompletionBlockerKind::ChecklistItemUnchanged,
+            serde_json::json!({"path": "reports/kept.md"})
+        )]
+    );
+    // The combined observation stays complete because every matched path was readable.
+    let digests = evaluation.declared_digests.expect("binding stays usable");
+    assert!(digests.contains_key("reports/kept.md"));
+    assert!(digests.contains_key("reports/changed.md"));
+}
+
+#[cfg(windows)]
+fn lock_unreadable(path: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Share mode 0 makes any later open for reading fail with a sharing violation.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap()
+}
+
+#[cfg(unix)]
+struct UnreadableGuard(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for UnreadableGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+    }
+}
+
+#[cfg(unix)]
+fn lock_unreadable(path: &std::path::Path) -> UnreadableGuard {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    UnreadableGuard(path.to_path_buf())
+}
+
+/// One item whose matched file cannot be read degrades only that item: another item's unchanged
+/// file is still reported as `checklist_item_unchanged`, while the task-verdict binding fails
+/// closed because the combined checklist observation is incomplete.
+#[test]
+fn unreadable_checklist_item_does_not_hide_another_unchanged_item() {
+    let temp = TempDir::new().unwrap();
+    let workspace = init_git_workspace(&temp);
+    std::fs::create_dir_all(workspace.join("reports")).unwrap();
+    std::fs::write(workspace.join("reports/kept.md"), "same\n").unwrap();
+    std::fs::write(workspace.join("reports/locked.md"), "locked\n").unwrap();
+    let completion = checklist_completion();
+    let baseline = capture_completion_baseline(&workspace, Some(&completion)).unwrap();
+    let baselines = temp.path().join("baselines");
+    std::fs::create_dir_all(&baselines).unwrap();
+    let node_run_id = WorkflowNodeRunId::new("unreadable-node");
+    persist_worktree_baseline(&baselines, &node_run_id, &baseline).unwrap();
+    let _guard = lock_unreadable(&workspace.join("reports/locked.md"));
+
+    let evaluation = super::checklist_eval::evaluate_checklist(
+        Some(&completion),
+        &confirmed_view(vec![
+            item("reports/kept.md", true),
+            item("reports/locked.md", true),
+        ]),
+        &node_run_id,
+        &baselines,
+        &workspace,
+        true,
+    );
+    assert_eq!(
+        evaluation
+            .blockers
+            .iter()
+            .map(|blocker| (blocker.kind, blocker.params.clone()))
+            .collect::<Vec<_>>(),
+        vec![(
+            CompletionBlockerKind::ChecklistItemUnchanged,
+            serde_json::json!({"path": "reports/kept.md"})
+        )]
+    );
+    assert_eq!(
+        evaluation.undecidable_paths,
+        vec!["reports/locked.md".to_string()]
+    );
+    assert!(
+        evaluation
+            .warnings
+            .iter()
+            .any(|warning| warning == "file_check_unavailable")
+    );
+    assert!(evaluation.declared_digests.is_none());
+}
+
 /// An incomplete checklist binding is written as null and always expires a parked passed verdict.
 #[test]
 fn incomplete_checklist_binding_writes_null_declared_files_and_fails_closed() {

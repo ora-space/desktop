@@ -9,7 +9,7 @@ use super::super::completion_snapshot::{
 };
 use super::super::worktree::{
     BaselineScope, WorktreeBaseline, WorktreeFile, capture_worktree_paths,
-    contained_regular_worktree_paths, git_ignored_paths, load_worktree_baseline,
+    declared_candidate_files, git_ignored_paths, inspect_candidate_paths, load_worktree_baseline,
 };
 #[cfg(test)]
 use super::checklist::ChecklistItem;
@@ -103,29 +103,52 @@ pub(crate) fn evaluate_checklist(
             CompletionBlockerKind::ChecklistConfirmationPending,
         ));
     }
+    // Match every item against the raw Git listing first and only then check the matched paths for
+    // portability, containment and type: an unrelated nested repository or reserved file name in
+    // the workspace must never degrade any item (D2.6). Observation completeness is recorded per
+    // item, so one unreadable matched path only affects the items that matched it.
+    //
     // Count the deduplicated matched paths across the whole checklist before reading any file
     // content. Only items whose matched paths fit inside the whole-list quota are fully observed:
     // an over-quota item never adds its new paths to the cumulative set, so later items that only
     // re-observe paths already counted and digested are still judged instead of inheriting the
     // earlier item's over-quota warning. Items that need new paths beyond the quota degrade only
     // their own `mustChange` judgment while their existence check still runs.
-    let (all_paths, listing_complete) = contained_regular_worktree_paths(worktree_root);
+    let (candidates, listing_complete) = declared_candidate_files(worktree_root, true);
+    let globs: Vec<Option<RelativeGlob>> = current
+        .items
+        .iter()
+        .map(|item| RelativeGlob::parse(&item.path).ok())
+        .collect();
+    let raw_matches: Vec<BTreeSet<String>> = current
+        .items
+        .iter()
+        .zip(&globs)
+        .map(|(_, glob)| {
+            glob.as_ref()
+                .map(|glob| {
+                    candidates
+                        .iter()
+                        .filter(|path| glob.matches(path))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let matched_candidates: BTreeSet<String> = raw_matches.iter().flatten().cloned().collect();
+    let (regular_files, unobservable_paths) =
+        inspect_candidate_paths(worktree_root, &matched_candidates);
+
     let mut counted: BTreeSet<String> = BTreeSet::new();
     let mut read_paths: BTreeSet<String> = BTreeSet::new();
     let mut plans = Vec::with_capacity(current.items.len());
     let mut exceeded_any = false;
-    for item in &current.items {
-        let glob = RelativeGlob::parse(&item.path).ok();
-        let matching: BTreeSet<String> = glob
-            .as_ref()
-            .map(|glob| {
-                all_paths
-                    .iter()
-                    .filter(|path| glob.matches(path))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+    let mut unobservable_matched_any = false;
+    for ((item, glob), raw) in current.items.iter().zip(globs).zip(raw_matches) {
+        let matching: BTreeSet<String> = raw.intersection(&regular_files).cloned().collect();
+        let unobservable_matched = raw.iter().any(|path| unobservable_paths.contains(path));
+        unobservable_matched_any |= unobservable_matched;
         let new_paths = matching
             .iter()
             .filter(|path| !counted.contains(*path))
@@ -134,19 +157,19 @@ pub(crate) fn evaluate_checklist(
         exceeded_any |= exceeded;
         if !exceeded {
             counted.extend(matching.iter().cloned());
+            let should_read = bind_task_verdict || item.must_change;
+            if should_read {
+                read_paths.extend(matching.iter().cloned());
+            }
         }
-        let should_read = !exceeded && (bind_task_verdict || item.must_change);
-        if should_read {
-            read_paths.extend(matching.iter().cloned());
-        }
-        plans.push((glob, matching, exceeded));
+        plans.push((glob, matching, exceeded, unobservable_matched));
     }
     let observed = capture_worktree_paths(worktree_root, &read_paths);
-    let observation_complete = listing_complete && observed.complete;
     let baseline = load_worktree_baseline(baselines_root, node_run_id);
     let current_ignored = git_ignored_paths(worktree_root);
 
-    for (item, (glob, matching, exceeded)) in current.items.iter().zip(plans) {
+    for (item, (glob, matching, exceeded, unobservable_matched)) in current.items.iter().zip(plans)
+    {
         let Some(glob) = glob else {
             result.blockers.push(CompletionBlocker::new(
                 CompletionBlockerKind::ChecklistMissing,
@@ -169,10 +192,13 @@ pub(crate) fn evaluate_checklist(
             continue;
         }
         let mut changed = false;
-        let mut undecidable = !observation_complete;
+        let mut undecidable = !listing_complete
+            || unobservable_matched
+            || matching.iter().any(|path| observed.failed.contains(path));
         for path in &matching {
             let after = observed.files.get(path).and_then(Option::as_ref);
             let Some(after) = after else {
+                undecidable = true;
                 continue;
             };
             let static_covers = completion
@@ -212,17 +238,19 @@ pub(crate) fn evaluate_checklist(
                     .content_digests()
             }
         };
-        let checklist_digests = observed.content_digests();
-        result.declared_digests = if exceeded_any || !listing_complete {
-            None
-        } else {
-            match (static_digests, checklist_digests) {
-                (Some(mut static_digests), Some(checklist_digests)) => {
-                    static_digests.extend(checklist_digests);
-                    Some(static_digests)
-                }
-                _ => None,
+        let checklist_complete = listing_complete
+            && !unobservable_matched_any
+            && !exceeded_any
+            && observed.failed.is_empty();
+        let checklist_digests = checklist_complete
+            .then(|| observed.content_digests())
+            .flatten();
+        result.declared_digests = match (static_digests, checklist_digests) {
+            (Some(mut static_digests), Some(checklist_digests)) => {
+                static_digests.extend(checklist_digests);
+                Some(static_digests)
             }
+            _ => None,
         };
     }
     result

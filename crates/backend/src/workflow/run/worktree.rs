@@ -363,7 +363,7 @@ fn observe_declared_worktree_files_with_budget(
 
 /// Lists tracked, untracked and ignored paths Git can see in the workspace.
 /// A failing command, warning, or unrepresentable filename makes the observation incomplete.
-fn declared_candidate_files(
+pub(crate) fn declared_candidate_files(
     worktree_root: &Path,
     strict_listing: bool,
 ) -> (BTreeSet<String>, bool) {
@@ -419,24 +419,30 @@ fn git_path_listing_command(worktree_root: &Path, args: &[&str]) -> GitCommand {
     )
 }
 
-/// Lists every contained workspace regular file matching any declared path without reading content.
-///
-/// Used by runtime checklist evaluation to count matched paths before deciding whether content
-/// digests are within the whole-list quota. The boolean reports whether the Git listing and
-/// containment checks were complete; an incomplete listing never proves absence for a match.
-pub(crate) fn contained_regular_worktree_paths(worktree_root: &Path) -> (BTreeSet<String>, bool) {
+/// Inspects only the candidate paths matched by declarations, returning the contained regular
+/// files plus the matched paths whose portability, containment or metadata could not be
+/// established. Anything else (directories, gitlinks, escaping links, missing paths) matches
+/// nothing, so an unrelated nested repository or reserved file name never degrades an item.
+pub(crate) fn inspect_candidate_paths(
+    worktree_root: &Path,
+    paths: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut regular = BTreeSet::new();
+    let mut unobservable = BTreeSet::new();
+    if paths.is_empty() {
+        return (regular, unobservable);
+    }
     let Ok(root) = CanonicalPathRoot::new(worktree_root) else {
-        return (BTreeSet::new(), false);
+        unobservable.extend(paths.iter().cloned());
+        return (regular, unobservable);
     };
-    let (paths, mut complete) = declared_candidate_files(worktree_root, true);
-    let mut files = BTreeSet::new();
     for path in paths {
-        let Ok(relative) = PortableRelativePath::parse(&path) else {
-            complete = false;
+        let Ok(relative) = PortableRelativePath::parse(path) else {
+            unobservable.insert(path.clone());
             continue;
         };
         if relative.as_str() != path {
-            complete = false;
+            unobservable.insert(path.clone());
             continue;
         }
         let resolved = match root.resolve_existing(&relative) {
@@ -446,39 +452,62 @@ pub(crate) fn contained_regular_worktree_paths(worktree_root: &Path) -> (BTreeSe
                 | PathContainmentError::OutsideRoot { .. },
             ) => continue,
             Err(_) => {
-                complete = false;
+                unobservable.insert(path.clone());
                 continue;
             }
         };
         let Ok(metadata) = std::fs::metadata(&resolved) else {
-            complete = false;
+            unobservable.insert(path.clone());
             continue;
         };
         if metadata.is_file() {
-            files.insert(path);
+            regular.insert(path.clone());
         }
     }
-    (files, complete)
+    (regular, unobservable)
 }
 
-/// Captures content only for an explicit contained path set, bounding the total read set.
+/// The captured content of one explicit, already matched path set.
+#[derive(Default)]
+pub(crate) struct WorktreePathCapture {
+    /// Successfully captured path → content.
+    pub files: BTreeMap<String, Option<WorktreeFile>>,
+    /// Requested paths whose content could not be read or digested.
+    pub failed: BTreeSet<String>,
+}
+
+impl WorktreePathCapture {
+    /// Complete path-to-content digest map, or `None` when any requested path failed.
+    pub(crate) fn content_digests(&self) -> Option<BTreeMap<String, String>> {
+        if !self.failed.is_empty() {
+            return None;
+        }
+        self.files
+            .iter()
+            .map(|(path, content)| Some((path.clone(), content.as_ref()?.content_digest())))
+            .collect()
+    }
+}
+
+/// Captures content only for an explicit contained path set, bounding the total read set and
+/// attributing failures to individual paths so one unreadable file only degrades its own items.
 pub(crate) fn capture_worktree_paths(
     worktree_root: &Path,
     paths: &BTreeSet<String>,
-) -> DeclaredFileObservation {
+) -> WorktreePathCapture {
+    let mut capture = WorktreePathCapture::default();
     let Ok(root) = CanonicalPathRoot::new(worktree_root) else {
-        return DeclaredFileObservation::default();
+        capture.failed.extend(paths.iter().cloned());
+        return capture;
     };
-    let mut complete = true;
-    let mut files = BTreeMap::new();
     let mut inline_bytes = 0_u64;
     for path in paths {
         let Ok(relative) = PortableRelativePath::parse(path) else {
-            complete = false;
+            capture.failed.insert(path.clone());
             continue;
         };
         if relative.as_str() != path {
-            complete = false;
+            capture.failed.insert(path.clone());
             continue;
         }
         let resolved = match root.resolve_existing(&relative) {
@@ -488,12 +517,12 @@ pub(crate) fn capture_worktree_paths(
                 | PathContainmentError::OutsideRoot { .. },
             ) => continue,
             Err(_) => {
-                complete = false;
+                capture.failed.insert(path.clone());
                 continue;
             }
         };
         let Ok(metadata) = std::fs::metadata(&resolved) else {
-            complete = false;
+            capture.failed.insert(path.clone());
             continue;
         };
         if !metadata.is_file() {
@@ -506,12 +535,14 @@ pub(crate) fn capture_worktree_paths(
             MAX_INLINE_DECLARED_BYTES,
         ) {
             Some(content) => {
-                files.insert(path.clone(), Some(content));
+                capture.files.insert(path.clone(), Some(content));
             }
-            None => complete = false,
+            None => {
+                capture.failed.insert(path.clone());
+            }
         }
     }
-    DeclaredFileObservation { files, complete }
+    capture
 }
 
 // Test-only counter proving out-of-quota checklist paths are never read or digested.
