@@ -47,7 +47,7 @@ struct PendingUpdate {
 
 enum FollowerEvent {
     Update(PendingUpdate),
-    End(StopReason, Result<LoadSessionEvent, RuntimeError>),
+    End(StopReason, Box<Result<LoadSessionEvent, RuntimeError>>),
 }
 
 /// Measures live payloads without allocating an encoded copy or round-tripping their values.
@@ -199,7 +199,9 @@ impl SessionFollowers {
             tool_timing: timing,
             seq: None,
         });
-        let mut size = UpdateSize(std::mem::size_of::<FollowerEvent>());
+        let mut size = UpdateSize(
+            std::mem::size_of::<FollowerEvent>() + std::mem::size_of::<LoadSessionEvent>(),
+        );
         let charge = serde_json::to_writer(&mut size, event.as_ref())
             .ok()
             .and_then(|()| u32::try_from(size.0).ok());
@@ -242,7 +244,7 @@ impl SessionFollowers {
             // Reserve a single fixed terminal envelope per follower, independent of live budget.
             let _ = follower
                 .events
-                .send(FollowerEvent::End(stop_reason, result.clone()));
+                .send(FollowerEvent::End(stop_reason, Box::new(result.clone())));
         }
     }
 }
@@ -285,7 +287,7 @@ async fn send_live_events(
                     .await
                     .is_ok()
                 {
-                    let _ = output.send(result).await;
+                    let _ = output.send(*result).await;
                 }
                 break;
             }
