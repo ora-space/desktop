@@ -703,15 +703,18 @@ fn a_stale_loaded_workflow_returns_the_original_error() -> TestResult {
         let setup = DesktopTestSetup::new()?;
         let package_root: PathBuf =
             install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
-        let (run_id, session_id) = {
+        let session_id = {
             let backend = open_ready_backend(&setup)?;
             let workspace_id = seed_workspace(&setup, &backend)?;
-            let run_id = start_interactive_run(&backend, &workspace_id)?;
+            let mut graph = interactive_graph("review the plan");
+            graph["nodes"][1]["data"]["agentConfig"]["retry"] =
+                serde_json::json!({"enabled":true,"maxRetries":1,"initialDelaySeconds":0});
+            let run_id = start_interactive_graph(&backend, &workspace_id, graph)?;
             let parked = wait_for_node(&backend, &run_id, "agent", |node| {
                 node.status == WorkflowNodeStatus::Pending
             })
             .await?;
-            (run_id, parked.session_id.ok_or("the node owns a session")?)
+            parked.session_id.ok_or("the node owns a session")?
         };
 
         let backend = open_ready_backend(&setup)?;
@@ -750,8 +753,10 @@ fn a_stale_loaded_workflow_returns_the_original_error() -> TestResult {
             "only the initial prompt may fail: {failures}"
         );
 
-        let _ = run_id;
+        let report = std::fs::read_to_string(package_root.join("acp_prompts.jsonl"))?;
+        assert_eq!(report.matches("[fail-times:2]").count(), 1);
         let calls = std::fs::read_to_string(package_root.join("acp_calls.txt"))?;
+        assert_eq!(calls.matches("session/load").count(), 1);
         assert_eq!(
             calls.matches("session/new").count(),
             1,

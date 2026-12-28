@@ -324,6 +324,37 @@ fn a_crashed_workflow_first_turn_fails_the_node_without_parking() -> TestResult 
     check_first_turn_crash(agent_config(CRASH_MARKER))
 }
 
+/// Losing the provider after a write must not replay an already-bound attempt.
+#[test]
+fn a_write_then_disconnect_with_positive_budget_is_not_replayed() -> TestResult {
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace_id = seed_workspace(&setup, &backend)?;
+        let mut config = agent_config(&format!("{CRASH_MARKER} [silent-write]"));
+        config["interactive"] = json!(false);
+        config["retry"] = json!({"enabled":true,"maxRetries":2,"initialDelaySeconds":0});
+        let run_id = start_run(&backend, &workspace_id, config)?;
+        let detail = settle_failed(&backend, &run_id).await?;
+        assert_failed_without_parking(
+            &detail,
+            "session",
+            &["agent connection was lost", "agent runtime is unavailable"],
+        )?;
+        let (_, payload) = worker(&detail)?;
+        assert_eq!(payload["error_detail"]["auto_retryable"], false);
+        assert_eq!(
+            std::fs::read_to_string(package.join("silent-writes.txt"))?
+                .lines()
+                .count(),
+            1
+        );
+        assert_eq!(prompt_marker_count(&package, CRASH_MARKER), 1);
+        Ok(())
+    })
+}
+
 /// The finite wait also attributes provider death to the session immediately.
 #[test]
 fn a_crashed_bounded_first_turn_fails_the_node_without_parking() -> TestResult {

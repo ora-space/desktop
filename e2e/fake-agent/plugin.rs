@@ -112,7 +112,29 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
             write_message(&mut output, &response).await?;
         } else if method == AGENT_ACP_METHOD && plugin.running {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
+            #[cfg(any(unix, windows))]
+            let close_after_new = {
+                let probe = Path::new("close_input_after_setup").exists();
+                let acp_method = params["method"].as_str().unwrap_or("");
+                if probe {
+                    let mut file = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("probe_methods.txt")?;
+                    writeln!(file, "{acp_method}")?;
+                }
+                probe && acp_method == "session/new" && Path::new("break_pipe").exists()
+            };
             for frame in plugin.acp.handle_frame(params) {
+                #[cfg(any(unix, windows))]
+                if close_after_new {
+                    close_stdin()?;
+                    let mut file = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("probe_methods.txt")?;
+                    writeln!(file, "pipe closed")?;
+                }
                 write_message(
                     &mut output,
                     &json!({
@@ -122,8 +144,45 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }),
                 )
                 .await?;
+                #[cfg(any(unix, windows))]
+                if close_after_new {
+                    // Keep the output pipe alive so the host observes the successful setup reply.
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                    return Ok(());
+                }
             }
         }
+    }
+    Ok(())
+}
+
+/// Closes only the fake plugin's input before it flushes the successful ACP setup response.
+#[cfg(windows)]
+fn close_stdin() -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    // SAFETY: This subprocess owns stdin and exits without reading it after closing its handle.
+    if unsafe { CloseHandle(std::io::stdin().as_raw_handle()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Closes only the fake plugin's input before it flushes the successful ACP setup response.
+#[cfg(unix)]
+fn close_stdin() -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    unsafe extern "C" {
+        fn close(fd: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    // SAFETY: This subprocess owns stdin and exits without reading it after closing its fd.
+    if unsafe { close(std::io::stdin().as_raw_fd()) } == -1 {
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
