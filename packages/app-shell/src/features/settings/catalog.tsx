@@ -286,7 +286,7 @@ export function Catalog<T>({
           className={
             typeof IntersectionObserver === "undefined"
               ? "mt-2 w-full rounded-md py-2 text-xs text-muted-foreground hover:bg-muted"
-              : "sr-only focus-visible:not-sr-only focus-visible:w-full focus-visible:ring-2 focus-visible:ring-ring"
+              : "block h-px w-full overflow-hidden opacity-0 focus-visible:h-auto focus-visible:py-2 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
           }
           onClick={() => change({ limit: shown + batch })}
         >
