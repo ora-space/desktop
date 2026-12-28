@@ -18,7 +18,7 @@ use crate::workflow::run::test_fixture::{
 };
 use crate::workflow::run::worktree::{
     capture_completion_baseline, declared_capture_count, persist_worktree_baseline,
-    reset_declared_capture_count,
+    reset_declared_capture_count, worktree_baseline_path,
 };
 use crate::{Backend, test_backend::backend_paths};
 use ora_application::{WorkflowGraph, WorkflowRunEngineRepository};
@@ -30,6 +30,7 @@ use ora_db::SqliteWorkflowRunEngineRepository;
 use ora_domain::{WorkflowNodeRunId, WorkflowRunId};
 use ora_utils::hash::sha256_hex;
 use pretty_assertions::assert_eq;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -62,6 +63,16 @@ const STATIC_GRAPH: &str = r#"{"nodes":[
         "executor":{"agentCli":"open_code","modelId":"m"},
         "prompt":"do","interactive":true,"completionSignal":"agent","schemaVersion":4,
         "completion":{"files":[{"path":"reports/needed.md"}]}
+    }}}
+],"edges":[{"source":"start","target":"agent"}]}"#;
+
+const STATIC_MUST_CHANGE_GRAPH: &str = r#"{"nodes":[
+    {"id":"start","data":{"kind":"start"}},
+    {"id":"agent","data":{"kind":"agent","agentConfig":{
+        "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0},
+        "executor":{"agentCli":"open_code","modelId":"m"},
+        "prompt":"do","interactive":true,"completionSignal":"agent","schemaVersion":4,
+        "completion":{"files":[{"path":"reports/needed.md","mustChange":true}]}
     }}}
 ],"edges":[{"source":"start","target":"agent"}]}"#;
 
@@ -1390,7 +1401,7 @@ fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
     let workspace = init_git_workspace(&ignored_temp);
     std::fs::write(workspace.join(".gitignore"), "ignored.txt\n").unwrap();
     std::fs::write(workspace.join("ignored.txt"), "old\n").unwrap();
-    let baseline = capture_completion_baseline(&workspace, None).unwrap();
+    let baseline = capture_completion_baseline(&workspace, Some(&completion)).unwrap();
     let baselines = workspace.join(".baselines");
     std::fs::create_dir_all(&baselines).unwrap();
     persist_worktree_baseline(&baselines, &node_run_id, &baseline).unwrap();
@@ -1409,6 +1420,64 @@ fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
         vec!["ignored.txt".to_string()]
     );
     assert!(evaluation.blockers.is_empty());
+}
+
+/// A node without the checklist keeps the pre-checklist baseline shape so an older Desktop can
+/// still restore it, and its static `mustChange` gate keeps rejecting the unchanged file.
+#[test]
+fn non_checklist_park_writes_old_reader_baseline_and_static_must_change_still_rejects() {
+    run_test(async {
+        let fixture = fixture_on(STATIC_MUST_CHANGE_GRAPH, &[("reports/needed.md", "same\n")]);
+        // The persisted side file must stay in the version-2 shape the old binary reads (it only
+        // matches versions 1 and 2 and knows no `ignored` field); a version-3 file is unavailable
+        // there and silently drops the static `mustChange` comparison.
+        let raw = std::fs::read(worktree_baseline_path(
+            &fixture.baselines_root,
+            &fixture.node_run_id,
+        ))
+        .unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(stored["version"], 2, "{stored}");
+        assert!(stored.get("ignored").is_none(), "{stored}");
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        #[allow(dead_code)]
+        enum OldStoredBaseline {
+            Legacy(BTreeMap<String, Option<String>>),
+            Versioned {
+                version: u32,
+                #[serde(default)]
+                scope: Option<String>,
+                files: BTreeMap<String, serde_json::Value>,
+            },
+        }
+        let old = serde_json::from_slice::<OldStoredBaseline>(&raw).unwrap();
+        let OldStoredBaseline::Versioned { version, files, .. } = old else {
+            panic!("old reader cannot restore the parked baseline: {stored}")
+        };
+        assert!(matches!(version, 1 | 2));
+        assert!(files.contains_key("reports/needed.md"));
+
+        // An old binary restoring this parked node still rejects the unchanged static file.
+        seed_gate(&fixture, Vec::new(), Some(ConfirmationBy::Human));
+        let error = prepare(&fixture, CompletionApproval::PLAIN).unwrap_err();
+        let PublicError::WorkflowNodeIncomplete(params) = error.public_error() else {
+            panic!("expected incomplete: {:?}", error.public_error());
+        };
+        assert_eq!(
+            params
+                .blockers
+                .iter()
+                .map(|blocker| (blocker.kind, blocker.params.clone()))
+                .collect::<Vec<_>>(),
+            vec![(
+                WorkflowNodeCompletionBlockerKind::FileUnchanged,
+                Some(ora_contracts::WorkflowNodeCompletionBlockerParams {
+                    path: Some("reports/needed.md".to_string())
+                })
+            )]
+        );
+    });
 }
 
 /// An incomplete checklist binding is written as null and always expires a parked passed verdict.

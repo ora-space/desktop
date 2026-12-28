@@ -170,7 +170,14 @@ pub(crate) fn capture_completion_baseline(
     completion: Option<&AgentCompletion>,
 ) -> Option<WorktreeBaseline> {
     let snapshot = capture_worktree_snapshot(worktree_root);
-    let ignored = git_ignored_paths(worktree_root);
+    // Only the runtime checklist proves `mustChange` coverage from the start ignore range. Nodes
+    // without it keep the pre-checklist baseline shape (version 2, no `ignored` field) so an older
+    // binary restoring the parked node still reads the baseline and its static `mustChange` gate
+    // keeps comparing content instead of silently checking existence only.
+    let ignored = completion
+        .is_some_and(|completion| completion.checklist)
+        .then(|| git_ignored_paths(worktree_root))
+        .flatten();
     let Some(completion) = completion else {
         return snapshot.map(|files| full_baseline_with_ignored(files, ignored));
     };
@@ -802,8 +809,12 @@ pub(super) fn persist_worktree_baseline(
         }
     })?;
     let path = worktree_baseline_path(baselines_root, node_run_id);
+    // Version 3 records the start ignore range only checklist-enabled nodes need. Everything else
+    // stays version 2 so an older Desktop binary (which only loads versions 1 and 2) can still
+    // restore the parked runtime and judge its static `mustChange` files.
+    let version = if baseline.ignored.is_some() { 3 } else { 2 };
     let json = serde_json::to_vec(&PersistedWorktreeBaseline {
-        version: 3,
+        version,
         scope: baseline.scope,
         files: &baseline.files,
         ignored: baseline.ignored.as_ref(),
