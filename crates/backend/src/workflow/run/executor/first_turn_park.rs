@@ -10,8 +10,8 @@ use super::super::completion_snapshot::{
     with_file_check_warning,
 };
 use super::super::interactive::{
-    AgentSignalStore, InteractiveVerdictPark, checklist_enabled, combined_completion,
-    completion_payload_with_task_verdict, now_epoch_millis, seal_checklist_at_park,
+    AgentSignalStore, InteractiveVerdictPark, checklist_enabled,
+    completion_payload_with_task_verdict_and_declared, now_epoch_millis, seal_checklist_at_park,
 };
 use super::super::transitions::WorkflowRunTransitions;
 use super::NodeExecutionError;
@@ -136,26 +136,29 @@ pub(super) async fn park_first_interactive_turn(
             &baselines_root,
             Some(&worktree_root),
         );
-        let declared_completion = if checklist_enabled(completion.as_ref()) {
-            if checklist_outcome.binding_incomplete {
-                None
+        let declared_files_override = checklist_enabled(completion.as_ref()).then(|| {
+            if checklist_outcome.current.is_some() {
+                checklist_outcome.declared_digests.clone()
             } else {
-                checklist_outcome
-                    .current
-                    .as_ref()
-                    .and_then(|current| {
-                        combined_completion(completion.as_ref(), Some(&current.items))
-                    })
-                    .or_else(|| completion.clone())
+                None
             }
-        } else {
-            completion.clone()
-        };
-        let mut payload = completion_payload_with_task_verdict(
-            snapshot.clone(),
+        });
+        let mut payload_snapshot = snapshot.clone();
+        for warning in &checklist_outcome.warnings {
+            if !payload_snapshot
+                .warnings
+                .iter()
+                .any(|existing| existing == warning)
+            {
+                payload_snapshot.warnings.push(warning.clone());
+            }
+        }
+        let mut payload = completion_payload_with_task_verdict_and_declared(
+            payload_snapshot,
             &meta,
             verdict.as_ref(),
-            declared_completion.as_ref(),
+            completion.as_ref(),
+            declared_files_override,
         );
         if let Some(patch) = checklist_outcome.payload_patch
             && let (Some(payload), serde_json::Value::Object(patch)) =

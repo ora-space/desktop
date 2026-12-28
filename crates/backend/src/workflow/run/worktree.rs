@@ -412,6 +412,119 @@ fn git_path_listing_command(worktree_root: &Path, args: &[&str]) -> GitCommand {
     )
 }
 
+/// Lists every contained workspace regular file matching any declared path without reading content.
+///
+/// Used by runtime checklist evaluation to count matched paths before deciding whether content
+/// digests are within the whole-list quota. The boolean reports whether the Git listing and
+/// containment checks were complete; an incomplete listing never proves absence for a match.
+pub(crate) fn contained_regular_worktree_paths(worktree_root: &Path) -> (BTreeSet<String>, bool) {
+    let Ok(root) = CanonicalPathRoot::new(worktree_root) else {
+        return (BTreeSet::new(), false);
+    };
+    let (paths, mut complete) = declared_candidate_files(worktree_root, true);
+    let mut files = BTreeSet::new();
+    for path in paths {
+        let Ok(relative) = PortableRelativePath::parse(&path) else {
+            complete = false;
+            continue;
+        };
+        if relative.as_str() != path {
+            complete = false;
+            continue;
+        }
+        let resolved = match root.resolve_existing(&relative) {
+            Ok(resolved) => resolved,
+            Err(
+                PathContainmentError::PathNotFound { .. }
+                | PathContainmentError::OutsideRoot { .. },
+            ) => continue,
+            Err(_) => {
+                complete = false;
+                continue;
+            }
+        };
+        let Ok(metadata) = std::fs::metadata(&resolved) else {
+            complete = false;
+            continue;
+        };
+        if metadata.is_file() {
+            files.insert(path);
+        }
+    }
+    (files, complete)
+}
+
+/// Captures content only for an explicit contained path set, bounding the total read set.
+pub(crate) fn capture_worktree_paths(
+    worktree_root: &Path,
+    paths: &BTreeSet<String>,
+) -> DeclaredFileObservation {
+    let Ok(root) = CanonicalPathRoot::new(worktree_root) else {
+        return DeclaredFileObservation::default();
+    };
+    let mut complete = true;
+    let mut files = BTreeMap::new();
+    let mut inline_bytes = 0_u64;
+    for path in paths {
+        let Ok(relative) = PortableRelativePath::parse(path) else {
+            complete = false;
+            continue;
+        };
+        if relative.as_str() != path {
+            complete = false;
+            continue;
+        }
+        let resolved = match root.resolve_existing(&relative) {
+            Ok(resolved) => resolved,
+            Err(
+                PathContainmentError::PathNotFound { .. }
+                | PathContainmentError::OutsideRoot { .. },
+            ) => continue,
+            Err(_) => {
+                complete = false;
+                continue;
+            }
+        };
+        let Ok(metadata) = std::fs::metadata(&resolved) else {
+            complete = false;
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        match capture_declared_file(
+            &resolved,
+            metadata.len(),
+            &mut inline_bytes,
+            MAX_INLINE_DECLARED_BYTES,
+        ) {
+            Some(content) => {
+                files.insert(path.clone(), Some(content));
+            }
+            None => complete = false,
+        }
+    }
+    DeclaredFileObservation { files, complete }
+}
+
+// Test-only counter proving out-of-quota checklist paths are never read or digested.
+#[cfg(test)]
+thread_local! {
+    static DECLARED_CAPTURE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Resets the current test thread's declared-file capture counter.
+#[cfg(test)]
+pub(crate) fn reset_declared_capture_count() {
+    DECLARED_CAPTURE_COUNT.with(|count| count.set(0));
+}
+
+/// Returns how many declared files were read or digested on the current test thread.
+#[cfg(test)]
+pub(crate) fn declared_capture_count() -> usize {
+    DECLARED_CAPTURE_COUNT.with(std::cell::Cell::get)
+}
+
 /// Reads one contained declared file within the remaining inline budget.
 /// Actual bytes read, rather than only metadata length, are bounded so a growing file cannot
 /// exceed the cache budget. An unsuccessful read makes the observation incomplete.
@@ -421,6 +534,8 @@ fn capture_declared_file(
     inline_bytes: &mut u64,
     inline_budget: u64,
 ) -> Option<WorktreeFile> {
+    #[cfg(test)]
+    DECLARED_CAPTURE_COUNT.with(|count| count.set(count.get() + 1));
     let remaining = inline_budget.saturating_sub(*inline_bytes);
     let limit = MAX_INLINE_FILE_BYTES.min(remaining);
     if len > limit {

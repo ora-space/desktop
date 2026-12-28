@@ -36,9 +36,11 @@ use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
 use super::agent_signal::AgentSignalStore;
 use super::checklist::{checklist_enabled, now_epoch_millis};
-use super::checklist_eval::{combined_completion, seal_checklist_at_park};
+use super::checklist_eval::seal_checklist_at_park;
 use super::checklist_store::PendingDeclaration;
-use super::task_verdict::{InteractiveVerdictPark, completion_payload_with_task_verdict};
+use super::task_verdict::{
+    InteractiveVerdictPark, completion_payload_with_task_verdict_and_declared,
+};
 use crate::workflow::run::transitions::WorkflowRunTransitions;
 
 /// How long cleanup waits for the dropped turn's durable `TurnEnded` before parking provisionally.
@@ -459,26 +461,29 @@ pub(crate) async fn end_human_turn_with_signal(
             &baselines_root,
             worktree_root.as_deref(),
         );
-        let declared_completion = if checklist_enabled(context.completion.as_ref()) {
-            if checklist_outcome.binding_incomplete {
-                None
+        let declared_files_override = checklist_enabled(context.completion.as_ref()).then(|| {
+            if checklist_outcome.current.is_some() {
+                checklist_outcome.declared_digests.clone()
             } else {
-                checklist_outcome
-                    .current
-                    .as_ref()
-                    .and_then(|current| {
-                        combined_completion(context.completion.as_ref(), Some(&current.items))
-                    })
-                    .or_else(|| context.completion.clone())
+                None
             }
-        } else {
-            context.completion.clone()
-        };
-        let mut completion = completion_payload_with_task_verdict(
-            snapshot.clone(),
+        });
+        let mut payload_snapshot = snapshot.clone();
+        for warning in &checklist_outcome.warnings {
+            if !payload_snapshot
+                .warnings
+                .iter()
+                .any(|existing| existing == warning)
+            {
+                payload_snapshot.warnings.push(warning.clone());
+            }
+        }
+        let mut completion = completion_payload_with_task_verdict_and_declared(
+            payload_snapshot,
             &completion_meta,
             verdict.as_ref(),
-            declared_completion.as_ref(),
+            context.completion.as_ref(),
+            declared_files_override,
         );
         if let Some(patch) = checklist_outcome.payload_patch
             && let (Some(payload), serde_json::Value::Object(patch)) =

@@ -16,7 +16,10 @@ use crate::workflow::run::completion_snapshot::{
 use crate::workflow::run::test_fixture::{
     bind_and_park, init_git_workspace, locks, run_git, run_test, started_run, write_settled_turn,
 };
-use crate::workflow::run::worktree::{capture_completion_baseline, persist_worktree_baseline};
+use crate::workflow::run::worktree::{
+    capture_completion_baseline, declared_capture_count, persist_worktree_baseline,
+    reset_declared_capture_count,
+};
 use crate::{Backend, test_backend::backend_paths};
 use ora_application::{WorkflowGraph, WorkflowRunEngineRepository};
 use ora_contracts::{
@@ -799,6 +802,236 @@ fn park_sealing_is_idempotent_replaces_corrupt_state_and_records_observation() {
         patch["deliverableChecklist"]["observation"]["undecidablePaths"],
         serde_json::json!(["reports/a.md"])
     );
+    assert!(
+        observed
+            .warnings
+            .iter()
+            .any(|warning| warning == "file_check_unavailable")
+    );
+
+    // An unresolvable worktree keeps every mustChange path visible as undecidable instead of
+    // clearing the observation or treating the binding as complete.
+    let unavailable = seal_checklist_at_park(
+        None,
+        Some(pending("no worktree")),
+        Some(attempt_id),
+        &snapshot,
+        700,
+        Some(&completion),
+        &fixture.node_run_id,
+        &fixture.baselines_root,
+        None,
+    );
+    let patch = unavailable.payload_patch.unwrap();
+    assert_eq!(
+        patch["deliverableChecklist"]["observation"]["undecidablePaths"],
+        serde_json::json!(["reports/a.md"])
+    );
+    assert!(unavailable.declared_digests.is_none());
+    assert!(
+        unavailable
+            .warnings
+            .iter()
+            .any(|warning| warning == "file_check_unavailable")
+    );
+}
+
+/// Real SQLite writes replace the whole checklist key, recovering corrupt payloads and fields.
+#[test]
+fn checklist_replacement_clears_unknown_fields_through_real_sqlite_writes() {
+    run_test(async {
+        let fixture = fixture_on(CHECKLIST_GRAPH, &[("reports/a.md", "same\n")]);
+        let repository =
+            SqliteWorkflowRunEngineRepository::new(fixture.runs.pool_for_test().clone());
+        let completion = checklist_completion();
+        let snapshot = settled_snapshot(Vec::new());
+        let pending = PendingDeclaration {
+            declaration_id: "declaration-1".to_string(),
+            items: canonicalize_items(vec![ChecklistItem {
+                path: "reports/a.md".to_string(),
+                must_change: true,
+                description: Some("report".to_string()),
+            }])
+            .unwrap(),
+        };
+
+        // Corrupt current + top-level unknown keys survive the seeding write, then a real park
+        // replacement must remove them and recover revision 1.
+        let corrupt = serde_json::json!({
+            "deliverableChecklist": {
+                "current": {"revision": 9, "broken": true},
+                "confirmation": {"corrupt": true},
+                "observation": {"bad": true},
+                "unknownTop": true
+            }
+        });
+        repository
+            .repair_node_payload(&fixture.node_run_id, &corrupt, 50)
+            .unwrap();
+        let raw = repository
+            .find_node_run_by_id(&fixture.node_run_id)
+            .unwrap()
+            .unwrap()
+            .payload
+            .unwrap();
+        assert_eq!(parse_checklist(Some(&raw)).state, ChecklistState::Invalid);
+        let sealed = seal_checklist_at_park(
+            Some(&raw),
+            Some(pending.clone()),
+            Some("attempt-1"),
+            &snapshot,
+            100,
+            Some(&completion),
+            &fixture.node_run_id,
+            &fixture.baselines_root,
+            Some(&fixture.workspace),
+        );
+        repository
+            .transition_node_run_status(
+                &fixture.node_run_id,
+                ora_domain::WorkflowNodeStatus::Pending,
+                ora_domain::WorkflowNodeStatus::Running,
+                60,
+            )
+            .unwrap();
+        repository
+            .park_node_run(&fixture.node_run_id, &sealed.payload_patch.unwrap(), 70)
+            .unwrap();
+        let parked = repository
+            .find_node_run_by_id(&fixture.node_run_id)
+            .unwrap()
+            .unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(parked.payload.as_deref().unwrap()).unwrap();
+        assert!(payload["deliverableChecklist"].get("unknownTop").is_none());
+        assert!(
+            payload["deliverableChecklist"]["current"]
+                .get("broken")
+                .is_none()
+        );
+        let view = parse_checklist(parked.payload.as_deref());
+        assert_eq!(view.state, ChecklistState::Unconfirmed);
+        let current = view.valid_current().unwrap().clone();
+        assert_eq!(current.revision, 1);
+
+        // A corrupt confirmation with unknown fields is replaced by the real confirmation write.
+        let corrupt_confirmation = serde_json::json!({
+            "deliverableChecklist": {
+                "current": current,
+                "confirmation": {
+                    "revision": current.revision,
+                    "digest": current.digest,
+                    "by": "robot",
+                    "at": 1,
+                    "items": current.items,
+                    "staleField": true
+                },
+                "observation": null
+            }
+        });
+        repository
+            .repair_node_payload(&fixture.node_run_id, &corrupt_confirmation, 80)
+            .unwrap();
+        let locked = repository
+            .find_node_run_by_id(&fixture.node_run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            parse_checklist(locked.payload.as_deref()).state,
+            ChecklistState::Unconfirmed
+        );
+        let locks = locks();
+        let request = ConfirmWorkflowNodeChecklistRequest {
+            run_id: fixture.run_id.to_string(),
+            node_id: "agent".to_string(),
+            node_run_id: fixture.node_run_id.to_string(),
+            revision: current.revision,
+            digest: current.digest.clone(),
+        };
+        assert!(
+            confirm_checklist_blocking(fixture.runs.pool_for_test(), &locks.0, &locks.1, &request)
+                .unwrap()
+        );
+        let confirmed = repository
+            .find_node_run_by_id(&fixture.node_run_id)
+            .unwrap()
+            .unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(confirmed.payload.as_deref().unwrap()).unwrap();
+        assert!(
+            payload["deliverableChecklist"]["confirmation"]
+                .get("staleField")
+                .is_none()
+        );
+        assert_eq!(
+            parse_checklist(confirmed.payload.as_deref()).state,
+            ChecklistState::Confirmed
+        );
+
+        // Completion-time observation repair also replaces a corrupt observation object.
+        seed_gate(&fixture, Vec::new(), Some(ConfirmationBy::Human));
+        seed_current(
+            &fixture,
+            vec![item("reports/a.md", true)],
+            Some("confirmed"),
+        );
+        let current = parse_checklist(
+            repository
+                .find_node_run_by_id(&fixture.node_run_id)
+                .unwrap()
+                .unwrap()
+                .payload
+                .as_deref(),
+        )
+        .valid_current()
+        .unwrap()
+        .clone();
+        let corrupt_observation = serde_json::json!({
+            "deliverableChecklist": {
+                "current": current,
+                "confirmation": confirmation_snapshot(&current, 150),
+                "observation": {
+                    "revision": 1,
+                    "turnKey": {"userSeq": 0, "endedSeq": 2},
+                    "undecidablePaths": [],
+                    "staleObservation": true
+                }
+            }
+        });
+        repository
+            .repair_node_payload(&fixture.node_run_id, &corrupt_observation, 90)
+            .unwrap();
+        std::fs::remove_file(
+            fixture
+                .baselines_root
+                .join(format!("{}.json", fixture.node_run_id)),
+        )
+        .unwrap();
+        let prepared = prepare(&fixture, CompletionApproval::PLAIN).unwrap();
+        let patch = prepared.payload_patch.unwrap();
+        assert_eq!(
+            patch["deliverableChecklist"]["observation"]["undecidablePaths"],
+            serde_json::json!(["reports/a.md"])
+        );
+        let repaired = repository
+            .find_node_run_by_id(&fixture.node_run_id)
+            .unwrap()
+            .unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(repaired.payload.as_deref().unwrap()).unwrap();
+        assert!(
+            payload["deliverableChecklist"]["observation"]
+                .get("staleObservation")
+                .is_none()
+        );
+        let view = parse_checklist(repaired.payload.as_deref());
+        assert_eq!(
+            view.observation
+                .as_ref()
+                .map(|observation| observation.undecidable_paths.clone()),
+            Some(vec!["reports/a.md".to_string()])
+        );
+    });
 }
 
 fn patch_string(patch: &serde_json::Value) -> String {
@@ -1004,50 +1237,106 @@ fn task_verdict_binding_covers_sealed_checklist_items_and_expires_when_they_chan
     });
 }
 
-/// Whole-list 4096 deduplicated cap degrades only unenumerated mustChange items and keeps missing
-/// item blockers visible; baseline-invisible ignored paths and .gitignore changes are undecidable.
+/// Whole-list 4096 deduplicated cap counts before digesting and keeps other items visible.
 #[test]
 fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
     let temp = TempDir::new().unwrap();
     let workspace = init_git_workspace(&temp);
     let reports = workspace.join("reports");
     std::fs::create_dir_all(&reports).unwrap();
-    for index in 0..4097 {
-        std::fs::write(reports.join(format!("file-{index:04}.md")), "x").unwrap();
+    for index in 0..2048 {
+        std::fs::write(reports.join(format!("a-{index:04}.md")), "a").unwrap();
+        std::fs::write(reports.join(format!("b-{index:04}.md")), "b").unwrap();
     }
-    let items =
-        canonicalize_items(vec![item("reports/**", true), item("z-missing.md", false)]).unwrap();
-    let digest = checklist_digest(&items);
-    let current = super::checklist::ChecklistCurrent {
-        revision: 1,
-        declaration_id: "d".to_string(),
-        attempt_id: "a".to_string(),
-        turn_key: TurnKey {
-            user_seq: 0,
-            ended_seq: 2,
-        },
-        declared_at: 1,
-        digest,
-        items,
-    };
-    let view = super::checklist::ChecklistView {
-        state: ChecklistState::Confirmed,
-        current: Some(current),
-        confirmation: None,
-        observation: None,
-    };
-    let node_run_id = WorkflowNodeRunId::new("cap-node");
-    let empty_baselines = temp.path().join("empty-baselines");
     let completion = checklist_completion();
+    let baseline = capture_completion_baseline(&workspace, Some(&completion)).unwrap();
+    let baselines = temp.path().join("baselines");
+    std::fs::create_dir_all(&baselines).unwrap();
+    let node_run_id = WorkflowNodeRunId::new("cap-node");
+    persist_worktree_baseline(&baselines, &node_run_id, &baseline).unwrap();
+    std::fs::write(reports.join("a-0000.md"), "changed").unwrap();
+    let view = |items: Vec<ChecklistItem>| {
+        let items = canonicalize_items(items).unwrap();
+        let digest = checklist_digest(&items);
+        super::checklist::ChecklistView {
+            state: ChecklistState::Confirmed,
+            current: Some(super::checklist::ChecklistCurrent {
+                revision: 1,
+                declaration_id: "d".to_string(),
+                attempt_id: "a".to_string(),
+                turn_key: TurnKey {
+                    user_seq: 0,
+                    ended_seq: 2,
+                },
+                declared_at: 1,
+                digest,
+                items,
+            }),
+            confirmation: None,
+            observation: None,
+        }
+    };
+
+    // Exactly 4096 deduplicated matches stay fully enumerated: the changed item passes, the
+    // unchanged item is judged unchanged, and only 4096 files are read.
+    reset_declared_capture_count();
     let evaluation = super::checklist_eval::evaluate_checklist(
         Some(&completion),
-        &view,
+        &view(vec![item("reports/a-*", true), item("reports/b-*", true)]),
         &node_run_id,
-        &empty_baselines,
+        &baselines,
         &workspace,
-        true,
+        false,
     );
-    assert_eq!(evaluation.undecidable_paths, vec!["reports/**".to_string()]);
+    assert_eq!(declared_capture_count(), 4096);
+    assert!(evaluation.undecidable_paths.is_empty());
+    assert!(evaluation.warnings.is_empty());
+    assert_eq!(
+        evaluation
+            .blockers
+            .iter()
+            .map(|blocker| (blocker.kind, blocker.params["path"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        vec![(CompletionBlockerKind::ChecklistItemUnchanged, "reports/b-*")]
+    );
+
+    // mustChange=false items check existence only and never read files or emit warnings.
+    reset_declared_capture_count();
+    let evaluation = super::checklist_eval::evaluate_checklist(
+        Some(&completion),
+        &view(vec![item("reports/a-*", false), item("reports/b-*", false)]),
+        &node_run_id,
+        &baselines,
+        &workspace,
+        false,
+    );
+    assert_eq!(declared_capture_count(), 0);
+    assert!(evaluation.blockers.is_empty());
+    assert!(evaluation.undecidable_paths.is_empty());
+    assert!(evaluation.warnings.is_empty());
+
+    // One extra matching file pushes the second item over 4096: the first item stays fully
+    // enumerated, the over-quota item degrades only its mustChange judgment, a missing item still
+    // reports checklist_item_missing, and the exceeded item's files are never read/digested.
+    std::fs::write(reports.join("b-2048.md"), "b").unwrap();
+    reset_declared_capture_count();
+    let evaluation = super::checklist_eval::evaluate_checklist(
+        Some(&completion),
+        &view(vec![
+            item("reports/a-*", true),
+            item("reports/b-*", true),
+            item("z-missing.md", false),
+        ]),
+        &node_run_id,
+        &baselines,
+        &workspace,
+        false,
+    );
+    assert_eq!(declared_capture_count(), 2048);
+    assert_eq!(
+        evaluation.undecidable_paths,
+        vec!["reports/b-*".to_string()]
+    );
     assert!(
         evaluation
             .warnings
@@ -1068,6 +1357,34 @@ fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
     );
     assert!(evaluation.declared_digests.is_none());
 
+    // The task-verdict binding fails closed without reading the over-quota item.
+    reset_declared_capture_count();
+    let bound = super::checklist_eval::evaluate_checklist(
+        Some(&completion),
+        &view(vec![item("reports/a-*", true), item("reports/b-*", true)]),
+        &node_run_id,
+        &baselines,
+        &workspace,
+        true,
+    );
+    assert_eq!(declared_capture_count(), 2048);
+    assert!(bound.declared_digests.is_none());
+
+    // A mustChange=false wide pattern over the cap is existence-only: no warning/undecidable/read.
+    reset_declared_capture_count();
+    let evaluation = super::checklist_eval::evaluate_checklist(
+        Some(&completion),
+        &view(vec![item("reports/**", false)]),
+        &node_run_id,
+        &baselines,
+        &workspace,
+        false,
+    );
+    assert_eq!(declared_capture_count(), 0);
+    assert!(evaluation.blockers.is_empty());
+    assert!(evaluation.undecidable_paths.is_empty());
+    assert!(evaluation.warnings.is_empty());
+
     // A file ignored at node start and later made visible cannot be treated as a new change.
     let ignored_temp = TempDir::new().unwrap();
     let workspace = init_git_workspace(&ignored_temp);
@@ -1079,29 +1396,9 @@ fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
     persist_worktree_baseline(&baselines, &node_run_id, &baseline).unwrap();
     std::fs::write(workspace.join(".gitignore"), "").unwrap();
     std::fs::write(workspace.join("ignored.txt"), "changed\n").unwrap();
-    let items = canonicalize_items(vec![item("ignored.txt", true)]).unwrap();
-    let digest = checklist_digest(&items);
-    let current = super::checklist::ChecklistCurrent {
-        revision: 1,
-        declaration_id: "d".to_string(),
-        attempt_id: "a".to_string(),
-        turn_key: TurnKey {
-            user_seq: 0,
-            ended_seq: 2,
-        },
-        declared_at: 1,
-        digest,
-        items,
-    };
-    let view = super::checklist::ChecklistView {
-        state: ChecklistState::Confirmed,
-        current: Some(current),
-        confirmation: None,
-        observation: None,
-    };
     let evaluation = super::checklist_eval::evaluate_checklist(
         Some(&completion),
-        &view,
+        &view(vec![item("ignored.txt", true)]),
         &node_run_id,
         &baselines,
         &workspace,
@@ -1112,4 +1409,64 @@ fn whole_list_cap_and_ignored_baseline_rules_degrade_per_item() {
         vec!["ignored.txt".to_string()]
     );
     assert!(evaluation.blockers.is_empty());
+}
+
+/// An incomplete checklist binding is written as null and always expires a parked passed verdict.
+#[test]
+fn incomplete_checklist_binding_writes_null_declared_files_and_fails_closed() {
+    let snapshot = settled_snapshot(Vec::new());
+    let meta = CompletionMeta {
+        policy: CompletionPolicy::Agent,
+        agent_signal: Some(AgentSignal {
+            signal_id: "signal-1".to_string(),
+            requested_at: 1,
+            turn_key: TurnKey {
+                user_seq: 0,
+                ended_seq: 2,
+            },
+        }),
+        confirmation: Some(CompletionConfirmation {
+            by: ConfirmationBy::Human,
+            at: 1,
+        }),
+        auto_accept: false,
+    };
+    let park = super::task_verdict::InteractiveVerdictPark {
+        criteria: "checks pass".to_string(),
+        verdict: Some(super::task_verdict::Verdict {
+            verdict_id: uuid::Uuid::new_v4(),
+            passed: true,
+            reason: "ok".to_string(),
+            unmet_criteria: Vec::new(),
+        }),
+        workspace_root: None,
+        evaluated_at: 2,
+    };
+    let payload = super::task_verdict::completion_payload_with_task_verdict_and_declared(
+        snapshot.clone(),
+        &meta,
+        Some(&park),
+        None,
+        Some(None),
+    );
+    assert_eq!(
+        payload["completion"]["taskVerdict"]["declaredFiles"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        super::task_verdict::interactive_verdict_blocker(
+            Some(&payload.to_string()),
+            &snapshot,
+            None
+        ),
+        Some(CompletionBlockerKind::TaskVerdictExpired)
+    );
+    assert_eq!(
+        super::task_verdict::interactive_verdict_blocker(
+            Some(&payload.to_string()),
+            &snapshot,
+            Some(&std::collections::BTreeMap::new())
+        ),
+        Some(CompletionBlockerKind::TaskVerdictExpired)
+    );
 }

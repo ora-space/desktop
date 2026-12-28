@@ -8,16 +8,20 @@ use super::super::completion_snapshot::{
     CompletionBlocker, CompletionBlockerKind, CompletionSnapshot, FILE_CHECK_UNAVAILABLE,
 };
 use super::super::worktree::{
-    BaselineScope, WorktreeBaseline, WorktreeFile, git_ignored_paths, load_worktree_baseline,
-    observe_declared_worktree_files,
+    BaselineScope, WorktreeBaseline, WorktreeFile, capture_worktree_paths,
+    contained_regular_worktree_paths, git_ignored_paths, load_worktree_baseline,
 };
+#[cfg(test)]
+use super::checklist::ChecklistItem;
 use super::checklist::{
-    ChecklistCurrent, ChecklistItem, ChecklistObservation, ChecklistState, ChecklistView,
+    ChecklistCurrent, ChecklistObservation, ChecklistState, ChecklistView,
     MAX_CHECKLIST_MATCHED_FILES, checklist_digest, checklist_enabled,
     checklist_payload_replacement, parse_checklist,
 };
 use super::checklist_store::PendingDeclaration;
-use ora_application::{AgentCompletion, CompletionFile};
+use ora_application::AgentCompletion;
+#[cfg(test)]
+use ora_application::CompletionFile;
 use ora_domain::WorkflowNodeRunId;
 use ora_utils::path::RelativeGlob;
 use serde_json::json;
@@ -35,6 +39,7 @@ pub(crate) struct ChecklistEvaluation {
 }
 
 /// Converts canonical checklist items into an agent completion for shared worktree observation.
+#[cfg(test)]
 pub(crate) fn combined_completion(
     static_completion: Option<&AgentCompletion>,
     checklist_items: Option<&[ChecklistItem]>,
@@ -98,37 +103,50 @@ pub(crate) fn evaluate_checklist(
             CompletionBlockerKind::ChecklistConfirmationPending,
         ));
     }
-    let checklist_completion = combined_completion(completion, Some(&current.items))
-        .unwrap_or_else(|| AgentCompletion {
-            files: Vec::new(),
-            checklist: false,
-        });
-    let observation = observe_declared_worktree_files(worktree_root, &checklist_completion);
+    // Count the deduplicated matched paths across the whole checklist before reading any file
+    // content. Only items fully inside the 4096 quota are read and digested; an over-quota item
+    // still keeps existence checks but degrades its mustChange judgment to undecidable.
+    let (all_paths, listing_complete) = contained_regular_worktree_paths(worktree_root);
+    let mut counted: BTreeSet<String> = BTreeSet::new();
+    let mut read_paths: BTreeSet<String> = BTreeSet::new();
+    let mut plans = Vec::with_capacity(current.items.len());
+    let mut exceeded_any = false;
+    for item in &current.items {
+        let glob = RelativeGlob::parse(&item.path).ok();
+        let matching: BTreeSet<String> = glob
+            .as_ref()
+            .map(|glob| {
+                all_paths
+                    .iter()
+                    .filter(|path| glob.matches(path))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        for path in &matching {
+            counted.insert(path.clone());
+        }
+        let exceeded = counted.len() > MAX_CHECKLIST_MATCHED_FILES;
+        exceeded_any |= exceeded;
+        let should_read = !exceeded && (bind_task_verdict || item.must_change);
+        if should_read {
+            read_paths.extend(matching.iter().cloned());
+        }
+        plans.push((glob, matching, exceeded));
+    }
+    let observed = capture_worktree_paths(worktree_root, &read_paths);
+    let observation_complete = listing_complete && observed.complete;
     let baseline = load_worktree_baseline(baselines_root, node_run_id);
     let current_ignored = git_ignored_paths(worktree_root);
-    let mut matched_total: usize = 0;
-    let mut counted: BTreeSet<String> = BTreeSet::new();
-    for item in &current.items {
-        let Ok(glob) = RelativeGlob::parse(&item.path) else {
+
+    for (item, (glob, matching, exceeded)) in current.items.iter().zip(plans) {
+        let Some(glob) = glob else {
             result.blockers.push(CompletionBlocker::new(
                 CompletionBlockerKind::ChecklistMissing,
             ));
             continue;
         };
-        let matching: BTreeSet<String> = observation
-            .files
-            .keys()
-            .filter(|path| glob.matches(path))
-            .cloned()
-            .collect();
-        let mut newly_counted = 0_usize;
-        for path in &matching {
-            if counted.insert(path.clone()) {
-                newly_counted += 1;
-            }
-        }
-        matched_total += newly_counted;
-        let exceeded = matched_total > MAX_CHECKLIST_MATCHED_FILES;
+        let _ = glob;
         if matching.is_empty() {
             result.blockers.push(CompletionBlocker {
                 kind: CompletionBlockerKind::ChecklistItemMissing,
@@ -144,9 +162,9 @@ pub(crate) fn evaluate_checklist(
             continue;
         }
         let mut changed = false;
-        let mut undecidable = !observation.complete;
+        let mut undecidable = !observation_complete;
         for path in &matching {
-            let after = observation.files.get(path).and_then(Option::as_ref);
+            let after = observed.files.get(path).and_then(Option::as_ref);
             let Some(after) = after else {
                 continue;
             };
@@ -180,34 +198,27 @@ pub(crate) fn evaluate_checklist(
         result.warnings.push(FILE_CHECK_UNAVAILABLE.to_string());
     }
     if bind_task_verdict {
-        let combined = combined_completion(completion, Some(&current.items));
-        let digests = combined.and_then(|combined| {
-            observe_declared_worktree_files(worktree_root, &combined).content_digests()
-        });
-        result.declared_digests = if exceeded_any(&current.items, &observation.files) {
+        let static_digests = match completion {
+            None => Some(BTreeMap::new()),
+            Some(completion) => {
+                super::super::worktree::observe_declared_worktree_files(worktree_root, completion)
+                    .content_digests()
+            }
+        };
+        let checklist_digests = observed.content_digests();
+        result.declared_digests = if exceeded_any || !listing_complete {
             None
         } else {
-            digests
+            match (static_digests, checklist_digests) {
+                (Some(mut static_digests), Some(checklist_digests)) => {
+                    static_digests.extend(checklist_digests);
+                    Some(static_digests)
+                }
+                _ => None,
+            }
         };
     }
     result
-}
-
-/// Reports whether the entire checklist exceeds the deduplicated matched-file cap.
-fn exceeded_any(items: &[ChecklistItem], files: &BTreeMap<String, Option<WorktreeFile>>) -> bool {
-    let mut counted = BTreeSet::new();
-    for item in items {
-        let Ok(glob) = RelativeGlob::parse(&item.path) else {
-            return true;
-        };
-        for path in files.keys().filter(|path| glob.matches(path)) {
-            counted.insert(path.clone());
-            if counted.len() > MAX_CHECKLIST_MATCHED_FILES {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// How one existing matched path is judged against the node baseline.
@@ -288,8 +299,10 @@ pub(crate) struct ChecklistParkOutcome {
     pub payload_patch: Option<serde_json::Value>,
     /// Valid current revision after sealing, used for task-verdict binding and instruction state.
     pub current: Option<ChecklistCurrent>,
-    /// True when the checklist side cannot prove a complete task-verdict binding (fail-closed).
-    pub binding_incomplete: bool,
+    /// Combined static + checklist file digests computed under the whole-list cap; `None` fails closed.
+    pub declared_digests: Option<BTreeMap<String, String>>,
+    /// Generic file-check warnings produced while observing the sealed checklist.
+    pub warnings: Vec<String>,
 }
 
 /// Seals a pending declaration, applies idempotent digest rules and rewrites park observation.
@@ -349,7 +362,8 @@ pub(crate) fn seal_checklist_at_park(
         return ChecklistParkOutcome {
             payload_patch: None,
             current: Some(current),
-            binding_incomplete: !settled,
+            declared_digests: None,
+            warnings: Vec::new(),
         };
     }
     let evaluation = worktree_root.map(|worktree_root| {
@@ -370,23 +384,45 @@ pub(crate) fn seal_checklist_at_park(
             true,
         )
     });
-    let binding_incomplete = evaluation
-        .as_ref()
-        .is_none_or(|evaluation| evaluation.declared_digests.is_none());
-    let observation = evaluation.map(|evaluation| ChecklistObservation {
+    let turn_key = snapshot.turn_key.unwrap_or(ora_application::TurnKey {
+        user_seq: 0,
+        ended_seq: 0,
+    });
+    let (undecidable_paths, warnings, declared_digests) = match evaluation {
+        Some(evaluation) => (
+            evaluation.undecidable_paths,
+            evaluation.warnings,
+            evaluation.declared_digests,
+        ),
+        None => {
+            // An unresolvable worktree cannot verify changes: keep every mustChange item visible
+            // as undecidable instead of silently clearing the observation.
+            let undecidable_paths = current
+                .items
+                .iter()
+                .filter(|item| item.must_change)
+                .map(|item| item.path.clone())
+                .collect::<Vec<_>>();
+            let warnings = if undecidable_paths.is_empty() {
+                Vec::new()
+            } else {
+                vec![FILE_CHECK_UNAVAILABLE.to_string()]
+            };
+            (undecidable_paths, warnings, None)
+        }
+    };
+    let observation = Some(ChecklistObservation {
         revision: current.revision,
-        turn_key: snapshot.turn_key.unwrap_or(ora_application::TurnKey {
-            user_seq: 0,
-            ended_seq: 0,
-        }),
-        undecidable_paths: evaluation.undecidable_paths,
+        turn_key,
+        undecidable_paths,
     });
     let payload_patch =
         checklist_payload_replacement(&current, confirmation.as_ref(), observation.as_ref());
     ChecklistParkOutcome {
         payload_patch: Some(payload_patch),
         current: Some(current),
-        binding_incomplete,
+        declared_digests,
+        warnings,
     }
 }
 

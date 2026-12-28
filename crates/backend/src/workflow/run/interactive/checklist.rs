@@ -286,10 +286,10 @@ pub(crate) fn validate_item_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Serializes the complete top-level payload replacement for a sealed checklist state.
+/// Serializes the complete top-level checklist object for a sealed or confirmed state.
 ///
-/// The payload uses recursive JSON merge, so writing null clears removed confirmation or
-/// observation keys while keeping unrelated node-run payload keys intact.
+/// The repository writes this key by removing the old `deliverableChecklist` value before
+/// `json_set`, so stale unknown fields can never survive a recursive JSON merge patch.
 pub(crate) fn checklist_payload_replacement(
     current: &ChecklistCurrent,
     confirmation: Option<&ChecklistConfirmation>,
