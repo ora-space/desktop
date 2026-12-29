@@ -129,21 +129,54 @@ const EMPTY_MANAGER_FILTER: InstalledPluginFilter = {
   text: "",
 };
 
-/**
- * The plugin marketplace pane backed by the registry contract: the browse grid reads the
- * cached registry index, installs and lifecycle changes go through the backend commands,
- * and the installed-plugin manager drives the durable lifecycle surface.
- */
-export function PluginsSettings({
-  onNavigationGuardChange,
-  detailPluginId = null,
-  onDetailClose,
-}: {
+type PluginsSettingsProps = {
   onNavigationGuardChange?: (
     guard: PluginConfigurationNavigationGuard | null,
   ) => void;
   detailPluginId?: string | null;
   onDetailClose?: () => void;
+};
+
+/** Keep unread reports across category switches without keeping the marketplace mounted. */
+export function PluginsSettings({
+  active = true,
+  ...props
+}: PluginsSettingsProps & { active?: boolean }) {
+  // Independent installs can settle while a previous report is still being read.
+  const [reports, setReports] = useState<WorkflowImportReportInput[]>([]);
+  const importReport = reports[0] ?? null;
+  const enqueueReport = (report: WorkflowImportReportInput) =>
+    setReports((current) => [...current, report]);
+  const dismissReport = () =>
+    setReports((current) =>
+      current[0] === importReport ? current.slice(1) : current,
+    );
+  return active ? (
+    <PluginsPane
+      {...props}
+      importReport={importReport}
+      enqueueReport={enqueueReport}
+      dismissReport={dismissReport}
+    />
+  ) : null;
+}
+
+/**
+ * The plugin marketplace pane backed by the registry contract: the browse grid reads the
+ * cached registry index, installs and lifecycle changes go through the backend commands,
+ * and the installed-plugin manager drives the durable lifecycle surface.
+ */
+function PluginsPane({
+  importReport,
+  enqueueReport,
+  dismissReport,
+  onNavigationGuardChange,
+  detailPluginId = null,
+  onDetailClose,
+}: PluginsSettingsProps & {
+  importReport: WorkflowImportReportInput | null;
+  enqueueReport: (report: WorkflowImportReportInput) => void;
+  dismissReport: () => void;
 }) {
   const { t } = useTranslation();
   const showContractError = useContractErrorToast();
@@ -179,15 +212,6 @@ export function PluginsSettings({
       : null,
   );
   const [selecting, setSelecting] = useState(false);
-  // Independent installs can settle while a previous report is still being read.
-  const [reports, setReports] = useState<WorkflowImportReportInput[]>([]);
-  const importReport = reports[0] ?? null;
-  const enqueueReport = (report: WorkflowImportReportInput) =>
-    setReports((current) => [...current, report]);
-  const dismissReport = () =>
-    setReports((current) =>
-      current[0] === importReport ? current.slice(1) : current,
-    );
   const [readmePluginId, setReadmePluginId] = useState<string | null>(null);
   const openSettingsAt = useUiStore((state) => state.openSettingsAt);
   const [uninstallingPack, setUninstallingPack] = useState<string | null>(null);
@@ -229,7 +253,9 @@ export function PluginsSettings({
   );
 
   function retryStatus(plugin: AvailablePlugin) {
-    void (plugin.kind === "pack" ? packInstallations : installed).refetch();
+    void (plugin.kind === "pack" ? packInstallations : installed).refetch({
+      cancelRefetch: false,
+    });
   }
 
   // Only pack members have installed directories. The pack itself lives in the journal.

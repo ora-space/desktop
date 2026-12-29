@@ -362,20 +362,25 @@ function renderSettings(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  const result = render(
+  const tree = (active: boolean) => (
     <QueryClientProvider client={queryClient}>
       <ContractsClientContext.Provider value={client}>
         <PlatformProvider adapter={platform}>
           <AppI18nProvider>
             <PluginOperationEventBridge />
-            <PluginsSettings />
+            <PluginsSettings active={active} />
             {extra}
           </AppI18nProvider>
         </PlatformProvider>
       </ContractsClientContext.Provider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { ...result, queryClient };
+  const result = render(tree(true));
+  return {
+    ...result,
+    queryClient,
+    setActive: (active: boolean) => result.rerender(tree(active)),
+  };
 }
 
 /** Opens the header management menu and picks "Manage plugins" from the marketplace. */
@@ -722,7 +727,7 @@ it("queues reports in completion order when two detail installs overlap", async 
     title: "Rain",
   });
   const finish = new Map<string, () => void>();
-  renderSettings(
+  const { setActive } = renderSettings(
     createTestClient({
       ...handlers,
       installPlugin: async (request, options) => {
@@ -761,6 +766,9 @@ it("queues reports in completion order when two detail installs overlap", async 
   );
   expect(screen.getByRole("dialog")).toHaveTextContent("降雨流程");
   await user.click(within(screen.getByRole("dialog")).getByText("关闭"));
+  setActive(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  setActive(true);
   expect(await screen.findByRole("dialog")).toHaveTextContent("天气流程");
 });
 
@@ -1098,12 +1106,19 @@ it("does not offer a fresh download when pack refresh fails after installation",
   const user = userEvent.setup();
   const { handlers, state } = clientWithPack();
   const list = handlers.listPackInstallations!;
+  let calls = 0;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   renderSettings(
     createTestClient({
       ...handlers,
       listPackInstallations: async (request, options) => {
-        if (state.packInstallations.length)
-          throw new Error("journal unavailable");
+        if (state.packInstallations.length) {
+          if (++calls === 1) throw new Error("journal unavailable");
+          await pending;
+        }
         return list(request, options);
       },
     }),
@@ -1112,6 +1127,12 @@ it("does not offer a fresh download when pack refresh fails after installation",
   await screen.findByRole("img", { name: "无法获取安装状态" });
   expect(state.packInstallations).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+  const retry = screen.getByRole("button", { name: "重试" });
+  const before = calls;
+  await user.dblClick(retry);
+  expect(calls).toBe(before + 1);
+  await act(async () => release());
+  await screen.findByRole("img", { name: "已安装" });
 });
 
 it.each(["{Enter}", " "])(
