@@ -770,6 +770,7 @@ async fn parked_close(order: Interleave, close_result: Close) {
     let broadcast = matches!(order, Interleave::Broadcast);
     let (mut fixture, mut busy, close) =
         hold_close(if broadcast { setup } else { Default::default() }).await;
+    let close_sent = tokio::time::Instant::now();
     if broadcast {
         desired.send_replace(1);
         fixture.manager.notify_mcp_desired_changed();
@@ -835,9 +836,7 @@ async fn parked_close(order: Interleave, close_result: Close) {
             .is_err(),
         "reattachment raced the pending close"
     );
-    if matches!(close_result, Close::Timeout) {
-        tokio::time::advance(crate::CANCELLATION_GRACE).await;
-    } else {
+    if matches!(close_result, Close::Reply) {
         fixture
             .agent
             .send(AgentInput::RawFrame(
@@ -845,12 +844,23 @@ async fn parked_close(order: Interleave, close_result: Close) {
             ))
             .unwrap();
     }
+    // With a paused clock the first load must occur at the specified deadline.
+    // Do not advance over an early timer or derive the oracle from the production budget.
+    let deadline = close_sent + std::time::Duration::from_secs(5);
+    // The watchdog bounds a missing frame, not the accepted arrival time.
+    let watchdog = match close_result {
+        Close::Reply => tokio::time::Instant::now() + std::time::Duration::from_secs(4),
+        Close::Timeout => deadline + std::time::Duration::from_millis(1),
+    };
     let load = tokio::select! {
         // The broadcast must converge even without a prompt driving refresh.
         _ = &mut turn, if !broadcast => panic!("prompt admitted without load"),
-        frame = tokio::time::timeout(std::time::Duration::from_secs(4), fixture.next_frame()) => frame,
+        frame = fixture.next_frame() => frame,
+        _ = tokio::time::sleep_until(watchdog) => panic!("load missed the close deadline"),
+    };
+    if matches!(close_result, Close::Timeout) {
+        assert_eq!(tokio::time::Instant::now(), deadline);
     }
-        .unwrap();
     assert_eq!(load["method"], "session/load");
     assert_eq!(load["params"]["sessionId"], "item-0");
     fixture
@@ -867,6 +877,101 @@ async fn parked_close(order: Interleave, close_result: Close) {
     fixture
         .agent
         .send(AgentInput::Finish("item-0".to_owned(), StopReason::EndTurn))
+        .unwrap();
+    assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+    fixture.shutdown().await;
+}
+
+/// A parked Desktop session waits for a send, even after two MCP broadcasts.
+#[tokio::test(start_paused = true)]
+async fn parked_close_desktop_loads_latest_mcp_on_next_send() {
+    for latest in [2, 3] {
+        desktop_next_send(Close::Reply, latest).await;
+        desktop_next_send(Close::Timeout, latest).await;
+    }
+}
+
+/// Check both the last broadcast and a newer revision not yet announced.
+async fn desktop_next_send(outcome: Close, latest: u64) {
+    use std::time::Duration;
+    let (setup, desired, active) = crate::NoSessionMcp::tracked();
+    let (mut fixture, _busy, close) = hold_close(setup.on_demand()).await;
+    let close_sent = tokio::time::Instant::now();
+    let manager = fixture.manager.clone();
+    for revision in [1, 2] {
+        desired.send_replace(revision);
+        manager.notify_mcp_desired_changed();
+        local_history(&fixture).await;
+    }
+    if matches!(outcome, Close::Reply) {
+        fixture
+            .agent
+            .send(AgentInput::RawFrame(
+                json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
+            ))
+            .unwrap();
+    }
+    // A missing reply must not silently fall back to timeout in the reply case.
+    let quiet_window = match outcome {
+        Close::Reply => Duration::from_secs(1),
+        Close::Timeout => Duration::from_secs(6),
+    };
+    assert!(
+        tokio::time::timeout(quiet_window, fixture.next_frame())
+            .await
+            .is_err(),
+        "broadcast attached a parked Desktop session"
+    );
+    local_history(&fixture).await;
+    assert_eq!(*active.borrow(), 0);
+    assert!(fixture.frames.try_recv().is_err());
+
+    if latest != 2 {
+        desired.send_replace(latest);
+    }
+    let turn = manager.prompt_session(prompt("item-0"));
+    tokio::pin!(turn);
+    let mut loads = 0;
+    let admitted = loop {
+        let load = tokio::select! {
+            biased;
+            result = &mut turn => break result.unwrap(),
+            frame = tokio::time::timeout(Duration::from_secs(1), fixture.next_frame()) => frame.unwrap(),
+        };
+        // A newer unannounced revision can cause an admission refresh after restore.
+        loads += 1;
+        assert!(
+            loads == 1 || (latest == 3 && loads == 2),
+            "unexpected repeated refresh"
+        );
+        assert_eq!(load["method"], "session/load");
+        assert_eq!(load["params"]["sessionId"], "item-0");
+        let servers = load["params"]["mcpServers"].as_array().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0]["name"], "official/tracked");
+        assert_eq!(servers[0]["command"], format!("server-{latest}"));
+        if loads == 1 {
+            if matches!(outcome, Close::Reply) {
+                assert!(close_sent.elapsed() < Duration::from_secs(5));
+            }
+            assert_eq!(*active.borrow(), 0);
+        }
+        fixture
+            .agent
+            .send(AgentInput::RawFrame(
+                json!({"jsonrpc":"2.0","id":load["id"],"result":{}}),
+            ))
+            .unwrap();
+    };
+    assert!(loads > 0, "send skipped load");
+    let mut stream = opened(admitted).await;
+    assert_eq!(*active.borrow(), latest);
+    let sent = fixture.next_frame().await;
+    assert_eq!(sent["method"], "session/prompt");
+    assert_eq!(sent["params"]["sessionId"], "item-0");
+    fixture
+        .agent
+        .send(AgentInput::Finish("item-0".into(), StopReason::EndTurn))
         .unwrap();
     assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
     fixture.shutdown().await;
