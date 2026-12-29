@@ -7,6 +7,10 @@ import { fileURLToPath } from "node:url";
 
 const COUNTS = { throughput: 544, history: 10_240, live: 544, recovery: 544 };
 
+export function fixtureChunkText(id, part) {
+  return `${id}:${part} `;
+}
+
 // The stdio fixture provider can wrap these native ACP notifications in agent/acp.
 // Paired chunks make a rendered message merge independently verifiable.
 export function* fixtureNotifications(mode, prefix, sessionId) {
@@ -22,7 +26,7 @@ export function* fixtureNotifications(mode, prefix, sessionId) {
           sessionId,
           update: {
             sessionUpdate: "agent_message_chunk", messageId,
-            content: { type: "text", text: `${messageId}:${part} ` },
+            content: { type: "text", text: fixtureChunkText(messageId, part) },
           },
         },
       };

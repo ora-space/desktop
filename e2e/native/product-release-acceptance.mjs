@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { openReleaseStream, startRunEvents } from "./product-release-stream.mjs";
 import { captureSession, validateEvidencePlan, verifySessionCapture } from "./product-release-evidence.mjs";
+import { fixtureChunkText } from "./product-release-fixture.mjs";
 
 const MAX_FRAME_GAP_MS = 200;
 const LONG_FRAME_MS = 50;
@@ -503,7 +504,7 @@ async function collectSessionEvidence(pid, port, plan, executableSha256) {
         assert.ok(!captured.has(sessionId), "more than one fixture entry resolves to this session");
         captured.add(sessionId);
         const request = { sessionId, phases: entry.phases };
-        row.capture = await cdp.eval(captureSession, request, openReleaseStream);
+        row.capture = await cdp.eval(captureSession, request, openReleaseStream, fixtureChunkText);
         row.counts = verifySessionCapture(request, row.capture);
       } catch (reason) {
         row.error = String(reason);

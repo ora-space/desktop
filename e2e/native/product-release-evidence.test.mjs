@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { captureSession, validateEvidencePlan, verifySessionCapture } from "./product-release-evidence.mjs";
-import { fixtureNotifications } from "./product-release-fixture.mjs";
+import { fixtureChunkText, fixtureNotifications } from "./product-release-fixture.mjs";
 import { openReleaseStream } from "./product-release-stream.mjs";
 
 const sessionId = "isolated-session";
@@ -22,7 +22,11 @@ test("captures more than 10,000 historical IDs followed by ordered live IDs, wit
       let seq = 0;
       for (const { params: { update } } of fixtureNotifications(source, prefix, sessionId)) {
         // The history reader can merge adjacent chunks with the same message ID.
-        if (recorded && update.content.text.endsWith(":second ")) continue;
+        if (recorded) {
+          const second = fixtureChunkText(update.messageId, "second");
+          if (update.content.text === second) continue;
+          update.content.text += second;
+        }
         onData({ type: "session_update", update, seq: recorded ? ++seq : undefined,
           recordedAt: recorded ? "2026-12-28T12:00:00Z" : undefined });
       }
@@ -30,9 +34,10 @@ test("captures more than 10,000 historical IDs followed by ordered live IDs, wit
     }
     onData({ type: "completed" });
     return { ended: true, close: async () => { closed = true; } };
-  });
+  }, fixtureChunkText);
   assert.ok(closed);
-  assert.ok(!JSON.stringify(capture).includes("first"));
+  assert.ok(!JSON.stringify(capture).includes("live-1:first"));
+  assert.equal(capture.records[0].part, "merged");
   assert.deepEqual(verifySessionCapture(plan, capture), [
     { source: "history", ids: 10_240, chunks: 10_240 },
     { source: "live", ids: 544, chunks: 1088 },
@@ -40,7 +45,8 @@ test("captures more than 10,000 historical IDs followed by ordered live IDs, wit
   const reversed = { ...capture, records: [...capture.records] };
   [reversed.records[0], reversed.records[2]] = [reversed.records[2], reversed.records[0]];
   assert.throws(() => verifySessionCapture(plan, reversed), /sequence|out of order/);
-  const noLive = { ...capture, records: capture.records.map((record) => ({ ...record, recorded: true })) };
+  const noLive = { ...capture, records: capture.records.map((record) =>
+    record.id === undefined ? record : { ...record, recorded: true }) };
   assert.throws(() => verifySessionCapture(plan, noLive), /event source/);
   const firstLive = capture.records.findIndex(({ id }) => id === "live-1");
   const pendingReplay = { ...capture, records: [...capture.records] };
@@ -50,6 +56,17 @@ test("captures more than 10,000 historical IDs followed by ordered live IDs, wit
   // Keep the overall chunk count while losing one chunk from the first message.
   unevenChunks.records.splice(firstLive + 1, 1, unevenChunks.records[firstLive + 2]);
   assert.throws(() => verifySessionCapture(plan, unevenChunks), /live chunk count for live-1/);
+  for (const [index, part, expected] of [
+    [0, "other", "history-1"], [firstLive, "second", "live-1"], [firstLive + 1, "other", "live-1"],
+  ]) {
+    const corrupt = { ...capture, records: [...capture.records] };
+    corrupt.records[index] = { ...corrupt.records[index], part };
+    assert.throws(() => verifySessionCapture(plan, corrupt),
+      new RegExp(`unexpected fixture content for ${expected}`));
+  }
+  const missingTerminal = { ...capture,
+    records: capture.records.filter((record, index) => index !== capture.records.length - 2) };
+  assert.throws(() => verifySessionCapture(plan, missingTerminal), /terminal after the last message/);
   assert.throws(() => verifySessionCapture(plan, { ...capture, records: capture.records.slice(0, -1) }));
 });
 
