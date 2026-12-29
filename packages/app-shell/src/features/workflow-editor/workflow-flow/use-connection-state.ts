@@ -3,6 +3,9 @@ import { createContext, useContext } from "react";
 export interface WorkflowConnectionState {
   connectionCandidateEndpoint?: "source" | "target" | null;
   connectionCandidateNodeId?: string | null;
+  /** The candidate's output port the pointer is closest to; absent or `null`
+   * when the candidate provides the target end or its port has no id. */
+  connectionCandidateHandleId?: string | null;
 }
 
 export const WorkflowConnectionStateContext =
