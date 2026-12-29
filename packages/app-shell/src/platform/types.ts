@@ -70,6 +70,24 @@ export interface LocationActionsCapability {
   /** Resolves the absolute local directory backing one Workspace. */
   resolveWorkspaceCwd(workspaceId: string): Promise<string>;
   /** Opens one absolute path in the chosen host application. */
+  /** Available only on hosts with guarded native document operations. */
+  documentAction?(
+    path: string,
+    action: "inspect" | "copyText" | "saveAs",
+  ): Promise<
+    | { kind: "file"; revision: string }
+    | { kind: "text"; text: string }
+    | {
+        kind:
+          | "directory"
+          | "saved"
+          | "cancelled"
+          | "exists"
+          | "unavailable"
+          | "tooLarge"
+          | "binary";
+      }
+  >;
   openDocument?(absolutePath: string): Promise<void>;
   open(target: LocationTarget, path: string): Promise<void>;
 }

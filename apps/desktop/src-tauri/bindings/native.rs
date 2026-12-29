@@ -32,6 +32,10 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Native {
+        handler: "chat_document::chat_document",
+        permission: Permission::MainWebview,
+    },
+    Binding::Native {
         handler: "open_location::open_location",
         permission: Permission::MainWebview,
     },

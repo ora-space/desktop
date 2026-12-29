@@ -15,6 +15,7 @@ commands.allow = [
     "cancel_skill_import",
     "cancel_workflow_run",
     "cancel_workflow_script_dry_run",
+    "chat_document",
     "check_desktop_update",
     "check_proxy_settings",
     "check_session_branch_risk",

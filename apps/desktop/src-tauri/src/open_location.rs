@@ -335,7 +335,7 @@ fn is_viewable_document(path: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn open_document(path: &str) -> std::io::Result<()> {
+pub(crate) fn local_metadata(path: &str) -> std::io::Result<std::fs::Metadata> {
     use std::io::{Error, ErrorKind};
     use std::os::windows::fs::MetadataExt;
     let refused = || Error::new(ErrorKind::InvalidInput, "expected a local document");
@@ -352,7 +352,13 @@ fn open_document(path: &str) -> std::io::Result<()> {
         return Err(refused());
     }
     let file = Path::new(path);
-    for ancestor in file.ancestors().skip(1) {
+    for ancestor in file
+        .ancestors()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
         if ancestor.symlink_metadata()?.file_attributes() & 0x400 != 0 {
             return Err(refused());
         }
@@ -361,6 +367,12 @@ fn open_document(path: &str) -> std::io::Result<()> {
     if meta.file_attributes() & 0x400 != 0 {
         return Err(refused());
     }
+    Ok(meta)
+}
+
+#[cfg(windows)]
+fn open_document(path: &str) -> std::io::Result<()> {
+    let meta = local_metadata(path)?;
     if meta.is_dir() || (meta.is_file() && is_viewable_document(path)) {
         crate::open_external::open_registered_target(path)
     } else {
