@@ -687,59 +687,86 @@ async fn run_process_generation<A: AgentAttach>(
 ) -> bool {
     let mut handoff = handoff::TurnHandoff::default();
     let mut subagent_updates = super::subagent_update::SubagentUpdateTranslator::default();
-    loop {
+    let shutting_down = loop {
         tokio::select! {
             inbound = process.inbound.recv() => {
-                let Some(ReadEvent { order, event }) = inbound else {
-                    return false;
+                let Some(inbound) = inbound else {
+                    break false;
                 };
-                let update = match event {
-                    AcpInboundEvent::SessionUpdate(update) => update,
-                    AcpInboundEvent::ExtensionNotification(extension) => {
-                        let Some(update) = subagent_updates.translate(extension) else {
-                            continue;
-                        };
-                        update
-                    }
-                    AcpInboundEvent::PermissionRequest(permission) => {
-                        let permission = SessionEvent::Permission(permission);
-                        if let Err(orphan) = routes.route_read_event(permission, order) {
-                            super::events::settle_idle_event(&process.client, *orphan).await;
+                match route_generation_event(&process.client, routes, &mut subagent_updates, inbound).await {
+                    GenerationEvent::TurnUpdate(session_id) => {
+                        if handoff.due(session_id) && !process.inbound.is_empty() {
+                            tokio::task::yield_now().await;
                         }
-                        continue;
                     }
-                    AcpInboundEvent::SessionResponse(response) => {
-                        let _ = routes.route_read_event(SessionEvent::Response(response), order);
-                        continue;
-                    }
-                    AcpInboundEvent::Fatal(error) => {
-                        ora_warn!(
-                            error = %error,
-                            "agent ACP connection failed"
-                        );
-                        return false;
-                    }
-                };
-                let session_id = update.session_id.clone();
-                let event = SessionEvent::update(update);
-                let turn = super::events::is_turn_traffic(&event);
-                // A ready burst can keep the router and actor running ahead of the owner.
-                // Hand off after admitted turn updates only, never wait on a slow session
-                // or split a config response from an already queued options notification.
-                if routes.route_read_event(event, order).is_ok() && turn
-                    && handoff.due(session_id) && !process.inbound.is_empty() {
-                    tokio::task::yield_now().await;
+                    GenerationEvent::Continue => {}
+                    GenerationEvent::Failed => break false,
                 }
             }
-            // A dead process never sends another frame, so the inbound stream alone cannot report
-            // the loss. Without this watch the supervisor would park here forever on a zombie
-            // connection instead of applying its restart policy to the failure it already knows.
-            exit = process.process.runtime.wait_for_exit() => match exit {
-                PluginProcessExit::Failed(_) => return false,
-                PluginProcessExit::Stopped => return true,
-            },
-            _ = shutdown.recv() => return true,
+            exit = process.process.runtime.wait_for_exit() => {
+                break matches!(exit, PluginProcessExit::Stopped);
+            }
+            _ = process.process.runtime.wait_for_settlement_overflow() => break false,
+            _ = shutdown.recv() => break true,
         }
+    };
+
+    // Freeze the peer handoff before reporting the connection loss. Frames already published
+    // to it still reach their session FIFOs in order. The supervisor can then detach routes
+    // without depending on the actor or the plugin making further progress.
+    process.inbound.close();
+    while let Ok(inbound) = process.inbound.try_recv() {
+        let _ =
+            route_generation_event(&process.client, routes, &mut subagent_updates, inbound).await;
+    }
+    shutting_down
+}
+
+/// A turn update may yield to its actor. Control frames never yield or wait for stdin capacity.
+enum GenerationEvent {
+    TurnUpdate(agent_client_protocol_schema::v1::SessionId),
+    Continue,
+    Failed,
+}
+
+/// Routes one complete peer event without waiting for a session or the stdin writer to drain.
+async fn route_generation_event(
+    client: &AgentAcpClient,
+    routes: &RouteRegistry,
+    subagent_updates: &mut super::subagent_update::SubagentUpdateTranslator,
+    ReadEvent { order, event }: ReadEvent,
+) -> GenerationEvent {
+    let update = match event {
+        AcpInboundEvent::SessionUpdate(update) => update,
+        AcpInboundEvent::ExtensionNotification(extension) => {
+            let Some(update) = subagent_updates.translate(extension) else {
+                return GenerationEvent::Continue;
+            };
+            update
+        }
+        AcpInboundEvent::PermissionRequest(permission) => {
+            let permission = SessionEvent::Permission(permission);
+            if let Err(orphan) = routes.route_read_event(permission, order) {
+                super::events::settle_idle_event(client, *orphan).await;
+            }
+            return GenerationEvent::Continue;
+        }
+        AcpInboundEvent::SessionResponse(response) => {
+            let _ = routes.route_read_event(SessionEvent::Response(response), order);
+            return GenerationEvent::Continue;
+        }
+        AcpInboundEvent::Fatal(error) => {
+            ora_warn!(error = %error, "agent ACP connection failed");
+            return GenerationEvent::Failed;
+        }
+    };
+    let session_id = update.session_id.clone();
+    let event = SessionEvent::update(update);
+    let turn = super::events::is_turn_traffic(&event);
+    if routes.route_read_event(event, order).is_ok() && turn {
+        GenerationEvent::TurnUpdate(session_id)
+    } else {
+        GenerationEvent::Continue
     }
 }
 

@@ -2808,6 +2808,7 @@ mod restored_sessions {
     mod rebuilt_binding_tests;
     mod send_failure_tests;
     mod set_config_tests;
+    mod settlement_queue_tests;
     mod setup_options_tests;
     use super::*;
     use pretty_assertions::assert_eq;

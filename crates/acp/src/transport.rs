@@ -32,4 +32,9 @@ impl AcpMessageSource for AcpMessages {
 /// likes as long as those two guarantees hold.
 pub trait AcpTransport: Send + Sync + 'static {
     fn send(&self, message: Value) -> impl Future<Output = Result<(), AcpError>> + Send;
+
+    /// Offers a required peer reply. Transports with a reserved queue can admit it immediately.
+    fn send_settlement(&self, message: Value) -> impl Future<Output = Result<(), AcpError>> + Send {
+        self.send(message)
+    }
 }

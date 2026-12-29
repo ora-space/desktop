@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 
 use crate::error::{AcpError, AcpRequestError};
 use crate::events::{ReadOrder, SessionResponse};
-use crate::frame::send_traced;
+use crate::frame::{send_settlement_traced, send_traced};
 use crate::pending::{PendingRequest, PendingRequests, lock_pending};
 use crate::trace::{SessionTraceRegistration, SessionTraceRegistry};
 use crate::transport::AcpTransport;
@@ -305,11 +305,15 @@ where
     where
         ResultBody: Serialize,
     {
-        self.send(json!({
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "result": result,
-        }))
+        send_settlement_traced(
+            &self.transport,
+            &self.trace_sessions,
+            json!({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": result,
+            }),
+        )
         .await
     }
 

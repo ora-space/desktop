@@ -96,7 +96,8 @@ pub(crate) struct RuntimeInner {
     pub status_tx: watch::Sender<RuntimeStatus>,
     /// Flips to `true` once the supervisor confirms the child process tree has fully exited.
     pub exited_tx: watch::Sender<bool>,
-    pub writer_tx: mpsc::Sender<Value>,
+    pub writer_tx: crate::outbound::OrderedSender<Value>,
+    pub settlements: crate::settlement::SettlementSender,
     pub supervisor_tx: mpsc::UnboundedSender<SupervisorCommand>,
     pub inbound: Mutex<Option<mpsc::UnboundedSender<PluginNotification>>>,
     pub pending: Mutex<PendingRequests>,

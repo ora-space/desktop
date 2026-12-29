@@ -14,7 +14,7 @@ use crate::events::{
     AcpInboundEvent, ExtensionNotification, PermissionRequest, ReadEvent, ReadOrder,
     SessionResponse,
 };
-use crate::frame::send_traced;
+use crate::frame::send_settlement_traced;
 use crate::pending::{PendingRequest, PendingRequests, ResponseRequest, lock_pending};
 use crate::trace::SessionTraceRegistry;
 use crate::transport::{AcpMessageSource, AcpTransport};
@@ -185,7 +185,7 @@ where
                     "message": format!("method not found: {method}"),
                 },
             });
-            send_traced(transport, trace_sessions, response).await
+            send_settlement_traced(transport, trace_sessions, response).await
         }
         (Some(method), None) if method == CLIENT_METHOD_NAMES.session_update => {
             let notification =

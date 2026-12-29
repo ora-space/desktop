@@ -31,7 +31,7 @@ where
 {
     let payload = serde_json::to_vec(message)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    write_frame(writer, &payload).await
+    write_json_frame(writer, &payload).await
 }
 
 /// Reads one length-delimited plugin protocol frame, returning `None` at a clean EOF.
@@ -67,7 +67,7 @@ where
 }
 
 /// Writes one JSON payload using Ora's binary plugin frame envelope.
-async fn write_frame<W>(writer: &mut W, payload: &[u8]) -> io::Result<()>
+pub async fn write_json_frame<W>(writer: &mut W, payload: &[u8]) -> io::Result<()>
 where
     W: AsyncWrite + Unpin,
 {

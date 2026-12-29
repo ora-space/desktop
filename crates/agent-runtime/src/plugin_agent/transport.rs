@@ -29,4 +29,10 @@ impl AcpTransport for PluginAcpTransport {
             .await
             .map_err(|error| AcpError::Io(io::Error::other(error.to_string())))
     }
+
+    async fn send_settlement(&self, message: Value) -> Result<(), AcpError> {
+        self.runtime
+            .try_notify_settlement(AGENT_ACP_METHOD, message)
+            .map_err(|error| AcpError::Io(io::Error::other(error.to_string())))
+    }
 }
