@@ -549,6 +549,8 @@ export function RunNodeSessionChat({
                     : { path: blocker.params.path },
               })),
             });
+          } else {
+            setRejection({ identity: completionTurnIdentity, blockers: [] });
           }
           showContractError(error);
         },
@@ -594,6 +596,8 @@ export function RunNodeSessionChat({
                     : { path: blocker.params.path },
               })),
             });
+          } else {
+            setRejection({ identity: completionTurnIdentity, blockers: [] });
           }
           showContractError(error);
         },

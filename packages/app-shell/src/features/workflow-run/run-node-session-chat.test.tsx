@@ -2748,6 +2748,60 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
     errorToast.mockRestore();
   });
 
+  it("drops a refused checklist once the next completion request returns another result", async () => {
+    const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
+    const { handlers } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      readyCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: confirmedChecklist() },
+    );
+    handlers.completeWorkflowNode = async () => {
+      throw new RemoteContractError(
+        {
+          code: "workflow_node_incomplete",
+          params: {
+            nodeId,
+            blockers: [
+              {
+                kind: "checklist_item_missing",
+                params: { path: "reports/final.md" },
+              },
+            ],
+          },
+          requestId: "550e8400-e29b-41d4-a716-446655440046",
+        },
+        null,
+      );
+    };
+    await userEvent.click(screen.getByTestId("complete-ready-node"));
+    await waitFor(() =>
+      expect(screen.getByText("上次完成被拒绝")).toBeInTheDocument(),
+    );
+
+    // The retried request fails in transit: it superseded the refusal, so the card stops
+    // explaining the old rejection and returns to the branch the snapshot itself describes.
+    handlers.completeWorkflowNode = async () => {
+      throw new LocalTransportError("stream_queue_overflow", "overflow");
+    };
+    await userEvent.click(screen.getByTestId("retry-complete-node"));
+
+    await waitFor(() =>
+      expect(screen.queryByText("上次完成被拒绝")).toBeNull(),
+    );
+    expect(screen.getByTestId("node-step-bar")).toHaveTextContent(
+      "本轮已完成，可以完成本步骤",
+    );
+    expect(screen.queryByTestId("retry-complete-node")).toBeNull();
+    errorToast.mockRestore();
+  });
+
   it("drops an old checklist refusal when the checklist revision or confirmation state changes", async () => {
     const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
     const { handlers, rerenderDock } = renderDock(
