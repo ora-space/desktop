@@ -1149,7 +1149,7 @@ async fn parked_close_generation_loss_reports_unavailability() {
 #[tokio::test(start_paused = true)]
 async fn parked_close_switch_does_not_report_user_cancellation() {
     let (mut fixture, _busy, close) = hold_close(Default::default()).await;
-    let mut target = Fixture::with_load_support(true).await;
+    let mut target = Fixture::with_load_support(/*load_session_supported*/ true).await;
     let manager = fixture.manager.clone();
     let agent = "official/other.agent";
     manager
