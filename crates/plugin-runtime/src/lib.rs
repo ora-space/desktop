@@ -188,7 +188,7 @@ impl PluginRuntime {
 
         let order = WriteOrder::default();
         let (writer_tx, writer_rx) = OrderedSender::channel(64, order.clone());
-        // Provisional until the shared ACP ingress acceptance matrix measures these defaults.
+        // Mandatory replies retain independent capacity even when ordinary writes are full.
         let (settlements, settlement_rx) = settlement::SettlementSender::new(
             settlement::INITIAL_SETTLEMENT_SLOTS,
             settlement::INITIAL_SETTLEMENT_BYTES,

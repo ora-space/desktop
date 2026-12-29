@@ -299,9 +299,13 @@ impl Fixture {
             };
             if let Some(gate) = gate {
                 let prefix = gate.await.unwrap();
-                while process.inbound.len() < prefix {
-                    tokio::task::yield_now().await;
-                }
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while process.inbound.len() < prefix {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .expect("reader did not publish the expected prefix");
                 if !shutdown_receiver.is_empty() {
                     process.process.runtime.stop_admission();
                 }
