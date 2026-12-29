@@ -11,6 +11,19 @@ use crate::error::AcpError;
 /// stall every other session sharing the same agent process.
 pub type AcpMessages = mpsc::UnboundedReceiver<Result<Value, AcpError>>;
 
+/// Supplies one ordered frame at a time directly from the transport's receiver.
+pub trait AcpMessageSource: Send + 'static {
+    /// Returns None when the transport closes.
+    fn recv(&mut self) -> impl Future<Output = Option<Result<Value, AcpError>>> + Send;
+}
+
+impl AcpMessageSource for AcpMessages {
+    /// Preserve the channel interface for transports supplying already decoded frames.
+    async fn recv(&mut self) -> Option<Result<Value, AcpError>> {
+        mpsc::UnboundedReceiver::recv(self).await
+    }
+}
+
 /// Carries whole ACP JSON-RPC messages for one connection.
 ///
 /// Implementations own framing and ordering: `send` must deliver complete messages in call order,

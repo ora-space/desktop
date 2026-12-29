@@ -26,4 +26,4 @@ pub use events::{
 };
 pub use peer::AcpPeer;
 pub use trace::SessionTraceRegistration;
-pub use transport::{AcpMessages, AcpTransport};
+pub use transport::{AcpMessageSource, AcpMessages, AcpTransport};

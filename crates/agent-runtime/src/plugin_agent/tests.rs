@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use ora_acp::AcpMessageSource;
 use ora_domain::PluginId;
 use ora_plugin_lifecycle::{InboundNotification, PluginGenerationKey};
 use ora_plugin_runtime::{PluginRegistration, PluginRuntimeError};
@@ -8,7 +9,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use super::control::{PluginAgentError, sensitive_start_error, verify_agent_contract};
-use super::inbound::{discard_frames_before_start, spawn_frame_forwarding};
+use super::inbound::{PluginMessages, discard_frames_before_start};
 
 /// Builds one notification as the lifecycle pump delivers it for the example agent plugin.
 fn notification(method: &str, params: serde_json::Value) -> InboundNotification {
@@ -164,7 +165,10 @@ async fn discards_frames_that_arrived_before_the_agent_started() {
     sender
         .send(notification("agent/acp", json!({ "id": 99 })))
         .expect("queue live frame");
-    let mut messages = spawn_frame_forwarding(notifications, "example.agent".to_string());
+    let mut messages = PluginMessages {
+        notifications,
+        plugin_id: "example.agent".to_string(),
+    };
 
     assert_eq!(
         messages
@@ -190,7 +194,10 @@ async fn drops_unusable_frames_without_failing_the_connection() {
     ] {
         sender.send(notification).expect("queue notification");
     }
-    let mut messages = spawn_frame_forwarding(notifications, "example.agent".to_string());
+    let mut messages = PluginMessages {
+        notifications,
+        plugin_id: "example.agent".to_string(),
+    };
 
     assert_eq!(
         messages

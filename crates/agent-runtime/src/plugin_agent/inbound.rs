@@ -1,4 +1,4 @@
-use ora_acp::AcpMessages;
+use ora_acp::{AcpError, AcpMessageSource};
 use ora_logging::ora_warn;
 use ora_plugin_lifecycle::InboundNotification;
 use serde_json::Value;
@@ -29,21 +29,20 @@ pub(super) fn discard_frames_before_start(
     }
 }
 
-/// Forwards `agent/acp` payloads into the message stream one ACP peer reads.
-///
-/// A single malformed or unrecognized notification is dropped with a warning instead of failing
-/// the connection: the host is a pipe for these payloads, and letting one bad frame tear down
-/// every session on the agent would trade a recoverable defect for an outage.
-pub(super) fn spawn_frame_forwarding(
-    mut notifications: mpsc::UnboundedReceiver<InboundNotification>,
-    plugin_id: String,
-) -> AcpMessages {
-    let (sender, messages) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        while let Some(notification) = notifications.recv().await {
+/// The peer reads the generation tap directly. A forwarding task would enqueue
+/// the same payload a second time and outlive a peer waiting for its next frame.
+pub(crate) struct PluginMessages {
+    pub(super) notifications: mpsc::UnboundedReceiver<InboundNotification>,
+    pub(super) plugin_id: String,
+}
+
+impl AcpMessageSource for PluginMessages {
+    /// Skip malformed notifications without dropping unrelated live sessions.
+    async fn recv(&mut self) -> Option<Result<Value, AcpError>> {
+        while let Some(notification) = self.notifications.recv().await {
             if notification.method != AGENT_ACP_METHOD {
                 ora_warn!(
-                    plugin_id = %plugin_id,
+                    plugin_id = %self.plugin_id,
                     method = %notification.method,
                     "agent plugin sent a notification the agent runtime does not consume"
                 );
@@ -51,15 +50,13 @@ pub(super) fn spawn_frame_forwarding(
             }
             if !matches!(notification.params, Value::Object(_)) {
                 ora_warn!(
-                    plugin_id = %plugin_id,
+                    plugin_id = %self.plugin_id,
                     "agent plugin sent an ACP frame that is not a JSON object"
                 );
                 continue;
             }
-            if sender.send(Ok(notification.params)).is_err() {
-                return;
-            }
+            return Some(Ok(notification.params));
         }
-    });
-    messages
+        None
+    }
 }

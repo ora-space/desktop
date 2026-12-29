@@ -17,7 +17,7 @@ use crate::events::{
 use crate::frame::send_traced;
 use crate::pending::{PendingRequest, PendingRequests, ResponseRequest, lock_pending};
 use crate::trace::SessionTraceRegistry;
-use crate::transport::{AcpMessages, AcpTransport};
+use crate::transport::{AcpMessageSource, AcpTransport};
 
 #[cfg(debug_assertions)]
 use crate::frame::trace_frame_summary;
@@ -33,7 +33,7 @@ where
     Transport: AcpTransport,
 {
     /// Starts the routing task and delegates session-event flow control to the connection owner.
-    pub fn spawn(messages: AcpMessages, transport: Transport) -> Self {
+    pub fn spawn(messages: impl AcpMessageSource, transport: Transport) -> Self {
         let pending = Arc::new(Mutex::new(PendingRequests::default()));
         let transport = Arc::new(transport);
         let trace_sessions = SessionTraceRegistry::default();
@@ -71,7 +71,7 @@ where
 
 /// Routes decoded messages into responses, updates, and requests without blocking on consumers.
 async fn route_messages<Transport>(
-    mut messages: AcpMessages,
+    mut messages: impl AcpMessageSource,
     transport: Arc<Transport>,
     pending: Arc<Mutex<PendingRequests>>,
     trace_sessions: SessionTraceRegistry,

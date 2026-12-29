@@ -12,7 +12,7 @@ pub(crate) use transport::PluginAcpTransport;
 
 use std::path::Path;
 
-use ora_acp::AcpMessages;
+pub(crate) use inbound::PluginMessages;
 use ora_plugin_runtime::PluginRuntime;
 
 use crate::host::AgentPluginAttachment;
@@ -20,7 +20,7 @@ use crate::host::AgentPluginAttachment;
 /// Holds one running agent plugin together with the ACP stream it feeds.
 pub(crate) struct LaunchedPluginAgent {
     pub runtime: PluginRuntime,
-    pub messages: AcpMessages,
+    pub messages: PluginMessages,
 }
 
 /// Brings up the agent behind one already-running plugin process.
@@ -53,6 +53,9 @@ pub(crate) async fn attach(
 
     Ok(LaunchedPluginAgent {
         runtime,
-        messages: inbound::spawn_frame_forwarding(notifications, plugin_id.to_string()),
+        messages: PluginMessages {
+            notifications,
+            plugin_id: plugin_id.to_string(),
+        },
     })
 }

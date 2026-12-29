@@ -17,7 +17,7 @@ use agent_client_protocol_schema::v1::{
     ClientCapabilities, ClientSessionCapabilities, Implementation, InitializeRequest,
     InitializeResponse, SessionConfigOptionsCapabilities,
 };
-use ora_acp::{AcpMessages, AcpPeer, ReadEvent};
+use ora_acp::{AcpPeer, ReadEvent};
 use ora_domain::PluginId;
 use ora_plugin_lifecycle::{ConnectionError, RedactionRegistry};
 use std::path::Path;
@@ -46,7 +46,7 @@ impl From<RuntimeError> for StartFailure {
 struct StartedAgent<A: AgentAttach> {
     process: AgentProcess<A>,
     transport: PluginAcpTransport,
-    messages: AcpMessages,
+    messages: plugin_agent::PluginMessages,
 }
 
 /// One initialized agent process with the capabilities its ACP handshake reported.
