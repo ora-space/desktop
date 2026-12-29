@@ -35,19 +35,22 @@ pub(super) fn title_for_branch(
         ora_domain::SessionTitle::parse(manual).ok()
     } else if title_turn == fork_turn {
         None
-    } else if parent_title_turn <= retained {
+    } else if parent_title_turn <= retained && parent.title.is_some() {
         parent.title.clone()
     } else {
         questions
             .first()
             .and_then(|seq| user_message_blocks_at(history, *seq))
-            .and_then(|blocks| visible_title(&blocks))
+            .and_then(|blocks| visible_title(&blocks, &[]))
     };
 
     (fork_turn, title_turn, inherited_title)
 }
 
-pub(crate) fn visible_title(blocks: &[ContentBlock]) -> Option<ora_domain::SessionTitle> {
+pub(crate) fn visible_title(
+    blocks: &[ContentBlock],
+    skills: &[String],
+) -> Option<ora_domain::SessionTitle> {
     let text = blocks
         .iter()
         .filter_map(|b| match b {
@@ -63,7 +66,11 @@ pub(crate) fn visible_title(blocks: &[ContentBlock]) -> Option<ora_domain::Sessi
         .join(" ");
     let title = text
         .split_whitespace()
-        .filter(|part| !part.starts_with('$') || part.len() == 1)
+        .filter(|part| {
+            !part
+                .strip_prefix('$')
+                .is_some_and(|name| skills.iter().any(|skill| skill == name))
+        })
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
@@ -102,11 +109,38 @@ pub(super) fn recovered_title(root: &std::path::Path, session: &Session) -> Opti
                     }
             });
             if delivered {
-                let title = user_message_blocks_at(&history, seq).and_then(|b| visible_title(&b));
+                let title =
+                    user_message_blocks_at(&history, seq).and_then(|b| visible_title(&b, &[]));
 
                 return Some(AcceptedEdit { title });
             }
         }
     }
     None
+}
+
+impl<H: crate::AgentRuntimeHost> crate::RuntimeActor<H> {
+    pub(crate) fn accept_branch_version(
+        &mut self,
+        recorded: &[ContentBlock],
+        title_skills: &[String],
+    ) {
+        use crate::host::{RuntimeEvents, SessionStore};
+        use ora_logging::ora_warn;
+        if self.session.lineage.is_some() && self.session.edit_accepted != Some(true) {
+            let title = visible_title(recorded, title_skills);
+            match self
+                .repository
+                .accept_version(&self.session, title.as_ref())
+            {
+                Ok(stored) => {
+                    self.session = stored;
+                    self.events.session_title_updated(&self.session.id);
+                }
+                Err(error) => {
+                    ora_warn!(session_id=%self.session.id,error=%error,"failed to persist version acceptance")
+                }
+            }
+        }
+    }
 }

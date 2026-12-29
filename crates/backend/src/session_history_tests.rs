@@ -373,3 +373,41 @@ fn startup_removes_nothing_when_sessions_cannot_be_read() {
         );
     });
 }
+
+#[test]
+fn startup_retries_failed_entry_cleanup_after_commit() {
+    ora_logging::with_trace_logging(|| {
+        let fixture = seed_backend();
+        let root = fixture.app_data.join("sessions");
+        let path = history_path(&root, DELETED_BRANCH).unwrap();
+        let repo = SqliteSessionRepository::new(bootstrap_pool(&fixture.app_data));
+        repo.create_session(plain_session(DELETED_BRANCH, &fixture.workspace_id))
+            .unwrap();
+        assert!(
+            repo.delete_versions(DELETED_BRANCH, &[(DELETED_BRANCH.to_string(), false)], 2)
+                .unwrap()
+        );
+        drop(repo);
+        // A directory at the file path makes file removal fail even as root.
+        fs::create_dir_all(&path).unwrap();
+        let pool = bootstrap_pool(&fixture.app_data);
+        crate::session_history::cleanup_uncommitted_session_history(&pool, &root);
+        assert_eq!(
+            SqliteSessionRepository::new(pool)
+                .pending_history_cleanup()
+                .unwrap(),
+            vec![DELETED_BRANCH.to_string()]
+        );
+        fs::remove_dir(&path).unwrap();
+        write_history(&path);
+        let pool = bootstrap_pool(&fixture.app_data);
+        crate::session_history::cleanup_uncommitted_session_history(&pool, &root);
+        assert!(!path.exists());
+        assert!(
+            SqliteSessionRepository::new(pool)
+                .pending_history_cleanup()
+                .unwrap()
+                .is_empty()
+        );
+    });
+}

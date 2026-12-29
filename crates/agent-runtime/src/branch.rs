@@ -1,6 +1,7 @@
 //! Creates independent branched sessions from an immutable prefix of the opened conversation.
 
 mod versions;
+#[cfg(test)]
 pub(super) use versions::visible_title;
 
 use super::command::{BranchActorState, RuntimeCommand};
@@ -157,6 +158,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             mut channel,
             mut config_options,
             available_commands,
+            list_session_supported,
             mcp_revision,
             ..
         } = pending;
@@ -334,7 +336,19 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         } else {
             HandoffDebt::Settled
         };
-        let title_acquisition = TitleAcquisition::locked();
+        // Only a replacement of the root entry's first question may acquire an Agent title.
+        let title_acquisition = if domain_kind == SessionForkKind::Edit
+            && fork_turn == 1
+            && child_session.manual_title.is_none()
+            && child_session
+                .lineage
+                .as_ref()
+                .is_some_and(|l| child_session.entry_id.as_ref() == Some(&l.root_session_id))
+        {
+            TitleAcquisition::awaiting_first_prompt(list_session_supported)
+        } else {
+            TitleAcquisition::locked()
+        };
         if let Err(error) = self.insert_actor(
             child_session.clone(),
             ActorSetup {
