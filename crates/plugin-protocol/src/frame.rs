@@ -13,10 +13,12 @@ pub async fn read_message<R>(reader: &mut R) -> io::Result<Option<Value>>
 where
     R: AsyncRead + Unpin,
 {
-    let Some(payload) = read_frame(reader).await? else {
+    let Some(frame) = read_frame(reader).await? else {
         return Ok(None);
     };
-    serde_json::from_slice(&payload)
+    // Decode past the already validated type byte in place. Splitting off the
+    // payload would allocate and copy the entire frame a second time.
+    serde_json::from_slice(&frame[1..])
         .map(Some)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
@@ -61,7 +63,7 @@ where
             format!("unsupported plugin frame type {}", frame[0]),
         ));
     }
-    Ok(Some(frame.split_off(1)))
+    Ok(Some(frame))
 }
 
 /// Writes one JSON payload using Ora's binary plugin frame envelope.
