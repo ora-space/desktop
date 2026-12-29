@@ -153,19 +153,64 @@ impl SessionStore for MemorySessionStore {
 #[derive(Clone)]
 pub struct NoSessionMcp {
     selection: SessionMcpSelection,
+    #[cfg(test)]
+    revisions: Option<(
+        tokio::sync::watch::Receiver<u64>,
+        tokio::sync::watch::Sender<u64>,
+    )>,
 }
 
 impl Default for NoSessionMcp {
     fn default() -> Self {
         Self {
             selection: SessionMcpSelection::Automatic,
+            #[cfg(test)]
+            revisions: None,
         }
     }
 }
 
+#[cfg(test)]
+impl NoSessionMcp {
+    /// Exercise identity-preserving refresh with independently observable
+    /// Desired and Active generations, keeping the effective server set empty.
+    pub(crate) fn tracked() -> (
+        Self,
+        tokio::sync::watch::Sender<u64>,
+        tokio::sync::watch::Receiver<u64>,
+    ) {
+        let (desired, source) = tokio::sync::watch::channel(0);
+        let (sink, active) = tokio::sync::watch::channel(0);
+        (
+            Self {
+                revisions: Some((source, sink)),
+                ..Self::default()
+            },
+            desired,
+            active,
+        )
+    }
+}
+
 impl SessionSetup for NoSessionMcp {
+    #[cfg(test)]
+    fn preserve_provider_identity(&self) -> bool {
+        self.revisions.is_some()
+    }
+
+    #[cfg(test)]
+    fn mcp_loaded(&self, revision: &SessionMcpRevision) {
+        if let Some((_, active)) = &self.revisions {
+            active.send_replace(revision.generation());
+        }
+    }
+
     fn with_selection(&self, selection: SessionMcpSelection) -> Self {
-        Self { selection }
+        Self {
+            selection,
+            #[cfg(test)]
+            revisions: self.revisions.clone(),
+        }
     }
 
     fn selection(&self) -> &SessionMcpSelection {
@@ -173,6 +218,13 @@ impl SessionSetup for NoSessionMcp {
     }
 
     fn desired_mcp_revision(&self) -> Result<SessionMcpRevision, RuntimeError> {
+        #[cfg(test)]
+        if let Some((desired, _)) = &self.revisions {
+            return Ok(SessionMcpRevision::for_generation(
+                *desired.borrow(),
+                Vec::new(),
+            ));
+        }
         Ok(SessionMcpRevision::default())
     }
 
@@ -183,7 +235,7 @@ impl SessionSetup for NoSessionMcp {
     ) -> Result<SessionMcpSnapshot, RuntimeError> {
         Ok(SessionMcpSnapshot::new(
             Vec::new(),
-            SessionMcpRevision::default(),
+            self.desired_mcp_revision()?,
             Vec::new(),
         ))
     }

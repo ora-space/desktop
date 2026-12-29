@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use ora_process::ManagedProcess;
 use pretty_assertions::assert_eq;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::duplex;
 use tokio::sync::{Mutex, RwLock, mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 use crate::host_requests::{HostRequestError, HostRequestHandler, NoHostRequests};
+use crate::outbound::{OrderedSender, WriteOrder};
 use crate::plugin_log::PluginLogCounters;
 use crate::protocol::{PluginNotification, PluginRegistration, handle_message as handle};
 use crate::state::{PendingRequests, RuntimeInner, RuntimeStatus};
@@ -21,7 +22,7 @@ use crate::{PluginProcessExit, PluginRuntime, PluginRuntimeError, RuntimeLease};
 
 /// Applies one message with no host-request handler, the shape most protocol tests need.
 async fn handle_message(inner: &RuntimeInner, message: serde_json::Value) -> Result<(), String> {
-    handle(inner, &Arc::new(NoHostRequests), message).await
+    handle(inner, &Arc::new(NoHostRequests), message, 1).await
 }
 
 /// Builds one isolated protocol state whose inbound notifications the caller can observe.
@@ -34,11 +35,11 @@ fn test_inner() -> (RuntimeInner, mpsc::UnboundedReceiver<PluginNotification>) {
 fn test_inner_with_writer() -> (
     RuntimeInner,
     mpsc::UnboundedReceiver<PluginNotification>,
-    mpsc::Receiver<serde_json::Value>,
+    mpsc::Receiver<crate::outbound::OrderedFrame<Value>>,
 ) {
     let (status_tx, _) = watch::channel(RuntimeStatus::Starting);
     let (exited_tx, _) = watch::channel(false);
-    let (writer_tx, writer_rx) = mpsc::channel(8);
+    let (writer_tx, writer_rx) = OrderedSender::channel(8, WriteOrder::default());
     let (supervisor_tx, _) = mpsc::unbounded_channel();
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
     let inner = RuntimeInner {
@@ -47,7 +48,9 @@ fn test_inner_with_writer() -> (
         status_tx,
         exited_tx,
         writer_tx,
+        settlements: crate::settlement::SettlementSender::disconnected(),
         supervisor_tx,
+        admission: Default::default(),
         inbound: Mutex::new(Some(inbound)),
         pending: Mutex::new(PendingRequests::default()),
         next_request_id: AtomicU64::new(1),
@@ -178,19 +181,21 @@ async fn delivers_declared_notifications_to_the_inbound_stream() {
     let (inner, mut inbound) = test_inner();
     register(&inner, "example.echo", "example.tick").await;
 
-    handle_message(
-        &inner,
-        json!({
-            "jsonrpc": "2.0",
-            "method": "example.tick",
-            "params": { "nested": [1, 2, 3] },
-        }),
-    )
-    .await
-    .unwrap();
-
+    let message = json!({
+        "jsonrpc": "2.0",
+        "method": "example.tick",
+        "params": { "nested": [1, 2, 3] },
+    });
+    // An accepted frame should retain its payload allocation across dispatch.
+    let original = message["params"]["nested"].as_array().unwrap().as_ptr();
+    handle_message(&inner, message).await.unwrap();
+    let notification = inbound.recv().await.unwrap();
     assert_eq!(
-        inbound.recv().await.unwrap(),
+        notification.params["nested"].as_array().unwrap().as_ptr(),
+        original
+    );
+    assert_eq!(
+        notification,
         PluginNotification {
             method: "example.tick".to_string(),
             params: json!({ "nested": [1, 2, 3] }),
@@ -299,14 +304,14 @@ async fn answers_plugin_requests_by_id_independently_of_completion_order() {
         json!({ "jsonrpc": "2.0", "id": 3, "method": "host/missing" }),
         json!({ "jsonrpc": "2.0", "id": 4, "method": "host/fail" }),
     ] {
-        handle(&inner, &handler, message).await.unwrap();
+        handle(&inner, &handler, message, 1).await.unwrap();
     }
     let mut responses = Vec::new();
     for _ in 0..3 {
-        responses.push(writer_rx.recv().await.unwrap());
+        responses.push(writer_rx.recv().await.unwrap().message);
     }
     open_gate.send(()).unwrap();
-    responses.push(writer_rx.recv().await.unwrap());
+    responses.push(writer_rx.recv().await.unwrap().message);
     // The three ungated answers race each other; only the gated one has a fixed position.
     responses[..3].sort_by_key(|response| response["id"].to_string());
 
@@ -387,7 +392,7 @@ async fn keeps_correlation_intact_when_notifications_interleave() {
 async fn ignores_a_late_response_to_an_abandoned_request() {
     let (status_tx, _) = watch::channel(RuntimeStatus::Ready);
     let (exited_tx, _) = watch::channel(false);
-    let (writer_tx, _writer_rx) = mpsc::channel(1);
+    let (writer_tx, _writer_rx) = OrderedSender::channel(1, WriteOrder::default());
     let (supervisor_tx, _supervisor_rx) = mpsc::unbounded_channel();
     let (inbound, _inbound_rx) = mpsc::unbounded_channel();
     let inner = Arc::new(RuntimeInner {
@@ -399,7 +404,9 @@ async fn ignores_a_late_response_to_an_abandoned_request() {
         status_tx,
         exited_tx,
         writer_tx: writer_tx.clone(),
+        settlements: crate::settlement::SettlementSender::disconnected(),
         supervisor_tx: supervisor_tx.clone(),
+        admission: Default::default(),
         inbound: Mutex::new(Some(inbound)),
         pending: Mutex::new(PendingRequests::default()),
         next_request_id: AtomicU64::new(11),
@@ -430,9 +437,14 @@ async fn ignores_a_late_response_to_an_abandoned_request() {
 }
 
 /// Builds a ready plugin whose queued frames the caller reads, or leaves unread.
-fn callable_runtime(call_timeout: Duration) -> (PluginRuntime, mpsc::Receiver<serde_json::Value>) {
+fn callable_runtime(
+    call_timeout: Duration,
+) -> (
+    PluginRuntime,
+    mpsc::Receiver<crate::outbound::OrderedFrame<Value>>,
+) {
     let (inner, _inbound, _writer_rx) = test_inner_with_writer();
-    let (writer_tx, writer_rx) = mpsc::channel(1);
+    let (writer_tx, writer_rx) = OrderedSender::channel(1, WriteOrder::default());
     let (supervisor_tx, _supervisor_rx) = mpsc::unbounded_channel();
     let (status_tx, _) = watch::channel(RuntimeStatus::Ready);
     let inner = Arc::new(RuntimeInner {
@@ -501,7 +513,10 @@ async fn a_call_never_written_by_its_instant_is_withdrawn() {
     );
 
     assert_eq!(started.elapsed().as_secs(), 10);
-    assert_eq!(frames.recv().await.unwrap()["method"], "example.fill");
+    assert_eq!(
+        frames.recv().await.unwrap().message["method"],
+        "example.fill"
+    );
     // There is room now, which a call that was not withdrawn would use.
     for _ in 0..8 {
         tokio::task::yield_now().await;
@@ -615,7 +630,7 @@ fn successful_exit_status() -> ExitStatus {
 async fn shutdown_and_wait_blocks_until_the_process_is_reaped() {
     let (status_tx, _) = watch::channel(RuntimeStatus::Ready);
     let (exited_tx, _) = watch::channel(false);
-    let (writer_tx, _writer_rx) = mpsc::channel(1);
+    let (writer_tx, _writer_rx) = OrderedSender::channel(1, WriteOrder::default());
     let (supervisor_tx, supervisor_rx) = mpsc::unbounded_channel();
     let (inbound, mut inbound_rx) = mpsc::unbounded_channel();
     let inner = Arc::new(RuntimeInner {
@@ -624,7 +639,9 @@ async fn shutdown_and_wait_blocks_until_the_process_is_reaped() {
         status_tx,
         exited_tx,
         writer_tx: writer_tx.clone(),
+        settlements: crate::settlement::SettlementSender::disconnected(),
         supervisor_tx: supervisor_tx.clone(),
+        admission: Default::default(),
         inbound: Mutex::new(Some(inbound)),
         pending: Mutex::new(PendingRequests::default()),
         next_request_id: AtomicU64::new(1),
@@ -673,7 +690,7 @@ async fn shutdown_and_wait_blocks_until_the_process_is_reaped() {
 async fn confirmation_retries_tree_cleanup_after_a_failed_kill() {
     let (status_tx, _) = watch::channel(RuntimeStatus::Ready);
     let (exited_tx, _) = watch::channel(false);
-    let (writer_tx, _writer_rx) = mpsc::channel(1);
+    let (writer_tx, _writer_rx) = OrderedSender::channel(1, WriteOrder::default());
     let (supervisor_tx, supervisor_rx) = mpsc::unbounded_channel();
     let (inbound, mut inbound_rx) = mpsc::unbounded_channel();
     let inner = Arc::new(RuntimeInner {
@@ -682,7 +699,9 @@ async fn confirmation_retries_tree_cleanup_after_a_failed_kill() {
         status_tx,
         exited_tx,
         writer_tx: writer_tx.clone(),
+        settlements: crate::settlement::SettlementSender::disconnected(),
         supervisor_tx: supervisor_tx.clone(),
+        admission: Default::default(),
         inbound: Mutex::new(Some(inbound)),
         pending: Mutex::new(PendingRequests::default()),
         next_request_id: AtomicU64::new(1),
@@ -732,7 +751,7 @@ async fn confirmation_retries_tree_cleanup_after_a_failed_kill() {
 async fn process_exit_is_visible_to_the_connection_owner() {
     let (status_tx, _) = watch::channel(RuntimeStatus::Ready);
     let (exited_tx, _) = watch::channel(false);
-    let (writer_tx, _writer_rx) = mpsc::channel(1);
+    let (writer_tx, _writer_rx) = OrderedSender::channel(1, WriteOrder::default());
     let (supervisor_tx, supervisor_rx) = mpsc::unbounded_channel();
     let (inbound, mut inbound_rx) = mpsc::unbounded_channel();
     let inner = Arc::new(RuntimeInner {
@@ -741,7 +760,9 @@ async fn process_exit_is_visible_to_the_connection_owner() {
         status_tx,
         exited_tx,
         writer_tx,
+        settlements: crate::settlement::SettlementSender::disconnected(),
         supervisor_tx,
+        admission: Default::default(),
         inbound: Mutex::new(Some(inbound)),
         pending: Mutex::new(PendingRequests::default()),
         next_request_id: AtomicU64::new(1),
@@ -786,9 +807,17 @@ async fn process_exit_is_visible_to_the_connection_owner() {
 async fn closes_idle_writer_on_supervisor_signal() {
     let (inner, _inbound) = test_inner();
     let (stdin, _host_reader) = duplex(64);
-    let (_messages, message_rx) = mpsc::channel(1);
+    let (_messages, message_rx) = OrderedSender::channel(1, WriteOrder::default());
     let (close_tx, close_rx) = oneshot::channel();
-    let writer = tokio::spawn(run_writer(stdin, message_rx, close_rx, Arc::new(inner)));
+    let (_settlements, settlement_rx) =
+        crate::settlement::SettlementSender::new(1, 1024, WriteOrder::default());
+    let writer = tokio::spawn(run_writer(
+        stdin,
+        message_rx,
+        settlement_rx,
+        close_rx,
+        Arc::new(inner),
+    ));
 
     close_tx.send(()).unwrap();
 
@@ -885,4 +914,81 @@ async fn launch_applies_permissions_cwd_and_environment_to_the_process_spec() {
         .cwd(package_root.path())
         .env("GIT_AUTHOR_NAME", "Ada");
     assert_eq!(*specs, vec![expected]);
+}
+
+#[tokio::test]
+async fn closes_writer_with_required_reply_partway_into_stdin() {
+    let (inner, _inbound) = test_inner();
+    let (stdin, mut plugin_reader) = duplex(8);
+    let (_messages, message_rx) = OrderedSender::channel(1, WriteOrder::default());
+    let (settlements, settlement_rx) =
+        crate::settlement::SettlementSender::new(2, 4096, WriteOrder::default());
+    let (close_tx, close_rx) = oneshot::channel();
+    let writer = tokio::spawn(run_writer(
+        stdin,
+        message_rx,
+        settlement_rx,
+        close_rx,
+        Arc::new(inner),
+    ));
+
+    settlements.send(json!({"first": "x".repeat(32)})).unwrap();
+    // Read the frame header only, leaving the writer blocked partway through the body.
+    let mut header = [0; 4];
+    timeout(
+        Duration::from_secs(1),
+        tokio::io::AsyncReadExt::read_exact(&mut plugin_reader, &mut header),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    settlements.send(json!({"id": 2})).unwrap();
+    assert_eq!(
+        settlements.send(json!({"id": 3})),
+        Err(PluginRuntimeError::SettlementQueueFull),
+    );
+    close_tx.send(()).unwrap();
+    timeout(Duration::from_secs(1), writer)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        settlements.send(json!({"id": 4})),
+        Err(PluginRuntimeError::RequestChannelClosed),
+    );
+}
+
+#[tokio::test]
+async fn independent_budgets_preserve_outbound_frame_order() {
+    let (inner, _inbound) = test_inner();
+    let (stdin, mut plugin_reader) = duplex(64);
+    let order = WriteOrder::default();
+    let (messages, message_rx) = OrderedSender::channel(2, order.clone());
+    let (settlements, settlement_rx) = crate::settlement::SettlementSender::new(1, 1024, order);
+    messages.send(json!({"id": 1})).await.unwrap();
+    settlements.send(json!({"id": 2})).unwrap();
+    messages.send(json!({"id": 3})).await.unwrap();
+
+    let (close_tx, close_rx) = oneshot::channel();
+    let writer = tokio::spawn(run_writer(
+        stdin,
+        message_rx,
+        settlement_rx,
+        close_rx,
+        Arc::new(inner),
+    ));
+    for id in 1..=3 {
+        let frame = timeout(
+            Duration::from_secs(1),
+            ora_plugin_protocol::read_message(&mut plugin_reader),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(frame["id"], id);
+    }
+    close_tx.send(()).unwrap();
+    writer.await.unwrap();
 }

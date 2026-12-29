@@ -445,6 +445,7 @@ pub enum PublicError {
     AgentModelDiscoveryFailed(EmptyErrorParams),
     SessionBusy(EmptyErrorParams),
     SessionStopped(EmptyErrorParams),
+    PromptCancelled(EmptyErrorParams),
     SessionLoadUnsupported(EmptyErrorParams),
     SessionMcpSetupFailed(Box<SessionMcpSetupFailedParams>),
     SessionHistoryDegraded(EmptyErrorParams),
@@ -639,6 +640,7 @@ impl PublicError {
             Self::AgentModelDiscoveryFailed(_) => "agent_model_discovery_failed",
             Self::SessionBusy(_) => "session_busy",
             Self::SessionStopped(_) => "session_stopped",
+            Self::PromptCancelled(_) => "prompt_cancelled",
             Self::SessionLoadUnsupported(_) => "session_load_unsupported",
             Self::SessionMcpSetupFailed(_) => "session_mcp_setup_failed",
             Self::SessionHistoryDegraded(_) => "session_history_degraded",
@@ -961,6 +963,7 @@ mod tests {
             PublicError::AgentModelDiscoveryFailed(empty),
             PublicError::SessionBusy(empty),
             PublicError::SessionStopped(empty),
+            PublicError::PromptCancelled(empty),
             PublicError::SessionLoadUnsupported(empty),
             PublicError::SessionMcpSetupFailed(Box::new(SessionMcpSetupFailedParams {
                 error_code: "mcp_http_capability_missing".to_string(),
@@ -1231,6 +1234,7 @@ mod tests {
                 | PublicError::AgentModelDiscoveryFailed(_)
                 | PublicError::SessionBusy(_)
                 | PublicError::SessionStopped(_)
+                | PublicError::PromptCancelled(_)
                 | PublicError::SessionLoadUnsupported(_)
                 | PublicError::SessionMcpSetupFailed(_)
                 | PublicError::SessionHistoryDegraded(_)
@@ -1350,7 +1354,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 177);
+        assert_eq!(samples.len(), 178);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

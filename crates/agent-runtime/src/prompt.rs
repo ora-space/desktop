@@ -9,6 +9,41 @@ use crate::AgentRuntimeHost;
 /// Supplies host-only instructions for a single provider send, including automatic resends.
 pub type AttemptInstruction = Box<dyn Fn() -> ContentBlock + Send + Sync>;
 
+/// Evidence carried across an idle close. Cancellation can race even a
+/// manager holding lifecycle, so the actor checks it again before attaching.
+pub(crate) struct ParkedAdmission {
+    epoch: Arc<AtomicU64>,
+    observed: u64,
+    identity: routing::ChannelIdentity,
+}
+
+impl ParkedAdmission {
+    /// A fresh send after stop or cancel observes a new epoch and remains eligible.
+    pub(crate) fn check_epoch(&self) -> Result<(), RuntimeError> {
+        if self.epoch.load(Ordering::Acquire) != self.observed {
+            // SessionStopped invites the chat client to reconnect and resend.
+            return Err(RuntimeError::new(
+                ErrorClassification::Conflict,
+                PublicError::PromptCancelled(EmptyErrorParams {}),
+                "prompt cancelled before admission",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Workspace admission can take long enough for the process to be replaced.
+    pub(crate) fn validate<H: AgentRuntimeHost>(
+        &self,
+        connections: &ConnectionSupervisors<H>,
+        agent: &AgentRef,
+    ) -> Result<(), RuntimeError> {
+        self.check_epoch()?;
+        connections
+            .for_agent(agent)?
+            .ensure_identity_current(&self.identity)
+    }
+}
+
 enum PromptSource<'a> {
     Ordinary,
     WorkflowOpening(&'a ora_domain::WorkflowRunId),
@@ -174,7 +209,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             ));
         }
         let prompt = request.prompt;
-        let mut record_prompt = RecordedTurn {
+        let record_prompt = RecordedTurn {
             allow_rebuild: matches!(
                 source,
                 PromptSource::Ordinary
@@ -210,8 +245,78 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 "prompt exceeds 16 MiB",
             ));
         }
-        let _lifecycle = self.inner.lifecycle.lock().await;
-        let session = self.find_session(&request.session_id)?;
+        let operation_id = self.inner.next_operation_id.fetch_add(1, Ordering::Relaxed);
+        let (events_sender, events) = mpsc::channel(CONTRACT_QUEUE_CAPACITY);
+        // Created here so the owner of this turn holds the same report the actor writes its end
+        // cause into; the stream exposes it for consumers that classify the turn after it settled.
+        let (end_report, deferred) = PromptEndReport::for_owner();
+        let mut send = command::PromptCommand {
+            resumed: None,
+            operation_id,
+            prompt,
+            record_prompt,
+            commit_admission,
+            inactivity_policy,
+            model,
+            end_report: end_report.clone(),
+            events: events_sender,
+        };
+        let handle = loop {
+            let lifecycle = self.inner.lifecycle.lock().await;
+            let handle = self.prepare_prompt(
+                &request.session_id,
+                &source,
+                &mut send.record_prompt,
+                send.resumed.as_ref(),
+            )?;
+            // Snapshot before the first dispatch, never after the actor returned
+            // the request: cancellation may already be queued behind it.
+            let observed = send.resumed.as_ref().map_or_else(
+                || handle.admission_epoch.load(Ordering::Acquire),
+                |prior| prior.observed,
+            );
+            let (accepted, response) = oneshot::channel();
+            handle
+                .commands
+                .send(RuntimeCommand::Prompt {
+                    request: send,
+                    accepted,
+                })
+                .map_err(runtime_unavailable_with)?;
+            match response.await.map_err(runtime_unavailable_with)?? {
+                command::PromptAdmission::Accepted => break handle,
+                command::PromptAdmission::Parked { request, closed } => {
+                    // No admission has committed. Release both the host reservation
+                    // and lifecycle until this registration's own close settles.
+                    send = *request;
+                    send.record_prompt.reservation = None;
+                    let epoch = Arc::clone(&handle.admission_epoch);
+                    drop(handle);
+                    drop(lifecycle);
+                    send.resumed = Some(ParkedAdmission {
+                        epoch,
+                        observed,
+                        identity: closed.await.map_err(runtime_unavailable_with)?,
+                    });
+                }
+            }
+        };
+        Ok(
+            SessionEventStream::new(events, handle.commands, operation_id)
+                .with_end_report(end_report, deferred),
+        )
+    }
+
+    /// Reserve the current workspace under lifecycle. Only a fresh request may
+    /// restore an actor. A resumed request must still belong to the original one.
+    fn prepare_prompt(
+        &self,
+        session_id: &str,
+        source: &PromptSource<'_>,
+        record_prompt: &mut RecordedTurn,
+        previous: Option<&ParkedAdmission>,
+    ) -> Result<RuntimeActorHandle, RuntimeError> {
+        let session = self.find_session(session_id)?;
         // Lifecycle status is not a precondition: a session that has only been read holds no
         // provider, and acquiring one is part of sending rather than something the caller has to
         // arrange first. The actor attaches, and reports its own failure if it cannot.
@@ -221,14 +326,31 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if let HistoryState::Degraded { .. } = session.history_state {
             return Err(history_degraded());
         }
+        let resumed = if let Some(prior) = previous {
+            // A switch can keep the Ora ID and a replacement supervisor can
+            // reuse a generation number. Neither may inherit a waiting send.
+            let current = self
+                .lookup_actor(&session.id)?
+                .ok_or_else(runtime_unavailable)?;
+            if !Arc::ptr_eq(&current.admission_epoch, &prior.epoch) {
+                return Err(runtime_unavailable());
+            }
+            prior.validate(&self.inner.connections, &session.agent_ref)?;
+            Some(current)
+        } else {
+            None
+        };
         record_prompt.reservation = self.inner.directory.admit_prompt(
             &session,
             match source {
-                PromptSource::WorkflowOpening(owner) => Some(owner),
+                PromptSource::WorkflowOpening(owner) => Some(*owner),
                 _ => None,
             },
         )?;
-        let handle = self.actor_for(session)?;
+        let handle = match resumed {
+            Some(handle) => handle,
+            None => self.actor_for(session)?,
+        };
         if let Some(reservation) = &record_prompt.reservation {
             let physical =
                 ora_utils::path::PhysicalDirectory::open(&handle.cwd).map_err(|error| {
@@ -242,30 +364,6 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             }
             reservation.verify_cwd(&handle.cwd)?;
         }
-        let operation_id = self.inner.next_operation_id.fetch_add(1, Ordering::Relaxed);
-        let (events_sender, events) = mpsc::channel(CONTRACT_QUEUE_CAPACITY);
-        let (accepted_sender, accepted) = oneshot::channel();
-        // Created here so the owner of this turn holds the same report the actor writes its end
-        // cause into; the stream exposes it for consumers that classify the turn after it settled.
-        let (end_report, deferred) = PromptEndReport::for_owner();
-        handle
-            .commands
-            .send(RuntimeCommand::Prompt {
-                operation_id,
-                prompt,
-                record_prompt,
-                commit_admission,
-                inactivity_policy,
-                model,
-                end_report: end_report.clone(),
-                events: events_sender,
-                accepted: accepted_sender,
-            })
-            .map_err(runtime_unavailable_with)?;
-        accepted.await.map_err(runtime_unavailable_with)??;
-        Ok(
-            SessionEventStream::new(events, handle.commands, operation_id)
-                .with_end_report(end_report, deferred),
-        )
+        Ok(handle)
     }
 }

@@ -1,3 +1,4 @@
+use super::command::{PromptAdmission, PromptCommand};
 use super::connection::AgentAcpClient;
 use super::events::drain_idle_events;
 use super::replay::recorded_replay;
@@ -42,6 +43,10 @@ enum Replay {
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Serializes operations for one logical session while the shared connection remains concurrent.
     pub(super) async fn run(mut self) {
+        // At most one close per actor. Local replay does not use the provider.
+        let mut closing = tokio::task::JoinSet::new();
+        let mut waiting: Option<oneshot::Sender<crate::routing::ChannelIdentity>> = None;
+        let mut refresh = false;
         loop {
             self.announce_provider_change();
             // Residual events belong to the previous provider turn. Consume the current queue
@@ -54,17 +59,24 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         self.handle_idle_control(Some(control)).await;
                         continue;
                     }
+                    channel._registration.idle(true);
                     tokio::select! {
                         biased;
                         control = channel.controls.recv() => {
-                            self.handle_idle_control(control).await;
+                            if channel._registration.idle(false) {
+                                self.park_channel(&mut closing);
+                            } else {
+                                self.handle_idle_control(control).await;
+                            }
                             continue;
                         }
                         command = self.commands.recv() => {
+                            if channel._registration.idle(false) {self.park_channel(&mut closing);}
                             self.drain_idle_channel().await;
                             command
                         }
                         event = channel.events.recv() => {
+                            if channel._registration.idle(false){self.park_channel(&mut closing);continue;}
                             let Some(event) = event else {
                                 self.mark_stopped();
                                 continue;
@@ -81,8 +93,35 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         }
                     }
                 }
-                None => self.commands.recv().await,
+                None => tokio::select! {
+                    finished = closing.join_next(), if !closing.is_empty() => {
+                        let waiter = waiting.take();
+                        let owed = std::mem::take(&mut refresh);
+                        let Some(Ok(identity)) = finished else { continue };
+                        // A replacement supervisor may reuse the generation number.
+                        let current = self.connections.for_agent(&self.session.agent_ref)
+                            .and_then(|owner| owner.ensure_identity_current(&identity));
+                        if current.is_err() {
+                            continue;
+                        }
+                        if let Some(waiter) = waiter {
+                            let _ = waiter.send(identity);
+                        }
+                        if owed && self.command_sender.upgrade().is_some() {
+                            self.on_idle_mcp_desired_changed().await;
+                        }
+                        continue;
+                    }
+                    command = self.commands.recv() => command,
+                },
             };
+            if matches!(command, None | Some(RuntimeCommand::Stop { .. })) {
+                // Retirement owns the row from here. Discard deferred work before
+                // joining the old close, even if it completed in this same poll.
+                waiting = None;
+                refresh = false;
+                while closing.join_next().await.is_some() {}
+            }
             let Some(command) = command else {
                 // The manager dropped this actor, which it only does when it is
                 // replacing or deleting the row itself. Detaching from the
@@ -103,17 +142,42 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     self.record_cleanup(operation_id, Ok(()));
                     let _ = cleanup.send(Ok(()));
                 }
-                RuntimeCommand::Prompt {
-                    operation_id,
-                    prompt,
-                    record_prompt,
-                    commit_admission,
-                    inactivity_policy,
-                    model,
-                    end_report,
-                    events,
-                    accepted,
-                } => {
+                RuntimeCommand::Prompt { request, accepted } => {
+                    if let Some(prior) = &request.resumed
+                        && let Err(error) =
+                            prior.validate(&self.connections, &self.session.agent_ref)
+                    {
+                        let _ = accepted.send(Err(error));
+                        continue;
+                    }
+                    if !closing.is_empty() {
+                        if waiting.as_ref().is_some_and(|waiter| !waiter.is_closed()) {
+                            let _ = accepted.send(Err(session_busy()));
+                            continue;
+                        }
+                        let (done, closed) = oneshot::channel();
+                        if accepted
+                            .send(Ok(PromptAdmission::Parked {
+                                request: Box::new(request),
+                                closed,
+                            }))
+                            .is_ok()
+                        {
+                            waiting = Some(done);
+                        }
+                        continue;
+                    }
+                    let PromptCommand {
+                        resumed,
+                        operation_id,
+                        prompt,
+                        record_prompt,
+                        commit_admission,
+                        inactivity_policy,
+                        model,
+                        end_report,
+                        events,
+                    } = request;
                     // A turn cancel addressed to an earlier prompt must not stop this one; one
                     // requested from here on, even before the write, does.
                     self.turn_cancel.clear();
@@ -131,13 +195,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             if let Some(reservation) = &record_prompt.reservation {
                                 reservation.verify_cwd(&self.cwd)?;
                             }
+                            // The host can block during checkout verification.
+                            if let Some(prior) = resumed {
+                                prior.check_epoch()?;
+                            }
                             if let Some(commit) = commit_admission {
                                 commit()?;
                             }
                             Ok(setup)
                         }) {
                         Ok(setup) => {
-                            if accepted.send(Ok(())).is_ok() && publish_setup(&events, setup) {
+                            if accepted.send(Ok(PromptAdmission::Accepted)).is_ok()
+                                && publish_setup(&events, setup)
+                            {
                                 self.run_prompt(
                                     operation_id,
                                     prompt,
@@ -157,6 +227,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             let _ = accepted.send(Err(error));
                         }
                     }
+                }
+                RuntimeCommand::McpDesiredMaybeChanged if !closing.is_empty() => {
+                    // Notifications carry no snapshot. Read Desired once after close.
+                    refresh = true;
                 }
                 RuntimeCommand::McpDesiredMaybeChanged => {
                     self.on_idle_mcp_desired_changed().await;

@@ -352,7 +352,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         }
                         return Ok(());
                     }
-                    None => return Err(super::support::runtime_unavailable()),
+                    None => return Err(match channel.controls.try_recv(){
+                        Ok(SessionControl::QueueOverflow)=>session_event_overflow("session event queue overflowed"),
+                        Ok(SessionControl::ConnectionLost(error))=>error,
+                        Err(_)=>super::support::runtime_unavailable(),
+                    }),
                 },
                 control = channel.controls.recv() => match control {
                     Some(SessionControl::ConnectionLost(error)) => return Err(error),

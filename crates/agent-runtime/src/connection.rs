@@ -1,3 +1,4 @@
+mod handoff;
 mod retirement;
 mod startup;
 
@@ -10,14 +11,15 @@ mod prompt_policy_tests;
 
 use super::plugin_agent::PluginAcpTransport;
 use super::restart_circuit::{RestartCircuit, RestartDecision};
-use super::routing::{RouteRegistry, SessionChannel, SessionEvent};
+use super::routing::{RouteRegistry, SessionChannel};
 use super::suspend::{SuspendedAgents, is_agent_suspended};
 use super::{CONTRACT_QUEUE_CAPACITY, runtime_unavailable_because};
 use crate::RuntimeError;
 use crate::clock::SystemClock;
 use crate::host::SessionStore;
 use crate::host::{AgentAttach, AgentRuntimeHost};
-use ora_acp::{AcpClient, AcpInboundEvent, ReadEvent, ReadOrder};
+use handoff::{GenerationEvent, route_generation_event};
+use ora_acp::{AcpClient, ReadOrder};
 use ora_contracts::PublicError;
 use ora_domain::{AgentRef, PluginId, SessionStatus};
 use ora_logging::{ora_error, ora_info, ora_warn};
@@ -52,6 +54,7 @@ pub(super) type AgentAcpClient = AcpClient<PluginAcpTransport>;
 /// Exposes one initialized ACP connection without transferring child-process ownership.
 #[derive(Clone)]
 pub(super) struct RuntimeConnection {
+    pub budget: Option<crate::ingress::Budget>,
     pub client: AgentAcpClient,
     /// The plugin control channel used for on-demand capabilities outside ACP.
     pub runtime: PluginRuntime,
@@ -278,7 +281,14 @@ impl<H: AgentRuntimeHost> ConnectionSupervisors<H> {
 impl ConnectionSupervisor {
     /// Buffers otherwise-unrouted updates until `session/new` returns its provider id.
     pub fn begin_session_setup(&self) -> super::routing::SetupRegistration {
-        self.routes.begin_session_setup()
+        let mut setup = self.routes.begin_session_setup();
+        if let Ok(connection) = self.current()
+            && let Some(budget) = connection.budget
+        {
+            setup.failure = Some(budget.begin_setup());
+            setup.budget = Some(budget);
+        }
+        setup
     }
 
     /// Starts one application-scoped agent supervisor independently of the caller's runtime.
@@ -423,9 +433,17 @@ impl ConnectionSupervisor {
         &self,
         channel: &SessionChannel,
     ) -> Result<(), RuntimeError> {
+        self.ensure_identity_current(&channel.identity())
+    }
+
+    /// Validate the same supervisor and generation even after its channel was parked.
+    pub(super) fn ensure_identity_current(
+        &self,
+        identity: &crate::routing::ChannelIdentity,
+    ) -> Result<(), RuntimeError> {
         let connection = self.current()?;
-        if !channel._registration.belongs_to(&self.routes)
-            || channel.connection.generation != connection.generation
+        if !Arc::ptr_eq(&self.routes, &identity.registry)
+            || identity.generation != connection.generation
             || self.active_generation.load(Ordering::Acquire) != connection.generation
         {
             return Err(runtime_unavailable_because(
@@ -441,7 +459,12 @@ impl ConnectionSupervisor {
         agent_session_id: &str,
         ora_session_id: &str,
     ) -> Result<SessionChannel, RuntimeError> {
-        self.open_answered_session_channel(agent_session_id, ora_session_id, None)
+        self.open_answered_session_channel(
+            agent_session_id,
+            ora_session_id,
+            None,
+            /*creating*/ false,
+        )
     }
 
     /// Opens the channel of a session set up by an answer carrying options that skipped its queue,
@@ -455,6 +478,7 @@ impl ConnectionSupervisor {
         agent_session_id: &str,
         ora_session_id: &str,
         answered: Option<ReadOrder>,
+        creating: bool,
     ) -> Result<SessionChannel, RuntimeError> {
         let connection = self.current()?;
         if self.active_generation.load(Ordering::Acquire) != connection.generation {
@@ -463,12 +487,22 @@ impl ConnectionSupervisor {
                 label = self.label
             )));
         }
-        let (events_sender, events) = mpsc::channel(CONTRACT_QUEUE_CAPACITY);
+        let capacity = if connection.budget.is_some() {
+            crate::ingress::FIFO_CAPACITY
+        } else {
+            CONTRACT_QUEUE_CAPACITY
+        };
+        let (events_sender, events) = mpsc::channel(capacity);
         let (controls_sender, controls) = mpsc::unbounded_channel();
+        let publication = self
+            .routes
+            .begin_publication(connection.budget.as_ref(), agent_session_id, creating)
+            .map_err(runtime_unavailable_because)?;
         let trace_registration = connection
             .client
             .register_session_trace(agent_session_id, ora_session_id);
-        let registration = self.routes.register(
+        let registration = self.routes.register_reserved(
+            publication,
             agent_session_id,
             connection.generation,
             events_sender,
@@ -567,6 +601,7 @@ async fn run_supervisor<H: AgentRuntimeHost>(context: SupervisorContext<H>) {
                 retry_delay = INITIAL_RETRY_DELAY;
                 active_generation.store(generation, Ordering::Release);
                 let connection = RuntimeConnection {
+                    budget: process.budget.clone(),
                     client: process.client.clone(),
                     runtime: process.process.runtime.clone(),
                     generation,
@@ -684,59 +719,53 @@ async fn run_process_generation<A: AgentAttach>(
     routes: &RouteRegistry,
     shutdown: &mut mpsc::UnboundedReceiver<()>,
 ) -> bool {
+    let mut handoff = handoff::TurnHandoff::default();
     let mut subagent_updates = super::subagent_update::SubagentUpdateTranslator::default();
-    loop {
+    let shutting_down = loop {
         tokio::select! {
             inbound = process.inbound.recv() => {
-                let Some(ReadEvent { order, event }) = inbound else {
-                    return false;
+                let Some(inbound) = inbound else {
+                    break false;
                 };
-                let update = match event {
-                    AcpInboundEvent::SessionUpdate(update) => update,
-                    AcpInboundEvent::ExtensionNotification(extension) => {
-                        let Some(update) = subagent_updates.translate(extension) else {
-                            continue;
-                        };
-                        update
-                    }
-                    AcpInboundEvent::PermissionRequest(permission) => {
-                        let permission = SessionEvent::Permission(permission);
-                        if let Err(orphan) = routes.route_read_event(permission, order) {
-                            super::events::settle_idle_event(&process.client, *orphan).await;
+                match route_generation_event(&process.client, process.budget.as_ref(), routes, &mut subagent_updates, inbound).await {
+                    GenerationEvent::TurnUpdate(session_id) => {
+                        if handoff.due(session_id) && !process.inbound.is_empty() {
+                            tokio::task::yield_now().await;
                         }
-                        continue;
                     }
-                    AcpInboundEvent::SessionResponse(response) => {
-                        let _ = routes.route_read_event(SessionEvent::Response(response), order);
-                        continue;
-                    }
-                    AcpInboundEvent::Fatal(error) => {
-                        ora_warn!(
-                            error = %error,
-                            "agent ACP connection failed"
-                        );
-                        return false;
-                    }
-                };
-                let event = SessionEvent::update(update);
-                let turn = super::events::is_turn_traffic(&event);
-                // A ready burst can keep the router and actor running ahead of the owner.
-                // Hand off after admitted turn updates only, never wait on a slow session
-                // or split a config response from an already queued options notification.
-                if routes.route_read_event(event, order).is_ok() && turn && !process.inbound.is_empty() {
-                    tokio::task::yield_now().await;
+                    GenerationEvent::Continue => {}
+                    GenerationEvent::Failed => break false,
                 }
             }
-            // A dead process never sends another frame, so the inbound stream alone cannot report
-            // the loss. Without this watch the supervisor would park here forever on a zombie
-            // connection instead of applying its restart policy to the failure it already knows.
-            exit = process.process.runtime.wait_for_exit() => match exit {
-                PluginProcessExit::Failed(_) => return false,
-                PluginProcessExit::Stopped => return true,
-            },
-            _ = shutdown.recv() => return true,
+            exit = process.process.runtime.wait_for_exit() => {
+                break matches!(exit, PluginProcessExit::Stopped);
+            }
+            _ = process.process.runtime.wait_for_settlement_overflow() => break false,
+            _ = shutdown.recv() => break true,
         }
+    };
+
+    // Freeze the peer handoff before reporting the connection loss. Frames already published
+    // to it still reach their session FIFOs in order. The supervisor can then detach routes
+    // without depending on the actor or the plugin making further progress.
+    if process.budget.is_some() {
+        // Closing the sole source lets the peer finish its accepted prefix.
+        // Its writer only offers settlements synchronously; no actor is awaited.
+        process.process.runtime.stop_admission();
+    } else {
+        process.inbound.close();
     }
+    while let Some(inbound) = process.inbound.recv().await {
+        let _ = route_generation_event(
+            &process.client,
+            process.budget.as_ref(),
+            routes,
+            &mut subagent_updates,
+            inbound,
+        )
+        .await;
+    }
+    shutting_down
 }
 
 /// Persists one agent's connection loss without stopping sessions owned by healthy agents.

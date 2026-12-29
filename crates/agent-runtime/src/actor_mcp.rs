@@ -424,8 +424,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 ActiveInput::Command(RuntimeCommand::McpDesiredMaybeChanged) => {
                     self.note_desired_mcp();
                 }
-                ActiveInput::Command(RuntimeCommand::Prompt { accepted, .. })
-                | ActiveInput::Command(RuntimeCommand::Load { accepted, .. }) => {
+                ActiveInput::Command(RuntimeCommand::Prompt { accepted, .. }) => {
+                    let _ = accepted.send(Err(session_busy()));
+                }
+                ActiveInput::Command(RuntimeCommand::Load { accepted, .. }) => {
                     let _ = accepted.send(Err(session_busy()));
                 }
                 ActiveInput::Command(RuntimeCommand::Stop { response }) => {

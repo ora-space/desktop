@@ -91,6 +91,7 @@ export const chatTranslations = {
     "errors.agent_model_discovery_failed": "无法获取该 Agent 的模型列表。",
     "errors.session_busy": "会话正在处理其他操作。",
     "errors.session_stopped": "会话与 Agent 的连接已断开，请重试。",
+    "errors.prompt_cancelled": "已取消发送。",
     "errors.selected_skill_unavailable":
       "消息未发送：选中的第 {{position}} 个技能“{{skillName}}”已卸载或无法使用。请移除它，或重新选择其他技能。",
     "errors.session_load_unsupported": "所选 Agent 不支持加载会话。",
@@ -671,6 +672,7 @@ export const chatTranslations = {
     "errors.session_busy": "The session is busy with another operation.",
     "errors.session_stopped":
       "The session lost its connection to the agent. Try again.",
+    "errors.prompt_cancelled": "Sending was cancelled.",
     "errors.selected_skill_unavailable":
       'Message not sent: picked skill {{position}}, "{{skillName}}", was uninstalled or can no longer be used. Remove it or pick another skill.',
     "errors.session_load_unsupported":

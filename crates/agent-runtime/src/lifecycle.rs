@@ -117,6 +117,9 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 response: response_sender,
             })
             .map_err(runtime_unavailable_with)?;
+        // Lifecycle serializes this with both sides of a parked admission.
+        // Once enqueued, Stop runs even if its caller drops the response.
+        handle.admission_epoch.fetch_add(1, Ordering::AcqRel);
         response.await.map_err(runtime_unavailable_with)?
     }
 }

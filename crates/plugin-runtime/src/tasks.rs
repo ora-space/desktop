@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ora_logging::{ora_error, ora_warn};
-use ora_plugin_protocol::{read_message, write_message};
+use ora_plugin_protocol::{read_sized_message, write_json_frame, write_message};
 use ora_process::ManagedProcess;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -11,8 +11,10 @@ use tokio::time::timeout;
 
 use crate::PluginRuntimeError;
 use crate::host_requests::HostRequestHandler;
+use crate::outbound::OrderedFrame;
 use crate::plugin_log::{self, PluginLogPipeline};
 use crate::protocol::handle_message;
+use crate::settlement::Settlement;
 use crate::state::{
     RuntimeInner, RuntimeStatus, SupervisorCommand, close_inbound, fail_pending, fail_runtime,
 };
@@ -20,21 +22,61 @@ use crate::state::{
 /// Serializes all outbound frames through one task so concurrent callers cannot interleave bytes.
 pub(crate) async fn run_writer<W>(
     mut stdin: W,
-    mut messages: mpsc::Receiver<Value>,
+    mut messages: mpsc::Receiver<OrderedFrame<Value>>,
+    mut settlements: mpsc::Receiver<OrderedFrame<Settlement>>,
     mut close: oneshot::Receiver<()>,
     inner: Arc<RuntimeInner>,
 ) where
     W: AsyncWrite + Unpin,
 {
+    enum Output {
+        Ordinary(Value),
+        Required(Settlement),
+    }
+    let mut ordinary = None;
+    let mut required = None;
     loop {
-        let message = tokio::select! {
-            message = messages.recv() => match message {
-                Some(message) => message,
-                None => return,
-            },
+        if ordinary.is_none() && required.is_none() {
+            tokio::select! {
+                biased;
+                _ = inner.settlements.wait_for_saturation() => return,
+                message = messages.recv() => {
+                    ordinary = message;
+                    if ordinary.is_none() { return; }
+                }
+                Some(message) = settlements.recv() => required = Some(message),
+                _ = &mut close => return,
+            }
+        }
+        // By publication order, another lane cannot later publish an older frame.
+        // Peek both lanes before choosing so a permission reply and cancellation keep call order.
+        ordinary = ordinary.or_else(|| messages.try_recv().ok());
+        required = required.or_else(|| settlements.try_recv().ok());
+        let take_required = required.as_ref().is_some_and(|settlement| {
+            ordinary
+                .as_ref()
+                .is_none_or(|message| settlement.position < message.position)
+        });
+        let output = if take_required && let Some(frame) = required.take() {
+            Output::Required(frame.message)
+        } else if let Some(frame) = ordinary.take() {
+            Output::Ordinary(frame.message)
+        } else {
+            continue;
+        };
+        let write = async {
+            match &output {
+                Output::Ordinary(message) => write_message(&mut stdin, message).await,
+                Output::Required(message) => write_json_frame(&mut stdin, &message.payload).await,
+            }
+        };
+        let result = tokio::select! {
+            biased;
+            _ = inner.settlements.wait_for_saturation() => return,
+            result = write => result,
             _ = &mut close => return,
         };
-        if let Err(error) = write_message(&mut stdin, &message).await {
+        if let Err(error) = result {
             fail_runtime(&inner, format!("failed to write plugin frame: {error}")).await;
             return;
         }
@@ -48,7 +90,7 @@ where
     H: HostRequestHandler,
 {
     loop {
-        let message = match read_message(&mut stdout).await {
+        let (message, frame_bytes) = match read_sized_message(&mut stdout).await {
             Ok(Some(message)) => message,
             Ok(None) => {
                 fail_runtime(&inner, "plugin stdout closed".to_string()).await;
@@ -59,7 +101,7 @@ where
                 return;
             }
         };
-        if let Err(reason) = handle_message(&inner, &host_requests, message).await {
+        if let Err(reason) = handle_message(&inner, &host_requests, message, frame_bytes).await {
             fail_runtime(&inner, reason).await;
             return;
         }

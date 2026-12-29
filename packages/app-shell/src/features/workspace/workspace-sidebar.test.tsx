@@ -1114,7 +1114,9 @@ describe("WorkspaceSidebar", () => {
     expect(treeRow("Historical review")).not.toBeNull();
   });
 
-  it("uses the Theater HITL colour for an awaiting workflow run", async () => {
+  it("keeps the same action marker across selections until each row clears", async () => {
+    const queryClient = createTestQueryClient();
+    const user = userEvent.setup();
     const state = workspaceWithOneSession();
     state.workflowRuns = [
       {
@@ -1130,16 +1132,61 @@ describe("WorkspaceSidebar", () => {
         updatedAt: 0n,
       },
     ];
-    renderSidebar(state);
-
-    await waitFor(() => expect(treeRow("Review bot")).not.toBeNull());
-    const mark = within(treeRow("Review bot")!).getByLabelText(
-      /等待参与|Awaiting input/,
+    const { chatStore } = renderSidebar(
+      state,
+      undefined,
+      undefined,
+      queryClient,
     );
-    expect(mark.className).toContain("bg-amber-500");
+    await waitFor(() => expect(treeRow("Review bot")).not.toBeNull());
+    const label = appI18n.t("sidebar.interactionRequired");
+    const pending = (ids: string[]) =>
+      act(() => {
+        chatStore.setState({
+          conversations: {
+            [SESSION.id]: conversation({
+              isResponding: true,
+              pendingPermissions: ids.map((permissionRequestId) => ({
+                permissionRequestId,
+                toolCall: { toolCallId: permissionRequestId },
+                options: [],
+              })),
+            }),
+          },
+        });
+      });
+    pending(["a", "b"]);
+    const marker = (title: string) =>
+      within(treeRow(title)!).getByRole("img", { name: label });
+    expect(marker(NEW_SESSION_LABEL).outerHTML).toBe(
+      marker("Review bot").outerHTML,
+    );
+    expect(marker("Review bot")).toHaveClass("text-amber-500");
+    await user.click(treeRow(NEW_SESSION_LABEL)!);
+    await user.click(treeRow("Review bot")!);
+    pending(["b"]);
+    expect(screen.getAllByRole("img", { name: label })).toHaveLength(2);
+    expect(workingIndicator()).toBeNull();
+    pending([]);
+    expect(workingIndicator()).toBeInTheDocument();
+    expect(marker("Review bot")).toBeInTheDocument();
+    state.workflowRuns[0] = { ...state.workflowRuns[0]!, status: "cancelled" };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.byProject(PROJECT.id),
+      });
+    });
+    await waitFor(() => expect(screen.queryByLabelText(label)).toBeNull());
+    expect(
+      within(treeRow("Review bot")!).getByLabelText(
+        appI18n.t("workflowRun.status.cancelled"),
+      ),
+    ).toBeInTheDocument();
   });
 
-  it("places task workflow runs under the owning task", async () => {
+  it("keeps a refreshed worktree run selectable under its owning task", async () => {
+    const user = userEvent.setup();
+    const queryClient = createTestQueryClient();
     const state = workspaceWithOneSession();
     state.workflowRuns = [
       {
@@ -1167,7 +1214,7 @@ describe("WorkspaceSidebar", () => {
         updatedAt: 0n,
       },
     ];
-    renderSidebar(state);
+    renderSidebar(state, undefined, undefined, queryClient);
 
     await waitFor(() => {
       expect(treeRow("Task workflow")).not.toBeNull();
@@ -1176,6 +1223,24 @@ describe("WorkspaceSidebar", () => {
 
     expect(treeRow("Task workflow")!.style.paddingLeft).toBe("44px");
     expect(treeRow("Project workflow")!.style.paddingLeft).toBe("26px");
+
+    state.workflowRuns[0] = { ...state.workflowRuns[0]!, status: "succeeded" };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.byProject(PROJECT.id),
+      });
+    });
+    expect(
+      await within(treeRow("Task workflow")!).findByLabelText(
+        appI18n.t("workflowRun.status.succeeded"),
+      ),
+    ).toBeInTheDocument();
+    await user.click(treeRow("Task workflow")!);
+    expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+      projectId: PROJECT.id,
+      taskId: TASK.id,
+      workflowRunId: "run-task",
+    });
   });
 
   const run = {
