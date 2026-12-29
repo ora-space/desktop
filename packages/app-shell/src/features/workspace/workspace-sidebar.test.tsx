@@ -1139,7 +1139,9 @@ describe("WorkspaceSidebar", () => {
     expect(mark.className).toContain("bg-amber-500");
   });
 
-  it("places task workflow runs under the owning task", async () => {
+  it("keeps a refreshed worktree run selectable under its owning task", async () => {
+    const user = userEvent.setup();
+    const queryClient = createTestQueryClient();
     const state = workspaceWithOneSession();
     state.workflowRuns = [
       {
@@ -1167,7 +1169,7 @@ describe("WorkspaceSidebar", () => {
         updatedAt: 0n,
       },
     ];
-    renderSidebar(state);
+    renderSidebar(state, undefined, undefined, queryClient);
 
     await waitFor(() => {
       expect(treeRow("Task workflow")).not.toBeNull();
@@ -1176,6 +1178,24 @@ describe("WorkspaceSidebar", () => {
 
     expect(treeRow("Task workflow")!.style.paddingLeft).toBe("44px");
     expect(treeRow("Project workflow")!.style.paddingLeft).toBe("26px");
+
+    state.workflowRuns[0] = { ...state.workflowRuns[0]!, status: "succeeded" };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.byProject(PROJECT.id),
+      });
+    });
+    expect(
+      await within(treeRow("Task workflow")!).findByLabelText(
+        appI18n.t("workflowRun.status.succeeded"),
+      ),
+    ).toBeInTheDocument();
+    await user.click(treeRow("Task workflow")!);
+    expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
+      projectId: PROJECT.id,
+      taskId: TASK.id,
+      workflowRunId: "run-task",
+    });
   });
 
   const run = {
