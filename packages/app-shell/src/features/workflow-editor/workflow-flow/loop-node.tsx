@@ -98,13 +98,16 @@ export function LoopNodeFrame({
           height: height ?? WORKFLOW_LOOP_NODE_HEIGHT,
         }}
       >
+        {/* The header below paints at z-20 across the full frame width, so the
+            frame ports must stack above it; otherwise the header swallows the
+            card-side half of each 24px hit target and only ~10px stays grabbable. */}
         <Handle
           type="target"
           position={Position.Left}
           data-workflow-input={id}
           aria-label={t("settings.workflow.connectTo", { name: data.title })}
           className={cn(
-            "workflow-port workflow-port-input !size-2.5 !border-0 !bg-transparent",
+            "workflow-port workflow-port-input z-30 !size-2.5 !border-0 !bg-transparent",
             isInputCandidate && "workflow-port-candidate",
           )}
           style={{ top: WORKFLOW_ITERATION_HEADER_HEIGHT / 2 }}
@@ -115,7 +118,7 @@ export function LoopNodeFrame({
           data-workflow-output={id}
           aria-label={t("settings.workflow.connectFrom", { name: data.title })}
           className={cn(
-            "workflow-port workflow-port-output !size-2.5 !border-0 !bg-transparent",
+            "workflow-port workflow-port-output z-30 !size-2.5 !border-0 !bg-transparent",
             isOutputCandidate && "workflow-port-candidate",
           )}
           style={{ top: WORKFLOW_ITERATION_HEADER_HEIGHT / 2 }}
