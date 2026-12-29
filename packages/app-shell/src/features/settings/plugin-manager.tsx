@@ -183,9 +183,8 @@ export function PluginManager({
           size="sm"
           disabled={scan.isPending}
           onClick={() =>
-            scan.mutate(undefined, {
-              onError: (error) =>
-                showContractError(error, t("settings.plugins.scanFailed")),
+            void scan.mutateAsync().catch((error: unknown) => {
+              showContractError(error, t("settings.plugins.scanFailed"));
             })
           }
           aria-label={t("settings.plugins.scanInstalled")}

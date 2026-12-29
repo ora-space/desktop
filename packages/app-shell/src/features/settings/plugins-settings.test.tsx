@@ -655,18 +655,22 @@ it("reports scan failure even if the cached directory still loads", async () => 
     .spyOn(toast, "error")
     .mockClear()
     .mockImplementation(() => "toast");
+  let rejectScan!: () => void;
+  const scan = new Promise<never>((_, reject) => {
+    rejectScan = () => reject(new Error("scan failed"));
+  });
   renderSettings(
     createTestClient({
       ...handlers,
-      scanPlugins: async () => {
-        throw new Error("scan failed");
-      },
+      scanPlugins: () => scan,
     }),
   );
   await openManagePlugins(user);
   await user.click(
     await screen.findByRole("button", { name: "扫描已安装插件" }),
   );
+  await user.click(screen.getByRole("button", { name: "插件" }));
+  rejectScan();
   await waitFor(() =>
     expect(failure.mock.calls[0]?.[0]).toBe("扫描已安装插件失败。"),
   );
@@ -703,6 +707,61 @@ it("keeps the workflow report after leaving a detail page mid-install", async ()
   expect(await screen.findByText("Weather plugin")).toBeVisible();
   await act(async () => finish());
   expect(await screen.findByRole("dialog")).toHaveTextContent("发布流程");
+});
+
+it("queues reports in completion order when two detail installs overlap", async () => {
+  const user = userEvent.setup();
+  const { handlers, state } = clientWithWorkflowPackage();
+  const weather = state.availablePlugins.find(
+    (plugin) => plugin.id === "official/weather",
+  )!;
+  state.availablePlugins.push({
+    ...weather,
+    id: "official/rain",
+    name: "rain",
+    title: "Rain",
+  });
+  const finish = new Map<string, () => void>();
+  renderSettings(
+    createTestClient({
+      ...handlers,
+      installPlugin: async (request, options) => {
+        await new Promise<void>((resolve) =>
+          finish.set(request.pluginId, resolve),
+        );
+        const response = await handlers.installPlugin!(request, options);
+        return {
+          ...response,
+          workflows: [
+            {
+              state: "skipped_conflict" as const,
+              pluginId: request.pluginId,
+              sourceFile: "assets/workflows/1.0.0.json",
+              name:
+                request.pluginId === "official/rain" ? "降雨流程" : "天气流程",
+              knownConflict: false,
+            },
+          ],
+        };
+      },
+    }),
+  );
+  for (const title of ["Weather", "Rain"]) {
+    await user.click(await screen.findByText(title));
+    await user.click(await screen.findByRole("button", { name: "安装" }));
+    await user.click(screen.getByRole("button", { name: "插件" }));
+  }
+  await act(async () => finish.get("official/rain")!());
+  expect(await screen.findByRole("dialog")).toHaveTextContent("降雨流程");
+  await act(async () => finish.get("official/weather")!());
+  await waitFor(() =>
+    expect(
+      usePluginOperationStore.getState().activities["official/weather"]?.state,
+    ).toBe("install_completed"),
+  );
+  expect(screen.getByRole("dialog")).toHaveTextContent("降雨流程");
+  await user.click(within(screen.getByRole("dialog")).getByText("关闭"));
+  expect(await screen.findByRole("dialog")).toHaveTextContent("天气流程");
 });
 
 it("locks the submitted data choice while uninstall is in progress", async () => {

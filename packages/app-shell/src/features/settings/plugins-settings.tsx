@@ -179,9 +179,15 @@ export function PluginsSettings({
       : null,
   );
   const [selecting, setSelecting] = useState(false);
-  /** Outcomes of the last import that carried workflow documents; absent for every other kind. */
-  const [importReport, setImportReport] =
-    useState<WorkflowImportReportInput | null>(null);
+  // Independent installs can settle while a previous report is still being read.
+  const [reports, setReports] = useState<WorkflowImportReportInput[]>([]);
+  const importReport = reports[0] ?? null;
+  const enqueueReport = (report: WorkflowImportReportInput) =>
+    setReports((current) => [...current, report]);
+  const dismissReport = () =>
+    setReports((current) =>
+      current[0] === importReport ? current.slice(1) : current,
+    );
   const [readmePluginId, setReadmePluginId] = useState<string | null>(null);
   const openSettingsAt = useUiStore((state) => state.openSettingsAt);
   const [uninstallingPack, setUninstallingPack] = useState<string | null>(null);
@@ -334,7 +340,6 @@ export function PluginsSettings({
     dependency: WorkflowDependency,
     fix: WorkflowDependencyFix,
   ) => {
-    setImportReport(null);
     switch (fix) {
       case "install":
         // Missing MCPs and Skills are installed from the marketplace, which is this pane's list.
@@ -369,11 +374,22 @@ export function PluginsSettings({
 
   /** Navigates from an unresolved workflow entry directly to the owning installed plugin card. */
   const openInstalledPlugin = (pluginId: string) => {
-    setImportReport(null);
     setConfigurationPlugin(null);
     setManagingSources(false);
     setManagerFilter({ kind: "locate", pluginId });
     setManaging(true);
+  };
+
+  const resolveReportDependency = (
+    dependency: WorkflowDependency,
+    fix: WorkflowDependencyFix,
+  ) => {
+    dismissReport();
+    resolveImportDependency(dependency, fix);
+  };
+  const openReportPlugin = (pluginId: string) => {
+    dismissReport();
+    openInstalledPlugin(pluginId);
   };
 
   // When an external jump targets a plugin absent from the marketplace catalog (hidden pack
@@ -473,7 +489,7 @@ export function PluginsSettings({
               "settings.plugins.importSuccess",
             );
             if (response.workflows.length > 0) {
-              setImportReport({
+              enqueueReport({
                 fileName: importedArchiveName(path),
                 outcomes: response.workflows,
               });
@@ -519,23 +535,23 @@ export function PluginsSettings({
             setReadmePluginId(null);
             onDetailClose?.();
           }}
-          onWorkflowReport={setImportReport}
+          onWorkflowReport={enqueueReport}
         />
         {importReport !== null && (
           <WorkflowImportReportDialog
             input={importReport}
-            onClose={() => setImportReport(null)}
+            onClose={dismissReport}
             onResolve={(dependency, fix) => {
               // The marketplace list owns every destination the report links to, so the detail view
               // steps aside before the list moves to the requested plugin or configuration.
               setReadmePluginId(null);
               onDetailClose?.();
-              resolveImportDependency(dependency, fix);
+              resolveReportDependency(dependency, fix);
             }}
             onOpenInstalledPlugin={(memberPluginId) => {
               setReadmePluginId(null);
               onDetailClose?.();
-              openInstalledPlugin(memberPluginId);
+              openReportPlugin(memberPluginId);
             }}
           />
         )}
@@ -595,8 +611,9 @@ export function PluginsSettings({
         {importReport !== null && (
           <WorkflowImportReportDialog
             input={importReport}
-            onClose={() => setImportReport(null)}
-            onResolve={resolveImportDependency}
+            onClose={dismissReport}
+            onResolve={resolveReportDependency}
+            onOpenInstalledPlugin={openReportPlugin}
           />
         )}
       </PluginsScroll>
@@ -768,7 +785,7 @@ export function PluginsSettings({
                           installed={installedById.get(plugin.id)}
                           installStatus={installStatusFor(plugin)}
                           onSelect={(listing) => setReadmePluginId(listing.id)}
-                          onWorkflowReport={setImportReport}
+                          onWorkflowReport={enqueueReport}
                         />
                       ))}
                     </div>
@@ -822,9 +839,9 @@ export function PluginsSettings({
         // per-workflow dependency rows and install shortcuts as the local import.
         <WorkflowImportReportDialog
           input={importReport}
-          onClose={() => setImportReport(null)}
-          onResolve={resolveImportDependency}
-          onOpenInstalledPlugin={openInstalledPlugin}
+          onClose={dismissReport}
+          onResolve={resolveReportDependency}
+          onOpenInstalledPlugin={openReportPlugin}
         />
       )}
     </>
