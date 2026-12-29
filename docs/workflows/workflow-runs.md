@@ -22,6 +22,8 @@ started have no row; the frontend derives "not started" by comparing graph nodes
 An interactive node waiting for follow-up input is persisted as `Pending`, and the contract reports
 a running run with such a node as `AwaitingInput` so the sidebar can show that a person is needed.
 
+The sidebar shows the same amber warning icon for a run with any waiting node and a chat with an outstanding permission request. It replaces the normal status icon until the last request clears or the turn or run ends. Selecting another row or running another branch does not dismiss it.
+
 ## Lifecycle
 
 | Operation                                                                                  | Effect                                                                              |
