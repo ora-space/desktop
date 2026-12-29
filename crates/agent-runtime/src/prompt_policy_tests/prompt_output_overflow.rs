@@ -886,6 +886,7 @@ async fn desktop_next_send(outcome: Close, latest: u64) {
     use std::time::Duration;
     let (setup, desired, active) = crate::NoSessionMcp::tracked();
     let (mut fixture, _busy, close) = hold_close(setup.on_demand()).await;
+    let close_sent = tokio::time::Instant::now();
     let manager = fixture.manager.clone();
     for revision in [1, 2] {
         desired.send_replace(revision);
@@ -900,9 +901,13 @@ async fn desktop_next_send(outcome: Close, latest: u64) {
             ))
             .unwrap();
     }
-    // Run through the close deadline and drain deferred work without polling a send.
+    // A missing reply must not silently fall back to timeout in the reply case.
+    let quiet_window = match outcome {
+        Close::Reply => Duration::from_secs(1),
+        Close::Timeout => Duration::from_secs(6),
+    };
     assert!(
-        tokio::time::timeout(Duration::from_secs(6), fixture.next_frame())
+        tokio::time::timeout(quiet_window, fixture.next_frame())
             .await
             .is_err(),
         "broadcast attached a parked Desktop session"
@@ -936,6 +941,9 @@ async fn desktop_next_send(outcome: Close, latest: u64) {
         assert_eq!(servers[0]["name"], "official/tracked");
         assert_eq!(servers[0]["command"], format!("server-{latest}"));
         if loads == 1 {
+            if matches!(outcome, Close::Reply) {
+                assert!(close_sent.elapsed() < Duration::from_secs(5));
+            }
             assert_eq!(*active.borrow(), 0);
         }
         fixture
