@@ -1018,6 +1018,22 @@ export function RunNodeSessionChat({
       );
     }
   }
+  const showConfirmedChecklistForceConsequence =
+    checklistEnabled &&
+    checklistStatus === "confirmed" &&
+    checklistRejectionBlockers.length === 0;
+  // Each reason is a complete sentence. Strip only interior terminal punctuation when joining so
+  // the separator does not produce "。；", while preserving the established single-reason copy.
+  const checklistForceReasonText =
+    checklistForceReasons.length > 1
+      ? checklistForceReasons
+          .map((reason, index) =>
+            index < checklistForceReasons.length - 1
+              ? reason.replace(/[。.]+$/u, "")
+              : reason,
+          )
+          .join(t("workflowRun.stepCard.reasonSeparator"))
+      : (checklistForceReasons[0] ?? "");
 
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden rounded-xl border border-border/70 bg-background">
@@ -1098,10 +1114,18 @@ export function RunNodeSessionChat({
                     className="mt-2 block"
                   >
                     {t("workflowRun.stepCard.forceDescriptionChecklist", {
-                      reasons: checklistForceReasons.join(
-                        t("workflowRun.stepCard.reasonSeparator"),
-                      ),
+                      reasons: checklistForceReasonText,
                     })}
+                  </span>
+                )}
+                {showConfirmedChecklistForceConsequence && (
+                  <span
+                    data-testid="force-confirmed-checklist-consequence"
+                    className="mt-2 block"
+                  >
+                    {t(
+                      "workflowRun.stepCard.forceDescriptionChecklistConfirmed",
+                    )}
                   </span>
                 )}
               </AlertDialogDescription>
@@ -1219,8 +1243,7 @@ const ABNORMAL_BLOCKER_REASON_KEYS: Record<
   output_missing: "workflowRun.stepCard.abnormalReason.output_missing",
   file_missing: "workflowRun.stepCard.abnormalReason.file_missing",
   file_unchanged: "workflowRun.stepCard.abnormalReason.file_unchanged",
-  checklist_missing:
-    "workflowRun.stepCard.abnormalReason.checklist_missing",
+  checklist_missing: "workflowRun.stepCard.abnormalReason.checklist_missing",
   checklist_confirmation_pending:
     "workflowRun.stepCard.abnormalReason.checklist_confirmation_pending",
   checklist_item_missing:

@@ -2595,6 +2595,32 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
     );
   });
 
+  it("explains the live-check consequence when forcing a confirmed checklist", async () => {
+    renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      parkedCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: confirmedChecklist() },
+    );
+
+    await userEvent.click(screen.getByTestId("force-complete-node"));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog).getByTestId("force-confirmed-checklist-consequence"),
+    ).toHaveTextContent(
+      "仍然完成将跳过对当前已确认清单的现场检查，并在运行记录中留下强制完成审计；这不会改变清单的确认状态。",
+    );
+    expect(
+      within(dialog).queryByTestId("force-checklist-consequence"),
+    ).toBeNull();
+  });
+
   it("switches to continue, force and a retry when a confirmed checklist refuses completion", async () => {
     const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
     const onNodeCompleted = vi.fn();
@@ -2620,6 +2646,10 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
               {
                 kind: "checklist_item_missing",
                 params: { path: "reports/final.md" },
+              },
+              {
+                kind: "checklist_item_unchanged",
+                params: { path: "reports/old.md" },
               },
             ],
           },
@@ -2653,8 +2683,12 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
       "force-checklist-consequence",
     );
     expect(consequence).toHaveTextContent(
-      "仍然完成将覆盖清单检查（运行时交付物清单：缺少 reports/final.md。），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
+      "仍然完成将覆盖清单检查（运行时交付物清单：缺少 reports/final.md；运行时交付物清单：reports/old.md 与节点开始时的基线相同。），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
     );
+    expect(consequence).not.toHaveTextContent("。；");
+    expect(
+      within(dialog).queryByTestId("force-confirmed-checklist-consequence"),
+    ).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 
@@ -2813,6 +2847,9 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
     ).toHaveTextContent(
       "仍然完成将覆盖清单检查（运行时交付物清单：当前修订尚未确认。），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
     );
+    expect(
+      within(dialog).queryByTestId("force-confirmed-checklist-consequence"),
+    ).toBeNull();
     await userEvent.click(within(dialog).getByTestId("confirm-force-complete"));
     await waitFor(() =>
       expect(completeSpy).toHaveBeenCalledWith({

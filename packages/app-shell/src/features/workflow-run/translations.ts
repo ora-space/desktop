@@ -549,6 +549,8 @@ export const workflowRunTranslations = {
       "本轮由你主动停止，当前产出可能不完整。完成后工作流会进入下一步，并记录这次强制完成。",
     "workflowRun.stepCard.forceDescriptionChecklist":
       "仍然完成将覆盖清单检查（{{reasons}}），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
+    "workflowRun.stepCard.forceDescriptionChecklistConfirmed":
+      "仍然完成将跳过对当前已确认清单的现场检查，并在运行记录中留下强制完成审计；这不会改变清单的确认状态。",
     "workflowRun.stepCard.forceConfirm": "仍然完成",
     "workflowRun.stepCard.pausedBadge": "已暂停",
     "workflowRun.stepCard.waitingBadge": "等待参与",
@@ -1542,6 +1544,8 @@ export const workflowRunTranslations = {
       "You stopped this turn, so its output may be incomplete. Completing it advances the workflow and records the forced completion.",
     "workflowRun.stepCard.forceDescriptionChecklist":
       "Completing anyway overrides the checklist checks ({{reasons}}) and records a forced audit in the run history; it does not mark the checklist as confirmed.",
+    "workflowRun.stepCard.forceDescriptionChecklistConfirmed":
+      "Completing anyway skips the live check of the currently confirmed checklist and records a forced-completion audit in the run history; it does not change the checklist's confirmation status.",
     "workflowRun.stepCard.forceConfirm": "Complete anyway",
     "workflowRun.stepCard.pausedBadge": "Paused",
     "workflowRun.stepCard.waitingBadge": "Awaiting input",
