@@ -69,14 +69,25 @@ impl WorkflowRunTransitions {
             now,
         )
     }
-    /// Creates the sink over the run persistence and the shared invalidation mechanism.
+    /// Test sinks record both kinds of refresh without accessing the database.
+    #[cfg(test)]
     pub(crate) fn new(
         pool: RepositoryPool,
         events: Arc<dyn WorkflowRunInvalidationPublisher>,
         run_locks: Arc<KeyedResourceLocks>,
     ) -> Self {
+        Self::with_view_events(pool, events.clone(), run_locks, events)
+    }
+
+    /// View-only refreshes may run on a Tokio worker and must not acquire a database connection.
+    pub(crate) fn with_view_events(
+        pool: RepositoryPool,
+        events: Arc<dyn WorkflowRunInvalidationPublisher>,
+        run_locks: Arc<KeyedResourceLocks>,
+        view_events: Arc<dyn WorkflowRunInvalidationPublisher>,
+    ) -> Self {
         Self {
-            auto_accepts: Arc::new(super::auto_accept::AutoAccepts::new(events.clone())),
+            auto_accepts: Arc::new(super::auto_accept::AutoAccepts::new(view_events)),
             pool,
             events,
             run_locks,

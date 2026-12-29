@@ -111,14 +111,27 @@ impl AutoAccepts {
         node_run_id: &WorkflowNodeRunId,
         attention: ParkAttention,
         meta: &CompletionMeta,
+        payload: &serde_json::Value,
     ) -> Option<AttemptGuard> {
         if attention != ParkAttention::Defer {
+            return None;
+        }
+        // A signal cannot resolve a truncated turn or any other independent blocker.
+        let signal = meta.auto_accept_signal()?;
+        let snapshot: ora_application::CompletionSnapshot =
+            serde_json::from_value(payload.get("completion")?.clone()).ok()?;
+        if snapshot.provisional
+            || snapshot.turn_key != Some(signal.turn_key)
+            || snapshot.blockers.iter().any(|blocker| {
+                blocker.kind != ora_application::CompletionBlockerKind::AgentConfirmationPending
+            })
+        {
             return None;
         }
         let attempt = Arc::new(Attempt {
             run_id: run_id.clone(),
             node_run_id: node_run_id.clone(),
-            signal: meta.auto_accept_signal()?.clone(),
+            signal: signal.clone(),
         });
         let mut state = self.state();
         state.active.push(attempt.clone());
@@ -226,9 +239,10 @@ mod tests {
     use crate::workflow::run::api::WorkflowRunApi;
     use crate::workflow::run::interactive::{AgentSignalStore, end_human_turn_with_signal};
     use crate::workflow::run::test_fixture::{
-        TWO_AGENT_GRAPH, bind_and_park, bootstrap, recording_transitions, run_test, started_run,
-        write_settled_turn,
+        RecordingInvalidations, TWO_AGENT_GRAPH, bind_and_park, bootstrap, end_fixture_turn,
+        run_test, started_run, write_open_turn,
     };
+    use agent_client_protocol_schema::v1::StopReason;
     use ora_contracts::{
         GetWorkflowRunRequest, ListWorkflowRunsByWorkflowRequest, ListWorkflowRunsRequest,
     };
@@ -272,7 +286,16 @@ mod tests {
             let left = nodes.iter().find(|n| n.node_id == "l").unwrap();
             let right = nodes.iter().find(|n| n.node_id == "r").unwrap();
             let (session, id) = bind_and_park(&pool, left);
-            let (transitions, events) = recording_transitions(&pool);
+            let commits = Arc::new(RecordingInvalidations::default());
+            let events = Arc::new(RecordingInvalidations::default());
+            let transitions = Arc::new(
+                crate::workflow::run::transitions::WorkflowRunTransitions::with_view_events(
+                    pool.clone(),
+                    commits.clone(),
+                    crate::git_cleanup::KeyedResourceLocks::new(),
+                    events.clone(),
+                ),
+            );
             let api = WorkflowRunApi::new(
                 pool.clone(),
                 temp.path().join("skills"),
@@ -281,11 +304,12 @@ mod tests {
             );
             let root = temp.path().join("sessions");
             let baselines = temp.path().join("baselines");
-            let park = async |attempt: &str, signal: Option<i64>| {
+            let park = async |attempt: &str, signal: Option<i64>, stop: StopReason| {
                 transitions
                     .transition_node_run_status(&id, Pending, Running)
                     .unwrap();
-                write_settled_turn(&root, session.as_ref(), "continue", "done");
+                write_open_turn(&root, session.as_ref(), "continue", "done");
+                end_fixture_turn(&root, session.as_ref(), stop);
                 let signals = Arc::new(AgentSignalStore::new());
                 let token = signals.issue(id.as_ref(), attempt);
                 if let Some(at) = signal {
@@ -313,10 +337,13 @@ mod tests {
                 .unwrap()
             };
             assert_views(&api, WorkflowRunStatus::AwaitingInput);
-            let unsigned = park("question", /*signal*/ None).await;
+            let unsigned = park("question", /*signal*/ None, StopReason::EndTurn).await;
             assert_views(&api, WorkflowRunStatus::AwaitingInput);
             drop(unsigned);
-            let first = park("first", Some(100)).await;
+            let truncated = park("truncated", Some(99), StopReason::MaxTokens).await;
+            assert_views(&api, WorkflowRunStatus::AwaitingInput);
+            drop(truncated);
+            let first = park("first", Some(100), StopReason::EndTurn).await;
             assert_views(&api, WorkflowRunStatus::Running);
             transitions
                 .park_node_run(
@@ -332,9 +359,9 @@ mod tests {
                 .unwrap();
             assert_views(&api, WorkflowRunStatus::Running);
 
-            let second = park("second", Some(101)).await;
+            let second = park("second", Some(101), StopReason::EndTurn).await;
             assert_views(&api, WorkflowRunStatus::Running);
-            events.published.lock().unwrap().clear();
+            commits.published.lock().unwrap().clear();
             // A refusal races the projection of a previously hidden wait.
             let mut worker = Some(second);
             let mut reads = 0;
@@ -354,12 +381,13 @@ mod tests {
                 .unwrap();
             assert_eq!((reads, status), (2, WorkflowRunStatus::AwaitingInput));
             assert_eq!(*events.published.lock().unwrap(), vec![run_id.to_string()]);
+            assert!(commits.published.lock().unwrap().is_empty());
             // The first task still exists, but its turn no longer owns the pending node.
             assert_views(&api, WorkflowRunStatus::AwaitingInput);
             drop(first);
             assert_views(&api, WorkflowRunStatus::AwaitingInput);
 
-            let accepted = park("accepted", Some(102)).await;
+            let accepted = park("accepted", Some(102), StopReason::EndTurn).await;
             transitions
                 .transition_node_run_status(&id, Pending, ora_domain::WorkflowNodeStatus::Succeeded)
                 .unwrap();

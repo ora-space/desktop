@@ -498,10 +498,13 @@ pub(crate) async fn end_human_turn_with_signal(
             merge_handoff_observation(&mut completion, &mut observations, handoff.as_ref());
         }
         // Register before the commit can wake a concurrent list or detail reader.
-        let attempt =
-            transitions
-                .auto_accepts
-                .begin(&run_id, &node_run_id, attention, &completion_meta);
+        let attempt = transitions.auto_accepts.begin(
+            &run_id,
+            &node_run_id,
+            attention,
+            &completion_meta,
+            &completion,
+        );
         let parked = transitions
             .park_node_run(&run_id, &node_run_id, &completion, attention)
             .map_err(repository_error)?;

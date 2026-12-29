@@ -25,7 +25,8 @@ a running run with such a node as `AwaitingInput` so the sidebar can show that a
 While Desktop is accepting an agent completion signal, that turn stays `Pending` in storage
 but does not count as a human wait in either list or the run detail. Another waiting node still
 triggers the marker. If the attempt fails or stops and the node remains parked, it counts again.
-Enabling auto-accept alone does not hide a wait.
+Enabling auto-accept alone does not hide a wait. A truncated turn or another known blocker
+that the signal cannot clear stays visible.
 
 The sidebar shows the same amber warning icon for a run with any waiting node and a chat with an outstanding permission request. It replaces the normal status icon until the last request clears or the turn or run ends. Selecting another row or running another branch does not dismiss it.
 
