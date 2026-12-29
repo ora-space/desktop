@@ -52,9 +52,7 @@
     {
       "commit": "33d6aa15dadc423a920b3089604af7bf1d97a9eb",
       "pr": 1062,
-      "entries": [
-        15
-      ]
+      "omit": "仅影响 Node 和沙盒内的 ora-git，Desktop 不包含这些组件"
     },
     {
       "commit": "bc43821be45b6fa636e44b2e55ed2566532ee515",
@@ -73,9 +71,7 @@
     {
       "commit": "e625f9f1f9272710adb60e3deda5aa4d5b7464b7",
       "pr": 1113,
-      "entries": [
-        15
-      ]
+      "omit": "仅影响 Node 和沙盒内的 ora-git，Desktop 不包含这些组件"
     },
     {
       "commit": "a80cb1ccde67ef61fe856c158cbbacf40552c65b",
@@ -92,9 +88,7 @@
     {
       "commit": "e5f690ace830b4053afb90829ecca00fe0d67c4a",
       "pr": 1114,
-      "entries": [
-        15
-      ]
+      "omit": "仅影响 Node 和沙盒内的 ora-git，Desktop 不包含这些组件"
     },
     {
       "commit": "355de9c5e626657cd63d58aeab1d66beabfcc8eb",
@@ -139,9 +133,7 @@
     {
       "commit": "770dd309b2c494466c1cb2b3dbd3cf5caaaa5c18",
       "pr": 1128,
-      "entries": [
-        15
-      ]
+      "omit": "仅影响 Node 和沙盒内的 ora-git，Desktop 不包含这些组件"
     },
     {
       "commit": "7a9a5d3e5c42180b64d7f6f59c7486c8481f1eda",
@@ -313,13 +305,15 @@
       "commit": "0919d2fd0b25940b05903d8e456644e607f5c5a0",
       "pr": 1157,
       "entries": [
-        13
+        13,
+        15
       ]
     },
     {
       "commit": "a39e9c3f353e90b7e52b3f9bdeeddd58a5cfedb5",
       "pr": 1136,
       "entries": [
+        2,
         5
       ]
     },

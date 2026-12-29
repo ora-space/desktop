@@ -5,13 +5,13 @@
   "entries": [
     {
       "category": "important",
-      "zh-CN": "模型不可用、Agent 未安装或需要登录时，首次发送前可能切换到其他 Agent。其他服务可能收到项目上下文并按自己的费率计费。可在节点勾选“仅限此 Agent”，或在创建运行时关闭跨 Agent 切换。",
-      "en-US": "If a model is unavailable or an agent is missing or requires sign-in, Ora may switch agents before the first message. Another service may receive project context and charge its own rates. Select “Only use this agent” on the node or disable agent switching when creating the run."
+      "zh-CN": "模型不可用、Agent 未安装、需要登录或无法启动时，首次发送前可能切换到其他 Agent。其他服务可能收到项目上下文并按自己的费率计费。可在节点勾选“仅限此 Agent”，或在创建运行时关闭跨 Agent 切换。",
+      "en-US": "If a model is unavailable or an agent is missing, requires sign-in, or fails to start, Ora may switch agents before the first message. Another service may receive project context and charge its own rates. Select “Only use this agent” on the node or disable agent switching when creating the run."
     },
     {
       "category": "important",
-      "zh-CN": "降级到 0.9.0 会移除会话分支和编辑版本之间的关联。如果循环内有交互式 Agent，本版保存或导出的工作流可能无法在旧版运行或导入。如可能需要降级，请在升级前退出 Ora 并备份数据目录。",
-      "en-US": "Downgrading to 0.9.0 removes links between session branches and edited versions. Workflows with interactive agents inside loops saved or exported in this version may fail to run or import in 0.9.0. If you may need to downgrade, quit Ora and back up its data directory before upgrading."
+      "zh-CN": "降级到 0.9.0 会移除会话分支和编辑版本之间的关联。如果循环内有交互式 Agent，本版保存或导出的工作流可能无法在旧版运行或导入。在 0.9.0 中重新保存工作流还会丢失阶段分组。如可能需要降级，请在升级前退出 Ora 并备份数据目录。",
+      "en-US": "Downgrading to 0.9.0 removes links between session branches and edited versions. Workflows with interactive agents inside loops saved or exported in this version may fail to run or import in 0.9.0. Saving a workflow in 0.9.0 also removes stage groups. If you may need to downgrade, quit Ora and back up its data directory before upgrading."
     },
     {
       "category": "feature",
@@ -30,8 +30,8 @@
     },
     {
       "category": "feature",
-      "zh-CN": "逐项循环和条件循环中也能使用交互式 Agent。逐项循环会显示输入总数，方便跟踪进度。",
-      "en-US": "Use interactive agents inside foreach and while loops. Foreach loops show the total number of input items."
+      "zh-CN": "逐项循环新增交互式 Agent，并显示输入总数。逐项循环和条件循环都能按任务达标情况决定是否继续。",
+      "en-US": "Foreach loops now support interactive agents and show the total item count. Both foreach and while loops can pause when a task fails to meet its criteria."
     },
     {
       "category": "important",
@@ -74,9 +74,9 @@
       "en-US": "Reimporting a local skill under the same name can restore workflow links. Errors identify which skill is missing or unreadable."
     },
     {
-      "category": "fix",
-      "zh-CN": "修复多个 Git 请求互相阻塞的问题。交付推送长时间没有进展时会超时报错。",
-      "en-US": "Fixed Git requests blocking one another. Delivery pushes now report a timeout if progress stalls."
+      "category": "important",
+      "zh-CN": "工作流 Agent 节点开始执行后，遇到超时、断连或回复格式不合要求时会直接失败，不再自动重试。请核对文件和外部操作后再手动续跑。发送前的启动失败仍按重试设置处理。",
+      "en-US": "Once a workflow agent node starts, a timeout, disconnect, or invalid response format causes it to fail without an automatic retry. Check files and external actions before resuming manually. Startup failures before sending still follow your retry settings."
     },
     {
       "category": "improvement",
@@ -84,9 +84,9 @@
       "en-US": "Desktop builds configured for an internal network can check for and download updates from the designated Ora Cloud server."
     },
     {
-      "category": "improvement",
-      "zh-CN": "插件附带的工作流若启用了交付清单，清单未确认或缺少交付物时，相关节点不会标记为完成。",
-      "en-US": "When a workflow bundled with a plugin requires a deliverable checklist, the node stays incomplete until the checklist is confirmed and all required items are present."
+      "category": "important",
+      "zh-CN": "插件附带的工作流若启用了交付清单，节点会停下等待。本版界面暂不支持确认清单，请核对交付物后选择“仍然完成”。",
+      "en-US": "If a workflow bundled with a plugin uses a deliverable checklist, the node pauses. This version has no checklist confirmation in the interface. Verify the deliverables before selecting “Complete anyway”."
     }
   ]
 }
