@@ -107,12 +107,30 @@ impl PluginApi {
         &self,
         _request: ListAvailablePluginsRequest,
     ) -> Result<ListAvailablePluginsResponse, BackendError> {
-        let sources = self.registry_sources()?;
+        let configured = self.enabled_marketplace_sources()?;
         let mut response = match RegistryIndex::load(&self.registry_index_path) {
             Ok(index) => {
                 // Read the bindings after the index loads: a source bound and published between
                 // the two reads would otherwise be explained by a stale snapshot and degraded.
                 let origins = self.origins.plugin_origins();
+                let pack_urls: HashSet<_> = index
+                    .plugins()
+                    .iter()
+                    .filter(|entry| entry.pack_members().is_some())
+                    .map(|entry| entry.source_url())
+                    .collect();
+                let mut sources = Vec::new();
+                for configured_source in &configured {
+                    let source = configured_source.source();
+                    if !pack_urls.contains(canonical_repository_url(&source.url).as_str()) {
+                        continue;
+                    }
+                    match self.marketplace_sources.cached_registry_source(source) {
+                        Ok(Some(source)) => sources.push(source),
+                        Ok(None) => {}
+                        Err(error) => ora_warn!(%error, "could not read cached pack source"),
+                    }
+                }
                 ListAvailablePluginsResponse {
                     updated_at: index.updated_at(),
                     plugins: index
@@ -142,9 +160,9 @@ impl PluginApi {
                 ));
             }
         };
-        let enabled_urls: HashSet<String> = sources
+        let enabled_urls: HashSet<String> = configured
             .iter()
-            .map(|source| source.canonical_url().to_owned())
+            .map(|source| canonical_repository_url(&source.source().url))
             .collect();
         response
             .plugins
