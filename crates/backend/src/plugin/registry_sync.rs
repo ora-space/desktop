@@ -17,7 +17,7 @@ use gitlancer::{CliGitRunner, Git};
 use ora_application::Clock;
 use ora_contracts::{
     ListAvailablePluginsRequest, ListAvailablePluginsResponse, MarketplaceSourceSyncFailure,
-    SyncAvailablePluginsRequest, SyncAvailablePluginsResponse,
+    PluginUpdateStatus, SyncAvailablePluginsRequest, SyncAvailablePluginsResponse,
 };
 use ora_domain::PluginOriginSource;
 use ora_logging::{ora_info, ora_warn};
@@ -37,13 +37,69 @@ impl PluginApi {
         &self,
         entry: &ora_plugin_registry::RegistryEntry,
         origins: &ora_domain::PluginOriginCatalog,
+        sources: &[RegistrySource],
     ) -> ora_contracts::AvailablePlugin {
         let installed = self.lifecycle.installed_plugin(entry.id());
-        available_plugin(
+        let mut listing = available_plugin(
             entry,
             origins,
             installed.as_ref().map(|plugin| &plugin.version),
-        )
+        );
+        if entry.pack_members().is_some()
+            && let Some(source) = sources.iter().find(|source| {
+                source.namespace().as_str() == entry.namespace()
+                    && source.canonical_url() == entry.source_url()
+            })
+        {
+            match self.pack_has_additions(entry, source) {
+                Ok(true) => listing.update_status = PluginUpdateStatus::UpdateAvailable,
+                Ok(false) => {}
+                // A missing or invalid checkout must not hide unrelated listings.
+                Err(error) => {
+                    ora_warn!(%error, pack = %entry.id(), "could not check pack additions")
+                }
+            }
+        }
+        listing
+    }
+
+    /// Offer a top-up only for new members that this installation would actually download.
+    /// A missing journaled member remains a repair, and independently installed members
+    /// are skipped by the same preflight as a real pack installation.
+    fn pack_has_additions(
+        &self,
+        entry: &ora_plugin_registry::RegistryEntry,
+        source: &RegistrySource,
+    ) -> Result<bool, BackendError> {
+        let Some(record) = self.pack_installation(&entry.id().canonical())? else {
+            return Ok(false);
+        };
+        if record.source_url != source.canonical_url() {
+            return Ok(false);
+        }
+        let recorded: HashSet<_> = record
+            .members
+            .iter()
+            .map(|member| member.member_id.as_str())
+            .collect();
+        // Most listings have no new declarations. Avoid reading the checkout in that case.
+        let additions: HashSet<_> = entry
+            .pack_members()
+            .unwrap_or_default()
+            .iter()
+            .map(|name| format!("{}/{name}", entry.namespace()))
+            .filter(|id| !recorded.contains(id.as_str()))
+            .collect();
+        if additions.is_empty() {
+            return Ok(false);
+        }
+        let Some(manifest) = RegistryIndex::resolve_manifest(source, entry.id())
+            .map_err(|error| BackendError::internal("failed to read pack listing", error))?
+        else {
+            return Ok(false);
+        };
+        let preflight = self.preflight_pack(&manifest, source.namespace(), source)?;
+        Ok(preflight.would_install_any(&additions))
     }
 
     /// Returns the cached marketplace registry index, excluding listings from disabled sources.
@@ -51,6 +107,7 @@ impl PluginApi {
         &self,
         _request: ListAvailablePluginsRequest,
     ) -> Result<ListAvailablePluginsResponse, BackendError> {
+        let sources = self.registry_sources()?;
         let mut response = match RegistryIndex::load(&self.registry_index_path) {
             Ok(index) => {
                 // Read the bindings after the index loads: a source bound and published between
@@ -61,7 +118,7 @@ impl PluginApi {
                     plugins: index
                         .plugins()
                         .iter()
-                        .map(|entry| self.project_listing(entry, &origins))
+                        .map(|entry| self.project_listing(entry, &origins, &sources))
                         .collect(),
                     failed_sources: index.source_failures().iter().map(sync_failure).collect(),
                 }
@@ -85,10 +142,9 @@ impl PluginApi {
                 ));
             }
         };
-        let enabled_urls: HashSet<String> = self
-            .enabled_marketplace_sources()?
-            .into_iter()
-            .map(|source| canonical_repository_url(&source.source().url))
+        let enabled_urls: HashSet<String> = sources
+            .iter()
+            .map(|source| source.canonical_url().to_owned())
             .collect();
         response
             .plugins
@@ -251,7 +307,7 @@ impl PluginApi {
                 .index()
                 .plugins()
                 .iter()
-                .map(|entry| self.project_listing(entry, &origins))
+                .map(|entry| self.project_listing(entry, &origins, &sources))
                 .collect(),
             failed_sources: build
                 .index()

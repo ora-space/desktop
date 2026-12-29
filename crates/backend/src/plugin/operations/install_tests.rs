@@ -45,6 +45,7 @@ use tempfile::TempDir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+mod pack_additions;
 mod shared_pack_regression;
 
 const SOURCE_URL: &str = "https://github.com/ora-space/marketplace";
@@ -1138,17 +1139,11 @@ async fn pack_preflight_failures_leave_the_installed_tree_untouched() {
     );
 }
 
-/// A member whose agent reference matches an installed agent plugin applies and installs.
-#[tokio::test]
-async fn pack_install_applies_an_agent_gated_member_whose_agent_is_installed() {
-    let _trace = trace_guard();
-    let data_dir = TempDir::new().expect("data dir");
-    let pool = test_pool(data_dir.path());
-    let api = pack_test_host(data_dir.path(), &pool);
+/// Installs a discoverable agent to exercise bare and canonical member filters.
+fn stage_codex_agent(root: &Path) {
     // The referenced agent is installed ahead of the pack: the matching rule reads the
     // installed tree, not the marketplace.
-    let agent_root = data_dir
-        .path()
+    let agent_root = root
         .join("plugins")
         .join("installed")
         .join("official")
@@ -1161,6 +1156,16 @@ async fn pack_install_applies_an_agent_gated_member_whose_agent_is_installed() {
     )
     .expect("write agent manifest");
     std::fs::write(agent_root.join("main.js"), "export {};\n").expect("write entrypoint");
+}
+
+/// A member whose agent reference matches an installed agent plugin applies and installs.
+#[tokio::test]
+async fn pack_install_applies_an_agent_gated_member_whose_agent_is_installed() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let api = pack_test_host(data_dir.path(), &pool);
+    stage_codex_agent(data_dir.path());
     let fixture = stage_pack_fixture(
         data_dir.path(),
         &member_table_with_agents(VISIBLE_MEMBER, "\"ora-space.codex\""),
