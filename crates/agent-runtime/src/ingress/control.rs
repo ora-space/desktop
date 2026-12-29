@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
-// Trial limits. Reserve a FIFO cell for every possible outstanding control.
+// Allow three maximum response bodies. Reserve FIFO cells separately from updates.
 const RESPONSES: usize = 384;
 const RESPONSE_BYTES: usize = 48 * 1024 * 1024;
 const PERMISSIONS: Usage = Usage {
@@ -29,6 +29,7 @@ pub(super) const RESERVED: usize = RESPONSES + PERMISSIONS.count;
 pub(super) struct Control {
     responses: HashMap<RequestId, Response>,
     used: usize,
+    abandoned: Option<ora_acp::AbandonedResponses>,
     exceptional: Usage,
     fatal: bool,
     outstanding: Usage,
@@ -95,7 +96,23 @@ impl Drop for Exceptional {
     }
 }
 
+impl Control {
+    /// An idle route cannot be reclaimed with unanswered work on either side.
+    pub(super) fn busy(&self, key: u64) -> bool {
+        self.usage.contains_key(&key)
+            || self
+                .responses
+                .values()
+                .any(|response| response.route == key)
+    }
+}
+
 impl Budget {
+    /// Share the peer's exact retirement records without a second tombstone list.
+    pub(crate) fn track_abandoned(&self, responses: ora_acp::AbandonedResponses) {
+        self.lock().control.abandoned = Some(responses);
+    }
+
     /// Preserve the peer's abandoned-request tracking and validation. A flood
     /// without reservations can queue at most one extra fatal marker.
     pub(crate) fn exceptional(&self, value: Value, bytes: usize) -> Option<Incoming> {
@@ -193,7 +210,7 @@ impl Budget {
     pub(crate) fn control(
         &self,
         tx: &UnboundedSender<Incoming>,
-        value: Value,
+        mut value: Value,
         bytes: usize,
     ) -> Option<Value> {
         let Ok(id) = serde_json::from_value::<RequestId>(value["id"].clone()) else {
@@ -240,13 +257,17 @@ impl Budget {
                     ));
                     return None;
                 }
-                if let Some(lane) = ledger.lanes.get_mut(&key) {
+                // Exhausting the generation allowance cancels this request
+                // without penalizing a route still within its own allowance.
+                if !usage.fits(PERMISSIONS)
+                    && let Some(lane) = ledger.lanes.get_mut(&key)
+                {
                     lane.sealed = true;
+                    let _ = tx.send(Incoming::Seal {
+                        session: name.to_owned(),
+                        route: key,
+                    });
                 }
-                let _ = tx.send(Incoming::Seal {
-                    session: name.to_owned(),
-                    route: key,
-                });
             }
             return Some(
                 json!({"jsonrpc":"2.0","id":id,"result":RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled)}),
@@ -260,7 +281,11 @@ impl Budget {
             .filter(|r| !r.received)
             .and_then(|r| r.slot.upgrade().map(|slot| (r, slot)))
         else {
+            let abandoned = ledger.control.abandoned.clone();
             drop(ledger);
+            if abandoned.is_some_and(|records| records.discard(&id, &mut value)) {
+                return None;
+            }
             if let Some(frame) = self.exceptional(value, bytes) {
                 let _ = tx.send(frame);
             }
@@ -346,18 +371,19 @@ mod tests {
         let _other = budget.register("other", false).unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut slots = Vec::new();
+        let mut held = Vec::new();
         for id in 0..4 {
             slots.push(
                 budget
                     .reserve(&RequestId::Number(id), "initialize", None)
                     .unwrap(),
             );
-            budget.control(
-                &tx,
-                json!({"jsonrpc":"2.0","id":id,"result":{}}),
-                RESPONSE_BYTES / 4,
-            );
-            assert!(matches!(rx.try_recv(), Ok(Incoming::Frame(_, Some(_)))));
+            let mut answer = json!({"jsonrpc":"2.0","id":id,"result":""});
+            let overhead = serde_json::to_vec(&answer).unwrap().len() + 1;
+            answer["result"] = Value::String("r".repeat(RESPONSE_BYTES / 4 - overhead));
+            let bytes = serde_json::to_vec(&answer).unwrap().len() + 1;
+            budget.control(&tx, answer, bytes);
+            held.push(rx.try_recv().unwrap());
         }
         let _slot = budget
             .reserve(
@@ -373,7 +399,7 @@ mod tests {
         };
         assert_eq!(error["error"]["code"], -32603);
         assert_eq!(budget.lock().control.used, RESPONSE_BYTES);
-        drop(slots);
+        drop((slots, held));
         assert_eq!(budget.lock().control.used, 0);
         assert!(
             budget
@@ -458,7 +484,12 @@ mod tests {
             let answer = budget.control(&tx, value, PERMISSIONS.bytes);
             if id == limit {
                 assert_eq!(answer.unwrap()["result"]["outcome"]["outcome"], "cancelled");
-                assert!(matches!(rx.try_recv(), Ok(Incoming::Seal { .. })));
+                assert!(rx.try_recv().is_err());
+                assert!(
+                    budget
+                        .admit(super::super::tests::update("hot"), 64)
+                        .is_some()
+                );
             } else {
                 assert!(answer.is_none());
                 held.push(rx.try_recv().unwrap());

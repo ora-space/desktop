@@ -11,7 +11,7 @@ mod events;
 mod frame;
 mod peer;
 mod pending;
-pub use pending::ResponseObservation;
+pub use pending::{AbandonedResponses, ResponseObservation};
 mod trace;
 mod transport;
 

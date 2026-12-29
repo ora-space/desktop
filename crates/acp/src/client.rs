@@ -24,6 +24,7 @@ use crate::transport::AcpTransport;
 /// unknown correlation id. Keeping this guard inside `request` makes every caller cancellation
 /// safe without exposing correlation bookkeeping in the public API.
 struct DirectRequestRegistration {
+    written: bool,
     request_id: RequestId,
     pending: Arc<Mutex<PendingRequests>>,
     unregister_on_drop: bool,
@@ -45,7 +46,11 @@ impl DirectRequestRegistration {
 impl Drop for DirectRequestRegistration {
     fn drop(&mut self) {
         if self.unregister_on_drop {
-            lock_pending(&self.pending).abandon(&self.request_id);
+            if self.written {
+                lock_pending(&self.pending).abandon(&self.request_id);
+            } else {
+                self.remove();
+            }
         }
     }
 }
@@ -207,6 +212,7 @@ where
         lock_pending(&self.pending)
             .insert(request_id.clone(), PendingRequest::Direct(response_sender));
         let mut registration = DirectRequestRegistration {
+            written: false,
             request_id: request_id.clone(),
             pending: Arc::clone(&self.pending),
             unregister_on_drop: true,
@@ -221,6 +227,7 @@ where
             registration.remove();
             return Err(error);
         }
+        registration.written = true;
         Ok(async move {
             let _slot = slot;
             let (order, response) = response_receiver

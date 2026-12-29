@@ -31,6 +31,11 @@ impl AcpTransport for PluginAcpTransport {
             .map_err(|error| AcpError::Io(io::Error::other(error.to_string())))
     }
 
+    /// Bind the reader to the peer's existing correlation window.
+    fn track_abandoned(&self, responses: ora_acp::AbandonedResponses) {
+        self.budget.track_abandoned(responses);
+    }
+
     /// Response slots belong to this agent generation, even if the caller is replaced.
     fn reserve_response(
         &self,

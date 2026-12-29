@@ -7,8 +7,8 @@ use crate::error::AcpError;
 
 /// Yields whole inbound ACP messages, or the framing failure that ended the connection.
 ///
-/// The stream is unbounded because it is connection-wide: bounding it would let one busy session
-/// stall every other session sharing the same agent process.
+/// This compatibility source accepts decoded frames. The plugin transport uses
+/// its own source with per-generation reservations acquired before queueing.
 pub type AcpMessages = mpsc::UnboundedReceiver<Result<Value, AcpError>>;
 
 /// Supplies one ordered frame at a time directly from the transport's receiver.
@@ -34,6 +34,10 @@ impl AcpMessageSource for AcpMessages {
 /// likes as long as those two guarantees hold.
 pub trait AcpTransport: Send + Sync + 'static {
     fn send(&self, message: Value) -> impl Future<Output = Result<(), AcpError>> + Send;
+
+    /// Allow transports with reader-side admission to discard retired replies
+    /// without passing their bodies through an additional queue.
+    fn track_abandoned(&self, _responses: crate::AbandonedResponses) {}
 
     /// Reserve an ordered response before exposing its request to the writer.
     fn reserve_response(

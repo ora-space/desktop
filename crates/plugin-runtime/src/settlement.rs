@@ -9,7 +9,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use crate::PluginRuntimeError;
 use crate::outbound::{OrderedFrame, OrderedSender, WriteOrder};
 
-/// Provisional parameters pending the shared ACP ingress acceptance measurements.
+/// Cover 192 backlogged replies or two maximum frames, including the active write.
 pub(crate) const INITIAL_SETTLEMENT_SLOTS: usize = 256;
 pub(crate) const INITIAL_SETTLEMENT_BYTES: usize = 2 * MAX_FRAME_LENGTH;
 
@@ -152,9 +152,30 @@ mod tests {
         assert_eq!(lane.slots.available_permits(), 4);
     }
 
-    /// The 192-reply baseline fits the provisional limits before the writer consumes a frame.
+    /// Fill the default byte boundary with two real serialized maximum frames.
     #[tokio::test]
-    async fn provisional_lane_admits_the_measured_short_pause_batch() {
+    async fn two_maximum_settlements_hold_the_entire_byte_budget() {
+        let (lane, mut queue) = SettlementSender::new(
+            INITIAL_SETTLEMENT_SLOTS,
+            INITIAL_SETTLEMENT_BYTES,
+            WriteOrder::default(),
+        );
+        let frame = || Value::String("x".repeat(MAX_FRAME_LENGTH - 3));
+        lane.send(frame()).unwrap();
+        let writing = queue.recv().await.unwrap();
+        lane.send(frame()).unwrap();
+        assert_eq!(lane.bytes.available_permits(), 0);
+        assert_eq!(
+            lane.send(json!(0)),
+            Err(PluginRuntimeError::SettlementQueueFull)
+        );
+        drop((writing, queue));
+        assert_eq!(lane.bytes.available_permits(), INITIAL_SETTLEMENT_BYTES);
+    }
+
+    /// The 192-reply baseline fits the measured limits before the writer consumes a frame.
+    #[tokio::test]
+    async fn settlement_lane_admits_the_measured_short_pause_batch() {
         use super::{INITIAL_SETTLEMENT_BYTES, INITIAL_SETTLEMENT_SLOTS};
 
         let (lane, mut queue) = SettlementSender::new(

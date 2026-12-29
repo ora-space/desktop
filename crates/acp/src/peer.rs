@@ -35,10 +35,11 @@ where
     /// Starts the routing task and delegates session-event flow control to the connection owner.
     pub fn spawn(messages: impl AcpMessageSource, transport: Transport) -> Self {
         let pending = Arc::new(Mutex::new(PendingRequests::default()));
+        transport.track_abandoned(crate::AbandonedResponses(Arc::downgrade(&pending)));
         let transport = Arc::new(transport);
         let trace_sessions = SessionTraceRegistry::default();
-        // The application router applies bounded queues per provider session. Bounding this
-        // connection-wide handoff would let one noisy session terminate every other session.
+        // This handoff preserves wire order. The plugin source has already reserved
+        // capacity and the credit moves with the event through the session FIFO.
         let (inbound_sender, inbound) = mpsc::unbounded_channel();
         tokio::spawn(route_messages(
             messages,
