@@ -228,6 +228,10 @@ export function PluginsSettings({
     [packInstallations.data],
   );
 
+  function retryStatus(plugin: AvailablePlugin) {
+    void (plugin.kind === "pack" ? packInstallations : installed).refetch();
+  }
+
   // Only pack members have installed directories. The pack itself lives in the journal.
   function installStatusFor(plugin: AvailablePlugin): InstallStatus | null {
     const isPack = plugin.kind === "pack";
@@ -245,7 +249,9 @@ export function PluginsSettings({
     if (
       !pack.members.length ||
       pack.members.some(
-        (member) => member.state.state !== "expected_and_present",
+        (member) =>
+          member.state.state !== "expected_and_present" &&
+          member.state.state !== "version_changed",
       )
     )
       return "attention";
@@ -531,6 +537,7 @@ export function PluginsSettings({
           plugin={detailPlugin}
           installed={installedById.get(detailPlugin.id)}
           installStatus={installStatusFor(detailPlugin)}
+          onRetryStatus={() => retryStatus(detailPlugin)}
           onBack={() => {
             setReadmePluginId(null);
             onDetailClose?.();
@@ -784,6 +791,7 @@ export function PluginsSettings({
                           plugin={plugin}
                           installed={installedById.get(plugin.id)}
                           installStatus={installStatusFor(plugin)}
+                          onRetryStatus={() => retryStatus(plugin)}
                           onSelect={(listing) => setReadmePluginId(listing.id)}
                           onWorkflowReport={enqueueReport}
                         />
@@ -1046,12 +1054,14 @@ function AvailablePluginCard({
   plugin,
   installed,
   installStatus,
+  onRetryStatus,
   onSelect,
   onWorkflowReport,
 }: {
   plugin: AvailablePlugin;
   installed: InstalledPlugin | undefined;
   installStatus: InstallStatus | null;
+  onRetryStatus: () => void;
   onSelect: (plugin: AvailablePlugin) => void;
   /** Opens the import report when the package delivered workflow documents. */
   onWorkflowReport: (input: WorkflowImportReportInput) => void;
@@ -1264,6 +1274,7 @@ function AvailablePluginCard({
             <PluginInstallStatus
               compact
               status={installStatus}
+              onRetryStatus={onRetryStatus}
               disabled={incompatible || conflictingOperation}
               onReinstall={() => start("install")}
             />

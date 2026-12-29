@@ -16,10 +16,12 @@ export function PluginInstallStatus({
   status,
   disabled,
   onReinstall,
+  onRetryStatus,
   compact = false,
 }: {
   status: InstallStatus;
   disabled: boolean;
+  onRetryStatus: () => void;
   onReinstall: () => void;
   compact?: boolean;
 }) {
@@ -71,6 +73,18 @@ export function PluginInstallStatus({
         <Icon className={checking ? "size-5 animate-spin" : "size-5"} />
         {!compact && label}
       </span>
+      {status === "unavailable" && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={(event) => {
+            event.stopPropagation();
+            onRetryStatus();
+          }}
+        >
+          {t("settings.plugins.retryStatus")}
+        </Button>
+      )}
       {(status === "recorded" || status === "attention") && (
         <Button
           variant="outline"

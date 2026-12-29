@@ -1012,6 +1012,51 @@ it("shows a fresh Pack installation immediately without creating an InstalledPlu
   );
 });
 
+it("keeps independently upgraded members installed without asking for repair", async () => {
+  const { state, client } = clientWithPack();
+  seedInstalledPack(state, [
+    {
+      memberId: CORE_MEMBER_ID,
+      versionAtInstall: "1.0.0",
+      ownership: "managed_by_pack",
+      state: { state: "version_changed", currentVersion: "2.0.0" },
+    },
+  ]);
+  renderSettings(client);
+  expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+});
+
+it("allows repair of a pack with an empty journal", async () => {
+  const { state, client } = clientWithPack();
+  seedInstalledPack(state, []);
+  renderSettings(client);
+  await screen.findByRole("img", { name: "集合包成员需要检查" });
+  expect(screen.getByRole("button", { name: "重新安装集合包" })).toBeEnabled();
+});
+
+it("ignores a pack record from another source", async () => {
+  const { state, client } = clientWithPack();
+  seedInstalledPack(state, []);
+  state.packInstallations[0]!.sourceUrl = "https://github.com/example/other";
+  renderSettings(client);
+  expect(await screen.findByRole("button", { name: "安装" })).toBeEnabled();
+});
+
+it("retries the pack query after a journal failure without installing", async () => {
+  const { handlers } = clientWithPack();
+  const user = userEvent.setup();
+  const list = vi
+    .fn(handlers.listPackInstallations!)
+    .mockRejectedValueOnce(new Error("journal unavailable"));
+  renderSettings(
+    createTestClient({ ...handlers, listPackInstallations: list }),
+  );
+  await screen.findByText("无法加载已安装集合包。");
+  await user.click(await screen.findByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("button", { name: "安装" })).toBeEnabled();
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
 it("restores a recorded pack on reopening settings and offers reinstall from its detail page", async () => {
   const user = userEvent.setup();
   const { state, client } = clientWithPack();

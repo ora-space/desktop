@@ -72,12 +72,14 @@ export function PluginReadmeView({
   plugin,
   installed,
   installStatus,
+  onRetryStatus,
   onBack,
   onWorkflowReport,
 }: {
   plugin: AvailablePlugin;
   installed: InstalledPlugin | undefined;
   installStatus: InstallStatus | null;
+  onRetryStatus: () => void;
   onBack: () => void;
   onWorkflowReport: (input: WorkflowImportReportInput) => void;
 }) {
@@ -125,6 +127,7 @@ export function PluginReadmeView({
           plugin={plugin}
           installed={installed}
           installStatus={installStatus}
+          onRetryStatus={onRetryStatus}
           onWorkflowReport={onWorkflowReport}
         />
       </header>
@@ -220,11 +223,13 @@ function PluginDetailAction({
   plugin,
   installed,
   installStatus,
+  onRetryStatus,
   onWorkflowReport,
 }: {
   plugin: AvailablePlugin;
   installed: InstalledPlugin | undefined;
   installStatus: InstallStatus | null;
+  onRetryStatus: () => void;
   onWorkflowReport: (input: WorkflowImportReportInput) => void;
 }) {
   const { t } = useTranslation();
@@ -371,6 +376,7 @@ function PluginDetailAction({
       return (
         <PluginInstallStatus
           status={installStatus}
+          onRetryStatus={onRetryStatus}
           disabled={incompatible || conflictingOperation}
           onReinstall={() => start("install")}
         />

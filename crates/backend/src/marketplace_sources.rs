@@ -883,8 +883,6 @@ mod tests {
         ));
     }
 
-    /// Verifies the default marketplace keeps the reserved readable namespace while a third-party
-    /// source is given a derived one that can never collide with it.
     /// Looking up an unbound source cannot create a binding as a side effect.
     #[test]
     fn cached_source_only_reads_existing_bindings() {
@@ -898,6 +896,8 @@ mod tests {
         assert_eq!(cached.namespace().as_str(), "plugins.136aca80");
     }
 
+    /// Verifies the default marketplace keeps the reserved readable namespace while a third-party
+    /// source is given a derived one that can never collide with it.
     #[test]
     fn binds_the_reserved_namespace_only_to_the_default_source() {
         let temp = TempDir::new().expect("create temp directory");
