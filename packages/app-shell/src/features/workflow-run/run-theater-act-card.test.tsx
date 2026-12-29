@@ -7,8 +7,10 @@ import {
   type SessionConversation,
 } from "@ora/chat";
 import type {
+  GraphWorkflowNodeState,
   WorkflowNodeConversationItem,
   WorkflowNodeData,
+  WorkflowNodeDeliverableChecklist,
 } from "@ora/workflow-runtime";
 import {
   createHookWrapper,
@@ -59,6 +61,46 @@ const INTERACTIVE_NODE_DATA: WorkflowNodeData = {
     prompt: "Review the current branch.",
     interactive: true,
   },
+};
+
+/** The frozen v10 opt-in that authorizes the session chat to read the run checklist projection. */
+const CHECKLIST_NODE_DATA: WorkflowNodeData = {
+  ...INTERACTIVE_NODE_DATA,
+  agentConfig: {
+    ...INTERACTIVE_NODE_DATA.agentConfig!,
+    schemaVersion: 10,
+    completionSignal: "agent",
+    completion: { checklist: true },
+  },
+};
+
+const UNCONFIRMED_CHECKLIST: WorkflowNodeDeliverableChecklist = {
+  status: "unconfirmed",
+  current: {
+    revision: 1,
+    declarationId: "declaration-1",
+    attemptId: "attempt-1",
+    turnKey: { userSeq: 1, endedSeq: 2 },
+    declaredAt: 1,
+    digest: "sha256:checklist",
+    items: [{ path: "reports/final.md", mustChange: true }],
+  },
+};
+
+const PARKED_CHECKLIST_STATE: GraphWorkflowNodeState = {
+  nodeRunId: "node-run-1",
+  status: "awaiting_input",
+  sessionId: "session-1",
+  completion: {
+    blockers: [{ kind: "agent_signal_pending", params: {} }],
+    warnings: [],
+    provisional: false,
+    ready: false,
+    needsConfirmation: false,
+    completionPolicy: "agent",
+    awaitsAgentSignal: true,
+  },
+  checklist: UNCONFIRMED_CHECKLIST,
 };
 
 it("renders condition semantics without Agent instruction, output or conversation placeholders", () => {
@@ -660,6 +702,51 @@ describe("RunTheaterActCard conversation", () => {
     expect(screen.getByText("等待参与")).toBeInTheDocument();
     expect(screen.queryByText("异常停靠")).toBeNull();
     expect(screen.queryByText("已暂停")).toBeNull();
+  });
+
+  it("wires the frozen checklist opt-in and run projection into the real session chat", async () => {
+    const user = userEvent.setup();
+    render(
+      <RunTheaterActCard
+        data={CHECKLIST_NODE_DATA}
+        state={PARKED_CHECKLIST_STATE}
+        runId="run-1"
+        nodeId="review"
+        live
+        conversation={CONVERSATION}
+      />,
+      { wrapper: createSessionWrapper() },
+    );
+
+    await user.click(screen.getByRole("button", { name: "查看节点会话" }));
+
+    expect(await screen.findByTestId("node-step-bar")).toHaveTextContent(
+      "交付物清单等待你的确认",
+    );
+    expect(
+      screen.getByTestId("confirm-deliverable-checklist"),
+    ).toBeInTheDocument();
+  });
+
+  it("ignores a stray run checklist when the frozen node did not opt in", async () => {
+    const user = userEvent.setup();
+    render(
+      <RunTheaterActCard
+        data={INTERACTIVE_NODE_DATA}
+        state={PARKED_CHECKLIST_STATE}
+        runId="run-1"
+        nodeId="review"
+        live
+        conversation={CONVERSATION}
+      />,
+      { wrapper: createSessionWrapper() },
+    );
+
+    await user.click(screen.getByRole("button", { name: "查看节点会话" }));
+
+    expect(await screen.findByTestId("node-step-bar")).toBeInTheDocument();
+    expect(screen.queryByTestId("deliverable-checklist")).toBeNull();
+    expect(screen.queryByTestId("confirm-deliverable-checklist")).toBeNull();
   });
 
   it("dismisses an open force confirmation when the displayed attempt is replaced", async () => {

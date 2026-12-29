@@ -703,6 +703,41 @@ it("preserves version 4 completion declarations across graph round trips", () =>
   expect(parseWorkflowGraph(serializeWorkflowGraph(input))).toEqual(input);
 });
 
+// The runtime checklist is a version-10 declaration and must survive the same graph envelope as
+// earlier completion fields without being normalized away.
+it("preserves version 10 checklist declarations across graph round trips", () => {
+  const agent: WorkflowDefinitionNode = {
+    id: "agent-1",
+    type: "workflow",
+    position: { x: 0, y: 0 },
+    data: {
+      kind: "agent",
+      title: "Agent",
+      description: "",
+      agentConfig: {
+        schemaVersion: 10,
+        executor: { agentCli: "official/agent", modelId: "model" },
+        roleId: "",
+        skills: [],
+        mcps: [],
+        prompt: "",
+        interactive: true,
+        completionSignal: "agent",
+        completion: { checklist: true },
+      },
+    },
+  };
+  const input = {
+    nodes: [agent],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+    annotations: [],
+    globalVariables: [],
+  };
+
+  expect(parseWorkflowGraph(serializeWorkflowGraph(input))).toEqual(input);
+});
+
 // Absent retry means "default policy" to the engine, so the codec must neither add nor drop it.
 it("preserves agent retry settings and their absence across graph round trips", () => {
   const agent = (
