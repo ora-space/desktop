@@ -2701,8 +2701,7 @@ describe("WorkspaceView", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("reloads history instead of selecting the next turn when editing a failed message without an anchor", async () => {
-    const user = userEvent.setup();
+  function editFixture() {
     const state = createFixtureState();
     state.projects = [{ id: "p1", name: "Ora" }];
     state.tasks = [
@@ -2724,6 +2723,55 @@ describe("WorkspaceView", () => {
         mcpSelection: { mode: "automatic" },
       },
     ];
+    return state;
+  }
+  it("uses the original protected name in the header of a migrated edit", async () => {
+    const state = editFixture();
+
+    const root = {
+      ...state.sessions[0]!,
+      title: "Root name",
+      manualTitle: "Root name",
+    };
+    state.sessions = [
+      root,
+      {
+        ...root,
+        id: "edited",
+        entryId: root.id,
+        forkKind: "edit",
+        editAccepted: true,
+        title: "Legacy name",
+        manualTitle: "Legacy name",
+      },
+    ];
+    const client = createTestClient(createFixtureHandlers(state));
+    const chatStore = createChatStore(client.session);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      chatStore,
+    );
+    useWorkspaceSelectionStore.getState().selectSession("edited", "t1", "p1");
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <WorkspaceView userName="Eric" />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    expect(await screen.findByText("Root name")).toBeInTheDocument();
+    expect(screen.queryByText("Legacy name")).toBeNull();
+  });
+
+  it("keeps a replacement out of rechecks while its snapshot is loading", async () => {
+    const user = userEvent.setup();
+    const state = editFixture();
     const clientHandlers: TestHandlers = createFixtureHandlers(state);
     const client = createTestClient(clientHandlers);
     const load = vi.fn(async function* () {
@@ -2743,7 +2791,113 @@ describe("WorkspaceView", () => {
         },
         seq: 5,
       };
-      yield { type: "turn_ended" as const, stopReason: "end_turn" as const, seq: 6 };
+      yield {
+        type: "turn_ended" as const,
+        stopReason: "end_turn" as const,
+        seq: 6,
+      };
+      yield { type: "completed" as const };
+    });
+
+    const child = {
+      ...state.sessions[0]!,
+      id: "new-edit",
+      entryId: "s1",
+      editedFromId: "s1",
+      forkKind: "edit" as const,
+      editAccepted: false,
+    };
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = vi.fn();
+    clientHandlers.loadSession = async function* ({ sessionId }) {
+      if (sessionId === child.id) {
+        started();
+        await waiting;
+      }
+      yield* load();
+    };
+    clientHandlers.checkSessionBranchRisk = async () => ({
+      workspaceStatus: "clean",
+      requiresConfirmation: false,
+      hasToolsAfterFork: false,
+    });
+    clientHandlers.branchSession = async () => ({
+      session: child,
+      availableCommands: [],
+      configOptions: [],
+      inheritedModel: null,
+      warnings: [],
+    });
+    const discard = vi.fn(async () => ({ discarded: false }));
+    clientHandlers.discardUnacceptedBranch = discard;
+    const chatStore = createChatStore(client.session);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      chatStore,
+    );
+    useWorkspaceSelectionStore.getState().selectSession("s1", "t1", "p1");
+    const { container } = render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <WorkspaceView userName="Eric" />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: /编辑并重发|Edit and resend/ }),
+    );
+    const editor = within(
+      container.querySelector<HTMLElement>("[data-inline-edit]")!,
+    );
+    await user.type(editor.getByRole("textbox"), " modified");
+    await user.click(editor.getByRole("button", { name: /重发|Resend/ }));
+    try {
+      await waitFor(() => expect(started).toHaveBeenCalled());
+      expect(
+        screen.queryByRole("button", { name: /重新核验|Check again/ }),
+      ).toBeNull();
+      expect(discard).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it("reloads history instead of selecting the next turn when editing a failed message without an anchor", async () => {
+    const user = userEvent.setup();
+    const state = editFixture();
+    const clientHandlers: TestHandlers = createFixtureHandlers(state);
+    const client = createTestClient(clientHandlers);
+    const load = vi.fn(async function* () {
+      yield {
+        type: "session_update" as const,
+        update: {
+          sessionUpdate: "user_message_chunk" as const,
+          content: { type: "text" as const, text: "same retry" },
+        },
+        seq: 4,
+      };
+      yield {
+        type: "session_update" as const,
+        update: {
+          sessionUpdate: "agent_message_chunk" as const,
+          content: { type: "text" as const, text: "second reply" },
+        },
+        seq: 5,
+      };
+      yield {
+        type: "turn_ended" as const,
+        stopReason: "end_turn" as const,
+        seq: 6,
+      };
       yield { type: "completed" as const };
     });
     clientHandlers.loadSession = load;

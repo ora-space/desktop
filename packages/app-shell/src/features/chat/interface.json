@@ -21,6 +21,14 @@
       ],
       "purpose": "Workspace and sidebar reuse chat-owned branch grouping, divider, and prompt conversion helpers."
     },
+    "./version-context": {
+      "exports": ["VersionContext"],
+      "purpose": "Workspace provides the active session and version selection to chat message rows."
+    },
+    "./entry-versions": {
+      "exports": ["entryId", "unfinished", "rememberVersion"],
+      "purpose": "Workspace groups session versions and restores the last viewed edit within each entry."
+    },
     "./branch-risk-dialog": {
       "exports": ["BranchRiskDialog"],
       "purpose": "Workspace owns branch confirmation while chat owns the shared git-risk dialog presentation."

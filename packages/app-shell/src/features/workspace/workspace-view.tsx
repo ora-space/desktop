@@ -769,12 +769,17 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     }
   };
 
+  // A replacement is durable before loadSession finishes and the first send
+  // starts. Neither automatic nor manual recovery may discard it in that gap.
+  const [submittingEdits, setSubmittingEdits] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const pendingEdits = session
     ? sessions.filter(
         (s) =>
           entryId(s) === entryId(session) &&
           unfinished(s) &&
-          s.id !== editingMessage?.sessionId,
+          !submittingEdits.has(s.id),
       )
     : [];
   const recheckEdits = async () => {
@@ -877,6 +882,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
 
   const executeBranchAction = async (action: PendingBranchAction) => {
     const ownerSessionId = action.session.id;
+    let replacementId: string | undefined;
     setBranchBusySessionId(ownerSessionId);
     try {
       const roleExpansion = action.edit
@@ -901,6 +907,11 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           : {}),
       });
       const created = response.session;
+      if (action.edit) {
+        const id = created.id;
+        replacementId = id;
+        setSubmittingEdits((ids) => new Set(ids).add(id));
+      }
       cacheBranchSession(created, response.warnings);
       chatStore.getState().setConfigOptions(created.id, response.configOptions);
 
@@ -1010,6 +1021,14 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         toast.error(message);
       }
     } finally {
+      const id = replacementId;
+      if (id) {
+        setSubmittingEdits((ids) => {
+          const next = new Set(ids);
+          next.delete(id);
+          return next;
+        });
+      }
       setBranchBusySessionId((current) =>
         current === ownerSessionId ? null : current,
       );
@@ -1276,7 +1295,9 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             {session && (
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium tracking-[-0.01em]">
-                  {session.title ??
+                  {sessions.find((item) => item.id === entryId(session))
+                    ?.manualTitle ??
+                    session.title ??
                     (session.forkKind === "after_turn" &&
                     session.forkTurn &&
                     !session.editAccepted
