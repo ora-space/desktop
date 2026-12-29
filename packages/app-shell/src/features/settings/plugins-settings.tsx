@@ -1,4 +1,8 @@
 import {
+  PluginInstallStatus,
+  type InstallStatus,
+} from "./plugin-install-status";
+import {
   useCatalogNavigation,
   useCatalogScroll,
 } from "./use-catalog-navigation";
@@ -125,21 +129,54 @@ const EMPTY_MANAGER_FILTER: InstalledPluginFilter = {
   text: "",
 };
 
-/**
- * The plugin marketplace pane backed by the registry contract: the browse grid reads the
- * cached registry index, installs and lifecycle changes go through the backend commands,
- * and the installed-plugin manager drives the durable lifecycle surface.
- */
-export function PluginsSettings({
-  onNavigationGuardChange,
-  detailPluginId = null,
-  onDetailClose,
-}: {
+type PluginsSettingsProps = {
   onNavigationGuardChange?: (
     guard: PluginConfigurationNavigationGuard | null,
   ) => void;
   detailPluginId?: string | null;
   onDetailClose?: () => void;
+};
+
+/** Keep unread reports across category switches without keeping the marketplace mounted. */
+export function PluginsSettings({
+  active = true,
+  ...props
+}: PluginsSettingsProps & { active?: boolean }) {
+  // Independent installs can settle while a previous report is still being read.
+  const [reports, setReports] = useState<WorkflowImportReportInput[]>([]);
+  const importReport = reports[0] ?? null;
+  const enqueueReport = (report: WorkflowImportReportInput) =>
+    setReports((current) => [...current, report]);
+  const dismissReport = () =>
+    setReports((current) =>
+      current[0] === importReport ? current.slice(1) : current,
+    );
+  return active ? (
+    <PluginsPane
+      {...props}
+      importReport={importReport}
+      enqueueReport={enqueueReport}
+      dismissReport={dismissReport}
+    />
+  ) : null;
+}
+
+/**
+ * The plugin marketplace pane backed by the registry contract: the browse grid reads the
+ * cached registry index, installs and lifecycle changes go through the backend commands,
+ * and the installed-plugin manager drives the durable lifecycle surface.
+ */
+function PluginsPane({
+  importReport,
+  enqueueReport,
+  dismissReport,
+  onNavigationGuardChange,
+  detailPluginId = null,
+  onDetailClose,
+}: PluginsSettingsProps & {
+  importReport: WorkflowImportReportInput | null;
+  enqueueReport: (report: WorkflowImportReportInput) => void;
+  dismissReport: () => void;
 }) {
   const { t } = useTranslation();
   const showContractError = useContractErrorToast();
@@ -175,9 +212,6 @@ export function PluginsSettings({
       : null,
   );
   const [selecting, setSelecting] = useState(false);
-  /** Outcomes of the last import that carried workflow documents; absent for every other kind. */
-  const [importReport, setImportReport] =
-    useState<WorkflowImportReportInput | null>(null);
   const [readmePluginId, setReadmePluginId] = useState<string | null>(null);
   const openSettingsAt = useUiStore((state) => state.openSettingsAt);
   const [uninstallingPack, setUninstallingPack] = useState<string | null>(null);
@@ -212,6 +246,44 @@ export function PluginsSettings({
     for (const plugin of installed.data ?? []) byId.set(plugin.id, plugin);
     return byId;
   }, [installed.data]);
+
+  const packsById = useMemo(
+    () => new Map(packInstallations.data?.map((pack) => [pack.packId, pack])),
+    [packInstallations.data],
+  );
+
+  function retryStatus(plugin: AvailablePlugin) {
+    void (plugin.kind === "pack" ? packInstallations : installed).refetch({
+      cancelRefetch: false,
+    });
+  }
+
+  // Only pack members have installed directories. The pack itself lives in the journal.
+  function installStatusFor(plugin: AvailablePlugin): InstallStatus | null {
+    const isPack = plugin.kind === "pack";
+    const query = isPack ? packInstallations : installed;
+    // A failed post-install refresh may still expose a cached empty list.
+    if (query.isError) return "unavailable";
+    if (query.data === undefined) return "checking";
+    if (!isPack) return null;
+    const pack = packsById.get(plugin.id);
+    if (!pack || pack.sourceUrl !== plugin.sourceUrl) return null;
+    // Pack updates install only the additions admitted by the backend preflight.
+    if (!available.isError && plugin.updateStatus === "update_available")
+      return "additions";
+    // The registry includes Agent-specific members skipped by this host's preflight.
+    // Only the reconciled journal can say whether an installed member is missing.
+    if (
+      !pack.members.length ||
+      pack.members.some(
+        (member) =>
+          member.state.state !== "expected_and_present" &&
+          member.state.state !== "version_changed",
+      )
+    )
+      return "attention";
+    return "recorded";
+  }
 
   const availableById = useMemo(() => {
     const byId = new Map<string, AvailablePlugin>();
@@ -301,7 +373,6 @@ export function PluginsSettings({
     dependency: WorkflowDependency,
     fix: WorkflowDependencyFix,
   ) => {
-    setImportReport(null);
     switch (fix) {
       case "install":
         // Missing MCPs and Skills are installed from the marketplace, which is this pane's list.
@@ -336,11 +407,22 @@ export function PluginsSettings({
 
   /** Navigates from an unresolved workflow entry directly to the owning installed plugin card. */
   const openInstalledPlugin = (pluginId: string) => {
-    setImportReport(null);
     setConfigurationPlugin(null);
     setManagingSources(false);
     setManagerFilter({ kind: "locate", pluginId });
     setManaging(true);
+  };
+
+  const resolveReportDependency = (
+    dependency: WorkflowDependency,
+    fix: WorkflowDependencyFix,
+  ) => {
+    dismissReport();
+    resolveImportDependency(dependency, fix);
+  };
+  const openReportPlugin = (pluginId: string) => {
+    dismissReport();
+    openInstalledPlugin(pluginId);
   };
 
   // When an external jump targets a plugin absent from the marketplace catalog (hidden pack
@@ -440,7 +522,7 @@ export function PluginsSettings({
               "settings.plugins.importSuccess",
             );
             if (response.workflows.length > 0) {
-              setImportReport({
+              enqueueReport({
                 fileName: importedArchiveName(path),
                 outcomes: response.workflows,
               });
@@ -478,25 +560,35 @@ export function PluginsSettings({
     return (
       <PluginsScroll>
         <PluginReadmeView
+          key={detailPlugin.id}
           plugin={detailPlugin}
           installed={installedById.get(detailPlugin.id)}
+          installStatus={installStatusFor(detailPlugin)}
+          onRetryStatus={() => retryStatus(detailPlugin)}
           onBack={() => {
             setReadmePluginId(null);
             onDetailClose?.();
           }}
-          onResolveDependency={(dependency, fix) => {
-            // The marketplace list owns every destination the report links to, so the detail view
-            // steps aside before the list moves to the requested plugin or configuration.
-            setReadmePluginId(null);
-            onDetailClose?.();
-            resolveImportDependency(dependency, fix);
-          }}
-          onOpenInstalledPlugin={(memberPluginId) => {
-            setReadmePluginId(null);
-            onDetailClose?.();
-            openInstalledPlugin(memberPluginId);
-          }}
+          onWorkflowReport={enqueueReport}
         />
+        {importReport !== null && (
+          <WorkflowImportReportDialog
+            input={importReport}
+            onClose={dismissReport}
+            onResolve={(dependency, fix) => {
+              // The marketplace list owns every destination the report links to, so the detail view
+              // steps aside before the list moves to the requested plugin or configuration.
+              setReadmePluginId(null);
+              onDetailClose?.();
+              resolveReportDependency(dependency, fix);
+            }}
+            onOpenInstalledPlugin={(memberPluginId) => {
+              setReadmePluginId(null);
+              onDetailClose?.();
+              openReportPlugin(memberPluginId);
+            }}
+          />
+        )}
       </PluginsScroll>
     );
   }
@@ -532,6 +624,7 @@ export function PluginsSettings({
       <PluginsScroll>
         <PluginManager
           plugins={installed.data ?? []}
+          directoryStatus={installed.status}
           filter={managerFilter}
           onFilterChange={setManagerFilter}
           onBack={() => setManaging(false)}
@@ -552,8 +645,9 @@ export function PluginsSettings({
         {importReport !== null && (
           <WorkflowImportReportDialog
             input={importReport}
-            onClose={() => setImportReport(null)}
-            onResolve={resolveImportDependency}
+            onClose={dismissReport}
+            onResolve={resolveReportDependency}
+            onOpenInstalledPlugin={openReportPlugin}
           />
         )}
       </PluginsScroll>
@@ -695,10 +789,17 @@ export function PluginsSettings({
             </Alert>
           )}
 
-          {visiblePlugins.length === 0 ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">
-              {t("settings.plugins.empty")}
-            </p>
+          {available.isError && (
+            <p role="alert">{t("settings.plugins.marketLoadFailed")}</p>
+          )}
+          {available.isPending ? (
+            <p role="status">{t("settings.plugins.marketLoading")}</p>
+          ) : visiblePlugins.length === 0 ? (
+            !available.isError && (
+              <p className="py-10 text-center text-sm text-muted-foreground">
+                {t("settings.plugins.empty")}
+              </p>
+            )
           ) : (
             <div className="space-y-6">
               {groups.map(([kind, plugins]) => (
@@ -716,8 +817,10 @@ export function PluginsSettings({
                           key={plugin.id}
                           plugin={plugin}
                           installed={installedById.get(plugin.id)}
+                          installStatus={installStatusFor(plugin)}
+                          onRetryStatus={() => retryStatus(plugin)}
                           onSelect={(listing) => setReadmePluginId(listing.id)}
-                          onWorkflowReport={setImportReport}
+                          onWorkflowReport={enqueueReport}
                         />
                       ))}
                     </div>
@@ -727,9 +830,26 @@ export function PluginsSettings({
             </div>
           )}
 
+          {!activeKind && packInstallations.isError && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="alert">{t("settings.plugins.packLoadFailed")}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={packInstallations.isFetching}
+                onClick={() =>
+                  void packInstallations.refetch({ cancelRefetch: false })
+                }
+              >
+                {t("settings.plugins.retryPackList")}
+              </Button>
+            </div>
+          )}
           {!activeKind && (
             <InstalledPacksSection
-              packs={packInstallations.data ?? []}
+              packs={
+                packInstallations.isError ? [] : (packInstallations.data ?? [])
+              }
               availableById={availableById}
               listingsPending={available.isPending}
               onUninstall={(packId) => setUninstallingPack(packId)}
@@ -752,6 +872,10 @@ export function PluginsSettings({
                   uninstallPackMutation.mutate(request);
                 }
               }}
+              submitting={
+                uninstallPackMutation.isPending &&
+                uninstallPackMutation.variables.packId === uninstallingPack
+              }
               busy={uninstallConflict || uninstallPackMutation.isPending}
             />
           )}
@@ -762,9 +886,9 @@ export function PluginsSettings({
         // per-workflow dependency rows and install shortcuts as the local import.
         <WorkflowImportReportDialog
           input={importReport}
-          onClose={() => setImportReport(null)}
-          onResolve={resolveImportDependency}
-          onOpenInstalledPlugin={openInstalledPlugin}
+          onClose={dismissReport}
+          onResolve={resolveReportDependency}
+          onOpenInstalledPlugin={openReportPlugin}
         />
       )}
     </>
@@ -968,11 +1092,15 @@ function PackMemberStateBadge({
 function AvailablePluginCard({
   plugin,
   installed,
+  installStatus,
+  onRetryStatus,
   onSelect,
   onWorkflowReport,
 }: {
   plugin: AvailablePlugin;
   installed: InstalledPlugin | undefined;
+  installStatus: InstallStatus | null;
+  onRetryStatus: () => void;
   onSelect: (plugin: AvailablePlugin) => void;
   /** Opens the import report when the package delivered workflow documents. */
   onWorkflowReport: (input: WorkflowImportReportInput) => void;
@@ -1092,6 +1220,8 @@ function AvailablePluginCard({
         aria-describedby={`marketplace-origin-${plugin.id}`}
         onClick={() => onSelect(plugin)}
         onKeyDown={(event) => {
+          // Nested install, reinstall and update buttons own their keyboard activation.
+          if (event.target !== event.currentTarget) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             // A held expansion key can repeat on the newly focused card.
@@ -1153,7 +1283,11 @@ function AvailablePluginCard({
               size="icon"
               disabled
               className="shrink-0 disabled:opacity-100"
-              aria-label={t("settings.plugins.installing")}
+              aria-label={t(
+                installStatus === "additions"
+                  ? "settings.plugins.updating"
+                  : "settings.plugins.installing",
+              )}
             >
               <PluginDownloadProgress
                 progress={install.progress}
@@ -1175,6 +1309,14 @@ function AvailablePluginCard({
                 <IconArrowBigUpLines className="size-3.5" />
               </PluginDownloadProgress>
             </Button>
+          ) : installStatus ? (
+            <PluginInstallStatus
+              compact
+              status={installStatus}
+              onRetryStatus={onRetryStatus}
+              disabled={incompatible || conflictingOperation}
+              onReinstall={() => start("install")}
+            />
           ) : installed === undefined ? (
             <Button
               variant="outline"

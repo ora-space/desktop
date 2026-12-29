@@ -2,12 +2,7 @@ import { useLocalModelPreview } from "./local-model-preview";
 import { needsExecutorChoice } from "../../state/data/workflow-executor";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  IconRobot,
-  IconLoader2,
-  IconChevronDown,
-  IconCheck,
-} from "@tabler/icons-react";
+import { IconRobot, IconLoader2, IconChevronDown } from "@tabler/icons-react";
 import {
   Button,
   Switch,
@@ -34,7 +29,11 @@ import {
 } from "../../state/hooks/use-agent-catalog";
 import type { WorkflowAgentCliStatus } from "../../state/hooks/use-workflow-agent-models";
 import { WorkflowPromptEditor } from "./workflow-prompt-editor";
-import { InspectorField } from "./workflow-node-details";
+import {
+  InspectorField,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WORKFLOW_SWITCH_CLASS,
+} from "./workflow-form-fields";
 
 /**
  * Catalog labels are stored as `agent · model` for the flat picker; the
@@ -173,7 +172,7 @@ export function AgentExecutionFields({
                 title={selectedModelName}
                 type="button"
                 variant="outline"
-                className="h-auto min-h-9 w-full min-w-0 shrink justify-between overflow-hidden px-3 py-2 font-normal"
+                className="h-auto min-h-9 w-full min-w-0 shrink justify-between overflow-hidden rounded-[var(--wf-radius-control)] border-foreground/18 bg-background px-2.5 py-2 text-[13px] font-normal hover:border-foreground/30 hover:bg-background dark:border-white/15 dark:bg-input/30 dark:hover:border-white/28 dark:hover:bg-input/45"
                 disabled={
                   !allowAgentRestriction &&
                   (needsChoice ||
@@ -204,26 +203,29 @@ export function AgentExecutionFields({
               {selectedCliLoading ? (
                 <IconLoader2
                   data-testid="workflow-agent-model-loading"
-                  className="size-3.5 shrink-0 animate-spin opacity-50"
+                  className="size-3.5 shrink-0 animate-spin text-muted-foreground"
                   aria-hidden="true"
                 />
               ) : (
                 <IconChevronDown
                   data-testid="workflow-agent-model-chevron"
-                  className="size-3.5 shrink-0 opacity-50"
+                  className="size-3.5 shrink-0 text-muted-foreground"
                 />
               )}
             </span>
           </PopoverTrigger>
-          <PopoverContent align="start" className="w-56 p-0">
+          <PopoverContent
+            align="start"
+            className="w-[min(18rem,calc(100vw-2rem))] rounded-[10px] p-0"
+          >
             <Command>
               <CommandInput
                 aria-label={t("settings.workflow.searchAvailableAgentModels")}
                 placeholder={t("settings.workflow.searchAvailableAgentModels")}
-                className="text-sm"
+                className="text-[13px]"
               />
               <CommandList className="max-h-72">
-                <CommandEmpty className="py-6 text-center text-xs">
+                <CommandEmpty className="py-6 text-center text-[12px]">
                   <div className="space-y-2">
                     <p>
                       {modelsLoading
@@ -242,14 +244,15 @@ export function AgentExecutionFields({
                     )}
                   </div>
                 </CommandEmpty>
-
                 <CommandGroup
                   heading={t("chat.modelSelector.agent")}
-                  className="**:[[cmdk-group-heading]]:font-normal"
+                  className="**:[[cmdk-group-heading]]:px-2.5 **:[[cmdk-group-heading]]:font-medium"
                 >
                   {offeredAgents.map((agent) => {
                     const cliLoading =
                       cliStatus?.[agent.agentRef]?.isLoading === true;
+                    const isSelectedAgent =
+                      !cliLoading && agent.agentRef === currentAgentCli;
                     return (
                       <CommandItem
                         key={agent.agentRef}
@@ -260,7 +263,12 @@ export function AgentExecutionFields({
                           )
                         }
                         value={`${agent.label} agent`}
-                        className="gap-1.5 rounded-sm px-2 py-1.5 text-xs"
+                        data-checked={isSelectedAgent ? "true" : undefined}
+                        className={
+                          cliLoading
+                            ? "min-h-[30px] gap-2 rounded-[6px] px-2.5 py-1.5 text-[12.5px] [&>svg:last-child]:hidden"
+                            : "min-h-[30px] gap-2 rounded-[6px] px-2.5 py-1.5 text-[12.5px]"
+                        }
                         onSelect={() => selectAgentCli(agent.agentRef)}
                       >
                         <PluginLogoMark
@@ -268,11 +276,11 @@ export function AgentExecutionFields({
                           fallback={IconRobot}
                           className="size-3.5 object-contain"
                         />
-                        {agent.label}
+                        <span className="min-w-0 flex-1 truncate">
+                          {agent.label}
+                        </span>
                         {cliLoading ? (
-                          <IconLoader2 className="ml-auto size-3.5 shrink-0 animate-spin opacity-50" />
-                        ) : agent.agentRef === currentAgentCli ? (
-                          <IconCheck className="ml-auto size-4" />
+                          <IconLoader2 className="ml-auto size-3.5 shrink-0 animate-spin text-muted-foreground" />
                         ) : null}
                       </CommandItem>
                     );
@@ -280,10 +288,10 @@ export function AgentExecutionFields({
                 </CommandGroup>
                 <CommandGroup
                   heading={t("chat.modelSelector.model")}
-                  className="**:[[cmdk-group-heading]]:font-normal"
+                  className="**:[[cmdk-group-heading]]:px-2.5 **:[[cmdk-group-heading]]:font-medium"
                 >
                   {modelsForSelectedCli.length === 0 ? (
-                    <p className="px-2 py-4 text-center text-xs text-muted-foreground">
+                    <p className="px-2.5 py-4 text-center text-[12px] text-muted-foreground">
                       {t(
                         selectedCliLoading
                           ? "chat.modelSelector.loading"
@@ -296,11 +304,17 @@ export function AgentExecutionFields({
                         model,
                         offeredAgents,
                       );
+                      const isSelectedModel =
+                        model.modelId ===
+                        (preview?.agentCli === currentAgentCli
+                          ? preview.modelId
+                          : config.executor.modelId);
                       return (
                         <CommandItem
                           key={`${model.agentCli}:${model.modelId}`}
                           value={`${name} ${model.modelId}`}
-                          className="gap-1.5 rounded-sm px-2 py-1.5 text-xs whitespace-normal"
+                          data-checked={isSelectedModel ? "true" : undefined}
+                          className="min-h-[30px] gap-2 rounded-[6px] px-2.5 py-1.5 text-[12.5px] whitespace-normal"
                           onSelect={() => {
                             onChange({
                               executor: {
@@ -313,13 +327,9 @@ export function AgentExecutionFields({
                             setModelPickerOpen(false);
                           }}
                         >
-                          {name}
-                          {model.modelId ===
-                            (preview?.agentCli === currentAgentCli
-                              ? preview.modelId
-                              : config.executor.modelId) && (
-                            <IconCheck className="ml-auto size-4 shrink-0" />
-                          )}
+                          <span className="min-w-0 flex-1 break-words">
+                            {name}
+                          </span>
                         </CommandItem>
                       );
                     })
@@ -330,16 +340,17 @@ export function AgentExecutionFields({
           </PopoverContent>
         </Popover>
         {preview && (
-          <p className="mt-1 break-words text-xs text-muted-foreground">
+          <p className={`mt-1 break-words ${WORKFLOW_FIELD_HELPER_CLASS}`}>
             {t("settings.workflow.localModelPreview", {
               original: selectedModel.label,
             })}
           </p>
         )}
         {allowAgentRestriction && !needsChoice && (
-          <label className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+          <label className="mt-1.5 flex cursor-pointer items-center gap-2 text-[12px] text-muted-foreground">
             <Switch
               size="sm"
+              className={WORKFLOW_SWITCH_CLASS}
               checked={config.executor.onlyAgent === true}
               onCheckedChange={(value) =>
                 onChange({

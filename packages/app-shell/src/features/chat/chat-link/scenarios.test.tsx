@@ -303,7 +303,13 @@ describe("chat link usage scenarios", () => {
       expect(referenced.openDiff).not.toHaveBeenCalled();
     });
 
-    it("keeps a read-only mention on Files after a later turn edits the same path", async () => {
+    it("keeps a read-only mention on Files after a later turn edits the same path", async ({ onTestFinished }) => {
+      const height = vi
+        .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+        .mockReturnValue(1200);
+      onTestFinished(() => {
+        height.mockRestore();
+      });
       const user = userEvent.setup();
       const openDiff = vi.fn();
       const openWorkspaceFile = vi.fn();

@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][int]$DebugPort,
     [Parameter(Mandatory)][string]$Fixture,
     [Parameter(Mandatory)][string]$Output,
-    [switch]$IsolatedTestAccount
+    [switch]$IsolatedTestAccount,
+    [switch]$SessionEvidence
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsolatedTestAccount) { throw 'Run only in a dedicated Windows test account with an isolated Desktop profile.' }
@@ -27,7 +28,8 @@ try {
     $image = [IO.File]::OpenRead($executable)
     try {
         $sha256 = (Get-FileHash -InputStream $image -Algorithm SHA256).Hash
-        node (Join-Path $PSScriptRoot 'product-release-acceptance.mjs') $DesktopPid $DebugPort $plan $outputPath $sha256
+        $mode = if ($SessionEvidence) { 'session-evidence' } else { 'frames' }
+        node (Join-Path $PSScriptRoot 'product-release-acceptance.mjs') $DesktopPid $DebugPort $plan $outputPath $sha256 $mode
         $result = $LASTEXITCODE
     } finally {
         $image.Dispose()

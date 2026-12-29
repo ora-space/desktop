@@ -25,7 +25,7 @@ import {
   WORKFLOW_ITERATION_NODE_HEIGHT,
   WORKFLOW_ITERATION_NODE_WIDTH,
 } from "@ora/workflow-mock";
-import { Button } from "@ora/ui";
+import { Button, cn } from "@ora/ui";
 import {
   MAX_WORKFLOW_ZOOM,
   MIN_WORKFLOW_ZOOM,
@@ -48,7 +48,7 @@ import "@xyflow/react/dist/style.css";
 
 const NODE_TYPE = "workflow" as const;
 const EDGE_TYPE = "workflow" as const;
-const FIT_PADDING = 0.18;
+const FIT_PADDING = 0.12;
 const RESIZE_FIT_DEBOUNCE_MS = 160;
 
 const nodeTypes = { [NODE_TYPE]: RunOverviewNode };
@@ -63,7 +63,7 @@ const DEFAULT_EDGE_OPTIONS = {
     width: 22,
     height: 22,
     markerUnits: "userSpaceOnUse",
-    color: "color-mix(in oklch, var(--foreground) 40%, transparent)",
+    color: "color-mix(in oklab, var(--foreground) 42%, transparent)",
   },
 } satisfies DefaultEdgeOptions;
 
@@ -80,6 +80,8 @@ interface RunOverviewCanvasProps {
    * Overview again after a manual pan/zoom).
    */
   fitRequestKey?: number;
+  /** Reserves right clearance when WorkspaceReviewLayout floats Changes/Files over top-right. */
+  reserveReviewControls?: boolean;
 }
 
 /**
@@ -157,14 +159,14 @@ function RunOverviewViewportControls({ onFit }: { onFit: () => void }) {
 
   return (
     <div
-      className="pointer-events-auto flex h-8 items-center rounded-lg border border-border/80 bg-background/95 p-px shadow-sm backdrop-blur"
+      className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-[var(--wf-radius-card)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 p-1 shadow-[var(--wf-shadow-floating)] backdrop-blur-md"
       role="toolbar"
       aria-label={t("workflowRun.overview.zoomControls")}
     >
       <Button
         variant="ghost"
         size="icon-sm"
-        className="size-7 rounded-md"
+        className="size-7 rounded-[var(--wf-radius-control)]"
         aria-label={t("workflowRun.overview.zoomOut")}
         disabled={zoom <= MIN_WORKFLOW_ZOOM}
         onClick={() => {
@@ -173,13 +175,13 @@ function RunOverviewViewportControls({ onFit }: { onFit: () => void }) {
       >
         <IconMinus />
       </Button>
-      <span className="flex h-7 w-9 items-center justify-center text-[9px] font-medium tabular-nums text-muted-foreground">
+      <span className="flex h-7 w-10 items-center justify-center text-[11px] font-medium tabular-nums text-muted-foreground">
         {Math.round(zoom * 100)}%
       </span>
       <Button
         variant="ghost"
         size="icon-sm"
-        className="size-7 rounded-md"
+        className="size-7 rounded-[var(--wf-radius-control)]"
         aria-label={t("workflowRun.overview.zoomIn")}
         disabled={zoom >= MAX_WORKFLOW_ZOOM}
         onClick={() => {
@@ -191,7 +193,7 @@ function RunOverviewViewportControls({ onFit }: { onFit: () => void }) {
       <Button
         variant="ghost"
         size="icon-sm"
-        className="size-7 rounded-md"
+        className="size-7 rounded-[var(--wf-radius-control)]"
         aria-label={t("workflowRun.overview.fitView")}
         onClick={() => {
           onFit();
@@ -215,6 +217,7 @@ export function RunOverviewCanvas({
   onFocusNode,
   artifacts = [],
   fitRequestKey = 0,
+  reserveReviewControls = false,
 }: RunOverviewCanvasProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -306,7 +309,7 @@ export function RunOverviewCanvas({
   return (
     <div
       ref={containerRef}
-      className="relative min-h-0 flex-1 bg-muted/15"
+      className="relative min-h-0 flex-1 bg-[var(--wf-surface-canvas)]"
       aria-label={t("workflowRun.overview.label")}
     >
       <ReactFlowProvider>
@@ -359,12 +362,17 @@ export function RunOverviewCanvas({
                 id="run-overview-dots"
                 variant={BackgroundVariant.Dots}
                 gap={22}
-                size={1.1}
-                color="color-mix(in oklch, var(--foreground) 12%, transparent)"
+                size={1.15}
+                color="color-mix(in oklab, var(--foreground) 14%, transparent)"
               />
             </ReactFlow>
           </RunOverviewStatusProvider>
-          <div className="pointer-events-none absolute inset-x-3 top-2 z-20 flex flex-col items-start gap-2">
+          <div
+            className={cn(
+              "pointer-events-none absolute inset-x-3 top-2 z-20 flex flex-wrap items-center gap-2",
+              reserveReviewControls && "pr-44",
+            )}
+          >
             <RunOverviewViewportControls
               onFit={() => {
                 userAdjustedRef.current = false;
@@ -377,7 +385,7 @@ export function RunOverviewCanvas({
           </div>
         </StageProvider>
       </ReactFlowProvider>
-      <p className="pointer-events-none absolute bottom-3 left-3 rounded-md border border-border/70 bg-background/85 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur-sm">
+      <p className="pointer-events-none absolute bottom-3 left-3 rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-floating)]/95 px-2.5 py-1 text-[11px] text-muted-foreground shadow-xs backdrop-blur-sm">
         {t("workflowRun.overview.hint")}
       </p>
     </div>

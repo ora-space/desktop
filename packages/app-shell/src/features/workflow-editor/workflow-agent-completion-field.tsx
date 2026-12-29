@@ -11,7 +11,11 @@ import {
   workflowAgentConfigVersion,
   type WorkflowAgentConfig,
 } from "@ora/workflow-mock";
-import { InspectorField } from "./workflow-node-details";
+import {
+  InspectorField,
+  WORKFLOW_FIELD_HELPER_CLASS,
+  WORKFLOW_SWITCH_CLASS,
+} from "./workflow-form-fields";
 
 /** Chooses how an interactive node decides its settled turn is complete. */
 export function WorkflowAgentCompletionField({
@@ -61,7 +65,7 @@ export function WorkflowAgentCompletionField({
         >
           <SelectTrigger
             id="workflow-agent-completion-signal"
-            className="w-full"
+            className="h-8 w-full"
             aria-describedby="workflow-agent-completion-signal-hint"
           >
             <SelectValue>
@@ -79,24 +83,24 @@ export function WorkflowAgentCompletionField({
         </Select>
         <p
           id="workflow-agent-completion-signal-hint"
-          className="text-[10px] leading-relaxed text-muted-foreground"
+          className={WORKFLOW_FIELD_HELPER_CLASS}
         >
           {t("settings.workflow.completionSignal.hint")}
         </p>
       </InspectorField>
       {value === "agent" && (
         <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 space-y-0.5">
-            <p className="text-[11px] font-medium">
+          <div className="min-w-0 space-y-1">
+            <p className="text-[12.5px] font-medium text-foreground/90">
               {t("settings.workflow.field.autoAcceptAgentCompletion")}
             </p>
-            <p className="text-[10px] leading-relaxed text-muted-foreground">
+            <p className={WORKFLOW_FIELD_HELPER_CLASS}>
               {t("settings.workflow.autoAcceptAgentCompletion.hint")}
             </p>
           </div>
           <Switch
             id="workflow-agent-auto-accept-completion"
-            className="shrink-0"
+            className={WORKFLOW_SWITCH_CLASS}
             checked={config.autoAcceptAgentCompletion ?? false}
             onCheckedChange={(autoAcceptAgentCompletion) => {
               // The switch is only rendered for the agent policy; make that policy explicit when

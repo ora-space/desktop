@@ -106,9 +106,15 @@ query, which is why the shell mounts that bridge at its root.
 
 ## Installing and updating
 
-Cached and refreshed listings report `updateStatus` against the installed version in the same namespace.
+For individual plugins, cached and refreshed listings report `updateStatus` against the installed version in the same namespace.
 Only a higher marketplace version qualifies for an update. Desktop checks the installed version again
 before retiring the agent or stopping the plugin.
+
+For an installed pack, `updateStatus` can be `update_available` even at the same version. The host checks
+newly declared members against the installation journal and runs pack preflight. Only new members
+that match the installed agents, pass host checks and still need downloading trigger the update.
+Call `installPlugin` with the pack ID to add them. Existing members keep their versions.
+The single-plugin operation `updatePlugin` rejects packs.
 
 `installPlugin` and `updatePlugin` resolve the listing against the source that owns its namespace
 (so its retrieval mode and proxy apply), select the release for the host target, download through

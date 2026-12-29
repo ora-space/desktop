@@ -55,47 +55,71 @@ const DENSITY: Record<
     iconSize: string;
     title: string;
     description: string;
+    kindChip: string;
     headerPad: string;
+    detailsPad: string;
+    footerPad: string;
     gap: string;
   }
 > = {
   editor: {
-    radius: "rounded-xl",
-    iconBox: "size-8 rounded-lg",
+    radius: "rounded-[var(--wf-radius-card)]",
+    iconBox: "size-7 rounded-[7px]",
     iconSize: "size-4",
-    title: "font-sans text-sm font-bold",
+    title:
+      "font-sans text-[13px] leading-[1.35] font-semibold tracking-[-0.005em]",
     description:
-      "mt-1 line-clamp-2 text-[10px] leading-4 text-muted-foreground",
-    headerPad: "px-3 py-3",
+      "mt-1 line-clamp-2 text-[11.5px] leading-[1.45] text-muted-foreground",
+    kindChip:
+      "rounded-[var(--wf-radius-chip)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-1.5 py-0.5 text-[11px] leading-tight font-medium text-muted-foreground",
+    headerPad: "px-3 py-2.5",
+    detailsPad: "px-3 pt-2.5 pb-3",
+    footerPad:
+      "flex items-center justify-between border-t border-border/60 px-3 py-2 text-[11px] leading-4 text-muted-foreground",
     gap: "gap-2.5",
   },
   run: {
-    radius: "rounded-xl",
-    iconBox: "size-8 rounded-lg",
-    iconSize: "size-4",
-    title: "font-sans text-xs font-semibold",
-    description:
-      "mt-1 line-clamp-2 text-[10px] leading-4 text-muted-foreground",
-    headerPad: "px-3 py-3",
-    gap: "gap-2.5",
-  },
-  stage: {
-    radius: "rounded-2xl",
-    iconBox: "size-12 rounded-xl",
-    iconSize: "size-5",
-    title: "font-sans text-lg font-semibold tracking-[-0.02em]",
-    description: "mt-2 text-sm leading-6 text-muted-foreground",
-    headerPad: "p-6 pb-0",
-    gap: "gap-4",
-  },
-  compact: {
-    radius: "rounded-xl",
-    iconBox: "size-8 rounded-lg",
+    radius: "rounded-[var(--wf-radius-card)]",
+    iconBox: "size-7 rounded-[7px]",
     iconSize: "size-3.5",
-    title: "font-sans text-sm font-semibold",
+    title: "font-sans text-[12.5px] leading-[1.35] font-semibold",
     description:
       "mt-1 line-clamp-2 text-[11px] leading-4 text-muted-foreground",
+    kindChip:
+      "rounded-[var(--wf-radius-chip)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-1.5 py-0.5 text-[11px] leading-tight font-medium text-muted-foreground",
+    headerPad: "px-3 py-2.5",
+    detailsPad: "px-3 pt-2 pb-2.5",
+    footerPad:
+      "border-t border-border/60 px-3 py-1.5 text-[11px] leading-4 text-muted-foreground",
+    gap: "gap-2",
+  },
+  stage: {
+    radius: "rounded-[var(--wf-radius-container)]",
+    iconBox: "size-10 rounded-[10px]",
+    iconSize: "size-5",
+    title:
+      "font-sans text-[15px] leading-[1.35] font-semibold tracking-[-0.015em]",
+    description: "mt-1.5 text-[13px] leading-5 text-muted-foreground",
+    kindChip:
+      "rounded-[var(--wf-radius-chip)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-1.5 py-0.5 text-[11px] leading-tight font-medium text-muted-foreground",
+    headerPad: "px-5 pt-4 pb-3",
+    detailsPad: "px-5 pt-3.5 pb-4",
+    footerPad: "border-t border-border/60 px-5 py-3",
+    gap: "gap-3.5",
+  },
+  compact: {
+    radius: "rounded-[var(--wf-radius-card)]",
+    iconBox: "size-8 rounded-[8px]",
+    iconSize: "size-4",
+    title: "font-sans text-[13px] leading-[1.35] font-semibold",
+    description:
+      "mt-1 line-clamp-2 text-[11.5px] leading-4 text-muted-foreground",
+    kindChip:
+      "rounded-[var(--wf-radius-chip)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-1.5 py-0.5 text-[11px] leading-tight font-medium text-muted-foreground",
     headerPad: "px-3.5 py-3",
+    detailsPad: "px-3.5 pt-2.5 pb-3",
+    footerPad:
+      "border-t border-border/60 px-3.5 py-2 text-[11px] leading-4 text-muted-foreground",
     gap: "gap-2.5",
   },
 };
@@ -144,14 +168,14 @@ export function WorkflowNodeCardShell({
       data-workflow-node-chrome={density}
       data-workflow-stage-surface={stageSurface?.tone}
       className={cn(
-        "group/workflow-node border bg-card shadow-sm outline-none transition-[border-color,box-shadow] duration-200",
+        "group/workflow-node relative border bg-[var(--wf-surface-card)] shadow-[var(--wf-shadow-card)] outline-none transition-[border-color,box-shadow] duration-150 ease-[var(--wf-ease-out)]",
         tokens.radius,
         selected
-          ? "border-foreground/45 shadow-md ring-2 ring-ring/25"
-          : "border-border",
+          ? "border-[color:var(--wf-accent)] shadow-[var(--wf-shadow-card-hover)] ring-2 ring-[color:var(--wf-accent-ring)]"
+          : "border-[color:var(--wf-border-subtle)]",
         density === "editor" &&
           !selected &&
-          "hover:border-foreground/25 hover:shadow-md",
+          "hover:border-[color:var(--wf-border-hover)] hover:shadow-[var(--wf-shadow-card-hover)]",
         frameClassName,
         className,
       )}
@@ -173,44 +197,37 @@ export function WorkflowNodeCardShell({
             metadata.tone,
           )}
         >
-          <Icon className={tokens.iconSize} stroke={1.9} />
+          <Icon className={tokens.iconSize} stroke={1.85} />
           {iconAccessory}
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <h4 className={cn("min-w-0 truncate", tokens.title)}>{title}</h4>
             {titleAccessory}
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] font-medium text-muted-foreground">
-              {kindLabel}
-            </span>
+            {kindLabel.trim() !== "" && (
+              <span className={tokens.kindChip}>{kindLabel}</span>
+            )}
             {headerAccessory}
           </div>
-          {body ?? <p className={tokens.description}>{description}</p>}
+          {body ??
+            (description.trim() !== "" ? (
+              <p className={tokens.description}>{description}</p>
+            ) : null)}
         </div>
         {headerEnd}
       </div>
       {details !== undefined && details !== null && (
         <>
           {density === "editor" && (
-            <div className="mx-auto w-4/5 border-t border-border" />
+            <div className="border-t border-border/60" />
           )}
-          <div className={cn("px-3 pb-3 pt-2", detailsClassName)}>
+          <div className={cn(tokens.detailsPad, detailsClassName)}>
             {details}
           </div>
         </>
       )}
       {footer !== undefined && footer !== null && (
-        <div
-          className={cn(
-            density === "editor"
-              ? "flex items-center justify-between px-3 py-2 text-[10px] text-muted-foreground"
-              : density === "stage"
-                ? "px-6 pb-6 pt-5"
-                : "border-t border-border/70 px-3 py-2 text-[10px] text-muted-foreground",
-          )}
-        >
-          {footer}
-        </div>
+        <div className={tokens.footerPad}>{footer}</div>
       )}
       {sourceHandle}
     </article>
