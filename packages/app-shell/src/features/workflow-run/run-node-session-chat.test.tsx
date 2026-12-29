@@ -2347,6 +2347,16 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
     });
   }
 
+  /** The text blocks of the first prompt the continue action sent to the agent. */
+  function sentText(promptSpy: { mock: { calls: unknown[][] } }): string {
+    const request = promptSpy.mock.calls[0]![0] as {
+      prompt: { type: string; text?: string }[];
+    };
+    return request.prompt
+      .flatMap((block) => (block.type === "text" ? [block.text ?? ""] : []))
+      .join("\n");
+  }
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -2921,14 +2931,102 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
     await userEvent.click(screen.getByTestId("continue-current-step"));
 
     await waitFor(() => expect(promptSpy).toHaveBeenCalledTimes(1));
-    const request = promptSpy.mock.calls[0]![0];
-    const text = request.prompt
-      .flatMap((block) => (block.type === "text" ? [block.text] : []))
-      .join("\n");
-    expect(text).toContain("上一轮已正常结束");
+    const text = sentText(promptSpy);
+    expect(text).toContain("本步骤启用了运行时交付物清单");
     expect(text).toContain("声明本步骤的交付物清单");
     expect(text).not.toContain("我主动停止");
     expect(text).not.toContain("没有正常结束");
+    expect(text).not.toContain("上一轮已正常结束");
+    expect(text).not.toContain("workflowRun.");
+  });
+
+  it("describes the user stop without calling the turn normally ended when the checklist is missing", async () => {
+    // The checklist copy comes first whatever ended the turn, so it must not claim the turn
+    // ended normally: this one was stopped by the user.
+    const { client } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      blockedCompletion("turn_stopped", false, {
+        turnOrigin: "human",
+        stopCause: "user_stopped",
+        parkKind: "awaiting_user",
+      }),
+      undefined,
+      undefined,
+      { enabled: true },
+    );
+    const promptSpy = vi.spyOn(client.session, "prompt");
+
+    expect(screen.getByTestId("node-step-bar")).toHaveTextContent(
+      "尚未声明交付物清单",
+    );
+    await userEvent.click(screen.getByTestId("continue-current-step"));
+
+    await waitFor(() => expect(promptSpy).toHaveBeenCalledTimes(1));
+    const text = sentText(promptSpy);
+    expect(text).toContain("本步骤启用了运行时交付物清单");
+    expect(text).not.toContain("上一轮已正常结束");
+    expect(text).not.toContain("没有正常结束");
+    expect(text).not.toContain("workflowRun.");
+  });
+
+  it("tells an agent that already reported completion to keep working when continuing a plain node", async () => {
+    // No checklist here: the park is the agent's accepted-but-unconfirmed signal. The generic
+    // blocker text has no translation for it, so the instruction must describe the state instead
+    // of naming the user's stop or leaking the key.
+    const { client } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      agentReportedCompletion(),
+    );
+    const promptSpy = vi.spyOn(client.session, "prompt");
+
+    expect(screen.getByTestId("node-step-bar")).toHaveTextContent(
+      "智能体已标记完成，等待你的确认",
+    );
+    await userEvent.click(screen.getByTestId("continue-current-step"));
+
+    await waitFor(() => expect(promptSpy).toHaveBeenCalledTimes(1));
+    const text = sentText(promptSpy);
+    expect(text).toContain("你已上报完成，但我还没有确认");
+    expect(text).toContain("只完成本步骤");
+    expect(text).not.toContain("我主动停止");
+    expect(text).not.toContain("没有正常结束");
+    expect(text).not.toContain("workflowRun.");
+  });
+
+  it("asks for the completion report when continuing while the agent signal is pending", async () => {
+    const { client } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      parkedCompletion(),
+    );
+    const promptSpy = vi.spyOn(client.session, "prompt");
+
+    expect(screen.getByTestId("node-step-bar")).toHaveTextContent(
+      "智能体还没标记完成",
+    );
+    await userEvent.click(screen.getByTestId("continue-current-step"));
+
+    await waitFor(() => expect(promptSpy).toHaveBeenCalledTimes(1));
+    const text = sentText(promptSpy);
+    expect(text).toContain("还没有收到你对本步骤的完成上报");
+    expect(text).toContain("只完成本步骤");
+    expect(text).not.toContain("我主动停止");
+    expect(text).not.toContain("没有正常结束");
+    expect(text).not.toContain("workflowRun.");
   });
 
   it("carries the refused checklist items when continuing after a rejected completion", async () => {

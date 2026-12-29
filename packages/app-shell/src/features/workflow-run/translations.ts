@@ -619,9 +619,13 @@ export const workflowRunTranslations = {
     "workflowRun.stepCard.continueUserStoppedPrompt":
       "请继续当前步骤。上一轮是我主动停止的，不是系统故障——你已停止本轮。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
     "workflowRun.stepCard.continueChecklistMissingPrompt":
-      "请继续当前步骤。上一轮已正常结束，但本步骤启用了运行时交付物清单，你还没有通过宿主工具声明清单，或已保存的清单无法解析。请先用宿主的清单声明工具声明本步骤的交付物清单，再继续完成本步骤。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+      "请继续当前步骤。本步骤启用了运行时交付物清单，但你还没有通过宿主工具声明清单，或已保存的清单无法解析。请先用宿主的清单声明工具声明本步骤的交付物清单，再继续完成本步骤。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
     "workflowRun.stepCard.continueChecklistRejectedPrompt":
       "请继续当前步骤。上一次完成被拒绝：{{reason}}\n请按上述原因补齐或修改交付物后继续；只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueAgentReportedPrompt":
+      "请继续当前步骤。你已上报完成，但我还没有确认，需要你继续处理本步骤。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueAwaitingSignalPrompt":
+      "请继续当前步骤。上一轮已经结束，但还没有收到你对本步骤的完成上报。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
     "workflowRun.stepCard.continueReadyPrompt":
       "请继续对话，暂时不要结束当前步骤。我需要补充信息后，再在工作流界面完成这一步。",
     "workflowRun.stepCard.continueUnconfirmedPrompt":
@@ -1628,9 +1632,13 @@ export const workflowRunTranslations = {
     "workflowRun.stepCard.continueUserStoppedPrompt":
       "Please continue the current step. I stopped the previous turn myself; this was not a system failure — you stopped this turn.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
     "workflowRun.stepCard.continueChecklistMissingPrompt":
-      "Please continue the current step. The previous turn ended normally, but this step requires a runtime deliverable checklist and you have not declared one through the host tool yet, or the saved checklist cannot be read. Declare this step's deliverables with the host's checklist tool first, then continue.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+      "Please continue the current step. This step requires a runtime deliverable checklist, but you have not declared one through the host tool yet, or the saved checklist cannot be read. Declare this step's deliverables with the host's checklist tool first, then continue.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
     "workflowRun.stepCard.continueChecklistRejectedPrompt":
       "Please continue the current step. The last completion was rejected: {{reason}}\nFix the deliverables as described above and continue; only complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueAgentReportedPrompt":
+      "Please continue the current step. You reported completion, but I have not confirmed it and need you to keep working on this step.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueAwaitingSignalPrompt":
+      "Please continue the current step. The previous turn has ended, but you have not reported this step as complete.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
     "workflowRun.stepCard.continueReadyPrompt":
       "Please continue the conversation for now and do not finish this step. I will confirm completion in the workflow view after adding what is needed.",
     "workflowRun.stepCard.continueUnconfirmedPrompt":

@@ -445,9 +445,9 @@ export function RunNodeSessionChat({
   /**
    * Scoped instruction for a checklist-enabled step whose turn ended normally.
    *
-   * Neither the user-stop nor the "did not end normally" copy describes it: the agent finished
-   * the turn, and only the checklist gate (no declaration, a corrupt one, or a refused live check)
-   * keeps the step open. The rejected case names the refusal so the agent can fix those paths.
+   * Neither the user-stop nor the "did not end normally" copy describes it: only the checklist
+   * gate (no declaration, a corrupt one, or a refused live check) keeps the step open, whatever
+   * ended the previous turn. The rejected case names the refusal so the agent can fix those paths.
    */
   const checklistContinuePrompt = (): string | undefined => {
     if (!checklistEnabled || completionAbnormal) {
@@ -494,6 +494,13 @@ export function RunNodeSessionChat({
           t("workflowRun.stepCard.reasonSeparator"),
         ),
       });
+    } else if (completionAgentConfirmation) {
+      // The agent reported completion and waits for the user's confirmation. The turn ended
+      // normally, so neither the stop nor the abnormal copy describes it; the generic blocker
+      // text would leak the untranslated `blocker.agent_confirmation_pending` key.
+      prompt = t("workflowRun.stepCard.continueAgentReportedPrompt");
+    } else if (completionAwaitingAgentSignal) {
+      prompt = t("workflowRun.stepCard.continueAwaitingSignalPrompt");
     } else {
       prompt = t("workflowRun.stepCard.continuePrompt", {
         reason: completionBlockerReasonText(completion, t),
