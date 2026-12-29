@@ -829,6 +829,8 @@ it("shows a fresh Pack installation immediately without creating an InstalledPlu
       name: /已安装集合包|Installed packs/,
     }),
   ).toBeInTheDocument();
+  expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
   expect(state.packInstallations).toHaveLength(1);
   expect(state.installedPlugins.map((plugin) => plugin.id)).toEqual([
     CORE_MEMBER_ID,
@@ -836,6 +838,63 @@ it("shows a fresh Pack installation immediately without creating an InstalledPlu
   expect(state.installedPlugins.some((plugin) => plugin.id === PACK_ID)).toBe(
     false,
   );
+});
+
+it("restores a recorded pack on reopening settings and offers reinstall from its detail page", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithPack();
+  state.pluginReadmes.set(PACK_ID, "# Python Extension Pack");
+  const view = renderSettings(client);
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+  await screen.findByRole("img", { name: "已安装" });
+  view.unmount();
+  renderSettings(client);
+  expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+  await user.click(screen.getByText("Python development tools"));
+  expect(await screen.findByText("已安装")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+  state.packMemberPlugins.get(PACK_ID)?.push(packMember(LINT_MEMBER_ID));
+  await user.click(screen.getByRole("button", { name: "重新安装集合包" }));
+  await waitFor(() =>
+    expect(state.packInstallations[0]?.members).toHaveLength(2),
+  );
+  await screen.findByRole("img", { name: "已安装" });
+});
+
+it("withholds install while the installed directory is loading or unavailable", async () => {
+  const { handlers } = clientWithWeather();
+  let fail!: () => void;
+  const pending = new Promise<never>((_, reject) => {
+    fail = () => reject(new Error("directory unavailable"));
+  });
+  renderSettings(
+    createTestClient({ ...handlers, listInstalledPlugins: () => pending }),
+  );
+  await screen.findByRole("img", { name: "正在检查安装状态" });
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+  fail();
+  await screen.findByRole("img", { name: "无法获取安装状态" });
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+});
+
+it("does not offer a fresh download when pack refresh fails after installation", async () => {
+  const user = userEvent.setup();
+  const { handlers, state } = clientWithPack();
+  const list = handlers.listPackInstallations!;
+  renderSettings(
+    createTestClient({
+      ...handlers,
+      listPackInstallations: async (request, options) => {
+        if (state.packInstallations.length)
+          throw new Error("journal unavailable");
+        return list(request, options);
+      },
+    }),
+  );
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+  await screen.findByRole("img", { name: "无法获取安装状态" });
+  expect(state.packInstallations).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
 });
 
 /** Reinstalling a Pack refreshes the projection after filling a newly declared member. */
@@ -848,7 +907,11 @@ it("refreshes Pack installations after a reinstall fills a missing member", asyn
   await screen.findByRole("heading", { name: /已安装集合包|Installed packs/ });
 
   state.packMemberPlugins.get(PACK_ID)?.push(packMember(LINT_MEMBER_ID));
-  await user.click(install);
+  await user.click(
+    await screen.findByRole("button", {
+      name: /重新安装集合包|Reinstall pack/,
+    }),
+  );
 
   await waitFor(() =>
     expect(state.packInstallations[0]?.members).toHaveLength(2),
@@ -882,6 +945,9 @@ it("shows separate reasons and recorded versions for undetermined Pack members",
   ]);
   renderSettings(client);
 
+  expect(
+    await screen.findByRole("img", { name: "集合包成员需要检查" }),
+  ).toBeVisible();
   expect(
     await screen.findByText(/(?:Files unreadable|文件不可读).*1\.4\.2/),
   ).toBeInTheDocument();
@@ -1071,7 +1137,7 @@ it("disables Pack install and uninstall while a member is busy and restores them
   ]);
   renderSettings(client);
   const install = await screen.findByRole("button", {
-    name: /^(安装|Install)$/,
+    name: /重新安装集合包|Reinstall pack/,
   });
   const uninstall = await screen.findByRole("button", {
     name: /卸载集合包|Uninstall pack/,
@@ -1494,6 +1560,7 @@ it("preserves a pre-existing member when uninstalling a Pack", async () => {
       screen.queryByRole("heading", { name: /已安装集合包|Installed packs/ }),
     ).not.toBeInTheDocument(),
   );
+  expect(await screen.findByRole("button", { name: "安装" })).toBeEnabled();
 });
 
 /** Marketplace cards expose native byte progress while a package download is pending. */

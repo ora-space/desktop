@@ -1,4 +1,8 @@
 import {
+  PluginInstallStatus,
+  type InstallStatus,
+} from "./plugin-install-status";
+import {
   packOperationIds,
   usePluginOperationConflict,
 } from "../../state/stores/plugin-operation-store";
@@ -74,12 +78,14 @@ import type {
 export function PluginReadmeView({
   plugin,
   installed,
+  installStatus,
   onBack,
   onResolveDependency,
   onOpenInstalledPlugin,
 }: {
   plugin: AvailablePlugin;
   installed: InstalledPlugin | undefined;
+  installStatus: InstallStatus | null;
   onBack: () => void;
   /**
    * Resolves a reported workflow dependency inside this pane. The detail page is a nested view of
@@ -135,6 +141,7 @@ export function PluginReadmeView({
         <PluginDetailAction
           plugin={plugin}
           installed={installed}
+          installStatus={installStatus}
           onResolveDependency={onResolveDependency}
           onOpenInstalledPlugin={onOpenInstalledPlugin}
         />
@@ -230,11 +237,13 @@ function SourceMarketplaceRow({ origin }: { origin: PluginOrigin }) {
 function PluginDetailAction({
   plugin,
   installed,
+  installStatus,
   onResolveDependency,
   onOpenInstalledPlugin,
 }: {
   plugin: AvailablePlugin;
   installed: InstalledPlugin | undefined;
+  installStatus: InstallStatus | null;
   onResolveDependency: (
     dependency: WorkflowDependency,
     fix: WorkflowDependencyFix,
@@ -378,6 +387,15 @@ function PluginDetailAction({
           </PluginDownloadProgress>
           {t("settings.plugins.updating")}
         </Button>
+      );
+    }
+    if (installStatus) {
+      return (
+        <PluginInstallStatus
+          status={installStatus}
+          disabled={incompatible || conflictingOperation}
+          onReinstall={() => start("install")}
+        />
       );
     }
     if (installed === undefined) {

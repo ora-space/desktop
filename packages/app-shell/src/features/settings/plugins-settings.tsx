@@ -1,4 +1,8 @@
 import {
+  PluginInstallStatus,
+  type InstallStatus,
+} from "./plugin-install-status";
+import {
   useCatalogNavigation,
   useCatalogScroll,
 } from "./use-catalog-navigation";
@@ -212,6 +216,34 @@ export function PluginsSettings({
     for (const plugin of installed.data ?? []) byId.set(plugin.id, plugin);
     return byId;
   }, [installed.data]);
+
+  const packsById = useMemo(
+    () => new Map(packInstallations.data?.map((pack) => [pack.packId, pack])),
+    [packInstallations.data],
+  );
+
+  // Only pack members have installed directories. The pack itself lives in the journal.
+  function installStatusFor(plugin: AvailablePlugin): InstallStatus | null {
+    const isPack = plugin.kind === "pack";
+    const query = isPack ? packInstallations : installed;
+    // A failed post-install refresh may still expose a cached empty list.
+    if (query.isError) return "unavailable";
+    if (query.data === undefined) return "checking";
+    if (!isPack) return null;
+    const pack = packsById.get(plugin.id);
+    if (!pack || pack.sourceUrl !== plugin.sourceUrl) return null;
+    const members = packOperationIds(plugin.id, plugin.packMembers ?? []);
+    const present = new Set(pack.members.map((member) => member.memberId));
+    if (
+      !pack.members.length ||
+      pack.members.some(
+        (member) => member.state.state !== "expected_and_present",
+      ) ||
+      members.some((id) => !present.has(id))
+    )
+      return "attention";
+    return "recorded";
+  }
 
   const availableById = useMemo(() => {
     const byId = new Map<string, AvailablePlugin>();
@@ -480,6 +512,7 @@ export function PluginsSettings({
         <PluginReadmeView
           plugin={detailPlugin}
           installed={installedById.get(detailPlugin.id)}
+          installStatus={installStatusFor(detailPlugin)}
           onBack={() => {
             setReadmePluginId(null);
             onDetailClose?.();
@@ -716,6 +749,7 @@ export function PluginsSettings({
                           key={plugin.id}
                           plugin={plugin}
                           installed={installedById.get(plugin.id)}
+                          installStatus={installStatusFor(plugin)}
                           onSelect={(listing) => setReadmePluginId(listing.id)}
                           onWorkflowReport={setImportReport}
                         />
@@ -968,11 +1002,13 @@ function PackMemberStateBadge({
 function AvailablePluginCard({
   plugin,
   installed,
+  installStatus,
   onSelect,
   onWorkflowReport,
 }: {
   plugin: AvailablePlugin;
   installed: InstalledPlugin | undefined;
+  installStatus: InstallStatus | null;
   onSelect: (plugin: AvailablePlugin) => void;
   /** Opens the import report when the package delivered workflow documents. */
   onWorkflowReport: (input: WorkflowImportReportInput) => void;
@@ -1175,6 +1211,13 @@ function AvailablePluginCard({
                 <IconArrowBigUpLines className="size-3.5" />
               </PluginDownloadProgress>
             </Button>
+          ) : installStatus ? (
+            <PluginInstallStatus
+              compact
+              status={installStatus}
+              disabled={incompatible || conflictingOperation}
+              onReinstall={() => start("install")}
+            />
           ) : installed === undefined ? (
             <Button
               variant="outline"
