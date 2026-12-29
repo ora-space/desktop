@@ -648,8 +648,9 @@ export function createChatStore(
         }
         const preview = staged.preview(liveConfigOptions());
         if (preview.isResponding) {
-          updateConversation(set, oraSessionId, () => ({
+          updateConversation(set, oraSessionId, (conversation) => ({
             ...preview,
+            pendingPermissions: conversation.pendingPermissions,
             providerLost: liveProviderLost(),
           }));
           return;
@@ -723,13 +724,17 @@ export function createChatStore(
                 event.update.content.type === "text";
             }
           } else if (event.type === "permission_request") {
-            staged.addPermission(event);
+            // Replies can arrive between previews. Keep live requests out of replay snapshots.
+            appendPermission(set, oraSessionId, event);
           } else if (event.type === "turn_started") {
             staged.setActiveTurnId(event.turnId);
           } else if (event.type === "turn_ended") {
             // Preserve the final text batch while the turn is still live; ending it first would
             // make preview deliberately decline to publish a non-responding intermediate state.
             if (pendingPreviewTimer !== null) flushPendingPreview();
+            if (get().conversations[oraSessionId]?.pendingPermissions.length) {
+              clearPendingPermissions(set, oraSessionId);
+            }
             staged.endTurn(
               event.stopReason,
               recordedAtMillis(event.recordedAt),
@@ -1255,7 +1260,6 @@ export function createChatStore(
                 )
               : current,
           );
-          clearPendingPermissions(set, key);
         } else {
           const message = describeError(error);
           // A timeout after the backend already re-sent the prompt means every
@@ -1335,6 +1339,7 @@ export function createChatStore(
         updateConversation(set, key, (conversation) => ({
           ...withoutActiveTurnId(conversation),
           isResponding: false,
+          pendingPermissions: [],
         }));
       }
     },
@@ -1346,6 +1351,14 @@ export function createChatStore(
       permissionRequestId,
       optionId,
     ) => {
+      const request = get().conversations[
+        oraSessionId
+      ]?.pendingPermissions.find(
+        (item) => item.permissionRequestId === permissionRequestId,
+      );
+      // A later turn may reuse a protocol id while this reply is in flight.
+      const remaining = (conversation: SessionConversation) =>
+        conversation.pendingPermissions.filter((item) => item !== request);
       try {
         await client.respondToPermission({
           sessionId: oraSessionId,
@@ -1354,15 +1367,18 @@ export function createChatStore(
         });
         updateConversation(set, oraSessionId, (conversation) => ({
           ...conversation,
-          pendingPermissions: conversation.pendingPermissions.filter(
-            (request) => request.permissionRequestId !== permissionRequestId,
-          ),
+          pendingPermissions: remaining(conversation),
           error: null,
           errorSource: undefined,
         }));
       } catch (error) {
         updateConversation(set, oraSessionId, (conversation) => ({
           ...conversation,
+          pendingPermissions:
+            error instanceof RemoteContractError &&
+            error.code === "permission_request_not_pending"
+              ? remaining(conversation)
+              : conversation.pendingPermissions,
           error: describeError(error),
           errorSource: "action",
         }));
@@ -1393,7 +1409,6 @@ export function createChatStore(
  * into a completed one.
  */
 class HistoryBuilder {
-  readonly permissions: SessionPermissionRequest[] = [];
   /** Durable-record warnings staged until the finite load completes successfully. */
   readonly historyNotices: SessionHistoryNotice[] = [];
   /** Session-scoped options seen during replay; `null` when the agent reported none. */
@@ -1444,7 +1459,6 @@ class HistoryBuilder {
         status: "failed",
         error: describeError(error),
       });
-      this.permissions.length = 0;
       yield { type: "completed" };
     }
   }
@@ -1478,10 +1492,6 @@ class HistoryBuilder {
         true,
       ),
     );
-  }
-
-  addPermission(request: SessionPermissionRequest): void {
-    this.permissions.push(request);
   }
 
   /** Retains one backend-authored integrity notice without guessing a turn position. */
@@ -1544,7 +1554,6 @@ class HistoryBuilder {
       // still be running nor credits it with an outcome the record never held.
       turns,
       usage: createReloadedSessionUsage(turns.length > 0),
-      pendingPermissions: this.permissions,
       isLoaded: true,
     };
   }
@@ -1555,7 +1564,6 @@ class HistoryBuilder {
       ...this.snapshot(),
       configOptions,
       modelChanges: [],
-      pendingPermissions: [...this.permissions],
       isLoading: true,
       isResponding: this.hasOpenTurn,
       ...(this.activeTurnId === undefined
@@ -2313,7 +2321,8 @@ export async function loadSessionConversation(
         );
       }
     } else if (event.type === "permission_request") {
-      staged.addPermission(event);
+      // A read-only transcript cannot answer live requests.
+      continue;
     } else if (event.type === "turn_started") {
       staged.setActiveTurnId(event.turnId);
     } else if (event.type === "turn_ended") {
