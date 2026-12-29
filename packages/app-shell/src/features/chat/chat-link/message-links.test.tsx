@@ -471,7 +471,9 @@ describe("session-wide chat links", () => {
     expect(openWorkspaceArtifact).not.toHaveBeenCalled();
   });
 
-  it("keeps a read-only Files link on an earlier turn even if a later turn edits the file", async ({ onTestFinished }) => {
+  it("keeps a read-only Files link on an earlier turn even if a later turn edits the file", async ({
+    onTestFinished,
+  }) => {
     const height = vi
       .spyOn(HTMLElement.prototype, "offsetHeight", "get")
       .mockReturnValue(1200);
@@ -1198,4 +1200,18 @@ describe("session-wide chat links", () => {
     );
     expect(openWorkspaceFile).toHaveBeenCalledWith("docs/guide.md", undefined);
   });
+});
+
+it("offers browser and copy actions for web addresses", async () => {
+  const { openExternalUrl } = await renderLinkedMarkdown(
+    "[docs](https://example.com/docs)",
+  );
+  fireEvent.contextMenu(screen.getByRole("link", { name: "docs" }));
+  expect(
+    screen.getByRole("menuitem", { name: /复制链接地址|Copy link address/ }),
+  ).toBeInTheDocument();
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: /在浏览器中打开|Open in browser/ }),
+  );
+  expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/docs");
 });

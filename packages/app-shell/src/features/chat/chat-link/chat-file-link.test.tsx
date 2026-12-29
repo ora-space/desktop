@@ -83,6 +83,93 @@ async function renderFileLink(
 }
 
 describe("ChatFileLink", () => {
+  it("only requests clipboard text after the menu action", async () => {
+    const platform = desktopPlatform();
+    const documentAction = vi.fn(async (_path: string, action: string) =>
+      action === "copyText"
+        ? { kind: "text" as const, text: "approved content" }
+        : { kind: "file" as const, revision: "1" },
+    );
+    const user = userEvent.setup();
+    await renderFileLink("src/lib.rs", {
+      platform: {
+        ...platform,
+        locationActions: { ...platform.locationActions, documentAction },
+      },
+    });
+    fireEvent.contextMenu(screen.getByRole("button", { name: /lib.rs/ }));
+    const copy = await screen.findByRole("menuitem", {
+      name: /复制文件内容|Copy file contents/,
+    });
+    expect(documentAction).toHaveBeenCalledTimes(1);
+    await user.click(copy);
+    expect(documentAction).toHaveBeenLastCalledWith(
+      "C:/repo/src/lib.rs",
+      "copyText",
+    );
+    await waitFor(async () =>
+      expect(await navigator.clipboard.readText()).toBe("approved content"),
+    );
+  });
+
+  it("saves a file only on request and flags a changed document on return", async () => {
+    const platform = desktopPlatform();
+    let revision = "before";
+    const documentAction = vi.fn(async (_path: string, action: string) =>
+      action === "saveAs"
+        ? { kind: "cancelled" as const }
+        : { kind: "file" as const, revision },
+    );
+    const openDocument = vi.fn().mockResolvedValue(undefined);
+    await renderFileLink("src/lib.rs", {
+      platform: {
+        ...platform,
+        locationActions: {
+          ...platform.locationActions,
+          documentAction,
+          openDocument,
+        },
+      },
+    });
+    const user = userEvent.setup();
+    const button = screen.getByRole("button", { name: /lib.rs/ });
+    expect(documentAction).not.toHaveBeenCalled();
+    fireEvent.contextMenu(button);
+    await user.click(
+      await screen.findByRole("menuitem", { name: /另存为|Save as/ }),
+    );
+    expect(documentAction).toHaveBeenCalledWith("C:/repo/src/lib.rs", "saveAs");
+    fireEvent.contextMenu(button);
+    await user.click(
+      await screen.findByRole("menuitem", { name: /默认应用|default app/ }),
+    );
+    await waitFor(() => expect(openDocument).toHaveBeenCalledOnce());
+    revision = "after";
+    fireEvent.focus(window);
+    expect(
+      await screen.findByText(/文件已变化|File changed/),
+    ).toBeInTheDocument();
+  });
+  it("omits file operations when the host identifies a directory", async () => {
+    const platform = desktopPlatform();
+    const documentAction = vi.fn(async () => ({ kind: "directory" as const }));
+    await renderFileLink("docs/", {
+      platform: {
+        ...platform,
+        locationActions: { ...platform.locationActions, documentAction },
+      },
+    });
+    fireEvent.contextMenu(screen.getByRole("button"));
+    await waitFor(() =>
+      expect(documentAction).toHaveBeenCalledWith("C:/repo/docs/", "inspect"),
+    );
+    expect(
+      screen.queryByRole("menuitem", {
+        name: /另存为|Save as|复制文件内容|Copy file contents/,
+      }),
+    ).toBeNull();
+  });
+
   it("opens external file URIs via the guarded host without routing to a same-named workspace file", async () => {
     const platform = desktopPlatform();
     const openDocument = vi.fn().mockResolvedValue(undefined);

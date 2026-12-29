@@ -109,6 +109,18 @@ export const workspaceTranslations = {
     "locationActions.copyPath": "复制路径",
     "locationActions.documentFailed":
       "无法打开本地文件，请确认路径存在且可访问。",
+    "locationActions.openFile": "在 Ora 中打开",
+    "locationActions.defaultApp": "用默认应用打开（未知类型仅定位）",
+    "locationActions.saveAs": "另存为…",
+    "locationActions.copyText": "复制文件内容",
+    "locationActions.binary": "仅支持复制 UTF-8 文本文件。",
+    "locationActions.tooLarge": "文件超过 1 MiB，请使用另存为。",
+    "locationActions.saved": "已保存副本",
+    "locationActions.exists": "目标文件已存在，请另选文件名。",
+    "locationActions.changed":
+      "文件已变化，Agent 可能仍在使用旧内容。请在下一条消息中提醒它重新读取。",
+    "locationActions.openWeb": "在浏览器中打开",
+    "locationActions.copyWeb": "复制链接地址",
     "locationActions.explorer": "文件管理器",
     "locationActions.terminal": "终端",
     "locationActions.vscode": "VS Code",
@@ -297,6 +309,19 @@ export const workspaceTranslations = {
     "locationActions.copyPath": "Copy Path",
     "locationActions.documentFailed":
       "Unable to open the local file. Check the path and access permissions.",
+    "locationActions.openFile": "Open in Ora",
+    "locationActions.defaultApp":
+      "Open with default app (reveal unknown types)",
+    "locationActions.saveAs": "Save as…",
+    "locationActions.copyText": "Copy file contents",
+    "locationActions.binary": "Only UTF-8 text files can be copied.",
+    "locationActions.tooLarge": "File exceeds 1 MiB. Use Save as.",
+    "locationActions.saved": "Copy saved",
+    "locationActions.exists": "Destination exists. Choose another name.",
+    "locationActions.changed":
+      "File changed. Ask the Agent to reread it in your next message.",
+    "locationActions.openWeb": "Open in browser",
+    "locationActions.copyWeb": "Copy link address",
     "locationActions.explorer": "File Manager",
     "locationActions.terminal": "Terminal",
     "locationActions.vscode": "VS Code",

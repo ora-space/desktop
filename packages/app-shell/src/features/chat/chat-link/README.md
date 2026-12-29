@@ -61,6 +61,14 @@ Workflow node sessions use the run workspace from the existing review layout. Wi
 - Desktop `locationActions` for Explorer, VS Code, and copying an OS-absolute path. Links reuse the checkout cwd already resolved by `MessageList`; they do not launch one cwd IPC per mounted link. Explorer / VS Code / Copy path are omitted until an OS-absolute cwd is known. A Diff link also offers Preview in Files.
 - Shared slash matching in `packages/app-shell/src/lib/workspace-path.ts`
 
+## Context menus
+
+Web citations offer browser and address-copy actions. Windows file links use
+the native document action for explicit save and copy gestures. A directory
+never offers file content operations. A mounted link compares its last
+external-open revision on focus. The reminder does not imply the Agent
+has observed the new contents. No text or change is sent automatically.
+
 ## Appearance
 
 - Clickable file citations use Codex-style path chrome: sky-blue text, no muted code chip, dashed underline on hover. Unlinked inline code keeps the existing chip.

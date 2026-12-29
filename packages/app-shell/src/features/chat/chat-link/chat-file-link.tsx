@@ -18,6 +18,7 @@ import {
 } from "../../diff/task-changes-navigation-context";
 import { classifyChatCandidate, type ChatLinkClassification } from "./classify";
 import { writeClipboardText } from "../../editor/text-edit-context-menu";
+import { useDocumentActions } from "./use-document-actions";
 import { useChatLinkContext } from "./context";
 
 const INLINE_CODE_CLASS =
@@ -217,6 +218,7 @@ function LinkedChatFile({
   // rather than handing a worktree-relative path to the OS.
   const osPath =
     cwd === null ? null : joinOsAbsolutePath(classified.displayPath, cwd);
+  const actions = useDocumentActions(osPath);
   const ariaLabel = t(
     classified.kind === "directory" || classified.kind === "artifact"
       ? "chat.fileLink.pathAria"
@@ -250,9 +252,7 @@ function LinkedChatFile({
     "aria-label": ariaLabel,
     onClick: () => {
       if (classified.kind === "document") {
-        void locationActions
-          .openDocument?.(classified.path)
-          .catch(() => toast.error(t("locationActions.documentFailed")));
+        void actions.launch("document");
         return;
       }
       openClassified(classified, navigation);
@@ -289,7 +289,11 @@ function LinkedChatFile({
   const hasContextMenu = osPath !== null || showPreviewInFiles;
 
   return (
-    <ContextMenu>
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (open) void actions.probe();
+      }}
+    >
       <ContextMenuTrigger
         // Override the shared trigger's select-none so path text stays in the
         // transcript selection / clipboard (global button rules also opt out).
@@ -299,16 +303,57 @@ function LinkedChatFile({
         {diffBadge}
         {triggerChildren}
       </ContextMenuTrigger>
+      {actions.changed && (
+        <span
+          role="status"
+          className="ml-1 text-xs text-amber-700 dark:text-amber-300"
+        >
+          {t("locationActions.changed")}
+        </span>
+      )}
       {hasContextMenu && (
         <ContextMenuContent>
           {osPath !== null && (
             <>
-              <ContextMenuItem onClick={() => void openOs("explorer")}>
-                {t("locationActions.explorer")}
-              </ContextMenuItem>
-              <ContextMenuItem onClick={() => void openOs("vscode")}>
-                {t("locationActions.vscode")}
-              </ContextMenuItem>
+              {classified.kind !== "document" && !showPreviewInFiles && (
+                <ContextMenuItem
+                  onClick={() => openClassified(classified, navigation)}
+                >
+                  {t("locationActions.openFile")}
+                </ContextMenuItem>
+              )}
+              {locationActions.openDocument && (
+                <ContextMenuItem
+                  onClick={() => void actions.launch("document")}
+                >
+                  {t("locationActions.defaultApp")}
+                </ContextMenuItem>
+              )}
+              {locationActions.canRevealInFileManager !== false && (
+                <ContextMenuItem onClick={() => void openOs("explorer")}>
+                  {t("locationActions.explorer")}
+                </ContextMenuItem>
+              )}
+              {locationActions.canRevealInFileManager !== false &&
+                classified.kind !== "document" && (
+                  <ContextMenuItem
+                    onClick={() => void actions.launch("vscode")}
+                  >
+                    {t("locationActions.vscode")}
+                  </ContextMenuItem>
+                )}
+              {actions.isFile && (
+                <ContextMenuItem onClick={() => void actions.perform("saveAs")}>
+                  {t("locationActions.saveAs")}
+                </ContextMenuItem>
+              )}
+              {actions.isFile && (
+                <ContextMenuItem
+                  onClick={() => void actions.perform("copyText")}
+                >
+                  {t("locationActions.copyText")}
+                </ContextMenuItem>
+              )}
               <ContextMenuItem onClick={() => void copyPath()}>
                 {t("locationActions.copyPath")}
               </ContextMenuItem>
