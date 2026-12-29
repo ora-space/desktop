@@ -193,10 +193,20 @@ export function RunDebugEdit({
     }
   }
   return (
-    <div className="space-y-2">
-      {draftMoved && <p role="status">{t("workflowRun.debug.draftMoved")}</p>}
+    <div className="space-y-3 text-xs">
+      {draftMoved && (
+        <p
+          role="status"
+          className="rounded-[var(--wf-radius-control)] border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2 text-amber-900 dark:text-amber-200"
+        >
+          {t("workflowRun.debug.draftMoved")}
+        </p>
+      )}
       {error && !operation && (
-        <p role="alert">
+        <p
+          role="alert"
+          className="rounded-[var(--wf-radius-control)] border border-destructive/30 bg-destructive/5 px-3 py-2 text-destructive"
+        >
           {error === "uncertain"
             ? t("workflowRun.debug.uncertain")
             : localizeContractError(error.cause, t)}
@@ -205,21 +215,39 @@ export function RunDebugEdit({
       {operation ? (
         <DebugOperation operation={operation} />
       ) : reselect ? (
-        <p role="status">{t("workflowRun.debug.reselect")}</p>
+        <p
+          role="status"
+          className="rounded-[var(--wf-radius-control)] border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2 text-amber-900 dark:text-amber-200"
+        >
+          {t("workflowRun.debug.reselect")}
+        </p>
       ) : ticket ? (
-        <>
+        <div className="space-y-3">
           <DebugImpact preview={ticket.preview} />
-          <Button disabled={busy} onClick={() => void confirm()}>
+          <Button
+            type="button"
+            size="sm"
+            className="h-8 text-xs"
+            disabled={busy}
+            onClick={() => void confirm()}
+          >
             {t("workflowRun.debug.confirm")}
           </Button>
-        </>
+        </div>
       ) : context.isPending ? (
-        <p role="status">{t("workflowRun.loading")}</p>
+        <p role="status" className="text-muted-foreground">
+          {t("workflowRun.loading")}
+        </p>
       ) : context.error ? (
-        <p role="alert">{localizeContractError(context.error, t)}</p>
+        <p
+          role="alert"
+          className="rounded-[var(--wf-radius-control)] border border-destructive/30 bg-destructive/5 px-3 py-2 text-destructive"
+        >
+          {localizeContractError(context.error, t)}
+        </p>
       ) : input && context.data ? (
-        <fieldset disabled={busy}>
-          <legend>
+        <fieldset disabled={busy} className="min-w-0 space-y-3">
+          <legend className="mb-1 block w-full break-all rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-3 py-2 font-mono text-[11px] text-muted-foreground">
             {context.data.target.nodeId} · {context.data.target.scopeId}{" "}
             {context.data.target.nodeRunId}
             {context.data.target.round != null &&
@@ -247,10 +275,22 @@ export function RunDebugEdit({
           />
         </fieldset>
       ) : (
-        <p role="alert">{t("workflowRun.debug.unrecorded")}</p>
+        <p
+          role="alert"
+          className="rounded-[var(--wf-radius-control)] border border-destructive/30 bg-destructive/5 px-3 py-2 text-destructive"
+        >
+          {t("workflowRun.debug.unrecorded")}
+        </p>
       )}
       {(draftMoved || reselect || ticket || context.error || !input) && (
-        <Button variant="outline" disabled={busy} onClick={onClose}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-8 text-xs"
+          disabled={busy}
+          onClick={onClose}
+        >
           {t("workflowRun.debug.close")}
         </Button>
       )}

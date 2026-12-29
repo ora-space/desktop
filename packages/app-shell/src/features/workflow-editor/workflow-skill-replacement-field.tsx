@@ -1,8 +1,10 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { Skill } from "@ora/contracts";
+import { NativeSelect, NativeSelectOption } from "@ora/ui";
 import { usePluginSourceName } from "../../state/hooks/use-installed-plugins";
 import { workflowSkillLabel } from "./workflow-skill-reference";
+import { WORKFLOW_FIELD_HELPER_CLASS } from "./workflow-form-fields";
 
 /**
  * Lets the user pick a plugin Skill for a missing local one, naming each candidate's source.
@@ -29,8 +31,8 @@ export function WorkflowSkillReplacementField({
   const pluginSourceName = usePluginSourceName();
   const hintId = useId();
   return (
-    <div className="space-y-1">
-      <select
+    <div className="space-y-1.5">
+      <NativeSelect
         aria-label={t("settings.workflow.replacement.choose", { name })}
         aria-describedby={hintId}
         value={value ?? ""}
@@ -38,16 +40,18 @@ export function WorkflowSkillReplacementField({
         onChange={(event) =>
           onChange(event.target.value === "" ? null : event.target.value)
         }
-        className="h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        className="w-full"
       >
-        <option value="">{t("settings.workflow.replacement.keep")}</option>
+        <NativeSelectOption value="">
+          {t("settings.workflow.replacement.keep")}
+        </NativeSelectOption>
         {candidates.map((skill) => (
-          <option key={skill.id} value={skill.id}>
+          <NativeSelectOption key={skill.id} value={skill.id}>
             {workflowSkillLabel(skill, pluginSourceName, t).label}
-          </option>
+          </NativeSelectOption>
         ))}
-      </select>
-      <p id={hintId} className="text-[11px] text-muted-foreground">
+      </NativeSelect>
+      <p id={hintId} className={WORKFLOW_FIELD_HELPER_CLASS}>
         {value === null
           ? t("settings.workflow.replacement.keepHint")
           : t("settings.workflow.replacement.useHint")}

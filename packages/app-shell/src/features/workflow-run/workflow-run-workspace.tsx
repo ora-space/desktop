@@ -811,11 +811,12 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       id="main-content"
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
     >
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-3">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] px-3">
         {sidebarCollapsed && (
           <Button
             variant="ghost"
             size="icon"
+            className="size-8"
             onClick={() => setSidebarCollapsed(false)}
             aria-label={t("sidebar.expand")}
           >
@@ -824,14 +825,14 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         )}
         <DragRegion className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <p className="min-w-0 truncate text-sm font-medium tracking-[-0.01em]">
+            <p className="min-w-0 truncate text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
               {run?.name ?? t("workflowRun.loading")}
             </p>
             {runTone ? (
               <RunStatusBadge
                 status={run!.status}
                 quiet
-                className="hidden shrink-0 sm:inline-flex"
+                className="inline-flex shrink-0"
               />
             ) : (
               <p className="truncate text-[11px] text-muted-foreground">
@@ -840,6 +841,9 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
             )}
           </div>
         </DragRegion>
+        {run && run.status !== "pending" && (
+          <RunDebugHistory key={`debug-history:${runId}`} runId={runId} />
+        )}
         {runQuery.data && (
           <RunSessionIndex
             key={runId}
@@ -853,12 +857,16 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
           role="group"
           aria-label={t("workflowRun.viewMode.label")}
         >
-          <div className="inline-flex rounded-lg border border-border p-0.5">
+          <div className="inline-flex items-center rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-0.5">
             <Button
               type="button"
               size="sm"
-              variant={viewMode === "theater" ? "secondary" : "ghost"}
-              className="h-7 gap-1.5 px-2.5 text-xs"
+              variant="ghost"
+              className={
+                viewMode === "theater"
+                  ? "h-7 gap-1.5 rounded-[var(--wf-radius-chip)] bg-[var(--wf-surface-card)] px-2.5 text-xs font-medium text-foreground shadow-xs hover:bg-[var(--wf-surface-card)]"
+                  : "h-7 gap-1.5 rounded-[var(--wf-radius-chip)] px-2.5 text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground"
+              }
               aria-pressed={viewMode === "theater"}
               onClick={() => enterTheaterFromHeader()}
             >
@@ -868,8 +876,12 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
             <Button
               type="button"
               size="sm"
-              variant={viewMode === "overview" ? "secondary" : "ghost"}
-              className="h-7 gap-1.5 px-2.5 text-xs"
+              variant="ghost"
+              className={
+                viewMode === "overview"
+                  ? "h-7 gap-1.5 rounded-[var(--wf-radius-chip)] bg-[var(--wf-surface-card)] px-2.5 text-xs font-medium text-foreground shadow-xs hover:bg-[var(--wf-surface-card)]"
+                  : "h-7 gap-1.5 rounded-[var(--wf-radius-chip)] px-2.5 text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground"
+              }
               aria-pressed={viewMode === "overview"}
               onClick={() => {
                 setOpenInspectorOnTheaterEnter(false);
@@ -976,7 +988,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       {cancelTeardown !== undefined && (
         <p
           role="status"
-          className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
+          className="border-b border-amber-500/25 bg-amber-500/[0.06] px-4 py-1.5 text-xs text-amber-900 dark:text-amber-200"
         >
           {t(
             cancelTeardown === "stopping"
@@ -985,13 +997,10 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
           )}
         </p>
       )}
-      {run && run.status !== "pending" && (
-        <RunDebugHistory key={`debug-history:${runId}`} runId={runId} />
-      )}
       {unrecognizedNodes.length > 0 && (
         <p
           role="status"
-          className="border-b border-border px-3 py-1 text-xs text-muted-foreground"
+          className="border-b border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-4 py-1.5 text-xs text-muted-foreground"
         >
           {t("workflowRun.unrecognizedNodes", {
             count: unrecognizedNodes.length,
@@ -1039,6 +1048,9 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
                   setOpenInspectorOnTheaterEnter(false);
                 }}
                 reviewPanelOpen={reviewPanelOpen}
+                reserveReviewControls={
+                  reviewContext.kind !== "none" && !reviewPanelOpen
+                }
                 sessionConversationNodeId={conversationNodeId}
                 onSessionConversationNodeIdChange={setSessionConversationNodeId}
                 onNodeCompleted={setCompletionAdvanceFromNodeId}
@@ -1056,6 +1068,9 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
                   onFocusNode={focusNodeFromOverview}
                   artifacts={artifactsQuery.artifacts}
                   fitRequestKey={overviewFitRequestKey}
+                  reserveReviewControls={
+                    reviewContext.kind !== "none" && !reviewPanelOpen
+                  }
                 />
               </WorkflowMembershipProvider>
             )}

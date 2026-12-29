@@ -37,20 +37,26 @@ export function RunTheaterRegionContext({
 
   return (
     <nav
-      className="mb-2 flex min-w-0 items-center gap-1.5 overflow-hidden px-1 text-[11px] leading-snug text-muted-foreground"
+      className="mb-2.5 flex min-w-0 items-center gap-1.5 overflow-hidden px-1 text-[11.5px] leading-snug text-muted-foreground"
       aria-label={t("workflowRun.theater.executionContext")}
     >
       <span className="truncate">{regionTitle}</span>
-      <span aria-hidden>/</span>
-      <span className="shrink-0">
+      <span aria-hidden className="text-muted-foreground/50">
+        /
+      </span>
+      <span className="shrink-0 tabular-nums">
         {t("workflowRun.theater.roundPosition", {
           round: round + 1,
           total: roundCount,
         })}
       </span>
-      <span aria-hidden>/</span>
+      <span aria-hidden className="text-muted-foreground/50">
+        /
+      </span>
       <span className="shrink-0">{phaseLabel}</span>
-      <span aria-hidden>/</span>
+      <span aria-hidden className="text-muted-foreground/50">
+        /
+      </span>
       <span className="truncate font-medium text-foreground">{nodeTitle}</span>
     </nav>
   );

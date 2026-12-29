@@ -155,7 +155,7 @@ function Header({
   mono?: boolean;
 }) {
   return (
-    <DialogHeader className="gap-1 px-5 pt-[18px] pb-2.5">
+    <DialogHeader className="gap-1 px-5 pt-5 pb-2.5">
       <DialogTitle className="text-[15px] font-semibold tracking-[-0.01em]">
         {title}
       </DialogTitle>
@@ -280,7 +280,7 @@ function PickStage({
         title={t("settings.workflow.importWorkflow")}
         description={t("settings.workflow.transfer.pickDescription")}
       />
-      <div className="px-5 pt-1.5 pb-3.5">
+      <div className="px-5 pt-1.5 pb-4">
         <label
           onDragEnter={dragOver}
           onDragOver={dragOver}
@@ -291,12 +291,12 @@ function PickStage({
           }}
           onDrop={drop}
           className={cn(
-            "grid w-full cursor-pointer justify-items-center gap-1.5 rounded-[11px] border-[1.5px] border-dashed border-border bg-muted px-4 py-[26px] text-center outline-none focus-within:ring-2 focus-within:ring-ring",
-            dragging && "border-foreground",
+            "grid w-full cursor-pointer justify-items-center gap-1.5 rounded-[var(--wf-radius-card)] border border-dashed border-[var(--wf-border-control)] bg-[var(--wf-surface-inset)] px-4 py-6 text-center transition-colors outline-none hover:border-[var(--wf-border-hover)] focus-within:ring-2 focus-within:ring-ring",
+            dragging && "border-[var(--wf-accent)] bg-[var(--wf-accent-soft)]",
           )}
         >
           <IconCloudUpload
-            className="size-[26px] text-muted-foreground"
+            className="size-7 text-muted-foreground"
             stroke={1.6}
           />
           <strong className="text-[13px] font-semibold">
@@ -376,7 +376,7 @@ function FailureStage({
           {detail}
         </Banner>
         {location !== null && (
-          <div className="overflow-x-auto rounded-[9px] border border-border bg-muted/40 px-3 py-2.5 font-mono text-[12px]">
+          <div className="overflow-x-auto rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-3 py-2.5 font-mono text-xs">
             {location.excerpt.map((line) => (
               <div key={line.number} className="whitespace-pre">
                 <span className="mr-2.5 text-muted-foreground">
@@ -436,7 +436,7 @@ function Banner({
     <div
       role={role}
       className={cn(
-        "flex gap-2.5 rounded-[9px] px-3 py-2.5 text-[12.5px] leading-normal",
+        "flex gap-2.5 rounded-[var(--wf-radius-control)] px-3 py-2.5 text-[12.5px] leading-normal",
         tone === "warn" && "bg-amber-500/10 text-amber-800 dark:text-amber-300",
         tone === "ok" &&
           "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
@@ -444,7 +444,7 @@ function Banner({
         tone === "error" && "bg-destructive/10 text-destructive",
       )}
     >
-      <Icon className="mt-0.5 size-[15px] shrink-0" />
+      <Icon className="mt-0.5 size-4 shrink-0" />
       <div>{children}</div>
     </div>
   );
@@ -453,7 +453,7 @@ function Banner({
 /** Footer row with a top rule, matching the dialog's header and body gutters. */
 function Footer({ children }: { children: ReactNode }) {
   return (
-    <DialogFooter className="mx-0 mb-0 flex-row flex-wrap items-center gap-2 rounded-b-xl border-t border-border bg-transparent px-5 pt-3 pb-4">
+    <DialogFooter className="mx-0 mb-0 flex-row flex-wrap items-center gap-2 rounded-b-xl border-t border-border/60 bg-transparent px-5 pt-3 pb-4">
       {children}
     </DialogFooter>
   );
@@ -539,7 +539,7 @@ function PreviewStage({
 
   return (
     <>
-      <DialogHeader className="gap-1 px-5 pt-[18px] pb-2.5">
+      <DialogHeader className="gap-1 px-5 pt-5 pb-2.5">
         <DialogTitle className="text-[15px] font-semibold tracking-[-0.01em]">
           {t("settings.workflow.transfer.importTitle")}
         </DialogTitle>
@@ -547,21 +547,21 @@ function PreviewStage({
           {`${file.name} · ${formatWorkflowFileSize(file.size)}`}
         </DialogDescription>
       </DialogHeader>
-      <div className="flex max-h-[60vh] min-w-0 flex-col gap-3.5 overflow-y-auto px-5 pt-1.5 pb-3.5">
+      <div className="flex max-h-[60vh] min-w-0 flex-col gap-3.5 overflow-y-auto px-5 pt-1.5 pb-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
-            <span className="mb-1.5 block text-[12px] font-medium">
+            <span className="mb-1.5 block text-[12.5px] font-medium">
               {t("settings.workflow.workflowName")}
             </span>
             <Input
               value={name}
               onChange={(event) => setName(event.target.value)}
               disabled={busy}
-              className="h-[34px]"
+              className="h-8"
             />
           </label>
           <label className="block">
-            <span className="mb-1.5 block text-[12px] font-medium">
+            <span className="mb-1.5 block text-[12.5px] font-medium">
               {t("settings.workflow.transfer.publishVersion")}
             </span>
             <Input
@@ -572,7 +572,7 @@ function PreviewStage({
               )}
               aria-invalid={versionInvalid}
               disabled={busy || !publish}
-              className="h-[34px] font-mono"
+              className="h-8 font-mono"
             />
           </label>
         </div>
@@ -581,12 +581,12 @@ function PreviewStage({
             {workflow.description}
           </p>
         )}
-        <dl className="grid grid-cols-2 overflow-hidden rounded-[10px] border border-border sm:grid-cols-4">
+        <dl className="grid grid-cols-2 overflow-hidden rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-card)] sm:grid-cols-4">
           {summaryItems.map(([value, label], index) => (
             <div
               key={label}
               className={cn(
-                "flex flex-col-reverse border-border px-3 py-[9px]",
+                "flex flex-col-reverse border-[var(--wf-border-subtle)] px-3 py-2.5",
                 index < summaryItems.length - 1 && "sm:border-r",
                 index % 2 === 0 && "border-r sm:border-r",
                 index < 2 && "border-b sm:border-b-0",

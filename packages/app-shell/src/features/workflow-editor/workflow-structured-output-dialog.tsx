@@ -31,6 +31,10 @@ import {
   WORKFLOW_VARIABLE_VALUE_TYPES,
   type WorkflowVariableValueType,
 } from "@ora/workflow-mock";
+import {
+  WORKFLOW_FIELD_ERROR_CLASS,
+  WORKFLOW_SWITCH_CLASS,
+} from "./workflow-form-fields";
 
 type SchemaObject = Record<string, unknown>;
 type EditorMode = "visual" | "json";
@@ -117,7 +121,7 @@ function WorkflowStructuredOutputDialogContent({
         </DialogHeader>
         <div className="flex items-center px-6 py-2">
           <div
-            className="inline-flex rounded-lg bg-muted p-0.5"
+            className="inline-flex rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-0.5"
             role="tablist"
             aria-label={t("settings.workflow.structuredOutput.editorMode")}
           >
@@ -125,33 +129,33 @@ function WorkflowStructuredOutputDialogContent({
               type="button"
               role="tab"
               aria-selected={mode === "visual"}
-              className="flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground aria-selected:bg-background aria-selected:text-blue-600 aria-selected:shadow-sm"
+              className="flex h-7 items-center gap-1.5 rounded-[var(--wf-radius-chip)] px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-xs"
               onClick={() => selectMode("visual")}
             >
-              <IconTimeline className="size-4" />
+              <IconTimeline className="size-3.5" />
               Visual Editor
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={mode === "json"}
-              className="flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-sm"
+              className="flex h-7 items-center gap-1.5 rounded-[var(--wf-radius-chip)] px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-xs"
               onClick={() => selectMode("json")}
             >
-              <IconBraces className="size-4" />
+              <IconBraces className="size-3.5" />
               JSON Schema
             </button>
           </div>
         </div>
         <div className="min-h-0 flex-1 px-6 pb-4">
           {mode === "visual" ? (
-            <div className="h-full overflow-auto rounded-xl bg-muted/60 p-3">
+            <div className="h-full overflow-auto rounded-[var(--wf-radius-card)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-3">
               <ObjectSchemaEditor schema={draft} onChange={setDraft} />
             </div>
           ) : (
             <Textarea
               aria-label="JSON Schema"
-              className="h-full min-h-0 resize-none rounded-xl bg-muted/40 font-mono text-xs leading-5"
+              className="h-full min-h-0 resize-none rounded-[var(--wf-radius-card)] bg-[var(--wf-surface-inset)] font-mono text-xs leading-5"
               value={json}
               onChange={(event) => {
                 setJson(event.target.value);
@@ -160,12 +164,12 @@ function WorkflowStructuredOutputDialogContent({
             />
           )}
           {error !== "" && (
-            <p role="alert" className="mt-2 text-xs text-destructive">
+            <p role="alert" className={`mt-2 ${WORKFLOW_FIELD_ERROR_CLASS}`}>
               {error}
             </p>
           )}
         </div>
-        <DialogFooter className="mx-0 mb-0 shrink-0 bg-background px-6 py-4">
+        <DialogFooter className="mx-0 mb-0 shrink-0 border-t border-border/60 bg-background px-6 py-4">
           <Button variant="outline" onClick={clear}>
             {t("settings.workflow.structuredOutput.clear")}
           </Button>
@@ -191,13 +195,15 @@ export function WorkflowStructuredOutputSummary({
   const { t } = useTranslation();
   const properties = schemaProperties(schema);
   return (
-    <div className="space-y-2 rounded-lg border border-border bg-card p-2.5">
+    <div className="space-y-2 rounded-[var(--wf-radius-control)] border border-[var(--wf-border-subtle)] bg-[var(--wf-surface-card)] p-2.5">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-baseline gap-2">
           <code className="truncate text-xs font-semibold">
             structured_output
           </code>
-          <span className="text-[11px] text-muted-foreground">object</span>
+          <span className="font-mono text-[11px] text-muted-foreground">
+            object
+          </span>
         </div>
         <Button
           type="button"
@@ -211,7 +217,7 @@ export function WorkflowStructuredOutputSummary({
         </Button>
       </div>
       {Object.keys(properties).length === 0 ? (
-        <div className="rounded-md bg-muted/60 px-3 py-2.5 text-center text-xs text-muted-foreground">
+        <div className="rounded-[var(--wf-radius-chip)] bg-[var(--wf-surface-inset)] px-3 py-2.5 text-center text-xs text-muted-foreground">
           {t("settings.workflow.structuredOutput.unconfigured")}
         </div>
       ) : (
@@ -346,8 +352,8 @@ function SchemaFieldEditor({
       <div
         className={
           editing
-            ? "rounded-lg border border-border bg-background p-2 shadow-sm"
-            : "rounded-lg px-2 py-1.5 hover:bg-background/80"
+            ? "rounded-[var(--wf-radius-control)] border border-[var(--wf-border-control)] bg-background p-2.5 shadow-xs"
+            : "rounded-[var(--wf-radius-control)] px-2 py-1.5 transition-colors hover:bg-background/80"
         }
       >
         <div className="flex min-w-0 items-start gap-2">
@@ -388,11 +394,11 @@ function SchemaFieldEditor({
             ) : (
               <div className="flex min-w-0 flex-wrap items-baseline gap-2">
                 <code className="truncate text-xs font-semibold">{name}</code>
-                <span className="text-[11px] text-muted-foreground">
+                <span className="font-mono text-[11px] text-muted-foreground">
                   {type}
                 </span>
                 {required && (
-                  <span className="text-[10px] font-medium text-orange-600">
+                  <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
                     {t("settings.workflow.structuredOutput.required")}
                   </span>
                 )}
@@ -428,10 +434,11 @@ function SchemaFieldEditor({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
-            <label className="mr-1 flex items-center gap-1 text-[10px] text-muted-foreground">
+            <label className="mr-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
               {t("settings.workflow.structuredOutput.required")}
               <Switch
                 size="sm"
+                className={WORKFLOW_SWITCH_CLASS}
                 checked={required}
                 onCheckedChange={(checked) => onChange(name, field, checked)}
               />
@@ -522,9 +529,11 @@ function SchemaSummaryFields({
           <div key={name} className="py-1">
             <div className="flex flex-wrap items-baseline gap-2 text-xs">
               <code className="font-semibold">{name}</code>
-              <span className="text-[11px] text-muted-foreground">{type}</span>
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {type}
+              </span>
               {required.has(name) && (
-                <span className="text-[10px] font-medium text-orange-600">
+                <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
                   {t("settings.workflow.structuredOutput.required")}
                 </span>
               )}
