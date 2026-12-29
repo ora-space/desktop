@@ -19,8 +19,11 @@ export function BranchBar({
   onSelectSession,
 }: BranchBarProps) {
   const { t } = useTranslation();
-  if (session.forkKind !== "after_turn") return null;
-  const parentId = session.parentSessionId;
+  const entry = session.entryId
+    ? sessions.find((candidate) => candidate.id === session.entryId)
+    : session;
+  if (entry?.forkKind !== "after_turn") return null;
+  const parentId = entry.parentSessionId;
   const parent = parentId
     ? sessions.find((candidate) => candidate.id === parentId)
     : undefined;

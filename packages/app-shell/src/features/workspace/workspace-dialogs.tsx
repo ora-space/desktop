@@ -99,6 +99,7 @@ function DeleteEntityDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteProject = useDeleteProject();
@@ -146,6 +147,15 @@ function DeleteEntityDialog({
       }
       onOpenChange(false);
     } catch (error) {
+      if (
+        target.kind === "session" &&
+        error instanceof RemoteContractError &&
+        error.code === "session_busy"
+      ) {
+        setNeedsConfirmation(true);
+        setDeleteError(t("delete.versionsChanged"));
+        return;
+      }
       setDeleteError(
         error instanceof RemoteContractError && error.code === "resource_in_use"
           ? t("delete.failed")
@@ -192,7 +202,7 @@ function DeleteEntityDialog({
           </AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting}
+            disabled={deleting || needsConfirmation}
             onClick={() => void confirmDelete()}
           >
             <IconTrash />

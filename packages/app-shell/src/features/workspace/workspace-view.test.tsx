@@ -2769,6 +2769,69 @@ describe("WorkspaceView", () => {
     expect(screen.queryByText("Legacy name")).toBeNull();
   });
 
+  it("rechecks unfinished edits and keeps the original branch source on reopen", async () => {
+    const state = editFixture();
+    const root = state.sessions[0]!;
+    state.sessions = [
+      { ...root, title: "Source A" },
+      {
+        ...root,
+        id: "branch",
+        forkKind: "after_turn",
+        parentSessionId: root.id,
+      },
+      {
+        ...root,
+        id: "edited",
+        forkKind: "edit",
+        entryId: "branch",
+        parentSessionId: "branch",
+        editAccepted: true,
+      },
+      {
+        ...root,
+        id: "pending",
+        forkKind: "edit",
+        entryId: "branch",
+        editAccepted: false,
+      },
+    ];
+    const discard = vi.fn(async () => ({ discarded: false }));
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      discardUnacceptedBranch: discard,
+    });
+    const chatStore = createChatStore(client.session);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      chatStore,
+    );
+    useWorkspaceSelectionStore.getState().selectSession("edited", "t1", "p1");
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <WorkspaceView userName="Eric" />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    await waitFor(() =>
+      expect(discard).toHaveBeenCalledWith({ sessionId: "pending" }, undefined),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Source A/ }),
+    );
+    await waitFor(() =>
+      expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+        root.id,
+      ),
+    );
+  });
   it("keeps a replacement out of rechecks while its snapshot is loading", async () => {
     const user = userEvent.setup();
     const state = editFixture();
@@ -2869,6 +2932,7 @@ describe("WorkspaceView", () => {
     } finally {
       release();
     }
+    await screen.findByText(/消息尚未确认送达|Delivery was not confirmed/);
   });
 
   it("reloads history instead of selecting the next turn when editing a failed message without an anchor", async () => {

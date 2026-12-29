@@ -840,6 +840,22 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   };
 
   /** Restores the original edit box when the backend confirms the new branch was unaccepted. */
+  const restoreEdit = (draft: EditingMessageState) => {
+    if (
+      useWorkspaceSelectionStore.getState().selection.sessionId !==
+      draft.sessionId
+    )
+      return;
+    setEditingMessage((current) =>
+      current &&
+      (current.sessionId !== draft.sessionId ||
+        current.turnId !== draft.turnId ||
+        !current.submitting)
+        ? current
+        : draft,
+    );
+  };
+
   const discardPreAcceptEdit = async (
     originalSession: Session,
     edit: NonNullable<PendingBranchAction["edit"]>,
@@ -867,7 +883,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       delete next[createdSessionId];
       return next;
     });
-    setEditingMessage({
+    restoreEdit({
       sessionId: originalSession.id,
       turnId: edit.turnId,
       userMessageSeq: forkFromSeq,
@@ -992,7 +1008,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         );
         if (!discarded) {
           // Keep uncertain edits out of the active path until acceptance is known.
-          setEditingMessage({
+          restoreEdit({
             sessionId: ownerSessionId,
             turnId: edit.turnId,
             userMessageSeq: action.cutoffSeq,
@@ -1007,7 +1023,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     } catch (error) {
       const message = describeChatError(error, t);
       if (action.edit) {
-        setEditingMessage({
+        restoreEdit({
           sessionId: action.session.id,
           turnId: action.edit.turnId,
           userMessageSeq: action.cutoffSeq,

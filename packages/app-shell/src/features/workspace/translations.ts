@@ -88,6 +88,8 @@ export const workspaceTranslations = {
     "delete.workflowRunDescription":
       "将删除此次工作流运行、节点记录及其节点创建的会话；共享工作区以及项目中的其他会话和运行不受影响。",
     "delete.deleting": "删除中…",
+    "delete.versionsChanged":
+      "会话版本可能已变化。请关闭弹窗，核对最新版本后重新确认删除。",
     "delete.failed": "无法删除，请先停止正在运行的会话。",
     "delete.runningSession": "直聊会话仍在停止，请稍后再试。",
     "workspace.overview": "工作区概览",
@@ -269,6 +271,8 @@ export const workspaceTranslations = {
     "delete.workflowRunDescription":
       "This workflow run, its node records, and sessions created for its nodes will be deleted. The shared workspace and other sessions or runs in the project are unaffected.",
     "delete.deleting": "Deleting...",
+    "delete.versionsChanged":
+      "Session versions may have changed. Close this dialog, review the latest versions and confirm deletion again.",
     "delete.failed": "Unable to delete. Stop any running session first.",
     "delete.runningSession":
       "The direct-chat session is still stopping. Try deleting again in a moment.",
