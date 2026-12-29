@@ -808,6 +808,13 @@ async fn parked_close(order: Interleave, close_result: Close) {
         .unwrap();
     assert_eq!(completion(&mut neighbor).await, StopReason::EndTurn);
     if matches!(order, Interleave::Direct) {
+        manager
+            .cancel_session_prompt(ora_contracts::CancelSessionPromptRequest {
+                session_id: "item-0".into(),
+                node_run_id: None,
+                turn_id: Some("previous-turn".into()),
+            })
+            .unwrap();
         local_history(&fixture).await;
     }
     if broadcast {
@@ -868,13 +875,41 @@ async fn parked_close(order: Interleave, close_result: Close) {
 /// Even a successful close cannot admit a send that lost its owner in the meantime.
 #[tokio::test(start_paused = true)]
 async fn parked_close_rechecks_ownership_before_readmission() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    #[derive(Default)]
+    struct Reservation(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+    impl crate::PromptReservation for Reservation {
+        // Simulate a concurrent change while the host verifies the checkout.
+        fn verify_cwd(&self, _: &std::path::Path) -> Result<(), crate::RuntimeError> {
+            if let Some(on_verify) = self.0.lock().unwrap().take() {
+                on_verify();
+            }
+            Ok(())
+        }
+        fn mark_stop_unconfirmed(&self) {}
+    }
     enum Change {
+        CancelSession,
+        CancelTurn,
+        CancelSessionAfterClose,
+        CancelTurnAfterClose,
+        ReplaceSupervisor,
+        RotateDuringReservation,
+        CancelDuringReservation,
         Stop,
         Delete,
         ReplaceActor,
         EndGeneration,
     }
     for change in [
+        Change::CancelSession,
+        Change::CancelTurn,
+        Change::CancelSessionAfterClose,
+        Change::CancelTurnAfterClose,
+        Change::ReplaceSupervisor,
+        Change::RotateDuringReservation,
+        Change::CancelDuringReservation,
         Change::Stop,
         Change::Delete,
         Change::ReplaceActor,
@@ -887,6 +922,8 @@ async fn parked_close_rechecks_ownership_before_readmission() {
             .unwrap();
         assert_eq!(completion(&mut busy).await, StopReason::EndTurn);
         let manager = fixture.manager.clone();
+        let reservation = Arc::new(Reservation::default());
+        manager.inner.directory.set_reservation(reservation.clone());
         let turn = manager.prompt_session(prompt("item-0"));
         tokio::pin!(turn);
         assert!(
@@ -895,6 +932,34 @@ async fn parked_close_rechecks_ownership_before_readmission() {
                 .is_err()
         );
         local_history(&fixture).await;
+        assert_eq!(
+            Arc::strong_count(&reservation),
+            2,
+            "waiting send retained the workspace"
+        );
+        let cancel_session = || {
+            manager
+                .cancel_session_prompt(ora_contracts::CancelSessionPromptRequest {
+                    session_id: "item-0".into(),
+                    node_run_id: None,
+                    turn_id: None,
+                })
+                .unwrap()
+        };
+        let cancel_turn = || {
+            manager
+                .cancel_turn_prompt(
+                    "item-0",
+                    tokio::time::Instant::now() + crate::CANCELLATION_GRACE,
+                )
+                .unwrap()
+        };
+        if matches!(change, Change::CancelSession) {
+            cancel_session();
+        }
+        if matches!(change, Change::CancelTurn) {
+            cancel_turn();
+        }
         fixture
             .agent
             .send(AgentInput::RawFrame(
@@ -904,6 +969,25 @@ async fn parked_close_rechecks_ownership_before_readmission() {
         // Keep the caller unpolled until after the close and lifecycle mutation.
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         match change {
+            Change::CancelSession | Change::CancelTurn => {}
+            Change::CancelSessionAfterClose => {
+                cancel_session();
+            }
+            Change::CancelTurnAfterClose => {
+                cancel_turn();
+            }
+            Change::ReplaceSupervisor => {
+                let session = manager.find_session("item-0").unwrap();
+                let mut replacement = fixture.supervisor.clone();
+                replacement.routes = Arc::default();
+                manager
+                    .inner
+                    .connections
+                    .supervisors
+                    .write()
+                    .unwrap()
+                    .insert(session.agent_ref, replacement);
+            }
             Change::Stop => {
                 manager
                     .stop_session(ora_contracts::StopSessionRequest {
@@ -921,11 +1005,33 @@ async fn parked_close_rechecks_ownership_before_readmission() {
                 manager.actors_write().unwrap().remove(&session.id);
                 manager.actor_for(session).unwrap();
             }
-            Change::EndGeneration => {
-                fixture
-                    .supervisor
-                    .active_generation
-                    .store(0, std::sync::atomic::Ordering::Release);
+            Change::CancelDuringReservation => {
+                let caller = manager.clone();
+                *reservation.0.lock().unwrap() = Some(Box::new(move || {
+                    caller
+                        .cancel_session_prompt(ora_contracts::CancelSessionPromptRequest {
+                            session_id: "item-0".into(),
+                            node_run_id: None,
+                            turn_id: None,
+                        })
+                        .unwrap();
+                }));
+            }
+            Change::EndGeneration | Change::RotateDuringReservation => {
+                // Keep a usable replacement so a missing check really would issue a load.
+                let mut next = fixture.supervisor.current().unwrap();
+                next.generation += 1;
+                let active = fixture.supervisor.active_generation.clone();
+                let state = fixture.state.clone();
+                let rotate = move || {
+                    active.store(next.generation, Ordering::Release);
+                    state.send_replace(super::ConnectionState::Ready(next));
+                };
+                if matches!(change, Change::RotateDuringReservation) {
+                    *reservation.0.lock().unwrap() = Some(Box::new(rotate));
+                } else {
+                    rotate();
+                }
             }
         }
         tokio::select! {
@@ -933,6 +1039,10 @@ async fn parked_close_rechecks_ownership_before_readmission() {
             frame = fixture.next_frame() => panic!("stale prompt reached provider: {frame}"),
         }
         assert!(fixture.frames.try_recv().is_err());
+        assert!(
+            reservation.0.lock().unwrap().is_none(),
+            "checkout hook did not run"
+        );
         if matches!(change, Change::Stop) {
             // Stop fences only old admissions. A new user send may still restore the binding.
             let fresh = manager.prompt_session(prompt("item-0"));
@@ -959,4 +1069,45 @@ async fn parked_close_rechecks_ownership_before_readmission() {
         }
         fixture.shutdown().await;
     }
+}
+
+/// Stop must discard both deferred work items but still join the original close.
+#[tokio::test(start_paused = true)]
+async fn parked_close_stop_retires_waiter_before_reply() {
+    let (setup, desired, active) = crate::NoSessionMcp::tracked();
+    let (mut fixture, mut busy, close) = hold_close(setup).await;
+    fixture
+        .agent
+        .send(AgentInput::Finish("busy".into(), StopReason::EndTurn))
+        .unwrap();
+    assert_eq!(completion(&mut busy).await, StopReason::EndTurn);
+    let manager = fixture.manager.clone();
+    desired.send_replace(1);
+    manager.notify_mcp_desired_changed();
+    let turn = manager.prompt_session(prompt("item-0"));
+    tokio::pin!(turn);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut turn)
+            .await
+            .is_err()
+    );
+    local_history(&fixture).await;
+    let stop = manager.stop_session(ora_contracts::StopSessionRequest {
+        session_id: "item-0".into(),
+    });
+    tokio::pin!(stop);
+    tokio::select! {
+        _ = &mut stop => panic!("stop skipped the old close"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(1), turn) => assert!(result.unwrap().is_err()),
+    }
+    fixture
+        .agent
+        .send(AgentInput::RawFrame(
+            json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
+        ))
+        .unwrap();
+    stop.await.unwrap();
+    assert_eq!(*active.borrow(), 0);
+    assert!(fixture.frames.try_recv().is_err());
+    fixture.shutdown().await;
 }

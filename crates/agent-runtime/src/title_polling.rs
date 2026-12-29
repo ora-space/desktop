@@ -76,13 +76,20 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             return;
                         }
                         RuntimeCommand::Prompt { request, accepted } => {
-                            let crate::command::PromptCommand { operation_id, prompt, record_prompt, commit_admission, inactivity_policy, model, end_report, events } = request;
+                            let crate::command::PromptCommand { resumed, operation_id, prompt, record_prompt, commit_admission, inactivity_policy, model, end_report, events } = request;
                             self.channel = Some(channel);
                             self.title_acquisition.preempt_attempt(attempt);
+                            if let Some(prior) = &resumed
+                                && let Err(error) = prior.validate(&self.connections, &self.session.agent_ref)
+                            {
+                                let _ = accepted.send(Err(error));
+                                return;
+                            }
                             // Admission goes through the same attach as the idle loop's. The
                             // channel is already back, so nothing is opened here; what still has
                             // to hold is that the provider carries the current MCP set.
                             match self.ensure_attached(model.as_deref()).await.and_then(|setup| {
+                                if let Some(prior) = resumed { prior.check_epoch()?; }
                                 if accepted.is_closed() { return Err(crate::support::runtime_unavailable()); }
                                 if let Some(commit) = commit_admission { commit()?; }
                                 Ok(setup)

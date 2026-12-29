@@ -177,9 +177,9 @@ struct ManagerInner<H: AgentRuntimeHost> {
 
 #[derive(Clone)]
 struct RuntimeActorHandle {
-    /// Shared only by clones of this actor's handle. Stop keeps the mailbox
-    /// alive but invalidates sends that yielded lifecycle before that stop.
-    stops: Arc<AtomicU64>,
+    /// Stop and untargeted cancellation invalidate sends waiting outside
+    /// the actor. The counter belongs to this actor, even across handle clones.
+    admission_epoch: Arc<AtomicU64>,
     cwd: PathBuf,
     physical_cwd: Option<ora_utils::path::PhysicalDirectory>,
     commands: mpsc::UnboundedSender<RuntimeCommand>,
@@ -564,6 +564,9 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<CancelSessionPromptResponse, RuntimeError> {
         let session = self.find_session(&request.session_id)?;
         if let Some(handle) = self.lookup_actor(&session.id)? {
+            if request.turn_id.is_none() {
+                handle.admission_epoch.fetch_add(1, Ordering::AcqRel);
+            }
             handle
                 .commands
                 .send(RuntimeCommand::CancelActivePrompt {
@@ -586,6 +589,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<(), RuntimeError> {
         let session = self.find_session(session_id)?;
         if let Some(handle) = self.lookup_actor(&session.id)? {
+            handle.admission_epoch.fetch_add(1, Ordering::AcqRel);
             handle.turn_cancel.request(deadline);
             handle
                 .commands
@@ -713,7 +717,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         }
         let (commands, receiver) = mpsc::unbounded_channel();
         let handle = RuntimeActorHandle {
-            stops: Arc::default(),
+            admission_epoch: Arc::default(),
             cwd: setup.cwd.clone(),
             physical_cwd: ora_utils::path::PhysicalDirectory::open(&setup.cwd).ok(),
             commands: commands.clone(),

@@ -142,24 +142,33 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     self.record_cleanup(operation_id, Ok(()));
                     let _ = cleanup.send(Ok(()));
                 }
-                RuntimeCommand::Prompt { request, accepted } if !closing.is_empty() => {
-                    if waiting.as_ref().is_some_and(|waiter| !waiter.is_closed()) {
-                        let _ = accepted.send(Err(session_busy()));
+                RuntimeCommand::Prompt { request, accepted } => {
+                    if let Some(prior) = &request.resumed
+                        && let Err(error) =
+                            prior.validate(&self.connections, &self.session.agent_ref)
+                    {
+                        let _ = accepted.send(Err(error));
                         continue;
                     }
-                    let (done, closed) = oneshot::channel();
-                    if accepted
-                        .send(Ok(PromptAdmission::Parked {
-                            request: Box::new(request),
-                            closed,
-                        }))
-                        .is_ok()
-                    {
-                        waiting = Some(done);
+                    if !closing.is_empty() {
+                        if waiting.as_ref().is_some_and(|waiter| !waiter.is_closed()) {
+                            let _ = accepted.send(Err(session_busy()));
+                            continue;
+                        }
+                        let (done, closed) = oneshot::channel();
+                        if accepted
+                            .send(Ok(PromptAdmission::Parked {
+                                request: Box::new(request),
+                                closed,
+                            }))
+                            .is_ok()
+                        {
+                            waiting = Some(done);
+                        }
+                        continue;
                     }
-                }
-                RuntimeCommand::Prompt { request, accepted } => {
                     let PromptCommand {
+                        resumed,
                         operation_id,
                         prompt,
                         record_prompt,
@@ -180,6 +189,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         .ensure_attached(model.as_deref())
                         .await
                         .and_then(|setup| {
+                            if let Some(prior) = resumed {
+                                prior.check_epoch()?;
+                            }
                             if accepted.is_closed() {
                                 return Err(runtime_unavailable());
                             }

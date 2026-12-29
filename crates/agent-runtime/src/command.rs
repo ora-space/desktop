@@ -38,6 +38,7 @@ pub(crate) enum BranchActorState {
 
 /// One send, returned intact to the manager if eviction won the admission race.
 pub(crate) struct PromptCommand {
+    pub(crate) resumed: Option<crate::prompt::ParkedAdmission>,
     pub(crate) operation_id: u64,
     pub(crate) prompt: Vec<ContentBlock>,
     pub(crate) record_prompt: RecordedTurn,
