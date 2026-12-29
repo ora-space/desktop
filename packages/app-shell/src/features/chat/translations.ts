@@ -371,7 +371,7 @@ export const chatTranslations = {
       "原消息包含文件附件，历史中仅保存了文件摘要，无法还原文件正文；重发时仅保留摘要和占位说明。",
     "chat.branch.imageReadFailed": "读取图片失败。",
     "chat.branch.editAnchorUnavailable": "历史中未找到这条消息，无法编辑。",
-    "chat.branch.branchAnchorUnavailable": "历史中未找到该轮结束位置，无法创建分支。"
+    "chat.branch.branchAnchorUnavailable": "历史中未找到该轮结束位置，无法创建分支。",
     "chat.branch.skillReselectHint":
       "历史消息的 Skill 选择不会自动恢复，请重新选择。",
     "chat.branch.emptyEditHint": "消息不能为空。",
