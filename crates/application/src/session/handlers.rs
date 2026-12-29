@@ -329,6 +329,12 @@ mod tests {
                     fork_mode: None,
                     fork_kind: None,
                     source_ranges: vec![],
+                    fork_turn: None,
+                    entry_id: None,
+                    edited_from_id: None,
+                    branch_number: None,
+                    edit_accepted: None,
+                    manual_title: None,
                 },
             },
         );

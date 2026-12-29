@@ -3,6 +3,7 @@
 use super::super::run_case;
 use super::ReviewDrainFixture;
 use crate::host::SessionStore;
+
 use agent_client_protocol_schema::v1::{ContentBlock, PromptResponse, StopReason, TextContent};
 use ora_contracts::{
     BranchSessionRequest, BranchWorkspaceStatus, CheckSessionBranchRiskRequest,
@@ -370,6 +371,16 @@ async fn new_fixture() -> (ReviewDrainFixture, BranchScript) {
 }
 
 #[test]
+fn branch_titles_use_visible_text_without_skill_and_attachment_metadata() {
+    let prompt = |text: &str| ContentBlock::Text(TextContent::new(text));
+    let title =
+        crate::branch::visible_title(&[prompt("$review  Compare   designs\n📎 hidden.pdf")])
+            .unwrap();
+    assert_eq!(title.as_str(), "Compare designs");
+    assert!(crate::branch::visible_title(&[prompt("📎 hidden.pdf")]).is_none());
+}
+
+#[test]
 fn branch_session_creates_edit_siblings_and_prefix_edits_with_lineage() {
     run_case(async {
         let (fixture, _script) = new_fixture().await;
@@ -392,6 +403,10 @@ fn branch_session_creates_edit_siblings_and_prefix_edits_with_lineage() {
         assert_eq!(first.root_session_id.as_deref(), Some("parent"));
         assert_eq!(first.parent_session_id.as_deref(), Some("parent"));
         assert_eq!(first.fork_from_seq, Some(4));
+        assert_eq!(first.entry_id.as_deref(), Some("parent"));
+        assert_eq!(first.edited_from_id.as_deref(), Some("parent"));
+        assert_eq!(first.edit_accepted, Some(false));
+        assert_eq!(first.fork_turn, Some(2));
         assert_eq!(first.cutoff_seq, Some(4));
         assert_eq!(first.fork_kind, Some(SessionForkKind::Edit));
         assert_eq!(first.source_ranges.len(), 1);
@@ -425,6 +440,9 @@ fn branch_session_creates_edit_siblings_and_prefix_edits_with_lineage() {
         assert_eq!(second.root_session_id.as_deref(), Some("parent"));
         assert_eq!(second.parent_session_id.as_deref(), Some("parent"));
         assert_eq!(second.fork_from_seq, Some(4));
+        assert_eq!(second.entry_id, first.entry_id);
+        assert_eq!(second.edited_from_id.as_deref(), Some(first.id.as_str()));
+        assert_eq!(second.fork_turn, first.fork_turn);
         assert_eq!(second.cutoff_seq, Some(4));
 
         // Edit a message inherited from the parent prefix inside the branch.

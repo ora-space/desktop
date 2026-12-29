@@ -202,7 +202,39 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let (resolved_root, resolved_parent, resolved_fork_seq) =
             resolve_branch_lineage(&parent, &history, &parent_ranges, &request, domain_kind)?;
 
-        let inherited_title = parent.title.clone();
+        let questions = user_message_start_seqs(&history);
+        let retained = questions
+            .iter()
+            .take_while(|seq| **seq < request.cutoff_seq)
+            .count() as u32;
+        let explicit = domain_kind == SessionForkKind::AfterTurn;
+        let fork_turn = if explicit { retained } else { retained + 1 };
+        let parent_title_turn = parent
+            .lineage
+            .as_ref()
+            .and_then(|l| l.title_turn)
+            .unwrap_or(1);
+        let title_turn = if explicit {
+            retained + 1
+        } else if parent_title_turn <= fork_turn {
+            parent_title_turn
+        } else {
+            1
+        };
+        let inherited_title = if explicit {
+            None
+        } else if let Some(manual) = parent.manual_title.as_deref() {
+            ora_domain::SessionTitle::parse(manual).ok()
+        } else if title_turn == fork_turn {
+            None
+        } else if parent_title_turn <= retained {
+            parent.title.clone()
+        } else {
+            questions
+                .first()
+                .and_then(|seq| user_message_blocks_at(&history, *seq))
+                .and_then(|blocks| visible_title(&blocks))
+        };
         let now = self.inner.clock.now_timestamp_millis();
         let mut child_session = Session::new(
             child_id.clone(),
@@ -257,7 +289,20 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 end_seq: range.end_seq,
             })
             .collect();
+        if domain_kind == SessionForkKind::Edit {
+            child_session.entry_id = Some(
+                parent
+                    .entry_id
+                    .clone()
+                    .unwrap_or_else(|| parent.id.to_string()),
+            );
+            child_session.edited_from_id = Some(parent.id.to_string());
+            child_session.manual_title = parent.manual_title.clone();
+            child_session.edit_accepted = Some(false);
+        }
         child_session = child_session.with_lineage(SessionLineage {
+            fork_turn: Some(fork_turn),
+            title_turn: Some(title_turn),
             root_session_id: resolved_root,
             parent_session_id: resolved_parent,
             fork_from_seq: resolved_fork_seq,
@@ -289,13 +334,16 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             }
         };
 
-        if let Err(error) = self.inner.store.create_session(child_session.clone()) {
-            cleanup_snapshot(child_id.as_ref());
-            return Err(RuntimeError::internal(
-                "failed to persist branched session",
-                error,
-            ));
-        }
+        child_session = match self.inner.store.create_session(child_session) {
+            Ok(stored) => stored,
+            Err(error) => {
+                cleanup_snapshot(child_id.as_ref());
+                return Err(RuntimeError::internal(
+                    "failed to persist branched session",
+                    error,
+                ));
+            }
+        };
         // The row commits this snapshot as visible history; clearing the pending marker keeps
         // startup cleanup from reclaiming it if the database is later restored to an older copy.
         if let Err(error) = ora_history::mark_branch_snapshot_committed(
@@ -366,7 +414,47 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<DiscardUnacceptedBranchResponse, RuntimeError> {
         let _lifecycle = self.inner.lifecycle.lock().await;
         let session = self.find_session(&request.session_id)?;
-        if session.lineage.is_none() {
+        if session.lineage.is_none() || session.edit_accepted == Some(true) {
+            return Ok(DiscardUnacceptedBranchResponse { discarded: false });
+        }
+        // A legacy user record alone cannot distinguish a rejected send from
+        // a delivered one. Only evidence after this snapshot's own question counts.
+        if let Ok(history) = read_parent_history(&self.inner.sessions_root, &session) {
+            let prefix = session
+                .lineage
+                .as_ref()
+                .map_or(0, SessionLineage::prefix_end_seq);
+            if let Some(seq) = user_message_start_seqs(&history)
+                .into_iter()
+                .find(|seq| *seq > prefix)
+            {
+                let delivered = history.lines.iter().any(|line| {
+                    line.seq > seq
+                        && match &line.record {
+                            ora_history::HistoryRecord::HandoffDelivered { agent_session_id } => {
+                                agent_session_id == &session.agent_session_id
+                            }
+                            ora_history::HistoryRecord::Update { update, .. } => matches!(
+                                update.as_ref(),
+                                agent_client_protocol_schema::v1::SessionUpdate::AgentMessageChunk(
+                                    _
+                                )
+                            ),
+                            _ => false,
+                        }
+                });
+                if delivered {
+                    let title =
+                        user_message_blocks_at(&history, seq).and_then(|b| visible_title(&b));
+                    self.inner
+                        .store
+                        .accept_version(&session, title.as_ref())
+                        .map_err(|e| RuntimeError::internal("recover edit acceptance", e))?;
+                    return Ok(DiscardUnacceptedBranchResponse { discarded: false });
+                }
+            }
+        }
+        if session.edit_accepted.is_none() && session.entry_id.is_some() {
             return Ok(DiscardUnacceptedBranchResponse { discarded: false });
         }
         let can_discard = match self.lookup_actor(&session.id)? {
@@ -549,6 +637,31 @@ fn session_branch_not_allowed() -> RuntimeError {
         PublicError::SessionBranchNotAllowed(EmptyErrorParams {}),
         "only standalone chat sessions support branching",
     )
+}
+
+pub(super) fn visible_title(blocks: &[ContentBlock]) -> Option<ora_domain::SessionTitle> {
+    let text = blocks
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Text(t) => Some(t.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("📎 "))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let title = text
+        .split_whitespace()
+        .filter(|part| !part.starts_with('$') || part.len() == 1)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(60)
+        .collect::<String>();
+    ora_domain::SessionTitle::parse(&title).ok()
 }
 
 fn validate_edit_replacement(

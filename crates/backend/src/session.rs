@@ -229,6 +229,12 @@ impl Sessions {
         &self,
         request: DeleteSessionRequest,
     ) -> Result<DeleteSessionResponse, BackendError> {
+        if let Some(expected) = request.expected_versions {
+            return Ok(self
+                .agent_runtime
+                .delete_entry(&request.session_id, expected)
+                .await?);
+        }
         Ok(self
             .agent_runtime
             .delete_session(&request.session_id)

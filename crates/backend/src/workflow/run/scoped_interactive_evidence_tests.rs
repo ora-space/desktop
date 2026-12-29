@@ -178,6 +178,11 @@ fn bind_session(
         mcp_selection: SessionMcpSelection::Automatic,
         host_capabilities: caps,
         lineage: None,
+        entry_id: None,
+        edited_from_id: None,
+        branch_number: None,
+        edit_accepted: None,
+        manual_title: None,
         audit_fields: AuditFields::new(100, 100, false),
     };
     SqliteSessionRepository::new(pool.clone())

@@ -431,6 +431,8 @@ fn session_branch_lineage_and_source_ranges_round_trip() {
     );
     session_repository.create_session(parent.clone()).unwrap();
     let lineage = SessionLineage {
+        fork_turn: None,
+        title_turn: None,
         root_session_id: parent.id.to_string(),
         parent_session_id: parent.id.to_string(),
         fork_from_seq: 4,
@@ -3906,4 +3908,140 @@ fn outer_failure_settles_task_blocked_foreach_on_last_executor() {
             serde_json::from_str(run.payload.as_deref().unwrap()).unwrap();
         assert!(payload.iteration_ledger("iter").is_none());
     }
+}
+
+#[test]
+fn session_entry_deletion_rechecks_acceptance_and_reserves_numbers() {
+    let (temp_dir, pool) = bootstrapped_pool();
+    let workspace_path = existing_workspace_path(&temp_dir);
+    let project_repository = SqliteProjectRepository::new(pool.clone());
+    let workspace_repository = SqliteWorkspaceRepository::new(pool.clone());
+    let session_repository = SqliteSessionRepository::new(pool);
+    project_repository
+        .create_project(
+            Project::new(
+                ProjectId::new("project-1"),
+                "Demo",
+                AuditFields::new(10, 10, false),
+            ),
+            WorkspaceLocation::local_filesystem(workspace_path.to_string_lossy()),
+        )
+        .unwrap();
+    let workspace = workspace_repository
+        .find_main_workspace(&ProjectId::new("project-1"))
+        .unwrap()
+        .unwrap();
+    let parent = Session::new(
+        SessionId::new("parent-session"),
+        workspace.id.clone(),
+        AgentRef::parse("ora-space.opencode").unwrap(),
+        "provider-parent",
+        SessionStatus::Running,
+        ora_domain::SessionMcpSelection::Automatic,
+        AuditFields::new(20, 20, false),
+    );
+    session_repository.create_session(parent.clone()).unwrap();
+    let lineage = SessionLineage {
+        fork_turn: None,
+        title_turn: None,
+        root_session_id: parent.id.to_string(),
+        parent_session_id: parent.id.to_string(),
+        fork_from_seq: 4,
+        cutoff_seq: 4,
+        fork_mode: SessionForkMode::TranscriptRebuild,
+        fork_kind: SessionForkKind::Edit,
+        source_ranges: vec![
+            SessionSourceRange {
+                source_session_id: "root-session".to_string(),
+                start_seq: 1,
+                end_seq: 3,
+            },
+            SessionSourceRange {
+                source_session_id: parent.id.to_string(),
+                start_seq: 3,
+                end_seq: 5,
+            },
+        ],
+    };
+    let child = Session::new(
+        SessionId::new("child-session"),
+        workspace.id.clone(),
+        AgentRef::parse("ora-space.opencode").unwrap(),
+        "provider-child",
+        SessionStatus::Running,
+        ora_domain::SessionMcpSelection::Explicit(std::collections::BTreeSet::from([
+            PluginId::parse("official/github").unwrap(),
+        ])),
+        AuditFields::new(21, 21, false),
+    )
+    .with_lineage(lineage);
+
+    let mut child = child;
+    child.entry_id = Some(parent.id.to_string());
+    child.edited_from_id = Some(parent.id.to_string());
+    child.edit_accepted = Some(false);
+    session_repository.create_session(child.clone()).unwrap();
+    let branch = |id: &str| {
+        let mut b = parent.clone();
+        b.id = SessionId::new(id);
+        b.agent_session_id = id.to_string();
+        let mut l = child.lineage.clone().unwrap();
+        l.fork_kind = SessionForkKind::AfterTurn;
+        b.lineage = Some(l);
+        session_repository.create_session(b).unwrap()
+    };
+    let one = branch("branch-1");
+    assert_eq!(one.branch_number, Some(1));
+    let mut expected = vec![
+        (child.id.to_string(), false),
+        (parent.id.to_string(), false),
+    ];
+    let title = ora_domain::SessionTitle::parse("New question").unwrap();
+    let accepted = session_repository
+        .accept_version(&child.id, Some(&title))
+        .unwrap();
+    assert_eq!(accepted.title, Some(title.clone()));
+    let manual = ora_domain::SessionTitle::parse("Pinned").unwrap();
+    session_repository
+        .update_session_title(&child.id, &manual, 25)
+        .unwrap();
+    let root = session_repository
+        .update_automatic_title(&parent.id, &title, 26)
+        .unwrap();
+    assert_eq!(root.title, Some(manual.clone()));
+    assert_eq!(
+        session_repository
+            .find_session(&child.id)
+            .unwrap()
+            .unwrap()
+            .title,
+        Some(manual)
+    );
+    assert!(
+        !session_repository
+            .delete_versions(parent.id.as_ref(), &expected, 30)
+            .unwrap()
+    );
+    assert!(
+        session_repository
+            .pending_history_cleanup()
+            .unwrap()
+            .is_empty()
+    );
+    expected[0].1 = true;
+    assert!(
+        session_repository
+            .delete_versions(parent.id.as_ref(), &expected, 31)
+            .unwrap()
+    );
+    assert_eq!(
+        session_repository.pending_history_cleanup().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        session_repository.list_sessions().unwrap(),
+        vec![one.clone()]
+    );
+    session_repository.soft_delete_session(&one.id, 32).unwrap();
+    assert_eq!(branch("branch-2").branch_number, Some(2));
 }

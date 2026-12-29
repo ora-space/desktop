@@ -145,6 +145,8 @@ fn startup_removes_interrupted_branch_artifacts_and_keeps_committed_snapshots() 
         let sessions = SqliteSessionRepository::new(pool);
         let committed_branch =
             plain_session(COMMITTED_BRANCH, &fixture.workspace_id).with_lineage(SessionLineage {
+                fork_turn: None,
+                title_turn: None,
                 root_session_id: COMMITTED_BRANCH.to_string(),
                 parent_session_id: "parent-session".to_string(),
                 fork_from_seq: 4,

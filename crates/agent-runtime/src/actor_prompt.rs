@@ -225,6 +225,21 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         {
             Ok(pending) => {
                 self.prompt_accepted = true;
+                if self.session.lineage.is_some() && self.session.edit_accepted != Some(true) {
+                    let title = crate::branch::visible_title(recorded);
+                    match self
+                        .repository
+                        .accept_version(&self.session, title.as_ref())
+                    {
+                        Ok(stored) => {
+                            self.session = stored;
+                            self.events.session_title_updated(&self.session.id);
+                        }
+                        Err(error) => {
+                            ora_warn!(session_id=%self.session.id,error=%error,"failed to persist version acceptance")
+                        }
+                    }
+                }
                 let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
                     turn_id: turn_id.clone(),
                     user_message_seq,

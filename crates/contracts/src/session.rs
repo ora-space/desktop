@@ -164,6 +164,24 @@ pub enum SessionMcpSelection {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "session.ts")]
 pub struct Session {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fork_turn: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub edited_from_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub branch_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub edit_accepted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub manual_title: Option<String>,
     pub id: String,
     pub workspace_id: String,
     /// The persisted display title, or `null` until the first acquisition succeeds.
@@ -693,6 +711,10 @@ pub struct ResumeSessionHistoryResponse {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "session.ts")]
 pub struct DeleteSessionRequest {
+    /// Membership and acceptance at confirmation time. Absent for parent cascades.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expected_versions: Option<Vec<(String, bool)>>,
     pub session_id: String,
 }
 

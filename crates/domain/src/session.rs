@@ -349,6 +349,12 @@ pub struct SessionSourceRange {
 /// Persistent lineage metadata for a branched conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionLineage {
+    /// Original turn position of the action, independent of record sequence gaps.
+    #[serde(default)]
+    pub fork_turn: Option<u32>,
+    /// Position of the question retained as automatic title.
+    #[serde(default)]
+    pub title_turn: Option<u32>,
     /// Top-level ancestor session of the branch tree.
     pub root_session_id: String,
     /// Immediate source session (or the original producer for prefix edits).
@@ -388,6 +394,16 @@ impl SessionLineage {
 /// identifier, and its history file all continue unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default)]
+    pub entry_id: Option<String>,
+    #[serde(default)]
+    pub edited_from_id: Option<String>,
+    #[serde(default)]
+    pub branch_number: Option<u32>,
+    #[serde(default)]
+    pub edit_accepted: Option<bool>,
+    #[serde(default)]
+    pub manual_title: Option<String>,
     pub id: crate::SessionId,
     pub workspace_id: WorkspaceId,
     pub agent_ref: AgentRef,
@@ -428,6 +444,11 @@ impl Session {
             mcp_selection,
             host_capabilities: SessionHostCapabilities::None,
             lineage: None,
+            entry_id: None,
+            edited_from_id: None,
+            branch_number: None,
+            edit_accepted: None,
+            manual_title: None,
             audit_fields,
         }
     }
