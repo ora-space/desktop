@@ -2327,6 +2327,26 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
     });
   }
 
+  /**
+   * The agent reported completion and its signal waits for the user: the turn itself ended
+   * normally, so no copy may call it a user stop or an abnormal end.
+   */
+  function agentReportedCompletion() {
+    return blockedCompletion("agent_confirmation_pending", false, {
+      turnOrigin: "human",
+      stopCause: null,
+      parkKind: "awaiting_user",
+      completionPolicy: "agent",
+      agentSignal: {
+        signalId: "sig-1",
+        requestedAt: 10,
+        turnKey: { userSeq: 1, endedSeq: 2 },
+      },
+      requiresAgentConfirmation: true,
+      awaitsAgentSignal: false,
+    });
+  }
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -2614,8 +2634,9 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
     expect(
       within(dialog).getByTestId("force-confirmed-checklist-consequence"),
     ).toHaveTextContent(
-      "仍然完成将跳过对当前已确认清单的现场检查，并在运行记录中留下强制完成审计；这不会改变清单的确认状态。",
+      "仍然完成时仍会现场检查当前已确认的清单；若强制完成覆盖了阻断项，运行记录会记下实际覆盖的原因。清单的确认状态保持不变。",
     );
+    expect(dialog).not.toHaveTextContent("跳过");
     expect(
       within(dialog).queryByTestId("force-checklist-consequence"),
     ).toBeNull();
@@ -2823,6 +2844,117 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
         digest: "sha256:current",
       }),
     );
+  });
+
+  it("asks the agent to declare the checklist when continuing a normally ended turn", async () => {
+    const { client } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      agentReportedCompletion(),
+      undefined,
+      undefined,
+      { enabled: true },
+    );
+    const promptSpy = vi.spyOn(client.session, "prompt");
+
+    expect(screen.getByTestId("node-step-bar")).toHaveTextContent(
+      "尚未声明交付物清单",
+    );
+    await userEvent.click(screen.getByTestId("continue-current-step"));
+
+    await waitFor(() => expect(promptSpy).toHaveBeenCalledTimes(1));
+    const request = promptSpy.mock.calls[0]![0];
+    const text = request.prompt
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("\n");
+    expect(text).toContain("上一轮已正常结束");
+    expect(text).toContain("声明本步骤的交付物清单");
+    expect(text).not.toContain("我主动停止");
+    expect(text).not.toContain("没有正常结束");
+  });
+
+  it("carries the refused checklist items when continuing after a rejected completion", async () => {
+    const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
+    const { client, handlers } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      agentReportedCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: confirmedChecklist() },
+    );
+    handlers.completeWorkflowNode = async () => {
+      throw new RemoteContractError(
+        {
+          code: "workflow_node_incomplete",
+          params: {
+            nodeId,
+            blockers: [
+              {
+                kind: "checklist_item_missing",
+                params: { path: "reports/final.md" },
+              },
+            ],
+          },
+          requestId: "550e8400-e29b-41d4-a716-446655440045",
+        },
+        null,
+      );
+    };
+    const promptSpy = vi.spyOn(client.session, "prompt");
+
+    await userEvent.click(screen.getByTestId("confirm-agent-completion"));
+    await waitFor(() =>
+      expect(screen.getByTestId("node-step-bar")).toHaveTextContent(
+        "清单项未通过完成检查",
+      ),
+    );
+    await userEvent.click(screen.getByTestId("continue-current-step"));
+
+    await waitFor(() => expect(promptSpy).toHaveBeenCalledTimes(1));
+    const request = promptSpy.mock.calls[0]![0];
+    const text = request.prompt
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("\n");
+    expect(text).toContain("上一次完成被拒绝");
+    expect(text).toContain("运行时交付物清单：缺少 reports/final.md");
+    expect(text).not.toContain("我主动停止");
+    expect(text).not.toContain("没有正常结束");
+    errorToast.mockRestore();
+  });
+
+  it("describes only the checklist consequence when forcing a normally ended turn", async () => {
+    renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      agentReportedCompletion(),
+      undefined,
+      undefined,
+      { enabled: true, state: unconfirmedChecklist() },
+    );
+
+    await userEvent.click(screen.getByTestId("force-complete-node"));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(
+      "本轮已正常结束，智能体也已上报完成；当前只有清单检查阻止完成。",
+    );
+    expect(
+      within(dialog).getByTestId("force-checklist-consequence"),
+    ).toHaveTextContent("运行时交付物清单：当前修订尚未确认");
+    expect(dialog).not.toHaveTextContent("主动停止");
+    expect(dialog).not.toHaveTextContent("没有正常结束");
   });
 
   it("explains the overridden checklist blockers in the force dialog", async () => {

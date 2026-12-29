@@ -187,11 +187,14 @@ export function RunNodeSessionChat({
     ? completion.parkKind
     : undefined;
   // A user stop stays "awaiting input": the user chose to stop, so it is not a system failure.
+  // The backend parks an accepted-but-unconfirmed agent signal as `awaiting_user` too; that turn
+  // ended normally, so it must not read as the user's stop.
   const completionUserStopped =
     hasCompletionSnapshot &&
     !completionProvisional &&
     !completionNeedsConfirmation &&
     !completionAwaitingAgentSignal &&
+    !completionAgentConfirmation &&
     completionParkKind === "awaiting_user";
   // Timeout, truncation, refusal, unknown end, session crash, or an output-contract failure.
   const completionAbnormal =
@@ -439,23 +442,63 @@ export function RunNodeSessionChat({
       .catch(() => {});
   };
 
+  /**
+   * Scoped instruction for a checklist-enabled step whose turn ended normally.
+   *
+   * Neither the user-stop nor the "did not end normally" copy describes it: the agent finished
+   * the turn, and only the checklist gate (no declaration, a corrupt one, or a refused live check)
+   * keeps the step open. The rejected case names the refusal so the agent can fix those paths.
+   */
+  const checklistContinuePrompt = (): string | undefined => {
+    if (!checklistEnabled || completionAbnormal) {
+      return undefined;
+    }
+    if (checklistStatus === "missing" || checklistStatus === "invalid") {
+      return t("workflowRun.stepCard.continueChecklistMissingPrompt");
+    }
+    if (
+      checklistStatus === "confirmed" &&
+      checklistRejectionBlockers.length > 0
+    ) {
+      return t("workflowRun.stepCard.continueChecklistRejectedPrompt", {
+        reason: otherRejectionBlockers
+          .map((blocker) =>
+            t(completionBlockerReasonKey(blocker.kind), {
+              path:
+                typeof blocker.params?.path === "string"
+                  ? blocker.params.path
+                  : "",
+            }),
+          )
+          .join(t("workflowRun.stepCard.reasonSeparator")),
+      });
+    }
+    return undefined;
+  };
+
   /** Sends one human turn with a scoped instruction; the backend adds the step boundary. */
   const handleContinue = async (ready: boolean) => {
-    const prompt = ready
-      ? t("workflowRun.stepCard.continueReadyPrompt")
-      : completionNeedsConfirmation
-        ? t("workflowRun.stepCard.continueUnconfirmedPrompt")
-        : completionUserStopped
-          ? t("workflowRun.stepCard.continueUserStoppedPrompt")
-          : completionAbnormal
-            ? t("workflowRun.stepCard.continueAbnormalPrompt", {
-                reason: completionParkReasonTexts(completion, t).join(
-                  t("workflowRun.stepCard.reasonSeparator"),
-                ),
-              })
-            : t("workflowRun.stepCard.continuePrompt", {
-                reason: completionBlockerReasonText(completion, t),
-              });
+    const checklistPrompt = checklistContinuePrompt();
+    let prompt: string;
+    if (ready) {
+      prompt = t("workflowRun.stepCard.continueReadyPrompt");
+    } else if (completionNeedsConfirmation) {
+      prompt = t("workflowRun.stepCard.continueUnconfirmedPrompt");
+    } else if (checklistPrompt !== undefined) {
+      prompt = checklistPrompt;
+    } else if (completionUserStopped) {
+      prompt = t("workflowRun.stepCard.continueUserStoppedPrompt");
+    } else if (completionAbnormal) {
+      prompt = t("workflowRun.stepCard.continueAbnormalPrompt", {
+        reason: completionParkReasonTexts(completion, t).join(
+          t("workflowRun.stepCard.reasonSeparator"),
+        ),
+      });
+    } else {
+      prompt = t("workflowRun.stepCard.continuePrompt", {
+        reason: completionBlockerReasonText(completion, t),
+      });
+    }
     await handleSend(prompt);
   };
 
@@ -487,7 +530,9 @@ export function RunNodeSessionChat({
           onNodeCompleted?.(interaction.nodeId);
         },
         // A rejected completion is a user-visible outcome, not a refresh: a stale turn or a
-        // changed output must say so instead of silently leaving the card unchanged.
+        // changed output must say so instead of silently leaving the card unchanged. Any other
+        // result of this request replaces the previous refusal (ADR D9.2): the card must not keep
+        // explaining a rejection that a later completion request has already superseded.
         onError: (error) => {
           if (
             error instanceof RemoteContractError &&
@@ -1098,9 +1143,11 @@ export function RunNodeSessionChat({
                     )
                   : openingTurnUnconfirmed
                     ? t("workflowRun.stepCard.forceDescriptionUnconfirmed")
-                    : completionUserStopped
-                      ? t("workflowRun.stepCard.forceDescriptionUserStopped")
-                      : t("workflowRun.stepCard.forceDescription")}
+                    : completionAgentConfirmation
+                      ? t("workflowRun.stepCard.forceDescriptionAgentReported")
+                      : completionUserStopped
+                        ? t("workflowRun.stepCard.forceDescriptionUserStopped")
+                        : t("workflowRun.stepCard.forceDescription")}
                 {verdictForceLosesStructuredOutput && (
                   <span className="mt-2 block">
                     {t(

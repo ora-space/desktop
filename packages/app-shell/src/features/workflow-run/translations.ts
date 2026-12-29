@@ -549,8 +549,10 @@ export const workflowRunTranslations = {
       "本轮由你主动停止，当前产出可能不完整。完成后工作流会进入下一步，并记录这次强制完成。",
     "workflowRun.stepCard.forceDescriptionChecklist":
       "仍然完成将覆盖清单检查（{{reasons}}），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
+    "workflowRun.stepCard.forceDescriptionAgentReported":
+      "本轮已正常结束，智能体也已上报完成；当前只有清单检查阻止完成。",
     "workflowRun.stepCard.forceDescriptionChecklistConfirmed":
-      "仍然完成将跳过对当前已确认清单的现场检查，并在运行记录中留下强制完成审计；这不会改变清单的确认状态。",
+      "仍然完成时仍会现场检查当前已确认的清单；若强制完成覆盖了阻断项，运行记录会记下实际覆盖的原因。清单的确认状态保持不变。",
     "workflowRun.stepCard.forceConfirm": "仍然完成",
     "workflowRun.stepCard.pausedBadge": "已暂停",
     "workflowRun.stepCard.waitingBadge": "等待参与",
@@ -616,6 +618,10 @@ export const workflowRunTranslations = {
       "请继续当前步骤。{{reason}}\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
     "workflowRun.stepCard.continueUserStoppedPrompt":
       "请继续当前步骤。上一轮是我主动停止的，不是系统故障——你已停止本轮。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueChecklistMissingPrompt":
+      "请继续当前步骤。上一轮已正常结束，但本步骤启用了运行时交付物清单，你还没有通过宿主工具声明清单，或已保存的清单无法解析。请先用宿主的清单声明工具声明本步骤的交付物清单，再继续完成本步骤。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueChecklistRejectedPrompt":
+      "请继续当前步骤。上一次完成被拒绝：{{reason}}\n请按上述原因补齐或修改交付物后继续；只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
     "workflowRun.stepCard.continueReadyPrompt":
       "请继续对话，暂时不要结束当前步骤。我需要补充信息后，再在工作流界面完成这一步。",
     "workflowRun.stepCard.continueUnconfirmedPrompt":
@@ -1544,8 +1550,10 @@ export const workflowRunTranslations = {
       "You stopped this turn, so its output may be incomplete. Completing it advances the workflow and records the forced completion.",
     "workflowRun.stepCard.forceDescriptionChecklist":
       "Completing anyway overrides the checklist checks ({{reasons}}) and records a forced audit in the run history; it does not mark the checklist as confirmed.",
+    "workflowRun.stepCard.forceDescriptionAgentReported":
+      "The turn ended normally and the agent reported completion; only the checklist check currently blocks completion.",
     "workflowRun.stepCard.forceDescriptionChecklistConfirmed":
-      "Completing anyway skips the live check of the currently confirmed checklist and records a forced-completion audit in the run history; it does not change the checklist's confirmation status.",
+      "Completing anyway still runs the live check of the currently confirmed checklist; if the forced completion overrides a blocker, the run history records the reasons actually overridden. The checklist's confirmation status stays unchanged.",
     "workflowRun.stepCard.forceConfirm": "Complete anyway",
     "workflowRun.stepCard.pausedBadge": "Paused",
     "workflowRun.stepCard.waitingBadge": "Awaiting input",
@@ -1619,6 +1627,10 @@ export const workflowRunTranslations = {
       "Please continue the current step. {{reason}}\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
     "workflowRun.stepCard.continueUserStoppedPrompt":
       "Please continue the current step. I stopped the previous turn myself; this was not a system failure — you stopped this turn.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueChecklistMissingPrompt":
+      "Please continue the current step. The previous turn ended normally, but this step requires a runtime deliverable checklist and you have not declared one through the host tool yet, or the saved checklist cannot be read. Declare this step's deliverables with the host's checklist tool first, then continue.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueChecklistRejectedPrompt":
+      "Please continue the current step. The last completion was rejected: {{reason}}\nFix the deliverables as described above and continue; only complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
     "workflowRun.stepCard.continueReadyPrompt":
       "Please continue the conversation for now and do not finish this step. I will confirm completion in the workflow view after adding what is needed.",
     "workflowRun.stepCard.continueUnconfirmedPrompt":
