@@ -55,7 +55,6 @@ import {
   useSettingsStore,
 } from "../../state/stores/settings-store";
 import { WorkspaceView } from "./workspace-view";
-import { restoreEditingMessage, type EditingDraft } from "./restore-edit";
 import { WorkspaceSidebar } from "./workspace-sidebar";
 import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
 import { directChatTitle } from "./workspace-view-utils";
@@ -2936,6 +2935,119 @@ describe("WorkspaceView", () => {
     await screen.findByText(/消息尚未确认送达|Delivery was not confirmed/);
   });
 
+  it.each([
+    { leave: false, risk: true },
+    { leave: true, risk: false },
+    { leave: true, risk: true },
+  ])(
+    "restores a failed edit with its error (leave: $leave, risk: $risk)",
+    async ({ leave, risk }) => {
+      const user = userEvent.setup();
+      const state = editFixture();
+      const root = state.sessions[0]!;
+      state.sessions = [root, { ...root, id: "s2", title: "Other" }];
+      let release!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const started = vi.fn();
+      const client = createTestClient({
+        ...createFixtureHandlers(state),
+        checkSessionBranchRisk: async () => ({
+          workspaceStatus: "clean",
+          requiresConfirmation: risk,
+          hasToolsAfterFork: risk,
+        }),
+        branchSession: async () => ({
+          session: {
+            ...root,
+            id: "new-edit",
+            entryId: root.id,
+            editedFromId: root.id,
+            forkKind: "edit" as const,
+            editAccepted: false,
+          },
+          availableCommands: [],
+          configOptions: [],
+          inheritedModel: null,
+          warnings: [],
+        }),
+        discardUnacceptedBranch: async () => ({ discarded: true }),
+        loadSession: async function* ({ sessionId }) {
+          if (sessionId === "new-edit") {
+            started();
+            await waiting;
+          }
+          yield {
+            type: "session_update" as const,
+            update: {
+              sessionUpdate: "user_message_chunk" as const,
+              content: { type: "text" as const, text: "hello" },
+            },
+            seq: 1,
+          };
+          yield {
+            type: "turn_ended" as const,
+            stopReason: "end_turn" as const,
+            seq: 2,
+          };
+          yield { type: "completed" as const };
+        },
+      });
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        createChatStore(client.session),
+      );
+      const { selectSession } = useWorkspaceSelectionStore.getState();
+      selectSession(root.id, "t1", "p1");
+      const { container } = render(
+        <Wrapper>
+          <AppI18nProvider>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <TooltipProvider>
+                <WorkspaceView userName="Eric" />
+              </TooltipProvider>
+            </PlatformProvider>
+          </AppI18nProvider>
+        </Wrapper>,
+      );
+      await user.click(
+        await screen.findByRole("button", {
+          name: /编辑并重发|Edit and resend/,
+        }),
+      );
+      const editor = () =>
+        within(container.querySelector<HTMLElement>("[data-inline-edit]")!);
+      await user.type(editor().getByRole("textbox"), " modified");
+      await user.click(editor().getByRole("button", { name: /重发|Resend/ }));
+      if (risk)
+        await user.click(
+          await screen.findByRole("button", {
+            name: /^重新生成$|^Regenerate$/,
+          }),
+        );
+      await waitFor(() => expect(started).toHaveBeenCalled());
+      if (leave) act(() => selectSession("s2", "t1", "p1"));
+      release();
+      if (leave) {
+        await waitFor(() =>
+          expect(container.querySelector("[data-inline-edit]")).toBeNull(),
+        );
+        act(() => selectSession(root.id, "t1", "p1"));
+      }
+      expect(
+        await screen.findByText(/消息尚未确认送达|Delivery was not confirmed/),
+      ).toBeVisible();
+      await waitFor(() =>
+        expect(
+          editor().getByRole("button", { name: /重发|Resend/ }),
+        ).toBeEnabled(),
+      );
+      expect(editor().getByRole("textbox")).toHaveTextContent("hello modified");
+    },
+  );
+
   it("reloads history instead of selecting the next turn when editing a failed message without an anchor", async () => {
     const user = userEvent.setup();
     const state = editFixture();
@@ -3044,24 +3156,6 @@ describe("WorkspaceView", () => {
     expect(
       within(editor).getByRole("button", { name: /重发|Resend/ }),
     ).toBeInTheDocument();
-  });
-});
-
-describe("restoreEditingMessage", () => {
-  const draft = (sessionId: string): EditingDraft => ({
-    sessionId,
-    turnId: "turn",
-
-    submitting: false,
-  });
-
-  it("restores an edit after leaving and returning to its session", () => {
-    expect(restoreEditingMessage(null, draft("A"))).toEqual(draft("A"));
-  });
-
-  it("does not replace another session's active edit", () => {
-    const current = { ...draft("B"), submitting: true, error: null };
-    expect(restoreEditingMessage(current, draft("A"))).toBe(current);
   });
 });
 

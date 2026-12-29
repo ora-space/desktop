@@ -888,6 +888,15 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const executeBranchAction = async (action: PendingBranchAction) => {
     const ownerSessionId = action.session.id;
     let replacementId: string | undefined;
+    const submittedEdit = action.edit;
+    if (submittedEdit) {
+      setEditingMessage((current) =>
+        current?.sessionId === ownerSessionId &&
+        current.turnId === submittedEdit.turnId
+          ? { ...current, submitting: true, error: null }
+          : current,
+      );
+    }
     setBranchBusySessionId(ownerSessionId);
     try {
       const roleExpansion = action.edit
