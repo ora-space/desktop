@@ -56,17 +56,31 @@ test("captures more than 10,000 historical IDs followed by ordered live IDs, wit
   // Keep the overall chunk count while losing one chunk from the first message.
   unevenChunks.records.splice(firstLive + 1, 1, unevenChunks.records[firstLive + 2]);
   assert.throws(() => verifySessionCapture(plan, unevenChunks), /live chunk count for live-1/);
-  for (const [index, part, expected] of [
-    [0, "other", "history-1"], [firstLive, "second", "live-1"], [firstLive + 1, "other", "live-1"],
+  for (const [index, text, id] of [
+    [0, fixtureChunkText("history-1", "first") + "history-1:sec", "history-1"],
+    [firstLive, fixtureChunkText("live-1", "second"), "live-1"],
+    [firstLive + 1, "live-1:sec", "live-1"],
   ]) {
+    const { seq, recorded } = capture.records[index];
+    const { records: [corruptRecord] } = await captureSession(plan, async (_operation, _request, onData) => {
+      onData({
+        type: "session_update", seq, recordedAt: recorded ? "2026-12-28T12:00:00Z" : undefined,
+        update: { sessionUpdate: "agent_message_chunk", messageId: id, content: { type: "text", text } },
+      });
+      return { ended: true, close: async () => {} };
+    }, fixtureChunkText);
     const corrupt = { ...capture, records: [...capture.records] };
-    corrupt.records[index] = { ...corrupt.records[index], part };
+    corrupt.records[index] = corruptRecord;
     assert.throws(() => verifySessionCapture(plan, corrupt),
-      new RegExp(`unexpected fixture content for ${expected}`));
+      new RegExp(`unexpected fixture content for ${id}`));
   }
   const missingTerminal = { ...capture,
     records: capture.records.filter((record, index) => index !== capture.records.length - 2) };
   assert.throws(() => verifySessionCapture(plan, missingTerminal), /terminal after the last message/);
+  const replayedTerminal = { ...capture, records: [...capture.records] };
+  const terminalIndex = replayedTerminal.records.length - 2;
+  replayedTerminal.records[terminalIndex] = { ...replayedTerminal.records[terminalIndex], seq: 10_241 };
+  assert.throws(() => verifySessionCapture(plan, replayedTerminal), /expected a live turn terminal/);
   assert.throws(() => verifySessionCapture(plan, { ...capture, records: capture.records.slice(0, -1) }));
 });
 
