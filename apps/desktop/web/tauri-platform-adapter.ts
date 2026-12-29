@@ -112,6 +112,14 @@ function createTauriLocationActions(): LocationActionsCapability {
       invoke<{ path: string }>("resolve_workspace_cwd", {
         request: { workspaceId },
       }).then((response) => response.path),
+    ...(detectWindowManagerOs() === "windows"
+      ? {
+          openDocument: (path: string) =>
+            invoke<void>("open_location", {
+              request: { target: "document", path },
+            }),
+        }
+      : {}),
     open: (target: LocationTarget, path: string) =>
       invoke("open_location", { request: { target, path } }),
   };

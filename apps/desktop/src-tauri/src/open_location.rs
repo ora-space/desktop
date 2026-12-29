@@ -11,6 +11,7 @@ use tracing::Instrument;
 #[serde(rename_all = "lowercase")]
 pub enum LocationTarget {
     Explorer,
+    Document,
     Terminal,
     VsCode,
 }
@@ -107,7 +108,7 @@ fn open_location_error(
         ora_backend::ErrorClassification::HostUnavailable,
         PublicError::OpenLocationFailed(OpenLocationFailedParams {
             target: match target {
-                LocationTarget::Explorer => OpenLocationTarget::Explorer,
+                LocationTarget::Explorer | LocationTarget::Document => OpenLocationTarget::Explorer,
                 LocationTarget::Terminal => OpenLocationTarget::Terminal,
                 LocationTarget::VsCode => OpenLocationTarget::Vscode,
             },
@@ -131,6 +132,9 @@ fn open_location_blocking(target: LocationTarget, path: &str) -> Result<(), Back
     match target {
         // explorer.exe returns a non-zero exit code even on success, so a clean spawn is the only
         // signal worth trusting here.
+        LocationTarget::Document => {
+            open_document(path).map_err(|source| open_location_error(target, source))
+        }
         LocationTarget::Explorer => {
             spawn_windows_explorer(path).map_err(|source| open_location_error(target, source))
         }
@@ -276,5 +280,126 @@ mod tests {
             }
             other => panic!("expected reveal, got {other:?}"),
         }
+    }
+}
+
+/// Only local drive paths are eligible. Reject UNC, device paths, ADS and
+/// ambiguous Win32 names before any filesystem lookup.
+#[cfg(any(test, windows))]
+fn local_document_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || &bytes[1..3] != b":\\" {
+        return false;
+    }
+    let tail = path[3..].trim_end_matches('\\');
+    tail.is_empty()
+        || tail.split('\\').all(|part| {
+            !part.is_empty()
+                && !part.ends_with([' ', '.'])
+                && !part
+                    .chars()
+                    .any(|c| c.is_control() || "<>:\"|?*/".contains(c))
+        })
+}
+
+#[cfg(any(test, windows))]
+fn is_viewable_document(path: &str) -> bool {
+    let Some((_, extension)) = path.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "txt"
+            | "md"
+            | "log"
+            | "json"
+            | "pdf"
+            | "csv"
+            | "docx"
+            | "xlsx"
+            | "pptx"
+            | "doc"
+            | "xls"
+            | "ppt"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "bmp"
+            | "webp"
+            | "tif"
+            | "tiff"
+            | "html"
+            | "htm"
+    )
+}
+
+#[cfg(windows)]
+fn open_document(path: &str) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use std::os::windows::fs::MetadataExt;
+    let refused = || Error::new(ErrorKind::InvalidInput, "expected a local document");
+    if !local_document_path(path) {
+        return Err(refused());
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    let root: Vec<u16> = path[..3].encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the drive root is a live, NUL-terminated UTF-16 buffer.
+    if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6) {
+        return Err(refused());
+    }
+    let file = Path::new(path);
+    for ancestor in file.ancestors().skip(1) {
+        if ancestor.symlink_metadata()?.file_attributes() & 0x400 != 0 {
+            return Err(refused());
+        }
+    }
+    let meta = file.symlink_metadata()?;
+    if meta.file_attributes() & 0x400 != 0 {
+        return Err(refused());
+    }
+    if meta.is_dir() || (meta.is_file() && is_viewable_document(path)) {
+        crate::open_external::open_registered_target(path)
+    } else {
+        spawn_windows_explorer(path)
+    }
+}
+
+#[cfg(test)]
+mod document_tests {
+    use super::{is_viewable_document, local_document_path};
+    #[test]
+    fn rejects_network_and_nonlocal_paths_before_lookup() {
+        for path in [
+            r"\\host\share\a.pdf",
+            r"\\?\C:\a.pdf",
+            r"C:\..\a.md",
+            r"C:\a.exe:b.txt",
+            "C:abc",
+            "a.md",
+            "C:\\a\0.pdf",
+        ] {
+            assert!(!local_document_path(path));
+        }
+        assert!(local_document_path(r"C:\My Files\报告.pdf"));
+    }
+    #[test]
+    fn scripts_shortcuts_and_unknown_types_are_reveal_only() {
+        for path in [
+            "file.exe",
+            "a.pdf.lnk",
+            "a.cmd",
+            "a.ps1",
+            "a.url",
+            "a.js",
+            "file",
+            "a.unknown",
+        ] {
+            assert!(!is_viewable_document(path));
+        }
+        assert!(is_viewable_document("report.PDF"));
     }
 }
