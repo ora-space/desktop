@@ -154,6 +154,8 @@ impl SessionStore for MemorySessionStore {
 pub struct NoSessionMcp {
     selection: SessionMcpSelection,
     #[cfg(test)]
+    on_demand: bool,
+    #[cfg(test)]
     revisions: Option<(
         tokio::sync::watch::Receiver<u64>,
         tokio::sync::watch::Sender<u64>,
@@ -165,6 +167,8 @@ impl Default for NoSessionMcp {
         Self {
             selection: SessionMcpSelection::Automatic,
             #[cfg(test)]
+            on_demand: false,
+            #[cfg(test)]
             revisions: None,
         }
     }
@@ -172,6 +176,12 @@ impl Default for NoSessionMcp {
 
 #[cfg(test)]
 impl NoSessionMcp {
+    /// Track the Desktop attachment policy with a revision-specific wire server.
+    pub(crate) fn on_demand(mut self) -> Self {
+        self.on_demand = true;
+        self
+    }
+
     /// Exercise identity-preserving refresh with independently observable
     /// Desired and Active generations, keeping the effective server set empty.
     pub(crate) fn tracked() -> (
@@ -195,7 +205,7 @@ impl NoSessionMcp {
 impl SessionSetup for NoSessionMcp {
     #[cfg(test)]
     fn preserve_provider_identity(&self) -> bool {
-        self.revisions.is_some()
+        self.revisions.is_some() && !self.on_demand
     }
 
     #[cfg(test)]
@@ -210,6 +220,8 @@ impl SessionSetup for NoSessionMcp {
             selection,
             #[cfg(test)]
             revisions: self.revisions.clone(),
+            #[cfg(test)]
+            on_demand: self.on_demand,
         }
     }
 
@@ -220,10 +232,20 @@ impl SessionSetup for NoSessionMcp {
     fn desired_mcp_revision(&self) -> Result<SessionMcpRevision, RuntimeError> {
         #[cfg(test)]
         if let Some((desired, _)) = &self.revisions {
-            return Ok(SessionMcpRevision::for_generation(
-                *desired.borrow(),
-                Vec::new(),
-            ));
+            let generation = *desired.borrow();
+            let mut members = Vec::new();
+            if self.on_demand && generation != 0 {
+                use crate::session_setup::{SessionMcpMemberRevision, SessionMcpTransportKind};
+                members.push(SessionMcpMemberRevision {
+                    plugin_id: PluginId::parse("official/tracked").unwrap(),
+                    package_version: semver::Version::new(
+                        /*major*/ 1, /*minor*/ 0, /*patch*/ 0,
+                    ),
+                    configuration_revision: generation,
+                    transport: SessionMcpTransportKind::Stdio,
+                });
+            }
+            return Ok(SessionMcpRevision::for_generation(generation, members));
         }
         Ok(SessionMcpRevision::default())
     }
@@ -233,6 +255,22 @@ impl SessionSetup for NoSessionMcp {
         _cwd: &Path,
         _capabilities: AgentSessionMcpCapabilities,
     ) -> Result<SessionMcpSnapshot, RuntimeError> {
+        #[cfg(test)]
+        if self.on_demand {
+            use agent_client_protocol_schema::v1::{McpServer, McpServerStdio};
+            let revision = self.desired_mcp_revision()?;
+            let servers = revision
+                .members()
+                .iter()
+                .map(|member| {
+                    McpServer::Stdio(McpServerStdio::new(
+                        member.plugin_id.canonical(),
+                        format!("server-{}", member.configuration_revision),
+                    ))
+                })
+                .collect();
+            return Ok(SessionMcpSnapshot::new(servers, revision, Vec::new()));
+        }
         Ok(SessionMcpSnapshot::new(
             Vec::new(),
             self.desired_mcp_revision()?,
