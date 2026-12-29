@@ -46,6 +46,7 @@ import {
   usePendingAgentStore,
 } from "../../state/stores/pending-agent-store";
 import { useAgentModelPreferenceStore } from "../../state/stores/agent-model-preference-store";
+import { restoreEditingMessage } from "./restore-edit";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { conversationKeyFor } from "../../state/stores/conversation-key";
 import { useComposerPluginSelectionStore } from "../../state/stores/composer-plugin-selection-store";
@@ -841,19 +842,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
 
   /** Restores the original edit box when the backend confirms the new branch was unaccepted. */
   const restoreEdit = (draft: EditingMessageState) => {
-    if (
-      useWorkspaceSelectionStore.getState().selection.sessionId !==
-      draft.sessionId
-    )
-      return;
-    setEditingMessage((current) =>
-      current &&
-      (current.sessionId !== draft.sessionId ||
-        current.turnId !== draft.turnId ||
-        !current.submitting)
-        ? current
-        : draft,
-    );
+    setEditingMessage((current) => restoreEditingMessage(current, draft));
   };
 
   const discardPreAcceptEdit = async (

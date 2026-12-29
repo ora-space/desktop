@@ -55,6 +55,7 @@ import {
   useSettingsStore,
 } from "../../state/stores/settings-store";
 import { WorkspaceView } from "./workspace-view";
+import { restoreEditingMessage, type EditingDraft } from "./restore-edit";
 import { WorkspaceSidebar } from "./workspace-sidebar";
 import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
 import { directChatTitle } from "./workspace-view-utils";
@@ -3043,6 +3044,24 @@ describe("WorkspaceView", () => {
     expect(
       within(editor).getByRole("button", { name: /重发|Resend/ }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("restoreEditingMessage", () => {
+  const draft = (sessionId: string): EditingDraft => ({
+    sessionId,
+    turnId: "turn",
+
+    submitting: false,
+  });
+
+  it("restores an edit after leaving and returning to its session", () => {
+    expect(restoreEditingMessage(null, draft("A"))).toEqual(draft("A"));
+  });
+
+  it("does not replace another session's active edit", () => {
+    const current = { ...draft("B"), submitting: true, error: null };
+    expect(restoreEditingMessage(current, draft("A"))).toBe(current);
   });
 });
 
