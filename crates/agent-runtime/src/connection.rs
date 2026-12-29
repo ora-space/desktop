@@ -1,3 +1,4 @@
+mod handoff;
 mod retirement;
 mod startup;
 
@@ -684,6 +685,7 @@ async fn run_process_generation<A: AgentAttach>(
     routes: &RouteRegistry,
     shutdown: &mut mpsc::UnboundedReceiver<()>,
 ) -> bool {
+    let mut handoff = handoff::TurnHandoff::default();
     let mut subagent_updates = super::subagent_update::SubagentUpdateTranslator::default();
     loop {
         tokio::select! {
@@ -718,12 +720,14 @@ async fn run_process_generation<A: AgentAttach>(
                         return false;
                     }
                 };
+                let session_id = update.session_id.clone();
                 let event = SessionEvent::update(update);
                 let turn = super::events::is_turn_traffic(&event);
                 // A ready burst can keep the router and actor running ahead of the owner.
                 // Hand off after admitted turn updates only, never wait on a slow session
                 // or split a config response from an already queued options notification.
-                if routes.route_read_event(event, order).is_ok() && turn && !process.inbound.is_empty() {
+                if routes.route_read_event(event, order).is_ok() && turn
+                    && handoff.due(session_id) && !process.inbound.is_empty() {
                     tokio::task::yield_now().await;
                 }
             }
