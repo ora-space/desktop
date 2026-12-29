@@ -82,6 +82,8 @@ export const workspaceTranslations = {
       "该任务的会话记录、Git 工作树及其 ora/* 分支将被删除。未提交的修改和仅存在于该分支的提交将永久丢失，此操作无法撤销。",
     "delete.directTaskDescription":
       "仅删除该会话记录；项目目录本身不受影响，此操作无法撤销。",
+    "delete.entryDescription":
+      "将永久删除此入口的 {{total}} 个版本（含原版）及 {{pending}} 个未完成的编辑。独立分支会保留。",
     "delete.sessionDescription": "该 Agent 会话将被永久删除，此操作无法撤销。",
     "delete.workflowRunDescription":
       "将删除此次工作流运行、节点记录及其节点创建的会话；共享工作区以及项目中的其他会话和运行不受影响。",
@@ -260,6 +262,8 @@ export const workspaceTranslations = {
       "This task's session history, Git worktree, and its ora/* branch will be deleted. Uncommitted changes and commits that exist only on that branch will be permanently lost. This cannot be undone.",
     "delete.directTaskDescription":
       "Only this session's history is deleted; the project directory itself is untouched. This cannot be undone.",
+    "delete.entryDescription":
+      "Permanently delete {{total}} versions (including the original) and {{pending}} unfinished edits. Independent branches will be kept.",
     "delete.sessionDescription":
       "This agent session will be permanently deleted. This cannot be undone.",
     "delete.workflowRunDescription":

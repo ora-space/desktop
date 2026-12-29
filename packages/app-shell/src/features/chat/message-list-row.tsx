@@ -1,3 +1,4 @@
+import { VersionSwitcher } from "./version-switcher";
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { IconGitBranch, IconWifi } from "@tabler/icons-react";
 import { Button } from "@ora/ui";
@@ -133,6 +134,12 @@ export const MessageListRowView = memo(function MessageListRowView({
                     : undefined
                 }
                 editDisabled={actionsDisabled}
+              />
+            )}
+            {!editing && (
+              <VersionSwitcher
+                turn={row.turnIndex + 1}
+                seq={turn.userMessageSeq}
               />
             )}
           </div>

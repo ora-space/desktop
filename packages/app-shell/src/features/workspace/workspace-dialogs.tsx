@@ -134,7 +134,10 @@ function DeleteEntityDialog({
         await deleteTask.mutateAsync({ taskId: target.id });
       }
       if (target.kind === "session")
-        await deleteSession.mutateAsync({ sessionId: target.id });
+        await deleteSession.mutateAsync({
+          sessionId: target.id,
+          expectedVersions: target.versions,
+        });
       if (target.kind === "workflowRun") {
         await deleteWorkflowRun.mutateAsync({
           runId: target.id,
@@ -164,7 +167,14 @@ function DeleteEntityDialog({
             {t("delete.title", { name: target?.name ?? "" })}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {target ? t(`delete.${target.kind}Description`) : ""}
+            {target?.kind === "session" && target.versions
+              ? t("delete.entryDescription", {
+                  total: target.versions.length - (target.pending ?? 0),
+                  pending: target.pending ?? 0,
+                })
+              : target
+                ? t(`delete.${target.kind}Description`)
+                : ""}
           </AlertDialogDescription>
           {deleteError && (
             <p

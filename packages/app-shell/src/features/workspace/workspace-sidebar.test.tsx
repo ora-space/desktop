@@ -1575,7 +1575,55 @@ describe("WorkspaceSidebar", () => {
       kind: "session",
       id: SESSION.id,
       name: "新建会话",
+      pending: 0,
+      versions: [[SESSION.id, false]],
     });
+  });
+
+  it("shows a single active edit row and numbers only explicit branches", async () => {
+    const state = workspaceWithOneSession();
+    const original = { ...SESSION, title: "Original question" };
+    state.sessions = [
+      original,
+      {
+        ...original,
+        id: "edit",
+        forkKind: "edit",
+        entryId: original.id,
+        editedFromId: original.id,
+        parentSessionId: original.id,
+        editAccepted: true,
+        title: "New question",
+      },
+      {
+        ...original,
+        id: "pending",
+        forkKind: "edit",
+        entryId: original.id,
+        editedFromId: original.id,
+        parentSessionId: original.id,
+        editAccepted: false,
+        title: "Pending question",
+      },
+      {
+        ...original,
+        id: "branch",
+        rootSessionId: original.id,
+        parentSessionId: original.id,
+        forkKind: "after_turn",
+        branchNumber: 1,
+        title: "Another path",
+      },
+    ];
+    renderSidebar(state);
+    expect(await screen.findByText("Original question")).toBeInTheDocument();
+    expect(screen.queryByText("New question")).toBeNull();
+    expect(screen.queryByText("Pending question")).toBeNull();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(
+      await screen.findByRole("button", { name: /分支|Branches/i }),
+    );
+    expect(await screen.findByText("01 · Another path")).toBeInTheDocument();
   });
 
   it("opens run dialog state when a workflow template is chosen", async () => {
