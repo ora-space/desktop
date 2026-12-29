@@ -362,20 +362,25 @@ function renderSettings(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  const result = render(
+  const tree = (active: boolean) => (
     <QueryClientProvider client={queryClient}>
       <ContractsClientContext.Provider value={client}>
         <PlatformProvider adapter={platform}>
           <AppI18nProvider>
             <PluginOperationEventBridge />
-            <PluginsSettings />
+            <PluginsSettings active={active} />
             {extra}
           </AppI18nProvider>
         </PlatformProvider>
       </ContractsClientContext.Provider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { ...result, queryClient };
+  const result = render(tree(true));
+  return {
+    ...result,
+    queryClient,
+    setActive: (active: boolean) => result.rerender(tree(active)),
+  };
 }
 
 /** Opens the header management menu and picks "Manage plugins" from the marketplace. */
@@ -628,6 +633,178 @@ function clientWithPluginConfiguration(unavailable = false) {
   return { state, client: createTestClient(createFixtureHandlers(state)) };
 }
 
+it("distinguishes failed marketplace and directory reads from empty lists", async () => {
+  const user = userEvent.setup();
+  const { handlers } = clientWithWeather();
+  const unavailable = async () => {
+    throw new Error("offline");
+  };
+  renderSettings(
+    createTestClient({
+      ...handlers,
+      listAvailablePlugins: unavailable,
+      listInstalledPlugins: unavailable,
+    }),
+  );
+  expect(await screen.findByText("无法加载插件市场。")).toBeVisible();
+  expect(screen.queryByText("没有匹配的插件。")).toBeNull();
+  await openManagePlugins(user);
+  expect(await screen.findByText("无法获取安装状态")).toBeVisible();
+  expect(screen.queryByText("尚未安装任何插件。")).toBeNull();
+});
+
+it("reports scan failure even if the cached directory still loads", async () => {
+  const user = userEvent.setup();
+  const { handlers } = clientWithWeather();
+  const failure = vi
+    .spyOn(toast, "error")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  let rejectScan!: () => void;
+  const scan = new Promise<never>((_, reject) => {
+    rejectScan = () => reject(new Error("scan failed"));
+  });
+  renderSettings(
+    createTestClient({
+      ...handlers,
+      scanPlugins: () => scan,
+    }),
+  );
+  await openManagePlugins(user);
+  await user.click(
+    await screen.findByRole("button", { name: "扫描已安装插件" }),
+  );
+  await user.click(screen.getByRole("button", { name: "插件" }));
+  rejectScan();
+  await waitFor(() =>
+    expect(failure.mock.calls[0]?.[0]).toBe("扫描已安装插件失败。"),
+  );
+});
+
+it("keeps the workflow report after leaving a detail page mid-install", async () => {
+  const user = userEvent.setup();
+  const { handlers, state } = clientWithWorkflowPackage();
+  state.installedWorkflows = [
+    {
+      state: "skipped_conflict",
+      pluginId: "official/weather",
+      sourceFile: "assets/workflows/1.0.0.json",
+      name: "发布流程",
+      knownConflict: false,
+    },
+  ];
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  renderSettings(
+    createTestClient({
+      ...handlers,
+      installPlugin: async (request, options) => {
+        await pending;
+        return handlers.installPlugin!(request, options);
+      },
+    }),
+  );
+  await user.click(await screen.findByText("Weather"));
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+  await user.click(screen.getByRole("button", { name: "插件" }));
+  expect(await screen.findByText("Weather plugin")).toBeVisible();
+  await act(async () => finish());
+  expect(await screen.findByRole("dialog")).toHaveTextContent("发布流程");
+});
+
+it("queues reports in completion order when two detail installs overlap", async () => {
+  const user = userEvent.setup();
+  const { handlers, state } = clientWithWorkflowPackage();
+  const weather = state.availablePlugins.find(
+    (plugin) => plugin.id === "official/weather",
+  )!;
+  state.availablePlugins.push({
+    ...weather,
+    id: "official/rain",
+    name: "rain",
+    title: "Rain",
+  });
+  const finish = new Map<string, () => void>();
+  const { setActive } = renderSettings(
+    createTestClient({
+      ...handlers,
+      installPlugin: async (request, options) => {
+        await new Promise<void>((resolve) =>
+          finish.set(request.pluginId, resolve),
+        );
+        const response = await handlers.installPlugin!(request, options);
+        return {
+          ...response,
+          workflows: [
+            {
+              state: "skipped_conflict" as const,
+              pluginId: request.pluginId,
+              sourceFile: "assets/workflows/1.0.0.json",
+              name:
+                request.pluginId === "official/rain" ? "降雨流程" : "天气流程",
+              knownConflict: false,
+            },
+          ],
+        };
+      },
+    }),
+  );
+  for (const title of ["Weather", "Rain"]) {
+    await user.click(await screen.findByText(title));
+    await user.click(await screen.findByRole("button", { name: "安装" }));
+    await user.click(screen.getByRole("button", { name: "插件" }));
+  }
+  await act(async () => finish.get("official/rain")!());
+  expect(await screen.findByRole("dialog")).toHaveTextContent("降雨流程");
+  await act(async () => finish.get("official/weather")!());
+  await waitFor(() =>
+    expect(
+      usePluginOperationStore.getState().activities["official/weather"]?.state,
+    ).toBe("install_completed"),
+  );
+  expect(screen.getByRole("dialog")).toHaveTextContent("降雨流程");
+  await user.click(within(screen.getByRole("dialog")).getByText("关闭"));
+  setActive(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  setActive(true);
+  expect(await screen.findByRole("dialog")).toHaveTextContent("天气流程");
+});
+
+it("locks the submitted data choice while uninstall is in progress", async () => {
+  const user = userEvent.setup();
+  const { handlers, state } = clientWithWeather();
+  state.installedPlugins.push(weatherInstalled());
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  renderSettings(
+    createTestClient({
+      ...handlers,
+      uninstallPlugin: async (request, options) => {
+        await pending;
+        return handlers.uninstallPlugin!(request, options);
+      },
+    }),
+  );
+  await user.click(await screen.findByText("Weather"));
+  await user.click(await screen.findByRole("button", { name: "卸载" }));
+  const dialog = within(await screen.findByRole("alertdialog"));
+  const checkbox = dialog.getByRole("checkbox");
+  await user.click(checkbox);
+  await user.click(dialog.getByRole("button", { name: "卸载" }));
+  try {
+    expect(checkbox).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("alertdialog")).toBeVisible();
+  } finally {
+    await act(async () => finish());
+    await screen.findByRole("button", { name: "安装" });
+  }
+});
+
 /** The browse grid is driven entirely by the backend registry index. */
 it("renders marketplace plugins from the registry index", async () => {
   const { client } = clientWithWeather();
@@ -829,7 +1006,12 @@ it("shows a fresh Pack installation immediately without creating an InstalledPlu
       name: /已安装集合包|Installed packs/,
     }),
   ).toBeInTheDocument();
+  expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
   expect(state.packInstallations).toHaveLength(1);
+  expect(
+    usePluginOperationStore.getState().activities[PACK_ID],
+  ).toBeUndefined();
   expect(state.installedPlugins.map((plugin) => plugin.id)).toEqual([
     CORE_MEMBER_ID,
   ]);
@@ -837,6 +1019,236 @@ it("shows a fresh Pack installation immediately without creating an InstalledPlu
     false,
   );
 });
+
+it("keeps independently upgraded members installed without asking for repair", async () => {
+  const { state, client } = clientWithPack();
+  seedInstalledPack(state, [
+    {
+      memberId: CORE_MEMBER_ID,
+      versionAtInstall: "1.0.0",
+      ownership: "managed_by_pack",
+      state: { state: "version_changed", currentVersion: "2.0.0" },
+    },
+  ]);
+  renderSettings(client);
+  expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+});
+
+it("allows repair of a pack with an empty journal", async () => {
+  const { state, client } = clientWithPack();
+  seedInstalledPack(state, []);
+  renderSettings(client);
+  await screen.findByRole("img", { name: "集合包成员需要检查" });
+  expect(screen.getByRole("button", { name: "重新安装集合包" })).toBeEnabled();
+});
+
+it("ignores a pack record from another source", async () => {
+  const { state, client } = clientWithPack();
+  seedInstalledPack(state, []);
+  state.packInstallations[0]!.sourceUrl = "https://github.com/example/other";
+  renderSettings(client);
+  expect(await screen.findByRole("button", { name: "安装" })).toBeEnabled();
+});
+
+it("retries the pack query after a journal failure without installing", async () => {
+  const { handlers } = clientWithPack();
+  const user = userEvent.setup();
+  const list = vi
+    .fn(handlers.listPackInstallations!)
+    .mockRejectedValueOnce(new Error("journal unavailable"));
+  renderSettings(
+    createTestClient({ ...handlers, listPackInstallations: list }),
+  );
+  await screen.findByText("无法加载已安装集合包。");
+  await user.click(await screen.findByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("button", { name: "安装" })).toBeEnabled();
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
+it("restores a recorded pack on reopening settings and offers reinstall from its detail page", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithPack();
+  state.pluginReadmes.set(PACK_ID, "# Python Extension Pack");
+  const view = renderSettings(client);
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+  await screen.findByRole("img", { name: "已安装" });
+  view.unmount();
+  renderSettings(client);
+  expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+  await user.click(screen.getByText("Python development tools"));
+  expect(await screen.findByText("已安装")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+  state.packMemberPlugins.get(PACK_ID)?.push(packMember(LINT_MEMBER_ID));
+  await user.click(screen.getByRole("button", { name: "重新安装集合包" }));
+  await waitFor(() =>
+    expect(state.packInstallations[0]?.members).toHaveLength(2),
+  );
+  await screen.findByRole("img", { name: "已安装" });
+});
+
+it("withholds install while the installed directory is loading or unavailable", async () => {
+  const { handlers } = clientWithWeather();
+  let fail!: () => void;
+  const pending = new Promise<never>((_, reject) => {
+    fail = () => reject(new Error("directory unavailable"));
+  });
+  renderSettings(
+    createTestClient({ ...handlers, listInstalledPlugins: () => pending }),
+  );
+  await screen.findByRole("img", { name: "正在检查安装状态" });
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+  fail();
+  await screen.findByRole("img", { name: "无法获取安装状态" });
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+});
+
+it("does not offer a fresh download when pack refresh fails after installation", async () => {
+  const user = userEvent.setup();
+  const { handlers, state } = clientWithPack();
+  const list = handlers.listPackInstallations!;
+  let calls = 0;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  renderSettings(
+    createTestClient({
+      ...handlers,
+      listPackInstallations: async (request, options) => {
+        if (state.packInstallations.length) {
+          if (++calls === 1) throw new Error("journal unavailable");
+          await pending;
+        }
+        return list(request, options);
+      },
+    }),
+  );
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+  await screen.findByRole("img", { name: "无法获取安装状态" });
+  expect(state.packInstallations).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+  const retry = screen.getByRole("button", { name: "重试" });
+  const before = calls;
+  await user.dblClick(retry);
+  expect(calls).toBe(before + 1);
+  await act(async () => release());
+  await screen.findByRole("img", { name: "已安装" });
+});
+
+it.each(["{Enter}", " "])(
+  "activates card install and reinstall with %s without opening details",
+  async (key) => {
+    const user = userEvent.setup();
+    const { state, client, handlers } = clientWithPack();
+    const requests = vi.spyOn(handlers, "installPlugin");
+    // The registry declares both members. Only the general member applies on this host.
+    state.availablePlugins.find(
+      (plugin) => plugin.id === PACK_ID,
+    )!.packMembers = ["ora-space.python-core", "ora-space.agent-only"];
+    renderSettings(client);
+    const install = await screen.findByRole("button", { name: "安装" });
+    install.focus();
+    await user.keyboard(key);
+    expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+    expect(screen.getByText("Python development tools")).toBeVisible();
+    const reinstall = screen.getByRole("button", { name: "重新安装集合包" });
+    reinstall.focus();
+    await user.keyboard(key);
+    await waitFor(() => expect(requests).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+    expect(screen.getByText("Python development tools")).toBeVisible();
+  },
+);
+
+it("retries the journal without a marketplace card when its source is disabled", async () => {
+  const { state, handlers } = clientWithPack();
+  seedInstalledPack(state, []);
+  state.availablePlugins = [];
+  const list = vi
+    .fn(handlers.listPackInstallations!)
+    .mockRejectedValueOnce(new Error("journal unavailable"));
+  renderSettings(
+    createTestClient({ ...handlers, listPackInstallations: list }),
+  );
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: "重试加载集合包" }));
+  expect(
+    await screen.findByRole("heading", { name: "已安装集合包" }),
+  ).toBeVisible();
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["card", false],
+  ["detail", false],
+  ["card", true],
+  ["detail", true],
+] as const)(
+  "tops up a pack from its %s using install and clears the update after refresh (market failure: %s)",
+  async (surface, failRefresh) => {
+    const user = userEvent.setup();
+    const { state, handlers } = clientWithPack();
+    seedInstalledPack(state, [
+      {
+        memberId: CORE_MEMBER_ID,
+        versionAtInstall: "1.0.0",
+        ownership: "managed_by_pack",
+        state: { state: "expected_and_present" },
+      },
+    ]);
+    state.installedPlugins = [packMember(CORE_MEMBER_ID)];
+    state.packMemberPlugins.set(PACK_ID, [
+      packMember(CORE_MEMBER_ID),
+      packMember(LINT_MEMBER_ID),
+    ]);
+    const install = vi.spyOn(handlers, "installPlugin");
+    const update = vi.spyOn(handlers, "updatePlugin");
+    const list = handlers.listAvailablePlugins!;
+    renderSettings(
+      createTestClient({
+        ...handlers,
+        listAvailablePlugins: async (request, options) => {
+          if (failRefresh && state.packInstallations[0].members.length > 1)
+            throw new Error("market unavailable");
+          const response = await list(request, options);
+          return {
+            ...response,
+            plugins: response.plugins.map((plugin) =>
+              plugin.id === PACK_ID
+                ? {
+                    ...plugin,
+                    packMembers: [
+                      "ora-space.python-core",
+                      "ora-space.python-lint",
+                    ],
+                    updateStatus:
+                      state.packInstallations[0].members.length === 1
+                        ? ("update_available" as const)
+                        : ("up_to_date" as const),
+                  }
+                : plugin,
+            ),
+          };
+        },
+      }),
+    );
+    expect(await screen.findByText("有更新")).toBeVisible();
+    if (surface === "detail")
+      await user.click(screen.getByText("Python development tools"));
+    const button = await screen.findByRole("button", { name: "更新" });
+    expect(button).toHaveAttribute("title", "补齐适用于本机的新成员");
+    await user.click(button);
+    expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+    expect(screen.queryByText("有更新")).toBeNull();
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(update).not.toHaveBeenCalled();
+    expect(state.installedPlugins.map((item) => item.id)).toEqual([
+      CORE_MEMBER_ID,
+      LINT_MEMBER_ID,
+    ]);
+  },
+);
 
 /** Reinstalling a Pack refreshes the projection after filling a newly declared member. */
 it("refreshes Pack installations after a reinstall fills a missing member", async () => {
@@ -848,7 +1260,11 @@ it("refreshes Pack installations after a reinstall fills a missing member", asyn
   await screen.findByRole("heading", { name: /已安装集合包|Installed packs/ });
 
   state.packMemberPlugins.get(PACK_ID)?.push(packMember(LINT_MEMBER_ID));
-  await user.click(install);
+  await user.click(
+    await screen.findByRole("button", {
+      name: /重新安装集合包|Reinstall pack/,
+    }),
+  );
 
   await waitFor(() =>
     expect(state.packInstallations[0]?.members).toHaveLength(2),
@@ -882,6 +1298,9 @@ it("shows separate reasons and recorded versions for undetermined Pack members",
   ]);
   renderSettings(client);
 
+  expect(
+    await screen.findByRole("img", { name: "集合包成员需要检查" }),
+  ).toBeVisible();
   expect(
     await screen.findByText(/(?:Files unreadable|文件不可读).*1\.4\.2/),
   ).toBeInTheDocument();
@@ -989,6 +1408,9 @@ it("reports a Pack member failure with an error toast", async () => {
   await waitFor(() => expect(errorToast).toHaveBeenCalled());
   expect(successToast).not.toHaveBeenCalled();
   expect(errorToast.mock.calls[0]?.[1]?.description).toMatch(CORE_MEMBER_ID);
+  expect(
+    usePluginOperationStore.getState().activities[PACK_ID],
+  ).toBeUndefined();
 });
 
 /** Rollback residuals remain an error and are named in the structured Pack feedback. */
@@ -1071,7 +1493,7 @@ it("disables Pack install and uninstall while a member is busy and restores them
   ]);
   renderSettings(client);
   const install = await screen.findByRole("button", {
-    name: /^(安装|Install)$/,
+    name: /重新安装集合包|Reinstall pack/,
   });
   const uninstall = await screen.findByRole("button", {
     name: /卸载集合包|Uninstall pack/,
@@ -1468,6 +1890,9 @@ it("preserves a pre-existing member when uninstalling a Pack", async () => {
     }),
   );
 
+  expect(within(dialog).getByRole("button", { name: "取消" })).toBeDisabled();
+  await user.keyboard("{Escape}");
+  expect(dialog).toBeVisible();
   expect(usePluginOperationStore.getState().activities[PACK_ID]).toMatchObject({
     state: "pending",
     kind: "uninstall",
@@ -1494,6 +1919,7 @@ it("preserves a pre-existing member when uninstalling a Pack", async () => {
       screen.queryByRole("heading", { name: /已安装集合包|Installed packs/ }),
     ).not.toBeInTheDocument(),
   );
+  expect(await screen.findByRole("button", { name: "安装" })).toBeEnabled();
 });
 
 /** Marketplace cards expose native byte progress while a package download is pending. */
