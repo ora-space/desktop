@@ -165,12 +165,15 @@ test("CDP cleanup failure preserves the first error and the native samples", asy
 });
 
 function fixtureRound({ renderedSession = targetNode.sessionId, initialStatus = "pending",
-  terminalStatus = "succeeded", detailOverrides = {} } = {}) {
+  terminalStatus = "succeeded", detailOverrides = {}, streamLoss = false } = {}) {
   const round = planRound(1);
   const native = { samples: [samples[0]], latest: () => native.samples.at(-1) };
   const trace = [];
   const started = new Set();
   let measuring = false;
+  let receive;
+  let packetIndex = 0;
+  const event = (data) => receive({ index: packetIndex++, message: { type: "data", data } });
   const transcript = {
     getAttribute: () => renderedSession,
     querySelectorAll: () => [{
@@ -181,7 +184,24 @@ function fixtureRound({ renderedSession = targetNode.sessionId, initialStatus = 
   const context = {
     Date: { now: () => 1150 },
     document: { querySelectorAll: () => started.size ? [transcript] : [] },
-    window: { __TAURI_INTERNALS__: { invoke: async (command, { request }) => {
+    crypto: { randomUUID: () => "test-stream" },
+    window: { __TAURI_INTERNALS__: {
+      transformCallback(callback) { receive = callback; return 17; },
+      unregisterCallback(id) { assert.equal(id, 17); trace.push("callback released"); },
+      async invoke(command, { request, operationName, onEvent }) {
+      if (command === "stream_contract") {
+        assert.equal(measuring, false);
+        assert.equal(operationName, "watchAppEvents");
+        assert.equal(onEvent, "__CHANNEL__:17");
+        trace.push("subscribe");
+        event({ type: "ready" });
+        return {};
+      }
+      if (command === "cancel_contract_stream") {
+        assert.equal(measuring, false);
+        trace.push("unsubscribe");
+        return {};
+      }
       if (command === "list_workflow_runs") {
         assert.equal(request.projectId, round.projectId);
         trace.push(measuring ? "measured summaries" : "preflight summaries");
@@ -195,6 +215,8 @@ function fixtureRound({ renderedSession = targetNode.sessionId, initialStatus = 
       if (command === "start_workflow_run") {
         assert.equal(measuring, true);
         started.add(request.runId);
+        event({ type: "workflow_run_invalidated", run_id: request.runId });
+        if (streamLoss && started.size === 24) receive({ index: packetIndex++, end: true });
         return {};
       }
       assert.equal(command, "get_workflow_run");
@@ -224,12 +246,13 @@ function fixtureRound({ renderedSession = targetNode.sessionId, initialStatus = 
       return browser;
     }
     const encoded = args.map((arg) => typeof arg === "function" ? `(${arg})` : JSON.stringify(arg));
-    return JSON.parse(JSON.stringify(await runInNewContext(`(${fn})(${encoded.join(",")})`, context)));
+    const result = await runInNewContext(`(${fn})(${encoded.join(",")})`, context);
+    return result === undefined ? undefined : JSON.parse(JSON.stringify(result));
   } };
   return { round, native, cdp, trace };
 }
 
-test("samples fresh runs with summaries and binds the observed output after the frame window", async () => {
+test("coalesces invalidations into one measured summary and reads details after sampling", async () => {
   const { cdp, native, round, trace } = fixtureRound();
   const attempt = await runRound(cdp, native, round);
   assert.equal(attempt.error, undefined);
@@ -240,13 +263,24 @@ test("samples fresh runs with summaries and binds the observed output after the 
   });
   assert.deepEqual(attempt.evidence.observedSessions, [{ sessionId: "bound-after-start", atMs: 1150 }]);
   assert.equal(attempt.evidence.runs.length, 24);
+  assert.equal(attempt.evidence.workflowEvents.changes, 24);
   assert.deepEqual(attempt.evidence.runAttempts, round.runIds.map((runId) => ({
     runId, status: "succeeded", failedAttempts: [], automaticRetries: [], failedNodes: [],
   })));
   assert.deepEqual(trace, [
-    "preflight summaries", "frames begin", "measured summaries", "frames end",
+    "preflight summaries", "subscribe", "frames begin", "measured summaries", "frames end",
+    "unsubscribe", "callback released",
     ...round.runIds.map((runId) => `post-window detail ${runId}`),
   ]);
+});
+
+test("event stream loss keeps the round diagnostic and releases the subscription", async () => {
+  const { cdp, native, round, trace } = fixtureRound({ streamLoss: true });
+  const attempt = await runRound(cdp, native, round);
+  assert.match(attempt.error, /Contract stream ended/);
+  assert.equal(attempt.diagnosticOnly, true);
+  assert.ok(!trace.includes("measured summaries"));
+  assert.ok(trace.includes("callback released"));
 });
 
 test("reports both automatic retries and unclassified failed attempts on other runs that succeed", async () => {

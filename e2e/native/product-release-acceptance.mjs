@@ -6,6 +6,8 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { openReleaseStream, startRunEvents } from "./product-release-stream.mjs";
+import { captureSession, validateEvidencePlan, verifySessionCapture } from "./product-release-evidence.mjs";
 
 const MAX_FRAME_GAP_MS = 200;
 const LONG_FRAME_MS = 50;
@@ -116,7 +118,7 @@ function observeNative(pid, port) {
   };
 }
 
-async function connect(port) {
+async function connect(port, evaluateTimeoutMs = 12_000) {
   const tabs = await fetch(`http://127.0.0.1:${port}/json/list`, {
     signal: AbortSignal.timeout(2500),
   }).then((response) => response.json());
@@ -137,7 +139,7 @@ async function connect(port) {
       const timer = setTimeout(() => {
         socket.removeEventListener("message", receive);
         reject(new Error(`CDP request timed out: ${method}`));
-      }, 12_000);
+      }, method === "Runtime.evaluate" ? evaluateTimeoutMs : 12_000);
       function receive({ data }) {
         const message = JSON.parse(data);
         if (message.id !== request) return;
@@ -296,13 +298,19 @@ export async function runRound(cdp, native, round) {
   const scope = { projectId, runIds };
   const evidence = { projectId, render, observedSessions: [], runs: [], runAttempts: [] };
   const observed = new Map();
+  let subscribed = false;
   try {
     const prepared = await cdp.eval(readRunSummaries, scope);
     assert.ok(new Set(prepared.map(({ id }) => id)).size === runIds.length &&
       prepared.length === runIds.length && prepared.every(({ status, startedAt, finishedAt }) =>
         status === "pending" && startedAt === null && finishedAt === null
       ), "all fixture runs must be fresh and pending in the dedicated project");
+    await cdp.eval(startRunEvents, runIds, openReleaseStream);
+    subscribed = true;
+    await eventually("ready workflow invalidation stream", () =>
+      cdp.eval(() => window.__oraReleaseRunEvents.read().ready), 5000);
   } catch (reason) {
+    if (subscribed) await stopRunEvents(cdp).catch(() => {});
     return { ...assessRound({ gaps: [], lostForeground: true }, []),
       samples: [], evidence, diagnosticOnly: true, error: String(reason) };
   }
@@ -334,14 +342,16 @@ export async function runRound(cdp, native, round) {
         await cdp.send("Input.dispatchMouseEvent", { ...point, type, button: "left", clickCount: 1 });
       }
     }
-    await eventually("rendered output and successful workflow summaries", async () => {
+    await eventually("rendered output and successful event-driven workflow summaries", async () => {
       assert.ok(native.latest()?.foreground, "foreground lost during workflow measurement");
       const observation = await cdp.eval(async function observeRound(scope, render, readRuns, findSessions) {
-        const runs = await readRuns(scope);
+        const events = window.__oraReleaseRunEvents.read();
+        const runs = events.refresh ? await readRuns(scope) : null;
         const sessions = findSessions(document, render);
-        return { runs, sessions, atMs: Date.now() };
+        return { events, runs, sessions, atMs: Date.now() };
       }, scope, render, readRunSummaries, renderedSessions);
-      evidence.runs = observation.runs;
+      evidence.workflowEvents = observation.events;
+      if (observation.runs) evidence.runs = observation.runs;
       for (const sessionId of observation.sessions) {
         if (!observed.has(sessionId)) observed.set(sessionId, observation.atMs);
       }
@@ -349,10 +359,17 @@ export async function runRound(cdp, native, round) {
       assert.equal(failures.length, 0, "fixture workflow failed or was cancelled");
       return observed.size > 0 && evidence.runs.length === runIds.length &&
         new Set(evidence.runs.map(({ id }) => id)).size === runIds.length &&
+        observation.events.invalidatedRunIds.length === runIds.length &&
         evidence.runs.every(({ status }) => status === "succeeded");
     }, 45_000, SUMMARY_INTERVAL_MS);
   });
 
+  try {
+    // Verify the subscription remained alive through the final browser/native samples.
+    await stopRunEvents(cdp);
+  } catch (reason) {
+    attempt.error ??= String(reason);
+  }
   evidence.observedSessions = [...observed].map(([sessionId, atMs]) => ({ sessionId, atMs }));
   let targetNodes;
   if (workloadRequested && attempt.browser && !attempt.collectionError) {
@@ -400,6 +417,19 @@ export async function runRound(cdp, native, round) {
   return { ...attempt, evidence, diagnosticOnly: !attempt.valid };
 }
 
+async function stopRunEvents(cdp) {
+  await cdp.eval(async () => {
+    const events = window.__oraReleaseRunEvents;
+    if (!events) throw new Error("Workflow event subscription is missing");
+    delete window.__oraReleaseRunEvents;
+    try {
+      events.read();
+    } finally {
+      await events.close();
+    }
+  });
+}
+
 // Reserve the destination before the callback starts the sampler or any fixture workloads.
 export async function collectToNewReport(output, collect) {
   const report = await open(output, "wx");
@@ -417,7 +447,8 @@ async function collectReport(pid, port, plan, executableSha256) {
     baseline: plan.baseline,
     executableSha256,
     maxAllowedGapMs: MAX_FRAME_GAP_MS,
-    workflowSummaryIntervalMs: SUMMARY_INTERVAL_MS,
+    workflowStatusSource: "workflow_run_invalidated",
+    workflowObservationIntervalMs: SUMMARY_INTERVAL_MS,
     verifiesOutputCount: false,
     verifiesHistoryTransition: false,
     verifiesNodeRecovery: false,
@@ -448,8 +479,48 @@ async function collectReport(pid, port, plan, executableSha256) {
   return result;
 }
 
+async function collectSessionEvidence(pid, port, plan, executableSha256) {
+  const result = { executableSha256, sessions: [], verified: false };
+  const native = observeNative(pid, port);
+  let cdp;
+  try {
+    // The sampler verifies the loopback listener's process ownership before emitting.
+    await eventually("target WebView2 debug listener", () => native.latest(), 8000);
+    cdp = await connect(port, 100_000);
+    const captured = new Set();
+    for (const entry of plan.sessions) {
+      const row = { requested: entry };
+      result.sessions.push(row);
+      try {
+        let { sessionId } = entry;
+        if (!sessionId) {
+          const detail = await cdp.eval(readRunDetail, entry.runId);
+          assert.ok(detail.id === entry.runId && detail.projectId === entry.projectId,
+            "unexpected fixture run identity");
+          row.binding = resolveRenderBinding(detail.nodes, entry);
+          sessionId = row.binding.sessionId;
+        }
+        assert.ok(!captured.has(sessionId), "more than one fixture entry resolves to this session");
+        captured.add(sessionId);
+        const request = { sessionId, phases: entry.phases };
+        row.capture = await cdp.eval(captureSession, request, openReleaseStream);
+        row.counts = verifySessionCapture(request, row.capture);
+      } catch (reason) {
+        row.error = String(reason);
+      }
+    }
+    result.verified = result.sessions.every((row) => row.counts);
+  } catch (reason) {
+    result.error = String(reason);
+  } finally {
+    native.stop();
+    cdp?.close();
+  }
+  return result;
+}
+
 async function main() {
-  const [pidText, portText, fixturePath, output, executableSha256] = process.argv.slice(2);
+  const [pidText, portText, fixturePath, output, executableSha256, mode] = process.argv.slice(2);
   const pid = Number(pidText);
   const port = Number(portText);
   assert.ok(process.platform === "win32", "Windows Release benchmark only");
@@ -457,6 +528,14 @@ async function main() {
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
   assert.match(executableSha256 ?? "", /^[0-9a-f]{64}$/i,
     "the PowerShell entry point must supply the executable SHA-256");
+  if (mode === "session-evidence") {
+    const evidencePlan = JSON.parse((await readFile(fixturePath, "utf8")).replace(/^\uFEFF/, ""));
+    validateEvidencePlan(evidencePlan);
+    const result = await collectToNewReport(output, () =>
+      collectSessionEvidence(pid, port, evidencePlan, executableSha256.toLowerCase()));
+    assert.ok(result.verified, result.error ?? "one or more session captures did not verify");
+    return;
+  }
   const plan = parsePlan(await readFile(fixturePath, "utf8"));
   const result = await collectToNewReport(output, () =>
     collectReport(pid, port, plan, executableSha256.toLowerCase()));
