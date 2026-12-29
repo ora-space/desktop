@@ -49,6 +49,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         closing: &mut tokio::task::JoinSet<crate::routing::ChannelIdentity>,
     ) {
         self.forget_announced_skills();
+        // An on-demand restore reads a fresh snapshot. A pending revision from
+        // the parked channel must not be mistaken for a change during that load.
+        if !self.session_mcp.preserve_provider_identity() {
+            self.live_mcp = LiveMcpState::Inactive;
+        }
         if let Some(channel) = self.channel.take()
             && channel.connection.close_session_supported
         {

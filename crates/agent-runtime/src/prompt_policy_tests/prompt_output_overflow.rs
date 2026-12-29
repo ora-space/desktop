@@ -885,14 +885,14 @@ async fn parked_close(order: Interleave, close_result: Close) {
 /// A parked Desktop session waits for a send, even after two MCP broadcasts.
 #[tokio::test(start_paused = true)]
 async fn parked_close_desktop_loads_latest_mcp_on_next_send() {
-    for latest in [2, 3] {
-        desktop_next_send(Close::Reply, latest).await;
-        desktop_next_send(Close::Timeout, latest).await;
+    for revisions in [&[2][..], &[3], &[3, 4]] {
+        desktop_next_send(Close::Reply, revisions).await;
+        desktop_next_send(Close::Timeout, revisions).await;
     }
 }
 
-/// Check both the last broadcast and a newer revision not yet announced.
-async fn desktop_next_send(outcome: Close, latest: u64) {
+/// Each revision must load exactly once, including changes during the restore.
+async fn desktop_next_send(outcome: Close, revisions: &[u64]) {
     use std::time::Duration;
     let (setup, desired, active) = crate::NoSessionMcp::tracked();
     let (mut fixture, _busy, close) = hold_close(setup.on_demand()).await;
@@ -926,35 +926,31 @@ async fn desktop_next_send(outcome: Close, latest: u64) {
     assert_eq!(*active.borrow(), 0);
     assert!(fixture.frames.try_recv().is_err());
 
-    if latest != 2 {
-        desired.send_replace(latest);
+    if revisions[0] != 2 {
+        desired.send_replace(revisions[0]);
     }
     let turn = manager.prompt_session(prompt("item-0"));
     tokio::pin!(turn);
-    let mut loads = 0;
-    let admitted = loop {
+    for (index, revision) in revisions.iter().enumerate() {
         let load = tokio::select! {
-            biased;
-            result = &mut turn => break result.unwrap(),
+            _ = &mut turn => panic!("send settled before loading revision {revision}"),
             frame = tokio::time::timeout(Duration::from_secs(1), fixture.next_frame()) => frame.unwrap(),
         };
-        // A newer unannounced revision can cause an admission refresh after restore.
-        loads += 1;
-        assert!(
-            loads == 1 || (latest == 3 && loads == 2),
-            "unexpected repeated refresh"
-        );
         assert_eq!(load["method"], "session/load");
         assert_eq!(load["params"]["sessionId"], "item-0");
         let servers = load["params"]["mcpServers"].as_array().unwrap();
         assert_eq!(servers.len(), 1);
         assert_eq!(servers[0]["name"], "official/tracked");
-        assert_eq!(servers[0]["command"], format!("server-{latest}"));
-        if loads == 1 {
+        assert_eq!(servers[0]["command"], format!("server-{revision}"));
+        if index == 0 {
             if matches!(outcome, Close::Reply) {
                 assert!(close_sent.elapsed() < Duration::from_secs(5));
             }
             assert_eq!(*active.borrow(), 0);
+        }
+        // Change Desired without a broadcast while the previous load is in flight.
+        if let Some(next) = revisions.get(index + 1) {
+            desired.send_replace(*next);
         }
         fixture
             .agent
@@ -962,10 +958,14 @@ async fn desktop_next_send(outcome: Close, latest: u64) {
                 json!({"jsonrpc":"2.0","id":load["id"],"result":{}}),
             ))
             .unwrap();
+    }
+    let admitted = tokio::select! {
+        biased;
+        result = &mut turn => result.unwrap(),
+        frame = fixture.next_frame() => panic!("unexpected frame before admission: {frame}"),
     };
-    assert!(loads > 0, "send skipped load");
     let mut stream = opened(admitted).await;
-    assert_eq!(*active.borrow(), latest);
+    assert_eq!(*active.borrow(), *revisions.last().unwrap());
     let sent = fixture.next_frame().await;
     assert_eq!(sent["method"], "session/prompt");
     assert_eq!(sent["params"]["sessionId"], "item-0");
