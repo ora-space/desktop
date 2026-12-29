@@ -54,17 +54,24 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         self.handle_idle_control(Some(control)).await;
                         continue;
                     }
+                    channel._registration.idle(true);
                     tokio::select! {
                         biased;
                         control = channel.controls.recv() => {
-                            self.handle_idle_control(control).await;
+                            if channel._registration.idle(false) {
+                                self.channel=None;
+                            } else {
+                                self.handle_idle_control(control).await;
+                            }
                             continue;
                         }
                         command = self.commands.recv() => {
+                            if channel._registration.idle(false) {self.channel=None;}
                             self.drain_idle_channel().await;
                             command
                         }
                         event = channel.events.recv() => {
+                            if channel._registration.idle(false){self.channel=None;continue;}
                             let Some(event) = event else {
                                 self.mark_stopped();
                                 continue;

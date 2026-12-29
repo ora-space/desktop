@@ -482,7 +482,7 @@ impl ConnectionSupervisor {
         let reservation = connection
             .budget
             .as_ref()
-            .map(|budget| budget.register(agent_session_id, creating))
+            .map(|budget| self.routes.reserve(budget, agent_session_id, creating))
             .transpose()
             .map_err(runtime_unavailable_because)?;
         let capacity = if reservation.is_some() {

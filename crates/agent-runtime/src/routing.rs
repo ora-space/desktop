@@ -6,7 +6,7 @@ use agent_client_protocol_schema::v1::{
 };
 use ora_acp::{PermissionRequest, ReadOrder, SessionResponse, SessionTraceRegistration};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use tokio::sync::Notify;
 use tokio::sync::mpsc;
@@ -157,6 +157,7 @@ impl SessionChannel {
 pub(super) struct RouteRegistry {
     entries: RwLock<HashMap<String, RouteEntry>>,
     next_token: AtomicU64,
+    idle_counter: AtomicU64,
     setup_count: AtomicU64,
     pending_setup_updates: Mutex<VecDeque<(ReadOrder, SessionNotification, Arrival)>>,
     setup_activity: SetupActivity,
@@ -166,6 +167,8 @@ pub(super) struct RouteRegistry {
 }
 
 struct RouteEntry {
+    idle: Option<u64>,
+    parked: Arc<AtomicBool>,
     reservation: Option<crate::ingress::Registration>,
     generation: u64,
     token: u64,
@@ -176,6 +179,44 @@ struct RouteEntry {
 }
 
 impl RouteRegistry {
+    /// Reclaim only an actor waiting with empty queues. Leave its durable
+    /// conversation intact so the next prompt follows the usual attach path.
+    pub(super) fn reserve(
+        &self,
+        budget: &crate::ingress::Budget,
+        id: &str,
+        creating: bool,
+    ) -> Result<crate::ingress::Registration, &'static str> {
+        let mut entries = self.write_entries();
+        match budget.register(id, creating) {
+            Err(crate::ingress::FULL) => {}
+            result => return result,
+        }
+        let mut candidates = entries
+            .iter()
+            .filter_map(|(name, entry)| {
+                if name == id || entry.events.capacity() != entry.events.max_capacity() {
+                    return None;
+                }
+                Some((entry.idle?, name.clone()))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_unstable();
+        for (_, name) in candidates {
+            let entry = &entries[&name];
+            if entry
+                .reservation
+                .as_ref()
+                .is_some_and(|reservation| reservation.park(budget))
+            {
+                entry.parked.store(true, Ordering::Release);
+                entries.remove(&name);
+                break;
+            }
+        }
+        budget.register(id, creating)
+    }
+
     /// Keeps unrouted notifications briefly while `session/new` reveals its provider id.
     pub(super) fn begin_session_setup(self: &Arc<Self>) -> SetupRegistration {
         self.setup_count.fetch_add(1, Ordering::AcqRel);
@@ -240,9 +281,12 @@ impl RouteRegistry {
             }
         }
         *pending = retained;
+        let parked = Arc::new(AtomicBool::new(false));
         self.write_entries().insert(
             session_id.to_string(),
             RouteEntry {
+                idle: None,
+                parked: parked.clone(),
                 reservation,
                 generation,
                 token,
@@ -252,6 +296,7 @@ impl RouteRegistry {
             },
         );
         RouteRegistration {
+            parked,
             session_id: session_id.to_string(),
             token,
             registry: self.clone(),
@@ -437,12 +482,24 @@ fn answered_since(
 }
 
 pub(super) struct RouteRegistration {
+    parked: Arc<AtomicBool>,
     session_id: String,
     token: u64,
     registry: Arc<RouteRegistry>,
 }
 
 impl RouteRegistration {
+    /// Commands pin the route before dispatch. Idle eviction holds the same lock.
+    pub(super) fn idle(&self, waiting: bool) -> bool {
+        if let Some(entry) = self.registry.write_entries().get_mut(&self.session_id)
+            && entry.token == self.token
+        {
+            entry.idle =
+                waiting.then(|| self.registry.idle_counter.fetch_add(1, Ordering::Relaxed));
+        }
+        self.parked.load(Ordering::Acquire)
+    }
+
     /// Each supervisor has its own routes, even if process generation numbers coincide.
     pub(super) fn belongs_to(&self, registry: &Arc<RouteRegistry>) -> bool {
         Arc::ptr_eq(&self.registry, registry)
@@ -470,10 +527,17 @@ impl SetupCleanup {
             .pending_setup_updates
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if !self.budget.retire_unclaimed(id) {
+        let Ok(key) = self.budget.retire_unclaimed(id) else {
             return false;
+        };
+        if let Some(key) = key {
+            pending.retain(|(_, _, arrival)| {
+                arrival
+                    .credit
+                    .as_ref()
+                    .is_none_or(|credit| credit.route != key)
+            });
         }
-        pending.retain(|(_, update, _)| update.session_id.0.as_ref() != id);
         true
     }
 }
@@ -576,6 +640,74 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
     use std::sync::Arc;
     use tokio::sync::mpsc;
+
+    /// More than 128 conversations can share a generation over its lifetime.
+    #[test]
+    fn full_registry_parks_only_the_oldest_empty_idle_route() {
+        let routes = Arc::new(RouteRegistry::default());
+        let budget = crate::ingress::Budget::default();
+        let mut held = Vec::new();
+        for n in 0..crate::ingress::MAX_ROUTES {
+            let id = n.to_string();
+            let registration = routes.reserve(&budget, &id, true).unwrap();
+            let (tx, rx) = mpsc::channel(1);
+            let (terminal, controls) = mpsc::unbounded_channel();
+            let route = routes.register_reserved(Some(registration), &id, 1, tx, terminal, None);
+            held.push((route, rx, controls));
+        }
+        assert!(routes.reserve(&budget, "new", true).is_err());
+        for index in [1, 2, 3] {
+            assert!(!held[index].0.idle(true));
+        }
+        let _pending = budget
+            .admit(
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"1"}}),
+                128,
+            )
+            .unwrap();
+        let _new = routes.reserve(&budget, "new", true).unwrap();
+        assert!(held[2].0.idle(false));
+        assert!(!held[1].0.idle(false));
+        let _reattached = routes.reserve(&budget, "2", false).unwrap();
+        assert!(held[3].0.idle(false));
+        assert!(!held[0].0.idle(false));
+    }
+
+    /// A stale prefix cannot reach an identically named replacement, and a
+    /// sealed registration cannot be failed again on generation teardown.
+    #[test]
+    fn old_credit_and_disconnect_cannot_cross_a_seal() {
+        let routes = Arc::new(RouteRegistry::default());
+        let budget = crate::ingress::Budget::default();
+        let first = routes.reserve(&budget, "one", true).unwrap();
+        let Some(ora_acp::Incoming::Frame(_, credit)) = budget.admit(
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"one"}}),
+            128,
+        ) else {
+            panic!("missing credit")
+        };
+        drop(first);
+        let next = routes.reserve(&budget, "one", false).unwrap();
+        let key = next.key;
+        let (tx, mut rx) = mpsc::channel(1);
+        let (terminal, mut controls) = mpsc::unbounded_channel();
+        let _live = routes.register_reserved(Some(next), "one", 1, tx, terminal, None);
+        let update = SessionNotification::new(
+            "one",
+            SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new()),
+        );
+        routes
+            .route_event(SessionEvent::Update(update, super::Arrival::new(credit)))
+            .unwrap();
+        assert!(rx.try_recv().is_err());
+        routes.seal("one", key);
+        routes.fail_generation(1, crate::support::runtime_unavailable());
+        assert!(matches!(
+            controls.try_recv(),
+            Ok(SessionControl::QueueOverflow)
+        ));
+        assert!(controls.try_recv().is_err());
+    }
 
     #[test]
     fn view_projects_handshake_without_changing_provider_options() {

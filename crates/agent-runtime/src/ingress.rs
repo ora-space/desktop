@@ -7,9 +7,10 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-// Provisional limits for the full-path calibration. Both the per-route limit
-// and the shared pool must admit a maximum legal plugin frame.
-const MAX_ROUTES: usize = 128;
+// 128 floors reserve 32 MiB. The pool accommodated a 24-route backlog plus
+// one maximum frame. A stalled 10,240-update replay needs more than 8,192 slots.
+pub(super) const MAX_ROUTES: usize = 128;
+pub(super) const FULL: &str = "agent session reservation unavailable";
 const FLOOR: Usage = Usage {
     count: 128,
     bytes: 256 * 1024,
@@ -91,7 +92,8 @@ enum Invalidation {
 
 #[derive(Debug, Default)]
 struct Ledger {
-    next: u64,
+    #[cfg(test)]
+    test_route: Option<Usage>,
     ids: HashMap<String, u64>,
     invalid: HashMap<String, Invalidation>,
     lanes: HashMap<u64, Lane>,
@@ -105,10 +107,12 @@ struct Ledger {
 impl Ledger {
     /// Reusing an ID must never let an old frame credit alter the new route.
     fn allocate(&mut self, id: &str) -> u64 {
-        self.next += 1;
-        self.ids.insert(id.to_owned(), self.next);
-        self.lanes.insert(self.next, Lane::default());
-        self.next
+        // The route registry outlives individual generations.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let key = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.ids.insert(id.to_owned(), key);
+        self.lanes.insert(key, Lane::default());
+        key
     }
 
     /// A closing route still owns its in-flight bytes until the last frame dies.
@@ -163,21 +167,28 @@ impl Budget {
 
     /// Retire an unclaimed provider ID before starting asynchronous cleanup.
     /// An already attached owner has exclusive responsibility for release.
-    pub(super) fn retire_unclaimed(&self, id: &str) -> bool {
+    pub(super) fn retire_unclaimed(&self, id: &str) -> Result<Option<u64>, ()> {
         let mut state = self.lock();
         if state
             .ids
             .get(id)
             .is_some_and(|key| state.lanes[key].registered)
         {
-            return false;
+            return Err(());
         }
+        let key = state.ids.get(id).copied();
         state.retire(id);
         state
             .invalid
             .entry(id.to_owned())
             .or_insert(Invalidation::Retired);
-        true
+        Ok(key)
+    }
+
+    /// Override the per-route budget only on this test generation.
+    #[cfg(test)]
+    pub(crate) fn limit_route(&self, count: usize, bytes: usize) {
+        self.lock().test_route = Some(Usage { count, bytes });
     }
 
     /// Reject an old setup prefix even if a new batch already began.
@@ -195,7 +206,7 @@ impl Budget {
             return Err("agent setup prefix unavailable");
         }
         if s.lanes.values().filter(|lane| lane.registered).count() >= MAX_ROUTES {
-            return Err("agent session reservation unavailable");
+            return Err(FULL);
         }
         let key = match s.ids.get(id).copied() {
             Some(k) if s.lanes[&k].registered => return Err("agent session already registered"),
@@ -286,7 +297,11 @@ impl Budget {
         let next = lane.usage + charge;
         if lane.registered {
             let shared = s.shared - lane.usage.borrowed() + next.borrowed();
-            if !next.fits(ROUTE) || !shared.fits(POOL) {
+            #[cfg(test)]
+            let limit = s.test_route.unwrap_or(ROUTE);
+            #[cfg(not(test))]
+            let limit = ROUTE;
+            if !next.fits(limit) || !shared.fits(POOL) {
                 s.lanes.get_mut(&key)?.sealed = true;
                 return Some(Incoming::Seal {
                     session: id.to_owned(),
@@ -326,6 +341,28 @@ pub(super) struct Registration {
     id: String,
     pub(super) key: u64,
 }
+impl Registration {
+    /// Recheck admission under the same ledger lock used by the reader.
+    pub(super) fn park(&self, budget: &Budget) -> bool {
+        if !Arc::ptr_eq(&self.budget.0, &budget.0) {
+            return false;
+        }
+        let mut state = budget.lock();
+        if state.ids.get(&self.id) != Some(&self.key)
+            || state.control.busy(self.key)
+            || state
+                .lanes
+                .get(&self.key)
+                .is_none_or(|lane| lane.sealed || lane.usage.count != 0)
+        {
+            return false;
+        }
+        state.retire(&self.id);
+        state.invalid.insert(self.id.clone(), Invalidation::Retired);
+        true
+    }
+}
+
 impl Drop for Registration {
     /// Late tail frames must not become setup data for another request.
     fn drop(&mut self) {
