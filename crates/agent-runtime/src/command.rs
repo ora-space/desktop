@@ -64,6 +64,12 @@ pub(crate) enum PromptAdmission {
     },
 }
 
+/// Only an explicit session stop cancels a send waiting for an idle close.
+pub(crate) enum StopOrigin {
+    Explicit,
+    Retirement,
+}
+
 /// Carries one owned operation or lifecycle observation to the session's serialized actor.
 pub(crate) enum RuntimeCommand {
     McpDesiredMaybeChanged,
@@ -82,6 +88,7 @@ pub(crate) enum RuntimeCommand {
         response: oneshot::Sender<Result<RespondToPermissionResponse, RuntimeError>>,
     },
     Stop {
+        origin: StopOrigin,
         response: oneshot::Sender<Result<StopSessionResponse, RuntimeError>>,
     },
     CancelActivePrompt {

@@ -1145,6 +1145,71 @@ async fn parked_close_generation_loss_reports_unavailability() {
     fixture.shutdown().await;
 }
 
+/// Retiring a binding during a real switch is not an explicit user stop.
+#[tokio::test(start_paused = true)]
+async fn parked_close_switch_does_not_report_user_cancellation() {
+    let (mut fixture, _busy, close) = hold_close(Default::default()).await;
+    let mut target = Fixture::with_load_support(true).await;
+    let manager = fixture.manager.clone();
+    let agent = "official/other.agent";
+    manager
+        .inner
+        .connections
+        .supervisors
+        .write()
+        .unwrap()
+        .insert(
+            ora_domain::AgentRef::parse(agent).unwrap(),
+            target.supervisor.clone(),
+        );
+    let turn = manager.prompt_session(prompt("item-0"));
+    tokio::pin!(turn);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut turn)
+            .await
+            .is_err()
+    );
+    let switch = manager.switch_agent(ora_contracts::SwitchSessionAgentRequest {
+        session_id: "item-0".into(),
+        agent_ref: agent.into(),
+        model: None,
+    });
+    tokio::pin!(switch);
+    let new = tokio::select! {
+        _ = &mut switch => panic!("switch skipped provider creation"),
+        frame = target.next_frame() => frame,
+    };
+    assert_eq!(new["method"], "session/new");
+    target
+        .agent
+        .send(AgentInput::RawFrame(
+            json!({"jsonrpc":"2.0","id":new["id"],"result":{"sessionId":"replacement"}}),
+        ))
+        .unwrap();
+    let error = tokio::select! {
+        _ = &mut switch => panic!("switch skipped the old close"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(1), turn) => result.unwrap().err().expect("stale send was admitted"),
+    };
+    assert!(
+        matches!(
+            error.public_error(),
+            ora_contracts::PublicError::AgentRuntimeUnavailable(_)
+        ),
+        "{error:?}"
+    );
+    fixture
+        .agent
+        .send(AgentInput::RawFrame(
+            json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
+        ))
+        .unwrap();
+    assert_eq!(switch.await.unwrap().session.agent_ref, agent);
+    assert!(fixture.frames.try_recv().is_err());
+    assert!(target.frames.try_recv().is_err());
+    fixture.shutdown().await;
+    target.shutdown().await;
+}
+
 /// The send must settle before Stop joins the old registration.
 async fn stop_while_closing(outcome: Close) {
     let (setup, desired, active) = crate::NoSessionMcp::tracked();

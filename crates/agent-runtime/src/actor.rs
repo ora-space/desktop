@@ -118,9 +118,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             if matches!(command, None | Some(RuntimeCommand::Stop { .. })) {
                 // Retirement owns the row from here. Discard deferred work before
                 // joining the old close, even if it completed in this same poll.
-                // A lost command channel still reports runtime unavailability.
+                // Retirement and lost command channels still report unavailability.
                 if let Some(waiter) = waiting.take()
-                    && command.is_some()
+                    && let Some(RuntimeCommand::Stop {
+                        origin: command::StopOrigin::Explicit,
+                        ..
+                    }) = &command
                 {
                     let _ = waiter.send(Err(prompt::cancelled_before_admission()));
                 }
@@ -243,7 +246,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 RuntimeCommand::RespondToPermission { response, .. } => {
                     let _ = response.send(Err(permission_not_pending()));
                 }
-                RuntimeCommand::Stop { response } => {
+                RuntimeCommand::Stop { response, .. } => {
                     self.title_acquisition.close();
                     self.stop_unload().await;
                     let _ = response.send(Ok(StopSessionResponse {

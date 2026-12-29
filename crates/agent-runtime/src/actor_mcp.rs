@@ -430,7 +430,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 ActiveInput::Command(RuntimeCommand::Load { accepted, .. }) => {
                     let _ = accepted.send(Err(session_busy()));
                 }
-                ActiveInput::Command(RuntimeCommand::Stop { response }) => {
+                ActiveInput::Command(RuntimeCommand::Stop { response, .. }) => {
                     self.cancel(&client, &HashMap::new()).await;
                     self.accept_changes_on(&mut channel);
                     self.isolate_channel(channel).await;

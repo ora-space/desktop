@@ -17,7 +17,7 @@ pub(crate) struct ParkedAdmission {
     identity: routing::ChannelIdentity,
 }
 
-/// SessionStopped invites the chat client to reconnect and resend a cancelled turn.
+/// Reports pre-admission cancellation so chat can end the send without retrying.
 pub(super) fn cancelled_before_admission() -> RuntimeError {
     RuntimeError::new(
         ErrorClassification::Conflict,

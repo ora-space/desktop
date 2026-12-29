@@ -664,7 +664,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     .await;
                     return;
                 }
-                ActiveInput::Command(RuntimeCommand::Stop { response }) => {
+                ActiveInput::Command(RuntimeCommand::Stop { response, .. }) => {
                     self.stop_session_during_prompt(
                         channel,
                         crate::turn_cancel::PromptStop {
