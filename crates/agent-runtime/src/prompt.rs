@@ -249,10 +249,15 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                     // and lifecycle until this registration's own close settles.
                     send = *request;
                     send.record_prompt.reservation = None;
-                    drop(lifecycle);
-                    let original = handle.commands.downgrade();
+                    let original = Arc::clone(&handle.stops);
+                    let count = original.load(Ordering::Relaxed);
                     drop(handle);
-                    previous = Some((original, closed.await.map_err(runtime_unavailable_with)?));
+                    drop(lifecycle);
+                    previous = Some((
+                        original,
+                        count,
+                        closed.await.map_err(runtime_unavailable_with)?,
+                    ));
                 }
             }
         };
@@ -269,10 +274,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         session_id: &str,
         source: &PromptSource<'_>,
         record_prompt: &mut RecordedTurn,
-        previous: Option<(
-            mpsc::WeakUnboundedSender<RuntimeCommand>,
-            routing::ChannelIdentity,
-        )>,
+        previous: Option<(Arc<AtomicU64>, u64, routing::ChannelIdentity)>,
     ) -> Result<RuntimeActorHandle, RuntimeError> {
         let session = self.find_session(session_id)?;
         // Lifecycle status is not a precondition: a session that has only been read holds no
@@ -284,6 +286,26 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if let HistoryState::Degraded { .. } = session.history_state {
             return Err(history_degraded());
         }
+        let resumed = if let Some((original, count, identity)) = previous {
+            // A switch can keep the Ora ID and a replacement supervisor can
+            // reuse a generation number. Neither may inherit a waiting send.
+            let current = self
+                .lookup_actor(&session.id)?
+                .ok_or_else(runtime_unavailable)?;
+            if !Arc::ptr_eq(&current.stops, &original) {
+                return Err(runtime_unavailable());
+            }
+            if current.stops.load(Ordering::Relaxed) != count {
+                return Err(session_stopped());
+            }
+            self.inner
+                .connections
+                .for_agent(&session.agent_ref)?
+                .ensure_identity_current(&identity)?;
+            Some(current)
+        } else {
+            None
+        };
         record_prompt.reservation = self.inner.directory.admit_prompt(
             &session,
             match source {
@@ -291,25 +313,9 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 _ => None,
             },
         )?;
-        let handle = if let Some((original, identity)) = previous {
-            // A switch can keep the Ora ID and a replacement supervisor can
-            // reuse a generation number. Neither may inherit a waiting send.
-            let current = self
-                .lookup_actor(&session.id)?
-                .ok_or_else(runtime_unavailable)?;
-            if !original
-                .upgrade()
-                .is_some_and(|sender| current.commands.same_channel(&sender))
-            {
-                return Err(runtime_unavailable());
-            }
-            self.inner
-                .connections
-                .for_agent(&session.agent_ref)?
-                .ensure_identity_current(&identity)?;
-            current
-        } else {
-            self.actor_for(session)?
+        let handle = match resumed {
+            Some(handle) => handle,
+            None => self.actor_for(session)?,
         };
         if let Some(reservation) = &record_prompt.reservation {
             let physical =

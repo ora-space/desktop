@@ -177,6 +177,9 @@ struct ManagerInner<H: AgentRuntimeHost> {
 
 #[derive(Clone)]
 struct RuntimeActorHandle {
+    /// Shared only by clones of this actor's handle. Stop keeps the mailbox
+    /// alive but invalidates sends that yielded lifecycle before that stop.
+    stops: Arc<AtomicU64>,
     cwd: PathBuf,
     physical_cwd: Option<ora_utils::path::PhysicalDirectory>,
     commands: mpsc::UnboundedSender<RuntimeCommand>,
@@ -710,6 +713,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         }
         let (commands, receiver) = mpsc::unbounded_channel();
         let handle = RuntimeActorHandle {
+            stops: Arc::default(),
             cwd: setup.cwd.clone(),
             physical_cwd: ora_utils::path::PhysicalDirectory::open(&setup.cwd).ok(),
             commands: commands.clone(),

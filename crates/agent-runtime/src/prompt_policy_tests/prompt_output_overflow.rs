@@ -869,11 +869,17 @@ async fn parked_close(order: Interleave, close_result: Close) {
 #[tokio::test(start_paused = true)]
 async fn parked_close_rechecks_ownership_before_readmission() {
     enum Change {
+        Stop,
         Delete,
         ReplaceActor,
         EndGeneration,
     }
-    for change in [Change::Delete, Change::ReplaceActor, Change::EndGeneration] {
+    for change in [
+        Change::Stop,
+        Change::Delete,
+        Change::ReplaceActor,
+        Change::EndGeneration,
+    ] {
         let (mut fixture, mut busy, close) = hold_close(Default::default()).await;
         fixture
             .agent
@@ -898,6 +904,14 @@ async fn parked_close_rechecks_ownership_before_readmission() {
         // Keep the caller unpolled until after the close and lifecycle mutation.
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         match change {
+            Change::Stop => {
+                manager
+                    .stop_session(ora_contracts::StopSessionRequest {
+                        session_id: "item-0".to_owned(),
+                    })
+                    .await
+                    .unwrap();
+            }
             Change::Delete => {
                 manager.delete_session("item-0").await.unwrap();
             }
@@ -914,13 +928,35 @@ async fn parked_close_rechecks_ownership_before_readmission() {
                     .store(0, std::sync::atomic::Ordering::Release);
             }
         }
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), turn)
-                .await
-                .unwrap()
-                .is_err()
-        );
+        tokio::select! {
+            result = tokio::time::timeout(std::time::Duration::from_secs(1), turn) => assert!(result.unwrap().is_err()),
+            frame = fixture.next_frame() => panic!("stale prompt reached provider: {frame}"),
+        }
         assert!(fixture.frames.try_recv().is_err());
+        if matches!(change, Change::Stop) {
+            // Stop fences only old admissions. A new user send may still restore the binding.
+            let fresh = manager.prompt_session(prompt("item-0"));
+            tokio::pin!(fresh);
+            let load = tokio::select! {
+                _ = &mut fresh => panic!("new send settled before restoring the provider"),
+                frame = fixture.next_frame() => frame,
+            };
+            assert_eq!(load["method"], "session/load");
+            assert_eq!(load["params"]["sessionId"], "item-0");
+            fixture
+                .agent
+                .send(AgentInput::RawFrame(
+                    json!({"jsonrpc":"2.0","id":load["id"],"result":{}}),
+                ))
+                .unwrap();
+            let mut stream = opened(fresh.await.unwrap()).await;
+            assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+            fixture
+                .agent
+                .send(AgentInput::Finish("item-0".into(), StopReason::EndTurn))
+                .unwrap();
+            assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+        }
         fixture.shutdown().await;
     }
 }
