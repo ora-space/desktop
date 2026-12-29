@@ -108,7 +108,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             }
                             return;
                         }
-                        RuntimeCommand::Stop { response } => {
+                        RuntimeCommand::Stop { response, .. } => {
                             self.channel = Some(channel);
                             self.title_acquisition.close();
                             self.stop_unload().await;

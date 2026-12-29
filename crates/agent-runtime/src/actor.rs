@@ -1,4 +1,4 @@
-use super::command::{PromptAdmission, PromptCommand};
+use super::command::{ParkedResult, PromptAdmission, PromptCommand};
 use super::connection::AgentAcpClient;
 use super::events::drain_idle_events;
 use super::replay::recorded_replay;
@@ -45,7 +45,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     pub(super) async fn run(mut self) {
         // At most one close per actor. Local replay does not use the provider.
         let mut closing = tokio::task::JoinSet::new();
-        let mut waiting: Option<oneshot::Sender<crate::routing::ChannelIdentity>> = None;
+        let mut waiting: Option<oneshot::Sender<ParkedResult>> = None;
         let mut refresh = false;
         loop {
             self.announce_provider_change();
@@ -105,7 +105,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             continue;
                         }
                         if let Some(waiter) = waiter {
-                            let _ = waiter.send(identity);
+                            let _ = waiter.send(Ok(identity));
                         }
                         if owed && self.command_sender.upgrade().is_some() {
                             self.on_idle_mcp_desired_changed().await;
@@ -118,7 +118,15 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             if matches!(command, None | Some(RuntimeCommand::Stop { .. })) {
                 // Retirement owns the row from here. Discard deferred work before
                 // joining the old close, even if it completed in this same poll.
-                waiting = None;
+                // Retirement and lost command channels still report unavailability.
+                if let Some(waiter) = waiting.take()
+                    && let Some(RuntimeCommand::Stop {
+                        origin: command::StopOrigin::Explicit,
+                        ..
+                    }) = &command
+                {
+                    let _ = waiter.send(Err(prompt::cancelled_before_admission()));
+                }
                 refresh = false;
                 while closing.join_next().await.is_some() {}
             }
@@ -238,7 +246,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 RuntimeCommand::RespondToPermission { response, .. } => {
                     let _ = response.send(Err(permission_not_pending()));
                 }
-                RuntimeCommand::Stop { response } => {
+                RuntimeCommand::Stop { response, .. } => {
                     self.title_acquisition.close();
                     self.stop_unload().await;
                     let _ = response.send(Ok(StopSessionResponse {

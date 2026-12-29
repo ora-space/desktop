@@ -70,7 +70,7 @@ impl WaitStop {
                 notify_owner: false,
                 completion,
             }),
-            Some(RuntimeCommand::Stop { response }) => Some(Self::Stop { response }),
+            Some(RuntimeCommand::Stop { response, .. }) => Some(Self::Stop { response }),
             Some(command) => {
                 queue.hand_back(command);
                 None

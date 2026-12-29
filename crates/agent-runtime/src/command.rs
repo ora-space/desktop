@@ -52,13 +52,22 @@ pub(crate) struct PromptCommand {
     pub(crate) events: mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
 }
 
+/// A completed close permits revalidation. An explicit stop cancels the pending send.
+pub(crate) type ParkedResult = Result<crate::routing::ChannelIdentity, RuntimeError>;
+
 /// The manager must release lifecycle before waiting for an old registration.
 pub(crate) enum PromptAdmission {
     Accepted,
     Parked {
         request: Box<PromptCommand>,
-        closed: oneshot::Receiver<crate::routing::ChannelIdentity>,
+        closed: oneshot::Receiver<ParkedResult>,
     },
+}
+
+/// Only an explicit session stop cancels a send waiting for an idle close.
+pub(crate) enum StopOrigin {
+    Explicit,
+    Retirement,
 }
 
 /// Carries one owned operation or lifecycle observation to the session's serialized actor.
@@ -79,6 +88,7 @@ pub(crate) enum RuntimeCommand {
         response: oneshot::Sender<Result<RespondToPermissionResponse, RuntimeError>>,
     },
     Stop {
+        origin: StopOrigin,
         response: oneshot::Sender<Result<StopSessionResponse, RuntimeError>>,
     },
     CancelActivePrompt {

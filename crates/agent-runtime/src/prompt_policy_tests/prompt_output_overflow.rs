@@ -1108,6 +1108,110 @@ async fn parked_close_rechecks_ownership_before_readmission() {
 /// Stop must discard both deferred work items but still join the original close.
 #[tokio::test(start_paused = true)]
 async fn parked_close_stop_retires_waiter_before_reply() {
+    stop_while_closing(Close::Reply).await;
+    stop_while_closing(Close::Timeout).await;
+}
+
+/// Losing the connection before the close settles is not a user cancellation.
+#[tokio::test(start_paused = true)]
+async fn parked_close_generation_loss_reports_unavailability() {
+    let (fixture, _busy, close) = hold_close(Default::default()).await;
+    let manager = fixture.manager.clone();
+    let turn = manager.prompt_session(prompt("item-0"));
+    tokio::pin!(turn);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut turn)
+            .await
+            .is_err()
+    );
+    fixture
+        .supervisor
+        .active_generation
+        .store(0, std::sync::atomic::Ordering::Release);
+    fixture
+        .agent
+        .send(AgentInput::RawFrame(
+            json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
+        ))
+        .unwrap();
+    let error = turn.await.err().expect("lost generation was admitted");
+    assert!(
+        matches!(
+            error.public_error(),
+            ora_contracts::PublicError::AgentRuntimeUnavailable(_)
+        ),
+        "{error:?}"
+    );
+    fixture.shutdown().await;
+}
+
+/// Retiring a binding during a real switch is not an explicit user stop.
+#[tokio::test(start_paused = true)]
+async fn parked_close_switch_does_not_report_user_cancellation() {
+    let (mut fixture, _busy, close) = hold_close(Default::default()).await;
+    let mut target = Fixture::with_load_support(/*load_session_supported*/ true).await;
+    let manager = fixture.manager.clone();
+    let agent = "official/other.agent";
+    manager
+        .inner
+        .connections
+        .supervisors
+        .write()
+        .unwrap()
+        .insert(
+            ora_domain::AgentRef::parse(agent).unwrap(),
+            target.supervisor.clone(),
+        );
+    let turn = manager.prompt_session(prompt("item-0"));
+    tokio::pin!(turn);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut turn)
+            .await
+            .is_err()
+    );
+    let switch = manager.switch_agent(ora_contracts::SwitchSessionAgentRequest {
+        session_id: "item-0".into(),
+        agent_ref: agent.into(),
+        model: None,
+    });
+    tokio::pin!(switch);
+    let new = tokio::select! {
+        _ = &mut switch => panic!("switch skipped provider creation"),
+        frame = target.next_frame() => frame,
+    };
+    assert_eq!(new["method"], "session/new");
+    target
+        .agent
+        .send(AgentInput::RawFrame(
+            json!({"jsonrpc":"2.0","id":new["id"],"result":{"sessionId":"replacement"}}),
+        ))
+        .unwrap();
+    let error = tokio::select! {
+        _ = &mut switch => panic!("switch skipped the old close"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(1), turn) => result.unwrap().err().expect("stale send was admitted"),
+    };
+    assert!(
+        matches!(
+            error.public_error(),
+            ora_contracts::PublicError::AgentRuntimeUnavailable(_)
+        ),
+        "{error:?}"
+    );
+    fixture
+        .agent
+        .send(AgentInput::RawFrame(
+            json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
+        ))
+        .unwrap();
+    assert_eq!(switch.await.unwrap().session.agent_ref, agent);
+    assert!(fixture.frames.try_recv().is_err());
+    assert!(target.frames.try_recv().is_err());
+    fixture.shutdown().await;
+    target.shutdown().await;
+}
+
+/// The send must settle before Stop joins the old registration.
+async fn stop_while_closing(outcome: Close) {
     let (setup, desired, active) = crate::NoSessionMcp::tracked();
     let (mut fixture, mut busy, close) = hold_close(setup).await;
     fixture
@@ -1132,14 +1236,21 @@ async fn parked_close_stop_retires_waiter_before_reply() {
     tokio::pin!(stop);
     tokio::select! {
         _ = &mut stop => panic!("stop skipped the old close"),
-        result = tokio::time::timeout(std::time::Duration::from_secs(1), turn) => assert!(result.unwrap().is_err()),
+        result = tokio::time::timeout(std::time::Duration::from_secs(1), turn) => {
+            let error = result.unwrap().err().expect("stopped turn was admitted");
+            assert!(matches!(error.public_error(), ora_contracts::PublicError::PromptCancelled(_)), "{error:?}");
+        },
     }
-    fixture
-        .agent
-        .send(AgentInput::RawFrame(
-            json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
-        ))
-        .unwrap();
+    if matches!(outcome, Close::Reply) {
+        fixture
+            .agent
+            .send(AgentInput::RawFrame(
+                json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
+            ))
+            .unwrap();
+    } else {
+        tokio::time::advance(crate::CANCELLATION_GRACE).await;
+    }
     stop.await.unwrap();
     assert_eq!(*active.borrow(), 0);
     assert!(fixture.frames.try_recv().is_err());

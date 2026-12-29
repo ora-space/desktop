@@ -15,7 +15,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 session: contract_session(session),
             });
         };
-        self.stop_actor(handle).await
+        self.stop_actor_from(handle, command::StopOrigin::Explicit)
+            .await
     }
 
     /// Unloads one actor and removes only the Ora-owned session row.
@@ -53,15 +54,26 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         })
     }
 
-    /// Waits for an actor to unload its provider session and persist the stopped state.
+    /// Retires a binding for replacement or deletion without reporting a user stop.
     pub(super) async fn stop_actor(
         &self,
         handle: RuntimeActorHandle,
+    ) -> Result<StopSessionResponse, RuntimeError> {
+        self.stop_actor_from(handle, command::StopOrigin::Retirement)
+            .await
+    }
+
+    /// Waits for the actor to unload its provider session and persist the stopped state.
+    async fn stop_actor_from(
+        &self,
+        handle: RuntimeActorHandle,
+        origin: command::StopOrigin,
     ) -> Result<StopSessionResponse, RuntimeError> {
         let (response_sender, response) = oneshot::channel();
         handle
             .commands
             .send(RuntimeCommand::Stop {
+                origin,
                 response: response_sender,
             })
             .map_err(runtime_unavailable_with)?;
