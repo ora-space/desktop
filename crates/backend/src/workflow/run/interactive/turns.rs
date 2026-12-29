@@ -1,6 +1,7 @@
 //! Workflow-owned admission and cleanup around a session's human prompt stream.
 
-use super::super::attention::{DeferredAttention, ParkAttention};
+use super::super::attention::ParkAttention;
+use super::super::auto_accept::DeferredPark;
 use super::super::completion_snapshot::CompletionPolicy;
 use super::super::handoff::HandoffAttempt;
 use super::super::operations::WorkflowRuns;
@@ -491,12 +492,13 @@ pub(crate) async fn settle_ended_workflow_turn(
         let transitions = Arc::clone(transitions);
         tokio::spawn(async move {
             let outcome = runs.auto_complete_node(&node_run_id).await;
-            if deferred.is_none() {
+            let Some(park) = deferred else {
                 return;
-            }
+            };
+            let attention = park.settle(&outcome);
             // The re-check takes the per-run gate, which blocks.
             let checked = tokio::task::spawn_blocking(move || {
-                announce_after_auto_accept(&transitions, deferred.as_ref(), &outcome)
+                announce_after_auto_accept(&transitions, Some(&attention), &outcome)
             })
             .await;
             match checked {
@@ -565,7 +567,7 @@ pub(super) async fn park_ended_turn(
     attempt_id: Option<String>,
     verdict: Option<InteractiveVerdictPark>,
     attention: ParkAttention,
-) -> Result<Option<DeferredAttention>, BackendError> {
+) -> Result<Option<DeferredPark>, BackendError> {
     park_ended_turn_with_handoff(
         pool,
         sessions_root,
@@ -604,7 +606,7 @@ pub(super) async fn park_ended_turn_with_handoff(
     attention: ParkAttention,
     checklist: Option<PendingDeclaration>,
     worktree_root: Option<PathBuf>,
-) -> Result<Option<DeferredAttention>, BackendError> {
+) -> Result<Option<DeferredPark>, BackendError> {
     let stop_cause = crate::workflow::run::completion_snapshot::stop_cause_of_prompt_end(
         end_report.and_then(|report| report.recorded()),
     );

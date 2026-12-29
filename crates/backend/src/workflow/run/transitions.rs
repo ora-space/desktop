@@ -29,6 +29,7 @@ use std::sync::Arc;
 /// cannot tell an engine-committed transition from an interactive one — both re-query the same
 /// persisted state.
 pub(crate) struct WorkflowRunTransitions {
+    pub(super) auto_accepts: Arc<super::auto_accept::AutoAccepts>,
     pool: RepositoryPool,
     events: Arc<dyn WorkflowRunInvalidationPublisher>,
     /// The same per-run gate the engine and the completion path take (ADR root D2).
@@ -75,6 +76,7 @@ impl WorkflowRunTransitions {
         run_locks: Arc<KeyedResourceLocks>,
     ) -> Self {
         Self {
+            auto_accepts: Arc::new(super::auto_accept::AutoAccepts::new(events.clone())),
             pool,
             events,
             run_locks,

@@ -25,6 +25,26 @@ impl SqliteWorkflowRunRepository {
         Self { pool }
     }
 
+    /// Reads only pending identities and payloads when an in-flight completion may
+    /// mask a run's waiting flag. Never load the full execution history for a list row.
+    pub fn pending_node_payloads(
+        &self,
+        run_id: &WorkflowRunId,
+    ) -> Result<Vec<(String, Option<String>)>, RepositoryError> {
+        self.pool
+            .with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "SELECT id, payload FROM workflow_node_runs
+                 WHERE run_id = ?1 AND status = 0 AND is_deleted = 0",
+                )?;
+                let rows = statement.query_map(params![run_id.as_ref()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .map_err(workflow_run_repository_error_from_database)
+    }
+
     /// Checks historical execution overlap, including deleted runs whose files remain on disk.
     pub fn other_run_ran_since(
         &self,
