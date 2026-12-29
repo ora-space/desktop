@@ -127,6 +127,7 @@
       "commit": "61b8fcb96c196ccac33a5b1596e331f9dcd5d211",
       "pr": 1111,
       "entries": [
+        2,
         6
       ]
     },
@@ -589,7 +590,9 @@
     {
       "commit": "2b3b88dcd196af3db94db7295fded9e08052a26b",
       "pr": 1186,
-      "omit": "仅交付清单后端及契约，编辑和展示功能尚未合入"
+      "entries": [
+        17
+      ]
     },
     {
       "commit": "4596340c7d9fcb342af8cb3cd3b2bc5700d585ee",
