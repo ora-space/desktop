@@ -137,7 +137,7 @@ impl Inbound {
 
 /// Routes one validated JSON-RPC object and makes ambiguous shapes fatal.
 async fn route_frame<Transport>(
-    value: Value,
+    mut value: Value,
     order: ReadOrder,
     transport: &Arc<Transport>,
     pending: &Mutex<PendingRequests>,
@@ -147,27 +147,25 @@ async fn route_frame<Transport>(
 where
     Transport: AcpTransport,
 {
-    let object = value.as_object().ok_or_else(|| {
+    let object = value.as_object_mut().ok_or_else(|| {
         AcpError::InvalidFrame("batch and non-object frames are unsupported".to_string())
     })?;
-    if object.get("jsonrpc") != Some(&Value::String("2.0".to_string())) {
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(AcpError::InvalidFrame("jsonrpc must equal 2.0".to_string()));
     }
-    let method = object.get("method").and_then(Value::as_str);
+    let method = object.remove("method");
     let id = object
-        .get("id")
-        .cloned()
+        .remove("id")
         .map(serde_json::from_value::<RequestId>)
         .transpose()
         .map_err(|error| AcpError::InvalidFrame(error.to_string()))?;
 
-    match (method, id) {
+    match (method.as_ref().and_then(Value::as_str), id) {
         (Some(method), Some(request_id))
             if method == CLIENT_METHOD_NAMES.session_request_permission =>
         {
-            let request =
-                serde_json::from_value(object.get("params").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| AcpError::InvalidFrame(error.to_string()))?;
+            let request = serde_json::from_value(object.remove("params").unwrap_or(Value::Null))
+                .map_err(|error| AcpError::InvalidFrame(error.to_string()))?;
             inbound.send(
                 order,
                 AcpInboundEvent::PermissionRequest(PermissionRequest {
@@ -191,7 +189,7 @@ where
         }
         (Some(method), None) if method == CLIENT_METHOD_NAMES.session_update => {
             let notification =
-                serde_json::from_value(object.get("params").cloned().unwrap_or(Value::Null))
+                serde_json::from_value(object.remove("params").unwrap_or(Value::Null))
                     .map_err(|error| AcpError::InvalidFrame(error.to_string()))?;
             inbound.send(order, AcpInboundEvent::SessionUpdate(notification))
         }
@@ -199,15 +197,15 @@ where
             order,
             AcpInboundEvent::ExtensionNotification(ExtensionNotification {
                 method: method.to_string(),
-                params: object.get("params").cloned().unwrap_or(Value::Null),
+                params: object.remove("params").unwrap_or(Value::Null),
             }),
         ),
         (Some(_), None) => Ok(()),
         (None, Some(request_id)) => {
-            let response = if let Some(result) = object.get("result") {
-                Ok(result.clone())
-            } else if let Some(error) = object.get("error") {
-                Err(serde_json::from_value(error.clone())
+            let response = if let Some(result) = object.remove("result") {
+                Ok(result)
+            } else if let Some(error) = object.remove("error") {
+                Err(serde_json::from_value(error)
                     .map_err(|parse_error| AcpError::InvalidFrame(parse_error.to_string()))?)
             } else {
                 return Err(AcpError::InvalidFrame(

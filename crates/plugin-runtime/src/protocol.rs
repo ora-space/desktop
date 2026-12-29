@@ -28,16 +28,16 @@ pub struct PluginNotification {
 pub(crate) async fn handle_message<H: HostRequestHandler>(
     inner: &RuntimeInner,
     host_requests: &Arc<H>,
-    message: Value,
+    mut message: Value,
 ) -> Result<(), String> {
     let object = message
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| "plugin message must be a JSON object".to_string())?;
     if object.get("jsonrpc").and_then(Value::as_str) != Some(JSON_RPC_VERSION) {
         return Err("plugin message has an invalid JSON-RPC version".to_string());
     }
 
-    if let Some(method) = object.get("method").and_then(Value::as_str) {
+    if let Some(Value::String(method)) = object.remove("method") {
         return handle_plugin_originated(inner, host_requests, object, method).await;
     }
 
@@ -82,10 +82,10 @@ pub(crate) async fn handle_message<H: HostRequestHandler>(
 async fn handle_plugin_originated<H: HostRequestHandler>(
     inner: &RuntimeInner,
     host_requests: &Arc<H>,
-    object: &serde_json::Map<String, Value>,
-    method: &str,
+    object: &mut serde_json::Map<String, Value>,
+    method: String,
 ) -> Result<(), String> {
-    if let Some(request_id) = object.get("id") {
+    if let Some(request_id) = object.remove("id") {
         // Host requests are only accepted from a registered plugin: the handshake is the one
         // message that may precede everything else, and a request during it would let a plugin
         // act before its declaration is known.
@@ -102,9 +102,9 @@ async fn handle_plugin_originated<H: HostRequestHandler>(
         tokio::spawn(serve_request(
             Arc::clone(host_requests),
             inner.writer_tx.clone(),
-            request_id.clone(),
-            method.to_string(),
-            object.get("params").cloned().unwrap_or(Value::Null),
+            request_id,
+            method,
+            object.remove("params").unwrap_or(Value::Null),
         ));
         return Ok(());
     }
@@ -119,7 +119,7 @@ async fn handle_plugin_originated<H: HostRequestHandler>(
         return Ok(());
     }
 
-    if !inner.registration.read().await.emits.contains(method) {
+    if !inner.registration.read().await.emits.contains(&method) {
         return Err(format!(
             "plugin sent notification {method} without declaring it in emits"
         ));
@@ -128,8 +128,8 @@ async fn handle_plugin_originated<H: HostRequestHandler>(
     // host-side lifecycle decision, so dropping the notification must not fail the connection.
     if let Some(inbound) = inner.inbound.lock().await.as_ref() {
         let _ = inbound.send(PluginNotification {
-            method: method.to_string(),
-            params: object.get("params").cloned().unwrap_or(Value::Null),
+            method,
+            params: object.remove("params").unwrap_or(Value::Null),
         });
     }
     Ok(())

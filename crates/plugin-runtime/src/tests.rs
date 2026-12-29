@@ -178,19 +178,21 @@ async fn delivers_declared_notifications_to_the_inbound_stream() {
     let (inner, mut inbound) = test_inner();
     register(&inner, "example.echo", "example.tick").await;
 
-    handle_message(
-        &inner,
-        json!({
-            "jsonrpc": "2.0",
-            "method": "example.tick",
-            "params": { "nested": [1, 2, 3] },
-        }),
-    )
-    .await
-    .unwrap();
-
+    let message = json!({
+        "jsonrpc": "2.0",
+        "method": "example.tick",
+        "params": { "nested": [1, 2, 3] },
+    });
+    // An accepted frame should retain its payload allocation across dispatch.
+    let original = message["params"]["nested"].as_array().unwrap().as_ptr();
+    handle_message(&inner, message).await.unwrap();
+    let notification = inbound.recv().await.unwrap();
     assert_eq!(
-        inbound.recv().await.unwrap(),
+        notification.params["nested"].as_array().unwrap().as_ptr(),
+        original
+    );
+    assert_eq!(
+        notification,
         PluginNotification {
             method: "example.tick".to_string(),
             params: json!({ "nested": [1, 2, 3] }),
