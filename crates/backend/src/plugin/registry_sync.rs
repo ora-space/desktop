@@ -22,7 +22,8 @@ use ora_contracts::{
 use ora_domain::PluginOriginSource;
 use ora_logging::{ora_info, ora_warn};
 use ora_plugin_registry::{
-    RegistryBuild, RegistryIndex, RegistrySource, RegistrySourceFailure, RegistrySync,
+    RegistryBuild, RegistryEntry, RegistryIndex, RegistrySource, RegistrySourceFailure,
+    RegistrySync,
 };
 use ora_utils::url::canonical_repository_url;
 use std::collections::HashSet;
@@ -117,7 +118,7 @@ impl PluginApi {
                     .plugins()
                     .iter()
                     .filter(|entry| entry.pack_members().is_some())
-                    .map(|entry| entry.source_url())
+                    .map(RegistryEntry::source_url)
                     .collect();
                 let mut sources = Vec::new();
                 for configured_source in &configured {
