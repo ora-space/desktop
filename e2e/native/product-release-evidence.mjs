@@ -67,6 +67,7 @@ export function verifySessionCapture({ phases, sessionId }, capture) {
 
   const counts = phases.map(({ source }) => ({ source, ids: 0, chunks: 0 }));
   const seen = new Set();
+  const liveChunksById = new Map();
   let phaseIndex = 0;
   let previous;
   let lastSeq = -1;
@@ -79,7 +80,11 @@ export function verifySessionCapture({ phases, sessionId }, capture) {
     assert.ok(record.id, "synthetic update has no message ID");
     if (counts[phaseIndex].ids === phases[phaseIndex].count && previous !== record.id) phaseIndex++;
     const phase = phases[phaseIndex];
-    assert.ok(phase && record.recorded === (phase.source === "history"), "unexpected event source");
+    const history = phase?.source === "history";
+    // Pending replay records have a sequence even though their wall-clock stamp is absent.
+    assert.ok(phase && record.recorded === history && (record.seq != null) === history,
+      "unexpected event source");
+    if (!history) liveChunksById.set(record.id, (liveChunksById.get(record.id) ?? 0) + 1);
     const count = counts[phaseIndex];
     count.chunks++;
     if (previous === record.id) continue;
@@ -89,5 +94,8 @@ export function verifySessionCapture({ phases, sessionId }, capture) {
     previous = record.id;
   }
   assert.deepEqual(counts.map(({ ids }) => ids), phases.map(({ count }) => count));
+  for (const [id, chunks] of liveChunksById) {
+    assert.equal(chunks, 2, `unexpected live chunk count for ${id}`);
+  }
   return counts;
 }

@@ -21,6 +21,8 @@ test("captures more than 10,000 historical IDs followed by ordered live IDs, wit
       const recorded = source === "history";
       let seq = 0;
       for (const { params: { update } } of fixtureNotifications(source, prefix, sessionId)) {
+        // The history reader can merge adjacent chunks with the same message ID.
+        if (recorded && update.content.text.endsWith(":second ")) continue;
         onData({ type: "session_update", update, seq: recorded ? ++seq : undefined,
           recordedAt: recorded ? "2026-12-28T12:00:00Z" : undefined });
       }
@@ -32,7 +34,7 @@ test("captures more than 10,000 historical IDs followed by ordered live IDs, wit
   assert.ok(closed);
   assert.ok(!JSON.stringify(capture).includes("first"));
   assert.deepEqual(verifySessionCapture(plan, capture), [
-    { source: "history", ids: 10_240, chunks: 20_480 },
+    { source: "history", ids: 10_240, chunks: 10_240 },
     { source: "live", ids: 544, chunks: 1088 },
   ]);
   const reversed = { ...capture, records: [...capture.records] };
@@ -40,6 +42,14 @@ test("captures more than 10,000 historical IDs followed by ordered live IDs, wit
   assert.throws(() => verifySessionCapture(plan, reversed), /sequence|out of order/);
   const noLive = { ...capture, records: capture.records.map((record) => ({ ...record, recorded: true })) };
   assert.throws(() => verifySessionCapture(plan, noLive), /event source/);
+  const firstLive = capture.records.findIndex(({ id }) => id === "live-1");
+  const pendingReplay = { ...capture, records: [...capture.records] };
+  pendingReplay.records[firstLive] = { ...pendingReplay.records[firstLive], seq: 10_241 };
+  assert.throws(() => verifySessionCapture(plan, pendingReplay), /event source/);
+  const unevenChunks = { ...capture, records: [...capture.records] };
+  // Keep the overall chunk count while losing one chunk from the first message.
+  unevenChunks.records.splice(firstLive + 1, 1, unevenChunks.records[firstLive + 2]);
+  assert.throws(() => verifySessionCapture(plan, unevenChunks), /live chunk count for live-1/);
   assert.throws(() => verifySessionCapture(plan, { ...capture, records: capture.records.slice(0, -1) }));
 });
 
