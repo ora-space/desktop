@@ -3,6 +3,7 @@
 use super::super::run_case;
 use super::ReviewDrainFixture;
 use crate::host::SessionStore;
+
 use agent_client_protocol_schema::v1::{ContentBlock, PromptResponse, StopReason, TextContent};
 use ora_contracts::{
     BranchSessionRequest, BranchWorkspaceStatus, CheckSessionBranchRiskRequest,
@@ -26,6 +27,7 @@ const RECORDED_AT: &str = "2026-12-25T10:00:00+08:00";
 #[derive(Clone)]
 enum PromptReply {
     EndTurnNoOutput,
+    Titles,
     ErrorNoOutput(String),
     Hold(Arc<tokio::sync::Notify>),
 }
@@ -158,6 +160,17 @@ async fn branch_agent(
                         .unwrap_or(PromptReply::EndTurnNoOutput)
                 };
                 match reply {
+                    PromptReply::Titles => {
+                        for title in ["Agent first", "Agent later"] {
+                            let _ = out_tx.send(json!({"jsonrpc":"2.0","method":"agent/acp","params":{
+                                "jsonrpc":"2.0","method":"session/update","params":{"sessionId":frame["params"]["sessionId"],
+                                "update":{"sessionUpdate":"session_info_update","title":title}}
+                            }}));
+                        }
+                        Some(
+                            json!({"jsonrpc":"2.0","id":frame["id"],"result":PromptResponse::new(StopReason::EndTurn)}),
+                        )
+                    }
                     PromptReply::Hold(release) => {
                         release.notified().await;
                         Some(json!({
@@ -370,6 +383,24 @@ async fn new_fixture() -> (ReviewDrainFixture, BranchScript) {
 }
 
 #[test]
+fn branch_titles_use_visible_text_without_skill_and_attachment_metadata() {
+    let prompt = |text: &str| ContentBlock::Text(TextContent::new(text));
+    let title = crate::branch::visible_title(
+        &[prompt("$review  Compare   designs\n📎 hidden.pdf")],
+        &["review".to_string()],
+    )
+    .unwrap();
+    assert_eq!(title.as_str(), "Compare designs");
+    assert!(crate::branch::visible_title(&[prompt("📎 hidden.pdf")], &[]).is_none());
+    assert_eq!(
+        crate::branch::visible_title(&[prompt("budget is $100 $USD")], &[])
+            .unwrap()
+            .as_str(),
+        "budget is $100 $USD"
+    );
+}
+
+#[test]
 fn branch_session_creates_edit_siblings_and_prefix_edits_with_lineage() {
     run_case(async {
         let (fixture, _script) = new_fixture().await;
@@ -392,6 +423,10 @@ fn branch_session_creates_edit_siblings_and_prefix_edits_with_lineage() {
         assert_eq!(first.root_session_id.as_deref(), Some("parent"));
         assert_eq!(first.parent_session_id.as_deref(), Some("parent"));
         assert_eq!(first.fork_from_seq, Some(4));
+        assert_eq!(first.entry_id.as_deref(), Some("parent"));
+        assert_eq!(first.edited_from_id.as_deref(), Some("parent"));
+        assert_eq!(first.edit_accepted, Some(false));
+        assert_eq!(first.fork_turn, Some(2));
         assert_eq!(first.cutoff_seq, Some(4));
         assert_eq!(first.fork_kind, Some(SessionForkKind::Edit));
         assert_eq!(first.source_ranges.len(), 1);
@@ -407,6 +442,15 @@ fn branch_session_creates_edit_siblings_and_prefix_edits_with_lineage() {
         // Send the replacement message to the branch, then edit that first own message again.
         let (_events, error) = send_prompt(&fixture, first.id.as_ref(), "edited two").await;
         assert!(error.is_none());
+        let saved = fixture
+            .manager
+            .inner
+            .store
+            .find_session(&SessionId::new(first.id.to_string()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.edit_accepted, Some(true));
+        assert_eq!(saved.title.unwrap().as_str(), "first question");
         let second = fixture
             .manager
             .branch_session(BranchSessionRequest {
@@ -425,6 +469,9 @@ fn branch_session_creates_edit_siblings_and_prefix_edits_with_lineage() {
         assert_eq!(second.root_session_id.as_deref(), Some("parent"));
         assert_eq!(second.parent_session_id.as_deref(), Some("parent"));
         assert_eq!(second.fork_from_seq, Some(4));
+        assert_eq!(second.entry_id, first.entry_id);
+        assert_eq!(second.edited_from_id.as_deref(), Some(first.id.as_str()));
+        assert_eq!(second.fork_turn, first.fork_turn);
         assert_eq!(second.cutoff_seq, Some(4));
 
         // Edit a message inherited from the parent prefix inside the branch.
@@ -1030,6 +1077,183 @@ fn check_session_branch_risk_reports_workspace_state_and_post_fork_tools() {
         assert_eq!(dirty_git.workspace_status, BranchWorkspaceStatus::Dirty);
         assert!(dirty_git.requires_confirmation);
 
+        fixture.shutdown().await;
+    });
+}
+
+#[test]
+fn branch_recovery_requires_own_reply_and_preserves_unknown_legacy_edits() {
+    run_case(async {
+        let (fixture, _) = new_fixture().await;
+        let parent = parent_with_two_turns(&fixture, "parent");
+        let template = fixture
+            .manager
+            .branch_session(BranchSessionRequest {
+                session_id: parent.id.to_string(),
+                fork_from_seq: 4,
+                cutoff_seq: 4,
+                fork_kind: SessionForkKind::Edit,
+                replacement_prompt: Some(vec![ContentBlock::Text(TextContent::new("new"))]),
+                model: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        let row = fixture.manager.find_session(template.id.as_ref()).unwrap();
+        for (id, own, reply) in [
+            ("answered", true, true),
+            ("inherited", false, false),
+            ("uncertain", true, false),
+        ] {
+            let mut legacy = row.clone();
+            legacy.id = SessionId::new(id);
+            legacy.edit_accepted = None;
+            fixture.manager.inner.store.create_session(legacy).unwrap();
+            let mut lines = vec![
+                meta_line(id, &row.agent_session_id, fixture._directory.path()),
+                user_line(1, "first"),
+                assistant_line(2, "inherited answer"),
+                turn_end_line(3),
+            ];
+            if own {
+                lines.push(user_line(4, "new"));
+            }
+            if reply {
+                lines.push(assistant_line(5, "own answer"));
+            }
+            write_history(&fixture, id, &lines);
+            let result = fixture
+                .manager
+                .discard_unaccepted_branch(DiscardUnacceptedBranchRequest {
+                    session_id: id.to_string(),
+                })
+                .await
+                .unwrap();
+            assert!(!result.discarded);
+            assert_eq!(
+                fixture.manager.find_session(id).unwrap().edit_accepted,
+                reply.then_some(true)
+            );
+        }
+        fixture.shutdown().await;
+    });
+}
+
+#[test]
+fn branch_entry_deletion_rejects_stale_members_and_stop_failure_before_commit() {
+    run_case(async {
+        let (fixture, _) = new_fixture().await;
+        let parent = parent_with_two_turns(&fixture, "parent");
+        let branch = |kind| BranchSessionRequest {
+            session_id: parent.id.to_string(),
+            fork_from_seq: 4,
+            cutoff_seq: 4,
+            replacement_prompt: matches!(kind, SessionForkKind::Edit)
+                .then(|| vec![ContentBlock::Text(TextContent::new("edit"))]),
+            fork_kind: kind,
+            model: None,
+        };
+        let edit = fixture
+            .manager
+            .branch_session(branch(SessionForkKind::Edit))
+            .await
+            .unwrap()
+            .session;
+        let independent = fixture
+            .manager
+            .branch_session(branch(SessionForkKind::AfterTurn))
+            .await
+            .unwrap()
+            .session;
+        let mut members = vec![(parent.id.to_string(), false)];
+        let key = SessionId::new(edit.id.to_string());
+        // Observe stop requests and deliberately fail the command channel.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let original = {
+            let mut actors = fixture.manager.inner.actors.write().unwrap();
+            std::mem::replace(&mut actors.get_mut(&key).unwrap().commands, tx)
+        };
+        rx.close();
+        let err = fixture
+            .manager
+            .delete_entry("parent", members.clone())
+            .await
+            .unwrap_err();
+        assert!(matches!(err.public_error(), PublicError::SessionBusy(_)));
+        members.push((edit.id.to_string(), false));
+        let err = fixture
+            .manager
+            .delete_entry("parent", members)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err.public_error(),
+            PublicError::AgentRuntimeUnavailable(_)
+        ));
+        fixture
+            .manager
+            .inner
+            .actors
+            .write()
+            .unwrap()
+            .get_mut(&key)
+            .unwrap()
+            .commands = original;
+        for id in ["parent", edit.id.as_ref(), independent.id.as_ref()] {
+            assert!(fixture.manager.find_session(id).is_ok());
+            assert!(
+                ora_history::history_path(&fixture.manager.inner.sessions_root, id)
+                    .unwrap()
+                    .exists()
+            );
+        }
+        assert!(
+            send_prompt(&fixture, independent.id.as_ref(), "continue")
+                .await
+                .1
+                .is_none()
+        );
+        fixture.shutdown().await;
+    });
+}
+
+#[test]
+fn branch_only_root_first_edit_accepts_one_agent_title() {
+    run_case(async {
+        let (fixture, script) = new_fixture().await;
+        let parent = parent_with_two_turns(&fixture, "parent");
+        for (seq, expected) in [(1, "Agent first"), (4, "first question")] {
+            let child = fixture
+                .manager
+                .branch_session(BranchSessionRequest {
+                    session_id: parent.id.to_string(),
+                    fork_from_seq: seq,
+                    cutoff_seq: seq,
+                    fork_kind: SessionForkKind::Edit,
+                    replacement_prompt: Some(vec![ContentBlock::Text(TextContent::new("changed"))]),
+                    model: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            script.queue_reply(PromptReply::Titles);
+            assert!(
+                send_prompt(&fixture, child.id.as_ref(), "changed")
+                    .await
+                    .1
+                    .is_none()
+            );
+            assert_eq!(
+                fixture
+                    .manager
+                    .find_session(child.id.as_ref())
+                    .unwrap()
+                    .title
+                    .unwrap()
+                    .as_str(),
+                expected
+            );
+        }
         fixture.shutdown().await;
     });
 }

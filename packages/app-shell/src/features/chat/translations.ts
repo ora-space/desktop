@@ -350,6 +350,13 @@ export const chatTranslations = {
     "chat.elapsedTime": "耗时",
     "chat.totalTime": "用时",
     "chat.branch.label": "分支",
+    "chat.branch.editRiskTitle": "确认从这里重新生成",
+    "chat.branch.editRiskConfirm": "重新生成",
+    "chat.branch.editRiskNoRollbackNote":
+      "原回答会作为历史版本保留。切换版本不会回滚工作区文件。",
+    "chat.branch.unfinished": "未完成的编辑（{{total}}）",
+    "chat.branch.recheck": "重新核验",
+    "chat.branch.fromTurn": "从第 {{turn}} 轮分支",
     "chat.branch.jumpToSource": "跳转来源：{{title}}",
     "chat.branch.sourceDeleted": "来源会话已删除",
     "chat.branch.previousVersion": "上一个版本",
@@ -371,13 +378,13 @@ export const chatTranslations = {
       "原消息包含文件附件，历史中仅保存了文件摘要，无法还原文件正文；重发时仅保留摘要和占位说明。",
     "chat.branch.imageReadFailed": "读取图片失败。",
     "chat.branch.editAnchorUnavailable": "历史中未找到这条消息，无法编辑。",
-    "chat.branch.branchAnchorUnavailable": "历史中未找到该轮结束位置，无法创建分支。",
+    "chat.branch.branchAnchorUnavailable":
+      "历史中未找到该轮结束位置，无法创建分支。",
     "chat.branch.skillReselectHint":
       "历史消息的 Skill 选择不会自动恢复，请重新选择。",
     "chat.branch.emptyEditHint": "消息不能为空。",
     "chat.branch.unchangedEditHint": "内容与原消息相同，请先修改。",
-    "chat.branch.editCancelledHint":
-      "消息在交付前中止，已清理新分支并恢复编辑内容。",
+    "chat.branch.editCancelledHint": "消息尚未确认送达，已恢复编辑内容。",
     "chat.branch.warning_model_not_inherited":
       "未能继承原会话的模型，已使用 Agent 默认模型。",
     "chat.branch.warning_mode_not_inherited":
@@ -951,6 +958,13 @@ export const chatTranslations = {
     "chat.elapsedTime": "Elapsed",
     "chat.totalTime": "Took",
     "chat.branch.label": "Branch",
+    "chat.branch.editRiskTitle": "Regenerate from this message?",
+    "chat.branch.editRiskConfirm": "Regenerate",
+    "chat.branch.editRiskNoRollbackNote":
+      "The original answer remains available. Switching versions does not restore workspace files.",
+    "chat.branch.unfinished": "Unfinished edits ({{total}})",
+    "chat.branch.recheck": "Check again",
+    "chat.branch.fromTurn": "Branch from turn {{turn}}",
     "chat.branch.jumpToSource": "Jump to source: {{title}}",
     "chat.branch.sourceDeleted": "Source session deleted",
     "chat.branch.previousVersion": "Previous version",
@@ -982,7 +996,7 @@ export const chatTranslations = {
     "chat.branch.unchangedEditHint":
       "The message is unchanged. Edit it before resending.",
     "chat.branch.editCancelledHint":
-      "The send stopped before delivery; the new branch was cleaned up and your edit is restored.",
+      "Delivery was not confirmed. Your edit has been restored.",
     "chat.branch.warning_model_not_inherited":
       "Could not inherit the source model; using the agent default.",
     "chat.branch.warning_mode_not_inherited":

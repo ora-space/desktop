@@ -142,6 +142,11 @@ fn bind_session(
         mcp_selection: SessionMcpSelection::Automatic,
         host_capabilities: caps,
         lineage: None,
+        entry_id: None,
+        edited_from_id: None,
+        branch_number: None,
+        edit_accepted: None,
+        manual_title: None,
         audit_fields: AuditFields::new(100, 100, false),
     };
     SqliteSessionRepository::new(h.pool.clone())
@@ -1098,6 +1103,11 @@ async fn foreach_failed_item_last_interactive_turn_and_restore_advance_next_item
                 mcp_selection: SessionMcpSelection::Automatic,
                 host_capabilities: SessionHostCapabilities::WorkflowCompletion,
                 lineage: None,
+                entry_id: None,
+                edited_from_id: None,
+                branch_number: None,
+                edit_accepted: None,
+                manual_title: None,
                 audit_fields: AuditFields::new(100, 100, false),
             })
             .unwrap();

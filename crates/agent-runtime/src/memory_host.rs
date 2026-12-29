@@ -46,6 +46,20 @@ impl MemorySessionStore {
 impl SessionStore for MemorySessionStore {
     type Error = MissingSession;
 
+    fn accept_version(
+        &self,
+        session: &Session,
+        title: Option<&SessionTitle>,
+    ) -> Result<Session, MissingSession> {
+        self.update(&session.id, |mut row| {
+            row.edit_accepted = Some(true);
+            if row.title.is_none() {
+                row.title = title.cloned();
+            }
+            row
+        })
+    }
+
     fn create_session(&self, session: Session) -> Result<Session, MissingSession> {
         self.rows
             .lock()

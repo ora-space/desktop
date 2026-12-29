@@ -87,6 +87,13 @@ fn runtime_tables_use_direct_workspace_ownership() {
             "cutoff_seq",
             "fork_mode",
             "fork_kind",
+            "fork_turn",
+            "title_turn",
+            "entry_id",
+            "edited_from_id",
+            "branch_number",
+            "edit_accepted",
+            "manual_title",
         ],
     );
     assert_eq!(

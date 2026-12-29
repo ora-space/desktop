@@ -12,6 +12,7 @@ import {
 import type { CheckSessionBranchRiskResponse } from "@ora/contracts";
 
 interface BranchRiskDialogProps {
+  editing?: boolean;
   open: boolean;
   risk: CheckSessionBranchRiskResponse | null;
   onConfirm: () => void;
@@ -23,6 +24,7 @@ interface BranchRiskDialogProps {
  * fork point (dirty files, post-fork tool calls, or an unverified workspace).
  */
 export function BranchRiskDialog({
+  editing,
   open,
   risk,
   onConfirm,
@@ -47,9 +49,16 @@ export function BranchRiskDialog({
     <AlertDialog open={open} onOpenChange={(next) => !next && onCancel()}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t("chat.branch.riskTitle")}</AlertDialogTitle>
+          <AlertDialogTitle>
+            {t(editing ? "chat.branch.editRiskTitle" : "chat.branch.riskTitle")}
+          </AlertDialogTitle>
           <AlertDialogDescription>
-            {detail} {t("chat.branch.riskNoRollbackNote")}
+            {detail}{" "}
+            {t(
+              editing
+                ? "chat.branch.editRiskNoRollbackNote"
+                : "chat.branch.riskNoRollbackNote",
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -57,7 +66,11 @@ export function BranchRiskDialog({
             {t("common.cancel")}
           </AlertDialogCancel>
           <AlertDialogAction onClick={onConfirm}>
-            {t("chat.branch.riskConfirm")}
+            {t(
+              editing
+                ? "chat.branch.editRiskConfirm"
+                : "chat.branch.riskConfirm",
+            )}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -142,7 +142,12 @@ once in the safe direction.
 
 Ordinary chat sessions can branch from a completed turn (`forkKind: after_turn`, cutoff `TurnEnded.seq + 1`) or
 from editing a previously sent user message (`forkKind: edit`, cutoff is the first record `seq` of that user
-message in the opened session). Both create an independent child Session; the parent history is never rewritten.
+message in the opened session). Both create snapshots without rewriting the parent history.
+
+An explicit branch gets a separate numbered sidebar entry. An edit stays in the same entry (`entryId`),
+even when editing an inherited question. Switch versions at the question to revisit the original path.
+The entry keeps its source link and manual name. Later edits reuse the title or retained first question.
+Replacing the root first question opens one Agent title acquisition window.
 
 - **Stable anchors.** `LoadSessionEvent` carries `seq` on replayed updates and `TurnEnded`; live prompts
   report `PromptAccepted { turnId, userMessageSeq, handoffSettled }` once the provider accepts the request
@@ -179,8 +184,10 @@ message in the opened session). Both create an independent child Session; the pa
   deleted, so a missing database or an older restored backup cannot erase committed history. The UI checks workspace Git state and post-fork tool calls
   asynchronously (bounded by a short timeout, reporting unknown on timeout) to ask once for non-rollback
   acknowledgement. After an edit-resend,
-  failure or cancellation before `PromptAccepted` removes the new branch and restores the edit box; failure
-  after acceptance keeps the branch as a normal failed turn. Editing restores inline images and validates
+  a confirmed pre-acceptance failure restores the draft and discards the unused snapshot. Uncertain edits
+  stay hidden pending automatic recheck on reopen or manual recheck. In-flight edits are excluded.
+  Recovery needs delivery evidence or an own reply after the new question. Inherited replies alone do
+  not prove acceptance. Failure after acceptance keeps the version. Editing restores inline images and validates
   non-empty, changed input; historic Skill picks prompt reselection.
 
 ## Degraded history
@@ -200,13 +207,12 @@ whoever replays it. A failed write therefore stops recording that session:
 
 ## Deletion
 
-Soft deletion is what a user experiences as deletion, so the conversation goes with it: deleting a
-Session removes its history file, and task and project cascades remove the files of every session
-they take. Session ids are collected before the cascade because afterwards nothing links the files to
-the task. Removal is best effort: the rows are already gone and an orphaned file is unreachable.
+Entry deletion checks the confirmed version IDs and acceptance flags, stops every live member and
+revalidates membership in the soft-delete transaction. A stale confirmation or failed stop cancels deletion.
+Independent branches survive. The transaction queues history removal. Startup retries unfinished cleanup.
+Task and project cascades collect IDs before deletion and remove files on a best-effort basis.
 
-Session deletion serializes against new actor operations, unloads the route, soft-deletes the row and
-then removes the file. ACP `session/delete` is used only to roll back a provider session that never
+ACP `session/delete` is used only to roll back a provider session that never
 became visible; user-visible provider sessions are closed, never deleted, so provider-side history
 survives. Reading a conversation does not make it `Running`, so only sessions actually attached hold a
 task or project deletion off.

@@ -98,6 +98,11 @@ fn constructs_schema_backed_entities() {
             mcp_selection: SessionMcpSelection::Automatic,
             host_capabilities: SessionHostCapabilities::None,
             lineage: None,
+            entry_id: None,
+            edited_from_id: None,
+            branch_number: None,
+            edit_accepted: None,
+            manual_title: None,
             audit_fields: audit_fields.clone(),
         }
     );

@@ -36,6 +36,14 @@ pub(crate) fn remove_session_histories(
 /// one restored from an older backup cannot delete committed histories. If the visible session set
 /// cannot be read, cleanup fails closed and removes nothing.
 pub(crate) fn cleanup_uncommitted_session_history(pool: &RepositoryPool, sessions_root: &Path) {
+    let repo = SqliteSessionRepository::new(pool.clone());
+    if let Ok(ids) = repo.pending_history_cleanup() {
+        for id in ids {
+            if remove_session_history(sessions_root, &id).is_ok() {
+                let _ = repo.finish_history_cleanup(&id);
+            }
+        }
+    }
     let committed: BTreeSet<String> = match SqliteSessionRepository::new(pool.clone())
         .list_sessions()
     {

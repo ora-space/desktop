@@ -1,3 +1,5 @@
+import { useSessions } from "../../state/hooks/use-sessions";
+import { entryId, unfinished } from "../chat/entry-versions";
 import { InteractionRequiredIcon } from "./interaction-required-icon";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -64,20 +66,26 @@ export const SessionTreeRow = memo(function SessionTreeRow({
   const active = useWorkspaceSelectionStore(
     (s) => s.selection.sessionId === sessionId,
   );
-  const unread = useUnreadSessionsStore((s) => s.unread.has(sessionId));
+  const sessions = useSessions().data ?? [];
+  const current = sessions.find((s) => s.id === sessionId);
+  const members = current
+    ? sessions.filter((s) => entryId(s) === entryId(current))
+    : [];
+  const ids = members.length ? members.map((s) => s.id) : [sessionId];
+  const branchNumber = members.find((s) => s.branchNumber)?.branchNumber;
+  const unread = useUnreadSessionsStore((s) =>
+    ids.some((id) => s.unread.has(id)),
+  );
   const chatStore = useChatStore();
   const permissionRequired = useStore(chatStore, (s) =>
-    Boolean(s.conversations[sessionId]?.pendingPermissions.length),
+    ids.some((id) => Boolean(s.conversations[id]?.pendingPermissions.length)),
   );
-  const isLoading = useStore(chatStore, (s) =>
-    Boolean(s.conversations[sessionId]?.isLoading),
+  const isResponding = useStore(chatStore, (s) =>
+    ids.some(
+      (id) =>
+        s.conversations[id]?.isResponding && !s.conversations[id]?.isLoading,
+    ),
   );
-  const conversationResponding = useStore(chatStore, (s) =>
-    Boolean(s.conversations[sessionId]?.isResponding),
-  );
-  // Hide replay-time isResponding flashes while history loads. SessionStatus
-  // "running" only means the CLI connection is warm, not that a turn is in flight.
-  const isResponding = conversationResponding && !isLoading;
   const {
     renaming,
     draft,
@@ -116,7 +124,14 @@ export const SessionTreeRow = memo(function SessionTreeRow({
       });
       return;
     }
-    setDeleteTarget({ kind: "session", id: sessionId, name: title });
+    if (!members.length) return;
+    setDeleteTarget({
+      kind: "session",
+      id: sessionId,
+      name: title,
+      versions: members.map((s) => [s.id, s.editAccepted ?? false]),
+      pending: members.filter(unfinished).length,
+    });
   }
 
   /** Archive persistence is not shipped; keep the control visible with feedback. */
@@ -201,6 +216,9 @@ export const SessionTreeRow = memo(function SessionTreeRow({
                   {icon}
                 </span>
                 <span className="min-w-0 flex-1 truncate font-medium">
+                  {branchNumber
+                    ? String(branchNumber).padStart(2, "0") + " · "
+                    : null}
                   {title}
                 </span>
                 {badge && (

@@ -129,7 +129,13 @@ export type CheckSessionBranchRiskResponse = {
 /**
  * Identifies which Ora session record to remove.
  */
-export type DeleteSessionRequest = { sessionId: string };
+export type DeleteSessionRequest = {
+  /**
+   * Membership and acceptance at confirmation time. Absent for parent cascades.
+   */
+  expectedVersions?: Array<[string, boolean]>;
+  sessionId: string;
+};
 
 /**
  * Returns the removed Ora session identifier without deleting provider history.
@@ -392,6 +398,12 @@ export type SelectedSkill = {
  * Describes the public session payload without exposing the provider session identifier.
  */
 export type Session = {
+  forkTurn?: number;
+  entryId?: string;
+  editedFromId?: string;
+  branchNumber?: number;
+  editAccepted?: boolean;
+  manualTitle?: string;
   id: string;
   workspaceId: string;
   /**

@@ -1,3 +1,4 @@
+import { VersionContext } from "../chat/version-context";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { ChatTurn } from "@ora/chat";
 import type {
@@ -92,6 +93,8 @@ interface WorkspaceChatPaneProps {
   /** All visible sessions, used for parent/sibling branch navigation. */
   sessions?: readonly Session[];
   onSelectSession?: (sessionId: string) => void;
+  pendingEdits?: number;
+  onCheckEdits?: () => void;
   branchWarnings?: readonly BranchSessionWarning[];
   onDismissBranchWarnings?: () => void;
   editingTurnId?: string | null;
@@ -134,6 +137,8 @@ export function WorkspaceChatPane({
   onRespondToPermission,
   sessions,
   onSelectSession,
+  pendingEdits,
+  onCheckEdits,
   branchWarnings,
   onDismissBranchWarnings,
   editingTurnId,
@@ -217,7 +222,9 @@ export function WorkspaceChatPane({
     ? sessions?.find((candidate) => candidate.id === branchOriginId)
     : undefined;
   const branchDivider =
-    session && session.parentSessionId !== undefined
+    session &&
+    session.forkKind === "after_turn" &&
+    session.parentSessionId !== undefined
       ? {
           afterInheritedCount: inheritedTurns,
           inheritedLabel: t("chat.branch.inheritedDivider"),
@@ -254,79 +261,105 @@ export function WorkspaceChatPane({
       : undefined;
 
   return (
-    <ChatView
-      branchBar={
-        session && onSelectSession ? (
-          <BranchBar
-            session={session}
-            sessions={sessions ?? [session]}
-            onSelectSession={onSelectSession}
-          />
-        ) : undefined
-      }
-      branchNotice={
-        branchWarnings && branchWarnings.length > 0 ? (
-          <SessionBranchNotice
-            warnings={branchWarnings}
-            onDismiss={() => onDismissBranchWarnings?.()}
-          />
-        ) : undefined
-      }
-      branchDivider={branchDivider}
-      messageActions={messageActions}
-      allowDocuments
-      sessionId={sessionId ?? undefined}
-      taskId={taskId}
-      projectId={projectId}
-      workspaceId={workspaceId}
-      turns={turns}
-      modelChanges={conversation?.modelChanges}
-      userName={userName}
-      isResponding={isResponding}
-      sessionSetups={visibleSessionSetups}
-      isStreaming={isStreaming}
-      isLoading={isLoadingHistory}
-      error={chatError}
-      onRetry={
-        session !== undefined &&
-        sessionId !== null &&
-        conversation?.errorSource === "load" &&
-        conversation?.error != null
-          ? () => {
-              void chatStore
-                .getState()
-                .loadSession(sessionId)
-                .catch(() => {});
+    <VersionContext.Provider
+      value={
+        session && onSelectSession
+          ? {
+              session,
+              sessions: sessions ?? [session],
+              select: onSelectSession,
             }
-          : undefined
+          : null
       }
-      pendingPermissions={conversation?.pendingPermissions ?? []}
-      skills={skills}
-      roles={roles}
-      availableCommands={availableCommands}
-      discoveredCommands={discoveredCommands}
-      disabled={!canChat}
-      // An untouched chat cannot send yet, but disabling this picker as
-      // part of the composer would make choosing its first agent impossible.
-      modelSelectorDisabled={targetAgentCli !== null && !canChat}
-      disabledHint={
-        canChat
-          ? undefined
-          : projectSelected
-            ? t("chat.pickAgent")
-            : t("chat.pickProject")
-      }
-      sendDisabledHint={sendDisabledHint}
-      // A persisted or optimistic session already fixes its project and
-      // execution context, so the pickers only belong to a blank composer.
-      contextBar={showContextBar ? <ComposerContextBar /> : undefined}
-      // Failures land in chatError; the rejection also lets the composer
-      // restore unsent text when the surface never left the draft.
-      onSend={onSend}
-      // A pending send has no session to stop — abandoning it before its
-      // handshake resolves is what stops it. The parent owns that token.
-      onStop={onStop}
-      onRespondToPermission={onRespondToPermission}
-    />
+    >
+      <ChatView
+        branchBar={
+          <>
+            {pendingEdits ? (
+              <div className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground">
+                {t("chat.branch.unfinished", { total: pendingEdits })}
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={onCheckEdits}
+                >
+                  {t("chat.branch.recheck")}
+                </button>
+              </div>
+            ) : null}
+            {session && onSelectSession ? (
+              <BranchBar
+                session={session}
+                sessions={sessions ?? [session]}
+                onSelectSession={onSelectSession}
+              />
+            ) : undefined}
+          </>
+        }
+        branchNotice={
+          branchWarnings && branchWarnings.length > 0 ? (
+            <SessionBranchNotice
+              warnings={branchWarnings}
+              onDismiss={() => onDismissBranchWarnings?.()}
+            />
+          ) : undefined
+        }
+        branchDivider={branchDivider}
+        messageActions={messageActions}
+        allowDocuments
+        sessionId={sessionId ?? undefined}
+        taskId={taskId}
+        projectId={projectId}
+        workspaceId={workspaceId}
+        turns={turns}
+        modelChanges={conversation?.modelChanges}
+        userName={userName}
+        isResponding={isResponding}
+        sessionSetups={visibleSessionSetups}
+        isStreaming={isStreaming}
+        isLoading={isLoadingHistory}
+        error={chatError}
+        onRetry={
+          session !== undefined &&
+          sessionId !== null &&
+          conversation?.errorSource === "load" &&
+          conversation?.error != null
+            ? () => {
+                void chatStore
+                  .getState()
+                  .loadSession(sessionId)
+                  .catch(() => {});
+              }
+            : undefined
+        }
+        pendingPermissions={conversation?.pendingPermissions ?? []}
+        skills={skills}
+        roles={roles}
+        availableCommands={availableCommands}
+        discoveredCommands={discoveredCommands}
+        disabled={!canChat}
+        // An untouched chat cannot send yet, but disabling this picker as
+        // part of the composer would make choosing its first agent impossible.
+        modelSelectorDisabled={targetAgentCli !== null && !canChat}
+        disabledHint={
+          canChat
+            ? undefined
+            : projectSelected
+              ? t("chat.pickAgent")
+              : t("chat.pickProject")
+        }
+        sendDisabledHint={sendDisabledHint}
+        // A persisted or optimistic session already fixes its project and
+        // execution context, so the pickers only belong to a blank composer.
+        contextBar={showContextBar ? <ComposerContextBar /> : undefined}
+        // Failures land in chatError; the rejection also lets the composer
+        // restore unsent text when the surface never left the draft.
+        onSend={onSend}
+        // A pending send has no session to stop — abandoning it before its
+        // handshake resolves is what stops it. The parent owns that token.
+        onStop={onStop}
+        onRespondToPermission={onRespondToPermission}
+      />
+    </VersionContext.Provider>
   );
 }

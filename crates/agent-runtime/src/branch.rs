@@ -1,5 +1,9 @@
 //! Creates independent branched sessions from an immutable prefix of the opened conversation.
 
+mod versions;
+#[cfg(test)]
+pub(super) use versions::visible_title;
+
 use super::command::{BranchActorState, RuntimeCommand};
 use super::handoff::HandoffDebt;
 use super::history::{LocalHistoryClock, SessionRecorder};
@@ -154,6 +158,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             mut channel,
             mut config_options,
             available_commands,
+            list_session_supported,
             mcp_revision,
             ..
         } = pending;
@@ -202,7 +207,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let (resolved_root, resolved_parent, resolved_fork_seq) =
             resolve_branch_lineage(&parent, &history, &parent_ranges, &request, domain_kind)?;
 
-        let inherited_title = parent.title.clone();
+        let (fork_turn, title_turn, inherited_title) =
+            versions::title_for_branch(&parent, &history, request.cutoff_seq, domain_kind);
         let now = self.inner.clock.now_timestamp_millis();
         let mut child_session = Session::new(
             child_id.clone(),
@@ -257,7 +263,20 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 end_seq: range.end_seq,
             })
             .collect();
+        if domain_kind == SessionForkKind::Edit {
+            child_session.entry_id = Some(
+                parent
+                    .entry_id
+                    .clone()
+                    .unwrap_or_else(|| parent.id.to_string()),
+            );
+            child_session.edited_from_id = Some(parent.id.to_string());
+            child_session.manual_title = parent.manual_title.clone();
+            child_session.edit_accepted = Some(false);
+        }
         child_session = child_session.with_lineage(SessionLineage {
+            fork_turn: Some(fork_turn),
+            title_turn: Some(title_turn),
             root_session_id: resolved_root,
             parent_session_id: resolved_parent,
             fork_from_seq: resolved_fork_seq,
@@ -289,13 +308,16 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             }
         };
 
-        if let Err(error) = self.inner.store.create_session(child_session.clone()) {
-            cleanup_snapshot(child_id.as_ref());
-            return Err(RuntimeError::internal(
-                "failed to persist branched session",
-                error,
-            ));
-        }
+        child_session = match self.inner.store.create_session(child_session) {
+            Ok(stored) => stored,
+            Err(error) => {
+                cleanup_snapshot(child_id.as_ref());
+                return Err(RuntimeError::internal(
+                    "failed to persist branched session",
+                    error,
+                ));
+            }
+        };
         // The row commits this snapshot as visible history; clearing the pending marker keeps
         // startup cleanup from reclaiming it if the database is later restored to an older copy.
         if let Err(error) = ora_history::mark_branch_snapshot_committed(
@@ -314,7 +336,19 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         } else {
             HandoffDebt::Settled
         };
-        let title_acquisition = TitleAcquisition::locked();
+        // Only a replacement of the root entry's first question may acquire an Agent title.
+        let title_acquisition = if domain_kind == SessionForkKind::Edit
+            && fork_turn == 1
+            && child_session.manual_title.is_none()
+            && child_session
+                .lineage
+                .as_ref()
+                .is_some_and(|l| child_session.entry_id.as_ref() == Some(&l.root_session_id))
+        {
+            TitleAcquisition::awaiting_first_prompt(list_session_supported)
+        } else {
+            TitleAcquisition::locked()
+        };
         if let Err(error) = self.insert_actor(
             child_session.clone(),
             ActorSetup {
@@ -366,7 +400,17 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<DiscardUnacceptedBranchResponse, RuntimeError> {
         let _lifecycle = self.inner.lifecycle.lock().await;
         let session = self.find_session(&request.session_id)?;
-        if session.lineage.is_none() {
+        if session.lineage.is_none() || session.edit_accepted == Some(true) {
+            return Ok(DiscardUnacceptedBranchResponse { discarded: false });
+        }
+        if let Some(accepted) = versions::recovered_title(&self.inner.sessions_root, &session) {
+            self.inner
+                .store
+                .accept_version(&session, accepted.title.as_ref())
+                .map_err(|e| RuntimeError::internal("recover edit acceptance", e))?;
+            return Ok(DiscardUnacceptedBranchResponse { discarded: false });
+        }
+        if session.edit_accepted.is_none() && session.entry_id.is_some() {
             return Ok(DiscardUnacceptedBranchResponse { discarded: false });
         }
         let can_discard = match self.lookup_actor(&session.id)? {

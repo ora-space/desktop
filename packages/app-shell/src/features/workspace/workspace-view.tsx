@@ -1,3 +1,4 @@
+import { rememberVersion, entryId, unfinished } from "../chat/entry-versions";
 import type * as acp from "@agentclientprotocol/sdk";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, toast } from "@ora/ui";
@@ -45,6 +46,7 @@ import {
   usePendingAgentStore,
 } from "../../state/stores/pending-agent-store";
 import { useAgentModelPreferenceStore } from "../../state/stores/agent-model-preference-store";
+import { restoreEditingMessage } from "./restore-edit";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { conversationKeyFor } from "../../state/stores/conversation-key";
 import { useComposerPluginSelectionStore } from "../../state/stores/composer-plugin-selection-store";
@@ -242,9 +244,9 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const [branchWarningsBySession, setBranchWarningsBySession] = useState<
     Record<string, BranchSessionWarning[]>
   >({});
-  const [branchBusySessionId, setBranchBusySessionId] = useState<
-    string | null
-  >(null);
+  const [branchBusySessionId, setBranchBusySessionId] = useState<string | null>(
+    null,
+  );
   // Bumped to abandon a send still waiting on its handshake, which only Stop
   // does — leaving the surface is handled by the key the turn carries. The
   // waiting `dispatchSend` compares the token it captured and gives up.
@@ -276,6 +278,9 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const missingDirectory = useMissingWorkspaceDirectory(selectedWorkspaceId);
   const workspaceCwdQuery = useWorkspaceCwd(selectedWorkspaceId);
   const session = sessions.find((item) => item.id === selection.sessionId);
+  useEffect(() => {
+    if (session) rememberVersion(session);
+  }, [session]);
   const conversationSessionId = selection.sessionId;
   // Memoized: WorkspaceReviewLayout keys per-scope restore off this object's
   // identity. Streaming tokens update the chat pane, not this shell, so the
@@ -765,6 +770,36 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     }
   };
 
+  // A replacement is durable before loadSession finishes and the first send
+  // starts. Neither automatic nor manual recovery may discard it in that gap.
+  const [submittingEdits, setSubmittingEdits] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const pendingEdits = session
+    ? sessions.filter(
+        (s) =>
+          entryId(s) === entryId(session) &&
+          unfinished(s) &&
+          !submittingEdits.has(s.id),
+      )
+    : [];
+  const recheckEdits = async () => {
+    for (const item of pendingEdits) {
+      await client.session
+        .discardUnacceptedBranch({ sessionId: item.id })
+        .catch(() => undefined);
+    }
+    await sessionsQuery.refetch().catch(() => undefined);
+  };
+  const lastChecked = useRef<string | null>(null);
+  useEffect(() => {
+    const id = session ? entryId(session) : null;
+    if (lastChecked.current === id) return;
+    lastChecked.current = id;
+    if (pendingEdits.length && branchBusySessionId === null)
+      void recheckEdits();
+  });
+
   const handleSelectBranchSession = (targetId: string) => {
     const target = sessions.find((item) => item.id === targetId);
     if (!target) return;
@@ -806,6 +841,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   };
 
   /** Restores the original edit box when the backend confirms the new branch was unaccepted. */
+  const restoreEdit = (draft: EditingMessageState) => {
+    setEditingMessage((current) => restoreEditingMessage(current, draft));
+  };
+
   const discardPreAcceptEdit = async (
     originalSession: Session,
     edit: NonNullable<PendingBranchAction["edit"]>,
@@ -833,7 +872,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       delete next[createdSessionId];
       return next;
     });
-    setEditingMessage({
+    restoreEdit({
       sessionId: originalSession.id,
       turnId: edit.turnId,
       userMessageSeq: forkFromSeq,
@@ -848,6 +887,16 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
 
   const executeBranchAction = async (action: PendingBranchAction) => {
     const ownerSessionId = action.session.id;
+    let replacementId: string | undefined;
+    const submittedEdit = action.edit;
+    if (submittedEdit) {
+      setEditingMessage((current) =>
+        current?.sessionId === ownerSessionId &&
+        current.turnId === submittedEdit.turnId
+          ? { ...current, submitting: true, error: null }
+          : current,
+      );
+    }
     setBranchBusySessionId(ownerSessionId);
     try {
       const roleExpansion = action.edit
@@ -872,6 +921,11 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           : {}),
       });
       const created = response.session;
+      if (action.edit) {
+        const id = created.id;
+        replacementId = id;
+        setSubmittingEdits((ids) => new Set(ids).add(id));
+      }
       cacheBranchSession(created, response.warnings);
       chatStore.getState().setConfigOptions(created.id, response.configOptions);
 
@@ -908,6 +962,8 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       const onPromptAccepted = () => {
         if (accepted) return;
         accepted = true;
+        cacheBranchSession({ ...created, editAccepted: true }, []);
+        void sessionsQuery.refetch().catch(() => undefined);
         setEditingMessage((current) =>
           current &&
           current.sessionId === ownerSessionId &&
@@ -949,25 +1005,23 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           message,
         );
         if (!discarded) {
-          // Backend could not confirm the prompt was never sent: keep the branch (ADR D5.4).
-          setEditingMessage((current) =>
-            current &&
-            current.sessionId === ownerSessionId &&
-            current.turnId === edit.turnId
-              ? null
-              : current,
-          );
-          const selectionNow =
-            useWorkspaceSelectionStore.getState().selection.sessionId;
-          if (selectionNow === ownerSessionId || selectionNow === created.id) {
-            navigateToSession(created);
-          }
+          // Keep uncertain edits out of the active path until acceptance is known.
+          restoreEdit({
+            sessionId: ownerSessionId,
+            turnId: edit.turnId,
+            userMessageSeq: action.cutoffSeq,
+            original: edit.original,
+            text: edit.text,
+            images: edit.images,
+            error: message,
+            submitting: false,
+          });
         }
       }
     } catch (error) {
       const message = describeChatError(error, t);
       if (action.edit) {
-        setEditingMessage({
+        restoreEdit({
           sessionId: action.session.id,
           turnId: action.edit.turnId,
           userMessageSeq: action.cutoffSeq,
@@ -981,6 +1035,14 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         toast.error(message);
       }
     } finally {
+      const id = replacementId;
+      if (id) {
+        setSubmittingEdits((ids) => {
+          const next = new Set(ids);
+          next.delete(id);
+          return next;
+        });
+      }
       setBranchBusySessionId((current) =>
         current === ownerSessionId ? null : current,
       );
@@ -1247,7 +1309,14 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             {session && (
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium tracking-[-0.01em]">
-                  {session.title ?? t("sidebar.newSession")}
+                  {sessions.find((item) => item.id === entryId(session))
+                    ?.manualTitle ??
+                    session.title ??
+                    (session.forkKind === "after_turn" &&
+                    session.forkTurn &&
+                    !session.editAccepted
+                      ? t("chat.branch.fromTurn", { turn: session.forkTurn })
+                      : t("sidebar.newSession"))}
                 </p>
                 {project && task && (
                   <p className="truncate text-[11px] text-muted-foreground">
@@ -1314,6 +1383,8 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
                   .catch(() => undefined);
               }
             }}
+            pendingEdits={pendingEdits.length}
+            onCheckEdits={() => void recheckEdits()}
             sessions={sessions}
             onSelectSession={handleSelectBranchSession}
             branchWarnings={
@@ -1371,6 +1442,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         </WorkspaceReviewLayout>
         <BranchRiskDialog
           open={pendingBranchAction !== null}
+          editing={pendingBranchAction?.kind === "edit"}
           risk={pendingBranchAction?.risk ?? null}
           onConfirm={() => {
             const action = pendingBranchAction;

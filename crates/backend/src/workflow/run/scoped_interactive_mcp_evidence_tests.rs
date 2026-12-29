@@ -127,6 +127,11 @@ fn bind_session(h: &Harness, node_run_id: &WorkflowNodeRunId, id: &str) {
             mcp_selection: SessionMcpSelection::Automatic,
             host_capabilities: caps,
             lineage: None,
+            entry_id: None,
+            edited_from_id: None,
+            branch_number: None,
+            edit_accepted: None,
+            manual_title: None,
             audit_fields: AuditFields::new(100, 100, false),
         })
         .unwrap();
@@ -886,6 +891,11 @@ fn scoped_auto_accept_real_rejection_announces_once_and_stays_silent_when_invali
                     mcp_selection: SessionMcpSelection::Automatic,
                     host_capabilities: caps,
                     lineage: None,
+                    entry_id: None,
+                    edited_from_id: None,
+                    branch_number: None,
+                    edit_accepted: None,
+                    manual_title: None,
                     audit_fields: AuditFields::new(100, 100, false),
                 })
                 .unwrap();

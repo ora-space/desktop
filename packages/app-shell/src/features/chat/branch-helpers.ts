@@ -1,3 +1,4 @@
+import { entryRows, entryId } from "./entry-versions";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { ChatMessage, ChatTurn } from "@ora/chat";
 import type { Session } from "@ora/contracts";
@@ -152,10 +153,19 @@ export function directBranchChildren(
  *
  * Branch sessions whose parent was deleted become top-level roots so they remain reachable.
  */
-export function groupSessionsForSidebar(sessions: readonly Session[]): {
+export function groupSessionsForSidebar(
+  input: readonly Session[],
+  selected?: string | null,
+): {
   roots: Session[];
   childrenByParentId: Map<string, Session[]>;
 } {
+  const rows = entryRows(input, selected);
+  const sessions = rows.map((row) => {
+    if (!row.branchNumber) return row;
+    const root = rows.find((s) => entryId(s) === row.rootSessionId);
+    return { ...row, parentSessionId: root?.id ?? row.rootSessionId };
+  });
   const ids = new Set(sessions.map((session) => session.id));
   const childrenByParentId = new Map<string, Session[]>();
   for (const session of sessions) {

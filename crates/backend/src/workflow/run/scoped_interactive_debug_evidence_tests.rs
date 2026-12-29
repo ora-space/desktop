@@ -49,6 +49,11 @@ fn bind_session(h: &Harness, node_run_id: &ora_domain::WorkflowNodeRunId, sessio
         mcp_selection: SessionMcpSelection::Automatic,
         host_capabilities: SessionHostCapabilities::default(),
         lineage: None,
+        entry_id: None,
+        edited_from_id: None,
+        branch_number: None,
+        edit_accepted: None,
+        manual_title: None,
         audit_fields: AuditFields::new(100, 100, false),
     };
     SqliteSessionRepository::new(h.pool.clone())

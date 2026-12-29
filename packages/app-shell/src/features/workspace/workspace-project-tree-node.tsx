@@ -125,6 +125,9 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
   const showMain = !runs.isSuccess || hasMainRuns;
   const filter = <WorkflowRunStatusFilterMenu projectId={project.id} />;
   const section = { projectId: project.id, forceExpanded };
+  const selectedVersion = useWorkspaceSelectionStore(
+    (s) => s.selection.sessionId,
+  );
   const projectSelected = useWorkspaceSelectionStore(
     (s) =>
       s.selection.projectId === project.id &&
@@ -271,11 +274,13 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
               />
             ))}
             {(() => {
-              const { roots, childrenByParentId } =
-                groupSessionsForSidebar(directSessions);
+              const { roots, childrenByParentId } = groupSessionsForSidebar(
+                directSessions,
+                selectedVersion,
+              );
               return collapseOrphanRoots(roots).map(
                 ({ session, orphanSiblings }) => (
-                  <Fragment key={session.id}>
+                  <Fragment key={session.entryId ?? session.id}>
                     <SessionTreeRow
                       sessionId={session.id}
                       taskId={null}
@@ -366,6 +371,9 @@ const WorktreeTaskNode = memo(function WorktreeTaskNode({
   const taskOpen =
     useUiStore((s) => s.expandedTasks.has(task.id)) || forceExpanded;
 
+  const selectedVersion = useWorkspaceSelectionStore(
+    (s) => s.selection.sessionId,
+  );
   const taskSelected = useWorkspaceSelectionStore(
     (s) =>
       s.selection.taskId === task.id &&
@@ -462,11 +470,13 @@ const WorktreeTaskNode = memo(function WorktreeTaskNode({
           <DraftSessionTreeRow key={draft.id} draftId={draft.id} depth={2} />
         ))}
         {(() => {
-          const { roots, childrenByParentId } =
-            groupSessionsForSidebar(sessions);
+          const { roots, childrenByParentId } = groupSessionsForSidebar(
+            sessions,
+            selectedVersion,
+          );
           return collapseOrphanRoots(roots).map(
             ({ session, orphanSiblings }) => (
-              <Fragment key={session.id}>
+              <Fragment key={session.entryId ?? session.id}>
                 <SessionTreeRow
                   sessionId={session.id}
                   taskId={task.id}

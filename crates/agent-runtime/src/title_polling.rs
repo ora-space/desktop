@@ -423,6 +423,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         ) {
             Ok(session) => {
                 self.session = session;
+                // A root first-question edit permits a single successful Agent rename.
+                if self.session.edited_from_id.is_some() {
+                    self.title_acquisition.close();
+                }
                 self.events.session_title_updated(&self.session.id);
             }
             Err(error) => {

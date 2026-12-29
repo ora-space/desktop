@@ -19,6 +19,58 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .await
     }
 
+    /// Stop every version under the lifecycle lock, then atomically tombstone this entry.
+    pub async fn delete_entry(
+        &self,
+        id: &str,
+        mut expected: Vec<(String, bool)>,
+    ) -> Result<DeleteSessionResponse, RuntimeError> {
+        let _guard = self.inner.lifecycle.lock().await;
+        let target = self.find_session(id)?;
+        let entry = target.entry_id.as_deref().unwrap_or(id);
+        let members = self
+            .inner
+            .store
+            .list_sessions()
+            .map_err(|e| RuntimeError::internal("read entry members", e))?
+            .into_iter()
+            .filter(|s| s.entry_id.as_deref().unwrap_or(s.id.as_ref()) == entry)
+            .collect::<Vec<_>>();
+        let mut actual = members
+            .iter()
+            .map(|s| (s.id.to_string(), s.edit_accepted.unwrap_or(false)))
+            .collect::<Vec<_>>();
+        expected.sort();
+        actual.sort();
+        if actual != expected || actual.is_empty() {
+            return Err(session_busy());
+        }
+        for member in &members {
+            if let Some(actor) = self.lookup_actor(&member.id)? {
+                self.stop_actor(actor).await?;
+            }
+        }
+        if !self
+            .inner
+            .store
+            .delete_versions(entry, &expected, self.inner.clock.now_timestamp_millis())
+            .map_err(|e| RuntimeError::internal("delete entry", e))?
+        {
+            return Err(session_busy());
+        }
+        for member in members {
+            self.actors_write()?.remove(&member.id);
+            if ora_history::remove_session_history(&self.inner.sessions_root, member.id.as_ref())
+                .is_ok()
+            {
+                let _ = self.inner.store.finish_history_cleanup(member.id.as_ref());
+            }
+        }
+        Ok(DeleteSessionResponse {
+            session_id: id.to_string(),
+        })
+    }
+
     /// Unloads one actor and removes only the Ora-owned session row.
     pub async fn delete_session(
         &self,

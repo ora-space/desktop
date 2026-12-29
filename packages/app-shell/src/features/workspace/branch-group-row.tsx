@@ -65,21 +65,28 @@ export function BranchGroupRow({
             data-branch-sibling-group
           >
             {group.map((branch, index) => (
-              <div key={branch.id}>
+              <div key={branch.entryId ?? branch.id}>
                 <SessionTreeRow
                   sessionId={branch.id}
                   taskId={taskId}
                   projectId={projectId}
                   depth={childDepth}
-                  title={branch.title ?? t("sidebar.newSession")}
+                  title={
+                    branch.title ??
+                    (branch.forkTurn && !branch.editAccepted
+                      ? t("chat.branch.fromTurn", { turn: branch.forkTurn })
+                      : t("sidebar.newSession"))
+                  }
                   deleteAs={deleteAs}
                   badge={
-                    group.length > 1
-                      ? t("sidebar.branchVersionPosition", {
-                          current: index + 2,
-                          total: group.length + 1,
-                        })
-                      : t("sidebar.branchVersionBadge")
+                    branch.branchNumber
+                      ? undefined
+                      : group.length > 1
+                        ? t("sidebar.branchVersionPosition", {
+                            current: index + 2,
+                            total: group.length + 1,
+                          })
+                        : t("sidebar.branchVersionBadge")
                   }
                 />
                 {childrenByParentId && (

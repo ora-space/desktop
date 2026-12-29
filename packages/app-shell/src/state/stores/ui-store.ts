@@ -26,7 +26,13 @@ export type DeleteTarget =
       name: string;
       sessionIds: string[];
     }
-  | { kind: "session"; id: string; name: string }
+  | {
+      kind: "session";
+      id: string;
+      name: string;
+      versions?: [string, boolean][];
+      pending?: number;
+    }
   | { kind: "workflowRun"; id: string; name: string; projectId: string };
 
 export const UI_STORAGE_KEY = "ora.ui.v1";

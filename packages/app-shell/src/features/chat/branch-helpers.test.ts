@@ -1,3 +1,4 @@
+import { entryRows, versionChoices, rememberVersion } from "./entry-versions";
 import { describe, expect, it } from "vitest";
 import type { Session } from "@ora/contracts";
 import type { ChatTurn } from "@ora/chat";
@@ -210,5 +211,55 @@ describe("branch helpers", () => {
     const collapsed = collapseOrphanRoots([root, child1, child2]);
     expect(collapsed.map((entry) => entry.session.id)).toEqual(["root", "c1"]);
     expect(collapsed[1]?.orphanSiblings.map((s) => s.id)).toEqual(["c2"]);
+  });
+});
+
+describe("entry navigation", () => {
+  const a = session({ id: "a" });
+  function edit(id: string, from: string, turn: number, entry = "a") {
+    return session({
+      id,
+      editedFromId: from,
+      entryId: entry,
+      forkTurn: turn,
+      cutoffSeq: turn * 10,
+      forkKind: "edit",
+      parentSessionId: "a",
+      editAccepted: true,
+    });
+  }
+  it("returns to the last suffix and keeps sibling edits out of later questions", () => {
+    const b = edit("b", "a", 3),
+      f = edit("f", "b", 4),
+      g = edit("g", "f", 3),
+      d = edit("d", "b", 1);
+    const all = [a, b, f, g, d];
+    rememberVersion(f);
+    expect(versionChoices(g, all, 31, 3).map((x) => x.target)).toEqual([
+      "a",
+      "f",
+      "g",
+    ]);
+    expect(versionChoices(b, all, 40, 4).map((x) => x.id)).toEqual(["b", "f"]);
+    expect(versionChoices(a, all, 40, 4).map((x) => x.id)).toEqual(["a"]);
+    rememberVersion(b);
+    expect(versionChoices(d, all, 10, 1)[0]?.target).toBe("b");
+  });
+  it("keeps inherited edits inside the explicit branch and suppresses pending sends", () => {
+    const n = session({
+      id: "n",
+      parentSessionId: "a",
+      rootSessionId: "a",
+      forkKind: "after_turn",
+      branchNumber: 1,
+    });
+    const e = edit("e", "n", 1, "n");
+    const all = [a, n, e, { ...edit("w", "n", 1, "n"), editAccepted: false }];
+    expect(entryRows(all, "e").map((x) => [x.id, x.branchNumber])).toEqual([
+      ["a", undefined],
+      ["e", 1],
+    ]);
+    expect(versionChoices(n, all, 10, 1).map((x) => x.id)).toEqual(["n", "e"]);
+    expect(versionChoices(a, all, 10, 1)).toHaveLength(1);
   });
 });
