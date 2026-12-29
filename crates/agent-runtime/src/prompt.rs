@@ -174,7 +174,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             ));
         }
         let prompt = request.prompt;
-        let mut record_prompt = RecordedTurn {
+        let record_prompt = RecordedTurn {
             allow_rebuild: matches!(
                 source,
                 PromptSource::Ordinary
@@ -210,8 +210,71 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 "prompt exceeds 16 MiB",
             ));
         }
-        let _lifecycle = self.inner.lifecycle.lock().await;
-        let session = self.find_session(&request.session_id)?;
+        let operation_id = self.inner.next_operation_id.fetch_add(1, Ordering::Relaxed);
+        let (events_sender, events) = mpsc::channel(CONTRACT_QUEUE_CAPACITY);
+        // Created here so the owner of this turn holds the same report the actor writes its end
+        // cause into; the stream exposes it for consumers that classify the turn after it settled.
+        let (end_report, deferred) = PromptEndReport::for_owner();
+        let mut send = command::PromptCommand {
+            operation_id,
+            prompt,
+            record_prompt,
+            commit_admission,
+            inactivity_policy,
+            model,
+            end_report: end_report.clone(),
+            events: events_sender,
+        };
+        let mut previous = None;
+        let handle = loop {
+            let lifecycle = self.inner.lifecycle.lock().await;
+            let handle = self.prepare_prompt(
+                &request.session_id,
+                &source,
+                &mut send.record_prompt,
+                previous,
+            )?;
+            let (accepted, response) = oneshot::channel();
+            handle
+                .commands
+                .send(RuntimeCommand::Prompt {
+                    request: send,
+                    accepted,
+                })
+                .map_err(runtime_unavailable_with)?;
+            match response.await.map_err(runtime_unavailable_with)?? {
+                command::PromptAdmission::Accepted => break handle,
+                command::PromptAdmission::Parked { request, closed } => {
+                    // No admission has committed. Release both the host reservation
+                    // and lifecycle until this registration's own close settles.
+                    send = *request;
+                    send.record_prompt.reservation = None;
+                    drop(lifecycle);
+                    let original = handle.commands.downgrade();
+                    drop(handle);
+                    previous = Some((original, closed.await.map_err(runtime_unavailable_with)?));
+                }
+            }
+        };
+        Ok(
+            SessionEventStream::new(events, handle.commands, operation_id)
+                .with_end_report(end_report, deferred),
+        )
+    }
+
+    /// Reserve the current workspace under lifecycle. Only a fresh request may
+    /// restore an actor. A resumed request must still belong to the original one.
+    fn prepare_prompt(
+        &self,
+        session_id: &str,
+        source: &PromptSource<'_>,
+        record_prompt: &mut RecordedTurn,
+        previous: Option<(
+            mpsc::WeakUnboundedSender<RuntimeCommand>,
+            routing::ChannelIdentity,
+        )>,
+    ) -> Result<RuntimeActorHandle, RuntimeError> {
+        let session = self.find_session(session_id)?;
         // Lifecycle status is not a precondition: a session that has only been read holds no
         // provider, and acquiring one is part of sending rather than something the caller has to
         // arrange first. The actor attaches, and reports its own failure if it cannot.
@@ -224,11 +287,30 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         record_prompt.reservation = self.inner.directory.admit_prompt(
             &session,
             match source {
-                PromptSource::WorkflowOpening(owner) => Some(owner),
+                PromptSource::WorkflowOpening(owner) => Some(*owner),
                 _ => None,
             },
         )?;
-        let handle = self.actor_for(session)?;
+        let handle = if let Some((original, identity)) = previous {
+            // A switch can keep the Ora ID and a replacement supervisor can
+            // reuse a generation number. Neither may inherit a waiting send.
+            let current = self
+                .lookup_actor(&session.id)?
+                .ok_or_else(runtime_unavailable)?;
+            if !original
+                .upgrade()
+                .is_some_and(|sender| current.commands.same_channel(&sender))
+            {
+                return Err(runtime_unavailable());
+            }
+            self.inner
+                .connections
+                .for_agent(&session.agent_ref)?
+                .ensure_identity_current(&identity)?;
+            current
+        } else {
+            self.actor_for(session)?
+        };
         if let Some(reservation) = &record_prompt.reservation {
             let physical =
                 ora_utils::path::PhysicalDirectory::open(&handle.cwd).map_err(|error| {
@@ -242,30 +324,6 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             }
             reservation.verify_cwd(&handle.cwd)?;
         }
-        let operation_id = self.inner.next_operation_id.fetch_add(1, Ordering::Relaxed);
-        let (events_sender, events) = mpsc::channel(CONTRACT_QUEUE_CAPACITY);
-        let (accepted_sender, accepted) = oneshot::channel();
-        // Created here so the owner of this turn holds the same report the actor writes its end
-        // cause into; the stream exposes it for consumers that classify the turn after it settled.
-        let (end_report, deferred) = PromptEndReport::for_owner();
-        handle
-            .commands
-            .send(RuntimeCommand::Prompt {
-                operation_id,
-                prompt,
-                record_prompt,
-                commit_admission,
-                inactivity_policy,
-                model,
-                end_report: end_report.clone(),
-                events: events_sender,
-                accepted: accepted_sender,
-            })
-            .map_err(runtime_unavailable_with)?;
-        accepted.await.map_err(runtime_unavailable_with)??;
-        Ok(
-            SessionEventStream::new(events, handle.commands, operation_id)
-                .with_end_report(end_report, deferred),
-        )
+        Ok(handle)
     }
 }

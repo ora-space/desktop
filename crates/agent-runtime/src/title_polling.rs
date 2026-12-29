@@ -75,7 +75,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             let _ = cleanup.send(Ok(()));
                             return;
                         }
-                        RuntimeCommand::Prompt { operation_id, prompt, record_prompt, commit_admission, inactivity_policy, model, end_report, events, accepted } => {
+                        RuntimeCommand::Prompt { request, accepted } => {
+                            let crate::command::PromptCommand { operation_id, prompt, record_prompt, commit_admission, inactivity_policy, model, end_report, events } = request;
                             self.channel = Some(channel);
                             self.title_acquisition.preempt_attempt(attempt);
                             // Admission goes through the same attach as the idle loop's. The
@@ -87,7 +88,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                                 Ok(setup)
                             }) {
                                 Ok(setup) => {
-                                    if accepted.send(Ok(())).is_ok() && super::publish_setup(&events, setup) {
+                                    if accepted.send(Ok(crate::command::PromptAdmission::Accepted)).is_ok() && super::publish_setup(&events, setup) {
                                         self.run_prompt(operation_id, prompt, record_prompt, inactivity_policy, end_report, events).await;
                                         self.refresh_idle_mcp_if_owed().await;
                                     } else {

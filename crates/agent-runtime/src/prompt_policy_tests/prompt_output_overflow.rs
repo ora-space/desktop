@@ -659,15 +659,19 @@ async fn abandoned_large_answers_do_not_end_the_generation() {
     fixture.shutdown().await;
 }
 
-/// The 129th registration leaves active work alone and the parked actor can
-/// restore the provider session before its next prompt.
-#[tokio::test]
-async fn a_parked_conversation_reattaches_on_next_prompt() {
+/// Hold the oldest registration's close while keeping another prompt active.
+async fn hold_close(
+    setup: crate::NoSessionMcp,
+) -> (
+    Fixture,
+    crate::SessionEventStream<PromptSessionEvent>,
+    serde_json::Value,
+) {
     ora_logging::initialize_test_clock();
-    let mut fixture = Fixture::with_load_support(true).await;
+    let mut fixture = Fixture::with_load_support(/*load_session_supported*/ true).await;
     fixture.add_session("busy");
     tokio::task::yield_now().await;
-    let mut busy = opened(
+    let busy = opened(
         fixture
             .manager
             .prompt_session(prompt("busy"))
@@ -681,7 +685,16 @@ async fn a_parked_conversation_reattaches_on_next_prompt() {
     fixture
         .state
         .send_replace(super::ConnectionState::Ready(connection.clone()));
-    fixture.add_session("item-0");
+    let channel = fixture
+        .supervisor
+        .open_session_channel("item-0", "item-0")
+        .unwrap();
+    fixture.add_session_with_setup(
+        "item-0",
+        crate::TitleAcquisition::disabled(),
+        channel,
+        setup,
+    );
     tokio::task::yield_now().await;
     connection.close_session_supported = false;
     fixture
@@ -696,6 +709,11 @@ async fn a_parked_conversation_reattaches_on_next_prompt() {
         .unwrap();
     assert_eq!(close["method"], "session/close");
     assert_eq!(close["params"]["sessionId"], "item-0");
+    (fixture, busy, close)
+}
+
+/// Complete local replay without waiting for any provider response.
+async fn local_history(fixture: &Fixture) {
     let mut replay = tokio::time::timeout(
         std::time::Duration::from_secs(1),
         fixture.manager.load_session(LoadSessionRequest {
@@ -707,6 +725,66 @@ async fn a_parked_conversation_reattaches_on_next_prompt() {
     .unwrap();
     while let Some(event) = replay.recv().await {
         event.unwrap();
+    }
+}
+
+/// The 129th registration leaves active work alone and the parked actor can
+/// restore the provider session before its next prompt.
+#[tokio::test]
+async fn a_parked_conversation_reattaches_on_next_prompt() {
+    parked_close(Interleave::History, Close::Reply).await;
+}
+
+/// A notification queued first must not block local replay.
+#[tokio::test]
+async fn parked_close_broadcast_then_history() {
+    parked_close(Interleave::Broadcast, Close::Reply).await;
+}
+
+/// Only the sender targeting the parked registration must wait.
+#[tokio::test]
+async fn parked_close_direct_prompt() {
+    parked_close(Interleave::Direct, Close::Reply).await;
+}
+
+/// Exercise both orders at the real close deadline without wall-clock sleeps.
+#[tokio::test(start_paused = true)]
+async fn parked_close_timeout() {
+    parked_close(Interleave::Broadcast, Close::Timeout).await;
+    parked_close(Interleave::Direct, Close::Timeout).await;
+}
+
+enum Interleave {
+    History,
+    Broadcast,
+    Direct,
+}
+enum Close {
+    Reply,
+    Timeout,
+}
+
+/// Drive production admission and assert the order of actual ACP frames.
+async fn parked_close(order: Interleave, close_result: Close) {
+    let (setup, desired, active) = crate::NoSessionMcp::tracked();
+    let broadcast = matches!(order, Interleave::Broadcast);
+    let (mut fixture, mut busy, close) =
+        hold_close(if broadcast { setup } else { Default::default() }).await;
+    if broadcast {
+        desired.send_replace(1);
+        fixture.manager.notify_mcp_desired_changed();
+    }
+    let manager = fixture.manager.clone();
+    let turn = manager.prompt_session(prompt("item-0"));
+    tokio::pin!(turn);
+    if matches!(order, Interleave::Direct) {
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut turn)
+                .await
+                .is_err()
+        );
+    } else {
+        local_history(&fixture).await;
     }
     fixture
         .agent
@@ -729,24 +807,45 @@ async fn a_parked_conversation_reattaches_on_next_prompt() {
         .send(AgentInput::Finish("item-1".to_owned(), StopReason::EndTurn))
         .unwrap();
     assert_eq!(completion(&mut neighbor).await, StopReason::EndTurn);
-    let manager = fixture.manager.clone();
-    let turn = tokio::spawn(async move { manager.prompt_session(prompt("item-0")).await.unwrap() });
+    if matches!(order, Interleave::Direct) {
+        local_history(&fixture).await;
+    }
+    if broadcast {
+        desired.send_replace(2);
+        fixture.manager.notify_mcp_desired_changed();
+        local_history(&fixture).await;
+        assert_eq!(*active.borrow(), 0);
+    } else if matches!(order, Interleave::History) {
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut turn)
+                .await
+                .is_err()
+        );
+    }
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(50), fixture.next_frame())
             .await
             .is_err(),
         "reattachment raced the pending close"
     );
-    fixture
-        .agent
-        .send(AgentInput::RawFrame(
-            json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
-        ))
-        .unwrap();
-    let load = tokio::time::timeout(std::time::Duration::from_secs(4), fixture.next_frame())
-        .await
+    if matches!(close_result, Close::Timeout) {
+        tokio::time::advance(crate::CANCELLATION_GRACE).await;
+    } else {
+        fixture
+            .agent
+            .send(AgentInput::RawFrame(
+                json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
+            ))
+            .unwrap();
+    }
+    let load = tokio::select! {
+        // The broadcast must converge even without a prompt driving refresh.
+        _ = &mut turn, if !broadcast => panic!("prompt admitted without load"),
+        frame = tokio::time::timeout(std::time::Duration::from_secs(4), fixture.next_frame()) => frame,
+    }
         .unwrap();
     assert_eq!(load["method"], "session/load");
+    assert_eq!(load["params"]["sessionId"], "item-0");
     fixture
         .agent
         .send(AgentInput::RawFrame(
@@ -754,6 +853,9 @@ async fn a_parked_conversation_reattaches_on_next_prompt() {
         ))
         .unwrap();
     let mut stream = opened(turn.await.unwrap()).await;
+    if broadcast {
+        assert_eq!(*active.borrow(), 2);
+    }
     assert_eq!(fixture.next_frame().await["method"], "session/prompt");
     fixture
         .agent
@@ -761,4 +863,64 @@ async fn a_parked_conversation_reattaches_on_next_prompt() {
         .unwrap();
     assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
     fixture.shutdown().await;
+}
+
+/// Even a successful close cannot admit a send that lost its owner in the meantime.
+#[tokio::test(start_paused = true)]
+async fn parked_close_rechecks_ownership_before_readmission() {
+    enum Change {
+        Delete,
+        ReplaceActor,
+        EndGeneration,
+    }
+    for change in [Change::Delete, Change::ReplaceActor, Change::EndGeneration] {
+        let (mut fixture, mut busy, close) = hold_close(Default::default()).await;
+        fixture
+            .agent
+            .send(AgentInput::Finish("busy".into(), StopReason::EndTurn))
+            .unwrap();
+        assert_eq!(completion(&mut busy).await, StopReason::EndTurn);
+        let manager = fixture.manager.clone();
+        let turn = manager.prompt_session(prompt("item-0"));
+        tokio::pin!(turn);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut turn)
+                .await
+                .is_err()
+        );
+        local_history(&fixture).await;
+        fixture
+            .agent
+            .send(AgentInput::RawFrame(
+                json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
+            ))
+            .unwrap();
+        // Keep the caller unpolled until after the close and lifecycle mutation.
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        match change {
+            Change::Delete => {
+                manager.delete_session("item-0").await.unwrap();
+            }
+            Change::ReplaceActor => {
+                let _guard = manager.inner.lifecycle.lock().await;
+                let session = manager.find_session("item-0").unwrap();
+                manager.actors_write().unwrap().remove(&session.id);
+                manager.actor_for(session).unwrap();
+            }
+            Change::EndGeneration => {
+                fixture
+                    .supervisor
+                    .active_generation
+                    .store(0, std::sync::atomic::Ordering::Release);
+            }
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), turn)
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert!(fixture.frames.try_recv().is_err());
+        fixture.shutdown().await;
+    }
 }

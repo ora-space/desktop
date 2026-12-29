@@ -92,7 +92,21 @@ pub(super) struct SessionChannel {
     pub(super) _registration: RouteRegistration,
 }
 
+/// Pin the supervisor identity and generation without retaining a closed
+/// registration's queues, trace subscription or client.
+pub(super) struct ChannelIdentity {
+    pub(super) registry: Arc<RouteRegistry>,
+    pub(super) generation: u64,
+}
+
 impl SessionChannel {
+    /// Preserve the actual route owner even if the host replaces the supervisor.
+    pub(super) fn identity(&self) -> ChannelIdentity {
+        ChannelIdentity {
+            registry: Arc::clone(&self._registration.registry),
+            generation: self.connection.generation,
+        }
+    }
     /// Add the current handshake to the view only. Never mutate provider options or history.
     pub(crate) fn view_options(
         &self,
@@ -530,11 +544,6 @@ impl RouteRegistration {
                 waiting.then(|| self.registry.idle_counter.fetch_add(1, Ordering::Relaxed));
         }
         self.parked.load(Ordering::Acquire)
-    }
-
-    /// Each supervisor has its own routes, even if process generation numbers coincide.
-    pub(super) fn belongs_to(&self, registry: &Arc<RouteRegistry>) -> bool {
-        Arc::ptr_eq(&self.registry, registry)
     }
 }
 

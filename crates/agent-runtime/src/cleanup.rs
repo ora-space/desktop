@@ -44,13 +44,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
 
     /// A parked conversation still serves local history while its original
     /// provider releases the registration. Never persist a lifecycle change.
-    pub(super) fn park_channel(&mut self, closing: &mut tokio::task::JoinSet<()>) {
+    pub(super) fn park_channel(
+        &mut self,
+        closing: &mut tokio::task::JoinSet<crate::routing::ChannelIdentity>,
+    ) {
         self.forget_announced_skills();
         if let Some(channel) = self.channel.take()
             && channel.connection.close_session_supported
         {
             let id = self.provider_session_id().to_owned();
-            closing.spawn(async move { Self::close_registration(&channel, id).await });
+            closing.spawn(async move {
+                Self::close_registration(&channel, id).await;
+                channel.identity()
+            });
         }
     }
 
