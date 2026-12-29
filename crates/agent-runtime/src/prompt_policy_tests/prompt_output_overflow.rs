@@ -665,6 +665,17 @@ async fn abandoned_large_answers_do_not_end_the_generation() {
 async fn a_parked_conversation_reattaches_on_next_prompt() {
     ora_logging::initialize_test_clock();
     let mut fixture = Fixture::with_load_support(true).await;
+    fixture.add_session("busy");
+    tokio::task::yield_now().await;
+    let mut busy = opened(
+        fixture
+            .manager
+            .prompt_session(prompt("busy"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(fixture.next_frame().await["params"]["sessionId"], "busy");
     let mut connection = fixture.supervisor.current().unwrap();
     connection.close_session_supported = true;
     fixture
@@ -676,7 +687,7 @@ async fn a_parked_conversation_reattaches_on_next_prompt() {
     fixture
         .state
         .send_replace(super::ConnectionState::Ready(connection));
-    for index in 1..=crate::ingress::MAX_ROUTES {
+    for index in 1..crate::ingress::MAX_ROUTES {
         fixture.add_session(&format!("item-{index}"));
         tokio::task::yield_now().await;
     }
@@ -685,14 +696,53 @@ async fn a_parked_conversation_reattaches_on_next_prompt() {
         .unwrap();
     assert_eq!(close["method"], "session/close");
     assert_eq!(close["params"]["sessionId"], "item-0");
+    let mut replay = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        fixture.manager.load_session(LoadSessionRequest {
+            session_id: "item-0".to_owned(),
+        }),
+    )
+    .await
+    .expect("local history waited for the provider close")
+    .unwrap();
+    while let Some(event) = replay.recv().await {
+        event.unwrap();
+    }
+    fixture
+        .agent
+        .send(AgentInput::Finish("busy".to_owned(), StopReason::EndTurn))
+        .unwrap();
+    assert_eq!(completion(&mut busy).await, StopReason::EndTurn);
+    let mut neighbor = opened(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            fixture.manager.prompt_session(prompt("item-1")),
+        )
+        .await
+        .expect("neighbor waited for the provider close")
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(fixture.next_frame().await["params"]["sessionId"], "item-1");
+    fixture
+        .agent
+        .send(AgentInput::Finish("item-1".to_owned(), StopReason::EndTurn))
+        .unwrap();
+    assert_eq!(completion(&mut neighbor).await, StopReason::EndTurn);
+    let manager = fixture.manager.clone();
+    let turn = tokio::spawn(async move { manager.prompt_session(prompt("item-0")).await.unwrap() });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), fixture.next_frame())
+            .await
+            .is_err(),
+        "reattachment raced the pending close"
+    );
     fixture
         .agent
         .send(AgentInput::RawFrame(
             json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
         ))
         .unwrap();
-    let manager = fixture.manager.clone();
-    let turn = tokio::spawn(async move { manager.prompt_session(prompt("item-0")).await.unwrap() });
     let load = tokio::time::timeout(std::time::Duration::from_secs(4), fixture.next_frame())
         .await
         .unwrap();

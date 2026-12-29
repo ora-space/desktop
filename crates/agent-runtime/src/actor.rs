@@ -42,6 +42,8 @@ enum Replay {
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Serializes operations for one logical session while the shared connection remains concurrent.
     pub(super) async fn run(mut self) {
+        // At most one close per actor. Local replay does not use the provider.
+        let mut closing = tokio::task::JoinSet::new();
         loop {
             self.announce_provider_change();
             // Residual events belong to the previous provider turn. Consume the current queue
@@ -59,19 +61,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         biased;
                         control = channel.controls.recv() => {
                             if channel._registration.idle(false) {
-                                self.park_channel().await;
+                                self.park_channel(&mut closing);
                             } else {
                                 self.handle_idle_control(control).await;
                             }
                             continue;
                         }
                         command = self.commands.recv() => {
-                            if channel._registration.idle(false) {self.park_channel().await;}
+                            if channel._registration.idle(false) {self.park_channel(&mut closing);}
                             self.drain_idle_channel().await;
                             command
                         }
                         event = channel.events.recv() => {
-                            if channel._registration.idle(false){self.park_channel().await;continue;}
+                            if channel._registration.idle(false){self.park_channel(&mut closing);continue;}
                             let Some(event) = event else {
                                 self.mark_stopped();
                                 continue;
@@ -90,6 +92,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
                 None => self.commands.recv().await,
             };
+            if !matches!(&command, Some(RuntimeCommand::Load { .. })) {
+                // Reattachment and retirement must not race the previous close.
+                while closing.join_next().await.is_some() {}
+            }
             let Some(command) = command else {
                 // The manager dropped this actor, which it only does when it is
                 // replacing or deleting the row itself. Detaching from the

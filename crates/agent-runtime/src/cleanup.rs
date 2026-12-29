@@ -42,18 +42,24 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             .await;
     }
 
-    /// Release the original provider registration before processing another
-    /// command. Parking does not stop the logical conversation or change history.
-    pub(super) async fn park_channel(&mut self) {
+    /// A parked conversation still serves local history while its original
+    /// provider releases the registration. Never persist a lifecycle change.
+    pub(super) fn park_channel(&mut self, closing: &mut tokio::task::JoinSet<()>) {
         self.forget_announced_skills();
-        if let Some(channel) = self.channel.take() {
-            self.close_provider_session(&channel).await;
+        if let Some(channel) = self.channel.take()
+            && channel.connection.close_session_supported
+        {
+            let id = self.provider_session_id().to_owned();
+            closing.spawn(async move { Self::close_registration(&channel, id).await });
         }
     }
 
     /// Closes only this live ACP registration and preserves provider-owned history.
     pub(super) async fn unload(&mut self) {
-        self.park_channel().await;
+        self.forget_announced_skills();
+        if let Some(channel) = self.channel.take() {
+            self.close_provider_session(&channel).await;
+        }
         self.persist_session_status(SessionStatus::Stopped);
     }
 
@@ -87,17 +93,22 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Releases the provider-side registration when the agent advertises the call.
     async fn close_provider_session(&self, channel: &SessionChannel) {
         if channel.connection.close_session_supported {
-            let _ = timeout(
-                CANCELLATION_GRACE,
-                channel
-                    .connection
-                    .client
-                    .request::<_, CloseSessionResponse>(
-                        AGENT_METHOD_NAMES.session_close,
-                        &CloseSessionRequest::new(self.provider_session_id().to_string()),
-                    ),
-            )
-            .await;
+            Self::close_registration(channel, self.provider_session_id().to_owned()).await;
         }
+    }
+
+    /// Use the original connection even if a replacement generation is ready.
+    async fn close_registration(channel: &SessionChannel, id: String) {
+        let _ = timeout(
+            CANCELLATION_GRACE,
+            channel
+                .connection
+                .client
+                .request::<_, CloseSessionResponse>(
+                    AGENT_METHOD_NAMES.session_close,
+                    &CloseSessionRequest::new(id),
+                ),
+        )
+        .await;
     }
 }
