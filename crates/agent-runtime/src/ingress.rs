@@ -1,0 +1,390 @@
+//! Per-generation accounting at the plugin reader, before any shared queue.
+
+use ora_acp::{FrameCredit, Incoming};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+// Provisional limits for the full-path calibration. Both the per-route limit
+// and the shared pool must admit a maximum legal plugin frame.
+const MAX_ROUTES: usize = 128;
+const FLOOR: Usage = Usage {
+    count: 128,
+    bytes: 256 * 1024,
+};
+const POOL: Usage = Usage {
+    count: 65536,
+    bytes: 64 * 1024 * 1024,
+};
+const ROUTE: Usage = Usage {
+    count: 16384,
+    bytes: 32 * 1024 * 1024,
+};
+const SETUP: Usage = Usage {
+    count: 4096,
+    bytes: 32 * 1024 * 1024,
+};
+const EARLY: Usage = Usage {
+    count: 1024,
+    bytes: 16 * 1024 * 1024,
+};
+const UNKNOWN_IDS: usize = 128;
+pub(super) const FIFO_CAPACITY: usize = ROUTE.count + 1024;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Usage {
+    count: usize,
+    bytes: usize,
+}
+
+impl Usage {
+    /// Both dimensions must fit in the same admission.
+    fn fits(self, limit: Self) -> bool {
+        self.count <= limit.count && self.bytes <= limit.bytes
+    }
+    /// Recompute the borrowed portion after any release, including out-of-order drops.
+    fn borrowed(self) -> Self {
+        Self {
+            count: self.count.saturating_sub(FLOOR.count),
+            bytes: self.bytes.saturating_sub(FLOOR.bytes),
+        }
+    }
+}
+
+impl std::ops::Add for Usage {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self {
+            count: self.count + other.count,
+            bytes: self.bytes + other.bytes,
+        }
+    }
+}
+impl std::ops::Sub for Usage {
+    type Output = Self;
+    fn sub(self, other: Self) -> Self {
+        Self {
+            count: self.count - other.count,
+            bytes: self.bytes - other.bytes,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Lane {
+    usage: Usage,
+    registered: bool,
+    sealed: bool,
+    retired: bool,
+}
+
+#[derive(Debug, Default)]
+struct Ledger {
+    next: u64,
+    ids: HashMap<String, u64>,
+    invalid: HashSet<String>,
+    lanes: HashMap<u64, Lane>,
+    shared: Usage,
+    early: Usage,
+    setups: usize,
+    failed: bool,
+}
+
+impl Ledger {
+    /// Reusing an ID must never let an old frame credit alter the new route.
+    fn allocate(&mut self, id: &str) -> u64 {
+        self.next += 1;
+        self.ids.insert(id.to_owned(), self.next);
+        self.lanes.insert(self.next, Lane::default());
+        self.next
+    }
+
+    /// A closing route still owns its in-flight bytes until the last frame dies.
+    fn retire(&mut self, id: &str) {
+        if let Some(key) = self.ids.remove(id) {
+            let lane = self.lanes.get_mut(&key).unwrap();
+            lane.retired = true;
+            if lane.usage.count == 0 {
+                self.lanes.remove(&key);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub(super) struct Budget(Arc<Mutex<Ledger>>);
+
+impl Budget {
+    /// Never hold this guard while sending, waiting, or dropping another credit.
+    fn lock(&self) -> MutexGuard<'_, Ledger> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The provider chooses the session ID, so unknown arrivals are eligible
+    /// for provisional storage only while at least one new request is pending.
+    pub(super) fn begin_setup(&self) {
+        self.lock().setups += 1;
+    }
+
+    /// Release unclaimed reservations once no pending answer could bind them.
+    pub(super) fn end_setup(&self) {
+        let mut state = self.lock();
+        state.setups -= 1;
+        if state.setups == 0 {
+            let unclaimed = state
+                .ids
+                .iter()
+                .filter(|(_, key)| !state.lanes[key].registered)
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            for id in unclaimed {
+                state.retire(&id);
+            }
+            state.failed = false;
+        }
+    }
+
+    /// Transfer any early prefix atomically, including both count and bytes.
+    pub(super) fn register(&self, id: &str, creating: bool) -> Result<Registration, &'static str> {
+        let mut s = self.lock();
+        if creating && (s.failed || s.invalid.contains(id)) {
+            return Err("agent setup prefix unavailable");
+        }
+        if s.lanes.values().filter(|lane| lane.registered).count() >= MAX_ROUTES {
+            return Err("agent session reservation unavailable");
+        }
+        let key = match s.ids.get(id).copied() {
+            Some(k) if s.lanes[&k].registered => return Err("agent session already registered"),
+            Some(k) => k,
+            None => s.allocate(id),
+        };
+        let lane = &s.lanes[&key];
+        let usage = lane.usage;
+        let shared = s.shared + usage.borrowed();
+        if lane.sealed || !shared.fits(POOL) {
+            return Err("agent setup capacity exceeded");
+        }
+        s.early = s.early - usage;
+        s.shared = shared;
+        s.lanes.get_mut(&key).unwrap().registered = true;
+        s.invalid.remove(id);
+        Ok(Registration {
+            budget: self.clone(),
+            id: id.to_owned(),
+            key,
+        })
+    }
+
+    /// Reject only the borrower that crosses its allowance. A seal travels in
+    /// the same FIFO as the prefix and never consumes the last data slot.
+    pub(super) fn admit(&self, value: Value, bytes: usize) -> Option<Incoming> {
+        let method = value.get("method").and_then(Value::as_str);
+        if value.get("jsonrpc").and_then(Value::as_str)!=Some("2.0") || value.get("id").is_some() || method.is_none() {
+            return Some(Incoming::Frame(value, None));
+        }
+        if !matches!(
+            method,
+            Some("session/update" | crate::subagent_update::SUBAGENT_UPDATE_METHOD)
+        ) {
+            return None;
+        }
+        let Some(id) = value.pointer("/params/sessionId").and_then(Value::as_str) else {
+            // Leave malformed frames to the peer's normal protocol handling.
+            return Some(Incoming::Frame(value, None));
+        };
+        let mut s = self.lock();
+        let key = if let Some(key) = s.ids.get(id) {
+            *key
+        } else {
+            if s.setups == 0 || s.failed || s.invalid.contains(id) {
+                return None;
+            }
+            if s.ids
+                .values()
+                .filter(|key| !s.lanes[key].registered)
+                .count()
+                >= UNKNOWN_IDS
+            {
+                s.failed = true;
+                let unknown = s
+                    .ids
+                    .iter()
+                    .filter(|(_, key)| !s.lanes[key].registered)
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>();
+                for seen in unknown {
+                    s.retire(&seen);
+                    s.invalid.insert(seen);
+                }
+                s.invalid.insert(id.to_owned());
+                return None;
+            }
+            s.allocate(id)
+        };
+        let lane = &s.lanes[&key];
+        if lane.sealed {
+            return None;
+        }
+        let charge = Usage { count: 1, bytes };
+        let next = lane.usage + charge;
+        if lane.registered {
+            let shared = s.shared - lane.usage.borrowed() + next.borrowed();
+            if !next.fits(ROUTE) || !shared.fits(POOL) {
+                s.lanes.get_mut(&key).unwrap().sealed = true;
+                return Some(Incoming::Seal {
+                    session: id.to_owned(),
+                    route: key,
+                });
+            }
+            s.shared = shared;
+        } else {
+            if !next.fits(EARLY) || !(s.early + charge).fits(SETUP) {
+                s.lanes.get_mut(&key).unwrap().sealed = true;
+                return None;
+            }
+            s.early = s.early + charge;
+        }
+        s.lanes.get_mut(&key).unwrap().usage = next;
+        drop(s);
+        Some(Incoming::Frame(
+            value,
+            Some(FrameCredit::new(
+                key,
+                Charge {
+                    budget: self.clone(),
+                    key,
+                    charge,
+                },
+            )),
+        ))
+    }
+}
+
+pub(super) struct Registration {
+    budget: Budget,
+    id: String,
+    pub(super) key: u64,
+}
+impl Drop for Registration {
+    /// Late tail frames must not become setup data for another request.
+    fn drop(&mut self) {
+        let mut s = self.budget.lock();
+        if s.ids.get(&self.id) == Some(&self.key) {
+            s.retire(&self.id);
+            s.invalid.insert(std::mem::take(&mut self.id));
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Charge {
+    budget: Budget,
+    key: u64,
+    charge: Usage,
+}
+impl Drop for Charge {
+    /// The Arc pins the original generation even across replacement.
+    fn drop(&mut self) {
+        let mut s = self.budget.lock();
+        let lane = s.lanes.get_mut(&self.key).expect("charged route");
+        let before = lane.usage;
+        let after = before - self.charge;
+        lane.usage = after;
+        let retired = lane.retired;
+        if lane.registered {
+            s.shared = s.shared - before.borrowed() + after.borrowed();
+        } else {
+            s.early = s.early - self.charge;
+        }
+        if retired && after.count == 0 {
+            s.lanes.remove(&self.key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    /// The synthetic envelope has the same ownership field as the plugin reader sees.
+    fn update(id: &str) -> Value {
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id}})
+    }
+
+    /// One lane can exhaust its bytes but cannot evict accepted work or consume another floor.
+    #[test]
+    fn sealed_lane_keeps_prefix_and_releases_once() {
+        let budget = Budget::default();
+        let hot = budget.register("hot", false).unwrap();
+        let _neighbor = budget.register("neighbor", false).unwrap();
+        let first = budget.admit(update("hot"), ROUTE.bytes / 2).unwrap();
+        let second = budget.admit(update("hot"), ROUTE.bytes / 2).unwrap();
+        assert_eq!(budget.lock().shared.bytes, ROUTE.bytes - FLOOR.bytes);
+        assert!(
+            matches!(budget.admit(update("hot"),1),Some(Incoming::Seal{route,..}) if route==hot.key)
+        );
+        drop(first);
+        assert!(budget.admit(update("hot"), 1).is_none());
+        assert!(matches!(
+            budget.admit(update("neighbor"), 64),
+            Some(Incoming::Frame(_, Some(_)))
+        ));
+        drop(hot);
+        let attached = budget.register("hot", false).unwrap();
+        let replacement = budget.admit(update("hot"), FLOOR.bytes + 1).unwrap();
+        drop(second);
+        assert_eq!(budget.lock().shared.bytes, 1);
+        drop((attached, replacement));
+        assert_eq!(budget.lock().shared, Usage::default());
+    }
+
+    /// A full shared pool cannot displace a separate registration's guarantee.
+    #[test]
+    fn empty_pool_still_protects_neighbors() {
+        let budget = Budget::default();
+        let mut held = Vec::new();
+        let mut owners = Vec::new();
+        for id in ["a", "b", "c", "d"] {
+            owners.push(budget.register(id, false).unwrap());
+            held.push(budget.admit(update(id), FLOOR.bytes).unwrap());
+            held.push(budget.admit(update(id), POOL.bytes / 4).unwrap());
+        }
+        let _neighbor = budget.register("neighbor", false).unwrap();
+        assert_eq!(budget.lock().shared.bytes, POOL.bytes);
+        assert!(matches!(
+            budget.admit(update("a"), 1),
+            Some(Incoming::Seal { .. })
+        ));
+        assert!(matches!(
+            budget.admit(update("neighbor"), FLOOR.bytes),
+            Some(Incoming::Frame(_, Some(_)))
+        ));
+        drop(held);
+        assert_eq!(budget.lock().shared, Usage::default());
+    }
+
+    /// Promote a valid prefix, reject a missing prefix, and ignore late tail notifications.
+    #[test]
+    fn setup_is_scoped_to_its_confirmed_id() {
+        let budget = Budget::default();
+        assert!(budget.admit(update("unknown"), 64).is_none());
+        budget.begin_setup();
+        let good = budget.admit(update("good"), FLOOR.bytes + 1).unwrap();
+        let bad = budget.admit(update("bad"), EARLY.bytes).unwrap();
+        assert!(budget.admit(update("bad"), 1).is_none());
+        assert!(budget.register("bad", true).is_err());
+        let route = budget.register("good", true).unwrap();
+        assert_eq!(budget.lock().shared.bytes, 1);
+        drop(route);
+        assert!(budget.admit(update("good"), 1).is_none());
+        budget.end_setup();
+        drop((good, bad));
+        let s = budget.lock();
+        assert_eq!(
+            (s.shared, s.early, s.lanes.len()),
+            (Usage::default(), Usage::default(), 0)
+        );
+    }
+}

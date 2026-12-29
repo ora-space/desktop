@@ -80,6 +80,7 @@ fn expect_update(event: AcpInboundEvent) -> SessionNotification {
         AcpInboundEvent::ExtensionNotification(_)
         | AcpInboundEvent::PermissionRequest(_)
         | AcpInboundEvent::SessionResponse(_)
+        | AcpInboundEvent::Sealed { .. }
         | AcpInboundEvent::Fatal(_) => panic!("expected session update"),
     }
 }
@@ -166,6 +167,7 @@ async fn orders_session_updates_before_the_session_response() {
         AcpInboundEvent::SessionUpdate(_)
         | AcpInboundEvent::ExtensionNotification(_)
         | AcpInboundEvent::PermissionRequest(_)
+        | AcpInboundEvent::Sealed { .. }
         | AcpInboundEvent::Fatal(_) => panic!("expected session response"),
     };
     assert_eq!(
@@ -264,6 +266,7 @@ async fn rejects_a_response_with_an_unknown_id() {
         | AcpInboundEvent::ExtensionNotification(_)
         | AcpInboundEvent::PermissionRequest(_)
         | AcpInboundEvent::SessionResponse(_)
+        | AcpInboundEvent::Sealed { .. }
         | AcpInboundEvent::Fatal(_) => panic!("expected unmatched response failure"),
     }
 }

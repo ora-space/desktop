@@ -55,11 +55,37 @@ impl ReadOrder {
     }
 }
 
+/// Single-owner accounting token supplied by the host at wire admission.
+/// Dropping an ignored, failed or consumed frame returns its original charge.
+#[derive(Debug)]
+pub struct FrameCredit {
+    pub route: u64,
+    _owner: Box<dyn std::fmt::Debug + Send + Sync>,
+}
+
+impl FrameCredit {
+    /// Keep accounting independent of the provider-neutral protocol.
+    pub fn new(route: u64, owner: impl std::fmt::Debug + Send + Sync + 'static) -> Self {
+        Self {
+            route,
+            _owner: Box::new(owner),
+        }
+    }
+}
+
+/// A host may seal a route at a precise position in the inbound stream.
+#[derive(Debug)]
+pub enum Incoming {
+    Frame(Value, Option<FrameCredit>),
+    Seal { session: String, route: u64 },
+}
+
 /// One inbound event together with the order its frame was read in.
 #[derive(Debug)]
 pub struct ReadEvent {
     pub order: ReadOrder,
     pub event: AcpInboundEvent,
+    pub credit: Option<FrameCredit>,
 }
 
 /// Preserves wire order for all events that participate in a session turn.
@@ -69,5 +95,6 @@ pub enum AcpInboundEvent {
     ExtensionNotification(ExtensionNotification),
     PermissionRequest(PermissionRequest),
     SessionResponse(SessionResponse),
+    Sealed { session: String, route: u64 },
     Fatal(AcpError),
 }

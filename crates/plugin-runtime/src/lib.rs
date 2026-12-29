@@ -208,6 +208,7 @@ impl PluginRuntime {
             writer_tx: writer_tx.clone(),
             settlements,
             supervisor_tx: supervisor_tx.clone(),
+            admission: Default::default(),
             inbound: Mutex::new(Some(inbound_tx)),
             pending: Mutex::new(PendingRequests::default()),
             next_request_id: AtomicU64::new(1),

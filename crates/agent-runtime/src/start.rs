@@ -560,6 +560,7 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
         &agent_session_id,
         ora_session_id.as_ref(),
         options_answered,
+        /*creating*/ true,
     )?;
     // Collected on the channel the actor inherits, so the non-command setup updates the agent sent
     // alongside them stay queued on it instead of being discarded with a throwaway registration.

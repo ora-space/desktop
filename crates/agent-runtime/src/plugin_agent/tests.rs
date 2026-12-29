@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use ora_acp::AcpMessageSource;
+use ora_acp::{AcpMessageSource, Incoming};
 use ora_domain::PluginId;
 use ora_plugin_lifecycle::{InboundNotification, PluginGenerationKey};
 use ora_plugin_runtime::{PluginRegistration, PluginRuntimeError};
@@ -165,46 +165,22 @@ async fn discards_frames_that_arrived_before_the_agent_started() {
     sender
         .send(notification("agent/acp", json!({ "id": 99 })))
         .expect("queue live frame");
-    let mut messages = PluginMessages {
-        notifications,
-        plugin_id: "example.agent".to_string(),
-    };
-
-    assert_eq!(
-        messages
-            .recv()
-            .await
-            .expect("receive frame")
-            .expect("frame is not a failure"),
-        json!({ "id": 99 })
-    );
+    assert_eq!(notifications.recv().await.unwrap().params, json!({"id":99}));
 }
 
-/// Unusable single frames are dropped so one bad payload cannot end every live session.
+/// Invalid envelopes do not displace a valid following response.
 #[tokio::test]
 async fn drops_unusable_frames_without_failing_the_connection() {
-    let (sender, notifications) = mpsc::unbounded_channel();
-    for notification in [
-        notification("agent/modelsChanged", json!({})),
-        notification("agent/acp", json!("not an object")),
-        notification(
-            "agent/acp",
-            json!({ "jsonrpc": "2.0", "method": "session/update" }),
-        ),
-    ] {
-        sender.send(notification).expect("queue notification");
-    }
-    let mut messages = PluginMessages {
-        notifications,
-        plugin_id: "example.agent".to_string(),
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let budget = crate::ingress::Budget::default();
+    super::inbound::forward(&budget, &sender, json!("not an object"), 16);
+    let response = json!({"jsonrpc":"2.0","id":1,"result":{}});
+    super::inbound::forward(&budget, &sender, response.clone(), 64);
+    drop(sender);
+    let mut messages = PluginMessages(receiver);
+    let Incoming::Frame(actual, None) = messages.recv().await.unwrap().unwrap() else {
+        panic!("missing response")
     };
-
-    assert_eq!(
-        messages
-            .recv()
-            .await
-            .expect("receive frame")
-            .expect("frame is not a failure"),
-        json!({ "jsonrpc": "2.0", "method": "session/update" })
-    );
+    assert_eq!(actual, response);
+    assert!(messages.recv().await.is_none());
 }

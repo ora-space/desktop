@@ -418,6 +418,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     // the durable record of what the provider produced.
                     channel.observe_commands(&update.update);
                     self.observe_session_update(&update.update);
+                    let arrived = arrived.take();
                     let update = update.update;
                     liveness.observe_at(
                         &update,

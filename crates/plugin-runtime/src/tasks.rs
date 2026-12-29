@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ora_logging::{ora_error, ora_warn};
-use ora_plugin_protocol::{read_message, write_json_frame, write_message};
+use ora_plugin_protocol::{read_sized_message, write_json_frame, write_message};
 use ora_process::ManagedProcess;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -98,7 +98,7 @@ where
     H: HostRequestHandler,
 {
     loop {
-        let message = match read_message(&mut stdout).await {
+        let (message, frame_bytes) = match read_sized_message(&mut stdout).await {
             Ok(Some(message)) => message,
             Ok(None) => {
                 fail_runtime(&inner, "plugin stdout closed".to_string()).await;
@@ -109,7 +109,7 @@ where
                 return;
             }
         };
-        if let Err(reason) = handle_message(&inner, &host_requests, message).await {
+        if let Err(reason) = handle_message(&inner, &host_requests, message, frame_bytes).await {
             fail_runtime(&inner, reason).await;
             return;
         }

@@ -53,6 +53,7 @@ pub(super) type AgentAcpClient = AcpClient<PluginAcpTransport>;
 /// Exposes one initialized ACP connection without transferring child-process ownership.
 #[derive(Clone)]
 pub(super) struct RuntimeConnection {
+    pub budget: Option<crate::ingress::Budget>,
     pub client: AgentAcpClient,
     /// The plugin control channel used for on-demand capabilities outside ACP.
     pub runtime: PluginRuntime,
@@ -279,7 +280,14 @@ impl<H: AgentRuntimeHost> ConnectionSupervisors<H> {
 impl ConnectionSupervisor {
     /// Buffers otherwise-unrouted updates until `session/new` returns its provider id.
     pub fn begin_session_setup(&self) -> super::routing::SetupRegistration {
-        self.routes.begin_session_setup()
+        let mut setup = self.routes.begin_session_setup();
+        if let Ok(connection) = self.current()
+            && let Some(budget) = connection.budget
+        {
+            budget.begin_setup();
+            setup.budget = Some(budget);
+        }
+        setup
     }
 
     /// Starts one application-scoped agent supervisor independently of the caller's runtime.
@@ -442,7 +450,12 @@ impl ConnectionSupervisor {
         agent_session_id: &str,
         ora_session_id: &str,
     ) -> Result<SessionChannel, RuntimeError> {
-        self.open_answered_session_channel(agent_session_id, ora_session_id, None)
+        self.open_answered_session_channel(
+            agent_session_id,
+            ora_session_id,
+            None,
+            /*creating*/ false,
+        )
     }
 
     /// Opens the channel of a session set up by an answer carrying options that skipped its queue,
@@ -456,6 +469,7 @@ impl ConnectionSupervisor {
         agent_session_id: &str,
         ora_session_id: &str,
         answered: Option<ReadOrder>,
+        creating: bool,
     ) -> Result<SessionChannel, RuntimeError> {
         let connection = self.current()?;
         if self.active_generation.load(Ordering::Acquire) != connection.generation {
@@ -464,12 +478,24 @@ impl ConnectionSupervisor {
                 label = self.label
             )));
         }
-        let (events_sender, events) = mpsc::channel(CONTRACT_QUEUE_CAPACITY);
+        let reservation = connection
+            .budget
+            .as_ref()
+            .map(|budget| budget.register(agent_session_id, creating))
+            .transpose()
+            .map_err(runtime_unavailable_because)?;
+        let capacity = if reservation.is_some() {
+            crate::ingress::FIFO_CAPACITY
+        } else {
+            CONTRACT_QUEUE_CAPACITY
+        };
+        let (events_sender, events) = mpsc::channel(capacity);
         let (controls_sender, controls) = mpsc::unbounded_channel();
         let trace_registration = connection
             .client
             .register_session_trace(agent_session_id, ora_session_id);
-        let registration = self.routes.register(
+        let registration = self.routes.register_reserved(
+            reservation,
             agent_session_id,
             connection.generation,
             events_sender,
@@ -568,6 +594,7 @@ async fn run_supervisor<H: AgentRuntimeHost>(context: SupervisorContext<H>) {
                 retry_delay = INITIAL_RETRY_DELAY;
                 active_generation.store(generation, Ordering::Release);
                 let connection = RuntimeConnection {
+                    budget: process.budget.clone(),
                     client: process.client.clone(),
                     runtime: process.process.runtime.clone(),
                     generation,
@@ -714,8 +741,14 @@ async fn run_process_generation<A: AgentAttach>(
     // Freeze the peer handoff before reporting the connection loss. Frames already published
     // to it still reach their session FIFOs in order. The supervisor can then detach routes
     // without depending on the actor or the plugin making further progress.
-    process.inbound.close();
-    while let Ok(inbound) = process.inbound.try_recv() {
+    if process.budget.is_some() {
+        // Closing the sole source lets the peer finish its accepted prefix.
+        // Its writer only offers settlements synchronously; no actor is awaited.
+        process.process.runtime.stop_admission();
+    } else {
+        process.inbound.close();
+    }
+    while let Some(inbound) = process.inbound.recv().await {
         let _ =
             route_generation_event(&process.client, routes, &mut subagent_updates, inbound).await;
     }
@@ -734,9 +767,17 @@ async fn route_generation_event(
     client: &AgentAcpClient,
     routes: &RouteRegistry,
     subagent_updates: &mut super::subagent_update::SubagentUpdateTranslator,
-    ReadEvent { order, event }: ReadEvent,
+    ReadEvent {
+        order,
+        event,
+        credit,
+    }: ReadEvent,
 ) -> GenerationEvent {
     let update = match event {
+        AcpInboundEvent::Sealed { session, route } => {
+            routes.seal(&session, route);
+            return GenerationEvent::Continue;
+        }
         AcpInboundEvent::SessionUpdate(update) => update,
         AcpInboundEvent::ExtensionNotification(extension) => {
             let Some(update) = subagent_updates.translate(extension) else {
@@ -761,7 +802,7 @@ async fn route_generation_event(
         }
     };
     let session_id = update.session_id.clone();
-    let event = SessionEvent::update(update);
+    let event = SessionEvent::Update(update, crate::routing::Arrival::new(credit));
     let turn = super::events::is_turn_traffic(&event);
     if routes.route_read_event(event, order).is_ok() && turn {
         GenerationEvent::TurnUpdate(session_id)

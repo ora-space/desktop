@@ -196,7 +196,7 @@ impl Fixture {
         tokio::spawn(fake_agent(agent_reader, agent_writer, input, sent, exited));
         let (_level, level) = watch::channel(ora_logging::LogLevel::Info);
         let (_redactions, redactions) = watch::channel(Redactions::default());
-        let (plugin, mut notifications) = PluginRuntime::launch(
+        let (plugin, notifications) = PluginRuntime::launch(
             &spawner,
             PluginRuntimeConfig {
                 plugin_id: "official/test.agent".to_string(),
@@ -221,17 +221,12 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let (messages, inbound) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some(notification) = notifications.recv().await {
-                if messages.send(Ok(notification.params)).is_err() {
-                    break;
-                }
-            }
-        });
+        drop(notifications);
+        let (messages, budget) = crate::plugin_agent::claim_acp(&plugin).await.unwrap();
         let (client, inbound) =
-            AcpPeer::spawn(inbound, PluginAcpTransport::new(plugin.clone())).into_parts();
+            AcpPeer::spawn(messages, PluginAcpTransport::new(plugin.clone())).into_parts();
         let connection = RuntimeConnection {
+            budget: Some(budget.clone()),
             client: client.clone(),
             runtime: plugin.clone(),
             generation: 1,
@@ -275,6 +270,7 @@ impl Fixture {
         let process_plugin = plugin.clone();
         let routed = tokio::spawn(async move {
             let mut process = startup::SharedProcess {
+                budget: Some(budget),
                 process: AgentProcess {
                     plugin_id,
                     runtime: process_plugin,
@@ -1301,7 +1297,7 @@ fn wait_uses_the_routed_arrival_time_even_when_processed_after_the_deadline() {
             .routes
             .route_event(crate::routing::SessionEvent::Update(
                 SessionNotification::new("waiting", update),
-                arrived,
+                arrived.into(),
             ))
             .unwrap();
         tokio::time::advance(Duration::from_secs(10)).await;
@@ -2895,6 +2891,7 @@ mod restored_sessions {
             let (client, inbound) =
                 AcpPeer::spawn(inbound, PluginAcpTransport::new(plugin.clone())).into_parts();
             let connection = RuntimeConnection {
+                budget: None,
                 client: client.clone(),
                 runtime: plugin.clone(),
                 generation: 1,
@@ -2938,6 +2935,7 @@ mod restored_sessions {
             let process_plugin = plugin.clone();
             let routed = tokio::spawn(async move {
                 let mut process = startup::SharedProcess {
+                    budget: None,
                     process: AgentProcess {
                         plugin_id,
                         runtime: process_plugin,

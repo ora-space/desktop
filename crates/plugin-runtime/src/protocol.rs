@@ -19,6 +19,49 @@ pub struct PluginNotification {
     pub params: Value,
 }
 
+/// The host can claim a method for synchronous admission at the sole reader.
+/// The callback must not block, await, or call back into this runtime.
+pub(crate) struct Admission {
+    method: &'static str,
+    accept: Box<dyn Fn(Value, usize) + Send + Sync>,
+}
+
+impl crate::PluginRuntime {
+    /// Stop new admissions and close the claimed stream after its existing prefix.
+    pub fn stop_admission(&self) {
+        self.inner
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
+    /// Installs the sole receiver for this method until this process generation ends.
+    /// Frames are still subject to registration and the emits whitelist.
+    pub async fn claim_notifications(
+        &self,
+        method: &'static str,
+        accept: impl Fn(Value, usize) + Send + Sync + 'static,
+    ) -> Result<(), PluginRuntimeError> {
+        let inbound = self.inner.inbound.lock().await;
+        let mut slot = self
+            .inner
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inbound.is_none() || slot.is_some() {
+            return Err(PluginRuntimeError::Unavailable(
+                "plugin notification receiver unavailable".to_owned(),
+            ));
+        }
+        *slot = Some(Admission {
+            method,
+            accept: Box::new(accept),
+        });
+        Ok(())
+    }
+}
+
 /// Applies one validated registration, notification, request, or response message to runtime
 /// state, dispatching plugin requests to `host_requests`.
 ///
@@ -29,6 +72,7 @@ pub(crate) async fn handle_message<H: HostRequestHandler>(
     inner: &RuntimeInner,
     host_requests: &Arc<H>,
     mut message: Value,
+    frame_bytes: usize,
 ) -> Result<(), String> {
     let object = message
         .as_object_mut()
@@ -38,7 +82,7 @@ pub(crate) async fn handle_message<H: HostRequestHandler>(
     }
 
     if let Some(Value::String(method)) = object.remove("method") {
-        return handle_plugin_originated(inner, host_requests, object, method).await;
+        return handle_plugin_originated(inner, host_requests, object, method, frame_bytes).await;
     }
 
     let request_id = object
@@ -84,6 +128,7 @@ async fn handle_plugin_originated<H: HostRequestHandler>(
     host_requests: &Arc<H>,
     object: &mut serde_json::Map<String, Value>,
     method: String,
+    frame_bytes: usize,
 ) -> Result<(), String> {
     if let Some(request_id) = object.remove("id") {
         // Host requests are only accepted from a registered plugin: the handshake is the one
@@ -124,13 +169,23 @@ async fn handle_plugin_originated<H: HostRequestHandler>(
             "plugin sent notification {method} without declaring it in emits"
         ));
     }
+    let params = object.remove("params").unwrap_or(Value::Null);
+    // Claiming a notification transfers ownership. Never mirror its JSON tree
+    // through an unaccounted lifecycle tap or broadcast.
+    if let Some(handler) = inner
+        .admission
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|handler| handler.method == method)
+    {
+        (handler.accept)(params, frame_bytes);
+        return Ok(());
+    }
     // A closed inbound receiver means the host stopped consuming this plugin's stream; that is a
     // host-side lifecycle decision, so dropping the notification must not fail the connection.
     if let Some(inbound) = inner.inbound.lock().await.as_ref() {
-        let _ = inbound.send(PluginNotification {
-            method,
-            params: object.remove("params").unwrap_or(Value::Null),
-        });
+        let _ = inbound.send(PluginNotification { method, params });
     }
     Ok(())
 }

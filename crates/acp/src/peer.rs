@@ -80,11 +80,24 @@ async fn route_messages<Transport>(
     Transport: AcpTransport,
 {
     let mut order = ReadOrder::default();
-    let inbound = Inbound(inbound);
+    let mut inbound = Inbound(inbound, None);
     while let Some(message) = messages.recv().await {
         order = order.next();
         let value = match message {
-            Ok(value) => value,
+            Ok(crate::Incoming::Frame(value, credit)) => {
+                inbound.1 = credit;
+                value
+            }
+            Ok(crate::Incoming::Seal { session, route }) => {
+                if inbound
+                    .send(order, AcpInboundEvent::Sealed { session, route })
+                    .is_err()
+                {
+                    lock_pending(&pending).clear();
+                    return;
+                }
+                continue;
+            }
             Err(error) => {
                 let _ = inbound.send(order, AcpInboundEvent::Fatal(error));
                 lock_pending(&pending).clear();
@@ -109,7 +122,7 @@ async fn route_messages<Transport>(
             &transport,
             &pending,
             &trace_sessions,
-            &inbound,
+            &mut inbound,
         )
         .await
         {
@@ -117,6 +130,7 @@ async fn route_messages<Transport>(
             lock_pending(&pending).clear();
             return;
         }
+        inbound.1.take();
     }
     let _ = inbound.send(order.next(), AcpInboundEvent::Fatal(AcpError::StreamClosed));
     // Retaining these senders would turn a known EOF into unrelated outer timeouts.
@@ -124,13 +138,17 @@ async fn route_messages<Transport>(
 }
 
 /// Stamps every inbound event with the order of the frame it came from.
-struct Inbound(mpsc::UnboundedSender<ReadEvent>);
+struct Inbound(mpsc::UnboundedSender<ReadEvent>, Option<crate::FrameCredit>);
 
 impl Inbound {
     /// Hands one event to the connection owner; fails once nobody receives them any more.
-    fn send(&self, order: ReadOrder, event: AcpInboundEvent) -> Result<(), AcpError> {
+    fn send(&mut self, order: ReadOrder, event: AcpInboundEvent) -> Result<(), AcpError> {
         self.0
-            .send(ReadEvent { order, event })
+            .send(ReadEvent {
+                order,
+                event,
+                credit: self.1.take(),
+            })
             .map_err(|_| AcpError::StreamClosed)
     }
 }
@@ -142,7 +160,7 @@ async fn route_frame<Transport>(
     transport: &Arc<Transport>,
     pending: &Mutex<PendingRequests>,
     trace_sessions: &SessionTraceRegistry,
-    inbound: &Inbound,
+    inbound: &mut Inbound,
 ) -> Result<(), AcpError>
 where
     Transport: AcpTransport,

@@ -13,13 +13,21 @@ pub async fn read_message<R>(reader: &mut R) -> io::Result<Option<Value>>
 where
     R: AsyncRead + Unpin,
 {
+    Ok(read_sized_message(reader).await?.map(|(value, _)| value))
+}
+
+/// Includes the frame tag but excludes the length header. Measuring before
+/// decoding preserves whitespace and escapes that JSON serialization loses.
+pub async fn read_sized_message<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> io::Result<Option<(Value, usize)>> {
     let Some(frame) = read_frame(reader).await? else {
         return Ok(None);
     };
     // Decode past the already validated type byte in place. Splitting off the
     // payload would allocate and copy the entire frame a second time.
     serde_json::from_slice(&frame[1..])
-        .map(Some)
+        .map(|value| Some((value, frame.len())))
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
@@ -102,6 +110,22 @@ mod tests {
 
         assert_eq!(read_message(&mut reader).await.unwrap(), Some(expected));
         write_task.await.unwrap().unwrap();
+    }
+
+    /// Re-encoding the message would undercount its original payload.
+    #[tokio::test]
+    async fn preserves_original_frame_size() {
+        let mut input = &b"\x00\x00\x00\x06\x01 { } "[..];
+        assert_eq!(
+            super::read_sized_message(&mut input).await.unwrap(),
+            Some((json!({}), 6))
+        );
+        assert!(
+            super::read_sized_message(&mut input)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// Rejects unknown frame types instead of guessing how their payload should be handled.

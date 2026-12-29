@@ -4,8 +4,6 @@ use ora_plugin_lifecycle::InboundNotification;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::control::AGENT_ACP_METHOD;
-
 /// Discards notifications that arrived before the agent was started.
 ///
 /// Frames delivered before `agent/start` returned have no connection to be routed to. Draining
@@ -29,34 +27,28 @@ pub(super) fn discard_frames_before_start(
     }
 }
 
-/// The peer reads the generation tap directly. A forwarding task would enqueue
-/// the same payload a second time and outlive a peer waiting for its next frame.
-pub(crate) struct PluginMessages {
-    pub(super) notifications: mpsc::UnboundedReceiver<InboundNotification>,
-    pub(super) plugin_id: String,
-}
+/// One ordered stream, populated synchronously by the plugin reader.
+pub(crate) struct PluginMessages(pub(super) mpsc::UnboundedReceiver<ora_acp::Incoming>);
 
 impl AcpMessageSource for PluginMessages {
-    /// Skip malformed notifications without dropping unrelated live sessions.
-    async fn recv(&mut self) -> Option<Result<Value, AcpError>> {
-        while let Some(notification) = self.notifications.recv().await {
-            if notification.method != AGENT_ACP_METHOD {
-                ora_warn!(
-                    plugin_id = %self.plugin_id,
-                    method = %notification.method,
-                    "agent plugin sent a notification the agent runtime does not consume"
-                );
-                continue;
-            }
-            if !matches!(notification.params, Value::Object(_)) {
-                ora_warn!(
-                    plugin_id = %self.plugin_id,
-                    "agent plugin sent an ACP frame that is not a JSON object"
-                );
-                continue;
-            }
-            return Some(Ok(notification.params));
-        }
-        None
+    /// The generation drops its sender on close, retaining any accepted prefix.
+    async fn recv(&mut self) -> Option<Result<ora_acp::Incoming, AcpError>> {
+        self.0.recv().await.map(Ok)
+    }
+}
+
+/// A malformed outer envelope has no routable ACP message.
+pub(super) fn forward(
+    budget: &crate::ingress::Budget,
+    sender: &mpsc::UnboundedSender<ora_acp::Incoming>,
+    params: Value,
+    bytes: usize,
+) {
+    if !params.is_object() {
+        ora_warn!("agent plugin sent an ACP frame that is not a JSON object");
+        return;
+    }
+    if let Some(frame) = budget.admit(params, bytes) {
+        let _ = sender.send(frame);
     }
 }

@@ -21,8 +21,8 @@ mod tests;
 pub use client::{AcpClient, PendingSessionRequest};
 pub use error::{AcpError, AcpRequestError};
 pub use events::{
-    AcpInboundEvent, ExtensionNotification, PermissionRequest, ReadEvent, ReadOrder,
-    SessionResponse,
+    AcpInboundEvent, ExtensionNotification, FrameCredit, Incoming, PermissionRequest, ReadEvent,
+    ReadOrder, SessionResponse,
 };
 pub use peer::AcpPeer;
 pub use trace::SessionTraceRegistration;

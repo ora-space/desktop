@@ -47,11 +47,13 @@ struct StartedAgent<A: AgentAttach> {
     process: AgentProcess<A>,
     transport: PluginAcpTransport,
     messages: plugin_agent::PluginMessages,
+    budget: crate::ingress::Budget,
 }
 
 /// One initialized agent process with the capabilities its ACP handshake reported.
 pub(super) struct SharedProcess<A: AgentAttach> {
     pub process: AgentProcess<A>,
+    pub budget: Option<crate::ingress::Budget>,
     pub client: AgentAcpClient,
     pub inbound: mpsc::UnboundedReceiver<ReadEvent>,
     pub load_session_supported: bool,
@@ -77,6 +79,7 @@ pub(super) async fn spawn_initialized_process<A: AgentAttach>(
         process,
         transport,
         messages,
+        budget,
     } = spawn_plugin_connection(plugin_id, plugin_host, redactions, home_directory).await?;
     let peer = AcpPeer::spawn(messages, transport);
     // Config options are only sent by agents that see the client advertise them,
@@ -112,6 +115,7 @@ pub(super) async fn spawn_initialized_process<A: AgentAttach>(
     };
     let (client, inbound) = peer.into_parts();
     Ok(SharedProcess {
+        budget: Some(budget),
         process,
         client,
         inbound,
@@ -156,7 +160,11 @@ async fn spawn_plugin_connection<A: AgentAttach>(
     // The adapter token is delivered to the plugin in the start context; register it first so a
     // plugin that echoes it never persists it (ADR D2/D4).
     register_model_token(plugin_id, model_context.as_ref(), redactions);
-    let LaunchedPluginAgent { runtime, messages } = match plugin_agent::attach(
+    let LaunchedPluginAgent {
+        runtime,
+        messages,
+        budget,
+    } = match plugin_agent::attach(
         attachment,
         &plugin_id.canonical(),
         home_directory,
@@ -180,6 +188,7 @@ async fn spawn_plugin_connection<A: AgentAttach>(
         },
         transport,
         messages,
+        budget,
     })
 }
 

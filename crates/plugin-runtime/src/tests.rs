@@ -22,7 +22,7 @@ use crate::{PluginProcessExit, PluginRuntime, PluginRuntimeError, RuntimeLease};
 
 /// Applies one message with no host-request handler, the shape most protocol tests need.
 async fn handle_message(inner: &RuntimeInner, message: serde_json::Value) -> Result<(), String> {
-    handle(inner, &Arc::new(NoHostRequests), message).await
+    handle(inner, &Arc::new(NoHostRequests), message, 1).await
 }
 
 /// Builds one isolated protocol state whose inbound notifications the caller can observe.
@@ -50,6 +50,7 @@ fn test_inner_with_writer() -> (
         writer_tx,
         settlements: crate::settlement::SettlementSender::disconnected(),
         supervisor_tx,
+        admission: Default::default(),
         inbound: Mutex::new(Some(inbound)),
         pending: Mutex::new(PendingRequests::default()),
         next_request_id: AtomicU64::new(1),
@@ -303,7 +304,7 @@ async fn answers_plugin_requests_by_id_independently_of_completion_order() {
         json!({ "jsonrpc": "2.0", "id": 3, "method": "host/missing" }),
         json!({ "jsonrpc": "2.0", "id": 4, "method": "host/fail" }),
     ] {
-        handle(&inner, &handler, message).await.unwrap();
+        handle(&inner, &handler, message, 1).await.unwrap();
     }
     let mut responses = Vec::new();
     for _ in 0..3 {
@@ -405,6 +406,7 @@ async fn ignores_a_late_response_to_an_abandoned_request() {
         writer_tx: writer_tx.clone(),
         settlements: crate::settlement::SettlementSender::disconnected(),
         supervisor_tx: supervisor_tx.clone(),
+        admission: Default::default(),
         inbound: Mutex::new(Some(inbound)),
         pending: Mutex::new(PendingRequests::default()),
         next_request_id: AtomicU64::new(11),
@@ -639,6 +641,7 @@ async fn shutdown_and_wait_blocks_until_the_process_is_reaped() {
         writer_tx: writer_tx.clone(),
         settlements: crate::settlement::SettlementSender::disconnected(),
         supervisor_tx: supervisor_tx.clone(),
+        admission: Default::default(),
         inbound: Mutex::new(Some(inbound)),
         pending: Mutex::new(PendingRequests::default()),
         next_request_id: AtomicU64::new(1),
@@ -698,6 +701,7 @@ async fn confirmation_retries_tree_cleanup_after_a_failed_kill() {
         writer_tx: writer_tx.clone(),
         settlements: crate::settlement::SettlementSender::disconnected(),
         supervisor_tx: supervisor_tx.clone(),
+        admission: Default::default(),
         inbound: Mutex::new(Some(inbound)),
         pending: Mutex::new(PendingRequests::default()),
         next_request_id: AtomicU64::new(1),
@@ -758,6 +762,7 @@ async fn process_exit_is_visible_to_the_connection_owner() {
         writer_tx,
         settlements: crate::settlement::SettlementSender::disconnected(),
         supervisor_tx,
+        admission: Default::default(),
         inbound: Mutex::new(Some(inbound)),
         pending: Mutex::new(PendingRequests::default()),
         next_request_id: AtomicU64::new(1),
