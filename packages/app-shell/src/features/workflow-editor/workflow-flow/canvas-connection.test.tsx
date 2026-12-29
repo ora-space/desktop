@@ -3,6 +3,7 @@ import {
   Position,
   ReactFlowProvider,
   type Connection,
+  type Edge,
   type Node,
 } from "@xyflow/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,10 @@ const CANDIDATE_OUTPUT_RECT = {
   width: 10,
   height: 10,
 };
+const CONDITION_NODE_ID = "condition";
+const CONDITION_CASE_RECT = { left: 640, top: 60, width: 10, height: 10 };
+const CONDITION_ELSE_RECT = { left: 640, top: 260, width: 10, height: 10 };
+const ELSE_POINT = { clientX: 420, clientY: 250 };
 
 const handles: Node<WorkflowNodeData, "workflow">["handles"] = [
   {
@@ -63,6 +68,57 @@ const nodes: Node<WorkflowNodeData, "workflow">[] = [
     initialHeight: 140,
     handles,
     data: { kind: "agent", title: "Candidate", description: "" },
+  },
+];
+
+/** A condition card renders one output port per case plus ELSE; each must be
+ * addressable by handle id so the whole-card drop can name one branch. */
+const conditionNodes: Node<WorkflowNodeData, "workflow">[] = [
+  nodes[0],
+  {
+    id: CONDITION_NODE_ID,
+    type: "workflow",
+    position: { x: 400, y: 0 },
+    initialWidth: 248,
+    initialHeight: 300,
+    handles: [
+      handles[0],
+      {
+        id: "case-1",
+        type: "source",
+        position: Position.Right,
+        x: 238,
+        y: 61,
+        width: 10,
+        height: 10,
+      },
+      {
+        id: "else",
+        type: "source",
+        position: Position.Right,
+        x: 238,
+        y: 261,
+        width: 10,
+        height: 10,
+      },
+    ],
+    data: {
+      kind: "condition",
+      title: "Condition",
+      description: "",
+      cases: [
+        {
+          id: "case-1",
+          conditions: [
+            {
+              variableSelector: ["origin", "status"],
+              operator: "equals",
+              value: "done",
+            },
+          ],
+        },
+      ],
+    },
   },
 ];
 
@@ -115,24 +171,30 @@ beforeEach(async () => {
 });
 
 /** jsdom has no layout, and React Flow's document-level gesture needs a window. */
-function windowedMouseEvent(type: "mousemove" | "mouseup"): MouseEvent {
+function windowedMouseEvent(
+  type: "mousemove" | "mouseup",
+  point: { clientX: number; clientY: number } = TITLE_POINT,
+): MouseEvent {
   const event = new MouseEvent(type, {
     bubbles: true,
     cancelable: true,
     button: 0,
-    ...TITLE_POINT,
+    ...point,
   });
   Object.defineProperty(event, "view", { value: window });
   return event;
 }
 
 /** Renders the production canvas with only the connection callback observed. */
-function renderCanvas(onConnect: (connection: Connection) => void) {
+function renderCanvas(
+  onConnect: (connection: Connection) => void,
+  graph: { nodes?: typeof nodes; edges?: Edge[] } = {},
+) {
   const props = {
     capabilities: createMockWorkflowCapabilities("en-US"),
-    nodes,
+    nodes: graph.nodes ?? nodes,
     annotations: [],
-    edges: [],
+    edges: graph.edges ?? [],
     initialViewport: { x: 0, y: 0, zoom: CANVAS_ZOOM },
     onNodesChange: vi.fn(),
     onEdgesChange: vi.fn(),
@@ -315,4 +377,169 @@ describe("WorkflowCanvas whole-card connections", () => {
       expect(onConnect).toHaveBeenCalledWith(expectedConnection);
     },
   );
+});
+
+/** A jsdom layout box for a port; React Flow measures handles from the DOM. */
+function clientRect(rect: {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}): DOMRect {
+  return {
+    ...rect,
+    x: rect.left,
+    y: rect.top,
+    right: rect.left + rect.width,
+    bottom: rect.top + rect.height,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+/** The client-space center of a port, converted into the canvas's flow space. */
+function portCenterInFlow(rect: typeof CANDIDATE_OUTPUT_RECT): {
+  x: number;
+  y: number;
+} {
+  return {
+    x: (rect.left + rect.width / 2) / CANVAS_ZOOM,
+    y: (rect.top + rect.height / 2) / CANVAS_ZOOM,
+  };
+}
+
+/** Presses the origin input port and moves over the condition card's body. */
+async function dragFromOriginInputTo(
+  container: HTMLElement,
+  point: { clientX: number; clientY: number },
+) {
+  const originPort = container.querySelector<HTMLElement>(
+    `[data-workflow-input="${ORIGIN_NODE_ID}"]`,
+  );
+  expect(originPort).not.toBeNull();
+  fireEvent.mouseDown(originPort as HTMLElement, {
+    button: 0,
+    clientX: 0,
+    clientY: 65,
+  });
+  await act(async () => {
+    document.dispatchEvent(windowedMouseEvent("mousemove", point));
+  });
+  await waitFor(() => {
+    expect(
+      container.querySelector("path.workflow-connection-preview"),
+    ).not.toBeNull();
+  });
+  const card = container.querySelector<HTMLElement>(
+    `[data-workflow-node-id="${CONDITION_NODE_ID}"]`,
+  );
+  expect(card).not.toBeNull();
+  fireEvent.pointerMove(card as HTMLElement, { pointerId: 1, ...point });
+}
+
+describe("WorkflowCanvas whole-card connections onto a condition card", () => {
+  function renderConditionCanvas(
+    onConnect: (connection: Connection) => void,
+    edges: Edge[] = [],
+  ) {
+    const result = renderCanvas(
+      onConnect,
+      edges.length === 0
+        ? { nodes: conditionNodes }
+        : { nodes: conditionNodes, edges },
+    );
+    const { container } = result;
+    const flow = container.querySelector<HTMLElement>(".react-flow");
+    expect(flow).not.toBeNull();
+    vi.spyOn(flow as HTMLElement, "getBoundingClientRect").mockReturnValue(
+      clientRect({ left: 0, top: 0, width: 800, height: 600 }),
+    );
+    const casePort = container.querySelector<HTMLElement>(
+      `[data-workflow-output="${CONDITION_NODE_ID}"][data-handleid="case-1"]`,
+    );
+    const elsePort = container.querySelector<HTMLElement>(
+      `[data-workflow-output="${CONDITION_NODE_ID}"][data-handleid="else"]`,
+    );
+    expect(casePort).not.toBeNull();
+    expect(elsePort).not.toBeNull();
+    vi.spyOn(casePort as HTMLElement, "getBoundingClientRect").mockReturnValue(
+      clientRect(CONDITION_CASE_RECT),
+    );
+    vi.spyOn(elsePort as HTMLElement, "getBoundingClientRect").mockReturnValue(
+      clientRect(CONDITION_ELSE_RECT),
+    );
+    document.elementFromPoint = () =>
+      container.querySelector<HTMLElement>(
+        `[data-workflow-node-id="${CONDITION_NODE_ID}"]`,
+      ) as HTMLElement;
+    return { ...result, casePort, elsePort };
+  }
+
+  it.each([
+    {
+      point: TITLE_POINT,
+      highlighted: "case-1",
+      portRect: CONDITION_CASE_RECT,
+    },
+    {
+      point: ELSE_POINT,
+      highlighted: "else",
+      portRect: CONDITION_ELSE_RECT,
+    },
+  ] as const)(
+    "reverse drag released at ($point.clientX, $point.clientY) highlights, previews and commits only the $highlighted branch",
+    async ({ point, highlighted, portRect }) => {
+      const onConnect = vi.fn();
+      const { container, casePort, elsePort } =
+        renderConditionCanvas(onConnect);
+      await dragFromOriginInputTo(container, point);
+
+      const highlightedPort = highlighted === "case-1" ? casePort : elsePort;
+      const otherPort = highlighted === "case-1" ? elsePort : casePort;
+      await waitFor(() => {
+        expect(highlightedPort).toHaveClass("workflow-port-candidate");
+      });
+      expect(otherPort).not.toHaveClass("workflow-port-candidate");
+      const preview = container.querySelector<SVGPathElement>(
+        "path.workflow-connection-preview",
+      );
+      expect(preview).not.toBeNull();
+      const endpoint = pathEndpoint(preview as SVGPathElement);
+      const expected = portCenterInFlow(portRect);
+      expect(endpoint.x).toBeCloseTo(expected.x, 2);
+      expect(endpoint.y).toBeCloseTo(expected.y, 2);
+
+      await act(async () => {
+        document.dispatchEvent(windowedMouseEvent("mouseup", point));
+      });
+      expect(onConnect).toHaveBeenCalledTimes(1);
+      expect(onConnect).toHaveBeenCalledWith({
+        source: CONDITION_NODE_ID,
+        target: ORIGIN_NODE_ID,
+        sourceHandle: highlighted,
+        targetHandle: null,
+      });
+    },
+  );
+
+  it("does not connect a reverse drag that would duplicate an existing edge", async () => {
+    const onConnect = vi.fn();
+    const { container, casePort, elsePort } = renderConditionCanvas(onConnect, [
+      {
+        id: "existing",
+        source: CONDITION_NODE_ID,
+        target: ORIGIN_NODE_ID,
+        sourceHandle: "case-1",
+        targetHandle: null,
+      },
+    ]);
+    await dragFromOriginInputTo(container, TITLE_POINT);
+
+    // The release-time validation is the last guard after the hover feedback.
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mouseup"));
+    });
+    expect(casePort).not.toHaveClass("workflow-port-candidate");
+    expect(elsePort).not.toHaveClass("workflow-port-candidate");
+    expect(onConnect).not.toHaveBeenCalled();
+  });
 });

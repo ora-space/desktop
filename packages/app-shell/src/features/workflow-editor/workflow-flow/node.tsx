@@ -59,16 +59,25 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
   const unused = useWorkflowNodeUnused(id);
   const stageSurfaceColor = useStageSurfaceColor(id);
   const { deleteElements } = useReactFlow<Node<WorkflowNodeData, "workflow">>();
-  const { connectionCandidateEndpoint, connectionCandidateNodeId } =
-    useWorkflowConnectionState();
+  const {
+    connectionCandidateEndpoint,
+    connectionCandidateNodeId,
+    connectionCandidateHandleId,
+  } = useWorkflowConnectionState();
   const locale =
     i18n.resolvedLanguage === "en-US" ? ("en-US" as const) : ("zh-CN" as const);
   const nodeKindLabel = createMockWorkflowNodeType(data.kind, locale).label;
   const isConnectionCandidate = connectionCandidateNodeId === id;
   const isInputCandidate =
     isConnectionCandidate && connectionCandidateEndpoint === "target";
+  // When the candidate provides the source end, only the output port closest to
+  // the pointer is a candidate, so a condition card highlights, previews and
+  // commits one branch instead of every port while committing none.
   const isOutputCandidate =
     isConnectionCandidate && connectionCandidateEndpoint === "source";
+  const isCandidateOutputHandle = (handleId?: string): boolean =>
+    isOutputCandidate &&
+    (connectionCandidateHandleId ?? null) === (handleId ?? null);
   const conditionCases =
     data.kind === "condition" ? resolveConditionCases(data) : [];
   const iterationActions = useWorkflowIterationActions();
@@ -231,7 +240,7 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
                     id,
                     conditionCase.id,
                   )}
-                  isOutputCandidate={isOutputCandidate}
+                  isOutputCandidate={isCandidateOutputHandle(conditionCase.id)}
                 />
               ))}
               <ContainerOutputPort
@@ -243,7 +252,7 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
                   branch: "ELSE",
                 })}
                 insertion={iterationActions.outputInsertion(id, "else")}
-                isOutputCandidate={isOutputCandidate}
+                isOutputCandidate={isCandidateOutputHandle("else")}
               />
             </>
           ) : (
@@ -262,7 +271,7 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
                     ? iterationActions.outputInsertion(id)
                     : null
                 }
-                isOutputCandidate={isOutputCandidate}
+                isOutputCandidate={isCandidateOutputHandle()}
               />
               {failureRoute && (
                 <ContainerOutputPort
@@ -276,7 +285,7 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
                       ? iterationActions.outputInsertion(id, "fail")
                       : null
                   }
-                  isOutputCandidate={isOutputCandidate}
+                  isOutputCandidate={isCandidateOutputHandle("fail")}
                 />
               )}
             </>

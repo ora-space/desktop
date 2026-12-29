@@ -64,6 +64,7 @@ import {
   type AlignmentGuide,
 } from "./alignment";
 import { WorkflowConnectionStateProvider } from "./connection-state";
+import { nearestCandidateOutput } from "./connection-target";
 import { WorkflowConnectionLine } from "./connection-line";
 import {
   WorkflowCanvasControls,
@@ -99,6 +100,7 @@ import {
   WORKFLOW_SELECTED_NODE_Z_INDEX,
 } from "./z-index";
 import {
+  candidateEndpointOf,
   connectionForCandidate,
   reconnectDraft,
   type ConnectionDraft,
@@ -214,6 +216,30 @@ function connectionEndClientPoint(
   return { x: event.clientX, y: event.clientY };
 }
 
+/** The whole-card drop target under a pointer, with the one output port it must
+ * commit as `sourceHandle` when the card provides the source end. A card that
+ * provides the source end but renders no output port is not a candidate: its
+ * edge would have no anchor and no visible branch. */
+interface ConnectionCandidate {
+  nodeId: string;
+  sourceHandleId: string | null;
+}
+
+function connectionCandidateAtPoint(
+  draft: ConnectionDraft,
+  point: XYPosition,
+): ConnectionCandidate | null {
+  const nodeId = workflowNodeAtClientPoint(point.x, point.y);
+  if (nodeId === null) {
+    return null;
+  }
+  if (candidateEndpointOf(draft) === "target") {
+    return { nodeId, sourceHandleId: null };
+  }
+  const output = nearestCandidateOutput(nodeId, point);
+  return output === null ? null : { nodeId, sourceHandleId: output.id };
+}
+
 /** Wraps the flow in a provider so catalog drop can convert screen coordinates. */
 export function WorkflowCanvas(props: WorkflowCanvasProps) {
   return (
@@ -301,9 +327,12 @@ function WorkflowCanvasInner({
   const connectionCandidateFrameRef = useRef<number | null>(null);
   const connectionCandidatePointRef = useRef<XYPosition | null>(null);
   const connectionCandidateNodeIdRef = useRef<string | null>(null);
+  const connectionCandidateHandleIdRef = useRef<string | null>(null);
   const [connectionCandidateNodeId, setConnectionCandidateNodeId] = useState<
     string | null
   >(null);
+  const [connectionCandidateHandleId, setConnectionCandidateHandleId] =
+    useState<string | null>(null);
   const {
     deleteElements,
     fitView,
@@ -563,18 +592,16 @@ function WorkflowCanvasInner({
   );
 
   const connectionState = useMemo(() => {
+    const draft = connectionDraft;
     return {
       connectionCandidateEndpoint:
-        connectionCandidateNodeId === null
-          ? null
-          : connectionDraft?.kind === "new"
-            ? connectionDraft.endpoint === "source"
-              ? ("target" as const)
-              : ("source" as const)
-            : (connectionDraft?.endpoint ?? null),
+        connectionCandidateNodeId !== null && draft !== null
+          ? candidateEndpointOf(draft)
+          : null,
       connectionCandidateNodeId,
+      connectionCandidateHandleId,
     };
-  }, [connectionCandidateNodeId, connectionDraft]);
+  }, [connectionCandidateNodeId, connectionCandidateHandleId, connectionDraft]);
 
   useEffect(
     () => () => {
@@ -656,14 +683,21 @@ function WorkflowCanvasInner({
     [onNodeDragStop],
   );
 
-  /** Updates candidate state only when the actual card changes. */
+  /** Updates candidate state only when the card or its chosen port changes. */
   const commitConnectionCandidate = useCallback(
-    (candidateNodeId: string | null): void => {
-      if (connectionCandidateNodeIdRef.current === candidateNodeId) {
+    (candidate: ConnectionCandidate | null): void => {
+      const candidateNodeId = candidate?.nodeId ?? null;
+      const candidateHandleId = candidate?.sourceHandleId ?? null;
+      if (
+        connectionCandidateNodeIdRef.current === candidateNodeId &&
+        connectionCandidateHandleIdRef.current === candidateHandleId
+      ) {
         return;
       }
       connectionCandidateNodeIdRef.current = candidateNodeId;
+      connectionCandidateHandleIdRef.current = candidateHandleId;
       setConnectionCandidateNodeId(candidateNodeId);
+      setConnectionCandidateHandleId(candidateHandleId);
     },
     [],
   );
@@ -917,13 +951,19 @@ function WorkflowCanvasInner({
       if (draft === null || point === null) {
         return;
       }
-      const candidate = workflowNodeAtClientPoint(point.x, point.y);
-      const validCandidate =
+      const candidate = connectionCandidateAtPoint(draft, point);
+      commitConnectionCandidate(
         candidate !== null &&
-        isValidConnection(connectionForCandidate(draft, candidate))
+          isValidConnection(
+            connectionForCandidate(
+              draft,
+              candidate.nodeId,
+              candidate.sourceHandleId,
+            ),
+          )
           ? candidate
-          : null;
-      commitConnectionCandidate(validCandidate);
+          : null,
+      );
     });
   }
 
@@ -941,9 +981,13 @@ function WorkflowCanvasInner({
       }
       const point = connectionEndClientPoint(event);
       if (connectionState.isValid !== true && point !== null) {
-        const candidate = workflowNodeAtClientPoint(point.x, point.y);
+        const candidate = connectionCandidateAtPoint(draft, point);
         if (candidate !== null) {
-          const connection = connectionForCandidate(draft, candidate);
+          const connection = connectionForCandidate(
+            draft,
+            candidate.nodeId,
+            candidate.sourceHandleId,
+          );
           if (isValidConnection(connection)) {
             onConnect(connection);
           }
@@ -964,14 +1008,15 @@ function WorkflowCanvasInner({
     ): void => {
       const draft = connectionDraft;
       const point = connectionEndClientPoint(event);
-      if (
-        connectionState.isValid !== true &&
-        draft?.kind === "reconnect" &&
-        point !== null
-      ) {
-        const candidate = workflowNodeAtClientPoint(point.x, point.y);
+      if (connectionState.isValid !== true && draft?.kind === "reconnect") {
+        const candidate =
+          point === null ? null : connectionCandidateAtPoint(draft, point);
         if (candidate !== null) {
-          const connection = connectionForCandidate(draft, candidate);
+          const connection = connectionForCandidate(
+            draft,
+            candidate.nodeId,
+            candidate.sourceHandleId,
+          );
           if (isValidConnection(connection)) {
             onReconnect(edge, connection);
           }

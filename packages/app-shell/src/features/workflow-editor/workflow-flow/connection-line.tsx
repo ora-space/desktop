@@ -22,8 +22,11 @@ export function WorkflowConnectionLine({
   connectionLineStyle,
   connectionStatus,
 }: ConnectionLineComponentProps) {
-  const { connectionCandidateEndpoint, connectionCandidateNodeId } =
-    useWorkflowConnectionState();
+  const {
+    connectionCandidateEndpoint,
+    connectionCandidateNodeId,
+    connectionCandidateHandleId,
+  } = useWorkflowConnectionState();
   const { getInternalNode, screenToFlowPosition } = useReactFlow();
   const candidateNode =
     connectionCandidateNodeId === null ||
@@ -38,13 +41,15 @@ export function WorkflowConnectionLine({
         : undefined;
   // The highlighted port is the truth: composite containers and condition
   // branches sit away from the default anchor line, so measure the rendered
-  // handle instead of assuming the card's card-level anchor.
+  // handle (the branch the pointer is closest to) instead of assuming the
+  // card's card-level anchor.
   const measuredTarget =
     candidateNode !== undefined && endpoint !== undefined
       ? measureCandidateHandlePoint(
           candidateNode.id,
           endpoint,
           screenToFlowPosition,
+          connectionCandidateHandleId ?? null,
         )
       : null;
   const target =
