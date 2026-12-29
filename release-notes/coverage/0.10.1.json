@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "version": "0.10.1",
-  "through": "f06422ebee929128e2ebf6e355af02fa87e5919c",
+  "through": "058a72b08ec72f010a665fa063c97ce46e479cfa",
   "commits": [
     {
       "commit": "ac3e129e7a130a16ea5ef7e9a407fc2984a79346",
@@ -685,6 +685,16 @@
         2,
         3
       ]
+    },
+    {
+      "commit": "92becf02bfebf11e78bb5ba6d647e7fdbc02abb8",
+      "pr": 1217,
+      "omit": "仅验证旧会话关闭无答复时的 5 秒等待上限"
+    },
+    {
+      "commit": "058a72b08ec72f010a665fa063c97ce46e479cfa",
+      "pr": 1218,
+      "omit": "仅验证回收后下次发送按最新 MCP 配置附着"
     }
   ]
 }
