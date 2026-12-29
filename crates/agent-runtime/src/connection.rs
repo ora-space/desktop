@@ -479,24 +479,22 @@ impl ConnectionSupervisor {
                 label = self.label
             )));
         }
-        let reservation = connection
-            .budget
-            .as_ref()
-            .map(|budget| self.routes.reserve(budget, agent_session_id, creating))
-            .transpose()
-            .map_err(runtime_unavailable_because)?;
-        let capacity = if reservation.is_some() {
+        let capacity = if connection.budget.is_some() {
             crate::ingress::FIFO_CAPACITY
         } else {
             CONTRACT_QUEUE_CAPACITY
         };
         let (events_sender, events) = mpsc::channel(capacity);
         let (controls_sender, controls) = mpsc::unbounded_channel();
+        let publication = self
+            .routes
+            .begin_publication(connection.budget.as_ref(), agent_session_id, creating)
+            .map_err(runtime_unavailable_because)?;
         let trace_registration = connection
             .client
             .register_session_trace(agent_session_id, ora_session_id);
         let registration = self.routes.register_reserved(
-            reservation,
+            publication,
             agent_session_id,
             connection.generation,
             events_sender,

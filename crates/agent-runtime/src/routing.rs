@@ -178,10 +178,37 @@ struct RouteEntry {
     controls: mpsc::UnboundedSender<SessionControl>,
 }
 
+/// Keep dispatch and sealing out until the reserved route owns its setup prefix.
+pub(super) struct Publication<'a> {
+    pending: std::sync::MutexGuard<'a, VecDeque<(ReadOrder, SessionNotification, Arrival)>>,
+    reservation: Option<crate::ingress::Registration>,
+}
+
 impl RouteRegistry {
+    /// Readers may continue admitting frames during publication. Dispatch takes
+    /// this same lock before looking up the route, including for a seal.
+    pub(super) fn begin_publication(
+        &self,
+        budget: Option<&crate::ingress::Budget>,
+        id: &str,
+        creating: bool,
+    ) -> Result<Publication<'_>, &'static str> {
+        let pending = self
+            .pending_setup_updates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let reservation = budget
+            .map(|budget| self.reserve(budget, id, creating))
+            .transpose()?;
+        Ok(Publication {
+            pending,
+            reservation,
+        })
+    }
+
     /// Reclaim only an actor waiting with empty queues. Leave its durable
     /// conversation intact so the next prompt follows the usual attach path.
-    pub(super) fn reserve(
+    fn reserve(
         &self,
         budget: &crate::ingress::Budget,
         id: &str,
@@ -241,25 +268,30 @@ impl RouteRegistry {
         controls: mpsc::UnboundedSender<SessionControl>,
         answered: Option<ReadOrder>,
     ) -> RouteRegistration {
-        self.register_reserved(None, session_id, generation, events, controls, answered)
+        self.register_reserved(
+            self.begin_publication(None, session_id, false).unwrap(),
+            session_id,
+            generation,
+            events,
+            controls,
+            answered,
+        )
     }
 
     /// Install a reserved route under the same lock as setup prefix transfer.
     pub(super) fn register_reserved(
         self: &Arc<Self>,
-        reservation: Option<crate::ingress::Registration>,
+        publication: Publication<'_>,
         session_id: &str,
         generation: u64,
         events: mpsc::Sender<SessionEvent>,
         controls: mpsc::UnboundedSender<SessionControl>,
         answered: Option<ReadOrder>,
     ) -> RouteRegistration {
-        // Serializing registration with setup buffering closes the race where an
-        // update is classified as unrouted immediately before this route appears.
-        let mut pending = self
-            .pending_setup_updates
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let Publication {
+            mut pending,
+            reservation,
+        } = publication;
         let token = self.next_token.fetch_add(1, Ordering::Relaxed) + 1;
         #[cfg(test)]
         if let Some(control) = self
@@ -649,10 +681,10 @@ pub(crate) mod tests {
         let mut held = Vec::new();
         for n in 0..crate::ingress::MAX_ROUTES {
             let id = n.to_string();
-            let registration = routes.reserve(&budget, &id, true).unwrap();
+            let registration = routes.begin_publication(Some(&budget), &id, true).unwrap();
             let (tx, rx) = mpsc::channel(1);
             let (terminal, controls) = mpsc::unbounded_channel();
-            let route = routes.register_reserved(Some(registration), &id, 1, tx, terminal, None);
+            let route = routes.register_reserved(registration, &id, 1, tx, terminal, None);
             held.push((route, rx, controls));
         }
         assert!(routes.reserve(&budget, "new", true).is_err());
@@ -678,6 +710,52 @@ pub(crate) mod tests {
         assert!(!held[0].0.idle(false));
     }
 
+    /// Seal the new lane while the route is unpublished and its first update
+    /// is still in the setup buffer. Dispatch must wait for prefix transfer.
+    #[test]
+    fn seal_during_publication_preserves_setup_prefix_and_terminal() {
+        let routes = Arc::new(RouteRegistry::default());
+        let budget = crate::ingress::Budget::default();
+        budget.limit_route(1, 256);
+        let _setup = routes.begin_session_setup();
+        let _watch = budget.begin_setup();
+        let frame = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"one"}});
+        let Some(ora_acp::Incoming::Frame(_, credit)) = budget.admit(frame.clone(), 128) else {
+            panic!("missing prefix")
+        };
+        let update = SessionNotification::new(
+            "one",
+            SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new()),
+        );
+        routes
+            .route_event(SessionEvent::Update(
+                update.clone(),
+                super::Arrival::new(credit),
+            ))
+            .unwrap();
+        let publication = routes
+            .begin_publication(Some(&budget), "one", true)
+            .unwrap();
+        let Some(ora_acp::Incoming::Seal { session, route }) = budget.admit(frame, 128) else {
+            panic!("missing seal")
+        };
+        assert!(routes.pending_setup_updates.try_lock().is_err());
+        let (tx, mut rx) = mpsc::channel(1);
+        let (terminal, mut controls) = mpsc::unbounded_channel();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| routes.seal(&session, route));
+            let _live = routes.register_reserved(publication, "one", 1, tx, terminal, None);
+            assert!(matches!(rx.try_recv(),Ok(SessionEvent::Update(seen,_)) if seen==update));
+            worker.join().unwrap();
+            assert!(matches!(
+                controls.try_recv(),
+                Ok(SessionControl::QueueOverflow)
+            ));
+            routes.fail_generation(1, crate::support::runtime_unavailable());
+            assert!(controls.try_recv().is_err());
+        });
+    }
+
     /// A stale prefix cannot reach an identically named replacement, and a
     /// sealed registration cannot be failed again on generation teardown.
     #[test]
@@ -692,11 +770,13 @@ pub(crate) mod tests {
             panic!("missing credit")
         };
         drop(first);
-        let next = routes.reserve(&budget, "one", false).unwrap();
-        let key = next.key;
+        let next = routes
+            .begin_publication(Some(&budget), "one", false)
+            .unwrap();
+        let key = next.reservation.as_ref().unwrap().key;
         let (tx, mut rx) = mpsc::channel(1);
         let (terminal, mut controls) = mpsc::unbounded_channel();
-        let _live = routes.register_reserved(Some(next), "one", 1, tx, terminal, None);
+        let _live = routes.register_reserved(next, "one", 1, tx, terminal, None);
         let update = SessionNotification::new(
             "one",
             SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new()),
