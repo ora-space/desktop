@@ -388,6 +388,168 @@ describe("WorkflowInspector layout", () => {
   });
 });
 
+describe("WorkflowInspector Agent model check mark", () => {
+  const opencode = AGENT_REF.opencode;
+  const other = "local/other";
+
+  /** Builds the three-model catalog offered under one Agent CLI. */
+  function offeredModels(agentCli: string, agentName: string) {
+    return ["first", "selected", "third"].map((modelId) => ({
+      agentCli,
+      modelId,
+      label: `${agentName} · ${modelId}`,
+    }));
+  }
+
+  it("marks only the configured Agent model as checked", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const models = offeredModels(opencode, "OpenCode");
+    render(
+      <AppI18nProvider>
+        <WorkflowInspector
+          variableCatalog={[]}
+          node={{
+            ...createAgentNode(),
+            data: {
+              ...createAgentNode().data,
+              agentConfig: {
+                ...createAgentNode().data.agentConfig!,
+                executor: { agentCli: opencode, modelId: "selected" },
+              },
+            },
+          }}
+          capabilities={createMockWorkflowCapabilities("zh-CN", [])}
+          agents={[{ agentRef: opencode, label: "OpenCode", logo: null }]}
+          modelsByCli={new Map([[opencode, models]])}
+          cliStatus={{ [opencode]: { isLoading: false, isError: false } }}
+          onUpdate={() => undefined}
+          onDelete={() => undefined}
+          onCloseNode={() => undefined}
+        />
+      </AppI18nProvider>,
+    );
+
+    await user.click(screen.getByLabelText("Agent 模型"));
+    expect(
+      await screen.findByRole("option", { name: "selected" }),
+    ).toHaveAttribute("data-checked", "true");
+    for (const modelId of ["first", "third"]) {
+      expect(screen.getByRole("option", { name: modelId })).not.toHaveAttribute(
+        "data-checked",
+      );
+    }
+  });
+
+  it("marks the local preview model when its Agent CLI is the one being browsed", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const models = offeredModels(other, "Other");
+    render(
+      <AppI18nProvider>
+        <LocalModelPreview.Provider
+          value={() => ({
+            agentCli: other,
+            modelId: "selected",
+            label: "Other · selected",
+          })}
+        >
+          <WorkflowInspector
+            variableCatalog={[]}
+            node={{
+              ...createAgentNode(),
+              data: {
+                ...createAgentNode().data,
+                agentConfig: {
+                  ...createAgentNode().data.agentConfig!,
+                  executor: { agentCli: "local/original", modelId: "original" },
+                },
+              },
+            }}
+            capabilities={createMockWorkflowCapabilities("zh-CN", [])}
+            agents={[{ agentRef: other, label: "Other", logo: null }]}
+            modelsByCli={new Map([[other, models]])}
+            cliStatus={{ [other]: { isLoading: false, isError: false } }}
+            onUpdate={() => undefined}
+            onDelete={() => undefined}
+            onCloseNode={() => undefined}
+          />
+        </LocalModelPreview.Provider>
+      </AppI18nProvider>,
+    );
+
+    expect(await screen.findByText(/本机自动匹配.*original/)).toBeVisible();
+    await user.click(screen.getByLabelText("Agent 模型"));
+    expect(
+      await screen.findByRole("option", { name: "selected" }),
+    ).toHaveAttribute("data-checked", "true");
+    for (const modelId of ["first", "third"]) {
+      expect(screen.getByRole("option", { name: modelId })).not.toHaveAttribute(
+        "data-checked",
+      );
+    }
+  });
+
+  it("does not mark a local preview model offered by another Agent CLI", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const openCodeModels = offeredModels(opencode, "OpenCode");
+    const otherModels = offeredModels(other, "Other");
+    render(
+      <AppI18nProvider>
+        <LocalModelPreview.Provider
+          value={() => ({
+            agentCli: opencode,
+            modelId: "selected",
+            label: "OpenCode · selected",
+          })}
+        >
+          <WorkflowInspector
+            variableCatalog={[]}
+            node={{
+              ...createAgentNode(),
+              data: {
+                ...createAgentNode().data,
+                agentConfig: {
+                  ...createAgentNode().data.agentConfig!,
+                  executor: { agentCli: other, modelId: "retired" },
+                },
+              },
+            }}
+            capabilities={createMockWorkflowCapabilities("zh-CN", [])}
+            agents={[
+              { agentRef: opencode, label: "OpenCode", logo: null },
+              { agentRef: other, label: "Other", logo: null },
+            ]}
+            modelsByCli={
+              new Map([
+                [opencode, openCodeModels],
+                [other, otherModels],
+              ])
+            }
+            cliStatus={{
+              [opencode]: { isLoading: false, isError: false },
+              [other]: { isLoading: false, isError: false },
+            }}
+            onUpdate={() => undefined}
+            onDelete={() => undefined}
+            onCloseNode={() => undefined}
+          />
+        </LocalModelPreview.Provider>
+      </AppI18nProvider>,
+    );
+
+    expect(await screen.findByText(/本机自动匹配.*retired/)).toBeVisible();
+    await user.click(screen.getByLabelText("Agent 模型"));
+    await screen.findByRole("option", { name: "selected" });
+    for (const modelId of ["first", "selected", "third"]) {
+      expect(screen.getByRole("option", { name: modelId })).not.toHaveAttribute(
+        "data-checked",
+      );
+    }
+  });
+});
+
 /** Applies inspector updates to local state so interactions like adding rows take effect. */
 function StatefulInspectorHarness({
   node,

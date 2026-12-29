@@ -3787,6 +3787,88 @@ describe("WorkflowEditor", () => {
     expect(screen.getByLabelText("角色")).toHaveTextContent("Tester");
   });
 
+  it("checks the configured Agent model in the editor's model picker", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.agentModelsByCli = {
+      [AGENT_REF.codeagentcli]: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "gpt-5",
+          options: [
+            { value: "gpt-5", name: "GPT 5" },
+            { value: "gpt-5.2", name: "GPT 5.2" },
+          ],
+        },
+      ],
+    };
+    renderEditor(undefined, state);
+
+    const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
+    const modelSelect = screen.getByLabelText("Agent 模型");
+    await waitFor(() => expect(modelSelect).toBeEnabled());
+    await user.click(modelSelect);
+    expect(
+      await screen.findByRole("option", { name: "GPT 5" }),
+    ).toHaveAttribute("data-checked", "true");
+    expect(screen.getByRole("option", { name: "GPT 5.2" })).not.toHaveAttribute(
+      "data-checked",
+    );
+
+    await user.click(screen.getByRole("option", { name: "GPT 5.2" }));
+    expect(modelSelect).toHaveTextContent("GPT 5.2");
+    await user.click(modelSelect);
+    expect(
+      await screen.findByRole("option", { name: "GPT 5.2" }),
+    ).toHaveAttribute("data-checked", "true");
+    expect(screen.getByRole("option", { name: "GPT 5" })).not.toHaveAttribute(
+      "data-checked",
+    );
+  });
+
+  it("checks the locally previewed Agent model when its CLI is the one being browsed", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.agentModelsByCli = Object.fromEntries(
+      Object.values(AGENT_REF).map((agentRef) => [
+        agentRef,
+        agentRef === AGENT_REF.codeagentcli
+          ? [
+              {
+                id: "model",
+                name: "Model",
+                category: "model" as const,
+                type: "select" as const,
+                currentValue: "gpt-5.2",
+                options: [
+                  { value: "gpt-5.2", name: "GPT 5.2" },
+                  { value: "gpt-5.3", name: "GPT 5.3" },
+                ],
+              },
+            ]
+          : null,
+      ]),
+    );
+    renderEditor(undefined, state);
+
+    const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
+    expect(await screen.findByText(/本机自动匹配.*gpt-5/)).toBeVisible();
+    const modelSelect = screen.getByLabelText("Agent 模型");
+    await waitFor(() => expect(modelSelect).toBeEnabled());
+    await user.click(modelSelect);
+    expect(
+      await screen.findByRole("option", { name: "GPT 5.2" }),
+    ).toHaveAttribute("data-checked", "true");
+    expect(screen.getByRole("option", { name: "GPT 5.3" })).not.toHaveAttribute(
+      "data-checked",
+    );
+  });
+
   it("keeps a manually switched Agent CLI when that CLI reports no models", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
