@@ -1035,6 +1035,70 @@ it.each(["{Enter}", " "])(
   },
 );
 
+it.each(["card", "detail"])(
+  "tops up a pack from its %s using install and clears the update after refresh",
+  async (surface) => {
+    const user = userEvent.setup();
+    const { state, handlers } = clientWithPack();
+    seedInstalledPack(state, [
+      {
+        memberId: CORE_MEMBER_ID,
+        versionAtInstall: "1.0.0",
+        ownership: "managed_by_pack",
+        state: { state: "expected_and_present" },
+      },
+    ]);
+    state.installedPlugins = [packMember(CORE_MEMBER_ID)];
+    state.packMemberPlugins.set(PACK_ID, [
+      packMember(CORE_MEMBER_ID),
+      packMember(LINT_MEMBER_ID),
+    ]);
+    const install = vi.spyOn(handlers, "installPlugin");
+    const update = vi.spyOn(handlers, "updatePlugin");
+    const list = handlers.listAvailablePlugins!;
+    renderSettings(
+      createTestClient({
+        ...handlers,
+        listAvailablePlugins: async (request, options) => {
+          const response = await list(request, options);
+          return {
+            ...response,
+            plugins: response.plugins.map((plugin) =>
+              plugin.id === PACK_ID
+                ? {
+                    ...plugin,
+                    packMembers: [
+                      "ora-space.python-core",
+                      "ora-space.python-lint",
+                    ],
+                    updateStatus:
+                      state.packInstallations[0].members.length === 1
+                        ? ("update_available" as const)
+                        : ("up_to_date" as const),
+                  }
+                : plugin,
+            ),
+          };
+        },
+      }),
+    );
+    expect(await screen.findByText("有更新")).toBeVisible();
+    if (surface === "detail")
+      await user.click(screen.getByText("Python development tools"));
+    const button = await screen.findByRole("button", { name: "更新" });
+    expect(button).toHaveAttribute("title", "补齐适用于本机的新成员");
+    await user.click(button);
+    expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+    expect(screen.queryByText("有更新")).toBeNull();
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(update).not.toHaveBeenCalled();
+    expect(state.installedPlugins.map((item) => item.id)).toEqual([
+      CORE_MEMBER_ID,
+      LINT_MEMBER_ID,
+    ]);
+  },
+);
+
 /** Reinstalling a Pack refreshes the projection after filling a newly declared member. */
 it("refreshes Pack installations after a reinstall fills a missing member", async () => {
   const user = userEvent.setup();

@@ -232,6 +232,8 @@ export function PluginsSettings({
     if (!isPack) return null;
     const pack = packsById.get(plugin.id);
     if (!pack || pack.sourceUrl !== plugin.sourceUrl) return null;
+    // Pack updates install only the additions admitted by the backend preflight.
+    if (plugin.updateStatus === "update_available") return "additions";
     // The registry includes Agent-specific members skipped by this host's preflight.
     // Only the reconciled journal can say whether an installed member is missing.
     if (
@@ -1215,7 +1217,11 @@ function AvailablePluginCard({
               size="icon"
               disabled
               className="shrink-0 disabled:opacity-100"
-              aria-label={t("settings.plugins.installing")}
+              aria-label={t(
+                installStatus === "additions"
+                  ? "settings.plugins.updating"
+                  : "settings.plugins.installing",
+              )}
             >
               <PluginDownloadProgress
                 progress={install.progress}

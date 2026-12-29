@@ -273,6 +273,8 @@ export const pluginTranslations = {
     "settings.plugins.checkingInstall": "正在检查安装状态",
     "settings.plugins.installUnknown": "无法获取安装状态",
     "settings.plugins.packAttention": "集合包成员需要检查",
+    "settings.plugins.packUpdateAvailable": "有更新",
+    "settings.plugins.packUpdateHint": "补齐适用于本机的新成员",
     "settings.plugins.reinstallPack": "重新安装集合包",
     "settings.plugins.update": "更新",
     "settings.plugins.updating": "更新中",
@@ -840,6 +842,9 @@ export const pluginTranslations = {
     "settings.plugins.checkingInstall": "Checking installation status",
     "settings.plugins.installUnknown": "Installation status unavailable",
     "settings.plugins.packAttention": "Check pack members",
+    "settings.plugins.packUpdateAvailable": "Update available",
+    "settings.plugins.packUpdateHint":
+      "Install new members available for this device",
     "settings.plugins.reinstallPack": "Reinstall pack",
     "settings.plugins.update": "Update",
     "settings.plugins.updating": "Updating",

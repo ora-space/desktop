@@ -346,7 +346,11 @@ function PluginDetailAction({
             progress={install.progress}
             label={t("settings.plugins.downloadProgress")}
           />
-          {t("settings.plugins.installing")}
+          {t(
+            installStatus === "additions"
+              ? "settings.plugins.updating"
+              : "settings.plugins.installing",
+          )}
         </Button>
       );
     }
