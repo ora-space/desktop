@@ -96,7 +96,6 @@ export function MessageList({
   const [artifactCache] = useState(
     () => new Map<string, TurnArtifactCacheEntry>(),
   );
-  const [viewportHeight, setViewportHeight] = useState(0);
   const artifactIndices = useMemo(
     () => collectCumulativeArtifactIndices(turns, artifactCache),
     [artifactCache, turns],
@@ -148,22 +147,9 @@ export function MessageList({
       ),
     [branchDivider, modelChanges, sessionSetups, showRunning, turns],
   );
-  const windowed =
-    viewportHeight > 0 && rows.length >= MESSAGE_LIST_VIRTUALIZE_MIN_ROWS;
-
-  useLayoutEffect(() => {
-    const element = scrollRef.current;
-    if (element === null) return;
-    const sync = () => {
-      const next = element.clientHeight;
-      setViewportHeight((current) => (current === next ? current : next));
-    };
-    sync();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(sync);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+  // The virtualizer measures the viewport after mounting. Rendering every row
+  // before that measurement can block the first paint of a loaded transcript.
+  const windowed = rows.length >= MESSAGE_LIST_VIRTUALIZE_MIN_ROWS;
 
   // eslint-disable-next-line react-hooks/incompatible-library -- the virtualizer instance is consumed during render (getTotalSize / getVirtualItems); compiler memoization of this list is not required
   const virtualizer = useVirtualizer({

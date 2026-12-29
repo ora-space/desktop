@@ -471,7 +471,13 @@ describe("session-wide chat links", () => {
     expect(openWorkspaceArtifact).not.toHaveBeenCalled();
   });
 
-  it("keeps a read-only Files link on an earlier turn even if a later turn edits the file", async () => {
+  it("keeps a read-only Files link on an earlier turn even if a later turn edits the file", async ({ onTestFinished }) => {
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(1200);
+    onTestFinished(() => {
+      height.mockRestore();
+    });
     const user = userEvent.setup();
     const openDiff = vi.fn();
     const openWorkspaceFile = vi.fn();
