@@ -180,6 +180,14 @@ impl Fixture {
 
     /// Composes the production peer, generation router, and actors over controlled pipes.
     async fn with_load_support(load_session_supported: bool) -> Self {
+        Self::with_router_gate(load_session_supported, None).await
+    }
+
+    /// Hold demultiplexing until the reader has published the accepted prefix.
+    async fn with_router_gate(
+        load_session_supported: bool,
+        gate: Option<oneshot::Receiver<usize>>,
+    ) -> Self {
         let directory = TempDir::new().unwrap();
         let entrypoint = directory.path().join("agent.ts");
         std::fs::write(&entrypoint, "").unwrap();
@@ -289,6 +297,13 @@ impl Fixture {
                 delete_session_supported: false,
                 additional_directories_supported: false,
             };
+            if let Some(gate) = gate {
+                let prefix = gate.await.unwrap();
+                while process.inbound.len() < prefix {
+                    tokio::task::yield_now().await;
+                }
+                process.process.runtime.stop_admission();
+            }
             run_process_generation(&mut process, &routes, &mut shutdown_receiver).await;
             active_generation.store(0, Ordering::Release);
             routes.fail_generation(1, runtime_unavailable_because("fake provider disconnected"));

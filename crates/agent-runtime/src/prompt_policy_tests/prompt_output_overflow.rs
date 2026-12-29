@@ -487,3 +487,200 @@ fn exercise_full_owner(stop: bool) {
         fixture.shutdown().await;
     });
 }
+
+/// Bound the production reader by wire size so overload does not depend on
+/// scheduling. The rejected frame is valid JSON and crosses only this route.
+#[test]
+fn reader_seal_preserves_live_disk_replay_and_neighbor() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let budget = fixture.supervisor.current().unwrap().budget.unwrap();
+        budget.limit_route(4, 2048);
+        fixture.add_session(OWNER);
+        fixture.add_session(NEIGHBOR);
+        let mut owner = opened(fixture.manager.prompt_session(prompt(OWNER)).await.unwrap()).await;
+        assert_eq!(fixture.next_frame().await["params"]["sessionId"], OWNER);
+        let mut other = opened(
+            fixture
+                .manager
+                .prompt_session(prompt(NEIGHBOR))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(fixture.next_frame().await["params"]["sessionId"], NEIGHBOR);
+        let mut expected = String::new();
+        for i in 0..3 {
+            let update = numbered_chunk(i);
+            expected.extend(message_text(&update));
+            fixture
+                .agent
+                .send(AgentInput::Update(SessionNotification::new(
+                    OWNER,
+                    update.clone(),
+                )))
+                .unwrap();
+            let PromptSessionEvent::SessionUpdate { update: seen, .. } =
+                owner.recv().await.unwrap().unwrap()
+            else {
+                panic!("missing accepted prefix")
+            };
+            assert_eq!(seen, update);
+        }
+        for body in ["x".repeat(4096), "rejected tail".to_owned()] {
+            fixture
+                .agent
+                .send(AgentInput::Update(SessionNotification::new(
+                    OWNER,
+                    SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                        TextContent::new(body),
+                    ))),
+                )))
+                .unwrap();
+        }
+        let error = owner.recv().await.unwrap().unwrap_err();
+        assert_eq!(error.to_string(), "session event queue overflowed");
+        assert!(owner.recv().await.is_none());
+        let mut replay = fixture
+            .manager
+            .load_session(LoadSessionRequest {
+                session_id: OWNER.to_owned(),
+            })
+            .await
+            .unwrap();
+        let mut text = String::new();
+        let mut ends = Vec::new();
+        while let Some(item) = replay.recv().await {
+            match item.unwrap() {
+                LoadSessionEvent::SessionUpdate { update, .. } => {
+                    text.extend(message_text(&update))
+                }
+                LoadSessionEvent::TurnEnded { stop_reason, .. } => ends.push(stop_reason),
+                _ => {}
+            }
+        }
+        assert_eq!(text, expected);
+        assert_eq!(ends, vec![StopReason::Cancelled]);
+        let history =
+            ora_history::read_session_history(&fixture._directory.path().join("sessions"), OWNER)
+                .unwrap();
+        assert_eq!(history.integrity, HistoryIntegrity::Complete);
+        let mut text = String::new();
+        let mut failures = Vec::new();
+        for line in history.lines {
+            match line.record {
+                HistoryRecord::Update { update, .. } => text.extend(message_text(&update)),
+                HistoryRecord::TurnEnded { failure, .. } => {
+                    failures.push(failure.map(|failure| failure.code))
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(text, expected);
+        assert_eq!(failures, vec![Some(TurnFailureCode::Internal)]);
+        fixture
+            .agent
+            .send(AgentInput::Finish(NEIGHBOR.to_owned(), StopReason::EndTurn))
+            .unwrap();
+        assert_eq!(completion(&mut other).await, StopReason::EndTurn);
+        fixture.shutdown().await;
+    });
+}
+
+/// Shutdown must finish peer-to-FIFO handoff before publishing connection loss.
+#[tokio::test]
+async fn generation_shutdown_hands_off_the_prefix_before_disconnect() {
+    ora_logging::initialize_test_clock();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let fixture = Fixture::with_router_gate(false, Some(gate)).await;
+    let mut channel = fixture
+        .supervisor
+        .open_session_channel(OWNER, OWNER)
+        .unwrap();
+    assert!(channel.events.max_capacity() > 16384);
+    for index in 0..64 {
+        fixture
+            .agent
+            .send(AgentInput::Update(SessionNotification::new(
+                OWNER,
+                numbered_chunk(index),
+            )))
+            .unwrap();
+    }
+    fixture.supervisor.shutdown.send(()).unwrap();
+    release.send(64).unwrap();
+    let terminal = tokio::time::timeout(std::time::Duration::from_secs(5), channel.controls.recv())
+        .await
+        .unwrap();
+    assert!(matches!(
+        terminal,
+        Some(crate::routing::SessionControl::ConnectionLost(_))
+    ));
+    for index in 0..64 {
+        let SessionEvent::Update(update, _) = channel.events.try_recv().unwrap() else {
+            panic!("missing accepted update")
+        };
+        assert_eq!(update.update, numbered_chunk(index));
+    }
+    assert!(channel.events.try_recv().is_err());
+    drop(channel);
+    fixture.shutdown().await;
+}
+
+/// The reader must discard known late bodies before the exceptional queue.
+#[tokio::test]
+async fn abandoned_large_answers_do_not_end_the_generation() {
+    ora_logging::initialize_test_clock();
+    let mut fixture = Fixture::new().await;
+    let connection = fixture.supervisor.current().unwrap();
+    let budget = connection.budget.as_ref().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for _ in 0..2 {
+        let response = connection
+            .client
+            .send_direct_request::<_, serde_json::Value>("session/close", &json!({}))
+            .await
+            .unwrap();
+        let frame = fixture.next_frame().await;
+        drop(response);
+        budget.control(
+            &tx,
+            json!({"jsonrpc":"2.0","id":frame["id"],"result":"a".repeat(9*1024*1024)}),
+            9 * 1024 * 1024 + 128,
+        );
+    }
+    assert!(rx.try_recv().is_err());
+    fixture.shutdown().await;
+}
+
+/// The 129th registration leaves active work alone and the parked actor can
+/// restore the provider session before its next prompt.
+#[tokio::test]
+async fn a_parked_conversation_reattaches_on_next_prompt() {
+    ora_logging::initialize_test_clock();
+    let mut fixture = Fixture::with_load_support(true).await;
+    for index in 0..=crate::ingress::MAX_ROUTES {
+        fixture.add_session(&format!("item-{index}"));
+        tokio::task::yield_now().await;
+    }
+    let manager = fixture.manager.clone();
+    let turn = tokio::spawn(async move { manager.prompt_session(prompt("item-0")).await.unwrap() });
+    let load = tokio::time::timeout(std::time::Duration::from_secs(4), fixture.next_frame())
+        .await
+        .unwrap();
+    assert_eq!(load["method"], "session/load");
+    fixture
+        .agent
+        .send(AgentInput::RawFrame(
+            json!({"jsonrpc":"2.0","id":load["id"],"result":{}}),
+        ))
+        .unwrap();
+    let mut stream = opened(turn.await.unwrap()).await;
+    assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+    fixture
+        .agent
+        .send(AgentInput::Finish("item-0".to_owned(), StopReason::EndTurn))
+        .unwrap();
+    assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+    fixture.shutdown().await;
+}
