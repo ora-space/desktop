@@ -205,20 +205,29 @@ impl Budget {
         if creating && s.invalid.get(id) == Some(&Invalidation::MissingPrefix) {
             return Err("agent setup prefix unavailable");
         }
+        // Reclaiming an idle route cannot repair duplicate registration or
+        // a failed prefix transfer. Refuse those before considering eviction.
+        let current = s.ids.get(id).copied();
+        let usage = if let Some(key) = current {
+            let lane = &s.lanes[&key];
+            if lane.registered {
+                return Err("agent session already registered");
+            }
+            if lane.sealed {
+                return Err("agent setup capacity exceeded");
+            }
+            lane.usage
+        } else {
+            Usage::default()
+        };
+        let shared = s.shared + usage.borrowed();
+        if !shared.fits(POOL) {
+            return Err("agent setup capacity exceeded");
+        }
         if s.lanes.values().filter(|lane| lane.registered).count() >= MAX_ROUTES {
             return Err(FULL);
         }
-        let key = match s.ids.get(id).copied() {
-            Some(k) if s.lanes[&k].registered => return Err("agent session already registered"),
-            Some(k) => k,
-            None => s.allocate(id),
-        };
-        let lane = &s.lanes[&key];
-        let usage = lane.usage;
-        let shared = s.shared + usage.borrowed();
-        if lane.sealed || !shared.fits(POOL) {
-            return Err("agent setup capacity exceeded");
-        }
+        let key = current.unwrap_or_else(|| s.allocate(id));
         s.early = s.early - usage;
         s.shared = shared;
         s.lanes

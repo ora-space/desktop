@@ -42,15 +42,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             .await;
     }
 
-    /// Closes only this live ACP registration and preserves provider-owned history.
-    pub(super) async fn unload(&mut self) {
+    /// Release the original provider registration before processing another
+    /// command. Parking does not stop the logical conversation or change history.
+    pub(super) async fn park_channel(&mut self) {
         self.forget_announced_skills();
         if let Some(channel) = self.channel.take() {
             self.close_provider_session(&channel).await;
-            self.persist_session_status(SessionStatus::Stopped);
-        } else {
-            self.persist_session_status(SessionStatus::Stopped);
         }
+    }
+
+    /// Closes only this live ACP registration and preserves provider-owned history.
+    pub(super) async fn unload(&mut self) {
+        self.park_channel().await;
+        self.persist_session_status(SessionStatus::Stopped);
     }
 
     /// Unloads on request, which is no failure of the changes still on their way to the provider.

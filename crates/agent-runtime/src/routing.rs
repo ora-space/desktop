@@ -659,6 +659,11 @@ pub(crate) mod tests {
         for index in [1, 2, 3] {
             assert!(!held[index].0.idle(true));
         }
+        assert!(matches!(
+            routes.reserve(&budget, "0", true),
+            Err("agent session already registered")
+        ));
+        assert_eq!(routes.read_entries().len(), crate::ingress::MAX_ROUTES);
         let _pending = budget
             .admit(
                 json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"1"}}),

@@ -59,19 +59,19 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         biased;
                         control = channel.controls.recv() => {
                             if channel._registration.idle(false) {
-                                self.channel=None;
+                                self.park_channel().await;
                             } else {
                                 self.handle_idle_control(control).await;
                             }
                             continue;
                         }
                         command = self.commands.recv() => {
-                            if channel._registration.idle(false) {self.channel=None;}
+                            if channel._registration.idle(false) {self.park_channel().await;}
                             self.drain_idle_channel().await;
                             command
                         }
                         event = channel.events.recv() => {
-                            if channel._registration.idle(false){self.channel=None;continue;}
+                            if channel._registration.idle(false){self.park_channel().await;continue;}
                             let Some(event) = event else {
                                 self.mark_stopped();
                                 continue;
