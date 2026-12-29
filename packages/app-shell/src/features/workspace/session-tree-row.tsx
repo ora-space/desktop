@@ -1,3 +1,4 @@
+import { InteractionRequiredIcon } from "./interaction-required-icon";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
@@ -13,7 +14,6 @@ import {
 } from "@ora/ui";
 import {
   IconArchive,
-  IconAlertTriangle,
   IconMessageCircle,
   IconPencil,
   IconTrash,
@@ -125,10 +125,7 @@ export const SessionTreeRow = memo(function SessionTreeRow({
   }
 
   const icon = permissionRequired ? (
-    <IconAlertTriangle
-      className="size-[18px] text-amber-500"
-      aria-label={t("sidebar.permissionRequired")}
-    />
+    <InteractionRequiredIcon />
   ) : isResponding ? (
     <AgentActivityDots
       label={t("common.running")}

@@ -3021,3 +3021,113 @@ test("loadSessionConversation treats turn_started as a live boundary, not comple
     /agent session load ended before completion/,
   );
 });
+
+test("only a successful or expired permission reply retires its request before the turn ends", async () => {
+  const ready = gate();
+  const finish = gate();
+  const store = createChatStore({
+    load: () => events<LoadSessionEvent>([{ type: "completed" }]),
+    prompt: () => ({
+      async *[Symbol.asyncIterator]() {
+        for (const id of ["answered", "expired", "retry"]) {
+          yield {
+            type: "permission_request",
+            permissionRequestId: id,
+            toolCall: { toolCallId: id, title: "Run" },
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          } satisfies PromptSessionEvent;
+        }
+        ready.resolve();
+        await finish.promise;
+        yield {
+          type: "completed",
+          stopReason: "end_turn",
+        } satisfies PromptSessionEvent;
+      },
+    }),
+    respondToPermission: async ({ permissionRequestId }) => {
+      if (permissionRequestId === "retry") throw new Error("offline");
+      if (permissionRequestId === "expired")
+        throw new RemoteContractError(
+          {
+            code: "permission_request_not_pending",
+            params: {},
+            requestId: "00000000-0000-4000-8000-000000000000",
+          },
+          null,
+        );
+      return {};
+    },
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  });
+  const sending = store
+    .getState()
+    .sendMessage({ oraSessionId: "session", text: "hello" });
+  await ready.promise;
+  const respond = (id: string) =>
+    store.getState().respondToPermission("session", id, "allow");
+  const ids = () =>
+    store
+      .getState()
+      .conversations.session?.pendingPermissions.map(
+        (item) => item.permissionRequestId,
+      );
+  await respond("answered");
+  assert.deepEqual(ids(), ["expired", "retry"]);
+  await assert.rejects(respond("expired"), RemoteContractError);
+  await assert.rejects(respond("retry"), /offline/);
+  assert.deepEqual(ids(), ["retry"]);
+  finish.resolve();
+  await sending;
+  assert.deepEqual(ids(), []);
+});
+
+test("loading a live turn never restores answered requests or retains them past turn_ended", async () => {
+  const next = gate();
+  const end = gate();
+  const finish = gate();
+  const permission = (permissionRequestId: string) =>
+    ({
+      type: "permission_request",
+      permissionRequestId,
+      toolCall: { toolCallId: permissionRequestId },
+      options: [],
+    }) satisfies LoadSessionEvent;
+  const store = createChatStore({
+    load: async function* () {
+      yield textEvent("user_message_chunk", "hello", "user");
+      yield permission("first");
+      await next.promise;
+      yield textEvent("agent_message_chunk", "working", "agent");
+      yield permission("second");
+      await end.promise;
+      yield { type: "turn_ended", stopReason: "end_turn" } as const;
+      await finish.promise;
+      yield { type: "completed" } as const;
+    },
+    prompt: () => events<PromptSessionEvent>([]),
+    respondToPermission: async () => ({}),
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  });
+  const loading = store.getState().loadSession("ora-1");
+  await conversationReaches(
+    store,
+    (c) => c.pendingPermissions.length === 1 && c.isResponding,
+  );
+  await store.getState().respondToPermission("ora-1", "first", "allow");
+  next.resolve();
+  await conversationReaches(store, (c) =>
+    c.pendingPermissions.some((item) => item.permissionRequestId === "second"),
+  );
+  const pending = () =>
+    store.getState().conversations["ora-1"]!.pendingPermissions;
+  assert.deepEqual(pending(), [permission("second")]);
+  end.resolve();
+  await conversationReaches(store, (c) => !c.isResponding);
+  assert.deepEqual(pending(), []);
+  finish.resolve();
+  await loading;
+  assert.deepEqual(pending(), []);
+});

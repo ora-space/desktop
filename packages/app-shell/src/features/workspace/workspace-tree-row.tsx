@@ -1,3 +1,4 @@
+import { InteractionRequiredIcon } from "./interaction-required-icon";
 import { useUiStore } from "../../state/stores/ui-store";
 import {
   Fragment,
@@ -417,13 +418,17 @@ const WorkflowRunTreeRow = memo(function WorkflowRunTreeRow({
       depth={depth}
       active={active}
       icon={
-        <span className="relative flex size-[18px] items-center justify-center">
-          <IconRoute className="size-4 text-muted-foreground" aria-hidden />
-          <span
-            className={`absolute -right-0.5 -top-0.5 size-1.5 rounded-full ${runStatusTone(displayStatus).dot}`}
-            aria-label={t(`workflowRun.status.${displayStatus}`)}
-          />
-        </span>
+        displayStatus === "awaiting_input" ? (
+          <InteractionRequiredIcon />
+        ) : (
+          <span className="relative flex size-[18px] items-center justify-center">
+            <IconRoute className="size-4 text-muted-foreground" aria-hidden />
+            <span
+              className={`absolute -right-0.5 -top-0.5 size-1.5 rounded-full ${runStatusTone(displayStatus).dot}`}
+              aria-label={t(`workflowRun.status.${displayStatus}`)}
+            />
+          </span>
+        )
       }
       label={name}
       meta={workflowDeleted ? t("workflowRun.workflowDeleted") : version}
