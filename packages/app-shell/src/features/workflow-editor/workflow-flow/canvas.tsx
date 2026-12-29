@@ -688,6 +688,9 @@ function WorkflowCanvasInner({
     if (reconnectingEdgeIdRef.current !== null || params.nodeId === null) {
       return;
     }
+    if (params.handleType !== "source" && params.handleType !== "target") {
+      return;
+    }
     setConnectionDraft(
       params.handleType === "source"
         ? {

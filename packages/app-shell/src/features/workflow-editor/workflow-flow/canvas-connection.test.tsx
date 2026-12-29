@@ -67,9 +67,35 @@ const nodes: Node<WorkflowNodeData, "workflow">[] = [
 ];
 
 const originalElementFromPoint = document.elementFromPoint;
+const originalClientWidth = Object.getOwnPropertyDescriptor(
+  HTMLElement.prototype,
+  "clientWidth",
+);
+const originalClientHeight = Object.getOwnPropertyDescriptor(
+  HTMLElement.prototype,
+  "clientHeight",
+);
 
 afterEach(() => {
   document.elementFromPoint = originalElementFromPoint;
+  if (originalClientWidth === undefined) {
+    Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+  } else {
+    Object.defineProperty(
+      HTMLElement.prototype,
+      "clientWidth",
+      originalClientWidth,
+    );
+  }
+  if (originalClientHeight === undefined) {
+    Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+  } else {
+    Object.defineProperty(
+      HTMLElement.prototype,
+      "clientHeight",
+      originalClientHeight,
+    );
+  }
 });
 
 beforeEach(async () => {
