@@ -73,10 +73,20 @@ public static class OraReleaseWindow {
 $desktop = Get-Process -Id $DesktopPid
 $startedAt = $desktop.StartTime
 if ($DebugPort) {
-    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $DebugPort)
+    # The standard user can connect to its WebView2 listener even when the CIM
+    # connection provider omits that row. Use the local TCP endpoint table.
+    $rows = @(& "$env:windir/System32/netstat.exe" -ano)
+    if ($LASTEXITCODE) { throw 'Could not read the local TCP endpoint table.' }
+    $listeners = @($rows | ForEach-Object {
+        if ($_ -match '^\s*TCP\s+(?<local>\S+)\s+(?:0\.0\.0\.0|\[::\]):0\s+\S+\s+(?<pid>\d+)\s*$' -and
+            $Matches.local.EndsWith(":${DebugPort}")) {
+            [pscustomobject]@{ Local = $Matches.local; OwningProcess = [int]$Matches.pid }
+        }
+    })
     $webviewIds = [OraReleaseWindow]::WebViewChildren($DesktopPid)
     if ($listeners.Count -eq 0 -or @($listeners | Where-Object {
-        $_.LocalAddress -notin @('127.0.0.1', '::1') -or !$webviewIds.Contains([int]$_.OwningProcess)
+        $_.Local -notin @("127.0.0.1:${DebugPort}", "[::1]:${DebugPort}") -or
+            !$webviewIds.Contains($_.OwningProcess)
     }).Count -gt 0) {
         throw 'The debug listener must bind loopback and belong to the target WebView2 process tree.'
     }
