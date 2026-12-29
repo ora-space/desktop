@@ -770,6 +770,7 @@ async fn parked_close(order: Interleave, close_result: Close) {
     let broadcast = matches!(order, Interleave::Broadcast);
     let (mut fixture, mut busy, close) =
         hold_close(if broadcast { setup } else { Default::default() }).await;
+    let close_sent = tokio::time::Instant::now();
     if broadcast {
         desired.send_replace(1);
         fixture.manager.notify_mcp_desired_changed();
@@ -835,9 +836,7 @@ async fn parked_close(order: Interleave, close_result: Close) {
             .is_err(),
         "reattachment raced the pending close"
     );
-    if matches!(close_result, Close::Timeout) {
-        tokio::time::advance(crate::CANCELLATION_GRACE).await;
-    } else {
+    if matches!(close_result, Close::Reply) {
         fixture
             .agent
             .send(AgentInput::RawFrame(
@@ -845,12 +844,23 @@ async fn parked_close(order: Interleave, close_result: Close) {
             ))
             .unwrap();
     }
+    // With a paused clock the first load must occur at the specified deadline.
+    // Do not advance over an early timer or derive the oracle from the production budget.
+    let deadline = close_sent + std::time::Duration::from_secs(5);
+    // The watchdog bounds a missing frame, not the accepted arrival time.
+    let watchdog = match close_result {
+        Close::Reply => tokio::time::Instant::now() + std::time::Duration::from_secs(4),
+        Close::Timeout => deadline + std::time::Duration::from_millis(1),
+    };
     let load = tokio::select! {
         // The broadcast must converge even without a prompt driving refresh.
         _ = &mut turn, if !broadcast => panic!("prompt admitted without load"),
-        frame = tokio::time::timeout(std::time::Duration::from_secs(4), fixture.next_frame()) => frame,
+        frame = fixture.next_frame() => frame,
+        _ = tokio::time::sleep_until(watchdog) => panic!("load missed the close deadline"),
+    };
+    if matches!(close_result, Close::Timeout) {
+        assert_eq!(tokio::time::Instant::now(), deadline);
     }
-        .unwrap();
     assert_eq!(load["method"], "session/load");
     assert_eq!(load["params"]["sessionId"], "item-0");
     fixture
