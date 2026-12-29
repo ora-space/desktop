@@ -253,19 +253,6 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
                 emptyLabel={t("sidebar.noMatchingRuns")}
                 emptyFilteredLabel={t("sidebar.emptyWorkflowsFiltered")}
                 activeRunId={activeRunId}
-                onSelectRun={(runId) =>
-                  useWorkspaceSelectionStore
-                    .getState()
-                    .selectWorkflowRun(runId, project.id)
-                }
-                onDeleteRun={(run) =>
-                  useUiStore.getState().setDeleteTarget({
-                    kind: "workflowRun",
-                    id: run.id,
-                    name: run.name,
-                    projectId: project.id,
-                  })
-                }
               />
             )}
           </SidebarSection>
@@ -459,6 +446,7 @@ const WorktreeTaskNode = memo(function WorktreeTaskNode({
         <ProjectWorkflowRunRows
           projectId={projectId}
           workspaceId={task.workspaceId}
+          taskId={task.id}
           depth={2}
           emptyLabel={
             projectRuns.some((run) => run.workspaceId === task.workspaceId)
@@ -469,19 +457,6 @@ const WorktreeTaskNode = memo(function WorktreeTaskNode({
           projectRuns={projectRuns}
           searchNeedle={searchNeedle}
           activeRunId={activeRunId}
-          onSelectRun={(runId) =>
-            useWorkspaceSelectionStore
-              .getState()
-              .selectWorkflowRun(runId, projectId, task.id)
-          }
-          onDeleteRun={(run) =>
-            useUiStore.getState().setDeleteTarget({
-              kind: "workflowRun",
-              id: run.id,
-              name: run.name,
-              projectId,
-            })
-          }
         />
         {drafts.map((draft) => (
           <DraftSessionTreeRow key={draft.id} draftId={draft.id} depth={2} />
