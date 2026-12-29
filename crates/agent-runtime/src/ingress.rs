@@ -15,16 +15,17 @@ const FLOOR: Usage = Usage {
     bytes: 256 * 1024,
 };
 const POOL: Usage = Usage {
-    count: 65536,
-    bytes: 64 * 1024 * 1024,
+    count: 49152,
+    bytes: 56 * 1024 * 1024,
 };
+// Keep the full per-route allowance for history replay after a short consumer stall.
 const ROUTE: Usage = Usage {
     count: 16384,
     bytes: 32 * 1024 * 1024,
 };
 const SETUP: Usage = Usage {
-    count: 4096,
-    bytes: 32 * 1024 * 1024,
+    count: 2048,
+    bytes: 24 * 1024 * 1024,
 };
 const EARLY: Usage = Usage {
     count: 1024,

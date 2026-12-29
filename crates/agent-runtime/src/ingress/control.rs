@@ -11,8 +11,8 @@ use std::sync::{Arc, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
 // Trial limits. Reserve a FIFO cell for every possible outstanding control.
-const RESPONSES: usize = 512;
-const RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const RESPONSES: usize = 384;
+const RESPONSE_BYTES: usize = 48 * 1024 * 1024;
 const PERMISSIONS: Usage = Usage {
     count: 256,
     bytes: 16 * 1024 * 1024,
