@@ -872,6 +872,93 @@ async fn parked_close(order: Interleave, close_result: Close) {
     fixture.shutdown().await;
 }
 
+/// A parked Desktop session waits for a send, even after two MCP broadcasts.
+#[tokio::test(start_paused = true)]
+async fn parked_close_desktop_loads_latest_mcp_on_next_send() {
+    for latest in [2, 3] {
+        desktop_next_send(Close::Reply, latest).await;
+        desktop_next_send(Close::Timeout, latest).await;
+    }
+}
+
+/// Check both the last broadcast and a newer revision not yet announced.
+async fn desktop_next_send(outcome: Close, latest: u64) {
+    use std::time::Duration;
+    let (setup, desired, active) = crate::NoSessionMcp::tracked();
+    let (mut fixture, _busy, close) = hold_close(setup.on_demand()).await;
+    let manager = fixture.manager.clone();
+    for revision in [1, 2] {
+        desired.send_replace(revision);
+        manager.notify_mcp_desired_changed();
+        local_history(&fixture).await;
+    }
+    if matches!(outcome, Close::Reply) {
+        fixture
+            .agent
+            .send(AgentInput::RawFrame(
+                json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
+            ))
+            .unwrap();
+    }
+    // Run through the close deadline and drain deferred work without polling a send.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(6), fixture.next_frame())
+            .await
+            .is_err(),
+        "broadcast attached a parked Desktop session"
+    );
+    local_history(&fixture).await;
+    assert_eq!(*active.borrow(), 0);
+    assert!(fixture.frames.try_recv().is_err());
+
+    if latest != 2 {
+        desired.send_replace(latest);
+    }
+    let turn = manager.prompt_session(prompt("item-0"));
+    tokio::pin!(turn);
+    let mut loads = 0;
+    let admitted = loop {
+        let load = tokio::select! {
+            biased;
+            result = &mut turn => break result.unwrap(),
+            frame = tokio::time::timeout(Duration::from_secs(1), fixture.next_frame()) => frame.unwrap(),
+        };
+        // A newer unannounced revision can cause an admission refresh after restore.
+        loads += 1;
+        assert!(
+            loads == 1 || (latest == 3 && loads == 2),
+            "unexpected repeated refresh"
+        );
+        assert_eq!(load["method"], "session/load");
+        assert_eq!(load["params"]["sessionId"], "item-0");
+        let servers = load["params"]["mcpServers"].as_array().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0]["name"], "official/tracked");
+        assert_eq!(servers[0]["command"], format!("server-{latest}"));
+        if loads == 1 {
+            assert_eq!(*active.borrow(), 0);
+        }
+        fixture
+            .agent
+            .send(AgentInput::RawFrame(
+                json!({"jsonrpc":"2.0","id":load["id"],"result":{}}),
+            ))
+            .unwrap();
+    };
+    assert!(loads > 0, "send skipped load");
+    let mut stream = opened(admitted).await;
+    assert_eq!(*active.borrow(), latest);
+    let sent = fixture.next_frame().await;
+    assert_eq!(sent["method"], "session/prompt");
+    assert_eq!(sent["params"]["sessionId"], "item-0");
+    fixture
+        .agent
+        .send(AgentInput::Finish("item-0".into(), StopReason::EndTurn))
+        .unwrap();
+    assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+    fixture.shutdown().await;
+}
+
 /// Even a successful close cannot admit a send that lost its owner in the meantime.
 #[tokio::test(start_paused = true)]
 async fn parked_close_rechecks_ownership_before_readmission() {
