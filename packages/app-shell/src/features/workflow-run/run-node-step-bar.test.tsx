@@ -59,6 +59,43 @@ describe("RunNodeStepBar", () => {
     expect(screen.getByTestId("continue-current-step")).toBeVisible();
   });
 
+  it("keeps a structured details block inside its own bounded scroll region", () => {
+    render(
+      <RunNodeStepBar
+        tone="waiting"
+        summary="交付物清单等待你的确认"
+        details={
+          <ul>
+            {Array.from({ length: 32 }, (_, index) => (
+              <li key={index}>{`reports/part-${index + 1}.md`}</li>
+            ))}
+          </ul>
+        }
+        primary={{
+          testId: "confirm-deliverable-checklist",
+          label: "确认清单",
+          onClick: vi.fn(),
+        }}
+      />,
+    );
+    const details = screen.getByTestId("node-step-bar-details");
+
+    // The largest legal checklist (32 items) scrolls inside the bar instead of pushing the
+    // composer's input and buttons below the window; the summary and actions stay outside it.
+    expect(details).toHaveClass(
+      "max-h-[min(30vh,16rem)]",
+      "overflow-y-auto",
+      "overscroll-contain",
+    );
+    expect(details).toHaveTextContent("reports/part-32.md");
+    expect(details).not.toContainElement(
+      screen.getByTestId("confirm-deliverable-checklist"),
+    );
+    expect(details).not.toContainElement(
+      screen.getByText("交付物清单等待你的确认"),
+    );
+  });
+
   it("keeps a readable status label line when narrow width crowds it beside the actions", () => {
     renderBar();
     const summary = screen.getByText("任务未达标");

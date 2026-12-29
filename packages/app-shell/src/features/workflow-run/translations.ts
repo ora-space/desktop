@@ -512,6 +512,10 @@ export const workflowRunTranslations = {
     "workflowRun.stepBar.abnormal": "上一轮异常结束",
     "workflowRun.stepBar.blocked": "本轮未完成",
     "workflowRun.stepBar.legacy": "本步骤还没有完成快照",
+    "workflowRun.stepBar.checklistMissing": "尚未声明交付物清单",
+    "workflowRun.stepBar.checklistInvalid": "交付物清单无法解析",
+    "workflowRun.stepBar.checklistUnconfirmed": "交付物清单等待你的确认",
+    "workflowRun.stepBar.checklistRejected": "清单项未通过完成检查",
     "workflowRun.stepCard.readyAction": "完成并进入下一步：{{next}}",
     "workflowRun.stepCard.readyLastAction": "完成当前步骤",
     "workflowRun.stepCard.continueChat": "继续对话",
@@ -523,6 +527,8 @@ export const workflowRunTranslations = {
     "workflowRun.stepCard.confirmInitialAction": "确认并完成：{{next}}",
     "workflowRun.stepCard.confirmInitialLastAction": "确认并完成",
     "workflowRun.stepCard.continueStep": "继续当前步骤",
+    "workflowRun.stepCard.confirmChecklistAction": "确认清单",
+    "workflowRun.stepCard.retryCompleteAction": "重新完成",
     "workflowRun.nodeSession.loadErrorHint":
       "对话记录加载失败不影响节点当前状态。",
     "workflowRun.stepCard.forceAction": "仍然完成（采用当前产出）",
@@ -541,6 +547,12 @@ export const workflowRunTranslations = {
       "本轮已正常结束，但还没有你的确认。完成后会采用当前产出并进入下一步，并记录这次确认。",
     "workflowRun.stepCard.forceDescriptionUserStopped":
       "本轮由你主动停止，当前产出可能不完整。完成后工作流会进入下一步，并记录这次强制完成。",
+    "workflowRun.stepCard.forceDescriptionChecklist":
+      "仍然完成将覆盖清单检查（{{reasons}}），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
+    "workflowRun.stepCard.forceDescriptionAgentReported":
+      "本轮已正常结束，智能体也已上报完成；当前只有清单检查阻止完成。",
+    "workflowRun.stepCard.forceDescriptionChecklistConfirmed":
+      "仍然完成时仍会现场检查当前已确认的清单；若强制完成覆盖了阻断项，运行记录会记下实际覆盖的原因。清单的确认状态保持不变。",
     "workflowRun.stepCard.forceConfirm": "仍然完成",
     "workflowRun.stepCard.pausedBadge": "已暂停",
     "workflowRun.stepCard.waitingBadge": "等待参与",
@@ -606,6 +618,14 @@ export const workflowRunTranslations = {
       "请继续当前步骤。{{reason}}\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
     "workflowRun.stepCard.continueUserStoppedPrompt":
       "请继续当前步骤。上一轮是我主动停止的，不是系统故障——你已停止本轮。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueChecklistMissingPrompt":
+      "请继续当前步骤。本步骤启用了运行时交付物清单，但你还没有通过宿主工具声明清单，或已保存的清单无法解析。请先用宿主的清单声明工具声明本步骤的交付物清单，再继续完成本步骤。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueChecklistRejectedPrompt":
+      "请继续当前步骤。上一次完成被拒绝：{{reason}}\n请按上述原因补齐或修改交付物后继续；只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueAgentReportedPrompt":
+      "请继续当前步骤。你已上报完成，但我还没有确认，需要你继续处理本步骤。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
+    "workflowRun.stepCard.continueAwaitingSignalPrompt":
+      "请继续当前步骤。上一轮已经结束，但还没有收到你对本步骤的完成上报。\n只完成本步骤，不要执行后续节点；完成后请告诉我结果，我会在工作流界面确认完成。",
     "workflowRun.stepCard.continueReadyPrompt":
       "请继续对话，暂时不要结束当前步骤。我需要补充信息后，再在工作流界面完成这一步。",
     "workflowRun.stepCard.continueUnconfirmedPrompt":
@@ -635,6 +655,39 @@ export const workflowRunTranslations = {
     "workflowRun.stepCard.blocker.checklist_item_unchanged":
       "运行时交付物清单：{{path}} 与节点开始时的基线相同。",
     "workflowRun.stepCard.completionRejectedTitle": "上次完成被拒绝",
+    "workflowRun.checklist.title": "交付物清单",
+    "workflowRun.checklist.status.missing": "未声明",
+    "workflowRun.checklist.status.invalid": "数据损坏",
+    "workflowRun.checklist.status.unconfirmed": "待确认",
+    "workflowRun.checklist.status.confirmed": "已确认",
+    "workflowRun.checklist.revision": "第 {{revision}} 次声明",
+    "workflowRun.checklist.confirmedAt": "确认时间：{{time}}",
+    "workflowRun.checklist.missingHint":
+      "等待 Agent 在当前或后续回合声明交付物清单；也可以继续当前步骤或强制完成。",
+    "workflowRun.checklist.invalidHint":
+      "已保存的清单数据无法解析，按未声明处理；Agent 需重新声明。",
+    "workflowRun.checklist.unconfirmedHint":
+      "确认后才会按清单验收本步骤；Agent 修订清单后需要重新确认。",
+    "workflowRun.checklist.staleConfirmation":
+      "当前清单已修订，之前的确认已失效，请重新确认。",
+    "workflowRun.checklist.corruptConfirmation":
+      "已保存的确认记录无效，请重新确认当前清单。",
+    "workflowRun.checklist.mustChange": "必须变更",
+    "workflowRun.checklist.undecidable": "无法验证是否变更（基线不可判定）",
+    "workflowRun.checklist.source": "声明来源",
+    "workflowRun.checklist.sourceDeclarationId": "声明标识",
+    "workflowRun.checklist.sourceAttempt": "尝试",
+    "workflowRun.checklist.sourceTurn": "回合",
+    "workflowRun.checklist.sourceTurnValue": "{{userSeq}} → {{endedSeq}}",
+    "workflowRun.checklist.sourceDeclaredAt": "声明时间",
+    "workflowRun.checklist.sourceDigest": "摘要",
+    "workflowRun.checklist.diffTitle": "相对已确认的修订",
+    "workflowRun.checklist.diff.added": "新增：{{path}}",
+    "workflowRun.checklist.diff.removed": "移除：{{path}}",
+    "workflowRun.checklist.diff.changed": "变更：{{path}}（{{fields}}）",
+    "workflowRun.checklist.field.mustChange": "必须变更",
+    "workflowRun.checklist.field.description": "说明",
+    "workflowRun.checklist.fieldSeparator": "、",
     "workflowRun.hitl.panelLabel": "需要你的参与",
     "workflowRun.hitl.title": "确认本步理解",
     "workflowRun.hitl.hint": "填写后提交，工作流才会继续。",
@@ -1458,6 +1511,14 @@ export const workflowRunTranslations = {
     "workflowRun.stepBar.abnormal": "The previous turn ended abnormally",
     "workflowRun.stepBar.blocked": "This turn is not complete",
     "workflowRun.stepBar.legacy": "This step has no completion snapshot",
+    "workflowRun.stepBar.checklistMissing":
+      "No deliverable checklist has been declared yet",
+    "workflowRun.stepBar.checklistInvalid":
+      "The deliverable checklist cannot be read",
+    "workflowRun.stepBar.checklistUnconfirmed":
+      "The deliverable checklist awaits your confirmation",
+    "workflowRun.stepBar.checklistRejected":
+      "Checklist items did not pass the completion check",
     "workflowRun.stepCard.readyAction": "Complete and continue to: {{next}}",
     "workflowRun.stepCard.readyLastAction": "Complete current step",
     "workflowRun.stepCard.continueChat": "Continue chatting",
@@ -1471,6 +1532,8 @@ export const workflowRunTranslations = {
       "Confirm and complete: {{next}}",
     "workflowRun.stepCard.confirmInitialLastAction": "Confirm and complete",
     "workflowRun.stepCard.continueStep": "Continue this step",
+    "workflowRun.stepCard.confirmChecklistAction": "Confirm checklist",
+    "workflowRun.stepCard.retryCompleteAction": "Complete again",
     "workflowRun.nodeSession.loadErrorHint":
       "The node keeps its current state when the transcript fails to load.",
     "workflowRun.stepCard.forceAction": "Complete anyway (use current output)",
@@ -1489,6 +1552,12 @@ export const workflowRunTranslations = {
       "The turn ended normally, but you have not confirmed this step. Completing it adopts the current output, advances the workflow, and records this confirmation.",
     "workflowRun.stepCard.forceDescriptionUserStopped":
       "You stopped this turn, so its output may be incomplete. Completing it advances the workflow and records the forced completion.",
+    "workflowRun.stepCard.forceDescriptionChecklist":
+      "Completing anyway overrides the checklist checks ({{reasons}}) and records a forced audit in the run history; it does not mark the checklist as confirmed.",
+    "workflowRun.stepCard.forceDescriptionAgentReported":
+      "The turn ended normally and the agent reported completion; only the checklist check currently blocks completion.",
+    "workflowRun.stepCard.forceDescriptionChecklistConfirmed":
+      "Completing anyway still runs the live check of the currently confirmed checklist; if the forced completion overrides a blocker, the run history records the reasons actually overridden. The checklist's confirmation status stays unchanged.",
     "workflowRun.stepCard.forceConfirm": "Complete anyway",
     "workflowRun.stepCard.pausedBadge": "Paused",
     "workflowRun.stepCard.waitingBadge": "Awaiting input",
@@ -1562,6 +1631,14 @@ export const workflowRunTranslations = {
       "Please continue the current step. {{reason}}\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
     "workflowRun.stepCard.continueUserStoppedPrompt":
       "Please continue the current step. I stopped the previous turn myself; this was not a system failure — you stopped this turn.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueChecklistMissingPrompt":
+      "Please continue the current step. This step requires a runtime deliverable checklist, but you have not declared one through the host tool yet, or the saved checklist cannot be read. Declare this step's deliverables with the host's checklist tool first, then continue.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueChecklistRejectedPrompt":
+      "Please continue the current step. The last completion was rejected: {{reason}}\nFix the deliverables as described above and continue; only complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueAgentReportedPrompt":
+      "Please continue the current step. You reported completion, but I have not confirmed it and need you to keep working on this step.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
+    "workflowRun.stepCard.continueAwaitingSignalPrompt":
+      "Please continue the current step. The previous turn has ended, but you have not reported this step as complete.\nOnly complete this step, do not run the next nodes; tell me the result and I will confirm completion in the workflow view.",
     "workflowRun.stepCard.continueReadyPrompt":
       "Please continue the conversation for now and do not finish this step. I will confirm completion in the workflow view after adding what is needed.",
     "workflowRun.stepCard.continueUnconfirmedPrompt":
@@ -1595,6 +1672,40 @@ export const workflowRunTranslations = {
       "Runtime checklist: {{path}} is identical to the baseline from when the node started.",
     "workflowRun.stepCard.completionRejectedTitle":
       "The last completion was rejected",
+    "workflowRun.checklist.title": "Deliverable checklist",
+    "workflowRun.checklist.status.missing": "Not declared",
+    "workflowRun.checklist.status.invalid": "Corrupt",
+    "workflowRun.checklist.status.unconfirmed": "Unconfirmed",
+    "workflowRun.checklist.status.confirmed": "Confirmed",
+    "workflowRun.checklist.revision": "Revision {{revision}}",
+    "workflowRun.checklist.confirmedAt": "Confirmed at {{time}}",
+    "workflowRun.checklist.missingHint":
+      "Waiting for the agent to declare a deliverable checklist in this or a later turn; you can also continue this step or force completion.",
+    "workflowRun.checklist.invalidHint":
+      "The stored checklist cannot be parsed and is treated as undeclared; the agent must declare it again.",
+    "workflowRun.checklist.unconfirmedHint":
+      "Confirm the checklist before this step is accepted against it; a later agent revision needs a new confirmation.",
+    "workflowRun.checklist.staleConfirmation":
+      "The checklist was revised after it was confirmed; confirm the current revision again.",
+    "workflowRun.checklist.corruptConfirmation":
+      "The stored confirmation is not valid; confirm the current checklist again.",
+    "workflowRun.checklist.mustChange": "Must change",
+    "workflowRun.checklist.undecidable":
+      "Cannot verify change (undecidable baseline)",
+    "workflowRun.checklist.source": "Declaration source",
+    "workflowRun.checklist.sourceDeclarationId": "Declaration ID",
+    "workflowRun.checklist.sourceAttempt": "Attempt",
+    "workflowRun.checklist.sourceTurn": "Turn",
+    "workflowRun.checklist.sourceTurnValue": "{{userSeq}} → {{endedSeq}}",
+    "workflowRun.checklist.sourceDeclaredAt": "Declared at",
+    "workflowRun.checklist.sourceDigest": "Digest",
+    "workflowRun.checklist.diffTitle": "Changes since the confirmed revision",
+    "workflowRun.checklist.diff.added": "Added: {{path}}",
+    "workflowRun.checklist.diff.removed": "Removed: {{path}}",
+    "workflowRun.checklist.diff.changed": "Changed: {{path}} ({{fields}})",
+    "workflowRun.checklist.field.mustChange": "Must change",
+    "workflowRun.checklist.field.description": "Description",
+    "workflowRun.checklist.fieldSeparator": ", ",
     "workflowRun.hitl.panelLabel": "Your input is required",
     "workflowRun.hitl.title": "Confirm this step",
     "workflowRun.hitl.hint": "Submit to continue the workflow.",

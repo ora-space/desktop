@@ -26,6 +26,13 @@ import {
   type WorkflowNodeCompletion,
   type WorkflowNodeCompletionBlocker,
   type WorkflowNodeCompletionConfirmation,
+  type WorkflowNodeDeliverableChecklist,
+  type WorkflowNodeDeliverableChecklistChange,
+  type WorkflowNodeDeliverableChecklistConfirmation,
+  type WorkflowNodeDeliverableChecklistDeclaration,
+  type WorkflowNodeDeliverableChecklistDiff,
+  type WorkflowNodeDeliverableChecklistItem,
+  type WorkflowNodeDeliverableChecklistObservation,
   type WorkflowNodeErrorDetail,
   type WorkflowNodeAiDiagnosis,
   type WorkflowNodeFileChange,
@@ -442,6 +449,39 @@ export function useCompleteWorkflowNode() {
     },
     // Turn/digest conflicts mean the preview is stale: refresh the run the same way a
     // successful mutation does so the next attempt reads the committed turn state.
+    onError: (_error, variables) => {
+      invalidateRunViews(queryClient, variables.runId);
+    },
+  });
+}
+
+/** Confirms the runtime deliverable checklist revision a human is looking at. */
+export function useConfirmWorkflowNodeChecklist() {
+  const client = useContractsClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      runId: string;
+      nodeId: string;
+      nodeRunId: string;
+      /** Current checklist revision the user saw; a stale revision is rejected. */
+      revision: number;
+      /** Canonical digest of the current revision; bound together with `revision`. */
+      digest: string;
+    }) =>
+      client.workflowRun.confirmChecklist({
+        runId: input.runId,
+        nodeId: input.nodeId,
+        nodeRunId: input.nodeRunId,
+        revision: input.revision,
+        digest: input.digest,
+      }),
+    // A confirmation only rewrites `payload.deliverableChecklist.confirmation`, so the run
+    // projection must be re-read; a rejected confirmation (changed revision, corrupt checklist)
+    // also refreshes so the card stops showing the revision that no longer exists.
+    onSuccess: (_result, variables) => {
+      invalidateRunViews(queryClient, variables.runId);
+    },
     onError: (_error, variables) => {
       invalidateRunViews(queryClient, variables.runId);
     },
@@ -968,6 +1008,7 @@ function projectPersistedNodeState(
   const payload =
     nodeRun.payload != null ? parseNodePayload(nodeRun.payload) : null;
   const completion = parseCompletion(payload?.completion, payload);
+  const checklist = parseDeliverableChecklist(payload?.deliverableChecklist);
   const errorDetail = parseErrorDetail(payload?.error_detail);
   const aiDiagnosis = parseAiDiagnosis(payload?.ai_diagnosis);
   const handoff = parseHandoff(payload?.handoff);
@@ -1052,6 +1093,7 @@ function projectPersistedNodeState(
       ? { stopReason: payload.stop_reason }
       : {}),
     ...(completion !== undefined ? { completion } : {}),
+    ...(checklist !== undefined ? { checklist } : {}),
     ...(payload?.file_changes != null && payload.file_changes.length > 0
       ? { fileChanges: payload.file_changes }
       : {}),
@@ -1136,6 +1178,7 @@ function parseNodePayload(payload: string): {
   requester?: unknown;
   autoAcceptAgentCompletion?: unknown;
   handoff?: unknown;
+  deliverableChecklist?: unknown;
 } | null {
   try {
     const value = JSON.parse(payload) as {
@@ -1163,6 +1206,7 @@ function parseNodePayload(payload: string): {
       requester?: unknown;
       autoAcceptAgentCompletion?: unknown;
       handoff?: unknown;
+      deliverableChecklist?: unknown;
     };
     return {
       taskVerdict: value.taskVerdict,
@@ -1245,6 +1289,9 @@ function parseNodePayload(payload: string): {
         ? { autoAcceptAgentCompletion: value.autoAcceptAgentCompletion }
         : {}),
       ...(value.handoff !== undefined ? { handoff: value.handoff } : {}),
+      ...(value.deliverableChecklist !== undefined
+        ? { deliverableChecklist: value.deliverableChecklist }
+        : {}),
     };
   } catch {
     return null;
@@ -1489,6 +1536,255 @@ function parseCompletionConfirmation(
     return undefined;
   }
   return { by: confirmation.by, at: confirmation.at };
+}
+
+/** Maximum number of items one runtime checklist revision or confirmation snapshot may carry. */
+const MAX_DELIVERABLE_CHECKLIST_ITEMS = 32;
+
+/** Narrows one unknown value to a plain record without accepting arrays. */
+function isChecklistRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Parses one checklist item, rejecting malformed shapes instead of guessing defaults. */
+function parseChecklistItem(
+  value: unknown,
+): WorkflowNodeDeliverableChecklistItem | undefined {
+  if (!isChecklistRecord(value)) {
+    return undefined;
+  }
+  const { path, mustChange, description } = value;
+  if (typeof path !== "string" || path.trim() === "") {
+    return undefined;
+  }
+  if (mustChange !== undefined && typeof mustChange !== "boolean") {
+    return undefined;
+  }
+  if (description !== undefined && typeof description !== "string") {
+    return undefined;
+  }
+  return {
+    path,
+    ...(mustChange !== undefined ? { mustChange } : {}),
+    ...(description !== undefined ? { description } : {}),
+  };
+}
+
+/** Parses one 1–32 item list, rejecting duplicates so a corrupt list never reads as valid. */
+function parseChecklistItems(
+  value: unknown,
+): WorkflowNodeDeliverableChecklistItem[] | undefined {
+  if (
+    !Array.isArray(value) ||
+    value.length < 1 ||
+    value.length > MAX_DELIVERABLE_CHECKLIST_ITEMS
+  ) {
+    return undefined;
+  }
+  const items: WorkflowNodeDeliverableChecklistItem[] = [];
+  const paths = new Set<string>();
+  for (const raw of value) {
+    const item = parseChecklistItem(raw);
+    if (item === undefined || paths.has(item.path)) {
+      return undefined;
+    }
+    paths.add(item.path);
+    items.push(item);
+  }
+  return items;
+}
+
+/** Parses the sealed `current` declaration; any malformed field makes it `invalid`. */
+function parseChecklistDeclaration(
+  value: unknown,
+): WorkflowNodeDeliverableChecklistDeclaration | undefined {
+  if (!isChecklistRecord(value)) {
+    return undefined;
+  }
+  const turnKey = parseTurnKey(value.turnKey);
+  const items = parseChecklistItems(value.items);
+  if (
+    typeof value.revision !== "number" ||
+    !Number.isInteger(value.revision) ||
+    value.revision < 1 ||
+    typeof value.declarationId !== "string" ||
+    value.declarationId === "" ||
+    typeof value.attemptId !== "string" ||
+    value.attemptId === "" ||
+    turnKey === undefined ||
+    typeof value.declaredAt !== "number" ||
+    !Number.isFinite(value.declaredAt) ||
+    typeof value.digest !== "string" ||
+    value.digest === "" ||
+    items === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    revision: value.revision,
+    declarationId: value.declarationId,
+    attemptId: value.attemptId,
+    turnKey,
+    declaredAt: value.declaredAt,
+    digest: value.digest,
+    items,
+  };
+}
+
+/** Parses a human confirmation; a missing or malformed one only yields `unconfirmed`. */
+function parseChecklistConfirmation(
+  value: unknown,
+): WorkflowNodeDeliverableChecklistConfirmation | undefined {
+  if (!isChecklistRecord(value)) {
+    return undefined;
+  }
+  const items = parseChecklistItems(value.items);
+  if (
+    typeof value.revision !== "number" ||
+    !Number.isInteger(value.revision) ||
+    value.revision < 1 ||
+    typeof value.digest !== "string" ||
+    value.digest === "" ||
+    value.by !== "human" ||
+    typeof value.at !== "number" ||
+    !Number.isFinite(value.at) ||
+    items === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    revision: value.revision,
+    digest: value.digest,
+    by: "human",
+    at: value.at,
+    items,
+  };
+}
+
+/** Parses the park-time observation; a malformed one is dropped instead of guessed. */
+function parseChecklistObservation(
+  value: unknown,
+): WorkflowNodeDeliverableChecklistObservation | undefined {
+  if (!isChecklistRecord(value)) {
+    return undefined;
+  }
+  const turnKey = parseTurnKey(value.turnKey);
+  if (
+    typeof value.revision !== "number" ||
+    !Number.isInteger(value.revision) ||
+    value.revision < 1 ||
+    turnKey === undefined ||
+    !Array.isArray(value.undecidablePaths) ||
+    !value.undecidablePaths.every((path) => typeof path === "string")
+  ) {
+    return undefined;
+  }
+  return {
+    revision: value.revision,
+    turnKey,
+    undecidablePaths: [...value.undecidablePaths],
+  };
+}
+
+/** Two checklist items are equal when their normalized fields carry the same values. */
+function checklistItemsEqual(
+  left: WorkflowNodeDeliverableChecklistItem,
+  right: WorkflowNodeDeliverableChecklistItem,
+): boolean {
+  return (
+    left.path === right.path &&
+    (left.mustChange ?? false) === (right.mustChange ?? false) &&
+    (left.description ?? "") === (right.description ?? "")
+  );
+}
+
+/**
+ * Computes the add/remove/change diff of the confirmation snapshot against current items.
+ *
+ * Items are keyed by `path`, which is unique inside one checklist; a changed item names the
+ * fields whose value moved so the card can show what actually differs rather than only saying
+ * the checklist was updated.
+ */
+function computeChecklistDiff(
+  confirmed: readonly WorkflowNodeDeliverableChecklistItem[],
+  current: readonly WorkflowNodeDeliverableChecklistItem[],
+): WorkflowNodeDeliverableChecklistDiff {
+  const confirmedByPath = new Map(
+    confirmed.map((item) => [item.path, item] as const),
+  );
+  const currentByPath = new Map(
+    current.map((item) => [item.path, item] as const),
+  );
+  const added = current.filter((item) => !confirmedByPath.has(item.path));
+  const removed = confirmed.filter((item) => !currentByPath.has(item.path));
+  const changed: WorkflowNodeDeliverableChecklistChange[] = [];
+  for (const item of current) {
+    const previous = confirmedByPath.get(item.path);
+    if (previous === undefined || checklistItemsEqual(previous, item)) {
+      continue;
+    }
+    const fields: WorkflowNodeDeliverableChecklistChange["fields"] = [];
+    if ((previous.mustChange ?? false) !== (item.mustChange ?? false)) {
+      fields.push("mustChange");
+    }
+    if ((previous.description ?? "") !== (item.description ?? "")) {
+      fields.push("description");
+    }
+    changed.push({ path: item.path, fields, previous, current: item });
+  }
+  return {
+    added,
+    removed,
+    changed,
+    unchanged:
+      added.length === 0 && removed.length === 0 && changed.length === 0,
+  };
+}
+
+/**
+ * Projects persisted `payload.deliverableChecklist` without reading history or the workspace.
+ *
+ * The status boundary follows D5.3: an absent key or absent `current` is `missing`; a `current`
+ * that cannot be parsed is `invalid`; a valid `current` with a missing, corrupt or stale
+ * confirmation stays `unconfirmed`; only a valid confirmation sealed against the exact current
+ * revision and digest with the same items reads as `confirmed`. Unknown or malformed values never
+ * derive `confirmed`.
+ */
+function parseDeliverableChecklist(
+  value: unknown,
+): WorkflowNodeDeliverableChecklist | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isChecklistRecord(value)) {
+    return { status: "missing" };
+  }
+  if (value.current === undefined || value.current === null) {
+    return { status: "missing" };
+  }
+  const current = parseChecklistDeclaration(value.current);
+  if (current === undefined) {
+    return { status: "invalid" };
+  }
+  const confirmation = parseChecklistConfirmation(value.confirmation);
+  const observation = parseChecklistObservation(value.observation);
+  const diff =
+    confirmation === undefined
+      ? undefined
+      : computeChecklistDiff(confirmation.items, current.items);
+  const confirmed =
+    confirmation !== undefined &&
+    diff !== undefined &&
+    diff.unchanged &&
+    confirmation.revision === current.revision &&
+    confirmation.digest === current.digest;
+  return {
+    status: confirmed ? "confirmed" : "unconfirmed",
+    current,
+    ...(confirmation !== undefined ? { confirmation } : {}),
+    ...(observation !== undefined ? { observation } : {}),
+    ...(diff !== undefined ? { diff } : {}),
+  };
 }
 
 /** Keeps an unknown future turn origin absent instead of guessing whose turn it was. */
