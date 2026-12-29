@@ -36,18 +36,26 @@ pub(super) async fn await_session_new<T: AcpTransport, G: Send + 'static>(
         extra_read_roots,
         skill_entries,
     );
-    // The requester can stop waiting before the provider returns its ID.
-    // Keep correlation and its bounded response slot alive. A late success
-    // carries its release guard even if nobody ever receives this result.
-    let client = client.clone();
-    let mut request = tokio::spawn(async move {
-        let (response, order) = client
-            .request_read_in_order::<_, NewSessionResponse>(AGENT_METHOD_NAMES.session_new, &params)
+    // Keep only accepted writes alive after timeout. Dropping this future
+    // while waiting for writer capacity withdraws the unqueued request.
+    let request = async move {
+        let answer = client
+            .send_direct_request::<_, NewSessionResponse>(AGENT_METHOD_NAMES.session_new, &params)
             .await
             .map_err(map_session_new_error)?;
-        let release = own(response.session_id.to_string());
-        Ok((response, order, release))
-    });
+        tokio::spawn(async move {
+            let (response, order) = answer.await.map_err(map_session_new_error)?;
+            let release = own(response.session_id.to_string());
+            Ok((response, order, release))
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::support::runtime_unavailable_because(
+                "agent setup stopped",
+            ))
+        })
+    };
+    tokio::pin!(request);
     let failed = async {
         match setup.failure.clone() {
             Some(mut signal) => {
@@ -63,7 +71,7 @@ pub(super) async fn await_session_new<T: AcpTransport, G: Send + 'static>(
         tokio::select! {
             biased;
             () = &mut failed => return Err(crate::support::runtime_unavailable_because("agent setup identity capacity exceeded")),
-            response = &mut request => return response.unwrap_or_else(|_|Err(crate::support::runtime_unavailable_because("agent setup stopped"))),
+            response = &mut request => return response,
             () = setup.activity().wait() => {
                 inactivity.as_mut().reset(tokio::time::Instant::now() + window);
             }

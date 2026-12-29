@@ -160,6 +160,25 @@ impl Budget {
         }
     }
 
+    /// Retire an unclaimed provider ID before starting asynchronous cleanup.
+    /// An already attached owner has exclusive responsibility for release.
+    pub(super) fn retire_unclaimed(&self, id: &str) -> bool {
+        let mut state = self.lock();
+        if state
+            .ids
+            .get(id)
+            .is_some_and(|key| state.lanes[key].registered)
+        {
+            return false;
+        }
+        state.retire(id);
+        state
+            .invalid
+            .entry(id.to_owned())
+            .or_insert(Invalidation::Retired);
+        true
+    }
+
     /// Reject an old setup prefix even if a new batch already began.
     pub(super) fn current(&self, key: u64) -> bool {
         self.lock()

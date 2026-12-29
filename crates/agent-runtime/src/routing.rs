@@ -456,7 +456,37 @@ pub(super) struct SetupRegistration {
     registry: Arc<RouteRegistry>,
 }
 
+/// A late provider success can outlive the caller's setup registration.
+pub(super) struct SetupCleanup {
+    registry: Arc<RouteRegistry>,
+    budget: crate::ingress::Budget,
+}
+
+impl SetupCleanup {
+    /// Discard only this ID's unpublished prefix, without disturbing a live owner.
+    pub(super) fn retire(&self, id: &str) -> bool {
+        let mut pending = self
+            .registry
+            .pending_setup_updates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !self.budget.retire_unclaimed(id) {
+            return false;
+        }
+        pending.retain(|(_, update, _)| update.session_id.0.as_ref() != id);
+        true
+    }
+}
+
 impl SetupRegistration {
+    /// Capture cleanup independently of the lifetime of the waiting caller.
+    pub(super) fn cleanup(&self) -> Option<SetupCleanup> {
+        self.budget.clone().map(|budget| SetupCleanup {
+            registry: self.registry.clone(),
+            budget,
+        })
+    }
+
     /// The activity signal a `session/new` deadline waits on to distinguish a slow setup from a
     /// hung agent.
     ///
@@ -695,7 +725,8 @@ pub(crate) mod tests {
     #[test]
     fn returns_a_permission_that_has_no_session_route() {
         let routes = RouteRegistry::default();
-        let permission = PermissionRequest {
+        let permission = || PermissionRequest {
+            credit: None,
             request_id: RequestId::Number(7),
             request: RequestPermissionRequest::new(
                 "missing-session",
@@ -704,15 +735,49 @@ pub(crate) mod tests {
             ),
         };
 
-        match routes.route_event(SessionEvent::Permission(permission.clone())) {
+        match routes.route_event(SessionEvent::Permission(permission())) {
             Err(event) => match *event {
-                SessionEvent::Permission(received) => assert_eq!(received, permission),
+                SessionEvent::Permission(received) => {
+                    let expected = permission();
+                    assert_eq!(
+                        (received.request_id, received.request),
+                        (expected.request_id, expected.request)
+                    );
+                }
                 SessionEvent::Update(_, _) | SessionEvent::Response(_) => {
                     panic!("expected permission request")
                 }
             },
             Ok(()) => panic!("expected missing route"),
         }
+    }
+
+    /// A late answer cannot steal another route or refresh future setup deadlines.
+    #[test]
+    fn late_setup_cleanup_discards_only_the_unclaimed_prefix() {
+        let routes = Arc::new(RouteRegistry::default());
+        let budget = crate::ingress::Budget::default();
+        let mut setup = routes.begin_session_setup();
+        setup.failure = Some(budget.begin_setup());
+        setup.budget = Some(budget.clone());
+        let cleanup = setup.cleanup().unwrap();
+        let _live = budget.register("live", false).unwrap();
+        let frame = || serde_json::json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"late"}});
+        let Some(ora_acp::Incoming::Frame(_, credit)) = budget.admit(frame(), 128) else {
+            panic!("no prefix")
+        };
+        let update = SessionNotification::new(
+            "late",
+            SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new()),
+        );
+        routes
+            .route_event(SessionEvent::Update(update, super::Arrival::new(credit)))
+            .unwrap();
+        assert_eq!(routes.pending_setup_updates.lock().unwrap().len(), 1);
+        assert!(cleanup.retire("late"));
+        assert!(routes.pending_setup_updates.lock().unwrap().is_empty());
+        assert!(budget.admit(frame(), 128).is_none());
+        assert!(!cleanup.retire("live"));
     }
 
     /// Verifies session/new updates survive until the provider id can be registered.

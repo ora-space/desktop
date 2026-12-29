@@ -27,6 +27,22 @@ pub(crate) struct Admission {
 }
 
 impl crate::PluginRuntime {
+    /// Offer a required reply even from a drop guard. The weak reference
+    /// lets the reader own a callback without keeping its process alive.
+    pub fn settlement_notifier(
+        &self,
+        method: &'static str,
+    ) -> impl Fn(Value) + Send + Sync + 'static + use<> {
+        let inner = std::sync::Arc::downgrade(&self.inner);
+        move |params| {
+            if let Some(inner) = inner.upgrade() {
+                let _ = inner.settlements.send(
+                    serde_json::json!({"jsonrpc":JSON_RPC_VERSION,"method":method,"params":params}),
+                );
+            }
+        }
+    }
+
     /// Stop new admissions and close the claimed stream after its existing prefix.
     pub fn stop_admission(&self) {
         if let Some(handler) = self

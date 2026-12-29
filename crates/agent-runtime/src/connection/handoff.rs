@@ -65,8 +65,9 @@ pub(super) async fn route_generation_event(
             update
         }
         AcpInboundEvent::PermissionRequest(permission) => {
+            let route = permission.credit.as_ref().map(|c| c.route);
             let permission = SessionEvent::Permission(permission);
-            if let Err(orphan) = routes.route_reserved(permission, order, credit.map(|c| c.route)) {
+            if let Err(orphan) = routes.route_reserved(permission, order, route) {
                 crate::events::settle_idle_event(client, *orphan).await;
             }
             return GenerationEvent::Continue;

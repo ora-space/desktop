@@ -184,9 +184,11 @@ where
         {
             let request = serde_json::from_value(object.remove("params").unwrap_or(Value::Null))
                 .map_err(|error| AcpError::InvalidFrame(error.to_string()))?;
+            let credit = inbound.1.take();
             inbound.send(
                 order,
                 AcpInboundEvent::PermissionRequest(PermissionRequest {
+                    credit,
                     request_id,
                     request,
                 }),

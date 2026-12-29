@@ -186,8 +186,23 @@ where
         Request: Serialize,
         Response: DeserializeOwned,
     {
+        self.send_direct_request(method, params).await?.await
+    }
+
+    /// Returns a response future only after the transport accepted the write.
+    /// Cancelling the send before that boundary withdraws an unwritten request.
+    pub async fn send_direct_request<Request: Serialize, Response: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &Request,
+    ) -> Result<
+        impl Future<Output = Result<(Response, ReadOrder), AcpError>>
+        + Send
+        + use<Transport, Request, Response>,
+        AcpError,
+    > {
         let request_id = RequestId::Number(self.next_request_id.fetch_add(1, Ordering::Relaxed));
-        let _slot = self.transport.reserve_response(&request_id, method, None)?;
+        let slot = self.transport.reserve_response(&request_id, method, None)?;
         let (response_sender, response_receiver) = oneshot::channel();
         lock_pending(&self.pending)
             .insert(request_id.clone(), PendingRequest::Direct(response_sender));
@@ -206,22 +221,25 @@ where
             registration.remove();
             return Err(error);
         }
-        let (order, response) = response_receiver
-            .await
-            .map_err(|_| AcpError::StreamClosed)?;
-        // The reader removes direct requests before delivering their response through the
-        // oneshot, so Drop must not turn a successfully correlated request into a tombstone.
-        registration.complete();
-        match response {
-            Ok(result) => serde_json::from_value(result)
-                .map(|response| (response, order))
-                .map_err(|error| AcpError::InvalidResponse(error.to_string())),
-            Err(error) => Err(AcpError::RequestFailed(AcpRequestError {
-                code: i64::from(i32::from(error.code)),
-                message: error.message,
-                data: error.data,
-            })),
-        }
+        Ok(async move {
+            let _slot = slot;
+            let (order, response) = response_receiver
+                .await
+                .map_err(|_| AcpError::StreamClosed)?;
+            // The reader removes direct requests before delivering their response through the
+            // oneshot, so Drop must not turn a successfully correlated request into a tombstone.
+            registration.complete();
+            match response {
+                Ok(result) => serde_json::from_value(result)
+                    .map(|response| (response, order))
+                    .map_err(|error| AcpError::InvalidResponse(error.to_string())),
+                Err(error) => Err(AcpError::RequestFailed(AcpRequestError {
+                    code: i64::from(i32::from(error.code)),
+                    message: error.message,
+                    data: error.data,
+                })),
+            }
+        })
     }
 
     /// Starts a session request whose response must remain ordered with session events.

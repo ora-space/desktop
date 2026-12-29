@@ -90,6 +90,7 @@ pub(super) struct ProviderSessionRelease<H: AgentRuntimeHost> {
     generation: u64,
     agent_session_id: String,
     committed: bool,
+    unclaimed: Option<crate::routing::SetupCleanup>,
 }
 
 impl<H: AgentRuntimeHost> ProviderSessionRelease<H> {
@@ -101,7 +102,12 @@ impl<H: AgentRuntimeHost> ProviderSessionRelease<H> {
 
 impl<H: AgentRuntimeHost> Drop for ProviderSessionRelease<H> {
     fn drop(&mut self) {
-        if self.committed {
+        if self.committed
+            || self
+                .unclaimed
+                .as_ref()
+                .is_some_and(|cleanup| !cleanup.retire(&self.agent_session_id))
+        {
             return;
         }
         let connections = self.connections.clone();
@@ -531,7 +537,8 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     let cleanup_connections = connections.clone();
     let cleanup_ref = agent_ref.clone();
     let generation = connection.generation;
-    let (response, answered, release) = await_session_new(
+    let unclaimed = setup_registration.cleanup();
+    let (response, answered, mut release) = await_session_new(
         &connection.client,
         cwd,
         servers,
@@ -546,6 +553,7 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
             generation,
             agent_session_id,
             committed: false,
+            unclaimed,
         },
     )
     .await?;
@@ -559,6 +567,7 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
         options_answered,
         /*creating*/ true,
     )?;
+    release.unclaimed = None;
     // Collected on the channel the actor inherits, so the non-command setup updates the agent sent
     // alongside them stay queued on it instead of being discarded with a throwaway registration.
     let mut config_options = response.config_options.unwrap_or_default();
@@ -863,6 +872,39 @@ mod tests {
             }
         }
         assert!(started.elapsed() >= Duration::from_millis(200));
+    }
+
+    /// Writer capacity returning after timeout must not launch a fresh session.
+    #[tokio::test(start_paused = true)]
+    async fn failed_setup_withdraws_a_blocked_send() {
+        struct Full(mpsc::Sender<Value>);
+        impl AcpTransport for Full {
+            async fn send(&self, frame: Value) -> Result<(), AcpError> {
+                self.0.send(frame).await.map_err(|_| AcpError::StreamClosed)
+            }
+        }
+        let (tx, mut receiver) = mpsc::channel(1);
+        tx.try_send(json!(0)).unwrap();
+        let (_inbound, messages) = mpsc::unbounded_channel();
+        let peer = AcpPeer::spawn(messages, Full(tx));
+        let registry = Arc::new(RouteRegistry::default());
+        let setup = registry.begin_session_setup();
+        let result = await_session_new(
+            &peer.client,
+            Path::new("test"),
+            Vec::new(),
+            false,
+            Vec::new(),
+            &[],
+            &setup,
+            Duration::from_millis(200),
+            |_| (),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(receiver.recv().await, Some(json!(0)));
+        tokio::task::yield_now().await;
+        assert!(receiver.try_recv().is_err());
     }
 
     /// A failed create must still own and release the provider ID arriving later.

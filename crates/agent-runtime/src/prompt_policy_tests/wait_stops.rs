@@ -397,6 +397,7 @@ fn an_event_queue_overflow_during_the_resend_wait_fails_as_internal() {
         routes
             .route_event(crate::routing::SessionEvent::Permission(
                 ora_acp::PermissionRequest {
+                    credit: None,
                     request_id: serde_json::from_value(json!("queued")).unwrap(),
                     request: serde_json::from_value(json!({
                         "sessionId": SESSION, "toolCall": {"toolCallId": "late"},

@@ -1328,6 +1328,7 @@ fn wait_uses_the_routed_arrival_time_even_when_processed_after_the_deadline() {
 /// Queue an inert permission in the fixture's in-memory route without yielding to its actor.
 fn queue_fixture_permission(fixture: &Fixture) {
     let request = ora_acp::PermissionRequest {
+        credit: None,
         request_id: serde_json::from_value(json!("pending")).unwrap(),
         request: serde_json::from_value(json!({
             "sessionId":"waiting","toolCall":{"toolCallId":"fixture"},
@@ -1441,6 +1442,7 @@ fn renewed_wait_settles_a_ready_terminal_before_deferred_work() {
         tokio::time::advance(Duration::from_secs(1799)).await;
         let terminal = crate::routing::tests::session_response("waiting").await;
         let request = ora_acp::PermissionRequest {
+            credit: None,
             request_id: serde_json::from_value(json!("inert")).unwrap(),
             request: serde_json::from_value(
                 json!({"sessionId":"waiting","toolCall":{"toolCallId":"fixture"},"options":[]}),

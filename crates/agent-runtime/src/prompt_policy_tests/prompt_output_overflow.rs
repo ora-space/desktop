@@ -144,6 +144,7 @@ fn prompt_output_overflow_delivers_an_ordered_prefix_and_explicit_error() {
             .unwrap();
         routes
             .route_event(SessionEvent::Permission(ora_acp::PermissionRequest {
+                credit: None,
                 request_id: serde_json::from_value(json!("queued-at-overflow")).unwrap(),
                 request: serde_json::from_value(json!({
                     "sessionId": OWNER,

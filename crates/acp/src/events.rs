@@ -19,8 +19,10 @@ pub struct ExtensionNotification {
 }
 
 /// Carries one permission request together with its JSON-RPC correlation id.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct PermissionRequest {
+    /// Retain the host's cancellation responsibility through deferred handling.
+    pub credit: Option<FrameCredit>,
     pub request_id: RequestId,
     pub request: RequestPermissionRequest,
 }

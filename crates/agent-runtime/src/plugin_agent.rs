@@ -65,6 +65,7 @@ pub(crate) async fn claim_acp(
     runtime: &PluginRuntime,
 ) -> Result<(PluginMessages, crate::ingress::Budget), PluginAgentError> {
     let budget = crate::ingress::Budget::default();
+    budget.on_abandoned_permission(runtime.settlement_notifier(control::AGENT_ACP_METHOD));
     let admission = budget.clone();
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     runtime

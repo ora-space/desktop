@@ -32,8 +32,33 @@ pub(super) struct Control {
     exceptional: Usage,
     fatal: bool,
     outstanding: Usage,
-    permissions: HashMap<RequestId, (u64, usize)>,
+    serial: u64,
+    cancel: Option<Cancel>,
+    permissions: HashMap<RequestId, (u64, usize, u64)>,
     usage: HashMap<u64, Usage>,
+}
+
+#[derive(Clone)]
+struct Cancel(Arc<dyn Fn(Value) + Send + Sync>);
+
+impl std::fmt::Debug for Cancel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cancel")
+    }
+}
+
+#[derive(Debug)]
+struct PendingPermission(Budget, RequestId, u64);
+
+impl Drop for PendingPermission {
+    /// An unread request must still get an answer on the reserved writer.
+    fn drop(&mut self) {
+        if let Some(Cancel(send)) = self.0.release_permission(&self.1, Some(self.2)) {
+            send(
+                json!({"jsonrpc":"2.0","id":self.1,"result":RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled)}),
+            );
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -130,24 +155,36 @@ impl Budget {
         Ok(FrameCredit::new(0, slot))
     }
 
-    /// A permission remains pending until its reply is offered to the reserved writer.
-    pub(crate) fn settled(&self, message: &Value) {
-        let Some(id) = message
-            .get("id")
-            .and_then(|id| serde_json::from_value::<RequestId>(id.clone()).ok())
-        else {
-            return;
-        };
+    /// Install a sender which does not keep the plugin generation alive.
+    pub(crate) fn on_abandoned_permission(&self, send: impl Fn(Value) + Send + Sync + 'static) {
+        self.lock().control.cancel = Some(Cancel(Arc::new(send)));
+    }
+
+    /// Release exactly once, even when an old guard outlives a reused request ID.
+    fn release_permission(&self, id: &RequestId, serial: Option<u64>) -> Option<Cancel> {
         let mut ledger = self.lock();
-        if let Some((key, bytes)) = ledger.control.permissions.remove(&id) {
-            ledger.control.outstanding = ledger.control.outstanding - Usage { count: 1, bytes };
-            let Some(usage) = ledger.control.usage.get_mut(&key) else {
-                return;
-            };
-            *usage = *usage - Usage { count: 1, bytes };
-            if usage.count == 0 {
-                ledger.control.usage.remove(&key);
-            }
+        let control = &mut ledger.control;
+        let &(key, bytes, owner) = control.permissions.get(id)?;
+        if serial.is_some_and(|expected| expected != owner) {
+            return None;
+        }
+        control.permissions.remove(id);
+        control.outstanding = control.outstanding - Usage { count: 1, bytes };
+        let usage = control.usage.get_mut(&key)?;
+        *usage = *usage - Usage { count: 1, bytes };
+        if usage.count == 0 {
+            control.usage.remove(&key);
+        }
+        control.cancel.clone()
+    }
+
+    /// The ordinary settlement path takes responsibility from the frame.
+    pub(crate) fn settled(&self, message: &Value) {
+        if let Some(id) = message
+            .get("id")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+        {
+            self.release_permission(&id, None);
         }
     }
 
@@ -186,10 +223,21 @@ impl Budget {
                     && !ledger.control.permissions.contains_key(&id)
                 {
                     ledger.control.outstanding = outstanding;
-                    ledger.control.permissions.insert(id, (key, bytes));
+                    ledger.control.serial += 1;
+                    let serial = ledger.control.serial;
+                    ledger
+                        .control
+                        .permissions
+                        .insert(id.clone(), (key, bytes, serial));
                     ledger.control.usage.insert(key, usage);
                     drop(ledger);
-                    let _ = tx.send(Incoming::Frame(value, Some(FrameCredit::new(key, ()))));
+                    let _ = tx.send(Incoming::Frame(
+                        value,
+                        Some(FrameCredit::new(
+                            key,
+                            PendingPermission(self.clone(), id, serial),
+                        )),
+                    ));
                     return None;
                 }
                 if let Some(lane) = ledger.lanes.get_mut(&key) {
@@ -346,7 +394,8 @@ mod tests {
                 .control(&tx, permission(1), PERMISSIONS.bytes)
                 .is_none()
         );
-        assert!(matches!(rx.try_recv(), Ok(Incoming::Frame(_, Some(_)))));
+        let held = rx.try_recv().unwrap();
+        assert!(matches!(&held, Incoming::Frame(_, Some(_))));
         for id in [2, 3] {
             let reply = budget.control(&tx, permission(id), 128).unwrap();
             assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
@@ -354,6 +403,7 @@ mod tests {
         assert!(matches!(rx.try_recv(),Ok(Incoming::Seal{route:key,..}) if key==route.key));
         assert!(rx.try_recv().is_err());
         budget.settled(&json!({"id":1}));
+        drop(held);
         assert!(budget.lock().control.usage.is_empty());
         assert_eq!(budget.lock().control.outstanding, Usage::default());
     }
@@ -400,6 +450,7 @@ mod tests {
     fn replaced_permissions_share_the_generation_ceiling() {
         let budget = Budget::default();
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut held = Vec::new();
         let limit = ALL_PERMISSIONS.bytes / PERMISSIONS.bytes;
         for id in 0..=limit {
             let _route = budget.register("hot", false).unwrap();
@@ -410,7 +461,7 @@ mod tests {
                 assert!(matches!(rx.try_recv(), Ok(Incoming::Seal { .. })));
             } else {
                 assert!(answer.is_none());
-                assert!(matches!(rx.try_recv(), Ok(Incoming::Frame(_, Some(_)))));
+                held.push(rx.try_recv().unwrap());
             }
         }
         assert_eq!(
@@ -420,6 +471,30 @@ mod tests {
         for id in 0..limit {
             budget.settled(&json!({"id":id}));
         }
+        assert_eq!(budget.lock().control.outstanding, Usage::default());
+    }
+
+    /// Dropping an unread permission cancels once, even after the route retires.
+    #[test]
+    fn unread_permissions_return_capacity_and_cancel_only_their_own_id() {
+        let budget = Budget::default();
+        let (answers, mut replies) = mpsc::unbounded_channel();
+        budget.on_abandoned_permission(move |reply| answers.send(reply).unwrap());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let route = budget.register("old", false).unwrap();
+        let request = json!({"jsonrpc":"2.0","id":55,"method":CLIENT_METHOD_NAMES.session_request_permission,"params":{"sessionId":"old"}});
+        budget.control(&tx, request.clone(), 512);
+        let answered = rx.try_recv().unwrap();
+        budget.settled(&json!({"id":55}));
+        budget.control(&tx, request, 512);
+        drop((route, answered));
+        assert!(replies.try_recv().is_err());
+        assert_eq!(budget.lock().control.outstanding.count, 1);
+        drop(rx);
+        let reply = replies.try_recv().unwrap();
+        assert_eq!(reply["id"], 55);
+        assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+        assert!(replies.try_recv().is_err());
         assert_eq!(budget.lock().control.outstanding, Usage::default());
     }
 
