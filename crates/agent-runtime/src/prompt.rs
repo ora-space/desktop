@@ -17,16 +17,20 @@ pub(crate) struct ParkedAdmission {
     identity: routing::ChannelIdentity,
 }
 
+/// SessionStopped invites the chat client to reconnect and resend a cancelled turn.
+pub(super) fn cancelled_before_admission() -> RuntimeError {
+    RuntimeError::new(
+        ErrorClassification::Conflict,
+        PublicError::PromptCancelled(EmptyErrorParams {}),
+        "prompt cancelled before admission",
+    )
+}
+
 impl ParkedAdmission {
     /// A fresh send after stop or cancel observes a new epoch and remains eligible.
     pub(crate) fn check_epoch(&self) -> Result<(), RuntimeError> {
         if self.epoch.load(Ordering::Acquire) != self.observed {
-            // SessionStopped invites the chat client to reconnect and resend.
-            return Err(RuntimeError::new(
-                ErrorClassification::Conflict,
-                PublicError::PromptCancelled(EmptyErrorParams {}),
-                "prompt cancelled before admission",
-            ));
+            return Err(cancelled_before_admission());
         }
         Ok(())
     }
@@ -296,7 +300,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                     send.resumed = Some(ParkedAdmission {
                         epoch,
                         observed,
-                        identity: closed.await.map_err(runtime_unavailable_with)?,
+                        identity: closed.await.map_err(runtime_unavailable_with)??,
                     });
                 }
             }
