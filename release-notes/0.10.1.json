@@ -30,8 +30,8 @@
     },
     {
       "category": "feature",
-      "zh-CN": "逐项循环新增交互式 Agent，并显示输入总数。逐项循环和条件循环都能按任务达标情况决定是否继续。",
-      "en-US": "Foreach loops now support interactive agents and show the total item count. Both foreach and while loops can pause when a task fails to meet its criteria."
+      "zh-CN": "逐项循环新增交互式 Agent，并显示输入总数。逐项循环和条件循环中的交互式节点都可开启任务达标判定，未达标时会暂停，等待你处理。",
+      "en-US": "Foreach loops now support interactive agents and show the total item count. Interactive nodes in both foreach and while loops can now check success criteria and pause for your input when a task falls short."
     },
     {
       "category": "important",
@@ -75,8 +75,8 @@
     },
     {
       "category": "important",
-      "zh-CN": "工作流 Agent 节点开始执行后，遇到超时、断连或回复格式不合要求时会直接失败，不再自动重试。请核对文件和外部操作后再手动续跑。发送前的启动失败仍按重试设置处理。",
-      "en-US": "Once a workflow agent node starts, a timeout, disconnect, or invalid response format causes it to fail without an automatic retry. Check files and external actions before resuming manually. Startup failures before sending still follow your retry settings."
+      "zh-CN": "工作流中的非交互式 Agent 节点开始执行后，遇到超时、断连或回复格式不合要求时会直接失败，不再自动重试。请核对文件和外部操作后再手动续跑。发送前的启动失败仍按重试设置处理。",
+      "en-US": "Once a non-interactive agent node in a workflow starts, a timeout, disconnect, or invalid response format causes it to fail without an automatic retry. Check files and external actions before resuming manually. Startup failures before sending still follow your retry settings."
     },
     {
       "category": "improvement",
@@ -85,8 +85,8 @@
     },
     {
       "category": "important",
-      "zh-CN": "插件附带的工作流若启用了交付清单，节点会停下等待。本版界面暂不支持确认清单，请核对交付物后选择“仍然完成”。",
-      "en-US": "If a workflow bundled with a plugin uses a deliverable checklist, the node pauses. This version has no checklist confirmation in the interface. Verify the deliverables before selecting “Complete anyway”."
+      "zh-CN": "本版界面暂不支持确认交付清单。插件附带的工作流若启用了交付清单，节点可能暂停后无法正常完成。请等后续版本支持后再运行这类工作流。",
+      "en-US": "This version cannot confirm deliverable checklists in the interface. If a workflow bundled with a plugin uses one, its node may pause and fail to finish normally. Wait for a version that supports checklist confirmation before running these workflows."
     }
   ]
 }
