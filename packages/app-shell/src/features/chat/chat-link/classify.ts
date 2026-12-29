@@ -17,7 +17,7 @@ export type ChatLinkClassification =
   | { kind: "none" }
   | { kind: "web"; href: string }
   | {
-      kind: "diff" | "files" | "directory" | "artifact";
+      kind: "diff" | "files" | "directory" | "artifact" | "document";
       path: string;
       line: number | undefined;
       /** Inclusive end of a cited line range; omitted for a single-line jump. */
@@ -31,6 +31,7 @@ export interface ClassifyChatCandidateInput {
   raw: string;
   index: SessionArtifactIndex;
   hasNavigation: boolean;
+  canOpenDocument?: boolean;
   cwd?: string | null;
 }
 
@@ -205,11 +206,17 @@ export function toNavigationPath(
 export function classifyChatCandidate(
   input: ClassifyChatCandidateInput,
 ): ChatLinkClassification {
+  const href = parseChatHref(input.raw);
+  if (href.kind === "web") return href;
   if (!input.hasNavigation) return { kind: "none" };
 
+  if (
+    href.kind === "inert" &&
+    /^(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i.test(input.raw.trim())
+  )
+    return { kind: "none" };
   if (input.source === "href") {
-    const parsed = parseChatHref(input.raw);
-    if (parsed.kind === "web") return parsed;
+    const parsed = href;
     if (parsed.kind === "inert") return { kind: "none" };
     return classifyFileCandidate(
       parsed.path,
@@ -221,9 +228,7 @@ export function classifyChatCandidate(
     );
   }
 
-  const href = parseChatHref(input.raw);
-  if (href.kind === "web") return href;
-  const parsed = parsePathCandidate(input.raw);
+  const parsed = href.kind === "file" ? href : parsePathCandidate(input.raw);
   if (
     !isPathLikeToken(input.raw) &&
     matchIndexPath(parsed.path, input.index.directories ?? []) === null &&
@@ -252,6 +257,39 @@ function classifyFileCandidate(
   input: ClassifyChatCandidateInput,
   hrefMissOpensFiles: boolean,
 ): ChatLinkClassification {
+  if (/^\/[a-z]:[\\/]/i.test(path)) path = path.slice(1);
+  const local = path.replaceAll("\\", "/");
+  if (
+    local.startsWith("//") ||
+    local.split("/").includes("..") ||
+    /["<>|]/.test(path) ||
+    Array.from(path).some((char) => char.charCodeAt(0) < 32) ||
+    local.replace(/^[a-z]:\//i, "").includes(":")
+  )
+    return { kind: "none" };
+  // Absolute citations must be resolved before suffix matching: an external
+  // report may share its entire relative name with an edited workspace file.
+  if (
+    isAbsoluteWorkspacePath(path) &&
+    input.cwd &&
+    stripTaskCwdPrefix(path, input.cwd) === null
+  ) {
+    if (
+      input.canOpenDocument &&
+      /^[a-z]:\//i.test(local) &&
+      !/[*?]/.test(path)
+    ) {
+      return {
+        kind: "document",
+        path,
+        displayPath: path,
+        line,
+        endLine,
+        column,
+      };
+    }
+    return { kind: "none" };
+  }
   const normalized = normalizeDiffPath(displayPath(path));
   const fileHit = normalized.includes("/")
     ? (matchIndexPath(path, input.index.edited) ??
@@ -298,7 +336,25 @@ function classifyFileCandidate(
     );
   }
 
-  if (!hrefMissOpensFiles) return { kind: "none" };
+  if (!hrefMissOpensFiles) {
+    // No tool evidence: require a concrete path, not a command, API symbol or version.
+    const qualified = normalized.includes("/");
+    if (
+      !qualified &&
+      combinedBasenameCache.get(input.index)?.has(normalized.toLowerCase())
+    )
+      return { kind: "none" };
+    if (
+      /[*?<>|"]/.test(path) ||
+      path.replace(/^[a-z]:[\\/]/i, "").includes(":") ||
+      /^[^/\\]*\s+[^/\\]*[\\/]/.test(path) ||
+      (!qualified &&
+        !/^(?:makefile|dockerfile|license|notice|copying|changelog|[\w.-]+\.(?:md|txt|tsx?|jsx?|html?|json|ya?ml|css|csv|log|rs|py|toml|pdf|docx?|xlsx?|pptx?|png|jpe?g|svg|gif|webp|xml|sh|go|java|cpp|sql|vue|lock))$/i.test(
+          path,
+        ))
+    )
+      return { kind: "none" };
+  }
   const explicitDirectory = /[\\/]$/.test(path);
   // Bare names such as `packages` are not files; guessing Files here opens a
   // missing-path viewer for tokens the workspace cannot read.
@@ -311,7 +367,11 @@ function classifyFileCandidate(
     return { kind: "none" };
   }
   return navigationClassification(
-    explicitDirectory ? "directory" : "files",
+    explicitDirectory
+      ? "directory"
+      : !hrefMissOpensFiles && !isLikelyFileArtifactPath(path)
+        ? "artifact"
+        : "files",
     path,
     line,
     endLine,

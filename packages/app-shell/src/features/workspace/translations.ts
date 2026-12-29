@@ -107,6 +107,8 @@ export const workspaceTranslations = {
     "locationActions.menu": "选择打开方式",
     "locationActions.openWith": "用 {{app}} 打开",
     "locationActions.copyPath": "复制路径",
+    "locationActions.documentFailed":
+      "无法打开本地文件，请确认路径存在且可访问。",
     "locationActions.explorer": "文件管理器",
     "locationActions.terminal": "终端",
     "locationActions.vscode": "VS Code",
@@ -293,6 +295,8 @@ export const workspaceTranslations = {
     "locationActions.menu": "Choose how to open",
     "locationActions.openWith": "Open in {{app}}",
     "locationActions.copyPath": "Copy Path",
+    "locationActions.documentFailed":
+      "Unable to open the local file. Check the path and access permissions.",
     "locationActions.explorer": "File Manager",
     "locationActions.terminal": "Terminal",
     "locationActions.vscode": "VS Code",

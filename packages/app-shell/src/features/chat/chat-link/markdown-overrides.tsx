@@ -317,7 +317,11 @@ function linkifyText(
   includeNonFiles: boolean,
 ): ReactNode {
   const stripped = stripListMarker(text);
-  if (stripped !== "" && isPathLikeToken(stripped) && !/\s/.test(stripped)) {
+  if (
+    stripped !== "" &&
+    isPathLikeToken(stripped) &&
+    !/[\s，、；。]/.test(stripped)
+  ) {
     return (
       <ChatFileLink source="inline-code" raw={stripped} unmatched="text">
         {text}
@@ -357,7 +361,7 @@ function linkifyText(
 function artifactTextMatches(text: string): RegExpMatchArray[] {
   return [
     ...text.matchAll(
-      /[^\s,，、;；]+(?:\s+\(lines?\s+[1-9]\d*(?:\s*-\s*[1-9]\d*)?(?:\s*,\s*col(?:umn)?\s+[1-9]\d*)?\))?/gi,
+      /[^\s,，、;；。]+(?:\s+\(lines?\s+[1-9]\d*(?:\s*-\s*[1-9]\d*)?(?:\s*,\s*col(?:umn)?\s+[1-9]\d*)?\))?/gi,
     ),
   ];
 }

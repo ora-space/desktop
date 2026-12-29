@@ -4,6 +4,7 @@ import type { SkillPicks } from "@ora/editor/composer";
 import { IconCheck } from "@tabler/icons-react";
 import {
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -35,6 +36,7 @@ import { useContractsClient } from "../../contracts-client-context";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useCompleteWorkflowNode } from "../../state/data/workflow-runs";
 import { useAgents } from "../../state/hooks/use-agents";
+import { RunChatWorkspace } from "./run-chat-workspace";
 import { ChatView } from "../chat/chat-view";
 import { expandPromptRoleTokens } from "../chat/expand-prompt-role-tokens";
 import { isSelectedSkillRefusal } from "../chat/selected-skill-refusal";
@@ -106,6 +108,7 @@ export function RunNodeSessionChat({
   onNodeCompleted,
 }: RunNodeSessionChatProps) {
   const { t } = useTranslation();
+  const workspace = useContext(RunChatWorkspace);
   const chatStore = useChatStore();
   const client = useContractsClient();
   const agentsQuery = useAgents();
@@ -816,6 +819,11 @@ export function RunNodeSessionChat({
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden rounded-xl border border-border/70 bg-background">
       <ChatView
+        taskId={workspace.kind === "task" ? workspace.taskId : undefined}
+        projectId={workspace.kind === "none" ? undefined : workspace.projectId}
+        workspaceId={
+          workspace.kind === "none" ? undefined : workspace.workspaceId
+        }
         sessionId={sessionId}
         turns={turns}
         modelChanges={conversation?.modelChanges}
@@ -1001,8 +1009,7 @@ const ABNORMAL_BLOCKER_REASON_KEYS: Record<
   output_missing: "workflowRun.stepCard.abnormalReason.output_missing",
   file_missing: "workflowRun.stepCard.abnormalReason.file_missing",
   file_unchanged: "workflowRun.stepCard.abnormalReason.file_unchanged",
-  checklist_missing:
-    "workflowRun.stepCard.abnormalReason.checklist_missing",
+  checklist_missing: "workflowRun.stepCard.abnormalReason.checklist_missing",
   checklist_confirmation_pending:
     "workflowRun.stepCard.abnormalReason.checklist_confirmation_pending",
   checklist_item_missing:

@@ -247,8 +247,7 @@ function isNamedWorkspaceFile(path: string): boolean {
 }
 
 /**
- * Path-like is only an admission ticket for inline code. Linking still requires
- * a session-index hit. Commands and type names stay plain text.
+ * Candidate detection for inline code. Classification handles index hits and concrete paths.
  */
 export function isPathLikeToken(raw: string): boolean {
   const { path } = parsePathCandidate(raw);
@@ -296,6 +295,8 @@ export function isLikelyDirectoryArtifactPath(path: string): boolean {
 export function parseChatHref(href: string): ParsedChatHref {
   const trimmed = href.trim();
   if (HTTP_HREF_SCHEME.test(trimmed)) {
+    if (!/^https?:\/\/[^\s/]+/i.test(trimmed) || !URL.canParse(trimmed))
+      return { kind: "inert" };
     return { kind: "web", href: trimmed };
   }
   if (DANGEROUS_HREF_SCHEME.test(trimmed)) {
@@ -311,6 +312,7 @@ export function parseChatHref(href: string): ParsedChatHref {
     return { kind: "inert" };
   }
   if (FILE_HREF_SCHEME.test(trimmed)) {
+    if (/^file:\/\/[^/]/i.test(trimmed)) return { kind: "inert" };
     let rest = trimmed.replace(FILE_HREF_SCHEME, "").replace(/^\/\//, "");
     if (/^\/[A-Za-z]:/.test(rest)) rest = rest.slice(1);
     const parsed = parsePathCandidate(rest);

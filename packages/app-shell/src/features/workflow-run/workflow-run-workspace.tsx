@@ -89,6 +89,7 @@ import { openEditorForAmbiguity } from "./skill-ambiguity-navigation";
 import { frozenLocalSkillRecovery } from "./stale-local-skill-recovery";
 import { RollbackRecoveryDialog } from "./rollback-recovery-dialog";
 import { RunDebugHistory } from "./run-debug-history";
+import { RunChatWorkspace } from "./run-chat-workspace";
 import { LocationActionsButton } from "../workspace/location-actions-button";
 import {
   type WorkspaceReviewContext,
@@ -1031,34 +1032,38 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
             className="flex min-h-0 min-w-0 flex-1 flex-col"
           >
             {viewMode === "theater" ? (
-              <RunTheater
-                run={run}
-                archived={archived}
-                focusNodeId={stageFocusNodeId}
-                requestedRound={requestedRound}
-                onRequestedRoundApplied={clearRequestedRound}
-                onFocusNode={focusNode}
-                onClearFocus={clearPathFocus}
-                changedFileCount={changedFileCount}
-                artifacts={artifactsQuery.artifacts}
-                conversationByNodeId={artifactsQuery.conversationByNodeId}
-                revealedArtifactId={artifactsQuery.revealedId}
-                openInspectorOnMount={openInspectorOnTheaterEnter}
-                onOpenInspectorOnMountConsumed={() => {
-                  setOpenInspectorOnTheaterEnter(false);
-                }}
-                reviewPanelOpen={reviewPanelOpen}
-                reserveReviewControls={
-                  reviewContext.kind !== "none" && !reviewPanelOpen
-                }
-                sessionConversationNodeId={conversationNodeId}
-                onSessionConversationNodeIdChange={setSessionConversationNodeId}
-                onNodeCompleted={setCompletionAdvanceFromNodeId}
-                onShowOverview={() => {
-                  setOpenInspectorOnTheaterEnter(false);
-                  setViewMode("overview");
-                }}
-              />
+              <RunChatWorkspace.Provider value={reviewContext}>
+                <RunTheater
+                  run={run}
+                  archived={archived}
+                  focusNodeId={stageFocusNodeId}
+                  requestedRound={requestedRound}
+                  onRequestedRoundApplied={clearRequestedRound}
+                  onFocusNode={focusNode}
+                  onClearFocus={clearPathFocus}
+                  changedFileCount={changedFileCount}
+                  artifacts={artifactsQuery.artifacts}
+                  conversationByNodeId={artifactsQuery.conversationByNodeId}
+                  revealedArtifactId={artifactsQuery.revealedId}
+                  openInspectorOnMount={openInspectorOnTheaterEnter}
+                  onOpenInspectorOnMountConsumed={() => {
+                    setOpenInspectorOnTheaterEnter(false);
+                  }}
+                  reviewPanelOpen={reviewPanelOpen}
+                  reserveReviewControls={
+                    reviewContext.kind !== "none" && !reviewPanelOpen
+                  }
+                  sessionConversationNodeId={conversationNodeId}
+                  onSessionConversationNodeIdChange={
+                    setSessionConversationNodeId
+                  }
+                  onNodeCompleted={setCompletionAdvanceFromNodeId}
+                  onShowOverview={() => {
+                    setOpenInspectorOnTheaterEnter(false);
+                    setViewMode("overview");
+                  }}
+                />
+              </RunChatWorkspace.Provider>
             ) : (
               <WorkflowMembershipProvider unusedNodeIds={excludedNodeIds}>
                 <RunOverviewCanvas

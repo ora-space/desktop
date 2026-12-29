@@ -425,3 +425,40 @@ describe("classifyChatCandidate", () => {
     },
   );
 });
+
+describe("unindexed assistant references", () => {
+  const classify = (raw: string) =>
+    classifyChatCandidate({
+      raw,
+      source: "inline-code",
+      hasNavigation: true,
+      canOpenDocument: true,
+      cwd: "C:/repo",
+      index: { edited: [], referenced: [] },
+    });
+  it.each([
+    "drafts/active/2433.html",
+    "README.md",
+    "C:\\repo\\新建\\报告.pdf",
+    "file:///C:/repo/New%20Folder/a.md",
+  ])("opens %s without tool use", (raw) =>
+    expect(classify(raw)).toMatchObject({ kind: "files" }),
+  );
+  it("retains line citations", () =>
+    expect(classify("docs/notes.md (lines 4-8)")).toMatchObject({
+      kind: "files",
+      line: 4,
+      endLine: 8,
+    }));
+  it.each([
+    "file://server/share/a.txt",
+    "//server/share/a.txt",
+    "C:/repo/../outside.md",
+    "data:text/plain,foo",
+    "javascript:alert(1)",
+    "git diff src/app.ts",
+    "foo.bar",
+    "1.2.0",
+    "src/*.ts",
+  ])("rejects %s", (raw) => expect(classify(raw)).toEqual({ kind: "none" }));
+});
