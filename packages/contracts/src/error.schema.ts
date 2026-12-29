@@ -474,6 +474,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("session_stopped"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("prompt_cancelled"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("session_load_unsupported"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -1007,6 +1010,9 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("session_stopped"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("prompt_cancelled"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("session_load_unsupported"),

@@ -368,13 +368,24 @@ impl Fixture {
         title_acquisition: crate::TitleAcquisition,
         channel: crate::routing::SessionChannel,
     ) {
+        self.add_session_with_setup(id, title_acquisition, channel, NoSessionMcp::default());
+    }
+
+    /// Allow one parked actor to observe a changing Desired MCP revision.
+    fn add_session_with_setup(
+        &self,
+        id: &str,
+        title_acquisition: crate::TitleAcquisition,
+        channel: crate::routing::SessionChannel,
+        session_mcp: NoSessionMcp,
+    ) {
         let session = self.seed_session(id);
         let recorder = self.manager.open_recorder(&session).unwrap().recorder;
         self.manager
             .insert_actor(
                 session,
                 ActorSetup {
-                    session_mcp: NoSessionMcp::default(),
+                    session_mcp,
                     cwd: self._directory.path().to_path_buf(),
                     connection: self.supervisor.clone(),
                     channel: Some(channel),

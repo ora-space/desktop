@@ -36,6 +36,31 @@ pub(crate) enum BranchActorState {
     Busy,
 }
 
+/// One send, returned intact to the manager if eviction won the admission race.
+pub(crate) struct PromptCommand {
+    pub(crate) resumed: Option<crate::prompt::ParkedAdmission>,
+    pub(crate) operation_id: u64,
+    pub(crate) prompt: Vec<ContentBlock>,
+    pub(crate) record_prompt: RecordedTurn,
+    pub(crate) commit_admission:
+        Option<Box<dyn FnOnce() -> Result<(), RuntimeError> + Send + Sync>>,
+    pub(crate) inactivity_policy: PromptInactivityPolicy,
+    /// Applied by the attach this prompt performs, and ignored when none is needed.
+    pub(crate) model: Option<String>,
+    /// Where the actor reports why this turn ended, read by the turn's owner.
+    pub(crate) end_report: PromptEndReport,
+    pub(crate) events: mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
+}
+
+/// The manager must release lifecycle before waiting for an old registration.
+pub(crate) enum PromptAdmission {
+    Accepted,
+    Parked {
+        request: Box<PromptCommand>,
+        closed: oneshot::Receiver<crate::routing::ChannelIdentity>,
+    },
+}
+
 /// Carries one owned operation or lifecycle observation to the session's serialized actor.
 pub(crate) enum RuntimeCommand {
     McpDesiredMaybeChanged,
@@ -46,17 +71,8 @@ pub(crate) enum RuntimeCommand {
         accepted: oneshot::Sender<Result<(), RuntimeError>>,
     },
     Prompt {
-        operation_id: u64,
-        prompt: Vec<ContentBlock>,
-        record_prompt: RecordedTurn,
-        commit_admission: Option<Box<dyn FnOnce() -> Result<(), RuntimeError> + Send + Sync>>,
-        inactivity_policy: PromptInactivityPolicy,
-        /// Applied by the attach this prompt performs, and ignored when none is needed.
-        model: Option<String>,
-        /// Where the actor reports why this turn ended, read by the turn's owner.
-        end_report: PromptEndReport,
-        events: mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
-        accepted: oneshot::Sender<Result<(), RuntimeError>>,
+        request: PromptCommand,
+        accepted: oneshot::Sender<Result<PromptAdmission, RuntimeError>>,
     },
     RespondToPermission {
         request: RespondToPermissionRequest,

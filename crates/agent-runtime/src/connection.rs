@@ -433,9 +433,17 @@ impl ConnectionSupervisor {
         &self,
         channel: &SessionChannel,
     ) -> Result<(), RuntimeError> {
+        self.ensure_identity_current(&channel.identity())
+    }
+
+    /// Validate the same supervisor and generation even after its channel was parked.
+    pub(super) fn ensure_identity_current(
+        &self,
+        identity: &crate::routing::ChannelIdentity,
+    ) -> Result<(), RuntimeError> {
         let connection = self.current()?;
-        if !channel._registration.belongs_to(&self.routes)
-            || channel.connection.generation != connection.generation
+        if !Arc::ptr_eq(&self.routes, &identity.registry)
+            || identity.generation != connection.generation
             || self.active_generation.load(Ordering::Acquire) != connection.generation
         {
             return Err(runtime_unavailable_because(

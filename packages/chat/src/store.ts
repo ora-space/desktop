@@ -2381,11 +2381,11 @@ function updateConversation(
 }
 
 function isAbortError(error: unknown): boolean {
-  // A user-facing stop surfaces through the Desktop transport as a `cancelled`
-  // LocalTransportError rather than a DOMException AbortError; both mean the
-  // caller asked to stop, so they must share the graceful-cancel path and never
-  // surface the transport's technical English message into the conversation.
+  // A stop before admission can reach the runtime while the workflow chat
+  // keeps reading the stream. It ends the turn just like a local abort.
   return (
+    (error instanceof RemoteContractError &&
+      error.code === "prompt_cancelled") ||
     (error instanceof Error && error.name === "AbortError") ||
     (error instanceof LocalTransportError && error.kind === "cancelled")
   );
