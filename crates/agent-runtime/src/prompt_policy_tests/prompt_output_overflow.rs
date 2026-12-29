@@ -894,6 +894,7 @@ async fn parked_close_desktop_loads_latest_mcp_on_next_send() {
 /// Explicit stop also drops the binding before the next on-demand restore.
 #[tokio::test(start_paused = true)]
 async fn stopped_desktop_loads_unannounced_mcp_once() {
+    ora_logging::initialize_test_clock();
     let fixture = Fixture::with_load_support(/*load_session_supported*/ true).await;
     let (setup, desired, active) = crate::NoSessionMcp::tracked();
     let channel = fixture
