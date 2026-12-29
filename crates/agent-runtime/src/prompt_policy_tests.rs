@@ -302,7 +302,9 @@ impl Fixture {
                 while process.inbound.len() < prefix {
                     tokio::task::yield_now().await;
                 }
-                process.process.runtime.stop_admission();
+                if !shutdown_receiver.is_empty() {
+                    process.process.runtime.stop_admission();
+                }
             }
             run_process_generation(&mut process, &routes, &mut shutdown_receiver).await;
             active_generation.store(0, Ordering::Release);

@@ -493,7 +493,8 @@ fn exercise_full_owner(stop: bool) {
 #[test]
 fn reader_seal_preserves_live_disk_replay_and_neighbor() {
     run_case(async {
-        let mut fixture = Fixture::new().await;
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let mut fixture = Fixture::with_router_gate(false, Some(gate)).await;
         let budget = fixture.supervisor.current().unwrap().budget.unwrap();
         budget.limit_route(4, 2048);
         fixture.add_session(OWNER);
@@ -520,12 +521,6 @@ fn reader_seal_preserves_live_disk_replay_and_neighbor() {
                     update.clone(),
                 )))
                 .unwrap();
-            let PromptSessionEvent::SessionUpdate { update: seen, .. } =
-                owner.recv().await.unwrap().unwrap()
-            else {
-                panic!("missing accepted prefix")
-            };
-            assert_eq!(seen, update);
         }
         for body in ["x".repeat(4096), "rejected tail".to_owned()] {
             fixture
@@ -537,6 +532,17 @@ fn reader_seal_preserves_live_disk_replay_and_neighbor() {
                     ))),
                 )))
                 .unwrap();
+        }
+        // Three accepted frames and the seal must reach the peer before routing.
+        release.send(4).unwrap();
+        for i in 0..3 {
+            let update = numbered_chunk(i);
+            let PromptSessionEvent::SessionUpdate { update: seen, .. } =
+                owner.recv().await.unwrap().unwrap()
+            else {
+                panic!("missing accepted prefix")
+            };
+            assert_eq!(seen, update);
         }
         let error = owner.recv().await.unwrap().unwrap_err();
         assert_eq!(error.to_string(), "session event queue overflowed");
@@ -659,10 +665,32 @@ async fn abandoned_large_answers_do_not_end_the_generation() {
 async fn a_parked_conversation_reattaches_on_next_prompt() {
     ora_logging::initialize_test_clock();
     let mut fixture = Fixture::with_load_support(true).await;
-    for index in 0..=crate::ingress::MAX_ROUTES {
+    let mut connection = fixture.supervisor.current().unwrap();
+    connection.close_session_supported = true;
+    fixture
+        .state
+        .send_replace(super::ConnectionState::Ready(connection.clone()));
+    fixture.add_session("item-0");
+    tokio::task::yield_now().await;
+    connection.close_session_supported = false;
+    fixture
+        .state
+        .send_replace(super::ConnectionState::Ready(connection));
+    for index in 1..=crate::ingress::MAX_ROUTES {
         fixture.add_session(&format!("item-{index}"));
         tokio::task::yield_now().await;
     }
+    let close = tokio::time::timeout(std::time::Duration::from_secs(4), fixture.next_frame())
+        .await
+        .unwrap();
+    assert_eq!(close["method"], "session/close");
+    assert_eq!(close["params"]["sessionId"], "item-0");
+    fixture
+        .agent
+        .send(AgentInput::RawFrame(
+            json!({"jsonrpc":"2.0","id":close["id"],"result":{}}),
+        ))
+        .unwrap();
     let manager = fixture.manager.clone();
     let turn = tokio::spawn(async move { manager.prompt_session(prompt("item-0")).await.unwrap() });
     let load = tokio::time::timeout(std::time::Duration::from_secs(4), fixture.next_frame())
