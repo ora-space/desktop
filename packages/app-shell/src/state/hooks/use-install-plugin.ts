@@ -49,12 +49,15 @@ export function useInstallPlugin(
         { pluginId, hookExecutionAcknowledged },
         { signal },
       ),
-    onSettled: async (_response, error) => {
+    onSettled: async (response, error) => {
       try {
         await invalidate();
       } finally {
         const operations = usePluginOperationStore.getState();
-        if (error === null) operations.completeInstall(pluginId);
+        // Only ordinary plugin cards consume a completion animation. Pack responses
+        // can also describe a failed member even when the request itself succeeded.
+        if (error === null && response?.outcome.state === "installed")
+          operations.completeInstall(pluginId);
         else operations.clear(pluginId);
       }
     },
@@ -91,7 +94,11 @@ export function useInstallPlugin(
   return {
     ...mutation,
     isPending: installing,
-    isSuccess: mutation.isSuccess || activity?.state === "install_completed",
+    isSuccess:
+      activity?.state === "install_completed" ||
+      (mutation.isSuccess &&
+        (mutation.data.outcome.state === "installed" ||
+          mutation.data.outcome.failed === null)),
     mutate,
     mutateAsync,
     progress,

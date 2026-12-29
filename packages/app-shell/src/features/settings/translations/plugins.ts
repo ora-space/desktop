@@ -193,6 +193,10 @@ export const pluginTranslations = {
     "settings.plugins.configuration.storedValueInvalid":
       "已保存的值与当前声明不兼容。保存新值或重置此项以修复。",
     "settings.plugins.scanInstalled": "扫描已安装插件",
+    "settings.plugins.scanFailed": "扫描已安装插件失败。",
+    "settings.plugins.marketLoadFailed": "无法加载插件市场。",
+    "settings.plugins.marketLoading": "正在加载插件市场…",
+    "settings.plugins.packLoadFailed": "无法加载已安装集合包。",
     "settings.plugins.syncMarketplace": "同步插件市场",
     "settings.plugins.syncingMarketplace": "正在同步…",
     "settings.plugins.syncFailed": "同步插件市场失败。",
@@ -749,6 +753,11 @@ export const pluginTranslations = {
     "settings.plugins.configuration.storedValueInvalid":
       "The saved value is incompatible with the current declaration. Save a replacement or reset this field.",
     "settings.plugins.scanInstalled": "Scan installed plugins",
+    "settings.plugins.scanFailed": "Failed to scan installed plugins.",
+    "settings.plugins.marketLoadFailed":
+      "Failed to load the plugin marketplace.",
+    "settings.plugins.marketLoading": "Loading plugin marketplace…",
+    "settings.plugins.packLoadFailed": "Failed to load installed packs.",
     "settings.plugins.syncMarketplace": "Sync plugin marketplace",
     "settings.plugins.syncingMarketplace": "Syncing…",
     "settings.plugins.syncFailed": "Failed to sync the plugin marketplace.",

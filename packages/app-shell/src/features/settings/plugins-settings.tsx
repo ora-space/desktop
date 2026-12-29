@@ -232,14 +232,13 @@ export function PluginsSettings({
     if (!isPack) return null;
     const pack = packsById.get(plugin.id);
     if (!pack || pack.sourceUrl !== plugin.sourceUrl) return null;
-    const members = packOperationIds(plugin.id, plugin.packMembers ?? []);
-    const present = new Set(pack.members.map((member) => member.memberId));
+    // The registry includes Agent-specific members skipped by this host's preflight.
+    // Only the reconciled journal can say whether an installed member is missing.
     if (
       !pack.members.length ||
       pack.members.some(
         (member) => member.state.state !== "expected_and_present",
-      ) ||
-      members.some((id) => !present.has(id))
+      )
     )
       return "attention";
     return "recorded";
@@ -510,6 +509,7 @@ export function PluginsSettings({
     return (
       <PluginsScroll>
         <PluginReadmeView
+          key={detailPlugin.id}
           plugin={detailPlugin}
           installed={installedById.get(detailPlugin.id)}
           installStatus={installStatusFor(detailPlugin)}
@@ -517,19 +517,26 @@ export function PluginsSettings({
             setReadmePluginId(null);
             onDetailClose?.();
           }}
-          onResolveDependency={(dependency, fix) => {
-            // The marketplace list owns every destination the report links to, so the detail view
-            // steps aside before the list moves to the requested plugin or configuration.
-            setReadmePluginId(null);
-            onDetailClose?.();
-            resolveImportDependency(dependency, fix);
-          }}
-          onOpenInstalledPlugin={(memberPluginId) => {
-            setReadmePluginId(null);
-            onDetailClose?.();
-            openInstalledPlugin(memberPluginId);
-          }}
+          onWorkflowReport={setImportReport}
         />
+        {importReport !== null && (
+          <WorkflowImportReportDialog
+            input={importReport}
+            onClose={() => setImportReport(null)}
+            onResolve={(dependency, fix) => {
+              // The marketplace list owns every destination the report links to, so the detail view
+              // steps aside before the list moves to the requested plugin or configuration.
+              setReadmePluginId(null);
+              onDetailClose?.();
+              resolveImportDependency(dependency, fix);
+            }}
+            onOpenInstalledPlugin={(memberPluginId) => {
+              setReadmePluginId(null);
+              onDetailClose?.();
+              openInstalledPlugin(memberPluginId);
+            }}
+          />
+        )}
       </PluginsScroll>
     );
   }
@@ -565,6 +572,7 @@ export function PluginsSettings({
       <PluginsScroll>
         <PluginManager
           plugins={installed.data ?? []}
+          directoryStatus={installed.status}
           filter={managerFilter}
           onFilterChange={setManagerFilter}
           onBack={() => setManaging(false)}
@@ -728,10 +736,17 @@ export function PluginsSettings({
             </Alert>
           )}
 
-          {visiblePlugins.length === 0 ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">
-              {t("settings.plugins.empty")}
-            </p>
+          {available.isError && (
+            <p role="alert">{t("settings.plugins.marketLoadFailed")}</p>
+          )}
+          {available.isPending ? (
+            <p role="status">{t("settings.plugins.marketLoading")}</p>
+          ) : visiblePlugins.length === 0 ? (
+            !available.isError && (
+              <p className="py-10 text-center text-sm text-muted-foreground">
+                {t("settings.plugins.empty")}
+              </p>
+            )
           ) : (
             <div className="space-y-6">
               {groups.map(([kind, plugins]) => (
@@ -761,9 +776,14 @@ export function PluginsSettings({
             </div>
           )}
 
+          {!activeKind && packInstallations.isError && (
+            <p role="alert">{t("settings.plugins.packLoadFailed")}</p>
+          )}
           {!activeKind && (
             <InstalledPacksSection
-              packs={packInstallations.data ?? []}
+              packs={
+                packInstallations.isError ? [] : (packInstallations.data ?? [])
+              }
               availableById={availableById}
               listingsPending={available.isPending}
               onUninstall={(packId) => setUninstallingPack(packId)}
@@ -786,6 +806,10 @@ export function PluginsSettings({
                   uninstallPackMutation.mutate(request);
                 }
               }}
+              submitting={
+                uninstallPackMutation.isPending &&
+                uninstallPackMutation.variables.packId === uninstallingPack
+              }
               busy={uninstallConflict || uninstallPackMutation.isPending}
             />
           )}
@@ -1128,6 +1152,8 @@ function AvailablePluginCard({
         aria-describedby={`marketplace-origin-${plugin.id}`}
         onClick={() => onSelect(plugin)}
         onKeyDown={(event) => {
+          // Nested install, reinstall and update buttons own their keyboard activation.
+          if (event.target !== event.currentTarget) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             // A held expansion key can repeat on the newly focused card.

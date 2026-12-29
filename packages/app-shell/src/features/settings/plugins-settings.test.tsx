@@ -628,6 +628,116 @@ function clientWithPluginConfiguration(unavailable = false) {
   return { state, client: createTestClient(createFixtureHandlers(state)) };
 }
 
+it("distinguishes failed marketplace and directory reads from empty lists", async () => {
+  const user = userEvent.setup();
+  const { handlers } = clientWithWeather();
+  const unavailable = async () => {
+    throw new Error("offline");
+  };
+  renderSettings(
+    createTestClient({
+      ...handlers,
+      listAvailablePlugins: unavailable,
+      listInstalledPlugins: unavailable,
+    }),
+  );
+  expect(await screen.findByText("无法加载插件市场。")).toBeVisible();
+  expect(screen.queryByText("没有匹配的插件。")).toBeNull();
+  await openManagePlugins(user);
+  expect(await screen.findByText("无法获取安装状态")).toBeVisible();
+  expect(screen.queryByText("尚未安装任何插件。")).toBeNull();
+});
+
+it("reports scan failure even if the cached directory still loads", async () => {
+  const user = userEvent.setup();
+  const { handlers } = clientWithWeather();
+  const failure = vi
+    .spyOn(toast, "error")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(
+    createTestClient({
+      ...handlers,
+      scanPlugins: async () => {
+        throw new Error("scan failed");
+      },
+    }),
+  );
+  await openManagePlugins(user);
+  await user.click(
+    await screen.findByRole("button", { name: "扫描已安装插件" }),
+  );
+  await waitFor(() =>
+    expect(failure.mock.calls[0]?.[0]).toBe("扫描已安装插件失败。"),
+  );
+});
+
+it("keeps the workflow report after leaving a detail page mid-install", async () => {
+  const user = userEvent.setup();
+  const { handlers, state } = clientWithWorkflowPackage();
+  state.installedWorkflows = [
+    {
+      state: "skipped_conflict",
+      pluginId: "official/weather",
+      sourceFile: "assets/workflows/1.0.0.json",
+      name: "发布流程",
+      knownConflict: false,
+    },
+  ];
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  renderSettings(
+    createTestClient({
+      ...handlers,
+      installPlugin: async (request, options) => {
+        await pending;
+        return handlers.installPlugin!(request, options);
+      },
+    }),
+  );
+  await user.click(await screen.findByText("Weather"));
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+  await user.click(screen.getByRole("button", { name: "插件" }));
+  expect(await screen.findByText("Weather plugin")).toBeVisible();
+  await act(async () => finish());
+  expect(await screen.findByRole("dialog")).toHaveTextContent("发布流程");
+});
+
+it("locks the submitted data choice while uninstall is in progress", async () => {
+  const user = userEvent.setup();
+  const { handlers, state } = clientWithWeather();
+  state.installedPlugins.push(weatherInstalled());
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  renderSettings(
+    createTestClient({
+      ...handlers,
+      uninstallPlugin: async (request, options) => {
+        await pending;
+        return handlers.uninstallPlugin!(request, options);
+      },
+    }),
+  );
+  await user.click(await screen.findByText("Weather"));
+  await user.click(await screen.findByRole("button", { name: "卸载" }));
+  const dialog = within(await screen.findByRole("alertdialog"));
+  const checkbox = dialog.getByRole("checkbox");
+  await user.click(checkbox);
+  await user.click(dialog.getByRole("button", { name: "卸载" }));
+  try {
+    expect(checkbox).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("alertdialog")).toBeVisible();
+  } finally {
+    await act(async () => finish());
+    await screen.findByRole("button", { name: "安装" });
+  }
+});
+
 /** The browse grid is driven entirely by the backend registry index. */
 it("renders marketplace plugins from the registry index", async () => {
   const { client } = clientWithWeather();
@@ -832,6 +942,9 @@ it("shows a fresh Pack installation immediately without creating an InstalledPlu
   expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
   expect(state.packInstallations).toHaveLength(1);
+  expect(
+    usePluginOperationStore.getState().activities[PACK_ID],
+  ).toBeUndefined();
   expect(state.installedPlugins.map((plugin) => plugin.id)).toEqual([
     CORE_MEMBER_ID,
   ]);
@@ -896,6 +1009,31 @@ it("does not offer a fresh download when pack refresh fails after installation",
   expect(state.packInstallations).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
 });
+
+it.each(["{Enter}", " "])(
+  "activates card install and reinstall with %s without opening details",
+  async (key) => {
+    const user = userEvent.setup();
+    const { state, client, handlers } = clientWithPack();
+    const requests = vi.spyOn(handlers, "installPlugin");
+    // The registry declares both members. Only the general member applies on this host.
+    state.availablePlugins.find(
+      (plugin) => plugin.id === PACK_ID,
+    )!.packMembers = ["ora-space.python-core", "ora-space.agent-only"];
+    renderSettings(client);
+    const install = await screen.findByRole("button", { name: "安装" });
+    install.focus();
+    await user.keyboard(key);
+    expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+    expect(screen.getByText("Python development tools")).toBeVisible();
+    const reinstall = screen.getByRole("button", { name: "重新安装集合包" });
+    reinstall.focus();
+    await user.keyboard(key);
+    await waitFor(() => expect(requests).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("img", { name: "已安装" })).toBeVisible();
+    expect(screen.getByText("Python development tools")).toBeVisible();
+  },
+);
 
 /** Reinstalling a Pack refreshes the projection after filling a newly declared member. */
 it("refreshes Pack installations after a reinstall fills a missing member", async () => {
@@ -1055,6 +1193,9 @@ it("reports a Pack member failure with an error toast", async () => {
   await waitFor(() => expect(errorToast).toHaveBeenCalled());
   expect(successToast).not.toHaveBeenCalled();
   expect(errorToast.mock.calls[0]?.[1]?.description).toMatch(CORE_MEMBER_ID);
+  expect(
+    usePluginOperationStore.getState().activities[PACK_ID],
+  ).toBeUndefined();
 });
 
 /** Rollback residuals remain an error and are named in the structured Pack feedback. */
@@ -1534,6 +1675,9 @@ it("preserves a pre-existing member when uninstalling a Pack", async () => {
     }),
   );
 
+  expect(within(dialog).getByRole("button", { name: "取消" })).toBeDisabled();
+  await user.keyboard("{Escape}");
+  expect(dialog).toBeVisible();
   expect(usePluginOperationStore.getState().activities[PACK_ID]).toMatchObject({
     state: "pending",
     kind: "uninstall",

@@ -86,6 +86,7 @@ import { useDeveloperMode } from "../../state/hooks/use-developer-mode";
 
 /** The installed-plugin manager exposes package lifecycle commands without process start/stop. */
 export function PluginManager({
+  directoryStatus = "success",
   plugins,
   onBack,
   onConfigure,
@@ -97,6 +98,7 @@ export function PluginManager({
   filter,
   onFilterChange,
 }: {
+  directoryStatus?: "pending" | "error" | "success";
   plugins: InstalledPlugin[];
   onBack: () => void;
   onConfigure: (plugin: Pick<InstalledPlugin, "id" | "displayName">) => void;
@@ -121,6 +123,7 @@ export function PluginManager({
   const [importReport, setImportReport] =
     useState<WorkflowImportReportInput | null>(null);
   const scan = usePluginScan();
+  const showContractError = useContractErrorToast();
   // Plugin log controls are developer tooling: they only appear once developer mode is on.
   const developerTools = useDeveloperMode().state?.enabled === true;
 
@@ -179,7 +182,12 @@ export function PluginManager({
           variant="outline"
           size="sm"
           disabled={scan.isPending}
-          onClick={() => scan.mutate()}
+          onClick={() =>
+            scan.mutate(undefined, {
+              onError: (error) =>
+                showContractError(error, t("settings.plugins.scanFailed")),
+            })
+          }
           aria-label={t("settings.plugins.scanInstalled")}
         >
           {scan.isPending ? (
@@ -207,7 +215,11 @@ export function PluginManager({
         </Button>
       </div>
 
-      {visible.length === 0 ? (
+      {directoryStatus === "error" ? (
+        <p role="alert">{t("settings.plugins.installUnknown")}</p>
+      ) : directoryStatus === "pending" ? (
+        <p role="status">{t("settings.plugins.checkingInstall")}</p>
+      ) : visible.length === 0 ? (
         <p className="py-10 text-center text-sm text-muted-foreground">
           {plugins.length === 0
             ? t("settings.plugins.noneInstalled")
@@ -652,8 +664,7 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
       <AlertDialog
         open={uninstallOpen}
         onOpenChange={(open) => {
-          setUninstallOpen(open);
-          if (open) setDeleteData(true);
+          if (!uninstalling) setUninstallOpen(open);
         }}
       >
         <RemovalDialogContent>
@@ -677,6 +688,7 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
             <input
               type="checkbox"
               checked={deleteData}
+              disabled={uninstalling}
               onChange={(event) => setDeleteData(event.target.checked)}
             />
             {t("settings.plugins.deleteConfigurationData")}
