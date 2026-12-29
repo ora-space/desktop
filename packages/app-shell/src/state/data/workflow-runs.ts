@@ -469,7 +469,7 @@ export function useConfirmWorkflowNodeChecklist() {
       /** Canonical digest of the current revision; bound together with `revision`. */
       digest: string;
     }) =>
-      client.workflowRun.confirmNodeChecklist({
+      client.workflowRun.confirmChecklist({
         runId: input.runId,
         nodeId: input.nodeId,
         nodeRunId: input.nodeRunId,

@@ -954,24 +954,6 @@ export type WorkflowNodeSignalChangedParams = {
 };
 
 /**
- * Reports that a checklist confirmation referenced a revision or digest other than the current one.
- *
- * A stale confirmation must be re-read and retried against the current revision and digest instead
- * of being applied to a newer declaration.
- */
-export type WorkflowNodeChecklistChangedParams = {
-  nodeId: string;
-  expected: WorkflowNodeChecklistIdentity | null;
-  actual: WorkflowNodeChecklistIdentity | null;
-};
-
-/** Identifies one checklist revision by its revision number and canonical item digest. */
-export type WorkflowNodeChecklistIdentity = {
-  revision: number;
-  digest: string;
-};
-
-/**
  * Reports that the turn a client tried to complete is no longer the session's last settled turn.
  *
  * A `None` side means that turn had no `TurnEnded` at all, which is itself a blocker and never

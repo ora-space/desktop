@@ -2460,7 +2460,7 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
       undefined,
       { enabled: true, state: unconfirmedChecklist() },
     );
-    const confirmSpy = vi.spyOn(client.workflowRun, "confirmNodeChecklist");
+    const confirmSpy = vi.spyOn(client.workflowRun, "confirmChecklist");
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
     await userEvent.click(screen.getByTestId("confirm-deliverable-checklist"));
@@ -2501,8 +2501,10 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
           code: "workflow_node_checklist_changed",
           params: {
             nodeId,
-            expected: { revision: 2, digest: "sha256:current" },
-            actual: { revision: 3, digest: "sha256:next" },
+            expectedRevision: 2,
+            expectedDigest: "sha256:current",
+            actualRevision: 3,
+            actualDigest: "sha256:next",
           },
           requestId: "550e8400-e29b-41d4-a716-446655440042",
         },
@@ -2636,7 +2638,7 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
     );
     expect(screen.getByText("上次完成被拒绝")).toBeInTheDocument();
     expect(
-      screen.getByText("清单项缺失：reports/final.md 不存在。"),
+      screen.getByText("运行时交付物清单：缺少 reports/final.md。"),
     ).toBeInTheDocument();
     expect(screen.getByTestId("continue-current-step")).toBeInTheDocument();
     expect(screen.getByTestId("force-complete-node")).toBeInTheDocument();
@@ -2651,7 +2653,7 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
       "force-checklist-consequence",
     );
     expect(consequence).toHaveTextContent(
-      "仍然完成将覆盖清单检查（清单项缺失：reports/final.md 不存在。），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
+      "仍然完成将覆盖清单检查（运行时交付物清单：缺少 reports/final.md。），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
     );
     await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
@@ -2765,7 +2767,7 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
       undefined,
       { enabled: true, state: unconfirmedChecklist() },
     );
-    const confirmSpy = vi.spyOn(client.workflowRun, "confirmNodeChecklist");
+    const confirmSpy = vi.spyOn(client.workflowRun, "confirmChecklist");
 
     expect(screen.getByTestId("node-step-bar")).toHaveAttribute(
       "data-tone",
@@ -2809,7 +2811,7 @@ describe("RunNodeSessionChat runtime deliverable checklist", () => {
     expect(
       within(dialog).getByTestId("force-checklist-consequence"),
     ).toHaveTextContent(
-      "仍然完成将覆盖清单检查（交付物清单：当前修订尚未确认。），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
+      "仍然完成将覆盖清单检查（运行时交付物清单：当前修订尚未确认。），并在运行记录中留下强制完成审计；这不会把清单标记为已确认。",
     );
     await userEvent.click(within(dialog).getByTestId("confirm-force-complete"));
     await waitFor(() =>
