@@ -2726,6 +2726,42 @@ function sessionStoppedError(): RemoteContractError {
   );
 }
 
+test("a cancelled admission ends the pending turn without reattaching or resending", async () => {
+  let loads = 0;
+  let prompts = 0;
+  const client: ChatSessionClient = {
+    load: () => {
+      loads += 1;
+      return events<LoadSessionEvent>([{ type: "completed" }]);
+    },
+    prompt: () => {
+      prompts += 1;
+      throw new RemoteContractError(
+        {
+          code: "prompt_cancelled",
+          params: {},
+          requestId: "00000000-0000-4000-8000-000000000000",
+        },
+        null,
+      );
+    },
+    respondToPermission: async () => ({}),
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  };
+  let nextId = 0;
+  const store = createChatStore(client, {
+    createId: () => `local-${++nextId}`,
+    now: () => 42,
+  });
+  await store.getState().loadSession("ora-1");
+  await store.getState().sendMessage({ oraSessionId: "ora-1", text: "hello" });
+  const conversation = store.getState().conversations["ora-1"]!;
+  assert.deepEqual({ loads, prompts }, { loads: 1, prompts: 1 });
+  assert.equal(conversation.error, null);
+  assert.equal(conversation.turns[0]?.status, "cancelled");
+});
+
 test("re-attaches and retries once when the route died before the prompt was accepted", async () => {
   let loads = 0;
   let prompts = 0;

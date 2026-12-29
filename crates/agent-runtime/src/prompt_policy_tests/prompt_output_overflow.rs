@@ -897,6 +897,8 @@ async fn parked_close_rechecks_ownership_before_readmission() {
         ReplaceSupervisor,
         RotateDuringReservation,
         CancelDuringReservation,
+        CancelDuringFinalCheck,
+        CancelDuringLoad,
         Stop,
         Delete,
         ReplaceActor,
@@ -910,6 +912,8 @@ async fn parked_close_rechecks_ownership_before_readmission() {
         Change::ReplaceSupervisor,
         Change::RotateDuringReservation,
         Change::CancelDuringReservation,
+        Change::CancelDuringFinalCheck,
+        Change::CancelDuringLoad,
         Change::Stop,
         Change::Delete,
         Change::ReplaceActor,
@@ -980,6 +984,10 @@ async fn parked_close_rechecks_ownership_before_readmission() {
                 let session = manager.find_session("item-0").unwrap();
                 let mut replacement = fixture.supervisor.clone();
                 replacement.routes = Arc::default();
+                // A full budget can independently reject attach on the empty registry.
+                // Prove we rejected the wrong owner before trying the checkout at all.
+                *reservation.0.lock().unwrap() =
+                    Some(Box::new(|| panic!("resumed on a different supervisor")));
                 manager
                     .inner
                     .connections
@@ -1005,17 +1013,37 @@ async fn parked_close_rechecks_ownership_before_readmission() {
                 manager.actors_write().unwrap().remove(&session.id);
                 manager.actor_for(session).unwrap();
             }
-            Change::CancelDuringReservation => {
-                let caller = manager.clone();
-                *reservation.0.lock().unwrap() = Some(Box::new(move || {
-                    caller
-                        .cancel_session_prompt(ora_contracts::CancelSessionPromptRequest {
-                            session_id: "item-0".into(),
-                            node_run_id: None,
-                            turn_id: None,
-                        })
+            Change::CancelDuringReservation
+            | Change::CancelDuringFinalCheck
+            | Change::CancelDuringLoad => {
+                if !matches!(change, Change::CancelDuringReservation) {
+                    let load = tokio::select! {
+                        _ = &mut turn => panic!("send settled before the restore"),
+                        frame = fixture.next_frame() => frame,
+                    };
+                    assert_eq!(load["method"], "session/load");
+                    if matches!(change, Change::CancelDuringLoad) {
+                        cancel_session();
+                    }
+                    fixture
+                        .agent
+                        .send(AgentInput::RawFrame(
+                            json!({"jsonrpc":"2.0","id":load["id"],"result":{}}),
+                        ))
                         .unwrap();
-                }));
+                }
+                if !matches!(change, Change::CancelDuringLoad) {
+                    let caller = manager.clone();
+                    *reservation.0.lock().unwrap() = Some(Box::new(move || {
+                        caller
+                            .cancel_session_prompt(ora_contracts::CancelSessionPromptRequest {
+                                session_id: "item-0".into(),
+                                node_run_id: None,
+                                turn_id: None,
+                            })
+                            .unwrap();
+                    }));
+                }
             }
             Change::EndGeneration | Change::RotateDuringReservation => {
                 // Keep a usable replacement so a missing check really would issue a load.
@@ -1035,13 +1063,19 @@ async fn parked_close_rechecks_ownership_before_readmission() {
             }
         }
         tokio::select! {
-            result = tokio::time::timeout(std::time::Duration::from_secs(1), turn) => assert!(result.unwrap().is_err()),
+            result = tokio::time::timeout(std::time::Duration::from_secs(1), turn) => {
+                let error = result.unwrap().err().expect("stale prompt was admitted");
+                if !matches!(change, Change::Delete | Change::ReplaceActor | Change::EndGeneration
+                    | Change::ReplaceSupervisor | Change::RotateDuringReservation) {
+                    assert!(matches!(error.public_error(), ora_contracts::PublicError::PromptCancelled(_)));
+                }
+            },
             frame = fixture.next_frame() => panic!("stale prompt reached provider: {frame}"),
         }
         assert!(fixture.frames.try_recv().is_err());
-        assert!(
-            reservation.0.lock().unwrap().is_none(),
-            "checkout hook did not run"
+        assert_eq!(
+            reservation.0.lock().unwrap().is_some(),
+            matches!(change, Change::ReplaceSupervisor)
         );
         if matches!(change, Change::Stop) {
             // Stop fences only old admissions. A new user send may still restore the binding.

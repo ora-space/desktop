@@ -189,14 +189,15 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         .ensure_attached(model.as_deref())
                         .await
                         .and_then(|setup| {
-                            if let Some(prior) = resumed {
-                                prior.check_epoch()?;
-                            }
                             if accepted.is_closed() {
                                 return Err(runtime_unavailable());
                             }
                             if let Some(reservation) = &record_prompt.reservation {
                                 reservation.verify_cwd(&self.cwd)?;
+                            }
+                            // The host can block during checkout verification.
+                            if let Some(prior) = resumed {
+                                prior.check_epoch()?;
                             }
                             if let Some(commit) = commit_admission {
                                 commit()?;

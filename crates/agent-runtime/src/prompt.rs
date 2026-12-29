@@ -21,7 +21,12 @@ impl ParkedAdmission {
     /// A fresh send after stop or cancel observes a new epoch and remains eligible.
     pub(crate) fn check_epoch(&self) -> Result<(), RuntimeError> {
         if self.epoch.load(Ordering::Acquire) != self.observed {
-            return Err(session_stopped());
+            // SessionStopped invites the chat client to reconnect and resend.
+            return Err(RuntimeError::new(
+                ErrorClassification::Conflict,
+                PublicError::PromptCancelled(EmptyErrorParams {}),
+                "prompt cancelled before admission",
+            ));
         }
         Ok(())
     }

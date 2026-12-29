@@ -116,6 +116,7 @@ export type ContractError =
     | { "code": "agent_model_discovery_failed"; "params": EmptyErrorParams }
     | { "code": "session_busy"; "params": EmptyErrorParams }
     | { "code": "session_stopped"; "params": EmptyErrorParams }
+    | { "code": "prompt_cancelled"; "params": EmptyErrorParams }
     | { "code": "session_load_unsupported"; "params": EmptyErrorParams }
     | {
       "code": "session_mcp_setup_failed";
@@ -494,6 +495,7 @@ export type PublicError =
   | { "code": "agent_model_discovery_failed"; "params": EmptyErrorParams }
   | { "code": "session_busy"; "params": EmptyErrorParams }
   | { "code": "session_stopped"; "params": EmptyErrorParams }
+  | { "code": "prompt_cancelled"; "params": EmptyErrorParams }
   | { "code": "session_load_unsupported"; "params": EmptyErrorParams }
   | {
     "code": "session_mcp_setup_failed";
