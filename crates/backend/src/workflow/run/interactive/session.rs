@@ -26,7 +26,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::super::attention::{DeferredAttention, ParkAttention};
+use super::super::attention::ParkAttention;
+use super::super::auto_accept::DeferredPark;
 use super::super::completion_snapshot::{
     CompletionMeta, CompletionPolicy, CompletionSnapshot, StopCause, TurnOrigin,
     derive_completion_snapshot, exclude_non_sample_handoff, unknown_completion_snapshot,
@@ -386,7 +387,7 @@ pub(crate) async fn end_human_turn_with_signal(
     attention: ParkAttention,
     checklist: Option<PendingDeclaration>,
     worktree_root: Option<std::path::PathBuf>,
-) -> Result<Option<DeferredAttention>, BackendError> {
+) -> Result<Option<DeferredPark>, BackendError> {
     let context = {
         let pool = pool.clone();
         let baselines_root = baselines_root.to_path_buf();
@@ -496,10 +497,20 @@ pub(crate) async fn end_human_turn_with_signal(
             let handoff = handoff.map(|record| exclude_non_sample_handoff(record, &snapshot));
             merge_handoff_observation(&mut completion, &mut observations, handoff.as_ref());
         }
+        // Register before the commit can wake a concurrent list or detail reader.
+        let attempt = transitions.auto_accepts.begin(
+            &run_id,
+            &node_run_id,
+            attention,
+            &completion_meta,
+            &completion,
+        );
         let parked = transitions
             .park_node_run(&run_id, &node_run_id, &completion, attention)
             .map_err(repository_error)?;
-        Ok(parked.deferred)
+        Ok(parked
+            .deferred
+            .map(|attention| DeferredPark::new(attention, attempt)))
     })
     .await
     .map_err(|source| BackendError::internal("repository operation did not complete", source))?

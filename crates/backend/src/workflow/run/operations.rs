@@ -164,6 +164,7 @@ impl WorkflowRuns {
                 setup.pool.clone(),
                 setup.skills_root.clone(),
                 setup.clock,
+                setup.transitions.auto_accepts.clone(),
             ),
             pool: setup.pool,
             sessions_root: setup.sessions_root,
@@ -389,12 +390,7 @@ impl WorkflowRuns {
         let meta = crate::workflow::run::completion_snapshot::CompletionMeta::from_payload(
             node_run.payload.as_deref(),
         );
-        if meta.policy != crate::workflow::run::completion_snapshot::CompletionPolicy::Agent
-            || !meta.auto_accept
-        {
-            return Ok(AutoAcceptOutcome::NotEligible);
-        }
-        let Some(signal) = meta.agent_signal else {
+        let Some(signal) = meta.auto_accept_signal() else {
             return Ok(AutoAcceptOutcome::NotEligible);
         };
         let request = CompleteWorkflowNodeRequest {
@@ -404,7 +400,7 @@ impl WorkflowRuns {
             force: false,
             confirm_initial_turn: None,
             confirm_agent_completion: Some(ConfirmAgentCompletion {
-                signal_id: signal.signal_id,
+                signal_id: signal.signal_id.clone(),
             }),
             requester: None,
         };
