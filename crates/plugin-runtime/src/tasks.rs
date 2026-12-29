@@ -57,20 +57,12 @@ pub(crate) async fn run_writer<W>(
                 .as_ref()
                 .is_none_or(|message| settlement.position < message.position)
         });
-        let output = if take_required {
-            Output::Required(
-                required
-                    .take()
-                    .expect("a required frame was selected")
-                    .message,
-            )
+        let output = if take_required && let Some(frame) = required.take() {
+            Output::Required(frame.message)
+        } else if let Some(frame) = ordinary.take() {
+            Output::Ordinary(frame.message)
         } else {
-            Output::Ordinary(
-                ordinary
-                    .take()
-                    .expect("an ordinary frame was selected")
-                    .message,
-            )
+            continue;
         };
         let write = async {
             match &output {

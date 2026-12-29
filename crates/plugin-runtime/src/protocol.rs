@@ -29,11 +29,17 @@ pub(crate) struct Admission {
 impl crate::PluginRuntime {
     /// Stop new admissions and close the claimed stream after its existing prefix.
     pub fn stop_admission(&self) {
-        self.inner
+        if let Some(handler) = self
+            .inner
             .admission
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+            .as_mut()
+        {
+            // Keep the claim until teardown so a late tail cannot spill into
+            // the general notification queue after the ACP peer has closed.
+            handler.accept = Box::new(|_, _| None);
+        }
     }
 
     /// Installs the sole receiver for this method until this process generation ends.
