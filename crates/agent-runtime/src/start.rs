@@ -2,7 +2,7 @@
 
 use super::connection::ConnectionSupervisors;
 use super::history::RecordOutcome;
-use super::routing::{SessionChannel, SessionEvent, SetupActivity};
+use super::routing::{SessionChannel, SessionEvent};
 use super::support::{agent_timed_out, map_session_new_error};
 use super::support::{contract_session, domain_agent_ref};
 use super::{ActorSetup, HandoffDebt, SessionVisibility, TitleAcquisition};
@@ -529,31 +529,29 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     } else {
         Vec::new()
     };
-    let (response, answered) = await_session_new(
+    let cleanup_connections = connections.clone();
+    let cleanup_ref = agent_ref.clone();
+    let generation = connection.generation;
+    let (response, answered, release) = await_session_new(
         &connection.client,
         cwd,
         servers,
         connection.additional_directories_supported,
         extra_read_roots,
         &skill_entries,
-        setup_registration.activity(),
+        &setup_registration,
         setup_window,
+        move |agent_session_id| ProviderSessionRelease {
+            connections: cleanup_connections,
+            agent_ref: cleanup_ref,
+            generation,
+            agent_session_id,
+            committed: false,
+        },
     )
     .await?;
     let agent_session_id = response.session_id.to_string();
-    ora_debug!(
-        agent = %agent_ref,
-        agent_session_id,
-        "provider session created for immediate persistence",
-    );
-    // The guard exists from here on, so every `?` below releases the session it names.
-    let release = ProviderSessionRelease {
-        connections: connections.clone(),
-        agent_ref: agent_ref.clone(),
-        generation: connection.generation,
-        agent_session_id: agent_session_id.clone(),
-        committed: false,
-    };
+    ora_debug!(agent = %agent_ref,agent_session_id,"provider session created for immediate persistence");
     // An answer without options leaves those the agent pushed before it; an empty list does not.
     let options_answered = response.config_options.is_some().then_some(answered);
     let mut channel = supervisor.open_answered_session_channel(
@@ -613,31 +611,52 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
 /// `agent_timed_out` instead of holding the create forever. A request that delivers servers gets
 /// a wider window, because connecting them is exactly the slow part of a conforming setup.
 #[allow(clippy::too_many_arguments)]
-async fn await_session_new<T: AcpTransport>(
+async fn await_session_new<T: AcpTransport, G: Send + 'static>(
     client: &AcpClient<T>,
     cwd: &Path,
     servers: Vec<McpServer>,
     additional_directories_supported: bool,
     extra_read_roots: Vec<PathBuf>,
     skill_entries: &[SkillCatalogEntry],
-    activity: &SetupActivity,
+    setup: &crate::routing::SetupRegistration,
     window: Duration,
-) -> Result<(NewSessionResponse, ReadOrder), RuntimeError> {
+    own: impl FnOnce(String) -> G + Send + 'static,
+) -> Result<(NewSessionResponse, ReadOrder, G), RuntimeError> {
     let params = crate::skill_catalog::apply_skill_setup(
         NewSessionRequest::new(cwd).mcp_servers(servers),
         additional_directories_supported,
         extra_read_roots,
         skill_entries,
     );
-    let request = client
-        .request_read_in_order::<_, NewSessionResponse>(AGENT_METHOD_NAMES.session_new, &params);
-    tokio::pin!(request);
+    // The requester can stop waiting before the provider returns its ID.
+    // Keep correlation and its bounded response slot alive. A late success
+    // carries its release guard even if nobody ever receives this result.
+    let client = client.clone();
+    let mut request = tokio::spawn(async move {
+        let (response, order) = client
+            .request_read_in_order::<_, NewSessionResponse>(AGENT_METHOD_NAMES.session_new, &params)
+            .await
+            .map_err(map_session_new_error)?;
+        let release = own(response.session_id.to_string());
+        Ok((response, order, release))
+    });
+    let failed = async {
+        match setup.failure.clone() {
+            Some(mut signal) => {
+                let _ = signal.changed().await;
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(failed);
     let inactivity = tokio::time::sleep_until(tokio::time::Instant::now() + window);
     tokio::pin!(inactivity);
     loop {
         tokio::select! {
-            response = &mut request => return response.map_err(map_session_new_error),
-            () = activity.wait() => {
+            biased;
+            () = &mut failed => return Err(crate::support::runtime_unavailable_because("agent setup identity capacity exceeded")),
+            response = &mut request => return response.unwrap_or_else(|_|Err(crate::support::runtime_unavailable_because("agent setup stopped"))),
+            () = setup.activity().wait() => {
                 inactivity.as_mut().reset(tokio::time::Instant::now() + window);
             }
             () = &mut inactivity => {
@@ -887,8 +906,9 @@ mod tests {
             /*additional_directories_supported*/ false,
             Vec::new(),
             &[],
-            registration.activity(),
+            &registration,
             Duration::from_millis(200),
+            |_| (),
         );
         tokio::pin!(create);
 
@@ -910,6 +930,48 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(200));
     }
 
+    /// A failed create must still own and release the provider ID arriving later.
+    #[tokio::test(start_paused = true)]
+    async fn failed_setup_releases_a_late_provider_response_once() {
+        struct Release(String, mpsc::UnboundedSender<String>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.1.send(self.0.clone()).unwrap();
+            }
+        }
+        let (client, inbound, mut outbound) = stalling_peer();
+        let registry = Arc::new(RouteRegistry::default());
+        let mut registration = registry.begin_session_setup();
+        let (failure, signal) = tokio::sync::watch::channel(());
+        registration.failure = Some(signal);
+        let (released, mut ids) = mpsc::unbounded_channel();
+        let create = await_session_new(
+            &client,
+            Path::new("test"),
+            Vec::new(),
+            /*additional_directories_supported*/ false,
+            Vec::new(),
+            &[],
+            &registration,
+            Duration::from_secs(30),
+            move |id| Release(id, released),
+        );
+        tokio::pin!(create);
+        let request = tokio::select! {
+            Some(frame)=outbound.recv()=>frame,
+            _=&mut create=>panic!("setup never sent"),
+        };
+        failure.send_replace(());
+        assert!(create.await.is_err());
+        inbound
+            .send(Ok(
+                json!({"jsonrpc":"2.0","id":request["id"],"result":{"sessionId":"late"}}),
+            ))
+            .unwrap();
+        assert_eq!(ids.recv().await.as_deref(), Some("late"));
+        assert!(ids.recv().await.is_none());
+    }
+
     /// Setup traffic observed while the create waits rearms the deadline past its first window.
     ///
     /// The agent answers only after the original window would already have expired, so the
@@ -928,8 +990,9 @@ mod tests {
             /*additional_directories_supported*/ false,
             Vec::new(),
             &[],
-            registration.activity(),
+            &registration,
             Duration::from_millis(200),
+            |_| (),
         );
         tokio::pin!(create);
 
@@ -962,7 +1025,7 @@ mod tests {
             })))
             .expect("answer session/new");
 
-        let (response, _) = (&mut create)
+        let (response, _, _) = (&mut create)
             .await
             .expect("create survives past its first window");
         assert_eq!(response.session_id.to_string(), "provider-1");

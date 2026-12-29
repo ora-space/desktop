@@ -181,6 +181,7 @@ impl RouteRegistry {
         self.setup_count.fetch_add(1, Ordering::AcqRel);
         SetupRegistration {
             budget: None,
+            failure: None,
             registry: self.clone(),
         }
     }
@@ -246,7 +247,7 @@ impl RouteRegistry {
                 generation,
                 token,
                 answered,
-                events: events.clone(),
+                events,
                 controls,
             },
         );
@@ -290,22 +291,41 @@ impl RouteRegistry {
         event: SessionEvent,
         order: ReadOrder,
     ) -> Result<(), Box<SessionEvent>> {
+        self.route_reserved(event, order, None)
+    }
+
+    /// A permission addressed to a replaced route must be settled as an orphan.
+    pub(super) fn route_reserved(
+        &self,
+        event: SessionEvent,
+        order: ReadOrder,
+        expected: Option<u64>,
+    ) -> Result<(), Box<SessionEvent>> {
         let mut pending = self
             .pending_setup_updates
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let session_id = event.session_id().to_string();
         let route = {
-            let entries=self.read_entries();
-            if let Some(entry)=entries.get(&session_id) {
+            let entries = self.read_entries();
+            if let Some(entry) = entries.get(&session_id) {
+                if expected
+                    .is_some_and(|key| entry.reservation.as_ref().is_none_or(|r| r.key != key))
+                {
+                    return Err(Box::new(event));
+                }
                 // An old route cannot deliver into a replacement, and setup
                 // options read before the answer must not replace its snapshot.
-                if let SessionEvent::Update(update,arrival)=&event
-                    && (!arrival.matches(entry.reservation.as_ref()) || answered_since(entry.answered,order,update)){
+                if let SessionEvent::Update(update, arrival) = &event
+                    && (!arrival.matches(entry.reservation.as_ref())
+                        || answered_since(entry.answered, order, update))
+                {
                     return Ok(());
                 }
-                Some((entry.token,entry.events.clone()))
-            } else {None}
+                Some((entry.token, entry.events.clone()))
+            } else {
+                None
+            }
         };
         match route {
             Some((token, events)) => match events.try_send(event) {
@@ -340,6 +360,15 @@ impl RouteRegistry {
 
     /// Only the registration that failed admission may be sealed.
     pub(super) fn seal(&self, session: &str, route: u64) {
+        self.pending_setup_updates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(_, _, arrival)| {
+                arrival
+                    .credit
+                    .as_ref()
+                    .is_none_or(|credit| credit.route != route)
+            });
         let token = self
             .read_entries()
             .get(session)
@@ -422,6 +451,7 @@ impl RouteRegistration {
 
 /// Bounds the lifetime in which an as-yet-unknown session id may emit setup updates.
 pub(super) struct SetupRegistration {
+    pub(super) failure: Option<tokio::sync::watch::Receiver<()>>,
     pub(super) budget: Option<crate::ingress::Budget>,
     registry: Arc<RouteRegistry>,
 }
@@ -465,6 +495,22 @@ impl Drop for SetupRegistration {
     fn drop(&mut self) {
         if let Some(budget) = self.budget.take() {
             budget.end_setup();
+            if self
+                .failure
+                .as_ref()
+                .is_some_and(|signal| signal.has_changed().unwrap_or(true))
+            {
+                self.registry
+                    .pending_setup_updates
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .retain(|(_, _, arrival)| {
+                        arrival
+                            .credit
+                            .as_ref()
+                            .is_none_or(|credit| budget.current(credit.route))
+                    });
+            }
         }
         if self.registry.setup_count.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.registry

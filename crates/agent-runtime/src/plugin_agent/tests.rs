@@ -178,7 +178,7 @@ async fn drops_unusable_frames_without_failing_the_connection() {
     super::inbound::forward(&budget, &sender, response.clone(), 64);
     drop(sender);
     let mut messages = PluginMessages(receiver);
-    let Incoming::Frame(actual, None) = messages.recv().await.unwrap().unwrap() else {
+    let Incoming::Frame(actual, Some(_credit)) = messages.recv().await.unwrap().unwrap() else {
         panic!("missing response")
     };
     assert_eq!(actual, response);

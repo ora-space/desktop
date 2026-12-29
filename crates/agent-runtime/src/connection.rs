@@ -284,7 +284,7 @@ impl ConnectionSupervisor {
         if let Ok(connection) = self.current()
             && let Some(budget) = connection.budget
         {
-            budget.begin_setup();
+            setup.failure = Some(budget.begin_setup());
             setup.budget = Some(budget);
         }
         setup
@@ -720,7 +720,7 @@ async fn run_process_generation<A: AgentAttach>(
                 let Some(inbound) = inbound else {
                     break false;
                 };
-                match route_generation_event(&process.client, routes, &mut subagent_updates, inbound).await {
+                match route_generation_event(&process.client, process.budget.as_ref(), routes, &mut subagent_updates, inbound).await {
                     GenerationEvent::TurnUpdate(session_id) => {
                         if handoff.due(session_id) && !process.inbound.is_empty() {
                             tokio::task::yield_now().await;
@@ -749,8 +749,14 @@ async fn run_process_generation<A: AgentAttach>(
         process.inbound.close();
     }
     while let Some(inbound) = process.inbound.recv().await {
-        let _ =
-            route_generation_event(&process.client, routes, &mut subagent_updates, inbound).await;
+        let _ = route_generation_event(
+            &process.client,
+            process.budget.as_ref(),
+            routes,
+            &mut subagent_updates,
+            inbound,
+        )
+        .await;
     }
     shutting_down
 }
@@ -765,6 +771,7 @@ enum GenerationEvent {
 /// Routes one complete peer event without waiting for a session or the stdin writer to drain.
 async fn route_generation_event(
     client: &AgentAcpClient,
+    budget: Option<&crate::ingress::Budget>,
     routes: &RouteRegistry,
     subagent_updates: &mut super::subagent_update::SubagentUpdateTranslator,
     ReadEvent {
@@ -787,7 +794,7 @@ async fn route_generation_event(
         }
         AcpInboundEvent::PermissionRequest(permission) => {
             let permission = SessionEvent::Permission(permission);
-            if let Err(orphan) = routes.route_read_event(permission, order) {
+            if let Err(orphan) = routes.route_reserved(permission, order, credit.map(|c| c.route)) {
                 super::events::settle_idle_event(client, *orphan).await;
             }
             return GenerationEvent::Continue;
@@ -801,6 +808,11 @@ async fn route_generation_event(
             return GenerationEvent::Failed;
         }
     };
+    if let (Some(budget), Some(credit)) = (budget, &credit)
+        && !budget.current(credit.route)
+    {
+        return GenerationEvent::Continue;
+    }
     let session_id = update.session_id.clone();
     let event = SessionEvent::Update(update, crate::routing::Arrival::new(credit));
     let turn = super::events::is_turn_traffic(&event);

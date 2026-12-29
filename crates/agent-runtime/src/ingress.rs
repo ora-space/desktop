@@ -89,7 +89,7 @@ struct Ledger {
     shared: Usage,
     early: Usage,
     setups: usize,
-    failed: bool,
+    failure: Option<tokio::sync::watch::Sender<()>>,
     control: control::Control,
 }
 
@@ -104,8 +104,9 @@ impl Ledger {
 
     /// A closing route still owns its in-flight bytes until the last frame dies.
     fn retire(&mut self, id: &str) {
-        if let Some(key) = self.ids.remove(id) {
-            let lane = self.lanes.get_mut(&key).unwrap();
+        if let Some(key) = self.ids.remove(id)
+            && let Some(lane) = self.lanes.get_mut(&key)
+        {
             lane.retired = true;
             if lane.usage.count == 0 {
                 self.lanes.remove(&key);
@@ -125,8 +126,12 @@ impl Budget {
 
     /// The provider chooses the session ID, so unknown arrivals are eligible
     /// for provisional storage only while at least one new request is pending.
-    pub(super) fn begin_setup(&self) {
-        self.lock().setups += 1;
+    pub(super) fn begin_setup(&self) -> tokio::sync::watch::Receiver<()> {
+        let mut s = self.lock();
+        s.setups += 1;
+        s.failure
+            .get_or_insert_with(|| tokio::sync::watch::channel(()).0)
+            .subscribe()
     }
 
     /// Release unclaimed reservations once no pending answer could bind them.
@@ -143,14 +148,22 @@ impl Budget {
             for id in unclaimed {
                 state.retire(&id);
             }
-            state.failed = false;
+            state.failure = None;
         }
+    }
+
+    /// Reject an old setup prefix even if a new batch already began.
+    pub(super) fn current(&self, key: u64) -> bool {
+        self.lock()
+            .lanes
+            .get(&key)
+            .is_some_and(|lane| !lane.retired && (lane.registered || !lane.sealed))
     }
 
     /// Transfer any early prefix atomically, including both count and bytes.
     pub(super) fn register(&self, id: &str, creating: bool) -> Result<Registration, &'static str> {
         let mut s = self.lock();
-        if creating && (s.failed || s.invalid.contains(id)) {
+        if creating && s.invalid.contains(id) {
             return Err("agent setup prefix unavailable");
         }
         if s.lanes.values().filter(|lane| lane.registered).count() >= MAX_ROUTES {
@@ -169,7 +182,10 @@ impl Budget {
         }
         s.early = s.early - usage;
         s.shared = shared;
-        s.lanes.get_mut(&key).unwrap().registered = true;
+        s.lanes
+            .get_mut(&key)
+            .ok_or("agent route unavailable")?
+            .registered = true;
         s.invalid.remove(id);
         Ok(Registration {
             budget: self.clone(),
@@ -186,7 +202,7 @@ impl Budget {
             || value.get("id").is_some()
             || method.is_none()
         {
-            return Some(Incoming::Frame(value, None));
+            return self.exceptional(value, bytes);
         }
         if !matches!(
             method,
@@ -196,13 +212,16 @@ impl Budget {
         }
         let Some(id) = value.pointer("/params/sessionId").and_then(Value::as_str) else {
             // Leave malformed frames to the peer's normal protocol handling.
-            return Some(Incoming::Frame(value, None));
+            return self.exceptional(value, bytes);
         };
         let mut s = self.lock();
         let key = if let Some(key) = s.ids.get(id) {
             *key
         } else {
-            if s.setups == 0 || s.failed || s.invalid.contains(id) {
+            if s.setups == 0
+                || s.failure.as_ref().is_none_or(|tx| tx.receiver_count() == 0)
+                || s.invalid.contains(id)
+            {
                 return None;
             }
             if s.ids
@@ -211,7 +230,11 @@ impl Budget {
                 .count()
                 >= UNKNOWN_IDS
             {
-                s.failed = true;
+                // Wake only callers registered at this boundary. Fresh creates
+                // subscribe to a new sender and cannot inherit the failure.
+                if let Some(tx) = s.failure.take() {
+                    tx.send_replace(());
+                }
                 let unknown = s
                     .ids
                     .iter()
@@ -236,7 +259,7 @@ impl Budget {
         if lane.registered {
             let shared = s.shared - lane.usage.borrowed() + next.borrowed();
             if !next.fits(ROUTE) || !shared.fits(POOL) {
-                s.lanes.get_mut(&key).unwrap().sealed = true;
+                s.lanes.get_mut(&key)?.sealed = true;
                 return Some(Incoming::Seal {
                     session: id.to_owned(),
                     route: key,
@@ -245,12 +268,16 @@ impl Budget {
             s.shared = shared;
         } else {
             if !next.fits(EARLY) || !(s.early + charge).fits(SETUP) {
-                s.lanes.get_mut(&key).unwrap().sealed = true;
-                return None;
+                s.lanes.get_mut(&key)?.sealed = true;
+                s.invalid.insert(id.to_owned());
+                return Some(Incoming::Seal {
+                    session: id.to_owned(),
+                    route: key,
+                });
             }
             s.early = s.early + charge;
         }
-        s.lanes.get_mut(&key).unwrap().usage = next;
+        s.lanes.get_mut(&key)?.usage = next;
         drop(s);
         Some(Incoming::Frame(
             value,
@@ -292,7 +319,9 @@ impl Drop for Charge {
     /// The Arc pins the original generation even across replacement.
     fn drop(&mut self) {
         let mut s = self.budget.lock();
-        let lane = s.lanes.get_mut(&self.key).expect("charged route");
+        let Some(lane) = s.lanes.get_mut(&self.key) else {
+            return;
+        };
         let before = lane.usage;
         let after = before - self.charge;
         lane.usage = after;
@@ -371,15 +400,37 @@ mod tests {
         assert_eq!(budget.lock().shared, Usage::default());
     }
 
+    /// Identity overflow fails the outstanding batch only, including a second concurrent create.
+    #[test]
+    fn identity_failure_does_not_poison_future_creates() {
+        let budget = Budget::default();
+        let a = budget.begin_setup();
+        let b = budget.begin_setup();
+        for i in 0..=UNKNOWN_IDS {
+            drop(budget.admit(update(&format!("id-{i}")), 64));
+        }
+        assert!(a.has_changed().unwrap_or(true) && b.has_changed().unwrap_or(true));
+        let next = budget.begin_setup();
+        assert!(budget.admit(update("id-0"), 64).is_none());
+        assert!(budget.admit(update("fresh"), 64).is_some());
+        assert!(!next.has_changed().unwrap());
+        budget.end_setup();
+        budget.end_setup();
+        budget.end_setup();
+    }
+
     /// Promote a valid prefix, reject a missing prefix, and ignore late tail notifications.
     #[test]
     fn setup_is_scoped_to_its_confirmed_id() {
         let budget = Budget::default();
         assert!(budget.admit(update("unknown"), 64).is_none());
-        budget.begin_setup();
+        let _setup = budget.begin_setup();
         let good = budget.admit(update("good"), FLOOR.bytes + 1).unwrap();
         let bad = budget.admit(update("bad"), EARLY.bytes).unwrap();
-        assert!(budget.admit(update("bad"), 1).is_none());
+        assert!(matches!(
+            budget.admit(update("bad"), 1),
+            Some(Incoming::Seal { .. })
+        ));
         assert!(budget.register("bad", true).is_err());
         let route = budget.register("good", true).unwrap();
         assert_eq!(budget.lock().shared.bytes, 1);

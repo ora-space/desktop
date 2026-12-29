@@ -7,6 +7,7 @@ use agent_client_protocol_schema::v1::{
 use ora_acp::{AcpError, FrameCredit, Incoming};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
 // Trial limits. Reserve a FIFO cell for every possible outstanding control.
@@ -16,18 +17,30 @@ const PERMISSIONS: Usage = Usage {
     count: 256,
     bytes: 16 * 1024 * 1024,
 };
+// A stalled writer or a succession of retired routes must not retain an
+// independent allowance per historical ID.
+const ALL_PERMISSIONS: Usage = Usage {
+    count: 2048,
+    bytes: 64 * 1024 * 1024,
+};
 pub(super) const RESERVED: usize = RESPONSES + PERMISSIONS.count;
 
 #[derive(Default, Debug)]
 pub(super) struct Control {
     responses: HashMap<RequestId, Response>,
     used: usize,
+    exceptional: Usage,
+    fatal: bool,
+    outstanding: Usage,
     permissions: HashMap<RequestId, (u64, usize)>,
     usage: HashMap<u64, Usage>,
 }
 
 #[derive(Debug)]
 struct Response {
+    slot: Weak<Slot>,
+    creating: bool,
+    received: bool,
     turn: Option<(String, u64)>,
     bytes: usize,
 }
@@ -45,7 +58,42 @@ impl Drop for Slot {
     }
 }
 
+#[derive(Debug)]
+struct Exceptional(Budget, Usage);
+
+impl Drop for Exceptional {
+    /// The peer has classified this uncorrelated response or malformed input.
+    fn drop(&mut self) {
+        let mut ledger = self.0.lock();
+        ledger.control.exceptional = ledger.control.exceptional - self.1;
+    }
+}
+
 impl Budget {
+    /// Preserve the peer's abandoned-request tracking and validation. A flood
+    /// without reservations can queue at most one extra fatal marker.
+    pub(crate) fn exceptional(&self, value: Value, bytes: usize) -> Option<Incoming> {
+        let mut ledger = self.lock();
+        let control = &mut ledger.control;
+        if control.fatal {
+            return None;
+        }
+        let charge = Usage { count: 1, bytes };
+        let next = control.exceptional + charge;
+        if !next.fits(Usage {
+            count: RESPONSES,
+            bytes: ora_plugin_protocol::MAX_FRAME_LENGTH,
+        }) {
+            control.fatal = true;
+            return Some(Incoming::Frame(Value::Null, None));
+        }
+        control.exceptional = next;
+        Some(Incoming::Frame(
+            value,
+            Some(FrameCredit::new(0, Exceptional(self.clone(), charge))),
+        ))
+    }
+
     /// Reserve count before writing. Charge response bytes when the actual size is known.
     pub(crate) fn reserve(
         &self,
@@ -54,7 +102,8 @@ impl Budget {
         session: Option<&str>,
     ) -> Result<FrameCredit, AcpError> {
         let mut ledger = self.lock();
-        if ledger.control.responses.len() >= RESPONSES {
+        if ledger.control.responses.len() >= RESPONSES || ledger.control.responses.contains_key(id)
+        {
             return Err(AcpError::Io(std::io::Error::other(
                 "ACP response capacity exhausted",
             )));
@@ -62,11 +111,18 @@ impl Budget {
         let turn = session
             .filter(|_| method == AGENT_METHOD_NAMES.session_prompt)
             .and_then(|name| ledger.ids.get(name).map(|key| (name.to_owned(), *key)));
-        ledger
-            .control
-            .responses
-            .insert(id.clone(), Response { turn, bytes: 0 });
-        Ok(FrameCredit::new(0, Slot(self.clone(), id.clone())))
+        let slot = Arc::new(Slot(self.clone(), id.clone()));
+        ledger.control.responses.insert(
+            id.clone(),
+            Response {
+                slot: Arc::downgrade(&slot),
+                creating: method == AGENT_METHOD_NAMES.session_new,
+                received: false,
+                turn,
+                bytes: 0,
+            },
+        );
+        Ok(FrameCredit::new(0, slot))
     }
 
     /// A permission remains pending until its reply is offered to the reserved writer.
@@ -79,11 +135,10 @@ impl Budget {
         };
         let mut ledger = self.lock();
         if let Some((key, bytes)) = ledger.control.permissions.remove(&id) {
-            let usage = ledger
-                .control
-                .usage
-                .get_mut(&key)
-                .expect("charged permission");
+            ledger.control.outstanding = ledger.control.outstanding - Usage { count: 1, bytes };
+            let Some(usage) = ledger.control.usage.get_mut(&key) else {
+                return;
+            };
             *usage = *usage - Usage { count: 1, bytes };
             if usage.count == 0 {
                 ledger.control.usage.remove(&key);
@@ -100,7 +155,9 @@ impl Budget {
         bytes: usize,
     ) -> Option<Value> {
         let Ok(id) = serde_json::from_value::<RequestId>(value["id"].clone()) else {
-            let _ = tx.send(Incoming::Frame(value, None));
+            if let Some(frame) = self.exceptional(value, bytes) {
+                let _ = tx.send(frame);
+            }
             return None;
         };
         let mut ledger = self.lock();
@@ -118,14 +175,21 @@ impl Budget {
             {
                 let usage = ledger.control.usage.get(&key).copied().unwrap_or_default()
                     + Usage { count: 1, bytes };
-                if usage.fits(PERMISSIONS) && !ledger.control.permissions.contains_key(&id) {
+                let outstanding = ledger.control.outstanding + Usage { count: 1, bytes };
+                if usage.fits(PERMISSIONS)
+                    && outstanding.fits(ALL_PERMISSIONS)
+                    && !ledger.control.permissions.contains_key(&id)
+                {
+                    ledger.control.outstanding = outstanding;
                     ledger.control.permissions.insert(id, (key, bytes));
                     ledger.control.usage.insert(key, usage);
                     drop(ledger);
-                    let _ = tx.send(Incoming::Frame(value, None));
+                    let _ = tx.send(Incoming::Frame(value, Some(FrameCredit::new(key, ()))));
                     return None;
                 }
-                ledger.lanes.get_mut(&key).unwrap().sealed = true;
+                if let Some(lane) = ledger.lanes.get_mut(&key) {
+                    lane.sealed = true;
+                }
                 let _ = tx.send(Incoming::Seal {
                     session: name.to_owned(),
                     route: key,
@@ -136,31 +200,59 @@ impl Budget {
             );
         }
         let used = ledger.control.used;
-        if let Some(response) = ledger.control.responses.get_mut(&id)
-            && response.bytes == 0
+        let Some((response, slot)) = ledger
+            .control
+            .responses
+            .get_mut(&id)
+            .filter(|r| !r.received)
+            .and_then(|r| r.slot.upgrade().map(|slot| (r, slot)))
+        else {
+            drop(ledger);
+            if let Some(frame) = self.exceptional(value, bytes) {
+                let _ = tx.send(frame);
+            }
+            return None;
+        };
+        response.received = true;
+        let frame = if bytes > ora_plugin_protocol::MAX_FRAME_LENGTH
+            || used + bytes > RESPONSE_BYTES
         {
-            if bytes > ora_plugin_protocol::MAX_FRAME_LENGTH || used + bytes > RESPONSE_BYTES {
-                if let Some((name, key)) = response.turn.clone()
+            let creating = response.creating;
+            if let Some((name, key)) = response.turn.clone()
+                && let Some(lane) = ledger.lanes.get_mut(&key)
+                && !lane.sealed
+                && !lane.retired
+            {
+                lane.sealed = true;
+                let _ = tx.send(Incoming::Seal {
+                    session: name,
+                    route: key,
+                });
+            }
+            if creating
+                && let Some(name) = value.pointer("/result/sessionId").and_then(Value::as_str)
+            {
+                // Retain only the identity for the setup owner's release guard.
+                // The poisoned prefix prevents opening this as a successful route.
+                ledger.invalid.insert(name.to_owned());
+                if let Some(key) = ledger.ids.get(name).copied()
                     && let Some(lane) = ledger.lanes.get_mut(&key)
-                    && !lane.sealed
-                    && !lane.retired
+                    && !lane.registered
                 {
                     lane.sealed = true;
-                    let _ = tx.send(Incoming::Seal {
-                        session: name,
-                        route: key,
-                    });
                 }
-                // Retain correlation but release the large body here.
-                let _=tx.send(Incoming::Frame(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"ACP response capacity exhausted"}}),None));
-                return None;
+                json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":name}})
+            } else {
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"ACP response capacity exhausted"}})
             }
+        } else {
             response.bytes = bytes;
             ledger.control.used += bytes;
-        }
-        // The peer owns protocol classification of late or unmatched IDs.
+            value
+        };
         drop(ledger);
-        let _ = tx.send(Incoming::Frame(value, None));
+        // An abandoned caller cannot free bytes while its body is still queued.
+        let _ = tx.send(Incoming::Frame(frame, Some(FrameCredit::new(0, slot))));
         None
     }
 }
@@ -209,7 +301,7 @@ mod tests {
                 json!({"jsonrpc":"2.0","id":id,"result":{}}),
                 RESPONSE_BYTES / 4,
             );
-            assert!(matches!(rx.try_recv(), Ok(Incoming::Frame(_, None))));
+            assert!(matches!(rx.try_recv(), Ok(Incoming::Frame(_, Some(_)))));
         }
         let _slot = budget
             .reserve(
@@ -220,7 +312,7 @@ mod tests {
             .unwrap();
         budget.control(&tx, json!({"jsonrpc":"2.0","id":8,"result":{}}), 64);
         assert!(matches!(rx.try_recv(),Ok(Incoming::Seal{route:key,..}) if key==route.key));
-        let Incoming::Frame(error, None) = rx.try_recv().unwrap() else {
+        let Incoming::Frame(error, Some(_)) = rx.try_recv().unwrap() else {
             panic!("missing request failure")
         };
         assert_eq!(error["error"]["code"], -32603);
@@ -246,7 +338,7 @@ mod tests {
                 .control(&tx, permission(1), PERMISSIONS.bytes)
                 .is_none()
         );
-        assert!(matches!(rx.try_recv(), Ok(Incoming::Frame(_, None))));
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Frame(_, Some(_)))));
         for id in [2, 3] {
             let reply = budget.control(&tx, permission(id), 128).unwrap();
             assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
@@ -255,5 +347,87 @@ mod tests {
         assert!(rx.try_recv().is_err());
         budget.settled(&json!({"id":1}));
         assert!(budget.lock().control.usage.is_empty());
+        assert_eq!(budget.lock().control.outstanding, Usage::default());
+    }
+
+    /// A caller can disappear before the peer consumes its reply.
+    #[test]
+    fn abandoned_body_still_owns_capacity() {
+        let budget = Budget::default();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let slot = budget
+            .reserve(&RequestId::Number(4), "initialize", None)
+            .unwrap();
+        budget.control(&tx, json!({"jsonrpc":"2.0","id":4,"result":{}}), 512);
+        drop(slot);
+        assert_eq!(budget.lock().control.used, 512);
+        drop(rx.try_recv().unwrap());
+        assert_eq!(budget.lock().control.used, 0);
+        assert!(budget.lock().control.responses.is_empty());
+    }
+
+    /// A rejected creation still identifies the provider session to release.
+    #[test]
+    fn excess_creation_is_cleanup_only() {
+        let budget = Budget::default();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _slot = budget
+            .reserve(&RequestId::Number(5), AGENT_METHOD_NAMES.session_new, None)
+            .unwrap();
+        budget.control(
+            &tx,
+            json!({"jsonrpc":"2.0","id":5,"result":{"sessionId":"cleanup","configOptions":[]}}),
+            RESPONSE_BYTES + 1,
+        );
+        let Incoming::Frame(answer, _) = rx.try_recv().unwrap() else {
+            panic!("missing cleanup")
+        };
+        assert_eq!(answer["result"], json!({"sessionId":"cleanup"}));
+        assert!(budget.register("cleanup", true).is_err());
+        assert!(budget.register("healthy", true).is_ok());
+    }
+
+    /// Retiring and replacing a route cannot grow the generation's control pool.
+    #[test]
+    fn replaced_permissions_share_the_generation_ceiling() {
+        let budget = Budget::default();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let limit = ALL_PERMISSIONS.bytes / PERMISSIONS.bytes;
+        for id in 0..=limit {
+            let _route = budget.register("hot", false).unwrap();
+            let value = json!({"jsonrpc":"2.0","id":id,"method":CLIENT_METHOD_NAMES.session_request_permission,"params":{"sessionId":"hot"}});
+            let answer = budget.control(&tx, value, PERMISSIONS.bytes);
+            if id == limit {
+                assert_eq!(answer.unwrap()["result"]["outcome"]["outcome"], "cancelled");
+                assert!(matches!(rx.try_recv(), Ok(Incoming::Seal { .. })));
+            } else {
+                assert!(answer.is_none());
+                assert!(matches!(rx.try_recv(), Ok(Incoming::Frame(_, Some(_)))));
+            }
+        }
+        assert_eq!(
+            budget.lock().control.outstanding.bytes,
+            ALL_PERMISSIONS.bytes
+        );
+        for id in 0..limit {
+            budget.settled(&json!({"id":id}));
+        }
+        assert_eq!(budget.lock().control.outstanding, Usage::default());
+    }
+
+    /// Unmatched traffic preserves the prefix and emits just one fatal marker.
+    #[test]
+    fn unmatched_input_cannot_grow_unchecked() {
+        let budget = Budget::default();
+        let frame = budget
+            .exceptional(json!({"id":42}), ora_plugin_protocol::MAX_FRAME_LENGTH)
+            .unwrap();
+        assert!(matches!(
+            budget.exceptional(json!({}), 1),
+            Some(Incoming::Frame(Value::Null, None))
+        ));
+        drop(frame);
+        assert_eq!(budget.lock().control.exceptional, Usage::default());
+        assert!(budget.exceptional(json!({}), 1).is_none());
     }
 }
