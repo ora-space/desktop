@@ -35,6 +35,16 @@ impl AcpMessageSource for AcpMessages {
 pub trait AcpTransport: Send + Sync + 'static {
     fn send(&self, message: Value) -> impl Future<Output = Result<(), AcpError>> + Send;
 
+    /// Reserve an ordered response before exposing its request to the writer.
+    fn reserve_response(
+        &self,
+        _id: &agent_client_protocol_schema::v1::RequestId,
+        _method: &str,
+        _session: Option<&str>,
+    ) -> Result<Option<crate::FrameCredit>, AcpError> {
+        Ok(None)
+    }
+
     /// Offers a required peer reply. Transports with a reserved queue can admit it immediately.
     fn send_settlement(&self, message: Value) -> impl Future<Output = Result<(), AcpError>> + Send {
         self.send(message)

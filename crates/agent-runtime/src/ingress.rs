@@ -1,5 +1,7 @@
 //! Per-generation accounting at the plugin reader, before any shared queue.
 
+mod control;
+
 use ora_acp::{FrameCredit, Incoming};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -29,7 +31,7 @@ const EARLY: Usage = Usage {
     bytes: 16 * 1024 * 1024,
 };
 const UNKNOWN_IDS: usize = 128;
-pub(super) const FIFO_CAPACITY: usize = ROUTE.count + 1024;
+pub(super) const FIFO_CAPACITY: usize = ROUTE.count + control::RESERVED;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct Usage {
@@ -88,6 +90,7 @@ struct Ledger {
     early: Usage,
     setups: usize,
     failed: bool,
+    control: control::Control,
 }
 
 impl Ledger {
@@ -179,7 +182,10 @@ impl Budget {
     /// the same FIFO as the prefix and never consumes the last data slot.
     pub(super) fn admit(&self, value: Value, bytes: usize) -> Option<Incoming> {
         let method = value.get("method").and_then(Value::as_str);
-        if value.get("jsonrpc").and_then(Value::as_str)!=Some("2.0") || value.get("id").is_some() || method.is_none() {
+        if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+            || value.get("id").is_some()
+            || method.is_none()
+        {
             return Some(Incoming::Frame(value, None));
         }
         if !matches!(
@@ -309,7 +315,7 @@ mod tests {
     use serde_json::json;
 
     /// The synthetic envelope has the same ownership field as the plugin reader sees.
-    fn update(id: &str) -> Value {
+    pub(super) fn update(id: &str) -> Value {
         json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id}})
     }
 

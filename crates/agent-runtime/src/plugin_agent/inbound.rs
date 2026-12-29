@@ -43,12 +43,16 @@ pub(super) fn forward(
     sender: &mpsc::UnboundedSender<ora_acp::Incoming>,
     params: Value,
     bytes: usize,
-) {
+) -> Option<Value> {
     if !params.is_object() {
         ora_warn!("agent plugin sent an ACP frame that is not a JSON object");
-        return;
+        return None;
+    }
+    if params.get("jsonrpc").and_then(Value::as_str) == Some("2.0") && params.get("id").is_some() {
+        return budget.control(sender, params, bytes);
     }
     if let Some(frame) = budget.admit(params, bytes) {
         let _ = sender.send(frame);
     }
+    None
 }

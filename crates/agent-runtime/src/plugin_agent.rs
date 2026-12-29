@@ -69,7 +69,7 @@ pub(crate) async fn claim_acp(
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     runtime
         .claim_notifications(control::AGENT_ACP_METHOD, move |params, bytes| {
-            inbound::forward(&admission, &sender, params, bytes);
+            inbound::forward(&admission, &sender, params, bytes)
         })
         .await
         .map_err(|err| PluginAgentError::Failed(err.to_string()))?;

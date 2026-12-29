@@ -23,7 +23,7 @@ pub struct PluginNotification {
 /// The callback must not block, await, or call back into this runtime.
 pub(crate) struct Admission {
     method: &'static str,
-    accept: Box<dyn Fn(Value, usize) + Send + Sync>,
+    accept: Box<dyn Fn(Value, usize) -> Option<Value> + Send + Sync>,
 }
 
 impl crate::PluginRuntime {
@@ -41,7 +41,7 @@ impl crate::PluginRuntime {
     pub async fn claim_notifications(
         &self,
         method: &'static str,
-        accept: impl Fn(Value, usize) + Send + Sync + 'static,
+        accept: impl Fn(Value, usize) -> Option<Value> + Send + Sync + 'static,
     ) -> Result<(), PluginRuntimeError> {
         let inbound = self.inner.inbound.lock().await;
         let mut slot = self
@@ -179,7 +179,13 @@ async fn handle_plugin_originated<H: HostRequestHandler>(
         .as_ref()
         .filter(|handler| handler.method == method)
     {
-        (handler.accept)(params, frame_bytes);
+        if let Some(reply) = (handler.accept)(params, frame_bytes) {
+            // No wait behind a blocked stdin writer. Saturation wakes the
+            // generation owner through the same signal as ordinary settlements.
+            let _ = inner.settlements.send(
+                serde_json::json!({"jsonrpc":JSON_RPC_VERSION,"method":method,"params":reply}),
+            );
+        }
         return Ok(());
     }
     // A closed inbound receiver means the host stopped consuming this plugin's stream; that is a

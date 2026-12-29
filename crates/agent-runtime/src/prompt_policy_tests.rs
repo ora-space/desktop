@@ -223,8 +223,11 @@ impl Fixture {
         .unwrap();
         drop(notifications);
         let (messages, budget) = crate::plugin_agent::claim_acp(&plugin).await.unwrap();
-        let (client, inbound) =
-            AcpPeer::spawn(messages, PluginAcpTransport::new(plugin.clone())).into_parts();
+        let (client, inbound) = AcpPeer::spawn(
+            messages,
+            PluginAcpTransport::new(plugin.clone(), budget.clone()),
+        )
+        .into_parts();
         let connection = RuntimeConnection {
             budget: Some(budget.clone()),
             client: client.clone(),
@@ -2888,8 +2891,11 @@ mod restored_sessions {
                     }
                 }
             });
-            let (client, inbound) =
-                AcpPeer::spawn(inbound, PluginAcpTransport::new(plugin.clone())).into_parts();
+            let (client, inbound) = AcpPeer::spawn(
+                inbound,
+                PluginAcpTransport::new(plugin.clone(), Default::default()),
+            )
+            .into_parts();
             let connection = RuntimeConnection {
                 budget: None,
                 client: client.clone(),

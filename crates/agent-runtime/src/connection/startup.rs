@@ -179,7 +179,7 @@ async fn spawn_plugin_connection<A: AgentAttach>(
             return Err(plugin_start_error(error));
         }
     };
-    let transport = PluginAcpTransport::new(runtime.clone());
+    let transport = PluginAcpTransport::new(runtime.clone(), budget.clone());
     Ok(StartedAgent {
         process: AgentProcess {
             plugin_id: plugin_id.clone(),

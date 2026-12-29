@@ -60,6 +60,7 @@ pub struct PendingSessionRequest<Response> {
     pending: Arc<Mutex<PendingRequests>>,
     unregister_on_drop: bool,
     response: PhantomData<Response>,
+    _slot: Option<crate::FrameCredit>,
 }
 
 impl<Response> PendingSessionRequest<Response>
@@ -186,6 +187,7 @@ where
         Response: DeserializeOwned,
     {
         let request_id = RequestId::Number(self.next_request_id.fetch_add(1, Ordering::Relaxed));
+        let _slot = self.transport.reserve_response(&request_id, method, None)?;
         let (response_sender, response_receiver) = oneshot::channel();
         lock_pending(&self.pending)
             .insert(request_id.clone(), PendingRequest::Direct(response_sender));
@@ -260,12 +262,21 @@ where
         Response: DeserializeOwned,
     {
         let request_id = RequestId::Number(self.next_request_id.fetch_add(1, Ordering::Relaxed));
-        lock_pending(&self.pending).insert(
-            request_id.clone(),
-            PendingRequest::Session {
-                session_id: session_id.clone(),
-            },
-        );
+        let reserved =
+            self.transport
+                .reserve_response(&request_id, method, Some(session_id.0.as_ref()));
+        let (slot, error) = match reserved {
+            Ok(slot) => {
+                lock_pending(&self.pending).insert(
+                    request_id.clone(),
+                    PendingRequest::Session {
+                        session_id: session_id.clone(),
+                    },
+                );
+                (slot, None)
+            }
+            Err(error) => (None, Some(error)),
+        };
         let frame = json!({
             "jsonrpc": "2.0",
             "id": request_id,
@@ -278,9 +289,15 @@ where
             pending: self.pending.clone(),
             unregister_on_drop: true,
             response: PhantomData,
+            _slot: slot,
         };
         let client = self.clone();
-        (pending, async move { client.send(frame).await })
+        (pending, async move {
+            if let Some(error) = error {
+                return Err(error);
+            }
+            client.send(frame).await
+        })
     }
 
     /// Sends a notification that intentionally has no JSON-RPC response.
