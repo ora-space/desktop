@@ -4,7 +4,7 @@ mod control;
 
 use ora_acp::{FrameCredit, Incoming};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 // Provisional limits for the full-path calibration. Both the per-route limit
@@ -80,11 +80,19 @@ struct Lane {
     retired: bool,
 }
 
+/// Both states discard late traffic. Only a missing setup prefix rules out
+/// a new provider answer that explicitly reuses an old ID after a failed load.
+#[derive(Debug, PartialEq, Eq)]
+enum Invalidation {
+    Retired,
+    MissingPrefix,
+}
+
 #[derive(Debug, Default)]
 struct Ledger {
     next: u64,
     ids: HashMap<String, u64>,
-    invalid: HashSet<String>,
+    invalid: HashMap<String, Invalidation>,
     lanes: HashMap<u64, Lane>,
     shared: Usage,
     early: Usage,
@@ -163,7 +171,7 @@ impl Budget {
     /// Transfer any early prefix atomically, including both count and bytes.
     pub(super) fn register(&self, id: &str, creating: bool) -> Result<Registration, &'static str> {
         let mut s = self.lock();
-        if creating && s.invalid.contains(id) {
+        if creating && s.invalid.get(id) == Some(&Invalidation::MissingPrefix) {
             return Err("agent setup prefix unavailable");
         }
         if s.lanes.values().filter(|lane| lane.registered).count() >= MAX_ROUTES {
@@ -220,7 +228,7 @@ impl Budget {
         } else {
             if s.setups == 0
                 || s.failure.as_ref().is_none_or(|tx| tx.receiver_count() == 0)
-                || s.invalid.contains(id)
+                || s.invalid.contains_key(id)
             {
                 return None;
             }
@@ -243,9 +251,9 @@ impl Budget {
                     .collect::<Vec<_>>();
                 for seen in unknown {
                     s.retire(&seen);
-                    s.invalid.insert(seen);
+                    s.invalid.insert(seen, Invalidation::MissingPrefix);
                 }
-                s.invalid.insert(id.to_owned());
+                s.invalid.insert(id.to_owned(), Invalidation::MissingPrefix);
                 return None;
             }
             s.allocate(id)
@@ -269,7 +277,7 @@ impl Budget {
         } else {
             if !next.fits(EARLY) || !(s.early + charge).fits(SETUP) {
                 s.lanes.get_mut(&key)?.sealed = true;
-                s.invalid.insert(id.to_owned());
+                s.invalid.insert(id.to_owned(), Invalidation::MissingPrefix);
                 return Some(Incoming::Seal {
                     session: id.to_owned(),
                     route: key,
@@ -304,7 +312,8 @@ impl Drop for Registration {
         let mut s = self.budget.lock();
         if s.ids.get(&self.id) == Some(&self.key) {
             s.retire(&self.id);
-            s.invalid.insert(std::mem::take(&mut self.id));
+            s.invalid
+                .insert(std::mem::take(&mut self.id), Invalidation::Retired);
         }
     }
 }
@@ -416,6 +425,21 @@ mod tests {
         assert!(!next.has_changed().unwrap());
         budget.end_setup();
         budget.end_setup();
+        budget.end_setup();
+    }
+
+    /// A provider can restart numbering from one, refuse load and reuse that ID.
+    #[test]
+    fn confirmed_replacement_may_reuse_a_retired_id() {
+        let budget = Budget::default();
+        let old = budget.register("one", false).unwrap();
+        let key = old.key;
+        drop(old);
+        let _setup = budget.begin_setup();
+        assert!(budget.admit(update("one"), 64).is_none());
+        let fresh = budget.register("one", true).unwrap();
+        assert_ne!(fresh.key, key);
+        assert!(budget.admit(update("one"), 64).is_some());
         budget.end_setup();
     }
 

@@ -31,9 +31,18 @@ pub struct SessionResponse {
     pub(crate) request_id: RequestId,
     pub(crate) session_id: SessionId,
     pub(crate) response: PendingResponse,
+    pub(crate) credit: Option<FrameCredit>,
 }
 
 impl SessionResponse {
+    /// A replacement route must not consume a response for a retired registration.
+    pub fn route(&self) -> Option<u64> {
+        self.credit
+            .as_ref()
+            .map(|credit| credit.route)
+            .filter(|route| *route != 0)
+    }
+
     /// Identifies the provider session that owns this response.
     pub fn session_id(&self) -> &SessionId {
         &self.session_id

@@ -244,14 +244,20 @@ where
                     let _ = sender.send((order, response));
                     Ok(())
                 }
-                PendingRequest::Session { session_id } => inbound.send(
-                    order,
-                    AcpInboundEvent::SessionResponse(SessionResponse {
-                        request_id,
-                        session_id,
-                        response,
-                    }),
-                ),
+                PendingRequest::Session { session_id } => {
+                    // A caller may retire after correlation but before its actor
+                    // dequeues the body. The body must keep its own reservation.
+                    let credit = inbound.1.take();
+                    inbound.send(
+                        order,
+                        AcpInboundEvent::SessionResponse(SessionResponse {
+                            request_id,
+                            session_id,
+                            response,
+                            credit,
+                        }),
+                    )
+                }
             }
         }
         (None, None) => Err(AcpError::InvalidFrame(

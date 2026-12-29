@@ -536,3 +536,31 @@ async fn a_dropped_handle_ignores_its_late_answer() {
         "{event:?}"
     );
 }
+
+/// Session FIFO ownership outlives both correlation and an abandoned handle.
+#[tokio::test]
+async fn queued_response_retains_its_wire_credit() {
+    struct Source(Option<crate::Incoming>);
+    impl crate::AcpMessageSource for Source {
+        async fn recv(&mut self) -> Option<Result<crate::Incoming, AcpError>> {
+            self.0.take().map(Ok)
+        }
+    }
+    let owner = std::sync::Arc::new(());
+    let credit = crate::FrameCredit::new(42, owner.clone());
+    let source = Source(Some(crate::Incoming::Frame(
+        response_frame(&json!(1), json!({})),
+        Some(credit),
+    )));
+    let (sent, _outbound) = mpsc::unbounded_channel();
+    let mut peer = AcpPeer::spawn(source, MemoryTransport { sent });
+    let (pending, _write) = prepare_prompt(&peer, &SessionId::new("session-1"));
+    let Some(AcpInboundEvent::SessionResponse(response)) = peer.next_event().await else {
+        panic!("missing response")
+    };
+    drop(pending);
+    assert_eq!(response.route(), Some(42));
+    assert_eq!(std::sync::Arc::strong_count(&owner), 2);
+    drop(response);
+    assert_eq!(std::sync::Arc::strong_count(&owner), 1);
+}

@@ -11,14 +11,15 @@ mod prompt_policy_tests;
 
 use super::plugin_agent::PluginAcpTransport;
 use super::restart_circuit::{RestartCircuit, RestartDecision};
-use super::routing::{RouteRegistry, SessionChannel, SessionEvent};
+use super::routing::{RouteRegistry, SessionChannel};
 use super::suspend::{SuspendedAgents, is_agent_suspended};
 use super::{CONTRACT_QUEUE_CAPACITY, runtime_unavailable_because};
 use crate::RuntimeError;
 use crate::clock::SystemClock;
 use crate::host::SessionStore;
 use crate::host::{AgentAttach, AgentRuntimeHost};
-use ora_acp::{AcpClient, AcpInboundEvent, ReadEvent, ReadOrder};
+use handoff::{GenerationEvent, route_generation_event};
+use ora_acp::{AcpClient, ReadOrder};
 use ora_contracts::PublicError;
 use ora_domain::{AgentRef, PluginId, SessionStatus};
 use ora_logging::{ora_error, ora_info, ora_warn};
@@ -759,68 +760,6 @@ async fn run_process_generation<A: AgentAttach>(
         .await;
     }
     shutting_down
-}
-
-/// A turn update may yield to its actor. Control frames never yield or wait for stdin capacity.
-enum GenerationEvent {
-    TurnUpdate(agent_client_protocol_schema::v1::SessionId),
-    Continue,
-    Failed,
-}
-
-/// Routes one complete peer event without waiting for a session or the stdin writer to drain.
-async fn route_generation_event(
-    client: &AgentAcpClient,
-    budget: Option<&crate::ingress::Budget>,
-    routes: &RouteRegistry,
-    subagent_updates: &mut super::subagent_update::SubagentUpdateTranslator,
-    ReadEvent {
-        order,
-        event,
-        credit,
-    }: ReadEvent,
-) -> GenerationEvent {
-    let update = match event {
-        AcpInboundEvent::Sealed { session, route } => {
-            routes.seal(&session, route);
-            return GenerationEvent::Continue;
-        }
-        AcpInboundEvent::SessionUpdate(update) => update,
-        AcpInboundEvent::ExtensionNotification(extension) => {
-            let Some(update) = subagent_updates.translate(extension) else {
-                return GenerationEvent::Continue;
-            };
-            update
-        }
-        AcpInboundEvent::PermissionRequest(permission) => {
-            let permission = SessionEvent::Permission(permission);
-            if let Err(orphan) = routes.route_reserved(permission, order, credit.map(|c| c.route)) {
-                super::events::settle_idle_event(client, *orphan).await;
-            }
-            return GenerationEvent::Continue;
-        }
-        AcpInboundEvent::SessionResponse(response) => {
-            let _ = routes.route_read_event(SessionEvent::Response(response), order);
-            return GenerationEvent::Continue;
-        }
-        AcpInboundEvent::Fatal(error) => {
-            ora_warn!(error = %error, "agent ACP connection failed");
-            return GenerationEvent::Failed;
-        }
-    };
-    if let (Some(budget), Some(credit)) = (budget, &credit)
-        && !budget.current(credit.route)
-    {
-        return GenerationEvent::Continue;
-    }
-    let session_id = update.session_id.clone();
-    let event = SessionEvent::Update(update, crate::routing::Arrival::new(credit));
-    let turn = super::events::is_turn_traffic(&event);
-    if routes.route_read_event(event, order).is_ok() && turn {
-        GenerationEvent::TurnUpdate(session_id)
-    } else {
-        GenerationEvent::Continue
-    }
 }
 
 /// Persists one agent's connection loss without stopping sessions owned by healthy agents.

@@ -39,6 +39,7 @@ pub(super) struct Control {
 #[derive(Debug)]
 struct Response {
     slot: Weak<Slot>,
+    route: u64,
     creating: bool,
     received: bool,
     turn: Option<(String, u64)>,
@@ -108,6 +109,9 @@ impl Budget {
                 "ACP response capacity exhausted",
             )));
         }
+        let route = session
+            .and_then(|name| ledger.ids.get(name).copied())
+            .unwrap_or_default();
         let turn = session
             .filter(|_| method == AGENT_METHOD_NAMES.session_prompt)
             .and_then(|name| ledger.ids.get(name).map(|key| (name.to_owned(), *key)));
@@ -116,6 +120,7 @@ impl Budget {
             id.clone(),
             Response {
                 slot: Arc::downgrade(&slot),
+                route,
                 creating: method == AGENT_METHOD_NAMES.session_new,
                 received: false,
                 turn,
@@ -213,6 +218,7 @@ impl Budget {
             }
             return None;
         };
+        let route = response.route;
         response.received = true;
         let frame = if bytes > ora_plugin_protocol::MAX_FRAME_LENGTH
             || used + bytes > RESPONSE_BYTES
@@ -234,7 +240,9 @@ impl Budget {
             {
                 // Retain only the identity for the setup owner's release guard.
                 // The poisoned prefix prevents opening this as a successful route.
-                ledger.invalid.insert(name.to_owned());
+                ledger
+                    .invalid
+                    .insert(name.to_owned(), super::Invalidation::MissingPrefix);
                 if let Some(key) = ledger.ids.get(name).copied()
                     && let Some(lane) = ledger.lanes.get_mut(&key)
                     && !lane.registered
@@ -252,7 +260,7 @@ impl Budget {
         };
         drop(ledger);
         // An abandoned caller cannot free bytes while its body is still queued.
-        let _ = tx.send(Incoming::Frame(frame, Some(FrameCredit::new(0, slot))));
+        let _ = tx.send(Incoming::Frame(frame, Some(FrameCredit::new(route, slot))));
         None
     }
 }
