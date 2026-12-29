@@ -4,8 +4,15 @@ import type { Connection, Edge, HandleType } from "@xyflow/react";
 export type ConnectionDraft =
   | {
       kind: "new";
+      endpoint: "source";
       source: string;
       sourceHandle: string | null;
+    }
+  | {
+      kind: "new";
+      endpoint: "target";
+      target: string;
+      targetHandle: string | null;
     }
   | {
       kind: "reconnect";
@@ -23,12 +30,19 @@ export function connectionForCandidate(
   candidateNodeId: string,
 ): Connection {
   if (draft.kind === "new") {
-    return {
-      source: draft.source,
-      target: candidateNodeId,
-      sourceHandle: draft.sourceHandle,
-      targetHandle: null,
-    };
+    return draft.endpoint === "source"
+      ? {
+          source: draft.source,
+          target: candidateNodeId,
+          sourceHandle: draft.sourceHandle,
+          targetHandle: null,
+        }
+      : {
+          source: candidateNodeId,
+          target: draft.target,
+          sourceHandle: null,
+          targetHandle: draft.targetHandle,
+        };
   }
   return draft.endpoint === "source"
     ? {

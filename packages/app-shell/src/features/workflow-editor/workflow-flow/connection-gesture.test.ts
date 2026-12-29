@@ -8,6 +8,7 @@ describe("workflow connection gestures", () => {
       connectionForCandidate(
         {
           kind: "new",
+          endpoint: "source",
           source: "iter",
           sourceHandle: "iteration-entry",
         },
@@ -18,6 +19,25 @@ describe("workflow connection gestures", () => {
       target: "body",
       sourceHandle: "iteration-entry",
       targetHandle: null,
+    });
+  });
+
+  it("reverses a whole-card drop that started at an input handle", () => {
+    expect(
+      connectionForCandidate(
+        {
+          kind: "new",
+          endpoint: "target",
+          target: "origin",
+          targetHandle: "origin-input",
+        },
+        "other",
+      ),
+    ).toEqual({
+      source: "other",
+      target: "origin",
+      sourceHandle: null,
+      targetHandle: "origin-input",
     });
   });
 

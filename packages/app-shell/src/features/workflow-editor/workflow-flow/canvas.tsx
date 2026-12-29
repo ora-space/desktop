@@ -568,7 +568,9 @@ function WorkflowCanvasInner({
         connectionCandidateNodeId === null
           ? null
           : connectionDraft?.kind === "new"
-            ? ("target" as const)
+            ? connectionDraft.endpoint === "source"
+              ? ("target" as const)
+              : ("source" as const)
             : (connectionDraft?.endpoint ?? null),
       connectionCandidateNodeId,
     };
@@ -678,22 +680,29 @@ function WorkflowCanvasInner({
     commitConnectionCandidate(null);
   }, [commitConnectionCandidate]);
 
-  /** Records a source drag so nearby cards can provide the original forgiving target. */
+  /** Records either drag direction so nearby cards can provide a forgiving endpoint. */
   const startConnection = useCallback((params: OnConnectStartParams): void => {
     // React Flow also emits the generic connection lifecycle while reconnecting.
     // The reconnect draft must remain authoritative or a moved endpoint becomes
     // an accidental new edge.
-    if (
-      reconnectingEdgeIdRef.current === null &&
-      params.nodeId !== null &&
-      params.handleType === "source"
-    ) {
-      setConnectionDraft({
-        kind: "new",
-        source: params.nodeId,
-        sourceHandle: params.handleId,
-      });
+    if (reconnectingEdgeIdRef.current !== null || params.nodeId === null) {
+      return;
     }
+    setConnectionDraft(
+      params.handleType === "source"
+        ? {
+            kind: "new",
+            endpoint: "source",
+            source: params.nodeId,
+            sourceHandle: params.handleId,
+          }
+        : {
+            kind: "new",
+            endpoint: "target",
+            target: params.nodeId,
+            targetHandle: params.handleId,
+          },
+    );
   }, []);
 
   /** Reopens a collapsed inspector for a workflow card click; drag-collapse keeps

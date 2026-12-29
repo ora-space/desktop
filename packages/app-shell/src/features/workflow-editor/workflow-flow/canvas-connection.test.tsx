@@ -1,0 +1,292 @@
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import {
+  Position,
+  ReactFlowProvider,
+  type Connection,
+  type Node,
+} from "@xyflow/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createMockWorkflowCapabilities,
+  type WorkflowNodeData,
+} from "@ora/workflow-mock";
+import { appI18n } from "../../../i18n/i18n-instance";
+import { AppI18nProvider } from "../../../i18n/i18n";
+import { WorkflowCanvas } from "./canvas";
+import type { WorkflowCanvasProps } from "./types";
+
+const CANVAS_ZOOM = 0.8;
+const ORIGIN_NODE_ID = "origin";
+const CANDIDATE_NODE_ID = "candidate";
+const TITLE_POINT = { clientX: 420, clientY: 40 };
+const CANDIDATE_OUTPUT_RECT = {
+  left: 640,
+  top: 60,
+  width: 10,
+  height: 10,
+};
+
+const handles: Node<WorkflowNodeData, "workflow">["handles"] = [
+  {
+    type: "target",
+    position: Position.Left,
+    x: 0,
+    y: 61,
+    width: 10,
+    height: 10,
+  },
+  {
+    type: "source",
+    position: Position.Right,
+    x: 238,
+    y: 61,
+    width: 10,
+    height: 10,
+  },
+];
+
+const nodes: Node<WorkflowNodeData, "workflow">[] = [
+  {
+    id: ORIGIN_NODE_ID,
+    type: "workflow",
+    position: { x: 0, y: 0 },
+    initialWidth: 248,
+    initialHeight: 140,
+    handles,
+    data: { kind: "agent", title: "Origin", description: "" },
+  },
+  {
+    id: CANDIDATE_NODE_ID,
+    type: "workflow",
+    position: { x: 400, y: 0 },
+    initialWidth: 248,
+    initialHeight: 140,
+    handles,
+    data: { kind: "agent", title: "Candidate", description: "" },
+  },
+];
+
+const originalElementFromPoint = document.elementFromPoint;
+
+afterEach(() => {
+  document.elementFromPoint = originalElementFromPoint;
+});
+
+beforeEach(async () => {
+  await appI18n.changeLanguage("en-US");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get() {
+      return 800;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return 600;
+    },
+  });
+});
+
+/** jsdom has no layout, and React Flow's document-level gesture needs a window. */
+function windowedMouseEvent(type: "mousemove" | "mouseup"): MouseEvent {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    ...TITLE_POINT,
+  });
+  Object.defineProperty(event, "view", { value: window });
+  return event;
+}
+
+/** Renders the production canvas with only the connection callback observed. */
+function renderCanvas(onConnect: (connection: Connection) => void) {
+  const props = {
+    capabilities: createMockWorkflowCapabilities("en-US"),
+    nodes,
+    annotations: [],
+    edges: [],
+    initialViewport: { x: 0, y: 0, zoom: CANVAS_ZOOM },
+    onNodesChange: vi.fn(),
+    onEdgesChange: vi.fn(),
+    onAddNode: vi.fn(),
+    onInsertContainerNode: vi.fn(),
+    onToggleIterationCollapsed: vi.fn(),
+    onAddAnnotation: vi.fn(),
+    onUpdateAnnotation: vi.fn(),
+    onOrganize: vi.fn(),
+    onConnect,
+    onReconnect: vi.fn(),
+    onBeforeDelete: vi.fn(),
+    onDelete: vi.fn(),
+    onNodeDragStart: vi.fn(),
+    onNodeDragStop: vi.fn(),
+    onDeleteAnnotation: vi.fn(),
+    canPasteSelection: false,
+    onCutSelection: vi.fn(),
+    onCopySelection: vi.fn(),
+    onPasteSelection: vi.fn(),
+    onDuplicateSelection: vi.fn(),
+    onAlignSelection: vi.fn(),
+    canUndo: false,
+    canRedo: false,
+    historyPast: [],
+    historyFuture: [],
+    historyCurrentEvent: null,
+    onUndo: vi.fn(),
+    onRedo: vi.fn(),
+    onHistoryJump: vi.fn(),
+    onClearHistory: vi.fn(),
+    inspectorCollapsed: true,
+    inspectorAvailable: false,
+    onExpandInspector: vi.fn(),
+    onConfigureGlobalVariables: vi.fn(),
+    versionHistory: [],
+    previewedVersion: null,
+    activeVersion: null,
+    onPreviewVersion: vi.fn(),
+    onActivateVersion: vi.fn(),
+    onPublishDraft: vi.fn(),
+    onDeleteVersion: vi.fn(),
+    readOnly: false,
+  } satisfies WorkflowCanvasProps;
+
+  return render(
+    <AppI18nProvider>
+      <ReactFlowProvider>
+        <WorkflowCanvas {...props} />
+      </ReactFlowProvider>
+    </AppI18nProvider>,
+  );
+}
+
+/** The trailing coordinate pair of the preview's cubic bezier path. */
+function pathEndpoint(path: SVGPathElement): { x: number; y: number } {
+  const match = /(-?[\d.]+),(-?[\d.]+)\s*$/u.exec(path.getAttribute("d") ?? "");
+  if (match === null) {
+    throw new Error(`unexpected preview path: ${path.getAttribute("d")}`);
+  }
+  return { x: Number(match[1]), y: Number(match[2]) };
+}
+
+describe("WorkflowCanvas whole-card connections", () => {
+  it.each([
+    {
+      originHandle: "source",
+      candidateHandle: "target",
+      expectedConnection: {
+        source: ORIGIN_NODE_ID,
+        target: CANDIDATE_NODE_ID,
+        sourceHandle: null,
+        targetHandle: null,
+      },
+    },
+    {
+      originHandle: "target",
+      candidateHandle: "source",
+      expectedConnection: {
+        source: CANDIDATE_NODE_ID,
+        target: ORIGIN_NODE_ID,
+        sourceHandle: null,
+        targetHandle: null,
+      },
+    },
+  ] as const)(
+    "snaps a $originHandle drag to the candidate $candidateHandle port and connects on title-bar release",
+    async ({ originHandle, candidateHandle, expectedConnection }) => {
+      const onConnect = vi.fn();
+      const { container } = renderCanvas(onConnect);
+      const flow = container.querySelector<HTMLElement>(".react-flow");
+      expect(flow).not.toBeNull();
+      vi.spyOn(flow as HTMLElement, "getBoundingClientRect").mockReturnValue({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        width: 800,
+        height: 600,
+        toJSON: () => ({}),
+      } as DOMRect);
+      const originSelector =
+        originHandle === "source"
+          ? "data-workflow-output"
+          : "data-workflow-input";
+      const candidateSelector =
+        candidateHandle === "source"
+          ? "data-workflow-output"
+          : "data-workflow-input";
+      const originPort = container.querySelector<HTMLElement>(
+        `[${originSelector}="${ORIGIN_NODE_ID}"]`,
+      );
+      expect(originPort).not.toBeNull();
+      const candidateCard = container.querySelector<HTMLElement>(
+        `[data-workflow-node-id="${CANDIDATE_NODE_ID}"]`,
+      );
+      const candidateTitle = candidateCard?.querySelector<HTMLElement>("h4");
+      const candidatePort = container.querySelector<HTMLElement>(
+        `[${candidateSelector}="${CANDIDATE_NODE_ID}"]`,
+      );
+      expect(candidateCard).not.toBeNull();
+      expect(candidateTitle).not.toBeNull();
+      expect(candidatePort).not.toBeNull();
+      vi.spyOn(
+        candidatePort as HTMLElement,
+        "getBoundingClientRect",
+      ).mockReturnValue({
+        ...CANDIDATE_OUTPUT_RECT,
+        x: CANDIDATE_OUTPUT_RECT.left,
+        y: CANDIDATE_OUTPUT_RECT.top,
+        right: CANDIDATE_OUTPUT_RECT.left + CANDIDATE_OUTPUT_RECT.width,
+        bottom: CANDIDATE_OUTPUT_RECT.top + CANDIDATE_OUTPUT_RECT.height,
+        toJSON: () => ({}),
+      } as DOMRect);
+      document.elementFromPoint = () => candidateTitle as HTMLElement;
+
+      fireEvent.mouseDown(originPort as HTMLElement, {
+        button: 0,
+        clientX: 0,
+        clientY: 65,
+      });
+      await act(async () => {
+        document.dispatchEvent(windowedMouseEvent("mousemove"));
+      });
+      await waitFor(() => {
+        expect(
+          container.querySelector("path.workflow-connection-preview"),
+        ).not.toBeNull();
+      });
+      fireEvent.pointerMove(candidateTitle as HTMLElement, {
+        pointerId: 1,
+        ...TITLE_POINT,
+      });
+
+      await waitFor(() => {
+        expect(candidatePort).toHaveClass("workflow-port-candidate");
+      });
+      const preview = container.querySelector<SVGPathElement>(
+        "path.workflow-connection-preview",
+      );
+      expect(preview).not.toBeNull();
+      const endpoint = pathEndpoint(preview as SVGPathElement);
+      const expectedPortCenter = {
+        x:
+          (CANDIDATE_OUTPUT_RECT.left + CANDIDATE_OUTPUT_RECT.width / 2) /
+          CANVAS_ZOOM,
+        y:
+          (CANDIDATE_OUTPUT_RECT.top + CANDIDATE_OUTPUT_RECT.height / 2) /
+          CANVAS_ZOOM,
+      };
+      expect(endpoint.x).toBeCloseTo(expectedPortCenter.x, 2);
+      expect(endpoint.y).toBeCloseTo(expectedPortCenter.y, 2);
+
+      await act(async () => {
+        document.dispatchEvent(windowedMouseEvent("mouseup"));
+      });
+      expect(onConnect).toHaveBeenCalledTimes(1);
+      expect(onConnect).toHaveBeenCalledWith(expectedConnection);
+    },
+  );
+});
