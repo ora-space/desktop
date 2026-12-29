@@ -70,6 +70,18 @@ public static class OraReleaseWindow {
 }
 '@
 
+function Test-WebViewDebugListeners([string[]]$Rows, [int]$Port, [int[]]$WebViewIds) {
+    $listeners = @($Rows | ForEach-Object {
+        if ($_ -match '^\s*TCP\s+(?<local>\S+)\s+(?:0\.0\.0\.0|\[::\]):0\s+\S+\s+(?<pid>\d+)\s*$' -and
+            $Matches.local.EndsWith(":${Port}")) {
+            [pscustomobject]@{ Local = $Matches.local; OwningProcess = [int]$Matches.pid }
+        }
+    })
+    return $listeners.Count -gt 0 -and @($listeners | Where-Object {
+        $_.Local -notin @("127.0.0.1:${Port}", "[::1]:${Port}") -or $_.OwningProcess -notin $WebViewIds
+    }).Count -eq 0
+}
+
 $desktop = Get-Process -Id $DesktopPid
 $startedAt = $desktop.StartTime
 if ($DebugPort) {
@@ -77,17 +89,8 @@ if ($DebugPort) {
     # connection provider omits that row. Use the local TCP endpoint table.
     $rows = @(& "$env:windir/System32/netstat.exe" -ano)
     if ($LASTEXITCODE) { throw 'Could not read the local TCP endpoint table.' }
-    $listeners = @($rows | ForEach-Object {
-        if ($_ -match '^\s*TCP\s+(?<local>\S+)\s+(?:0\.0\.0\.0|\[::\]):0\s+\S+\s+(?<pid>\d+)\s*$' -and
-            $Matches.local.EndsWith(":${DebugPort}")) {
-            [pscustomobject]@{ Local = $Matches.local; OwningProcess = [int]$Matches.pid }
-        }
-    })
     $webviewIds = [OraReleaseWindow]::WebViewChildren($DesktopPid)
-    if ($listeners.Count -eq 0 -or @($listeners | Where-Object {
-        $_.Local -notin @("127.0.0.1:${DebugPort}", "[::1]:${DebugPort}") -or
-            !$webviewIds.Contains($_.OwningProcess)
-    }).Count -gt 0) {
+    if (!(Test-WebViewDebugListeners $rows $DebugPort $webviewIds)) {
         throw 'The debug listener must bind loopback and belong to the target WebView2 process tree.'
     }
 }
