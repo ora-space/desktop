@@ -20,6 +20,7 @@ mod events;
 mod handoff;
 mod history;
 mod host;
+mod ingress;
 mod lifecycle;
 mod limits;
 mod load;

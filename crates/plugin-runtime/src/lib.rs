@@ -1,8 +1,10 @@
 //! Owns the lifecycle and bidirectional stdio protocol of one sandboxed Ora plugin process.
 
 mod host_requests;
+mod outbound;
 mod plugin_log;
 mod protocol;
+mod settlement;
 mod state;
 mod tasks;
 
@@ -35,6 +37,7 @@ use thiserror::Error;
 use tokio::sync::{Mutex, RwLock, mpsc, oneshot, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 
+use crate::outbound::{OrderedSender, WriteOrder};
 use crate::state::{PendingRequests, RuntimeInner, RuntimeStatus, SupervisorCommand};
 use ora_plugin_protocol::{JSON_RPC_VERSION, SHUTDOWN_METHOD};
 
@@ -81,6 +84,8 @@ pub enum PluginRuntimeError {
     MethodNotRegistered(String),
     #[error("plugin request channel is closed")]
     RequestChannelClosed,
+    #[error("the plugin settlement queue is full")]
+    SettlementQueueFull,
     #[error("plugin method call timed out")]
     CallTimeout,
     #[error("plugin method failed with code {code}: {message}")]
@@ -96,7 +101,7 @@ pub enum PluginProcessExit {
 
 /// Ends the plugin process once the last clone of its public handle is dropped.
 struct RuntimeLease {
-    writer_tx: mpsc::Sender<Value>,
+    writer_tx: OrderedSender<Value>,
     supervisor_tx: mpsc::UnboundedSender<SupervisorCommand>,
 }
 
@@ -181,7 +186,14 @@ impl PluginRuntime {
             return Err(PluginRuntimeError::MissingStdio);
         };
 
-        let (writer_tx, writer_rx) = mpsc::channel(64);
+        let order = WriteOrder::default();
+        let (writer_tx, writer_rx) = OrderedSender::channel(64, order.clone());
+        // Mandatory replies retain independent capacity even when ordinary writes are full.
+        let (settlements, settlement_rx) = settlement::SettlementSender::new(
+            settlement::INITIAL_SETTLEMENT_SLOTS,
+            settlement::INITIAL_SETTLEMENT_BYTES,
+            order,
+        );
         let (writer_close_tx, writer_close_rx) = oneshot::channel();
         let (supervisor_tx, supervisor_rx) = mpsc::unbounded_channel();
         let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
@@ -194,7 +206,9 @@ impl PluginRuntime {
             status_tx,
             exited_tx,
             writer_tx: writer_tx.clone(),
+            settlements,
             supervisor_tx: supervisor_tx.clone(),
+            admission: Default::default(),
             inbound: Mutex::new(Some(inbound_tx)),
             pending: Mutex::new(PendingRequests::default()),
             next_request_id: AtomicU64::new(1),
@@ -212,6 +226,7 @@ impl PluginRuntime {
         tokio::spawn(tasks::run_writer(
             stdin,
             writer_rx,
+            settlement_rx,
             writer_close_rx,
             Arc::clone(&inner),
         ));
@@ -388,6 +403,25 @@ impl PluginRuntime {
             .send(notification)
             .await
             .map_err(|_| PluginRuntimeError::RequestChannelClosed)
+    }
+
+    /// Admits a protocol reply without waiting for ordinary writer capacity.
+    pub fn try_notify_settlement(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<(), PluginRuntimeError> {
+        self.ensure_ready()?;
+        self.inner.settlements.send(json!({
+            "jsonrpc": JSON_RPC_VERSION,
+            "method": method,
+            "params": params,
+        }))
+    }
+
+    /// Signals that a required reply could not be admitted for this generation.
+    pub async fn wait_for_settlement_overflow(&self) {
+        self.inner.settlements.wait_for_saturation().await;
     }
 
     /// Rejects traffic whenever the connection is not serving, carrying why it stopped serving.

@@ -48,6 +48,39 @@ pub(super) struct PendingRequests {
     observers: HashMap<RequestId, ResponseObserver>,
 }
 
+/// Read-only access to request retirement, with optional cancellation observation.
+#[derive(Clone, Debug)]
+pub struct AbandonedResponses(pub(super) std::sync::Weak<Mutex<PendingRequests>>);
+
+impl AbandonedResponses {
+    /// Preserve protocol validation and observers without retaining a late body.
+    pub fn discard(&self, id: &RequestId, frame: &mut Value) -> bool {
+        let Some(pending) = self.0.upgrade() else {
+            return false;
+        };
+        let mut pending = lock_pending(&pending);
+        if pending.active.contains_key(id)
+            || !(pending.abandoned.contains(id) || pending.observers.contains_key(id))
+        {
+            return false;
+        }
+        let response = if let Some(result) = frame.get_mut("result") {
+            Ok(result.take())
+        } else if let Some(error) = frame.get_mut("error") {
+            let Ok(parsed) = serde_json::from_value(error.take()) else {
+                return false;
+            };
+            Err(parsed)
+        } else {
+            return false;
+        };
+        matches!(
+            pending.take_response(id, &response),
+            ResponseRequest::Abandoned
+        )
+    }
+}
+
 impl PendingRequests {
     /// Observers survive caller abandonment and the bounded correlation tombstone window.
     pub(super) fn observe(

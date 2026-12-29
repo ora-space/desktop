@@ -119,7 +119,7 @@ impl PluginNotificationSink for BroadcastNotificationSink {
     /// nothing is lost. Agent ACP traffic arrives once per frame and normally has no broadcast
     /// subscriber, so the note is trace-level: at debug it would add a record per frame.
     fn on_notification(&self, notification: InboundNotification) {
-        if self.sender.send(notification.clone()).is_err() {
+        if self.sender.receiver_count() == 0 || self.sender.send(notification.clone()).is_err() {
             ora_trace!(
                 message = "plugin notification had no broadcast subscriber; delivered to generation taps only",
                 plugin_id = %notification.plugin_id,
@@ -127,7 +127,7 @@ impl PluginNotificationSink for BroadcastNotificationSink {
                 method = %notification.method,
             );
         }
-        self.taps.deliver(&notification);
+        self.taps.deliver(notification);
     }
 }
 

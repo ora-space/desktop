@@ -242,14 +242,21 @@ hint for clients to refetch.
 
 ## Flow control
 
-ACP stdout is newline-delimited JSON-RPC. The connection reader hands frames, unbounded and in
-order, to a central router; each registered Session owns a bounded 256-item FIFO for updates,
-permission requests and terminating responses. Connection loss and queue overflow travel on a
-separate control channel, so a terminal failure cannot hide behind a full FIFO. One Session's
-overflow stops only that Session.
+The plugin reader checks each ACP frame before shared queueing. Update reservations follow the
+frame through the session FIFO until the actor takes it. Each generation supports 128 concurrent
+registrations. At capacity, the least recently idle route with no pending work detaches. Its
+conversation stays in history and the next prompt attaches again. When all routes are busy, a
+new registration fails explicitly. Exceeding an update allowance seals only the borrowing route.
+The accepted prefix drains before the terminal control.
 
-- While `session/new` has not revealed its provider id, notifications are held in a shared buffer
-  of at most 256 entries; registration drains the matching ones and the rest are dropped when the
+Responses and permissions use separate reservations and preserve wire order. A full generation
+permission budget cancels the incoming request. Exceeding the session's own permission allowance
+also seals that route. A required reply that cannot enter the settlement queue ends the generation.
+Wire-byte budgets exclude decoded objects, allocator overhead and history.
+
+- While `session/new` has not revealed its provider ID, notifications are held for up to 128
+  unknown IDs, 1,024 items or 16 MiB per ID and 2,048 items or 24 MiB in total. Once confirmed,
+  registration drains the matching ones and the rest are dropped when the
   last concurrent setup ends. The `session/new` answer skips that buffer, so every frame carries
   the order it was read in: when the answer carries options, an options update read before it,
   whether still buffered or routed after registration, is dropped, because the answer already
@@ -279,7 +286,12 @@ cancelled turn and keeps the actor reusable.
 | Wait before a re-send | 2 s after the Agent answers the watchdog's cancel |
 | Connection retry backoff | 250 ms doubling to 30 s |
 | Restart circuit | Opens after more than 3 failures in 1 minute |
-| Session queue depth | 256 items |
+| Reserved updates per registration | 128 items and 256 KiB |
+| Shared update pool per generation | 49,152 items and 56 MiB |
+| Updates per session, including its reservation | 16,384 items and 32 MiB |
+| Responses per generation | 384 slots and 48 MiB |
+| Pending permissions | 256 items and 16 MiB per session, 2,048 items and 64 MiB per generation |
+| Required settlements, including the active write | 256 items and 32 MiB |
 | Structured prompt size | 16 MiB of serialized JSON |
 | Handoff transcript size | Unbounded |
 
