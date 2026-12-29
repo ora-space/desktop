@@ -280,13 +280,12 @@ export function SettingsDialog() {
                     }}
                   />
                 )}
-                {category === "plugins" && (
-                  <PluginsSettings
-                    onNavigationGuardChange={registerPluginConfigurationGuard}
-                    detailPluginId={pluginDetailId}
-                    onDetailClose={() => setPluginDetailId(null)}
-                  />
-                )}
+                <PluginsSettings
+                  active={category === "plugins"}
+                  onNavigationGuardChange={registerPluginConfigurationGuard}
+                  detailPluginId={pluginDetailId}
+                  onDetailClose={() => setPluginDetailId(null)}
+                />
                 {category === "proxy" && <ProxySettings />}
                 {category === "cloud" && <CloudConnectionSettings />}
                 {category === "privacy" && <PrivacySettings />}

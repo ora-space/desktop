@@ -219,6 +219,25 @@ impl MarketplaceSourceStore {
             .map_err(MarketplaceSourceStoreError::Validation)
     }
 
+    /// Cached listings must remain readable while another connection owns the writer lock.
+    /// Only sync and source management may establish a missing third-party binding.
+    pub(crate) fn cached_registry_source(
+        &self,
+        source: &MarketplaceSource,
+    ) -> Result<Option<RegistrySource>, MarketplaceSourceStoreError> {
+        let url = canonical_repository_url(&source.url);
+        let namespace = if url == canonical_repository_url(DEFAULT_MARKETPLACE_URL) {
+            PluginNamespace::official()
+        } else if let Some(bound) = self.namespaces.namespace_for(&url)? {
+            PluginNamespace::parse(&bound)?
+        } else {
+            return Ok(None);
+        };
+        checked_source(source, namespace, &self.sources_root)
+            .map(Some)
+            .map_err(MarketplaceSourceStoreError::Validation)
+    }
+
     /// Resolves the namespace of one source URL, binding it on first use.
     ///
     /// The default marketplace short-circuits to the reserved `official` namespace: it is the
@@ -862,6 +881,19 @@ mod tests {
             store.delete("https://github.com/missing/marketplace"),
             Err(MarketplaceSourceStoreError::NotFound(_))
         ));
+    }
+
+    /// Looking up an unbound source cannot create a binding as a side effect.
+    #[test]
+    fn cached_source_only_reads_existing_bindings() {
+        let temp = TempDir::new().unwrap();
+        let (_, store) = store_with_repository(&temp);
+        let source = third_party("https://github.com/acme/plugins");
+        assert!(store.cached_registry_source(&source).unwrap().is_none());
+        assert!(store.namespaces.list_bindings().unwrap().is_empty());
+        store.add(source.clone(), 2).unwrap();
+        let cached = store.cached_registry_source(&source).unwrap().unwrap();
+        assert_eq!(cached.namespace().as_str(), "plugins.136aca80");
     }
 
     /// Verifies the default marketplace keeps the reserved readable namespace while a third-party
