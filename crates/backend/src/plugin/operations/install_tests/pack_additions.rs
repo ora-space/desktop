@@ -114,3 +114,28 @@ async fn additions_skip_existing_members_and_preserve_versions() {
     assert!(member_installed(root, TRAILING_MEMBER, "1.0.0"));
     assert!(!offers_update(&plugins));
 }
+
+/// A journaled member lost on disk can be repaired but is never a new addition.
+#[tokio::test]
+async fn missing_journaled_member_is_repair_only() {
+    let _trace = trace_guard();
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let pool = test_pool(root);
+    let (plugins, host) = pack_test_plugins(root, &pool);
+    publish(root, &host, &member_table(VISIBLE_MEMBER));
+    install(&plugins).await;
+    assert!(member_installed(root, VISIBLE_MEMBER, "1.0.0"));
+    fs::rename(
+        root.join("plugins/installed/official").join(VISIBLE_MEMBER),
+        root.join("backup"),
+    )
+    .unwrap();
+    let (reopened, reopened_host) = pack_test_plugins(root, &pool);
+    publish(root, &reopened_host, &member_table(VISIBLE_MEMBER));
+    assert!(!member_installed(root, VISIBLE_MEMBER, "1.0.0"));
+    assert!(!offers_update(&reopened));
+    install(&reopened).await;
+    assert!(member_installed(root, VISIBLE_MEMBER, "1.0.0"));
+    assert!(!offers_update(&reopened));
+}

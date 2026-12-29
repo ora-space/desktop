@@ -196,6 +196,7 @@ export const pluginTranslations = {
     "settings.plugins.scanFailed": "扫描已安装插件失败。",
     "settings.plugins.marketLoadFailed": "无法加载插件市场。",
     "settings.plugins.marketLoading": "正在加载插件市场…",
+    "settings.plugins.retryPackList": "重试加载集合包",
     "settings.plugins.retryStatus": "重试",
     "settings.plugins.packLoadFailed": "无法加载已安装集合包。",
     "settings.plugins.syncMarketplace": "同步插件市场",
@@ -760,6 +761,7 @@ export const pluginTranslations = {
     "settings.plugins.marketLoadFailed":
       "Failed to load the plugin marketplace.",
     "settings.plugins.marketLoading": "Loading plugin marketplace…",
+    "settings.plugins.retryPackList": "Retry loading packs",
     "settings.plugins.retryStatus": "Retry",
     "settings.plugins.packLoadFailed": "Failed to load installed packs.",
     "settings.plugins.syncMarketplace": "Sync plugin marketplace",

@@ -269,7 +269,8 @@ function PluginsPane({
     const pack = packsById.get(plugin.id);
     if (!pack || pack.sourceUrl !== plugin.sourceUrl) return null;
     // Pack updates install only the additions admitted by the backend preflight.
-    if (plugin.updateStatus === "update_available") return "additions";
+    if (!available.isError && plugin.updateStatus === "update_available")
+      return "additions";
     // The registry includes Agent-specific members skipped by this host's preflight.
     // Only the reconciled journal can say whether an installed member is missing.
     if (
@@ -830,7 +831,19 @@ function PluginsPane({
           )}
 
           {!activeKind && packInstallations.isError && (
-            <p role="alert">{t("settings.plugins.packLoadFailed")}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="alert">{t("settings.plugins.packLoadFailed")}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={packInstallations.isFetching}
+                onClick={() =>
+                  void packInstallations.refetch({ cancelRefetch: false })
+                }
+              >
+                {t("settings.plugins.retryPackList")}
+              </Button>
+            </div>
           )}
           {!activeKind && (
             <InstalledPacksSection

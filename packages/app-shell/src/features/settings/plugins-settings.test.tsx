@@ -1160,9 +1160,33 @@ it.each(["{Enter}", " "])(
   },
 );
 
-it.each(["card", "detail"])(
-  "tops up a pack from its %s using install and clears the update after refresh",
-  async (surface) => {
+it("retries the journal without a marketplace card when its source is disabled", async () => {
+  const { state, handlers } = clientWithPack();
+  seedInstalledPack(state, []);
+  state.availablePlugins = [];
+  const list = vi
+    .fn(handlers.listPackInstallations!)
+    .mockRejectedValueOnce(new Error("journal unavailable"));
+  renderSettings(
+    createTestClient({ ...handlers, listPackInstallations: list }),
+  );
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: "重试加载集合包" }));
+  expect(
+    await screen.findByRole("heading", { name: "已安装集合包" }),
+  ).toBeVisible();
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["card", false],
+  ["detail", false],
+  ["card", true],
+  ["detail", true],
+] as const)(
+  "tops up a pack from its %s using install and clears the update after refresh (market failure: %s)",
+  async (surface, failRefresh) => {
     const user = userEvent.setup();
     const { state, handlers } = clientWithPack();
     seedInstalledPack(state, [
@@ -1185,6 +1209,8 @@ it.each(["card", "detail"])(
       createTestClient({
         ...handlers,
         listAvailablePlugins: async (request, options) => {
+          if (failRefresh && state.packInstallations[0].members.length > 1)
+            throw new Error("market unavailable");
           const response = await list(request, options);
           return {
             ...response,
