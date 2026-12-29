@@ -891,6 +891,34 @@ async fn parked_close_desktop_loads_latest_mcp_on_next_send() {
     }
 }
 
+/// Explicit stop also drops the binding before the next on-demand restore.
+#[tokio::test(start_paused = true)]
+async fn stopped_desktop_loads_unannounced_mcp_once() {
+    let fixture = Fixture::with_load_support(/*load_session_supported*/ true).await;
+    let (setup, desired, active) = crate::NoSessionMcp::tracked();
+    let channel = fixture
+        .supervisor
+        .open_session_channel("item-0", "item-0")
+        .unwrap();
+    fixture.add_session_with_setup(
+        "item-0",
+        crate::TitleAcquisition::disabled(),
+        channel,
+        setup.on_demand(),
+    );
+    fixture
+        .manager
+        .stop_session(ora_contracts::StopSessionRequest {
+            session_id: "item-0".into(),
+        })
+        .await
+        .unwrap();
+    desired.send_replace(2);
+    fixture.manager.notify_mcp_desired_changed();
+    local_history(&fixture).await;
+    assert_desktop_loads(fixture, desired, active, &[3], /*reply_deadline*/ None).await;
+}
+
 /// Each revision must load exactly once, including changes during the restore.
 async fn desktop_next_send(outcome: Close, revisions: &[u64]) {
     use std::time::Duration;
@@ -923,6 +951,21 @@ async fn desktop_next_send(outcome: Close, revisions: &[u64]) {
         "broadcast attached a parked Desktop session"
     );
     local_history(&fixture).await;
+    let reply_deadline =
+        matches!(outcome, Close::Reply).then_some(close_sent + Duration::from_secs(5));
+    assert_desktop_loads(fixture, desired, active, revisions, reply_deadline).await;
+}
+
+/// Observe the actual load sequence, then verify the prompt uses the last revision.
+async fn assert_desktop_loads(
+    mut fixture: Fixture,
+    desired: tokio::sync::watch::Sender<u64>,
+    active: tokio::sync::watch::Receiver<u64>,
+    revisions: &[u64],
+    reply_deadline: Option<tokio::time::Instant>,
+) {
+    use std::time::Duration;
+    let manager = fixture.manager.clone();
     assert_eq!(*active.borrow(), 0);
     assert!(fixture.frames.try_recv().is_err());
 
@@ -943,8 +986,8 @@ async fn desktop_next_send(outcome: Close, revisions: &[u64]) {
         assert_eq!(servers[0]["name"], "official/tracked");
         assert_eq!(servers[0]["command"], format!("server-{revision}"));
         if index == 0 {
-            if matches!(outcome, Close::Reply) {
-                assert!(close_sent.elapsed() < Duration::from_secs(5));
+            if let Some(deadline) = reply_deadline {
+                assert!(tokio::time::Instant::now() < deadline);
             }
             assert_eq!(*active.borrow(), 0);
         }
