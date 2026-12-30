@@ -486,10 +486,26 @@ export class TauriPlatformAdapter implements PlatformAdapter {
       overflow: boolean;
       read: (index: number) => Promise<ArrayBuffer>;
     }) => void,
+    onHover?: (point: { x: number; y: number } | null) => void,
   ): () => void {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
       return () => undefined;
     let active = true;
+    const point = ({ x, y }: { x: number; y: number }) => ({
+      x: x / window.devicePixelRatio,
+      y: y / window.devicePixelRatio,
+    });
+    // Hover supplies coordinates only. File reads still require a native one-use grant.
+    const removeHover =
+      onHover &&
+      getCurrentWindow().onDragDropEvent(({ payload }) => {
+        if (!active) return;
+        onHover(
+          payload.type === "enter" || payload.type === "over"
+            ? point(payload.position)
+            : null,
+        );
+      });
     const remove = listen<{
       id: number;
       x: number;
@@ -498,10 +514,9 @@ export class TauriPlatformAdapter implements PlatformAdapter {
       overflow: boolean;
     }>("chat-file-drop", ({ payload }) => {
       if (!active) return;
-      const { id, x, y, names, overflow } = payload;
+      const { id, names, overflow } = payload;
       listener({
-        x: x / window.devicePixelRatio,
-        y: y / window.devicePixelRatio,
+        ...point(payload),
         names,
         overflow,
         read: (index) => invoke<ArrayBuffer>("read_chat_drop", { id, index }),
@@ -510,6 +525,7 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     return () => {
       active = false;
       void remove.then((stop) => stop());
+      void removeHover?.then((stop) => stop());
     };
   }
 

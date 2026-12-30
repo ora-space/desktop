@@ -4,7 +4,7 @@ import type {
   PointerEvent,
   ReactNode,
 } from "react";
-import { useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import {
   IconInfoCircle,
   IconLoader2,
@@ -81,6 +81,28 @@ export function ComposerActionMenu({
 }: ComposerActionMenuProps) {
   const { t } = useTranslation();
   const pluginSourceName = usePluginSourceName();
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const composer = menu?.parentElement;
+    if (!menu || !composer || filesPalette) return;
+    // Expanded attachments move the anchor upwards even when the viewport stays fixed.
+    const fit = () => {
+      const bottom = menu.getBoundingClientRect().bottom;
+      if (bottom > 0)
+        menu.style.maxHeight = `clamp(8rem, calc(${bottom}px - 4rem), 420px)`;
+    };
+    fit();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+    observer?.observe(composer);
+    window.addEventListener("resize", fit);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", fit);
+      menu.style.removeProperty("max-height");
+    };
+  }, [filesPalette]);
   const allVisibleActions = useMemo(
     () => visibleComposerActions(actions, expandedGroups),
     [actions, expandedGroups],
@@ -165,11 +187,7 @@ export function ComposerActionMenu({
       role="listbox"
       aria-label={t("chat.actionMenu.label")}
       aria-busy={status === "loading"}
-      className={
-        filesPalette
-          ? undefined
-          : "flex max-h-[min(368px,calc(48vh-3rem))] flex-col"
-      }
+      className={filesPalette ? undefined : "flex min-h-0 flex-col"}
     >
       {notice !== undefined && (
         <p
@@ -191,7 +209,7 @@ export function ComposerActionMenu({
         className={
           filesPalette
             ? "max-h-[min(220px,36vh)] overflow-y-auto overscroll-contain scroll-py-1"
-            : "min-h-0 max-h-[min(320px,48vh)] overflow-y-auto overscroll-contain scroll-py-6"
+            : "min-h-0 max-h-[min(320px,48vh)] overflow-y-auto overscroll-contain scroll-py-6 [scrollbar-width:thin]"
         }
       >
         {showStatus && statusMessage !== undefined && (
@@ -280,15 +298,34 @@ export function ComposerActionMenu({
 
   return (
     <div
+      ref={menuRef}
+      onMouseDown={(event) => {
+        if (search && !(event.target instanceof HTMLInputElement))
+          event.preventDefault();
+      }}
+      onBlur={(event) => {
+        if (
+          event.relatedTarget &&
+          !event.currentTarget.contains(event.relatedTarget)
+        )
+          search?.onDismiss();
+      }}
+      onKeyDown={(event) => {
+        if (
+          event.key === "Escape" &&
+          !(event.target instanceof HTMLInputElement)
+        )
+          search?.onKeyDown(event.nativeEvent);
+      }}
       className={
         filesPalette
           ? "absolute bottom-[calc(100%+6px)] left-2 z-40 w-[min(280px,calc(100vw-32px))] overflow-hidden rounded-lg border border-border/80 bg-popover p-1 text-popover-foreground shadow-[0_8px_24px_rgba(0,0,0,0.12),0_1px_4px_rgba(0,0,0,0.06)] ring-1 ring-foreground/5 dark:shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
-          : "absolute bottom-[calc(100%+8px)] left-2 z-40 w-[min(324px,calc(100vw-32px))] overflow-hidden rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-[0_12px_32px_rgba(0,0,0,0.16),0_2px_8px_rgba(0,0,0,0.08)] ring-1 ring-foreground/5 dark:shadow-[0_16px_40px_rgba(0,0,0,0.45)]"
+          : "absolute bottom-[calc(100%+8px)] left-2 z-40 flex max-h-[min(420px,44vh)] w-[min(324px,calc(100vw-32px))] flex-col overflow-hidden rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-[0_8px_24px_rgba(0,0,0,0.12),0_1px_4px_rgba(0,0,0,0.06)] dark:shadow-[0_16px_40px_rgba(0,0,0,0.45)]"
       }
     >
       {listbox}
       {picker && !pickerMatched && (
-        <div className="mt-1">
+        <div className="mt-1 shrink-0">
           <button
             type="button"
             onMouseDown={(event) => event.preventDefault()}
@@ -302,7 +339,7 @@ export function ComposerActionMenu({
         </div>
       )}
       {search && (
-        <label className="mt-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground focus-within:bg-muted/50 focus-within:text-foreground">
+        <label className="mt-1 flex shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground focus-within:bg-muted/50 focus-within:text-foreground">
           <IconSearch aria-hidden="true" className="size-4 shrink-0" />
           <input
             type="search"
@@ -326,9 +363,6 @@ export function ComposerActionMenu({
               event.preventDefault();
               event.stopPropagation();
               search.onPasteFiles([...event.clipboardData.files]);
-            }}
-            onBlur={(event) => {
-              if (event.relatedTarget) search.onDismiss();
             }}
             onChange={(event) => search.onChange(event.currentTarget.value)}
             onKeyDown={(event) => search.onKeyDown(event.nativeEvent)}

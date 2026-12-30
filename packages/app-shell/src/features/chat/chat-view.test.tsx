@@ -1128,6 +1128,12 @@ describe("Composer", () => {
       key: "Enter",
       isComposing: true,
     });
+    const composing = screen.getByRole("combobox", { name: "搜索快捷操作" });
+    fireEvent.keyDown(composing, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(composing, { key: "Escape", isComposing: true });
+    expect(composing).toHaveFocus();
+    await user.click(screen.getByText("Skills"));
+    expect(composing).toHaveFocus();
     expect(screen.queryByText("Agent 命令")).not.toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: "code-review" }));
 
@@ -1555,6 +1561,7 @@ describe("Composer", () => {
       await user.keyboard("{Enter}");
       expect(opened).toHaveBeenCalledTimes(1);
       expect(screen.queryByRole("listbox")).toBeNull();
+      expect(editor).toHaveFocus();
       expect(composerText(editor)).toBe(trigger === "plus" ? "" : "/");
       await user.upload(input, new File(["memo"], "memo.txt"));
       await screen.findByText("1: memo");
@@ -1585,7 +1592,10 @@ describe("Composer", () => {
     input.addEventListener("click", opened);
     await user.keyboard("{Enter}");
     expect(opened).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "添加附件" }));
+    await user.tab({ shift: true });
+    expect(screen.getByRole("button", { name: "添加附件" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(editor).toHaveFocus();
     expect(opened).toHaveBeenCalledTimes(1);
     expect(onSend).not.toHaveBeenCalled();
     expect(composerText(editor)).toBe("kept");
@@ -1631,6 +1641,82 @@ describe("Composer", () => {
     },
   );
 
+  it("keeps a typed command when its name also matches the attachment description", async () => {
+    const user = userEvent.setup();
+    const view = renderWithI18n(
+      <Composer
+        allowDocuments
+        isResponding={false}
+        onSend={vi.fn()}
+        availableCommands={[{ name: "pdf", description: "Review" }]}
+      />,
+    );
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "/pdf");
+    await user.click(screen.getByRole("option", { name: "添加附件" }));
+    await user.upload(
+      view.container.querySelector<HTMLInputElement>('input[type="file"]')!,
+      new File(["body"], "notes.txt"),
+    );
+    await screen.findByText("1: body");
+    expect(composerText(editor)).toBe("/pdf");
+  });
+
+  it("fits the whole menu above a raised composer on resize", async () => {
+    const user = userEvent.setup();
+    renderWithI18n(
+      <Composer allowDocuments isResponding={false} onSend={vi.fn()} />,
+    );
+    await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+    const menu = screen.getByRole("listbox").parentElement!;
+    vi.spyOn(menu, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 320, 249),
+    );
+    fireEvent(window, new Event("resize"));
+    expect(menu.style.maxHeight).toContain("249px");
+    expect(menu).toContainElement(
+      screen.getByRole("combobox", { name: "搜索快捷操作" }),
+    );
+    expect(menu).toContainElement(
+      screen.getByRole("option", { name: "添加附件" }),
+    );
+  });
+
+  it("returns focus when toggling plus and escaping from the pinned action", async () => {
+    const user = userEvent.setup();
+    renderWithI18n(
+      <Composer allowDocuments isResponding={false} onSend={vi.fn()} />,
+    );
+    const editor = screen.getByRole("textbox");
+    const plus = screen.getByRole("button", { name: "打开快捷操作" });
+    await user.click(plus);
+    await user.click(plus);
+    expect(editor).toHaveFocus();
+    await user.click(plus);
+    await user.keyboard("nohits");
+    await user.tab({ shift: true });
+    await user.keyboard("{Escape}");
+    expect(editor).toHaveFocus();
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("keeps a document pasted into the next draft during an agent response", async () => {
+    const user = userEvent.setup();
+    const send = vi.fn();
+    renderWithI18n(<Composer allowDocuments isResponding onSend={send} />);
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "next");
+    fireEvent.paste(editor, {
+      clipboardData: {
+        files: [new File(["body"], "next.txt")],
+        getData: () => "",
+      },
+    });
+    await screen.findByText("1: body");
+    expect(composerText(editor)).toBe("next");
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("preserves a cancelled slash query and ignores a picker result after switching conversations", async () => {
     const user = userEvent.setup();
     const view = renderWithI18n(
@@ -1665,7 +1751,9 @@ describe("Composer", () => {
       NonNullable<PlatformAdapter["subscribeChatDrop"]>
     >[0];
     let deliver!: Listener;
-    platform.subscribeChatDrop = (listener) => {
+    let hover!: (point: { x: number; y: number } | null) => void;
+    platform.subscribeChatDrop = (listener, onHover) => {
+      hover = onHover!;
       deliver = listener;
       return unsubscribe;
     };
@@ -1709,8 +1797,18 @@ describe("Composer", () => {
       expect(hit).toHaveBeenCalledWith(10, 20);
       expect(read).not.toHaveBeenCalled();
       await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+      const composer = view.container.querySelector('[data-slot="composer"]');
+      act(() => hover(drop));
+      expect(composer).not.toHaveAttribute("data-drag-over");
       hit.mockReturnValue(screen.getByRole("textbox"));
+      act(() => hover(drop));
+      expect(composer).toHaveAttribute("data-drag-over");
+      expect(read).not.toHaveBeenCalled();
+      act(() => hover(null));
+      expect(composer).not.toHaveAttribute("data-drag-over");
+      act(() => hover(drop));
       act(() => deliver(drop));
+      expect(composer).not.toHaveAttribute("data-drag-over");
       await screen.findByText("1: native text");
       expect(read.mock.calls).toEqual([[0], [1]]);
       expect(screen.queryByRole("listbox")).toBeNull();

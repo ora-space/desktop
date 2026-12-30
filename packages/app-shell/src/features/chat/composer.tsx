@@ -896,15 +896,14 @@ export function Composer({
         applyPlugin(action.plugin);
         return;
       case "actions":
-        // Only consume a matching slash trigger after the user actually chooses files.
+        // Only a bare slash is a trigger. A typed command belongs to the draft.
         pickerTrigger.current = {
           key: conversationKey,
-          query:
-            !plusMenuOpen && filteredActions.includes(action)
-              ? slashQuery
-              : null,
+          query: !plusMenuOpen && slashQuery === "" ? "" : null,
         };
         closeActionMenu();
+        if (plusMenuOpen)
+          editorRef.current?.focus({ at: "keep", preventScroll: true });
         fileInputRef.current?.click();
     }
   };
@@ -946,6 +945,22 @@ export function Composer({
   };
 
   const platform = useOptionalPlatform();
+  const [dragOver, setDragOver] = useState(false);
+  const acceptsDrop = (point: { x: number; y: number } | null) =>
+    Boolean(
+      point &&
+      !disabled &&
+      !isResponding &&
+      allowDocuments &&
+      composerRef.current?.contains(
+        document.elementFromPoint(point.x, point.y),
+      ),
+    );
+  const handleNativeHover = useEffectEvent(
+    (point: { x: number; y: number } | null) => {
+      setDragOver(acceptsDrop(point));
+    },
+  );
   const handleNativeDrop = useEffectEvent(
     async (drop: {
       x: number;
@@ -954,15 +969,8 @@ export function Composer({
       overflow: boolean;
       read: (index: number) => Promise<ArrayBuffer>;
     }) => {
-      if (
-        disabled ||
-        isResponding ||
-        !allowDocuments ||
-        !composerRef.current?.contains(
-          document.elementFromPoint(drop.x, drop.y),
-        )
-      )
-        return;
+      setDragOver(false);
+      if (!acceptsDrop(drop)) return;
       closeActionMenu();
       const key = conversationKey;
       if (imagesBusy.current) {
@@ -1014,11 +1022,12 @@ export function Composer({
     if (allowDocuments)
       return platform?.subscribeChatDrop?.(
         (drop) => void handleNativeDrop(drop),
+        (point) => handleNativeHover(point),
       );
   }, [allowDocuments, platform]);
 
   async function pickFiles(files: File[]) {
-    if (!files.length || disabled || isResponding) return;
+    if (!files.length || disabled) return;
     if (showActionMenu) closeActionMenu();
     if (imagesBusy.current) {
       setAttachmentError(t("chat.documents.busy"));
@@ -1269,7 +1278,10 @@ export function Composer({
           void pickFiles([...event.dataTransfer.files]);
       }}
       data-slot="composer"
-      className="relative flex flex-col rounded-xl border border-border bg-card shadow-[0_1px_3px_rgba(0,0,0,0.06),0_8px_24px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-[0_2px_4px_rgba(0,0,0,0.06),0_10px_28px_rgba(0,0,0,0.06)] focus-within:border-foreground/30 focus-within:shadow-[0_2px_4px_rgba(0,0,0,0.07),0_12px_32px_rgba(0,0,0,0.07)] focus-within:ring-2 focus-within:ring-ring/25 dark:shadow-[0_1px_3px_rgba(0,0,0,0.28),0_10px_28px_rgba(0,0,0,0.18)]"
+      data-drag-over={
+        (dragOver && allowDocuments && !disabled && !isResponding) || undefined
+      }
+      className="data-[drag-over]:ring-2 data-[drag-over]:ring-primary/50 data-[drag-over]:border-primary/60 data-[drag-over]:bg-accent/40 relative flex flex-col rounded-xl border border-border bg-card shadow-[0_1px_3px_rgba(0,0,0,0.06),0_8px_24px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-[0_2px_4px_rgba(0,0,0,0.06),0_10px_28px_rgba(0,0,0,0.06)] focus-within:border-foreground/30 focus-within:shadow-[0_2px_4px_rgba(0,0,0,0.07),0_12px_32px_rgba(0,0,0,0.07)] focus-within:ring-2 focus-within:ring-ring/25 dark:shadow-[0_1px_3px_rgba(0,0,0,0.28),0_10px_28px_rgba(0,0,0,0.18)]"
     >
       {banner !== undefined && (
         <div data-slot="composer-banner" className="shrink-0">
@@ -1509,7 +1521,12 @@ export function Composer({
                 showActionMenu && plusMenuOpen ? actionMenuId : undefined
               }
               onClick={() => {
-                setPlusQuery(plusMenuOpen ? null : "");
+                if (plusMenuOpen) {
+                  closeActionMenu();
+                  editorRef.current?.focus({ at: "keep", preventScroll: true });
+                  return;
+                }
+                setPlusQuery("");
                 setMenuDismissed(false);
                 setExpandedGroups(new Set());
                 setSelectedActionIndex(0);

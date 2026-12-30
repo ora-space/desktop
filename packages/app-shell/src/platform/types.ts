@@ -438,6 +438,7 @@ export interface PlatformAdapter {
       overflow: boolean;
       read: (index: number) => Promise<ArrayBuffer>;
     }) => void,
+    onHover?: (point: { x: number; y: number } | null) => void,
   ): () => void;
   /**
    * Host OS file drops (Explorer → WebView2) never fill HTML5 `dataTransfer.files`.
