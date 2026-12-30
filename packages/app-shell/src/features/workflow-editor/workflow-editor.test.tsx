@@ -5034,6 +5034,40 @@ describe("WorkflowEditor", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
   });
 
+  it("reports the invalid edge when confirming an import instead of a transport error", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    await screen.findByLabelText("工作流画布");
+    const workflowCount = state.workflows.length;
+    const imported = createMockWorkflow("zh-CN");
+    const invalidEdge = imported.edges[2]!;
+    delete (invalidEdge as Partial<typeof invalidEdge>).id;
+
+    fireEvent.click(screen.getByRole("button", { name: "新建或导入工作流" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "导入工作流…" }),
+    );
+    const pickDialog = await screen.findByRole("dialog");
+    await user.upload(
+      within(pickDialog).getByLabelText("拖入文件，或点击选择"),
+      new File([JSON.stringify(imported)], "missing-edge-id.json", {
+        type: "application/json",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("确认导入");
+    await user.click(
+      within(dialog).getByRole("button", { name: /^(仍然)?导入$/ }),
+    );
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      `工作流定义无效：edge[2] ("${invalidEdge.source}" → "${invalidEdge.target}") is missing id`,
+    );
+    expect(dialog).not.toHaveTextContent("Ora 返回了无法识别的响应。");
+    expect(state.workflows).toHaveLength(workflowCount);
+  });
+
   it("previews imported plugin dependencies before creating and publishing", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
