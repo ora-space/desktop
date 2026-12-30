@@ -27,6 +27,7 @@ const CANDIDATE_OUTPUT_RECT = {
   height: 10,
 };
 const CONDITION_NODE_ID = "condition";
+const RECONNECT_NODE_ID = "reconnect-target";
 const CONDITION_CASE_RECT = { left: 640, top: 60, width: 10, height: 10 };
 const CONDITION_ELSE_RECT = { left: 640, top: 260, width: 10, height: 10 };
 const ELSE_POINT = { clientX: 420, clientY: 250 };
@@ -189,6 +190,7 @@ function windowedMouseEvent(
 function renderCanvas(
   onConnect: (connection: Connection) => void,
   graph: { nodes?: typeof nodes; edges?: Edge[] } = {},
+  onReconnect: WorkflowCanvasProps["onReconnect"] = vi.fn(),
 ) {
   const props = {
     capabilities: createMockWorkflowCapabilities("en-US"),
@@ -205,7 +207,7 @@ function renderCanvas(
     onUpdateAnnotation: vi.fn(),
     onOrganize: vi.fn(),
     onConnect,
-    onReconnect: vi.fn(),
+    onReconnect,
     onBeforeDelete: vi.fn(),
     onDelete: vi.fn(),
     onNodeDragStart: vi.fn(),
@@ -435,6 +437,97 @@ describe("WorkflowCanvas whole-card connections", () => {
       document.dispatchEvent(windowedMouseEvent("mouseup", inputPoint));
     });
     expect(onConnect).not.toHaveBeenCalled();
+  });
+});
+
+describe("WorkflowCanvas whole-card reconnection", () => {
+  it("commits a real edge-anchor drag released on another card's body", async () => {
+    const onConnect = vi.fn();
+    const onReconnect = vi.fn();
+    const reconnectNodes: typeof nodes = [
+      ...nodes,
+      {
+        ...nodes[1],
+        id: RECONNECT_NODE_ID,
+        position: { x: 800, y: 0 },
+        data: {
+          kind: "agent",
+          title: "Reconnect target",
+          description: "",
+        },
+      },
+    ];
+    const existingEdge: Edge = {
+      id: "existing",
+      source: ORIGIN_NODE_ID,
+      target: CANDIDATE_NODE_ID,
+      sourceHandle: null,
+      targetHandle: null,
+    };
+    const { container } = renderCanvas(
+      onConnect,
+      { nodes: reconnectNodes, edges: [existingEdge] },
+      onReconnect,
+    );
+    const flow = container.querySelector<HTMLElement>(".react-flow");
+    expect(flow).not.toBeNull();
+    vi.spyOn(flow as HTMLElement, "getBoundingClientRect").mockReturnValue(
+      clientRect({ left: 0, top: 0, width: 800, height: 600 }),
+    );
+    const reconnectCard = container.querySelector<HTMLElement>(
+      `[data-workflow-node-id="${RECONNECT_NODE_ID}"]`,
+    );
+    const reconnectTitle = reconnectCard?.querySelector<HTMLElement>("h4");
+    const reconnectInput = container.querySelector<HTMLElement>(
+      `[data-workflow-input="${RECONNECT_NODE_ID}"]`,
+    );
+    const edgeTarget = container.querySelector<SVGElement>(
+      ".react-flow__edgeupdater-target",
+    );
+    expect(reconnectTitle).not.toBeNull();
+    expect(reconnectInput).not.toBeNull();
+    expect(edgeTarget).not.toBeNull();
+    vi.spyOn(
+      reconnectInput as HTMLElement,
+      "getBoundingClientRect",
+    ).mockReturnValue(
+      clientRect({ left: 640, top: 48, width: 10, height: 10 }),
+    );
+    document.elementFromPoint = () => reconnectTitle as HTMLElement;
+
+    fireEvent.mouseDown(edgeTarget as SVGElement, {
+      button: 0,
+      clientX: 320,
+      clientY: 53,
+    });
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mousemove"));
+    });
+    fireEvent.pointerMove(reconnectTitle as HTMLElement, {
+      pointerId: 1,
+      ...TITLE_POINT,
+    });
+
+    await waitFor(() => {
+      expect(reconnectInput).toHaveClass("workflow-port-candidate");
+    });
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mouseup"));
+    });
+
+    expect(onConnect).not.toHaveBeenCalled();
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(onReconnect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: existingEdge.id,
+      }),
+      {
+        source: ORIGIN_NODE_ID,
+        target: RECONNECT_NODE_ID,
+        sourceHandle: null,
+        targetHandle: null,
+      },
+    );
   });
 });
 

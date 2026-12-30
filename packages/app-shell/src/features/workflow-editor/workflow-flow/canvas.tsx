@@ -329,6 +329,14 @@ function WorkflowCanvasInner({
   }, []);
   const [connectionDraft, setConnectionDraft] =
     useState<ConnectionDraft | null>(null);
+  const connectionDraftRef = useRef<ConnectionDraft | null>(null);
+  const updateConnectionDraft = useCallback(
+    (draft: ConnectionDraft | null): void => {
+      connectionDraftRef.current = draft;
+      setConnectionDraft(draft);
+    },
+    [],
+  );
   const connectionCandidateFrameRef = useRef<number | null>(null);
   const connectionCandidatePointRef = useRef<XYPosition | null>(null);
   const connectionCandidateNodeIdRef = useRef<string | null>(null);
@@ -714,38 +722,41 @@ function WorkflowCanvasInner({
       connectionCandidateFrameRef.current = null;
     }
     connectionCandidatePointRef.current = null;
-    setConnectionDraft(null);
+    updateConnectionDraft(null);
     reconnectingEdgeIdRef.current = null;
     commitConnectionCandidate(null);
-  }, [commitConnectionCandidate]);
+  }, [commitConnectionCandidate, updateConnectionDraft]);
 
   /** Records either drag direction so nearby cards can provide a forgiving endpoint. */
-  const startConnection = useCallback((params: OnConnectStartParams): void => {
-    // React Flow also emits the generic connection lifecycle while reconnecting.
-    // The reconnect draft must remain authoritative or a moved endpoint becomes
-    // an accidental new edge.
-    if (reconnectingEdgeIdRef.current !== null || params.nodeId === null) {
-      return;
-    }
-    if (params.handleType !== "source" && params.handleType !== "target") {
-      return;
-    }
-    setConnectionDraft(
-      params.handleType === "source"
-        ? {
-            kind: "new",
-            endpoint: "source",
-            source: params.nodeId,
-            sourceHandle: params.handleId,
-          }
-        : {
-            kind: "new",
-            endpoint: "target",
-            target: params.nodeId,
-            targetHandle: params.handleId,
-          },
-    );
-  }, []);
+  const startConnection = useCallback(
+    (params: OnConnectStartParams): void => {
+      // React Flow also emits the generic connection lifecycle while reconnecting.
+      // The reconnect draft must remain authoritative or a moved endpoint becomes
+      // an accidental new edge.
+      if (reconnectingEdgeIdRef.current !== null || params.nodeId === null) {
+        return;
+      }
+      if (params.handleType !== "source" && params.handleType !== "target") {
+        return;
+      }
+      updateConnectionDraft(
+        params.handleType === "source"
+          ? {
+              kind: "new",
+              endpoint: "source",
+              source: params.nodeId,
+              sourceHandle: params.handleId,
+            }
+          : {
+              kind: "new",
+              endpoint: "target",
+              target: params.nodeId,
+              targetHandle: params.handleId,
+            },
+      );
+    },
+    [updateConnectionDraft],
+  );
 
   /** Reopens a collapsed inspector for a workflow card click; drag-collapse keeps
    * the node selected, so a same-node click is a no-op for React Flow selection. */
@@ -887,9 +898,9 @@ function WorkflowCanvasInner({
   const handleReconnectStart = useCallback(
     (_event: unknown, edge: Edge, handleType: HandleType): void => {
       reconnectingEdgeIdRef.current = edge.id;
-      setConnectionDraft(reconnectDraft(edge, handleType));
+      updateConnectionDraft(reconnectDraft(edge, handleType));
     },
-    [],
+    [updateConnectionDraft],
   );
 
   /** Forwards React Flow's generic connect-start lifecycle to the draft tracker. */
@@ -1011,7 +1022,9 @@ function WorkflowCanvasInner({
       _handleType: HandleType,
       connectionState: FinalConnectionState,
     ): void => {
-      const draft = connectionDraft;
+      // React Flow captures this callback on mousedown, before the reconnect
+      // draft reaches React state. Read the ref so a whole-card release sees it.
+      const draft = connectionDraftRef.current;
       const point = connectionEndClientPoint(event);
       if (connectionState.isValid !== true && draft?.kind === "reconnect") {
         const candidate =
@@ -1029,7 +1042,7 @@ function WorkflowCanvasInner({
       }
       finishConnectionGesture();
     },
-    [connectionDraft, isValidConnection, onReconnect, finishConnectionGesture],
+    [isValidConnection, onReconnect, finishConnectionGesture],
   );
 
   /** Adds a clicked catalog item to the center of the currently visible canvas. */
