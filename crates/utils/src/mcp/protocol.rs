@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 use url::Url;
 
-/// Default hard timeout for one probe. Must stay well below a typical 30s session-setup budget.
-pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Hard timeout for one attempt, including handshake and teardown.
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Maximum stderr bytes retained from a stdio probe child process.
 pub const MAX_STDERR_BYTES: usize = 8 * 1024;
@@ -280,11 +280,10 @@ mod tests {
         assert!(initialized_notification().get("id").is_none());
     }
 
-    /// The hard timeout must stay far below a session-setup budget, so a probe can never pose as
-    /// setup and block the path that owns the 30s window.
+    /// Two attempts must fit the Desktop health budget.
     #[test]
-    fn default_probe_timeout_stays_well_below_a_session_setup_budget() {
+    fn default_probe_attempt_uses_half_the_health_budget() {
         let budget = std::time::Duration::from_secs(30);
-        assert!(super::DEFAULT_PROBE_TIMEOUT < budget / 3);
+        assert_eq!(super::DEFAULT_PROBE_TIMEOUT * 2, budget);
     }
 }

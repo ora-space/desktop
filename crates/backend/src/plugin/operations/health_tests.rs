@@ -224,7 +224,8 @@ async fn import_mcp(plugins: &Plugins, root: &Path, identifier: &str, config: &s
 
 /// Polls the card health view until the named plugin leaves `Unknown(not_probed)`.
 async fn wait_for_card_health(plugins: &Plugins, plugin_id: &str) -> ListMcpHealthResponse {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline =
+        Instant::now() + ora_utils::mcp::DEFAULT_PROBE_TIMEOUT * 2 + Duration::from_secs(5);
     loop {
         let listed = plugins
             .list_mcp_health(ListMcpHealthRequest { cwd: None })
@@ -1059,9 +1060,11 @@ fn fake_mcp_stdio_server() {
                     .expect("report fixture PID");
                 gate.set_read_timeout(Some(Duration::from_secs(20)))
                     .expect("bound fixture hold");
-                let _ = gate.read(&mut [0]);
-                let _ = gate.write_all(b"fixture hold ended");
-                return;
+                let mut command = [0];
+                if gate.read_exact(&mut command).is_err() || command != [1] {
+                    let _ = gate.write_all(b"fixture hold ended");
+                    return;
+                }
             }
             let _ = writeln!(
                 out,
@@ -1131,7 +1134,7 @@ fn healthy_stdio_mcp_imports_as_healthy() {
 async fn import_held_stdio_probe(
     plugins: &Plugins,
     root: &Path,
-) -> (String, tokio::net::TcpStream, u32) {
+) -> (String, tokio::net::TcpStream, u32, tokio::net::TcpListener) {
     use tokio::io::AsyncReadExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1179,7 +1182,7 @@ async fn import_held_stdio_probe(
             reason: McpHealthUnknownReason::NotProbed
         }
     );
-    (plugin_id, gate, pid)
+    (plugin_id, gate, pid, listener)
 }
 
 /// Closing the runtime during a real card probe must stop its child even if the plugin host survives.
@@ -1194,7 +1197,8 @@ fn runtime_shutdown_closes_inflight_stdio_probe() {
             .enable_all()
             .build()
             .expect("test runtime");
-        let (_, gate, pid) = runtime.block_on(import_held_stdio_probe(&plugins, temporary.path()));
+        let (_, gate, pid, _listener) =
+            runtime.block_on(import_held_stdio_probe(&plugins, temporary.path()));
         let mut gate = gate.into_std().expect("retain fixture gate");
 
         // Drop the whole runtime while the child is still holding initialize. In particular,
@@ -1218,6 +1222,47 @@ fn runtime_shutdown_closes_inflight_stdio_probe() {
     });
 }
 
+/// A recovered second process must be the only health published for a cold start.
+#[test]
+fn cold_stdio_probe_recovers_without_publishing_a_transient_failure() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    ora_logging::with_trace_logging(|| {
+        let temporary = TempDir::new().expect("temp directory");
+        let pool = test_pool(temporary.path());
+        let (plugins, _hub) = test_plugins(temporary.path(), &pool);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let (plugin_id, _gate, _, listener) =
+                    import_held_stdio_probe(&plugins, temporary.path()).await;
+                tokio::time::timeout(
+                    ora_utils::mcp::DEFAULT_PROBE_TIMEOUT + Duration::from_secs(5),
+                    async {
+                        let (mut retry, _) = listener.accept().await.expect("second connection");
+                        retry.read_u32_le().await.expect("retry PID");
+                        let pending = plugins
+                            .list_mcp_health(ListMcpHealthRequest { cwd: None })
+                            .expect("in-flight health");
+                        assert_eq!(
+                            pending.entries[0].status,
+                            McpHealthStatus::Unknown {
+                                reason: McpHealthUnknownReason::NotProbed,
+                            }
+                        );
+                        retry.write_u8(1).await.expect("allow handshake");
+                        let listed = wait_for_card_health(&plugins, &plugin_id).await;
+                        assert_eq!(listed.entries[0].status, McpHealthStatus::Healthy);
+                    },
+                )
+                .await
+                .expect("recovery deadline");
+            });
+    });
+}
+
 /// A controlled handshake timeout reports the actual phase and exits its blocked child.
 #[test]
 fn held_stdio_probe_timeout_reports_phase_and_reclaims_child() {
@@ -1233,9 +1278,19 @@ fn held_stdio_probe_timeout_reports_phase_and_reclaims_child() {
             .build()
             .expect("test runtime")
             .block_on(async {
-                let (plugin_id, mut gate, pid) =
+                let (plugin_id, mut gate, pid, listener) =
                     import_held_stdio_probe(&plugins, temporary.path()).await;
+                let (mut retry, _) = tokio::time::timeout(
+                    ora_utils::mcp::DEFAULT_PROBE_TIMEOUT + Duration::from_secs(5),
+                    listener.accept(),
+                ).await.expect("retry deadline").expect("retry connection");
+                let retry_pid = tokio::time::timeout(Duration::from_secs(3), retry.read_u32_le())
+                    .await.expect("retry PID deadline").expect("retry PID");
+                assert_ne!(pid, retry_pid);
                 let listed = wait_for_card_health(&plugins, &plugin_id).await;
+                assert!(matches!(tokio::time::timeout(Duration::from_secs(3), retry.read_u8()).await,
+                    Ok(Err(error)) if matches!(error.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset)));
+                assert_eq!(recorder.events().iter().filter(|e| e.fields.contains("retrying once")).count(), 1);
                 assert_eq!(
                     listed.entries[0].status,
                     McpHealthStatus::Unhealthy {

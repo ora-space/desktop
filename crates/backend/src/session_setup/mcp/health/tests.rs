@@ -429,15 +429,15 @@ fn concurrent_triggers_share_one_probe() {
                 error_code: McpHealthErrorCode::McpProbeTimeout
             }
         );
-        // One connection means one probe; two triggers that did not share would open two. The
+        // One flight opens two connections. Independent flights would open four. The
         // count settles on the server's polling thread, so wait for it, then leave a wrongly
-        // opened second connection time to be counted before asserting the exact total.
-        wait_accepted(&server, 1).await;
+        // opened third connection time to be counted before asserting the exact total.
+        wait_accepted(&server, 2).await;
         tokio::time::sleep(Duration::from_millis(25)).await;
-        assert_eq!(server.accepts(), 1);
+        assert_eq!(server.accepts(), 2);
         // Sharing also means the two triggers overlap instead of running back to back.
         assert!(
-            started.elapsed() < TEST_PROBE_TIMEOUT * 2,
+            started.elapsed() < TEST_PROBE_TIMEOUT * 4,
             "probes did not overlap: {:?}",
             started.elapsed()
         );
@@ -473,8 +473,8 @@ fn cancelled_trigger_still_settles_on_live_runtime() {
                 error_code: McpHealthErrorCode::McpProbeTimeout
             }
         );
-        wait_accepted(&server, 1).await;
-        assert_eq!(server.accepts(), 1);
+        wait_accepted(&server, 2).await;
+        assert_eq!(server.accepts(), 2);
     });
 }
 
@@ -621,7 +621,7 @@ fn session_observation_reuses_a_matching_identity() {
             .expect("seed probe");
         // The seed connection settles on the server's polling thread, which a loaded runner can
         // schedule long after the probe itself timed out, so wait for it to be counted.
-        wait_accepted(&server, 1).await;
+        wait_accepted(&server, 2).await;
 
         // The Session set contains the same eligible member, whose identity already matched, so the
         // backfill presents the existing result and opens no new connection.
@@ -633,7 +633,7 @@ fn session_observation_reuses_a_matching_identity() {
             fixture.package_root.clone(),
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(server.accepts(), 1);
+        assert_eq!(server.accepts(), 2);
         assert_eq!(
             store.status_for(&identity),
             McpHealthStatus::Unhealthy {

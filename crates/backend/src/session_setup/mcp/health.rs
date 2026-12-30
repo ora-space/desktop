@@ -428,35 +428,52 @@ impl McpHealthStore {
         let store = self.clone();
         let flight: ProbeFlight = async move {
             let started = Instant::now();
-            let outcome = match bind_probe_transport(&member, probe_identity.cwd.as_deref()) {
-                Ok(transport) => {
-                    let result = run_probe(transport, probe_timeout).await;
-                    let duration_ms = Some(started.elapsed().as_millis() as u64);
-                    match result {
-                        Ok(()) => Ok(SettledProbe {
-                            status: McpHealthStatus::Healthy,
-                            duration_ms,
-                            diagnostics: None,
-                        }),
-                        Err(failure) => {
-                            // Scrub stderr before the result leaves the probe execution boundary
-                            // so raw Setting values are never retained in memory or logs.
-                            let diagnostics = failure
-                                .diagnostics
-                                .map(|diagnostics| redact_probe_diagnostics(&member, diagnostics));
-                            Ok(SettledProbe {
-                                status: McpHealthStatus::Unhealthy {
-                                    error_code: map_probe_error(failure.error),
-                                },
+            // Keep the retry inside the shared flight. Revalidate the executable after
+            // teardown, and never publish a transient timeout to the cache or UI.
+            let mut attempt_number = 1;
+            let outcome = loop {
+                let transport = match bind_probe_transport(&member, probe_identity.cwd.as_deref()) {
+                    Ok(transport) => transport,
+                    Err(error) => break Err(error),
+                };
+                let result = run_probe(transport, probe_timeout).await;
+                let duration_ms = Some(started.elapsed().as_millis() as u64);
+                break match result {
+                    Ok(()) => Ok(SettledProbe {
+                        status: McpHealthStatus::Healthy,
+                        duration_ms,
+                        diagnostics: None,
+                    }),
+                    Err(failure) => {
+                        // Scrub stderr before the result leaves the probe execution boundary
+                        // so raw Setting values are never retained in memory or logs.
+                        let diagnostics = failure
+                            .diagnostics
+                            .map(|diagnostics| redact_probe_diagnostics(&member, diagnostics));
+                        if failure.error == ProbeError::Timeout && attempt_number == 1 {
+                            let diag = diagnostics.as_ref();
+                            ora_warn!(
+                                plugin_id = %probe_identity.plugin_id.canonical(),
+                                configuration_revision = probe_identity.configuration_revision,
+                                transport = probe_identity.transport.as_str(),
                                 duration_ms,
-                                diagnostics,
-                            })
+                                probe_phase = diag.and_then(|d| d.phase).map(ProbePhase::as_str),
+                                stderr_tail = diag.and_then(|d| d.stderr_tail.as_deref()),
+                                stderr_truncated = diag.map(|d| d.stderr_truncated),
+                                "host MCP health probe timed out, retrying once"
+                            );
+                            attempt_number += 1;
+                            continue;
                         }
+                        Ok(SettledProbe {
+                            status: McpHealthStatus::Unhealthy {
+                                error_code: map_probe_error(failure.error),
+                            },
+                            duration_ms,
+                            diagnostics,
+                        })
                     }
-                }
-                // Binding failures are resolution concerns, not runtime health codes: the same
-                // failure fails delivery, so no health result is invented for it.
-                Err(error) => Err(error),
+                };
             };
             let attempt = ProbeAttempt { outcome };
             match &attempt.outcome {

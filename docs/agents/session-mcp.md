@@ -95,7 +95,9 @@ Because delivery proves nothing about connection, the Host keeps a third, delive
   and Session startup never wait for it.
 - **How.** The probe uses the same resolved transport that setup delivers (never a second
   configuration parse) and performs `initialize`, `notifications/initialized` and `tools/list`, then
-  tears down; a stdio probe also confirms the child was reclaimed. It has a hard 8-second timeout.
+  tears down; a stdio probe also confirms the child was reclaimed. Each attempt has a 15-second
+  timeout. Only a timeout triggers one automatic retry. Concurrent checks share both attempts
+  and see only the final result. Manual checks can take about 30 seconds.
   The client lives in `ora-utils` behind its own feature and is not used during installation, which
   still neither runs commands nor opens connections.
 - **Identity.** Plugin id, exact package version, configuration revision and transport, plus the
