@@ -271,10 +271,10 @@ function classifyFileCandidate(
   // report may share its entire relative name with an edited workspace file.
   if (
     isAbsoluteWorkspacePath(path) &&
-    input.cwd &&
-    stripTaskCwdPrefix(path, input.cwd) === null
+    (!input.cwd || stripTaskCwdPrefix(path, input.cwd) === null)
   ) {
     if (
+      input.cwd &&
       input.canOpenDocument &&
       /^[a-z]:\//i.test(local) &&
       !/[*?]/.test(path)
@@ -345,6 +345,12 @@ function classifyFileCandidate(
     )
       return { kind: "none" };
     if (
+      /^node\.js$/i.test(path) ||
+      (qualified &&
+        !isAbsoluteWorkspacePath(path) &&
+        !local.startsWith("./") &&
+        !local.endsWith("/") &&
+        !isLikelyFileArtifactPath(path)) ||
       /[*?<>|"]/.test(path) ||
       path.replace(/^[a-z]:[\\/]/i, "").includes(":") ||
       /^[^/\\]*\s+[^/\\]*[\\/]/.test(path) ||
