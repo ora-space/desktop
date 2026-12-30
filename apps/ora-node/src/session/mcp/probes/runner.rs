@@ -152,7 +152,8 @@ async fn run<L, C, P, R>(
     };
     let mut leases = Some(leases);
     let mut evidence = diagnostics::StderrEvidence::default();
-    let result = tokio::time::timeout_at(admitted + Duration::from_secs(8), async {
+    let handshake_deadline = admitted + Duration::from_secs(8);
+    let result = tokio::time::timeout_at(handshake_deadline, async {
         use agent_client_protocol_schema::v1::McpServer;
         match server {
             McpServer::Stdio(server) => {
@@ -185,7 +186,7 @@ async fn run<L, C, P, R>(
                     result
                 };
                 match stderr {
-                    Some(pipe) => evidence.observe(pipe, exchange).await,
+                    Some(pipe) => evidence.observe(pipe, exchange, handshake_deadline).await,
                     None => exchange.await,
                 }
             }
@@ -216,7 +217,7 @@ async fn run<L, C, P, R>(
             plugin_id = identity.packages.first().map(|package| package.plugin_id.as_str()),
             probe_error = ?error,
             stderr_hint = (identity.kind == SessionStopKind::StdioProbe).then(|| evidence.hint()),
-            stderr_truncated = evidence.truncated(),
+            stderr_truncated = (identity.kind == SessionStopKind::StdioProbe).then(|| evidence.truncated()),
             "node MCP health probe failed"
         );
     }

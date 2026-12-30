@@ -2,6 +2,7 @@
 use std::future::Future;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::time::{Instant, timeout_at};
 
 #[derive(Default)]
 pub(super) struct StderrEvidence {
@@ -16,6 +17,7 @@ impl StderrEvidence {
         &mut self,
         mut pipe: impl AsyncRead + Unpin,
         exchange: impl Future<Output = Result<(), T>>,
+        deadline: Instant,
     ) -> Result<(), T> {
         let drain = async {
             let mut chunk = [0; 2048];
@@ -41,7 +43,10 @@ impl StderrEvidence {
             result = &mut exchange => {
                 // An inherited pipe must never turn a healthy handshake into a timeout.
                 if result.is_err() {
-                    let _ = tokio::time::timeout(Duration::from_millis(50), drain).await;
+                    // The enclosing timeout polls us first. Finish by its deadline so
+                    // late diagnostics cannot replace an already known protocol error.
+                    let until = deadline.min(Instant::now() + Duration::from_millis(50));
+                    let _ = timeout_at(until, drain).await;
                 }
                 result
             }
@@ -96,7 +101,8 @@ mod tests {
             writer.write_all(b"CES /private").await.unwrap();
             Err("handshake")
         };
-        tokio::time::timeout(Duration::from_secs(2), evidence.observe(reader, exchange))
+        let deadline = Instant::now() + Duration::from_secs(2);
+        timeout_at(deadline, evidence.observe(reader, exchange, deadline))
             .await
             .unwrap()
             .unwrap_err();
@@ -113,12 +119,40 @@ mod tests {
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(100),
-                evidence.observe(&b"secret-token"[..], exchange)
+                evidence.observe(
+                    &b"secret-token"[..],
+                    exchange,
+                    Instant::now() + Duration::from_secs(1)
+                )
             )
             .await
             .is_err()
         );
         assert_eq!(evidence.hint(), "unclassified");
         assert!(!evidence.truncated());
+    }
+
+    /// A descendant may hold stderr past the handshake deadline on either outcome.
+    #[tokio::test(start_paused = true)]
+    async fn inherited_stderr_never_changes_a_completed_exchange() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(8);
+        let mut evidence = StderrEvidence::default();
+        let (pipe, _writer) = tokio::io::duplex(16);
+        let healthy = evidence
+            .observe(pipe, async { Ok::<_, ()>(()) }, deadline)
+            .await;
+        assert_eq!((healthy, Instant::now()), (Ok(()), start));
+        let (pipe, _writer) = tokio::io::duplex(16);
+        let exchange = async {
+            tokio::time::sleep_until(deadline - Duration::from_millis(20)).await;
+            Err(ora_utils::mcp::ProbeError::ExitedPrematurely)
+        };
+        assert_eq!(
+            timeout_at(deadline, evidence.observe(pipe, exchange, deadline))
+                .await
+                .expect("completed exchange"),
+            Err(ora_utils::mcp::ProbeError::ExitedPrematurely)
+        );
     }
 }

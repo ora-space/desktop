@@ -57,9 +57,10 @@ sys.exit(1)
                     loop {
                         send(&mut stream, get()).await;
                         let state = reply(&mut stream).await.state.unwrap();
-                        if state.members.iter().any(|member| {
-                            matches!(member.health, SessionMcpHealth::Unhealthy { .. })
-                        }) {
+                        if let Some(SessionMcpHealth::Unhealthy { code }) =
+                            state.members.first().map(|member| &member.health)
+                        {
+                            assert_eq!(*code, SessionMcpProbeErrorCode::McpExitedPrematurely);
                             break;
                         }
                         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
