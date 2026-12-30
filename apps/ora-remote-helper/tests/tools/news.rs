@@ -98,6 +98,48 @@ async fn what_does_not_fit_is_listed() -> TestResult {
     Ok(())
 }
 
+/// That a change went outside the project is said even where there is no room for the rest.
+#[tokio::test]
+async fn a_listed_change_outside_the_project_is_still_pointed_out() -> TestResult {
+    let world = World::connected().await?;
+    let agent = Agent::of(&world).await?;
+    for _ in 0..7 {
+        agent.exec("seq 1 2000").await?;
+    }
+    let inside = json!({ "path": "note.txt", "content": "hello" });
+    agent.call("remote_write", inside).await?;
+    let outside = json!({ "path": "../elsewhere/note.txt", "content": "hello" });
+    agent.call("remote_write", outside).await?;
+
+    let all = world.operations.list(&session()).await?;
+    let owed = Owed {
+        again: all.iter().map(|operation| operation.id.clone()).collect(),
+        ..Owed::default()
+    };
+    let news = agent.server.news(&session(), owed, Occasion::Message).await;
+    let news = news.ok_or("no news")?;
+    let [.., inside, outside] = news.items.as_slice() else {
+        return Err(format!("two changes expected: {news:?}").into());
+    };
+    assert_eq!(
+        inside.text,
+        format!(
+            "[Ora] Operation {}: done. Get the rest with remote_wait.",
+            operation(inside)?.0.id
+        )
+    );
+    assert_eq!(
+        outside.text,
+        format!(
+            "[Ora] Operation {}: done, outside the project directory. Get the rest with \
+             remote_wait.",
+            operation(outside)?.0.id
+        )
+    );
+    assert!(news.text.contains(&outside.text), "{}", news.text);
+    Ok(())
+}
+
 /// The calls that were missed come first, and whether they can be made now is said.
 #[tokio::test]
 async fn missed_calls_are_told_with_the_results() -> TestResult {

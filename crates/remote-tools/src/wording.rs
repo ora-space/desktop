@@ -427,6 +427,10 @@ fn briefly(operation: &Operation, place: &Place) -> String {
         OperationState::Started => "still running when Ora last heard of it".to_owned(),
         OperationState::Finished(outcome) => match outcome {
             Outcome::NotExecuted(_) => "not executed".to_owned(),
+            // Where a change went is not left out even here, since nobody chose that place.
+            Outcome::Written(receipt) if receipt.outside_project => {
+                "done, outside the project directory".to_owned()
+            }
             Outcome::Written(_) => "done".to_owned(),
             Outcome::Exited(status) => ended(*status).to_lowercase(),
             Outcome::Stopped { .. } => "ended before it was done".to_owned(),

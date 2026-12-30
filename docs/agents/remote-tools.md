@@ -99,7 +99,7 @@ tool messages are dropped, so only Ora can state them.
 
 A command may outlive the turn that started it. Once it has ended, the Agent gets to know the result:
 
-- **With a message.** Every message carries the results the Agent does not know yet, and how unfinished operations stand. An automatic resend replaces this with the latest. If there is no room, at least ids and states are listed.
+- **With a message.** Every message carries the results the Agent does not know yet, and how unfinished operations stand. An automatic resend replaces this with the latest. If there is no room, at least ids and states are listed, and a change outside the project is still pointed out.
 - **In a turn that Ora begins.** When a result comes in and the Agent is free, Ora begins a turn that carries only the news and no message of the user. Results that come in together share one turn; if the Agent is busy, they wait for its turn to end.
 
 In these cases nothing begins until the user sends a message or chooses "Let the agent go on":

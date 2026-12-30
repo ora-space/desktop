@@ -157,6 +157,53 @@ describe("what Ora told the agent", () => {
     expect(screen.queryByText("后台命令仍在运行")).toBeNull();
   });
 
+  it("points out a change outside the project, however briefly the agent was told", async () => {
+    const written = (id: string, outsideProject: boolean) =>
+      endedCommand({
+        id,
+        subject: { kind: "write", path: `/etc/${id}` },
+        state: {
+          kind: "written",
+          realPath: `/etc/${id}`,
+          outsideProject,
+          created: false,
+        },
+      });
+    const full =
+      "[Ora] Result of the write /etc/operation-1\nChanged /etc/operation-1. It is outside the project directory.";
+    const brief =
+      "[Ora] Operation operation-2: done, outside the project directory. Get the rest with remote_wait.";
+    show([
+      { text: full, metadata: newsMetadata(written("operation-1", true)) },
+      { text: brief, metadata: newsMetadata(written("operation-2", true)) },
+      note(written("operation-3", false)),
+    ]);
+    const user = userEvent.setup();
+    await user.click(screen.getByText("收到 3 条消息"));
+    const outside = screen.getAllByText("文件已写入 · 在项目目录以外");
+    expect(outside).toHaveLength(2);
+    expect(screen.getByText("文件已写入")).toBeVisible();
+    await user.click(outside[1]!);
+    expect(screen.getByText(brief)).toBeVisible();
+  });
+
+  it("says in the line of a single message that a change is outside the project", () => {
+    const operation = endedCommand({
+      subject: { kind: "write", path: "/etc/motd" },
+      state: {
+        kind: "written",
+        realPath: "/etc/motd",
+        outsideProject: true,
+        created: true,
+      },
+    });
+    show([note(operation)]);
+    expect(
+      screen.getByText("收到消息：文件已写入 · 在项目目录以外"),
+    ).toBeVisible();
+    expect(screen.getByText("/etc/motd")).toBeVisible();
+  });
+
   it("tells of a server that can be used again and what was not done", async () => {
     const missed = (usable: boolean): ChatHostNote => ({
       text: "[Ora] about the server",
