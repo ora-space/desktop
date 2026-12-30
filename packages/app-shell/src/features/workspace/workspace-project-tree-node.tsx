@@ -265,14 +265,14 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
               <DraftSessionTreeRow
                 key={draft.id}
                 draftId={draft.id}
-                depth={1}
+                depth={2}
               />
             ))}
             <SessionBranchTree
               sessions={directSessions}
               taskId={null}
               projectId={project.id}
-              depth={1}
+              depth={2}
               selected={selectedVersion}
               searchNeedle={searchNeedle}
             />

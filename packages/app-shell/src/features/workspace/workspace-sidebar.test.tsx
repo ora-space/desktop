@@ -1689,6 +1689,8 @@ describe("WorkspaceSidebar", () => {
       await screen.findByText("Root conversation");
       const selected =
         useWorkspaceSelectionStore.getState().selection.sessionId;
+      // Section disclosure starts at 26px. Its children must indent, not outdent.
+      expect(arrow("Root conversation").style.marginLeft).toBe("44px");
       arrow("Root conversation").focus();
       await user.keyboard("{Enter}");
       expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
@@ -1699,6 +1701,7 @@ describe("WorkspaceSidebar", () => {
         "true",
       );
       expect(screen.queryByText(/Charlie/)).toBeNull();
+      expect(arrow("Bravo").style.marginLeft).toBe("62px");
       arrow("Bravo").focus();
       await user.keyboard(" ");
       expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(

@@ -167,6 +167,9 @@ export const SessionTreeRow = memo(function SessionTreeRow({
     />
   );
 
+  // Reserve the disclosure column even for leaves and while renaming.
+  const disclosureLeft = 8 + depth * 18;
+  const iconLeft = disclosureLeft + 18;
   return (
     <>
       {informationOpen && (
@@ -192,7 +195,7 @@ export const SessionTreeRow = memo(function SessionTreeRow({
             <span
               aria-hidden="true"
               className="pointer-events-none absolute h-9 w-1.5 border-l border-border after:absolute after:top-1/2 after:w-full after:border-t after:border-border"
-              style={{ left: depth * 18 - 18, width: branches ? 6 : 22 }}
+              style={{ left: disclosureLeft - 9, width: branches ? 6 : 22 }}
             />
           )}
           {!renaming && branches && (
@@ -209,7 +212,7 @@ export const SessionTreeRow = memo(function SessionTreeRow({
               onClick={() => {
                 if (!branches.forced) branches.toggle();
               }}
-              style={{ marginLeft: 8 + depth * 18 - 18 }}
+              style={{ marginLeft: disclosureLeft }}
               className="flex h-7 w-[18px] shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
             >
               <IconChevronRight
@@ -221,7 +224,7 @@ export const SessionTreeRow = memo(function SessionTreeRow({
           {renaming ? (
             <div
               className="flex h-full min-w-0 flex-1 items-center gap-2"
-              style={{ paddingLeft: `${8 + depth * 18}px` }}
+              style={{ paddingLeft: iconLeft }}
             >
               <span className="flex size-[18px] shrink-0 items-center justify-center">
                 {icon}
@@ -244,7 +247,7 @@ export const SessionTreeRow = memo(function SessionTreeRow({
                 type="button"
                 onClick={handleSelect}
                 className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                style={{ paddingLeft: branches ? 0 : 8 + depth * 18 }}
+                style={{ paddingLeft: branches ? 0 : iconLeft }}
               >
                 <span className="flex size-[18px] shrink-0 items-center justify-center">
                   {icon}
