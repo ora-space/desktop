@@ -456,7 +456,7 @@ describe("SettingsDialog developer options", () => {
     });
 
     expect(
-      await screen.findByRole("heading", { name: "Plugins" }),
+      await screen.findByRole("tablist", { name: "Plugins" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "Appearance" }),
@@ -560,9 +560,7 @@ async function editWeatherConfiguration(
   user: ReturnType<typeof userEvent.setup>,
 ): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Plugins" }));
-  await user.click(
-    await screen.findByRole("button", { name: /Manage plugins/ }),
-  );
+  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   await user.click(await screen.findByRole("button", { name: "Configure" }));
   await user.type(await screen.findByLabelText("Endpoint"), "https://api");
 }

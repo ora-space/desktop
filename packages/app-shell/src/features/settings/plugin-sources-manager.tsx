@@ -1,12 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
   Button,
   Dialog,
   DialogContent,
@@ -44,7 +38,7 @@ import {
  * configuration immediately, while the cached registry index is refreshed
  * through the normal marketplace sync button owned by `PluginsSettings`.
  */
-export function PluginSourcesManager({ onBack }: { onBack: () => void }) {
+export function PluginSourcesManager() {
   const { t } = useTranslation();
   const showContractError = useContractErrorToast();
   const sourcesQuery = useMarketplaceSources();
@@ -84,28 +78,10 @@ export function PluginSourcesManager({ onBack }: { onBack: () => void }) {
 
   return (
     <div className="space-y-5">
-      <Breadcrumb>
-        <BreadcrumbList>
-          <BreadcrumbItem>
-            <BreadcrumbLink
-              render={<button autoFocus type="button" onClick={onBack} />}
-            >
-              {t("settings.plugins.title")}
-            </BreadcrumbLink>
-          </BreadcrumbItem>
-          <BreadcrumbSeparator />
-          <BreadcrumbItem>
-            <BreadcrumbPage>
-              {t("settings.plugins.manageSources")}
-            </BreadcrumbPage>
-          </BreadcrumbItem>
-        </BreadcrumbList>
-      </Breadcrumb>
-
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">
-          {t("settings.plugins.manageSources")}
-        </h2>
+        <p className="min-w-48 flex-1 text-sm leading-6 text-muted-foreground">
+          {t("settings.plugins.sourcesDescription")}
+        </p>
         <PluginSourceAddDialog />
       </header>
 

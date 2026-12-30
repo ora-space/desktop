@@ -21,12 +21,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Badge,
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
   Button,
   DropdownMenu,
   DropdownMenuContent,
@@ -89,7 +83,6 @@ import { useDeveloperMode } from "../../state/hooks/use-developer-mode";
 export function PluginManager({
   directoryStatus = "success",
   plugins,
-  onBack,
   onConfigure,
   onResolveDependency,
   availableById,
@@ -101,7 +94,6 @@ export function PluginManager({
 }: {
   directoryStatus?: "pending" | "error" | "success";
   plugins: InstalledPlugin[];
-  onBack: () => void;
   onConfigure: (plugin: Pick<InstalledPlugin, "id" | "displayName">) => void;
   /**
    * Resolves a reported workflow dependency inside the hosting settings pane, rather than queuing
@@ -140,41 +132,6 @@ export function PluginManager({
 
   return (
     <div ref={contentRef} className="space-y-5">
-      <Breadcrumb>
-        <BreadcrumbList>
-          <BreadcrumbItem>
-            <BreadcrumbLink
-              render={<button autoFocus type="button" onClick={onBack} />}
-            >
-              {t("settings.plugins.title")}
-            </BreadcrumbLink>
-          </BreadcrumbItem>
-          <BreadcrumbSeparator />
-          <BreadcrumbItem>
-            <BreadcrumbPage>
-              {t("settings.plugins.manageInstalled")}
-            </BreadcrumbPage>
-          </BreadcrumbItem>
-        </BreadcrumbList>
-      </Breadcrumb>
-
-      <header>
-        <div className="flex items-center gap-2">
-          <h2 className="text-lg font-semibold">
-            {t("settings.plugins.manageInstalled")}
-          </h2>
-          <span
-            aria-live="polite"
-            className="rounded-md bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground"
-          >
-            {visible.length}
-          </span>
-        </div>
-        <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">
-          {t("settings.plugins.manageDescription")}
-        </p>
-      </header>
-
       <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover py-2 sm:pr-4">
         <CatalogSearch
           label={t("settings.plugins.search")}
