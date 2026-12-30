@@ -349,6 +349,7 @@ export const pluginTranslations = {
     "settings.plugins.downloadProgress": "插件下载进度",
     "settings.plugins.cancel": "取消",
     "settings.plugins.installFailed": "安装失败",
+    "settings.plugins.defaultInstalled": "已自动安装 {{identifier}}。",
     "settings.plugins.installSuccess": "插件已安装。",
     "settings.plugins.installSuccessDocumentsNotImported":
       "插件已安装，但工作流未导入。",
@@ -940,6 +941,7 @@ export const pluginTranslations = {
     "settings.plugins.downloadProgress": "Plugin download progress",
     "settings.plugins.cancel": "Cancel",
     "settings.plugins.installFailed": "Install failed",
+    "settings.plugins.defaultInstalled": "Automatically installed {{identifier}}.",
     "settings.plugins.installSuccess": "Plugin installed.",
     "settings.plugins.installSuccessDocumentsNotImported":
       "Plugin installed, but its workflows were not imported.",

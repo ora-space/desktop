@@ -45,6 +45,7 @@ use tempfile::TempDir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+mod default_installs;
 mod pack_additions;
 mod shared_pack_regression;
 
@@ -2259,6 +2260,18 @@ async fn pack_uninstall_completes_when_a_managed_member_is_already_missing() {
             .map(|failure| failure.member_id.as_str()),
         Some("official/ora-space.python-core")
     );
+    let excluded = |name: &str| {
+        data_dir
+            .path()
+            .join("plugins")
+            .join("default-install-exclusions")
+            .join(ora_utils::hash::sha256_hex(
+                format!("official/{name}").as_bytes(),
+            ))
+            .is_file()
+    };
+    assert!(excluded(VISIBLE_MEMBER));
+    assert!(!excluded(HIDDEN_MEMBER));
     let surviving = host
         .pack_installation(PACK_ID)
         .expect("read pack journal")
@@ -2285,6 +2298,7 @@ async fn pack_uninstall_completes_when_a_managed_member_is_already_missing() {
             .failed,
         None
     );
+    assert!(excluded(HIDDEN_MEMBER));
     assert!(
         skills
             .list_skills()

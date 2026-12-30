@@ -372,7 +372,7 @@ impl PluginApi {
     ///
     /// Universal releases ignore the host. Targeted Hook releases require a supported triple and
     /// an exact artifact match so a wrong-architecture package is refused before download.
-    fn select_marketplace_release(
+    pub(super) fn select_marketplace_release(
         &self,
         manifest: &PluginManifest,
     ) -> Result<ora_plugin_manager::ResolvedReleaseSource, BackendError> {
@@ -403,7 +403,7 @@ impl PluginApi {
 
     /// Resolves the test-local transfer override for an ordinary marketplace manifest.
     #[cfg(any(test, feature = "test-support"))]
-    fn local_marketplace_release_for_manifest(
+    pub(super) fn local_marketplace_release_for_manifest(
         &self,
         manifest: &PluginManifest,
         namespace: &PluginNamespace,
@@ -534,7 +534,7 @@ fn package_invalid(field: String, message: String) -> PublicError {
 
 /// Replaces only the selected transfer locator while preserving digest and target verification.
 #[cfg(any(test, feature = "test-support"))]
-fn local_release_source(
+pub(super) fn local_release_source(
     source: ora_plugin_manager::ResolvedReleaseSource,
     artifact: std::path::PathBuf,
 ) -> ora_plugin_manager::ResolvedReleaseSource {
