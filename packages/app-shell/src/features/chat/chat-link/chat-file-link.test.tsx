@@ -21,13 +21,16 @@ const index: SessionArtifactIndex = {
   referenced: ["src/lib.rs"],
 };
 
-function desktopPlatform(open = vi.fn()): PlatformAdapter {
+function desktopPlatform(
+  openDocument = vi.fn().mockResolvedValue(undefined),
+): PlatformAdapter {
   return {
     ...createStubPlatform(),
     locationActions: {
       resolveTaskCwd: async () => "C:/repo",
       resolveWorkspaceCwd: async () => "C:/repo",
-      open,
+      open: vi.fn(),
+      openDocument,
     },
   };
 }
@@ -83,6 +86,176 @@ async function renderFileLink(
 }
 
 describe("ChatFileLink", () => {
+  it("only requests clipboard text after the menu action", async () => {
+    const platform = desktopPlatform();
+    const documentAction = vi.fn(async (_path: string, action: string) =>
+      action === "copyText"
+        ? { kind: "text" as const, text: "approved content" }
+        : { kind: "file" as const, revision: "1" },
+    );
+    const user = userEvent.setup();
+    await renderFileLink("src/lib.rs", {
+      platform: {
+        ...platform,
+        locationActions: { ...platform.locationActions, documentAction },
+      },
+    });
+    fireEvent.contextMenu(screen.getByRole("button", { name: /lib.rs/ }));
+    const copy = await screen.findByRole("menuitem", {
+      name: /复制文件内容|Copy file contents/,
+    });
+    expect(documentAction).toHaveBeenCalledTimes(1);
+    await user.click(copy);
+    expect(documentAction).toHaveBeenLastCalledWith(
+      "C:/repo/src/lib.rs",
+      "copyText",
+    );
+    await waitFor(async () =>
+      expect(await navigator.clipboard.readText()).toBe("approved content"),
+    );
+  });
+
+  it("saves a file only on request and flags a changed document on return", async () => {
+    const platform = desktopPlatform();
+    let revision = "before";
+    const documentAction = vi.fn(async (_path: string, action: string) =>
+      action === "saveAs"
+        ? { kind: "cancelled" as const }
+        : { kind: "file" as const, revision },
+    );
+    const openDocument = vi.fn().mockResolvedValue(undefined);
+    await renderFileLink("src/lib.rs", {
+      platform: {
+        ...platform,
+        locationActions: {
+          ...platform.locationActions,
+          documentAction,
+          openDocument,
+        },
+      },
+    });
+    const user = userEvent.setup();
+    const button = screen.getByRole("button", { name: /lib.rs/ });
+    expect(documentAction).not.toHaveBeenCalled();
+    fireEvent.contextMenu(button);
+    await user.click(
+      await screen.findByRole("menuitem", { name: /另存为|Save as/ }),
+    );
+    expect(documentAction).toHaveBeenCalledWith("C:/repo/src/lib.rs", "saveAs");
+    fireEvent.contextMenu(button);
+    await user.click(
+      await screen.findByRole("menuitem", { name: /默认应用|default app/ }),
+    );
+    await waitFor(() => expect(openDocument).toHaveBeenCalledOnce());
+    revision = "after";
+    fireEvent.focus(window);
+    expect(
+      await screen.findByText(/文件已变化|File changed/),
+    ).toBeInTheDocument();
+    fireEvent.contextMenu(button);
+    await user.click(
+      await screen.findByRole("menuitem", { name: /默认应用|default app/ }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/文件已变化|File changed/)).toBeNull(),
+    );
+    revision = "again";
+    fireEvent.focus(window);
+    expect(
+      await screen.findByText(/文件已变化|File changed/),
+    ).toBeInTheDocument();
+  });
+  it("continues checking after a temporarily unavailable file returns", async ({
+    onTestFinished,
+  }) => {
+    const platform = desktopPlatform();
+    const { toast } = await import("@ora/ui");
+    const warning = vi.spyOn(toast, "warning");
+    onTestFinished(() => warning.mockRestore());
+    let revision: string | null = "first";
+    const documentAction = vi.fn(async () =>
+      revision === null
+        ? { kind: "unavailable" as const }
+        : { kind: "file" as const, revision },
+    );
+    const openDocument = vi.fn().mockResolvedValue(undefined);
+    await renderFileLink("src/lib.rs", {
+      platform: {
+        ...platform,
+        locationActions: {
+          ...platform.locationActions,
+          documentAction,
+          openDocument,
+        },
+      },
+    });
+    const user = userEvent.setup();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /lib.rs/ }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: /默认应用|default app/ }),
+    );
+    await waitFor(() => expect(openDocument).toHaveBeenCalledOnce());
+    const focus = async () => {
+      await act(async () => {
+        fireEvent.focus(window);
+      });
+    };
+    revision = null;
+    await focus();
+    await focus();
+    expect(warning).toHaveBeenCalledTimes(1);
+    revision = "restored";
+    await focus();
+    await focus();
+    expect(warning).toHaveBeenCalledTimes(2);
+  });
+  it("does not monitor a failed launch", async () => {
+    const platform = desktopPlatform();
+    const documentAction = vi.fn(async () => ({
+      kind: "file" as const,
+      revision: "one",
+    }));
+    const openDocument = vi.fn().mockRejectedValue(new Error("no handler"));
+    await renderFileLink("src/lib.rs", {
+      platform: {
+        ...platform,
+        locationActions: {
+          ...platform.locationActions,
+          documentAction,
+          openDocument,
+        },
+      },
+    });
+    const user = userEvent.setup();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /lib.rs/ }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: /默认应用|default app/ }),
+    );
+    await waitFor(() => expect(openDocument).toHaveBeenCalledOnce());
+    documentAction.mockClear();
+    fireEvent.focus(window);
+    expect(documentAction).not.toHaveBeenCalled();
+  });
+  it("omits file operations when the host identifies a directory", async () => {
+    const platform = desktopPlatform();
+    const documentAction = vi.fn(async () => ({ kind: "directory" as const }));
+    await renderFileLink("docs/", {
+      platform: {
+        ...platform,
+        locationActions: { ...platform.locationActions, documentAction },
+      },
+    });
+    fireEvent.contextMenu(screen.getByRole("button"));
+    await waitFor(() =>
+      expect(documentAction).toHaveBeenCalledWith("C:/repo/docs/", "inspect"),
+    );
+    expect(
+      screen.queryByRole("menuitem", {
+        name: /另存为|Save as|复制文件内容|Copy file contents/,
+      }),
+    ).toBeNull();
+  });
+
   it("opens external file URIs via the guarded host without routing to a same-named workspace file", async () => {
     const platform = desktopPlatform();
     const openDocument = vi.fn().mockResolvedValue(undefined);
@@ -199,6 +372,22 @@ describe("ChatFileLink", () => {
     ).toBeNull();
   });
 
+  it.each(["explorer", "vscode"] as const)(
+    "does not bypass a rejected %s handoff for relative references",
+    async (target) => {
+      const guarded = vi.fn().mockRejectedValue(new Error("blocked"));
+      const platform = desktopPlatform(guarded);
+      await renderFileLink("src/main.rs", { platform });
+      fireEvent.contextMenu(screen.getByRole("button", { name: /main.rs/ }));
+      await userEvent.click(
+        screen.getByRole("menuitem", {
+          name: target === "explorer" ? /文件管理器|Explorer/ : /VS Code/,
+        }),
+      );
+      expect(guarded).toHaveBeenCalledWith("C:/repo/src/main.rs", target);
+      expect(platform.locationActions.open).not.toHaveBeenCalled();
+    },
+  );
   it("offers Explorer and VS Code without Terminal on the desktop host", async () => {
     await renderFileLink("src/main.rs", { platform: desktopPlatform() });
     fireEvent.contextMenu(
@@ -274,7 +463,7 @@ describe("ChatFileLink", () => {
       screen.getByRole("menuitem", { name: /文件管理器|Explorer/ }),
     );
     await waitFor(() => {
-      expect(open).toHaveBeenCalledWith("explorer", "C:/repo/src/main.rs");
+      expect(open).toHaveBeenCalledWith("C:/repo/src/main.rs", "explorer");
     });
   });
 

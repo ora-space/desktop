@@ -14,6 +14,7 @@ desktop_command_registry! {
     commands::skill::cancel_skill_import,
     commands::workflow_run::cancel_workflow_run,
     commands::workflow_run::cancel_workflow_script_dry_run,
+    chat_document::chat_document,
     update::commands::check_desktop_update,
     commands::settings::check_proxy_settings,
     commands::session::check_session_branch_risk,

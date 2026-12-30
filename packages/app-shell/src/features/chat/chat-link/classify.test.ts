@@ -437,6 +437,8 @@ describe("unindexed assistant references", () => {
       index: { edited: [], referenced: [] },
     });
   it.each([
+    "logs/server.log.1",
+    "man/ora.1",
     "drafts/active/2433.html",
     "README.md",
     "C:\\repo\\新建\\报告.pdf",
@@ -478,6 +480,8 @@ describe("unindexed assistant references", () => {
     "origin/main",
     "application/json",
     "Node.js",
+    "./configure --help",
+    "./gradlew build",
     "Next.js",
     "Vue.js",
     "1.5/2.5",

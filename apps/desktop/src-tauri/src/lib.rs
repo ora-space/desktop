@@ -1,3 +1,4 @@
+mod chat_document;
 mod chat_drop;
 mod cli;
 mod cloud_connection;

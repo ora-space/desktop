@@ -114,6 +114,17 @@ function createTauriLocationActions(): LocationActionsCapability {
       }).then((response) => response.path),
     ...(detectWindowManagerOs() === "windows"
       ? {
+          documentAction: (
+            path: string,
+            action: "inspect" | "copyText" | "saveAs",
+          ) =>
+            invoke<
+              Awaited<
+                ReturnType<
+                  NonNullable<LocationActionsCapability["documentAction"]>
+                >
+              >
+            >("chat_document", { path, action }),
           openDocument: (path: string, action?: "explorer" | "vscode") =>
             invoke<void>("open_location", {
               request: {

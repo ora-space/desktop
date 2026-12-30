@@ -1202,6 +1202,26 @@ describe("session-wide chat links", () => {
   });
 });
 
+it("offers browser and copy actions for web addresses", async () => {
+  const user = userEvent.setup();
+  const { openExternalUrl } = await renderLinkedMarkdown(
+    "[docs](https://example.com/docs)",
+  );
+  fireEvent.contextMenu(screen.getByRole("link", { name: "docs" }));
+  expect(
+    screen.getByRole("menuitem", { name: /复制链接地址|Copy link address/ }),
+  ).toBeInTheDocument();
+  await user.click(
+    screen.getByRole("menuitem", { name: /复制链接地址|Copy link address/ }),
+  );
+  expect(await navigator.clipboard.readText()).toBe("https://example.com/docs");
+  fireEvent.contextMenu(screen.getByRole("link", { name: "docs" }));
+  await user.click(
+    screen.getByRole("menuitem", { name: /在浏览器中打开|Open in browser/ }),
+  );
+  expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/docs");
+});
+
 it("separates compact path lists and leaves slash prose alone", async () => {
   await renderLinkedMarkdown("读/写 TCP/IP docs/a.md,docs/b.md");
   expect(screen.getAllByRole("button").map((item) => item.textContent)).toEqual(
