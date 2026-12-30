@@ -346,12 +346,16 @@ function classifyFileCandidate(
     )
       return { kind: "none" };
     if (
+      (explicitRelative &&
+        (/\s--?[a-z]/i.test(path) ||
+          /^(?:gradlew|mvnw|configure|make|npm|yarn|pnpm)\s/i.test(path))) ||
       (!explicitRelative && /^(?:node|next|vue)\.js$/i.test(path)) ||
       (qualified &&
         !isAbsoluteWorkspacePath(path) &&
         !explicitRelative &&
         !local.endsWith("/") &&
-        (!isLikelyFileArtifactPath(path) || /\.\d+$/.test(path))) ||
+        (!isLikelyFileArtifactPath(path) ||
+          /(?:^|\/)v?\d+(?:\.\d+)+$/i.test(local))) ||
       /[*?<>|"]/.test(path) ||
       path.replace(/^[a-z]:[\\/]/i, "").includes(":") ||
       /^[^/\\]*\s+[^/\\]*[\\/]/.test(path) ||
