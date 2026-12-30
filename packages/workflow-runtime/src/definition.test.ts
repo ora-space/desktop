@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   normalizeWorkflowDocument,
   validateWorkflowDefinition,
-  WorkflowDefinitionValidationError,
   type WorkflowDefinitionInput,
+  WorkflowDefinitionValidationError,
 } from "./definition";
 import { parseWorkflowGraph, serializeWorkflowGraph } from "./graph-codec";
 import type { WorkflowAgentConfig } from "./types";
@@ -126,6 +126,29 @@ describe("authoring document normalization", () => {
       "edge[0] must be an object",
     ]);
   });
+
+  it.each([null, undefined, {}, "0,0"])(
+    "reports a missing or non-object position (%p) as a validation issue",
+    (position) => {
+      const input = documentWithEdges([]);
+      const node = input.nodes[0] as unknown as Record<string, unknown>;
+      node.position = position;
+
+      expectValidationIssues(input, ["node a has a non-finite position"]);
+    },
+  );
+
+  it.each([null, [], "0"])(
+    "reports a non-object viewport (%p) as a validation issue",
+    (viewport) => {
+      const input = documentWithEdges([]);
+      (input as unknown as Record<string, unknown>).viewport = viewport;
+
+      expectValidationIssues(input, [
+        "viewport must contain finite coordinates and a positive zoom",
+      ]);
+    },
+  );
 
   it("uses the node index when a malformed id accompanies invalid coordinates", () => {
     const input = documentWithEdges([]);
