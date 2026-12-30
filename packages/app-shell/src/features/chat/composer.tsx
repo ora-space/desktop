@@ -1193,9 +1193,10 @@ export function Composer({
         Number.parseFloat(getComputedStyle(footer).columnGap) || 0;
       // Use the same fit test in both states. Hiding the picker releases
       // the left group's flex constraint, so its current clipping is transient.
+      // Allow one pixel for independently rounded DOM widths.
       const nextVisibility =
         leftControls.scrollWidth + footerGap + requiredRightWidth <=
-        footerWidth;
+        footerWidth + 1;
 
       setShowModelSelector((current) =>
         current === nextVisibility ? current : nextVisibility,
