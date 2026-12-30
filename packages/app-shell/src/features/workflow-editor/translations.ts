@@ -69,6 +69,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.exportError": "无法导出工作流文件。",
     "settings.workflow.transfer.importTitle": "确认导入",
     "settings.workflow.transfer.importFailedTitle": "无法导入",
+    "settings.workflow.transfer.definitionInvalid":
+      "工作流定义无效：{{details}}",
     "settings.workflow.transfer.pickDescription":
       "选择一个由 Ora 导出的 .reactflow.json 文件，确认内容后再创建。",
     "settings.workflow.transfer.dropZoneTitle": "拖入文件，或点击选择",
@@ -857,6 +859,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.exportError": "The workflow file could not be exported.",
     "settings.workflow.transfer.importTitle": "Review import",
     "settings.workflow.transfer.importFailedTitle": "Can’t import",
+    "settings.workflow.transfer.definitionInvalid":
+      "Invalid workflow definition: {{details}}",
     "settings.workflow.transfer.pickDescription":
       "Choose a .reactflow.json file exported from Ora, then review it before anything is created.",
     "settings.workflow.transfer.dropZoneTitle":

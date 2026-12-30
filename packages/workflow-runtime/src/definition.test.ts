@@ -2,9 +2,57 @@ import { describe, expect, it } from "vitest";
 import {
   normalizeWorkflowDocument,
   validateWorkflowDefinition,
+  WorkflowDefinitionValidationError,
+  type WorkflowDefinitionInput,
 } from "./definition";
 import { parseWorkflowGraph, serializeWorkflowGraph } from "./graph-codec";
 import type { WorkflowAgentConfig } from "./types";
+
+/** Builds an authoring document whose malformed JSON fields can be exercised at runtime. */
+function documentWithEdges(
+  edges: readonly Record<string, unknown>[],
+): WorkflowDefinitionInput {
+  return {
+    id: "workflow",
+    name: "Malformed fields",
+    description: "",
+    updatedAt: "2026-09-20T12:00:00+08:00",
+    viewport: { x: 0, y: 0, zoom: 1 },
+    nodes: [
+      {
+        id: "a",
+        position: { x: 0, y: 0 },
+        data: { kind: "start", title: "A", description: "" },
+      },
+      {
+        id: "b",
+        position: { x: 0, y: 100 },
+        data: { kind: "agent", title: "B", description: "" },
+      },
+    ],
+    edges,
+  } as unknown as WorkflowDefinitionInput;
+}
+
+/** Asserts the stable validation boundary instead of allowing a native property-access error. */
+function expectValidationIssues(
+  input: WorkflowDefinitionInput,
+  issues: readonly string[],
+): void {
+  let thrown: unknown;
+  try {
+    normalizeWorkflowDocument(input);
+  } catch (error) {
+    thrown = error;
+  }
+  expect(thrown).toBeInstanceOf(WorkflowDefinitionValidationError);
+  if (!(thrown instanceof WorkflowDefinitionValidationError)) {
+    throw new Error("Expected workflow definition validation to fail", {
+      cause: thrown,
+    });
+  }
+  expect(thrown.issues).toEqual(issues);
+}
 
 /** Builds a complete interactive agent config; the case varies only the completion policy. */
 function agentConfig(
@@ -26,6 +74,55 @@ function agentConfig(
 }
 
 describe("authoring document normalization", () => {
+  it.each([
+    {
+      name: "missing edge id",
+      edge: { source: "a", target: "b" },
+      issue: 'edge[2] ("a" → "b") is missing id',
+    },
+    {
+      name: "non-string edge id",
+      edge: { id: 7, source: "a", target: "b" },
+      issue: 'edge[2] ("a" → "b") id must be a string',
+    },
+    {
+      name: "missing edge source",
+      edge: { id: "edge-2", target: "b" },
+      issue: 'edge[2] (undefined → "b") is missing source',
+    },
+    {
+      name: "non-string edge source",
+      edge: { id: "edge-2", source: 7, target: "b" },
+      issue: 'edge[2] (7 → "b") source must be a string',
+    },
+    {
+      name: "missing edge target",
+      edge: { id: "edge-2", source: "a" },
+      issue: 'edge[2] ("a" → undefined) is missing target',
+    },
+    {
+      name: "non-string edge target",
+      edge: { id: "edge-2", source: "a", target: 7 },
+      issue: 'edge[2] ("a" → 7) target must be a string',
+    },
+  ])("reports $name as a validation issue", ({ edge, issue }) => {
+    expectValidationIssues(
+      documentWithEdges([
+        { id: "edge-0", source: "a", target: "b" },
+        { id: "edge-1", source: "b", target: "a" },
+        edge,
+      ]),
+      [issue],
+    );
+  });
+
+  it("reports a missing node id as a validation issue", () => {
+    const input = documentWithEdges([]);
+    delete (input.nodes[1] as Partial<(typeof input.nodes)[number]>).id;
+
+    expectValidationIssues(input, ["node[1] is missing id"]);
+  });
+
   it("preserves spare cycles through persistence while executable validation remains strict", () => {
     const definition = normalizeWorkflowDocument({
       id: "workflow",

@@ -113,6 +113,7 @@ import {
 } from "@ora/workflow-mock";
 import {
   normalizeWorkflowDocument,
+  WorkflowDefinitionValidationError,
   WorkflowExtensionConflict,
   parseWorkflowGraphWithReport,
   serializeWorkflowGraph,
@@ -2129,7 +2130,12 @@ function WorkflowEditorContent({
         }),
       );
     } catch (cause) {
-      const message = localizeContractError(cause, t);
+      const message =
+        cause instanceof WorkflowDefinitionValidationError
+          ? t("settings.workflow.transfer.definitionInvalid", {
+              details: cause.issues.join("; "),
+            })
+          : localizeContractError(cause, t);
       // Once the dialog has closed, the sidebar alert is the only visible surface.
       setImportError(message);
       setManagerError(message);
