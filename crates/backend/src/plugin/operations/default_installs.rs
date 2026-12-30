@@ -37,27 +37,48 @@ fn remember(marker: &std::path::Path) -> io::Result<()> {
     fs::File::create_new(marker)?.sync_all()
 }
 
-/// Integrity failures persist across restarts. Transport failures may retry on the next refresh.
+/// Persist only known defects in the verified bytes. Environment failures can recover.
 fn permanent(error: &InstallError) -> bool {
-    !matches!(
+    use ora_plugin_manifest::ManifestError;
+    use ora_utils::archive::ArchiveError;
+    matches!(
         error,
-        InstallError::Download(_) | InstallError::ChecksumMismatch { .. } | InstallError::Io { .. }
+        InstallError::MissingManifest
+            | InstallError::InvalidPackage { .. }
+            | InstallError::TargetMismatch { .. }
+            | InstallError::MissingArtifactTarget
+            | InstallError::InvalidManifest(
+                ManifestError::InvalidField { .. } | ManifestError::InvalidToml { .. }
+            )
+            | InstallError::Extract {
+                source: ArchiveError::FormatMismatch
+                    | ArchiveError::Corrupt
+                    | ArchiveError::Path(_)
+                    | ArchiveError::PathCaseConflict
+                    | ArchiveError::PathEncodingInvalid,
+                ..
+            }
     )
 }
 
 impl Plugins {
     /// A source's permanent namespace survives deletion. Never key by display name or version.
-    fn exclusion(&self, id: &PluginId) -> PathBuf {
-        self.host
-            .home_directory()
-            .join("plugins")
-            .join("default-install-exclusions")
-            .join(sha256_hex(id.canonical().as_bytes()))
+    fn exclusion(&self, id: &PluginId) -> io::Result<PathBuf> {
+        // Resolve the user-selected root once. Reject links below the trusted boundary.
+        let root =
+            ora_utils::path::strip_verbatim_prefix(&fs::canonicalize(self.host.home_directory())?);
+        let dir = root.join("plugins").join("default-install-exclusions");
+        match ora_utils::path::check_directory_without_symlinks(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Ok(dir.join(sha256_hex(id.canonical().as_bytes())))
     }
 
     /// Settle a previous interrupted uninstall only while holding this identity's mutation lock.
     fn excluded(&self, id: &PluginId) -> io::Result<bool> {
-        let marker = self.exclusion(id);
+        let marker = self.exclusion(id)?;
         if marker.try_exists()? {
             return Ok(true);
         }
@@ -87,8 +108,8 @@ impl Plugins {
             .join(id.namespace())
             .join(id.name());
         let was_missing = matches!(package.try_exists(), Ok(false));
-        let marker = self.exclusion(&id);
         let map = |error| BackendError::internal("could not remember plugin uninstall", error);
+        let marker = self.exclusion(&id).map_err(map)?;
         if self.excluded(&id).map_err(map)? {
             return Ok(None);
         }
@@ -179,9 +200,12 @@ impl Plugins {
             return Ok(false);
         }
         let release = self.host.select_marketplace_release(&item.manifest)?;
-        let rejection = self.exclusion(&item.id).with_extension(sha256_hex(
-            format!("{}:{:?}", item.manifest.version(), release.sha256()).as_bytes(),
-        ));
+        let rejection = self
+            .exclusion(&item.id)
+            .map_err(|e| BackendError::internal("could not check default installation state", e))?
+            .with_extension(sha256_hex(
+                format!("{}:{:?}", item.manifest.version(), release.sha256()).as_bytes(),
+            ));
         if !matches!(rejection.try_exists(), Ok(false)) {
             return Ok(false);
         }
@@ -257,4 +281,17 @@ impl Plugins {
         self.agent_runtime.sync_plugin_agents();
         Ok(true)
     }
+}
+
+#[test]
+fn default_installs_retry_extraction_io_and_unsupported_resolvers() {
+    assert!(!permanent(&InstallError::Extract {
+        path: PathBuf::from("package"),
+        source: ora_utils::archive::ArchiveError::Io {
+            message: "disk full".into()
+        },
+    }));
+    assert!(!permanent(&InstallError::InvalidManifest(
+        ora_plugin_manifest::ManifestError::UnsupportedResolver { found: 99 }
+    )));
 }

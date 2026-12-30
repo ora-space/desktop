@@ -11,6 +11,31 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const PREFIX: &str = ".ora-release-";
+
+fn scratch(root: &Path) -> PathBuf {
+    root.join("plugins").join("background-staging")
+}
+
+/// At startup only, remove abandoned transfers without traversing redirected directories.
+pub(super) fn sweep(root: &Path) {
+    let dir = scratch(root);
+    if ora_utils::path::check_directory_without_symlinks(&dir).is_err() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(PREFIX)
+            && ora_utils::path::check_directory_without_symlinks(&entry.path()).is_ok()
+            && let Err(error) = fs::remove_dir_all(entry.path())
+        {
+            ora_logging::ora_warn!(%error, "could not remove abandoned background transfer");
+        }
+    }
+}
+
 /// The temporary profile owns the verified tree until a caller wins mutation admission.
 pub struct PreparedRelease {
     _staging: tempfile::TempDir,
@@ -30,13 +55,17 @@ impl<D: HttpDownload> Installer<D> {
         data_dir: &Path,
     ) -> Result<PreparedRelease, InstallError> {
         let root = prepare_data_root(data_dir)?;
-        let staging = tempfile::Builder::new()
-            .prefix(".ora-release-")
-            .tempdir_in(&root)
-            .map_err(|source| InstallError::Io {
-                path: root.clone(),
+        let dir = scratch(&root);
+        ora_utils::path::create_directories_without_symlinks(&dir).map_err(|source| {
+            InstallError::Io {
+                path: dir.clone(),
                 source,
-            })?;
+            }
+        })?;
+        let staging = tempfile::Builder::new()
+            .prefix(PREFIX)
+            .tempdir_in(&dir)
+            .map_err(|source| InstallError::Io { path: dir, source })?;
         let staged = self
             .install_package(manifest, namespace, source, staging.path(), None)
             .await?
@@ -66,7 +95,7 @@ impl PreparedRelease {
                 path: package.clone(),
                 source,
             })?;
-        if let Err(source) = fs::rename(&self.staged, &path) {
+        if let Err(source) = ora_utils::fs::rename_with_retry(&self.staged, &path) {
             let _ = fs::remove_dir(&package);
             return Err(InstallError::Io { path, source });
         }

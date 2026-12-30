@@ -409,7 +409,11 @@ where
     /// Sweeps corrupt package versions isolated during earlier installs.
     pub fn sweep_corrupt_staging(data_dir: &Path) {
         match std::fs::canonicalize(data_dir) {
-            Ok(root) => recovery::sweep(&ora_utils::path::strip_verbatim_prefix(&root)),
+            Ok(root) => {
+                let root = ora_utils::path::strip_verbatim_prefix(&root);
+                recovery::sweep(&root);
+                background::sweep(&root);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 ora_logging::ora_warn!(path = %data_dir.display(), %error, "could not inspect plugin data root")

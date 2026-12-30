@@ -331,6 +331,19 @@ fn default_installs_reject_changed_origin_or_modified_checkout() {
         &config,
         &["remote", "set-url", "origin", SOURCE_URL],
     );
+    assert_eq!(selected().len(), 1);
+    run_git(
+        source.checkout_dir(),
+        &config,
+        &["commit", "--allow-empty", "-m", "local commit"],
+    );
+    assert!(selected().is_empty());
+    run_git(
+        source.checkout_dir(),
+        &config,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    assert_eq!(selected().len(), 1);
     fs::write(source.registry_dir().join("untracked"), "x").unwrap();
     assert!(selected().is_empty());
 }
@@ -407,25 +420,17 @@ async fn default_installs_recover_pending_intent_on_either_side_of_removal() {
             .join("default-install-exclusions")
             .join(ora_utils::hash::sha256_hex(ID.as_bytes()));
         {
-            let (plugins, host) = pack_test_plugins(root, &pool);
-            host.use_local_marketplace_release(ID, archive.clone());
-            let batch = publish(&host, &source);
-            assert!(
-                plugins
-                    .install_default(&batch, &batch.items[0])
-                    .await
-                    .unwrap()
-            );
+            // Construct the two crash snapshots directly. A live Agent can hold its
+            // package directory open on Windows and is not part of restart recovery.
+            let (plugins, _host) = pack_test_plugins(root, &pool);
+            let package = ora_plugin_manager::installed_root(root)
+                .join("official")
+                .join(NAME);
+            fs::create_dir_all(&package).unwrap();
             drop(plugins.record_uninstall(ID).unwrap());
             assert!(marker.with_extension("pending").is_file());
             if removed {
-                fs::rename(
-                    ora_plugin_manager::installed_root(root)
-                        .join("official")
-                        .join(NAME),
-                    root.join("removed"),
-                )
-                .unwrap();
+                fs::remove_dir(package).unwrap();
             }
         }
         let (plugins, host) = pack_test_plugins(root, &pool);
@@ -445,7 +450,13 @@ async fn default_installs_recover_pending_intent_on_either_side_of_removal() {
 #[tokio::test]
 async fn default_installs_discard_staging_when_user_wins_during_transfer() {
     let _trace = trace_guard();
-    for action in ["delete-source", "uninstall", "install", "busy"] {
+    for action in [
+        "edit-source",
+        "delete-source",
+        "uninstall",
+        "install",
+        "busy",
+    ] {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
         let (source, archive) = fixture(root);
@@ -460,6 +471,19 @@ async fn default_installs_discard_staging_when_user_wins_during_transfer() {
             .unwrap();
         let mut guard = None;
         match action {
+            "edit-source" => {
+                plugins
+                    .update_source(ora_contracts::UpdateMarketplaceSourceRequest {
+                        url: SOURCE_URL.into(),
+                        new_url: SOURCE_URL.into(),
+                        branch: "release".into(),
+                        enabled: true,
+                        use_proxy: false,
+                        artifact_retrieval:
+                            ora_contracts::MarketplaceArtifactRetrievalUpdate::DirectHttps,
+                    })
+                    .unwrap();
+            }
             "delete-source" => {
                 plugins
                     .delete_source(ora_contracts::DeleteMarketplaceSourceRequest {
@@ -499,11 +523,16 @@ async fn default_installs_discard_staging_when_user_wins_during_transfer() {
             host.lifecycle.installed_plugin(&item.id).is_some(),
             action == "install"
         );
-        assert!(!fs::read_dir(root).unwrap().flatten().any(|file| {
-            file.file_name()
-                .to_string_lossy()
-                .starts_with(".ora-release-")
-        }));
+        assert!(
+            !fs::read_dir(root.join("plugins/background-staging"))
+                .unwrap()
+                .flatten()
+                .any(|file| {
+                    file.file_name()
+                        .to_string_lossy()
+                        .starts_with(".ora-release-")
+                })
+        );
     }
 }
 
@@ -566,4 +595,201 @@ fn default_installs_multiple_sources_and_identifiers_isolate_partial_failure() {
     let fresh = candidates(&rules, &sources, mixed.index());
     assert_eq!(fresh.len(), 2);
     assert!(fresh.iter().all(|item| item.url == other_url));
+}
+
+/// Route network operations only to the test repository. Git still fetches and fast-forwards
+/// the checkout and the production verifier sees its independently configured HTTPS origin.
+struct OfflineMarket(PathBuf);
+
+impl gitlancer::GitRunner for OfflineMarket {
+    fn run(
+        &self,
+        command: &gitlancer::GitCommand,
+    ) -> Result<gitlancer::GitOutput, gitlancer::GitExecError> {
+        let mut local = command.clone();
+        let origin = url::Url::from_directory_path(&self.0).unwrap();
+        local.env = local
+            .env
+            .with_variable("GIT_ALLOW_PROTOCOL", "file")
+            .with_config(format!("url.{origin}.insteadOf"), SOURCE_URL);
+        gitlancer::CliGitRunner.run(&local)
+    }
+}
+
+/// Exercise the trusted profile boundary even when the user's home is reached through a link.
+fn linked_profile(root: &Path) -> PathBuf {
+    let target = root.join("profile");
+    let link = root.join("alias");
+    fs::create_dir(&target).unwrap();
+    link_directory(&target, &link);
+    link
+}
+
+/// Exercise directory indirection without requiring Windows symlink privileges.
+fn link_directory(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    assert!(
+        Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn default_installs_reject_indirection_inside_registry() {
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let (source, _) = fixture(dir.path());
+    let index = RegistryIndex::build_all(&[&source], 1);
+    let items = candidates(&[RULE], std::slice::from_ref(&source), index.index());
+    assert_eq!(items.len(), 1);
+    let entry = source.registry_dir().join("e").join(NAME);
+    let external = dir.path().join("external");
+    fs::rename(&entry, &external).unwrap();
+    link_directory(&external, &entry);
+    assert!(
+        RegistryIndex::resolve_manifest(&source, &items[0].id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(!items[0].matches(&source));
+}
+
+#[tokio::test]
+async fn default_installs_offline_git_refresh_to_worker_and_linked_profile_restart() {
+    let _trace = trace_guard();
+    const IDENTIFIER: &str = "ora-space.codeagent";
+    const PLUGIN: &str = "official/ora-space.codeagent";
+    const POLICY: Rule = Rule {
+        identifiers: &[IDENTIFIER],
+        ..RULE
+    };
+    let dir = TempDir::new().unwrap();
+    let alias = linked_profile(dir.path());
+    let root = alias.as_path();
+    let (checkout, _) = fixture(root);
+    let origin = root.join("marketplace-origin");
+    let config = root.join("gitconfig");
+    let archive = root.join("fixture.orax");
+    // Deliberately inert agent fixture. No vendor binary, credentials or live service.
+    let publish_version = |version: &str| {
+        let manifest = format!(
+            "resolver = 1\nidentifier = \"{IDENTIFIER}\"\nkind = \"agent\"\nversion = \"{version}\"\ndescription = \"Offline test fixture\"\n"
+        );
+        write_orax_zip(
+            &archive,
+            &[
+                ("orax.toml", manifest.as_bytes()),
+                ("main.js", b"export {};"),
+            ],
+        );
+        let digest = ora_utils::hash::sha256_file(&archive).unwrap();
+        stage_listing(
+            &origin,
+            IDENTIFIER,
+            &format!(
+                "{manifest}url = \"https://example.invalid/test.orax\"\nsha256 = \"{digest}\"\n"
+            ),
+        );
+        run_git(&origin, &config, &["add", "."]);
+        run_git(&origin, &config, &["commit", "-m", version]);
+    };
+    let sync = |host: &PluginApi, rules: &[Rule]| {
+        let result = host
+            .rebuild_with(OfflineMarket(origin.clone()), rules)
+            .unwrap();
+        assert_eq!(result.failed_sources, vec![]);
+        host.defaults.0.borrow().clone()
+    };
+    let pool = test_pool(root);
+    {
+        let (_, host) = pack_test_plugins(root, &pool);
+        publish_version("1.0.0");
+        assert!(sync(&host, &[]).items.is_empty());
+        assert!(
+            !ora_plugin_manager::installed_root(root)
+                .join("official")
+                .join(IDENTIFIER)
+                .exists()
+        );
+    }
+    // Upgrade an existing profile with a source but no uninstall history.
+    publish_version("2.0.0");
+    {
+        let (plugins, host) = pack_test_plugins(root, &pool);
+        host.use_local_marketplace_release(PLUGIN, archive.clone());
+        let batch = sync(&host, &[POLICY]);
+        assert_eq!(batch.items.len(), 1);
+        let item = &batch.items[0];
+        assert_eq!(item.id.canonical(), PLUGIN);
+        assert_eq!(item.manifest.version().to_string(), "2.0.0");
+        assert!(item.matches(&checkout));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::select! {
+            ()=plugins.run_default_installs(move |id|tx.send(id).unwrap())=>panic!("worker stopped"),
+            notice=tokio::time::timeout(std::time::Duration::from_secs(20),rx.recv())=>assert_eq!(notice.unwrap(),Some(IDENTIFIER.into())),
+        }
+        let installed = host.lifecycle.installed_plugin(&item.id).unwrap();
+        assert_eq!(installed.version.to_string(), "2.0.0");
+        assert!(installed.package_root.join("orax.toml").is_file());
+        let again = sync(&host, &[POLICY]);
+        assert!(
+            !plugins
+                .install_default(&again, &again.items[0])
+                .await
+                .unwrap()
+        );
+        plugins
+            .uninstall(UninstallPluginRequest {
+                plugin_id: PLUGIN.into(),
+                data_disposition: PluginDataDisposition::Delete,
+                hook_execution_acknowledged: false,
+            })
+            .await
+            .unwrap();
+        assert!(!installed.package_root.exists());
+    }
+    publish_version("3.0.0");
+    let (plugins, host) = pack_test_plugins(root, &pool);
+    host.use_local_marketplace_release(PLUGIN, archive);
+    let batch = sync(&host, &[POLICY]);
+    assert_eq!(batch.items[0].manifest.version().to_string(), "3.0.0");
+    assert!(
+        !plugins
+            .install_default(&batch, &batch.items[0])
+            .await
+            .unwrap()
+    );
+    assert!(
+        host.lifecycle
+            .installed_plugin(&batch.items[0].id)
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn default_installs_sweep_only_owned_abandoned_transfers() {
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let stage = root.join("plugins").join("background-staging");
+    let lost = stage.join(".ora-release-orphan");
+    let other = stage.join("unrelated");
+    let external = root.join(".ora-release-user");
+    for path in [&lost, &other, &external] {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join("payload"), b"data").unwrap();
+    }
+    link_directory(&external, &stage.join(".ora-release-link"));
+    let _host = pack_test_plugins(root, &test_pool(root));
+    assert!(!lost.exists());
+    assert!(other.join("payload").exists());
+    assert!(external.join("payload").exists());
 }

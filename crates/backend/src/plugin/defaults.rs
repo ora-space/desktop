@@ -13,7 +13,7 @@ pub(super) struct Rule {
 }
 
 mod distribution;
-use distribution::RULES;
+pub(super) const RULES: &[Rule] = distribution::RULES;
 
 /// Preserve case-sensitive repository paths even though the namespace key folds case.
 fn repository_key(raw: &str) -> Option<String> {
@@ -42,17 +42,29 @@ pub(super) struct Candidate {
     pub manifest: PluginManifest,
 }
 
+/// A tracked symlink may point outside an otherwise clean Git checkout. Resolve the
+/// user-selected profile root, but reject indirection anywhere below the checkout.
+fn trusted_manifest(source: &RegistrySource, id: &PluginId) -> Option<PluginManifest> {
+    let entry = RegistryIndex::resolve_entry_directory(source, id).ok()??;
+    let relative = entry.strip_prefix(source.checkout_dir()).ok()?;
+    let checkout =
+        ora_utils::path::strip_verbatim_prefix(&std::fs::canonicalize(source.checkout_dir()).ok()?);
+    let directory = checkout.join(relative);
+    ora_utils::path::check_directory_without_symlinks(&directory).ok()?;
+    let file = directory.join(ora_plugin_manager::MANIFEST_FILE_NAME);
+    if !std::fs::symlink_metadata(file).ok()?.is_file() {
+        return None;
+    }
+    RegistryIndex::resolve_manifest(source, id).ok().flatten()
+}
+
 impl Candidate {
     /// Refuse a changed release even when a later checkout reused the same version.
     pub fn matches(&self, source: &RegistrySource) -> bool {
         source.namespace().as_str() == self.id.namespace()
             && source.url() == self.url
             && source.branch().as_str() == self.branch
-            && RegistryIndex::resolve_manifest(source, &self.id)
-                .ok()
-                .flatten()
-                .as_ref()
-                == Some(&self.manifest)
+            && trusted_manifest(source, &self.id).as_ref() == Some(&self.manifest)
     }
 }
 
@@ -126,7 +138,7 @@ pub(super) fn candidates(
         }
         if !verified_checkout(source, &key) {
             ora_logging::ora_warn!(
-                "unverified marketplace checkout; skipping default installation"
+                "unverified marketplace checkout (check origin, Git URL rewrites, branch tip and working tree); skipping default installation"
             );
             continue;
         }
@@ -140,7 +152,7 @@ pub(super) fn candidates(
                 ora_logging::ora_warn!(%identifier,"no compatible default plugin release");
                 continue;
             };
-            if let Ok(Some(manifest)) = RegistryIndex::resolve_manifest(source, entry.id())
+            if let Some(manifest) = trusted_manifest(source, entry.id())
                 && manifest.kind() == PluginKind::Agent
                 && manifest.version() == entry.version()
             {
@@ -184,10 +196,11 @@ impl DefaultInstalls {
     pub fn publish(
         &self,
         generation: Arc<Batch>,
+        rules: &[Rule],
         sources: &[RegistrySource],
         index: &RegistryIndex,
     ) {
-        let items = candidates(RULES, sources, index);
+        let items = candidates(rules, sources, index);
         if items.is_empty() {
             return;
         }
