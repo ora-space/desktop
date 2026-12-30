@@ -3,6 +3,7 @@ import type {
   Session,
   SessionMcpSelection,
 } from "@ora/contracts";
+import { hashKey } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Button } from "@ora/ui";
 import { useState } from "react";
@@ -36,21 +37,20 @@ export function SessionMcpHealthBanner({
   const health = useMcpHealth(cwd);
   const plugins = useInstalledPlugins();
   // Exclude card data, but retain workspace data across failed refreshes so the same
-  // dismissed failures stay hidden until recovery, a changed failure set or a session switch.
+  // dismissed failures stay hidden until a new failure or a session switch.
   if (!cwd || session === undefined || health.data === undefined) return null;
   const inSession = selectionFilter(session.mcpSelection);
-  const unhealthy = health.data.filter(
-    (entry) =>
-      inSession(entry.identity.pluginId) && entry.status.status === "unhealthy",
+  const members = health.data.filter((entry) =>
+    inSession(entry.identity.pluginId),
   );
-  if (unhealthy.length === 0) return null;
+  if (members.length === 0) return null;
 
   // Keep pending checks mounted when another server recovers.
   return (
     <McpFailureNotice
       key={JSON.stringify([session.id, cwd])}
       cwd={cwd}
-      unhealthy={unhealthy}
+      members={members}
       plugins={plugins.data}
     />
   );
@@ -58,24 +58,49 @@ export function SessionMcpHealthBanner({
 
 function McpFailureNotice({
   cwd,
-  unhealthy,
+  members,
   plugins,
 }: {
   cwd: string;
-  unhealthy: McpHealthEntry[];
+  members: McpHealthEntry[];
   plugins: ReturnType<typeof useInstalledPlugins>["data"];
 }) {
   const { t } = useTranslation();
-  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [previous, setPrevious] = useState<McpHealthEntry[]>([]);
+  const [dismissed, setDismissed] = useState<string[]>([]);
   const openPluginSettings = useUiStore((state) => state.openPluginSettings);
-  const failures = JSON.stringify(
-    unhealthy
-      .map(({ identity, status }) => JSON.stringify([identity, status]))
-      .sort(),
+
+  // During a probe the Host reports not_probed. Keep the last confirmed failure for
+  // that exact identity so a sibling's refresh cannot unmount its pending button.
+  const unhealthy: McpHealthEntry[] = [];
+  for (const member of members) {
+    if (member.status.status === "unhealthy") {
+      unhealthy.push(member);
+    } else if (
+      member.status.status === "unknown" &&
+      member.status.reason === "not_probed"
+    ) {
+      const key = hashKey([member.identity]);
+      const last = previous.find((entry) => hashKey([entry.identity]) === key);
+      if (last) unhealthy.push(last);
+    }
+  }
+  if (
+    previous.length !== unhealthy.length ||
+    unhealthy.some((entry, i) => entry !== previous[i])
+  ) {
+    setPrevious(unhealthy);
+  }
+
+  // Recovery retires only that dismissal. A new identity or error opens the banner again.
+  const failures = unhealthy.map(({ identity, status }) =>
+    hashKey([identity, status]),
   );
-  // A changed set ends the dismissal even if the original failures later recur.
-  if (dismissed === failures) return null;
-  if (dismissed !== null) setDismissed(null);
+  if (failures.every((failure) => dismissed.includes(failure))) {
+    if (failures.length !== dismissed.length) setDismissed(failures);
+    return null;
+  }
+  if (dismissed.length) setDismissed([]);
 
   const displayName = (pluginId: string) =>
     plugins?.find((plugin) => plugin.id === pluginId)?.displayName ?? pluginId;
@@ -96,7 +121,7 @@ function McpFailureNotice({
         </p>
         {unhealthy.map((entry) => (
           <p
-            key={`${entry.identity.pluginId}:${entry.identity.cwd ?? ""}`}
+            key={hashKey([entry.identity])}
             data-mcp-health-code={
               entry.status.status === "unhealthy"
                 ? entry.status.error_code
@@ -161,6 +186,7 @@ function RecheckMcpButton({
       size="sm"
       className="h-5 px-1.5 text-[11px]"
       disabled={probe.isPending}
+      aria-busy={probe.isPending}
       aria-label={t("chat.mcpHealth.recheckServer", { name })}
       onClick={() =>
         probe.mutate(undefined, {

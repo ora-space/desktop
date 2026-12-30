@@ -150,6 +150,17 @@ function renderBanner(options: {
   };
 }
 
+/** Lets the test settle concurrent Host requests in a specific order. */
+function pendingProbe() {
+  let resolve!: (result: { entry: McpHealthEntry }) => void;
+  let reject!: (cause: Error) => void;
+  const promise = new Promise<{ entry: McpHealthEntry }>((accept, fail) => {
+    resolve = accept;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
 describe("SessionMcpHealthBanner", () => {
   const unhealthy = entry("official/unreachable", {
     status: "unhealthy",
@@ -164,6 +175,40 @@ describe("SessionMcpHealthBanner", () => {
     expect(screen.queryByRole("status")).toBeNull();
     await screen.findByTestId("mcp-health-settled");
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("does not overwrite a new configuration when an older probe finishes", async () => {
+    const user = userEvent.setup();
+    const { probe, listHealth, update } = renderBanner({
+      bound: session({ mode: "automatic" }),
+      entries: [unhealthy],
+    });
+    const result = pendingProbe();
+    probe.mockImplementationOnce(() => result.promise);
+    await user.click(
+      await screen.findByRole("button", { name: /重新检测|Recheck/ }),
+    );
+    const revised = entry("official/unreachable", {
+      status: "unhealthy",
+      error_code: "mcp_probe_timeout",
+    });
+    revised.identity.configurationRevision++;
+    update([revised]);
+    expect(screen.getByRole("status")).toHaveTextContent("mcp_probe_timeout");
+    // A failed refresh must not mask a stale write to the cached list.
+    listHealth.mockRejectedValueOnce(new Error("refresh failed"));
+    await act(async () =>
+      result.resolve({
+        entry: entry("official/unreachable", { status: "healthy" }),
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("mcp-health-settled")).toBeNull(),
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("mcp_probe_timeout");
+    expect(
+      screen.getByRole("button", { name: /重新检测|Recheck/ }),
+    ).toBeEnabled();
   });
 
   it("rechecks only the requested server with the Session cwd and clears recovered rows", async () => {
@@ -199,19 +244,118 @@ describe("SessionMcpHealthBanner", () => {
     await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
   });
 
+  it("keeps a concurrent check mounted through a Host refresh and retryable on error", async () => {
+    const user = userEvent.setup();
+    const other = entry("official/other", unhealthy.status);
+    const { probe, state, listHealth } = renderBanner({
+      bound: session({ mode: "automatic" }),
+      entries: [unhealthy, other],
+    });
+    const first = pendingProbe();
+    const second = pendingProbe();
+    probe
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    const a = await screen.findByRole("button", {
+      name: /official\/unreachable/,
+    });
+    const b = screen.getByRole("button", { name: /official\/other/ });
+    await user.click(a);
+    await user.click(b);
+    await waitFor(() => expect(b).toBeDisabled());
+    seedMcpHealth(state, WORKSPACE_CWD, [
+      unhealthy,
+      entry("official/other", { status: "unknown", reason: "not_probed" }),
+    ]);
+    const before = listHealth.mock.calls.length;
+    await act(async () => first.resolve({ entry: unhealthy }));
+    await waitFor(() =>
+      expect(listHealth.mock.calls.length).toBeGreaterThan(before),
+    );
+    await waitFor(() => expect(a).toBeEnabled());
+    expect(b).toBeInTheDocument();
+    expect(b).toHaveAttribute("aria-busy", "true");
+    const showError = vi.spyOn(toast, "error").mockReturnValue("test");
+    try {
+      await act(async () => second.reject(new Error("request failed")));
+      await waitFor(() => expect(showError).toHaveBeenCalledOnce());
+      await waitFor(() => expect(b).toBeEnabled());
+      expect(b).toHaveAttribute("aria-busy", "false");
+      state.probeMcpHealthResult = entry("official/other", {
+        status: "healthy",
+      });
+      await user.click(b);
+      await waitFor(() => expect(b).not.toBeInTheDocument());
+      expect(a).toBeEnabled();
+    } finally {
+      showError.mockRestore();
+    }
+  });
+
+  it("forgets only recovered dismissals, and resets dismissal when failures grow", async () => {
+    const user = userEvent.setup();
+    const other = entry("official/other", unhealthy.status);
+    const { update } = renderBanner({
+      bound: session({ mode: "automatic" }),
+      entries: [unhealthy, other],
+    });
+    const dismiss = async () =>
+      user.click(
+        await screen.findByRole("button", {
+          name: /关闭 MCP 提示|Dismiss MCP warning/,
+        }),
+      );
+    await dismiss();
+    update([unhealthy, entry("official/other", { status: "healthy" })]);
+    expect(screen.queryByRole("status")).toBeNull();
+    update([unhealthy, other]);
+    expect(screen.getByRole("status")).toHaveTextContent("official/other");
+    update([unhealthy]);
+    await dismiss();
+    update([unhealthy, other]);
+    expect(screen.getByRole("status")).toHaveTextContent("official/other");
+    update([unhealthy]);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "official/unreachable",
+    );
+  });
+
+  it("never carries a failure into an unprobed replacement or past removal", async () => {
+    const { update } = renderBanner({
+      bound: session({ mode: "automatic" }),
+      entries: [unhealthy],
+    });
+    await screen.findByRole("status");
+    const pending = entry("official/unreachable", {
+      status: "unknown",
+      reason: "not_probed",
+    });
+    update([pending]);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "mcp_http_unauthorized",
+    );
+    update([
+      {
+        ...pending,
+        identity: { ...pending.identity, packageVersion: "2.0.0" },
+      },
+    ]);
+    expect(screen.queryByRole("status")).toBeNull();
+    update([unhealthy]);
+    expect(screen.getByRole("status")).toBeVisible();
+    update([]);
+    update([pending]);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("allows dismissal during a pending check without repeating the same warning", async () => {
     const user = userEvent.setup();
     const { probe, listHealth, update } = renderBanner({
       bound: session({ mode: "automatic" }),
       entries: [unhealthy],
     });
-    let finish!: () => void;
-    probe.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = () => resolve({ entry: unhealthy });
-        }),
-    );
+    const pending = pendingProbe();
+    probe.mockImplementationOnce(() => pending.promise);
     const recheck = await screen.findByRole("button", {
       name: /重新检测|Recheck/,
     });
@@ -231,8 +375,14 @@ describe("SessionMcpHealthBanner", () => {
       screen.getByRole("button", { name: /关闭 MCP 提示|Dismiss MCP warning/ }),
     );
     expect(screen.queryByRole("status")).toBeNull();
+    update([
+      entry("official/unreachable", {
+        status: "unknown",
+        reason: "not_probed",
+      }),
+    ]);
     const before = listHealth.mock.calls.length;
-    await act(async () => finish());
+    await act(async () => pending.resolve({ entry: unhealthy }));
     await waitFor(() =>
       expect(listHealth.mock.calls.length).toBeGreaterThan(before),
     );
