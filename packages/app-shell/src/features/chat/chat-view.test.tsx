@@ -3013,6 +3013,87 @@ describe("Structured ACP content", () => {
 });
 
 describe("ChatView", () => {
+  it("fits a multiline node editor beside a wrapping step bar and resets for ordinary chat", async () => {
+    const callbacks = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly notify: ResizeObserverCallback) {}
+        observe(target: Element) {
+          callbacks.set(target, () => this.notify([], this));
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const props = {
+      turns: [turn("t1", "working", 1)],
+      userName: "Eric",
+      isResponding: false,
+      error: null,
+      onSend: vi.fn(),
+    };
+    const view = renderWithI18n(
+      <ChatView
+        {...props}
+        conversationNavigation={{ placement: "container" }}
+      />,
+    );
+    const pane = screen.getByRole("main");
+    const editor = pane.querySelector<HTMLElement>(
+      '[data-slot="composer-editor"] .tiptap',
+    )!;
+    const slot = Array.from(pane.children).find((el) =>
+      el.contains(editor),
+    ) as HTMLElement;
+    const paneHeight = vi.spyOn(pane, "clientHeight", "get");
+    const slotRect = vi.spyOn(slot, "getBoundingClientRect");
+    const editorRect = vi.spyOn(editor, "getBoundingClientRect");
+    const layout = (panePx: number, slotPx: number, editorPx: number) => {
+      paneHeight.mockReturnValue(panePx);
+      slotRect.mockReturnValue(new DOMRect(0, 0, 300, slotPx));
+      editorRect.mockReturnValue(new DOMRect(0, 0, 266, editorPx));
+    };
+    const resize = async (target: Element) => {
+      const previous = slot.style.getPropertyValue("--node-editor-limit");
+      await act(async () => {
+        callbacks.get(target)!();
+        expect(slot.style.getPropertyValue("--node-editor-limit")).toBe(
+          previous,
+        );
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+      });
+    };
+    layout(360, 352, 200);
+    await resize(pane);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("96px");
+    layout(360, 280, 96);
+    await resize(slot);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("64px");
+    // A five-line draft crosses the slot's rounding boundary when capped.
+    layout(486, 373.53125, 137.28125);
+    await resize(pane);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("137px");
+    layout(486, 373.25, 137);
+    await resize(slot);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("137px");
+    // A full checklist plus rejection notes can exceed even the minimum.
+    layout(335, 466, 32);
+    await resize(slot);
+    expect(pane).toHaveClass("overflow-y-auto");
+    expect(pane).not.toHaveClass("scrollbar-hide");
+    expect(pane.style.scrollbarWidth).not.toBe("none");
+    layout(335, 373.25, 137);
+    await resize(pane);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("32px");
+    layout(600, 268.25, 32);
+    await resize(pane);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("200px");
+    view.rerender(<ChatView {...props} />);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("");
+  });
   it("shows session setup separately before starting the response timer", () => {
     const liveTurn = turn("turn-1", "hello", Date.now(), [], "streaming");
     const view = renderWithI18n(
@@ -4491,6 +4572,58 @@ describe("ConversationNavigator", () => {
       />
     );
   }
+
+  it("keeps the active tick visible when the embedded rail shrinks without navigating", () => {
+    const callbacks = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly notify: ResizeObserverCallback) {}
+        observe(target: Element) {
+          callbacks.set(target, () => this.notify([], this));
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const navigate = vi.fn();
+    renderWithI18n(
+      <TooltipProvider>
+        <ConversationNavigator
+          placement="container"
+          turns={turns}
+          activeAnchorId="turn-2:user"
+          isAtTail={false}
+          onNavigate={navigate}
+          onNavigateToTail={navigate}
+        />
+      </TooltipProvider>,
+    );
+    const list = screen.getByTestId("conversation-anchor-list");
+    const active = list.querySelector<HTMLElement>(
+      '[aria-current="location"]',
+    )!;
+    Object.defineProperties(active, {
+      offsetTop: { value: 33 },
+      offsetHeight: { value: 16 },
+    });
+    const resize = (height: number) => {
+      Object.defineProperty(list, "clientHeight", {
+        configurable: true,
+        value: height,
+      });
+      callbacks.get(list)!();
+    };
+    resize(96);
+    resize(18);
+    expect(list.scrollTop).toBe(31);
+    list.scrollTop = 60;
+    resize(18);
+    expect(list.scrollTop).toBe(60);
+    resize(14);
+    expect(list.scrollTop).toBe(33);
+    expect(navigate).not.toHaveBeenCalled();
+  });
 
   it("moves one anchor at a time and keeps disabled boundary controls visible", async () => {
     const user = userEvent.setup();

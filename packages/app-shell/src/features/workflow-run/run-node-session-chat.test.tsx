@@ -509,7 +509,7 @@ describe("RunNodeSessionChat", () => {
     const anchorList = screen.getByTestId("conversation-anchor-list");
     const navigator = anchorList.closest("nav");
     expect(navigator).not.toBeNull();
-    expect(navigator).toHaveClass("absolute", "right-0");
+    expect(navigator).toHaveClass("absolute", "right-0", "max-h-full");
     expect(navigator).not.toHaveClass("fixed");
     expect(
       anchorList.querySelectorAll("[data-conversation-tick]"),

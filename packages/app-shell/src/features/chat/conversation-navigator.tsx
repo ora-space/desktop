@@ -207,6 +207,36 @@ export function ConversationNavigator({
     previousTrackHeightRef.current = trackHeight;
   }, [activeAnchorId, anchors.length, lastGeneratedAnchorId]);
 
+  const showRail = anchors.length >= minAnchors;
+  useLayoutEffect(() => {
+    const list = anchorListRef.current;
+    if (
+      placement !== "container" ||
+      !showRail ||
+      !list ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+
+    // A growing composer can shrink the rail without changing the active
+    // anchor. Scroll only the tick list, never the surrounding transcript.
+    let height = list.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const previous = height;
+      height = list.clientHeight;
+      if (!height || height >= previous) return;
+      const tick = list.querySelector<HTMLElement>('[aria-current="location"]');
+      if (!tick) return;
+      const top = tick.offsetTop;
+      const bottom = top + tick.offsetHeight;
+      if (top < list.scrollTop) list.scrollTop = top;
+      else if (bottom > list.scrollTop + height)
+        list.scrollTop = bottom - height;
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [placement, showRail]);
+
   useEffect(() => {
     const list = anchorListRef.current;
     if (!list) return;
@@ -253,7 +283,7 @@ export function ConversationNavigator({
     });
   }, [preview]);
 
-  if (anchors.length < minAnchors) return null;
+  if (!showRail) return null;
 
   const matchedActiveIndex = anchors.findIndex(
     (anchor) => anchor.id === activeAnchorId,
@@ -283,16 +313,16 @@ export function ConversationNavigator({
         aria-label={t("chat.historyNavigation")}
         className={
           placement === "container"
-            ? "group/history-nav pointer-events-none absolute right-0 top-1/2 z-20 -translate-y-1/2"
+            ? "group/history-nav pointer-events-none absolute right-0 top-1/2 z-20 flex max-h-full -translate-y-1/2 flex-col"
             : "group/history-nav pointer-events-none fixed right-1.5 top-1/2 z-20 hidden -translate-y-1/2 sm:block"
         }
       >
-        <div className="pointer-events-auto relative flex w-7 flex-col items-center">
+        <div className="pointer-events-auto relative flex min-h-0 w-7 flex-col items-center">
           <Tooltip open={activeIndex === 0 && previousControlHovered}>
             <TooltipTrigger
               render={
                 <span
-                  className="mb-px inline-flex size-6"
+                  className="mb-px inline-flex size-6 shrink-0"
                   onMouseEnter={() => setPreviousControlHovered(true)}
                   onMouseLeave={() => setPreviousControlHovered(false)}
                 />
@@ -331,7 +361,7 @@ export function ConversationNavigator({
               setPreview(null);
             }}
             onScroll={syncPreviewWithPointer}
-            className="scrollbar-hide max-h-48 overflow-y-auto overscroll-contain py-px"
+            className="scrollbar-hide relative max-h-48 overflow-y-auto overscroll-contain py-px"
           >
             <div
               ref={anchorTrackRef}
@@ -387,7 +417,7 @@ export function ConversationNavigator({
             <TooltipTrigger
               render={
                 <span
-                  className="mt-px inline-flex size-6"
+                  className="mt-px inline-flex size-6 shrink-0"
                   onMouseEnter={() => setNextControlHovered(true)}
                   onMouseLeave={() => setNextControlHovered(false)}
                 />
