@@ -654,7 +654,7 @@ function PreviewStage({
           </p>
         )}
         {error !== null && (
-          <p role="alert" className="text-[12px] text-destructive">
+          <p role="alert" className="break-words text-[12px] text-destructive">
             {error}
           </p>
         )}

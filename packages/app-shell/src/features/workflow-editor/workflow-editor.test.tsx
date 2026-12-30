@@ -5068,6 +5068,73 @@ describe("WorkflowEditor", () => {
     expect(state.workflows).toHaveLength(workflowCount);
   });
 
+  it("reports a null edge when confirming an import instead of a transport error", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    await screen.findByLabelText("工作流画布");
+    const workflowCount = state.workflows.length;
+    const imported = createMockWorkflow("zh-CN");
+    imported.edges[2] = null as unknown as (typeof imported.edges)[number];
+
+    fireEvent.click(screen.getByRole("button", { name: "新建或导入工作流" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "导入工作流…" }),
+    );
+    const pickDialog = await screen.findByRole("dialog");
+    await user.upload(
+      within(pickDialog).getByLabelText("拖入文件，或点击选择"),
+      new File([JSON.stringify(imported)], "null-edge.json", {
+        type: "application/json",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("确认导入");
+    await user.click(
+      within(dialog).getByRole("button", { name: /^(仍然)?导入$/ }),
+    );
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "工作流定义无效：edge[2] must be an object",
+    );
+    expect(dialog).not.toHaveTextContent("Ora 返回了无法识别的响应。");
+    expect(state.workflows).toHaveLength(workflowCount);
+  });
+
+  it("wraps an unbroken node id in the import validation error", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    await screen.findByLabelText("工作流画布");
+    const workflowCount = state.workflows.length;
+    const imported = createMockWorkflow("zh-CN");
+    const longId = "node-" + "x".repeat(512);
+    imported.nodes[0]!.id = longId;
+    imported.nodes[1]!.id = longId;
+
+    fireEvent.click(screen.getByRole("button", { name: "新建或导入工作流" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "导入工作流…" }),
+    );
+    const pickDialog = await screen.findByRole("dialog");
+    await user.upload(
+      within(pickDialog).getByLabelText("拖入文件，或点击选择"),
+      new File([JSON.stringify(imported)], "long-node-id.json", {
+        type: "application/json",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("确认导入");
+    await user.click(
+      within(dialog).getByRole("button", { name: /^(仍然)?导入$/ }),
+    );
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(`duplicate node id ${longId}`);
+    expect(alert).toHaveClass("break-words");
+    expect(state.workflows).toHaveLength(workflowCount);
+  });
+
   it("previews imported plugin dependencies before creating and publishing", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
