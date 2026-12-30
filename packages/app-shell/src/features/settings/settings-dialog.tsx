@@ -200,10 +200,12 @@ export function SettingsDialog() {
       >
         <DialogContent
           showCloseButton
+          closeLabel={t("settings.close")}
           className={cn(
-            "h-[min(720px,calc(100dvh-2rem))] w-[min(1040px,calc(100vw-2rem))] max-w-none gap-0 p-0 transition-[width,height] duration-200 sm:max-w-none",
-            customCaption &&
-              "top-[calc(50%+0.75rem)] h-[min(720px,calc(100dvh-3.5rem))]",
+            "w-[min(1040px,calc(100vw-2rem))] max-w-none gap-0 p-0 sm:max-w-none",
+            customCaption
+              ? "top-[calc(50%+1rem)] h-[min(720px,calc(100dvh-4rem))] shadow-lg shadow-black/10 transition-none data-open:zoom-in-100! data-closed:zoom-out-100! dark:shadow-black/30"
+              : "h-[min(720px,calc(100dvh-2rem))] transition-[width,height] duration-200",
           )}
         >
           <DialogHeader className="sr-only">
@@ -221,7 +223,7 @@ export function SettingsDialog() {
                 </span>
               </div>
               <nav
-                className="flex gap-1 overflow-x-auto p-1 sm:mt-2 sm:flex-col"
+                className="flex gap-1 overflow-x-auto p-1 [scrollbar-width:thin] [scrollbar-color:var(--border)_transparent] sm:mt-2 sm:flex-col"
                 aria-label={t("common.settings")}
               >
                 {categories.map((item) => {
@@ -314,11 +316,13 @@ export function SettingsDialog() {
             </ScrollArea>
           </div>
           {/* Keep the caption inside the modal focus boundary. Offset from the
-              popup center to leave 40px above the panel and 16px below it. */}
+              popup center to leave 48px above the panel and 16px below it. */}
           {customCaption && (
-            <div className="absolute top-[calc(50%-50dvh-0.75rem)] left-1/2 flex h-10 w-screen -translate-x-1/2 items-center bg-background pr-1">
+            <div className="absolute top-[calc(50%-50dvh-1rem)] left-1/2 flex h-12 w-screen -translate-x-1/2 items-center pr-2">
               <DragRegion />
-              <WindowControls />
+              <div className="rounded-lg bg-background/90 pr-1 shadow-xs ring-1 ring-foreground/10 backdrop-blur-md">
+                <WindowControls />
+              </div>
             </div>
           )}
         </DialogContent>

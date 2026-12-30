@@ -63,7 +63,7 @@ export const commonTranslations = {
     "window.minimize": "最小化",
     "window.maximize": "最大化",
     "window.restore": "向下还原",
-    "window.close": "关闭",
+    "window.close": "关闭窗口",
   },
   "en-US": {
     "errors.internal_error":
@@ -134,6 +134,6 @@ export const commonTranslations = {
     "window.minimize": "Minimize",
     "window.maximize": "Maximize",
     "window.restore": "Restore down",
-    "window.close": "Close",
+    "window.close": "Close window",
   },
 } as const;

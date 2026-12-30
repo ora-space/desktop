@@ -368,6 +368,14 @@ describe("SettingsDialog developer options", () => {
     expect(close).not.toHaveBeenCalled();
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Endpoint")).toHaveValue("https://api");
+    expect(
+      screen.getByRole("button", { name: "Close window" }),
+    ).toHaveAttribute("title", "Close window");
+    const dismiss = screen.getByRole("button", { name: "Close settings" });
+    expect(dismiss).toHaveAttribute("title", "Close settings");
+    await user.click(dismiss);
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    expect(close).not.toHaveBeenCalled();
   });
 
   it("omits the custom caption on hosts with native controls", async () => {
