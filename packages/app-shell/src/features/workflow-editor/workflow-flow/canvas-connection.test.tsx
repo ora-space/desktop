@@ -431,6 +431,13 @@ describe("WorkflowCanvas whole-card connections", () => {
         container.querySelector("path.workflow-connection-preview"),
       ).not.toBeNull();
     });
+    // The preview path does not prove that candidate hit testing has run.
+    // Queue behind its RAF so an early mouseup cannot hide a stale candidate.
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+    });
     expect(container.querySelector(".workflow-port-candidate")).toBeNull();
 
     await act(async () => {
