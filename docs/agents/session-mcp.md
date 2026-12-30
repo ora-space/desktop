@@ -89,10 +89,10 @@ empty list may not remove a server registered by an earlier Session in the same 
 Because delivery proves nothing about connection, the Host keeps a third, delivery-independent fact:
 **Host MCP health**, established by a bounded MCP handshake the Host performs itself.
 
-- **When.** After an MCP package becomes installed and eligible, after its configuration is saved as
-  complete, and after every `session/new` or `session/load`. Also on the user's re-detect action and
-  as a backfill for members still unknown. Concurrent triggers for one identity share one probe;
-  installing, saving and starting a Session never wait for it.
+- **When.** The Host probes newly eligible installations and complete configuration saves.
+  On `session/new` and `session/load`, it probes only unknown members and reuses matching results,
+  including failures. Concurrent triggers for one identity share one probe. Installation, saving
+  and Session startup never wait for it.
 - **How.** The probe uses the same resolved transport that setup delivers (never a second
   configuration parse) and performs `initialize`, `notifications/initialized` and `tools/list`, then
   tears down; a stdio probe also confirms the child was reclaimed. It has a hard 8-second timeout.
@@ -124,6 +124,11 @@ status with a re-detect action; a Session shows a non-blocking banner listing th
 members of its own effective set; `listMcpHealth` answers either view and `probeMcpHealth` re-runs a
 probe; `McpHealthChanged { plugin_id }` tells clients to re-query. After the setup log line, a
 structured event pairs the Session with its members' identity, code and probe duration.
+
+Choose **Recheck** beside a failed server in the Session banner to run a new Host probe with
+the Session directory. This also works for servers that require workspace arguments and cannot
+be checked from the plugin card. A successful check removes that warning. Dismissing the banner
+only hides the current warnings and leaves the Host results unchanged.
 
 ## Node sessions
 

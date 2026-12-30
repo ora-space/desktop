@@ -8,7 +8,11 @@ import { Button } from "@ora/ui";
 import { useState } from "react";
 import { IconAlertTriangle, IconX } from "@tabler/icons-react";
 import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
-import { useMcpHealth } from "../../state/hooks/use-mcp-health";
+import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
+import {
+  useMcpHealth,
+  useProbeMcpHealth,
+} from "../../state/hooks/use-mcp-health";
 import { useWorkspaceCwd } from "../../state/hooks/use-workspace-cwd";
 import { useUiStore } from "../../state/stores/ui-store";
 
@@ -41,13 +45,11 @@ export function SessionMcpHealthBanner({
   );
   if (unhealthy.length === 0) return null;
 
-  // Keep dismissal across refreshes of the same failures. Recovery unmounts the notice.
-  const failures = unhealthy
-    .map(({ identity, status }) => JSON.stringify([identity, status]))
-    .sort();
+  // Keep pending checks mounted when another server recovers.
   return (
     <McpFailureNotice
-      key={JSON.stringify([session.id, cwd, failures])}
+      key={JSON.stringify([session.id, cwd])}
+      cwd={cwd}
       unhealthy={unhealthy}
       plugins={plugins.data}
     />
@@ -55,16 +57,25 @@ export function SessionMcpHealthBanner({
 }
 
 function McpFailureNotice({
+  cwd,
   unhealthy,
   plugins,
 }: {
+  cwd: string;
   unhealthy: McpHealthEntry[];
   plugins: ReturnType<typeof useInstalledPlugins>["data"];
 }) {
   const { t } = useTranslation();
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissed, setDismissed] = useState<string | null>(null);
   const openPluginSettings = useUiStore((state) => state.openPluginSettings);
-  if (dismissed) return null;
+  const failures = JSON.stringify(
+    unhealthy
+      .map(({ identity, status }) => JSON.stringify([identity, status]))
+      .sort(),
+  );
+  // A changed set ends the dismissal even if the original failures later recur.
+  if (dismissed === failures) return null;
+  if (dismissed !== null) setDismissed(null);
 
   const displayName = (pluginId: string) =>
     plugins?.find((plugin) => plugin.id === pluginId)?.displayName ?? pluginId;
@@ -94,7 +105,13 @@ function McpFailureNotice({
             className="mt-0.5 flex flex-wrap items-center gap-x-2 break-words text-muted-foreground"
           >
             <span>{mcpUnhealthyLine(entry, displayName, t)}</span>
+            <RecheckMcpButton
+              pluginId={entry.identity.pluginId}
+              name={displayName(entry.identity.pluginId)}
+              cwd={cwd}
+            />
             <Button
+              type="button"
               variant="ghost"
               size="sm"
               className="h-5 px-1.5 text-[11px]"
@@ -116,11 +133,46 @@ function McpFailureNotice({
         variant="ghost"
         size="icon-xs"
         aria-label={t("chat.mcpHealth.dismiss")}
-        onClick={() => setDismissed(true)}
+        onClick={() => setDismissed(failures)}
       >
         <IconX aria-hidden="true" />
       </Button>
     </div>
+  );
+}
+
+/** Probe only on demand, using the Session view even for a cwd-independent member. */
+function RecheckMcpButton({
+  pluginId,
+  name,
+  cwd,
+}: {
+  pluginId: string;
+  name: string;
+  cwd: string;
+}) {
+  const { t } = useTranslation();
+  const probe = useProbeMcpHealth(pluginId, cwd);
+  const showContractError = useContractErrorToast();
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-5 px-1.5 text-[11px]"
+      disabled={probe.isPending}
+      aria-label={t("chat.mcpHealth.recheckServer", { name })}
+      onClick={() =>
+        probe.mutate(undefined, {
+          onError: (cause) =>
+            showContractError(cause, t("chat.mcpHealth.recheckFailed")),
+        })
+      }
+    >
+      {probe.isPending
+        ? t("chat.mcpHealth.checking")
+        : t("chat.mcpHealth.recheck")}
+    </Button>
   );
 }
 
