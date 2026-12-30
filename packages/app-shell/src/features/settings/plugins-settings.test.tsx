@@ -703,7 +703,7 @@ it("keeps the workflow report after leaving a detail page mid-install", async ()
   );
   await user.click(await screen.findByText("Weather"));
   await user.click(await screen.findByRole("button", { name: "安装" }));
-  await user.click(screen.getByRole("button", { name: "插件" }));
+  await user.click(screen.getByRole("button", { name: "返回插件市场" }));
   expect(await screen.findByText("Weather plugin")).toBeVisible();
   await act(async () => finish());
   expect(await screen.findByRole("dialog")).toHaveTextContent("发布流程");
@@ -749,7 +749,7 @@ it("queues reports in completion order when two detail installs overlap", async 
   for (const title of ["Weather", "Rain"]) {
     await user.click(await screen.findByText(title));
     await user.click(await screen.findByRole("button", { name: "安装" }));
-    await user.click(screen.getByRole("button", { name: "插件" }));
+    await user.click(screen.getByRole("button", { name: "返回插件市场" }));
   }
   await act(async () => finish.get("official/rain")!());
   expect(await screen.findByRole("dialog")).toHaveTextContent("降雨流程");
@@ -5077,7 +5077,7 @@ it("uninstalls a current plugin from its detail header", async () => {
   ).toBeInTheDocument();
 });
 
-/** The README page breadcrumb returns to the marketplace grid. */
+/** The README page back button returns to the marketplace grid. */
 it("returns from the README page to the marketplace grid", async () => {
   const user = userEvent.setup();
   const { state, client } = clientWithWeather();
@@ -5085,9 +5085,31 @@ it("returns from the README page to the marketplace grid", async () => {
   renderSettings(client);
 
   await user.click(await screen.findByText("Weather"));
-  await user.click(await screen.findByRole("button", { name: /插件|Plugins/ }));
+  await user.click(
+    await screen.findByRole("button", {
+      name: /返回插件市场|Back to marketplace/,
+    }),
+  );
 
   expect(await screen.findByText("Weather plugin")).toBeInTheDocument();
+});
+
+it("ignores held Enter and returns to the filtered marketplace on a fresh press", async () => {
+  const user = userEvent.setup();
+  const { client } = clientWithWeather();
+  renderSettings(client);
+
+  const search = { name: /搜索插件|Search plugins/ };
+  await user.type(await screen.findByRole("textbox", search), "weath");
+  await user.click(await screen.findByText("Weather"));
+  const back = await screen.findByRole("button", {
+    name: /返回插件市场|Back to marketplace/,
+  });
+  expect(back).toHaveFocus();
+  expect(fireEvent.keyDown(back, { key: "Enter", repeat: true })).toBe(false);
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("textbox", search)).toHaveValue("weath");
+  expect(await screen.findByText("Weather plugin")).toBeVisible();
 });
 
 /** A listing with no README still opens its detail page and explains the absence. */

@@ -24,17 +24,12 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
   Button,
   toast,
 } from "@ora/ui";
 import {
   IconArrowBigUpLines,
+  IconArrowLeft,
   IconCopy,
   IconDownload,
   IconLoader2,
@@ -67,7 +62,7 @@ import { useWorkflowUninstallImpact } from "./use-workflow-uninstall-impact";
 import { WorkflowUninstallImpact } from "./workflow-uninstall-impact";
 import { RemovalDialogBody, RemovalDialogContent } from "./removal-dialog-body";
 
-/** The marketplace detail page: breadcrumb back navigation plus the listing's rendered README. */
+/** The marketplace detail page with the listing's rendered README. */
 export function PluginReadmeView({
   plugin,
   installed,
@@ -88,19 +83,20 @@ export function PluginReadmeView({
 
   return (
     <div className="space-y-5">
-      <Breadcrumb>
-        <BreadcrumbList>
-          <BreadcrumbItem>
-            <BreadcrumbLink render={<button type="button" onClick={onBack} />}>
-              {t("settings.plugins.title")}
-            </BreadcrumbLink>
-          </BreadcrumbItem>
-          <BreadcrumbSeparator />
-          <BreadcrumbItem>
-            <BreadcrumbPage>{plugin.title || plugin.name}</BreadcrumbPage>
-          </BreadcrumbItem>
-        </BreadcrumbList>
-      </Breadcrumb>
+      <Button
+        autoFocus
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={onBack}
+        onKeyDown={(event) => {
+          // Holding Enter on the card must not activate the newly focused button.
+          if (event.key === "Enter" && event.repeat) event.preventDefault();
+        }}
+      >
+        <IconArrowLeft aria-hidden="true" />
+        {t("settings.plugins.backToMarketplace")}
+      </Button>
 
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start">
         <span className="flex min-w-0 flex-1 items-start gap-3">
