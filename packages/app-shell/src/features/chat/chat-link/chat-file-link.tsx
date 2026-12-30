@@ -262,7 +262,9 @@ function LinkedChatFile({
   const openOs = async (target: "explorer" | "vscode") => {
     if (osPath === null) return;
     try {
-      await locationActions.open(target, osPath);
+      if (classified.kind === "document")
+        await locationActions.openDocument?.(osPath, target);
+      else await locationActions.open(target, osPath);
     } catch {
       toast.error(
         t("locationActions.openFailed", {

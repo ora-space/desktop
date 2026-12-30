@@ -114,9 +114,12 @@ function createTauriLocationActions(): LocationActionsCapability {
       }).then((response) => response.path),
     ...(detectWindowManagerOs() === "windows"
       ? {
-          openDocument: (path: string) =>
+          openDocument: (path: string, action?: "explorer" | "vscode") =>
             invoke<void>("open_location", {
-              request: { target: "document", path },
+              request: {
+                target: action ? "document" + action : "document",
+                path,
+              },
             }),
         }
       : {}),
