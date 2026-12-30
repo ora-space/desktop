@@ -1701,7 +1701,13 @@ describe("WorkspaceSidebar", () => {
         parentSessionId: edit.id,
         branchNumber: 2,
       };
-      state.sessions = [root, b, edit, c];
+      state.sessions = [
+        root,
+        b,
+        edit,
+        c,
+        { ...b, id: "d", title: "Delta", branchNumber: 3 },
+      ];
       const user = userEvent.setup({ pointerEventsCheck: 0 });
       renderSidebar(state);
       const arrow = (name: string) =>
@@ -1748,7 +1754,17 @@ describe("WorkspaceSidebar", () => {
       expect(arrow("Revised")).toHaveAttribute("aria-expanded", "true");
       expect(screen.getByText(/Charlie/)).toBeVisible();
       select(b.id);
-      expect(screen.getAllByText("1")).toHaveLength(2);
+      expect(
+        within(arrow("Root conversation").parentElement!).getByText("2"),
+      ).toBeVisible();
+      expect(
+        within(arrow("Bravo").parentElement!).getByText("1"),
+      ).toBeVisible();
+      const leaf = screen
+        .getByText(/Charlie/)
+        .closest("button")!.parentElement!;
+      expect(leaf.querySelector("[aria-expanded]")).toBeNull();
+      expect(leaf.querySelector("span[title]")).toBeNull();
       expect(screen.getByText(/Charlie/)).toBeVisible();
       await user.click(arrow("Root conversation"));
       expect(screen.queryByText(/Bravo/)).toBeNull();
@@ -1797,6 +1813,12 @@ describe("WorkspaceSidebar", () => {
       ];
       renderSidebar(state);
       expect(await screen.findByText(/Delta/)).toBeVisible();
+      for (const title of [/Bravo/, /Delta/]) {
+        const row = screen.getByText(title).closest("button")!.parentElement!;
+        expect(
+          within(row).getByText(appI18n.t("sidebar.branchSourceUnavailable")),
+        ).toBeVisible();
+      }
       const arrow = screen.getByRole("button", {
         name: /Bravo.*分支|branches of Bravo/i,
       });
@@ -1908,7 +1930,8 @@ describe("WorkspaceSidebar", () => {
       });
     });
     const button = screen.getByText(/01 · 嵌套分支/).closest("button")!;
-    button.focus();
+    act(() => button.focus());
+    expect(button).toHaveFocus();
     const row = within(button.parentElement!);
     expect(
       row.getByRole("img", { name: appI18n.t("sidebar.interactionRequired") }),
@@ -1919,6 +1942,48 @@ describe("WorkspaceSidebar", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([SESSION, DIRECT_SESSION])(
+    "keeps a child independent when only its middle parent is missing in $workspaceId",
+    async (base) => {
+      const state = workspaceWithOneSession();
+      const root = { ...base, title: "Root conversation" };
+      const c: Session = {
+        ...base,
+        id: "c",
+        title: "Charlie",
+        parentSessionId: "b",
+        rootSessionId: base.id,
+        forkKind: "after_turn",
+        branchNumber: 2,
+      };
+      state.sessions = [
+        root,
+        c,
+        {
+          ...c,
+          id: "d",
+          title: "Delta",
+          parentSessionId: base.id,
+          branchNumber: 3,
+        },
+      ];
+      renderSidebar(state);
+      const child = (await screen.findByText(/Charlie/)).closest("button")!;
+      expect(
+        within(child).getByText(appI18n.t("sidebar.branchSourceUnavailable")),
+      ).toBeVisible();
+      expect(screen.queryByText(/Delta/)).toBeNull();
+      const parent = screen
+        .getByText("Root conversation")
+        .closest("button")!.parentElement!;
+      expect(within(parent).getByText("1")).toBeVisible();
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      await user.click(child);
+      expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+        "c",
+      );
+    },
+  );
   it("shows a single active edit row and numbers only explicit branches", async () => {
     const state = workspaceWithOneSession();
     const original = { ...SESSION, title: "Original question" };
