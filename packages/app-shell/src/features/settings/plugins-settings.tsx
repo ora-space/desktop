@@ -838,7 +838,7 @@ function PluginsPane({
           setSection(next);
       }}
     >
-      <div className="mx-5 shrink-0 border-b pt-5 sm:mx-8 sm:pt-6">
+      <div className="mx-5 min-w-0 shrink-0 overflow-x-auto border-b px-1 pt-5 sm:mx-8 sm:pt-6">
         <TabsList
           variant="line"
           activateOnFocus
@@ -849,7 +849,7 @@ function PluginsPane({
             <IconBuildingStore aria-hidden="true" />
             {t("settings.plugins.marketplace")}
           </TabsTrigger>
-          <TabsTrigger value="installed">
+          <TabsTrigger value="installed" autoFocus={section === "installed"}>
             <IconPuzzle aria-hidden="true" />
             {t("settings.plugins.installed")}
             {installed.data && (
@@ -872,7 +872,7 @@ function PluginsPane({
         hidden={section !== "market"}
         className="flex min-h-0 flex-col hidden:hidden"
       >
-        {marketplace}
+        {section === "market" && marketplace}
       </TabsContent>
       <TabsContent
         value="installed"

@@ -1364,6 +1364,9 @@ it.each(["pre_existing", "adopted"] as const)(
       expect(screen.getByText(/接管|^adopted$/)).toBeInTheDocument();
     }
     await openManagePlugins(user);
+    expect(
+      screen.queryByText("Python Core (ora-space.python-core)"),
+    ).toBeNull();
     expect(await screen.findByText("Python Lint")).toBeInTheDocument();
     expect(
       screen.getAllByText(
@@ -4538,6 +4541,31 @@ it("removes an existing stored override when one field is reset and saved", asyn
   expect(save.mock.calls[0]?.[0].values).toEqual({});
 });
 
+it("returns from configuration to the focused Installed tab with its search intact", async () => {
+  const user = userEvent.setup();
+  const { client } = clientWithPluginConfiguration();
+  renderSettings(client);
+  await openManagePlugins(user);
+  await user.type(await screen.findByRole("textbox"), "weath");
+  await user.click(
+    await screen.findByRole("button", { name: /配置|Configure/ }),
+  );
+  const back = await screen.findByRole("button", { name: /已安装|Installed/ });
+  back.focus();
+  await user.keyboard("{Enter}");
+  expect(
+    await screen.findByRole("tab", {
+      name: /已安装|Installed/,
+      selected: true,
+    }),
+  ).toHaveFocus();
+  expect(screen.getByRole("textbox")).toHaveValue("weath");
+  await user.keyboard("{ArrowLeft}");
+  expect(
+    screen.getByRole("tab", { name: /插件市场|Marketplace/, selected: true }),
+  ).toHaveFocus();
+});
+
 /** Back navigation cannot silently discard a local configuration draft. */
 it("requires an explicit decision before leaving a dirty configuration editor", async () => {
   const user = userEvent.setup();
@@ -7527,6 +7555,8 @@ it("filters a category directly and searches across categories with the keyboard
     name: /只看 Skill|Show only Skill/,
   });
   await user.click(filter);
+  await openManagePlugins(user);
+  await user.click(screen.getByRole("tab", { name: /插件市场|Marketplace/ }));
   expect(screen.queryByText("Maps")).toBeNull();
   expect(screen.getByText("Review")).toBeVisible();
   await user.keyboard("{Control>}f{/Control}");
