@@ -161,71 +161,47 @@ export function groupSessionsForSidebar(
   childrenByParentId: Map<string, Session[]>;
 } {
   const rows = entryRows(input, selected);
-  const sessions = rows.map((row) => {
-    if (!row.branchNumber) return row;
-    const root = rows.find((s) => entryId(s) === row.rootSessionId);
-    return { ...row, parentSessionId: root?.id ?? row.rootSessionId };
-  });
-  const ids = new Set(sessions.map((session) => session.id));
+
+  // Resolve lineage from the original entry before using a displayed edit.
+  const versions = new Map(input.map((v) => [v.id, v]));
+  const visible = new Map(rows.map((r) => [entryId(r), r]));
+  const parents = new Map<string, string>();
+  for (const [id, row] of visible) {
+    const source = versions.get(id)?.parentSessionId;
+    if (!source || !row.parentSessionId) continue;
+    const version = versions.get(source);
+    const parent = version ? entryId(version) : source;
+    if (parent !== id && visible.get(parent)?.workspaceId === row.workspaceId)
+      parents.set(id, parent);
+  }
+  // Break cycles in damaged lineage so every surviving entry remains reachable.
+  const visited = new Set<string>();
+  for (const id of parents.keys()) {
+    const path = new Set<string>();
+    let current: string | undefined = id;
+    while (current && !visited.has(current)) {
+      if (path.has(current)) {
+        parents.delete(current);
+        break;
+      }
+      path.add(current);
+      current = parents.get(current);
+    }
+    for (const key of path) visited.add(key);
+  }
+  const roots: Session[] = [];
   const childrenByParentId = new Map<string, Session[]>();
-  for (const session of sessions) {
-    const parentId =
-      session.parentSessionId && ids.has(session.parentSessionId)
-        ? session.parentSessionId
-        : null;
-    if (!parentId) continue;
-    const list = childrenByParentId.get(parentId) ?? [];
-    list.push(session);
-    childrenByParentId.set(parentId, list);
+  for (const [id, row] of visible) {
+    const parent = parents.get(id);
+    if (!parent) {
+      roots.push(row);
+      continue;
+    }
+    const list = childrenByParentId.get(parent) ?? [];
+    list.push(row);
+    childrenByParentId.set(parent, list);
   }
-  const roots = sessions.filter(
-    (session) => !session.parentSessionId || !ids.has(session.parentSessionId),
-  );
   return { roots, childrenByParentId };
-}
-
-/**
- * Collapses surviving sibling branches whose source parent was deleted so one branch
- * acts as the group header and the rest remain reachable under it.
- */
-export function collapseOrphanRoots(
-  roots: readonly Session[],
-): Array<{ session: Session; orphanSiblings: Session[] }> {
-  const entries: Array<{ session: Session; orphanSiblings: Session[] }> = [];
-  const byDeletedRoot = new Map<
-    string,
-    { session: Session; orphanSiblings: Session[] }
-  >();
-  for (const root of roots) {
-    if (root.parentSessionId === undefined) {
-      entries.push({ session: root, orphanSiblings: [] });
-      continue;
-    }
-    const key = `${root.rootSessionId ?? root.parentSessionId}|${root.parentSessionId}`;
-    const existing = byDeletedRoot.get(key);
-    if (existing) {
-      existing.orphanSiblings.push(root);
-      continue;
-    }
-    const entry = { session: root, orphanSiblings: [] as Session[] };
-    byDeletedRoot.set(key, entry);
-    entries.push(entry);
-  }
-  return entries;
-}
-
-/** Groups sibling branches sharing one fork point and kind so they collapse together. */
-export function groupSiblingsByForkPoint(
-  branches: readonly Session[],
-): Session[][] {
-  const groups = new Map<string, Session[]>();
-  for (const branch of branches) {
-    const key = `${branch.forkKind ?? ""}:${branch.forkFromSeq ?? -1}`;
-    const list = groups.get(key) ?? [];
-    list.push(branch);
-    groups.set(key, list);
-  }
-  return Array.from(groups.values());
 }
 
 /**

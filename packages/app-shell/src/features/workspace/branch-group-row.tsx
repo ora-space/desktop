@@ -1,109 +1,92 @@
-import { useState } from "react";
-import { IconChevronRight, IconGitFork } from "@tabler/icons-react";
+import { Fragment } from "react";
 import { useTranslation } from "react-i18next";
 import type { Session } from "@ora/contracts";
-import { groupSiblingsByForkPoint } from "../chat/branch-helpers";
+import { groupSessionsForSidebar } from "../chat/branch-helpers";
+import { entryId } from "../chat/entry-versions";
+import { useUiStore } from "../../state/stores/ui-store";
 import { SessionTreeRow } from "./session-tree-row";
 
-interface BranchGroupRowProps {
-  branches: readonly Session[];
-  /** All children grouped by parent id, used to render nested branch generations. */
-  childrenByParentId?: ReadonlyMap<string, Session[]>;
+interface Props {
+  sessions: readonly Session[];
+  selected: string | null;
   taskId: string | null;
   projectId: string;
-  /** Depth of the owning row. */
-  depth: 1 | 2 | 3;
-  deleteAs: "session" | "task";
+  depth: 1 | 2;
   searchNeedle: string;
 }
 
-/**
- * Collapsible branch group shown under its root session row so sibling versions
- * do not flood the sidebar. Each sibling group shows its version position.
- */
-export function BranchGroupRow({
-  branches,
-  childrenByParentId,
+export function SessionBranchTree({
+  sessions,
+  selected,
   taskId,
   projectId,
   depth,
-  deleteAs,
   searchNeedle,
-}: BranchGroupRowProps) {
+}: Props) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
-  if (branches.length === 0) return null;
-
-  const searchForcesOpen =
-    searchNeedle.length > 0 &&
-    branches.some((branch) =>
-      branch.title?.toLowerCase().includes(searchNeedle),
-    );
-  const open = expanded || searchForcesOpen;
-  const forkGroups = groupSiblingsByForkPoint(branches);
-  const childDepth = Math.min(depth + 1, 3) as 2 | 3;
-
-  return (
-    <div data-branch-group>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setExpanded((current) => !current)}
-        className="flex h-8 w-full items-center gap-1.5 rounded-md text-left text-xs text-muted-foreground hover:bg-sidebar-accent/60"
-        style={{ paddingLeft: `${8 + depth * 18}px` }}
-      >
-        <IconChevronRight
-          className={`size-3.5 transition-transform ${open ? "rotate-90" : ""}`}
-        />
-        <IconGitFork className="size-3.5" />
-        <span>{t("sidebar.branchGroup", { count: branches.length })}</span>
-      </button>
-      {open &&
-        forkGroups.map((group, groupIndex) => (
-          <div
-            key={`${group[0]?.forkFromSeq ?? "empty"}-${groupIndex}`}
-            data-branch-sibling-group
-          >
-            {group.map((branch, index) => (
-              <div key={branch.entryId ?? branch.id}>
-                <SessionTreeRow
-                  sessionId={branch.id}
-                  taskId={taskId}
-                  projectId={projectId}
-                  depth={childDepth}
-                  title={
-                    branch.title ??
-                    (branch.forkTurn && !branch.editAccepted
-                      ? t("chat.branch.fromTurn", { turn: branch.forkTurn })
-                      : t("sidebar.newSession"))
-                  }
-                  deleteAs={deleteAs}
-                  badge={
-                    branch.branchNumber
-                      ? undefined
-                      : group.length > 1
-                        ? t("sidebar.branchVersionPosition", {
-                            current: index + 2,
-                            total: group.length + 1,
-                          })
-                        : t("sidebar.branchVersionBadge")
-                  }
-                />
-                {childrenByParentId && (
-                  <BranchGroupRow
-                    branches={childrenByParentId.get(branch.id) ?? []}
-                    childrenByParentId={childrenByParentId}
-                    taskId={taskId}
-                    projectId={projectId}
-                    depth={childDepth}
-                    deleteAs={deleteAs}
-                    searchNeedle={searchNeedle}
-                  />
-                )}
-              </div>
-            ))}
-          </div>
-        ))}
-    </div>
+  const { roots, childrenByParentId } = groupSessionsForSidebar(
+    sessions,
+    selected,
   );
+  const expanded = useUiStore((s) => s.expandedBranches);
+  const toggle = useUiStore((s) => s.toggleBranch);
+  // Search never mutates manual expansion.
+  const forced = new Set<string>();
+  if (searchNeedle) {
+    const parents = new Map<string, string>();
+    for (const [id, children] of childrenByParentId)
+      for (const child of children) parents.set(entryId(child), id);
+    for (const session of sessions) {
+      if (
+        ![session.manualTitle, session.title].some((title) =>
+          title?.toLowerCase().includes(searchNeedle),
+        )
+      )
+        continue;
+      let parent = parents.get(entryId(session));
+      while (parent && !forced.has(parent)) {
+        forced.add(parent);
+        parent = parents.get(parent);
+      }
+    }
+  }
+  function row(session: Session, level: number): React.ReactNode {
+    const id = entryId(session);
+    const key = JSON.stringify([session.workspaceId, id]);
+    const children = childrenByParentId.get(id);
+    const open = forced.has(id) || expanded.has(key);
+    const title =
+      session.title ??
+      (session.forkTurn
+        ? t("chat.branch.fromTurn", { turn: session.forkTurn })
+        : t("sidebar.newSession"));
+    return (
+      <Fragment key={key}>
+        <SessionTreeRow
+          sessionId={session.id}
+          taskId={taskId}
+          projectId={projectId}
+          depth={Math.min(depth + level, 4)}
+          title={title}
+          deleteAs="session"
+          nested={level > 0}
+          badge={
+            !level && session.parentSessionId
+              ? t("sidebar.branchSourceUnavailable")
+              : undefined
+          }
+          branches={
+            children && {
+              count: children.length,
+              open,
+              forced: forced.has(id),
+              toggle: () => toggle(key),
+            }
+          }
+        />
+        {open && children?.map((child) => row(child, level + 1))}
+      </Fragment>
+    );
+  }
+  return roots.map((root) => row(root, 0));
 }

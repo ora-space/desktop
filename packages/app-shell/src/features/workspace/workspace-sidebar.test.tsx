@@ -258,6 +258,7 @@ beforeEach(() => {
     collapsedGroups: new Map(),
     expandedProjects: new Set(),
     expandedTasks: new Set(),
+    expandedBranches: new Set(),
     treeExpansionBootstrapped: false,
     workflowRunStatusFilterByProjectId: {},
     dialog: null,
@@ -1644,6 +1645,141 @@ describe("WorkspaceSidebar", () => {
       versions: [[SESSION.id, false]],
     });
   });
+
+  it.each([SESSION, DIRECT_SESSION])(
+    "keeps nested branches under their direct entry in $workspaceId",
+    async (base) => {
+      const state = workspaceWithOneSession();
+      const root = { ...base, title: "Root conversation" };
+      const b: Session = {
+        ...base,
+        id: "b",
+        title: "Bravo",
+        rootSessionId: base.id,
+        parentSessionId: base.id,
+        branchNumber: 1,
+        forkKind: "after_turn",
+      };
+      const edit: Session = {
+        ...b,
+        id: "edit-b",
+        entryId: "b",
+        title: "Revised",
+        forkKind: "edit",
+        parentSessionId: "b",
+        editAccepted: true,
+      };
+      const c: Session = {
+        ...b,
+        id: "c",
+        title: "Charlie",
+        parentSessionId: edit.id,
+        branchNumber: 2,
+      };
+      state.sessions = [root, b, edit, c];
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      renderSidebar(state);
+      const arrow = (name: string) =>
+        screen.getByRole("button", {
+          name: new RegExp(
+            "(" + name + ".*分支|branches of " + name + ")",
+            "i",
+          ),
+        });
+      await screen.findByText("Root conversation");
+      const selected =
+        useWorkspaceSelectionStore.getState().selection.sessionId;
+      arrow("Root conversation").focus();
+      await user.keyboard("{Enter}");
+      expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+        selected,
+      );
+      expect(arrow("Root conversation")).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(screen.queryByText(/Charlie/)).toBeNull();
+      arrow("Bravo").focus();
+      await user.keyboard(" ");
+      expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+        selected,
+      );
+      const select = (id: string) =>
+        act(() => {
+          const store = useWorkspaceSelectionStore.getState();
+          if (base.workspaceId === TASK.workspaceId)
+            store.selectSession(id, TASK.id, PROJECT.id);
+          else store.selectSessionBeforeTask(id, PROJECT.id);
+        });
+      await user.click(screen.getByText(/Bravo/));
+      expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+        b.id,
+      );
+      expect(arrow("Bravo")).toHaveAttribute("aria-expanded", "true");
+      select(edit.id);
+      expect(arrow("Revised")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByText(/Charlie/)).toBeVisible();
+      select(b.id);
+      expect(screen.getAllByText("1")).toHaveLength(2);
+      expect(screen.getByText(/Charlie/)).toBeVisible();
+      await user.click(arrow("Root conversation"));
+      expect(screen.queryByText(/Bravo/)).toBeNull();
+      await user.click(arrow("Root conversation"));
+      expect(screen.getByText(/Charlie/)).toBeVisible();
+      await user.click(arrow("Bravo"));
+      await user.click(arrow("Root conversation"));
+      const search = screen.getByPlaceholderText(/搜索工作区|Search workspace/);
+      await user.type(search, "charlie");
+      expect(await screen.findByText(/Charlie/)).toBeVisible();
+      await user.clear(search);
+      await waitFor(() =>
+        expect(arrow("Root conversation")).toHaveAttribute(
+          "aria-expanded",
+          "false",
+        ),
+      );
+      await user.click(arrow("Root conversation"));
+      expect(arrow("Bravo")).toHaveAttribute("aria-expanded", "false");
+    },
+  );
+
+  it.each([SESSION, DIRECT_SESSION])(
+    "does not collapse surviving peers into one another in $workspaceId",
+    async (base) => {
+      const state = workspaceWithOneSession();
+      const b: Session = {
+        ...base,
+        id: "b",
+        title: "Bravo",
+        rootSessionId: "gone",
+        parentSessionId: "gone",
+        branchNumber: 1,
+        forkKind: "after_turn",
+      };
+      state.sessions = [
+        b,
+        { ...b, id: "d", branchNumber: 3, title: "Delta" },
+        {
+          ...b,
+          id: "c",
+          parentSessionId: "b",
+          branchNumber: 2,
+          title: "Charlie",
+        },
+      ];
+      renderSidebar(state);
+      expect(await screen.findByText(/Delta/)).toBeVisible();
+      const arrow = screen.getByRole("button", {
+        name: /Bravo.*分支|branches of Bravo/i,
+      });
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      await user.click(arrow);
+      expect(screen.getByText(/Charlie/)).toBeVisible();
+      await user.click(arrow);
+      expect(screen.getByText(/Delta/)).toBeVisible();
+      expect(screen.queryByText(/Charlie/)).toBeNull();
+    },
+  );
 
   it("shows a single active edit row and numbers only explicit branches", async () => {
     const state = workspaceWithOneSession();

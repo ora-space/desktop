@@ -12,10 +12,8 @@
     "./branch-helpers": {
       "exports": [
         "buildPromptBlocks",
-        "collapseOrphanRoots",
         "extractUserImages",
         "groupSessionsForSidebar",
-        "groupSiblingsByForkPoint",
         "inheritedTurnCount",
         "resolveForkAnchor"
       ],
