@@ -283,16 +283,16 @@ export function ConversationNavigator({
         aria-label={t("chat.historyNavigation")}
         className={
           placement === "container"
-            ? "group/history-nav pointer-events-none absolute right-0 top-1/2 z-20 -translate-y-1/2"
+            ? "group/history-nav pointer-events-none absolute right-0 top-1/2 z-20 flex max-h-full -translate-y-1/2 flex-col"
             : "group/history-nav pointer-events-none fixed right-1.5 top-1/2 z-20 hidden -translate-y-1/2 sm:block"
         }
       >
-        <div className="pointer-events-auto relative flex w-7 flex-col items-center">
+        <div className="pointer-events-auto relative flex min-h-0 w-7 flex-col items-center">
           <Tooltip open={activeIndex === 0 && previousControlHovered}>
             <TooltipTrigger
               render={
                 <span
-                  className="mb-px inline-flex size-6"
+                  className="mb-px inline-flex size-6 shrink-0"
                   onMouseEnter={() => setPreviousControlHovered(true)}
                   onMouseLeave={() => setPreviousControlHovered(false)}
                 />
@@ -387,7 +387,7 @@ export function ConversationNavigator({
             <TooltipTrigger
               render={
                 <span
-                  className="mt-px inline-flex size-6"
+                  className="mt-px inline-flex size-6 shrink-0"
                   onMouseEnter={() => setNextControlHovered(true)}
                   onMouseLeave={() => setNextControlHovered(false)}
                 />
