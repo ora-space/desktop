@@ -95,7 +95,11 @@ Because delivery proves nothing about connection, the Host keeps a third, delive
   and Session startup never wait for it.
 - **How.** The probe uses the same resolved transport that setup delivers (never a second
   configuration parse) and performs `initialize`, `notifications/initialized` and `tools/list`, then
-  tears down; a stdio probe also confirms the child was reclaimed. It has a hard 8-second timeout.
+  tears down. Each handshake has a 15-second deadline. Only a connection or handshake timeout
+  permits one retry, after local teardown and only while the original identity remains valid.
+  Changing credentials or removing the plugin invalidates old checks. A slow best-effort HTTP
+  DELETE does not cause failure or a retry. Concurrent checks share both attempts and see only
+  the final result. Manual checks can take about 30 seconds plus forced cleanup and diagnostics.
   The client lives in `ora-utils` behind its own feature and is not used during installation, which
   still neither runs commands nor opens connections.
 - **Identity.** Plugin id, exact package version, configuration revision and transport, plus the

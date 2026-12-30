@@ -54,6 +54,11 @@ impl Fixture {
                     .get(requests.len() - 1)
                     .cloned()
                     .unwrap_or_else(|| response("500 Unexpected", "", "", ""));
+                if response.is_empty() {
+                    // Leave the connection open until the client abandons a stalled stage.
+                    let _ = reader.read_u8().await;
+                    continue;
+                }
                 let _ = reader.get_mut().write_all(response.as_bytes()).await;
                 let _ = reader.get_mut().shutdown().await;
             }
@@ -111,6 +116,28 @@ fn success() -> Vec<String> {
         ),
         response("200 OK", "", "", ""),
     ]
+}
+
+/// A stalled DELETE is cleanup, whereas a stalled tools/list is a retryable timeout.
+#[tokio::test]
+async fn timeout_classification_stops_at_tools_list() {
+    for (index, expected) in [(3, Ok(())), (2, Err(ProbeError::Timeout))] {
+        let mut responses = success();
+        responses[index].clear();
+        let fixture = Fixture::start(responses).await;
+        let result = probe(
+            ProbeTransport::Http {
+                url: fixture.url.clone(),
+                headers: Vec::new(),
+            },
+            Duration::from_secs(1),
+        )
+        .await;
+        let requests = fixture.finish().await;
+        assert_eq!(result, expected);
+        assert_eq!(requests.len(), index + 1);
+        assert_eq!(requests.last().unwrap().starts_with("DELETE "), index == 3);
+    }
 }
 
 /// Redirect rejection applies to initialize, notification, tools/list and DELETE, including
