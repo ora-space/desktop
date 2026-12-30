@@ -1175,7 +1175,9 @@ export function Composer({
 
     const updateModelVisibility = () => {
       const footerWidth = footer.clientWidth;
-      const rightControlsWidth = rightControls.getBoundingClientRect().width;
+      // The theater scales the card on entry. Visual bounds shrink during
+      // that animation, but flex layout and scrollWidth stay unscaled.
+      const rightControlsWidth = rightControls.offsetWidth;
       if (footerWidth === 0 || rightControlsWidth === 0) return;
 
       if (showModelSelector) {
@@ -1187,20 +1189,13 @@ export function Composer({
         : fullRightControlsWidthRef.current;
       if (requiredRightWidth === null) return;
 
-      const leftControlsRect = leftControls.getBoundingClientRect();
-      const rightControlsRect = rightControls.getBoundingClientRect();
       const footerGap =
         Number.parseFloat(getComputedStyle(footer).columnGap) || 0;
-      const leftControlsWidth = Math.max(
-        leftControls.scrollWidth,
-        leftControlsRect.width,
-      );
-      const doesOverflow =
-        leftControls.scrollWidth > leftControls.clientWidth + 1 ||
-        leftControlsRect.right > rightControlsRect.left + 1;
-      const doesNotFit =
-        leftControlsWidth + footerGap + requiredRightWidth > footerWidth + 1;
-      const nextVisibility = !doesOverflow && !doesNotFit;
+      // Use the same fit test in both states. Hiding the picker releases
+      // the left group's flex constraint, so its current clipping is transient.
+      const nextVisibility =
+        leftControls.scrollWidth + footerGap + requiredRightWidth <=
+        footerWidth;
 
       setShowModelSelector((current) =>
         current === nextVisibility ? current : nextVisibility,

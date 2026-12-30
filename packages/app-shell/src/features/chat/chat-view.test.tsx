@@ -1221,6 +1221,58 @@ describe("Composer", () => {
     expect(onSend.mock.calls[0][3].payload).not.toContain("private");
     expect(onSend.mock.calls[0][3].payload).not.toContain("$test");
   });
+  it("settles the session picker while the stage card scales in", () => {
+    const selector = vi
+      .spyOn(picker, "ModelSelector")
+      .mockImplementation(() => <span>Session picker</span>);
+    let resize = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: () => void) {}
+        observe(node: Element) {
+          if (node === footer || node.textContent?.includes("Session picker"))
+            resize = this.callback;
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    let footer: HTMLElement | null = null;
+    try {
+      renderWithI18n(
+        <Composer
+          modelSelectorDisabled
+          onSend={vi.fn()}
+          isResponding={false}
+        />,
+      );
+      const right = screen.getByText("Session picker").parentElement!;
+      footer = right.parentElement!;
+      const left = footer.firstElementChild!;
+      let width = 300;
+      const visible = () => right.textContent?.includes("Session picker");
+      const required = () => (visible() ? 200 : 40);
+      const available = () => Math.min(100, width - required() - 8);
+      footer.style.columnGap = "8px";
+      Object.defineProperty(footer, "clientWidth", { get: () => width });
+      Object.defineProperty(left, "scrollWidth", { value: 100 });
+      Object.defineProperty(left, "clientWidth", { get: available });
+      Object.defineProperty(right, "offsetWidth", { get: required });
+      left.getBoundingClientRect = () =>
+        new DOMRect(0, 0, available() * 0.95, 30);
+      right.getBoundingClientRect = () =>
+        new DOMRect((width - required()) * 0.95, 0, required() * 0.95, 30);
+      act(() => resize());
+      expect(visible()).toBe(false);
+      width = 308;
+      act(() => resize());
+      expect(visible()).toBe(true);
+    } finally {
+      selector.mockRestore();
+    }
+  });
+
   it("sends the same automatic PDF page image after the footer hides the picker", async () => {
     const target = visionTarget(
       testedProvider,
@@ -1283,7 +1335,7 @@ describe("Composer", () => {
       Object.defineProperty(right.parentElement!, "clientWidth", {
         value: 100,
       });
-      right.getBoundingClientRect = () => new DOMRect(0, 0, 200, 30);
+      Object.defineProperty(right, "offsetWidth", { value: 200 });
       act(() => resize());
       expect(screen.queryByText("Visible picker")).toBeNull();
       await userEvent.click(send);
