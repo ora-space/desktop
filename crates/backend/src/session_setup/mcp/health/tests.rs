@@ -798,6 +798,102 @@ fn invalidation_clears_plugin_identities_and_publishes() {
     });
 }
 
+/// Even a reinstall with the same public identity cannot resurrect an old credential.
+#[test]
+fn invalidated_flight_neither_retries_nor_overwrites_a_replacement() {
+    with_scoped_trace(async {
+        let fixture = Fixture::new();
+        let server = SilentHttpServer::start();
+        let (store, hub) = store();
+        let mut events = hub.subscribe();
+        let _ = events.recv().await;
+        let member = http_member_with_secret(&fixture, "http-tool", server.url.clone());
+        let catalog = FakeCatalog::new(vec![member.candidate.clone()]);
+        let configurations = complete_configurations(std::slice::from_ref(&member));
+        let identity = McpHealthIdentity::for_member(&member, /*cwd*/ None);
+        let request = ProbeMcpHealthRequest {
+            plugin_id: identity.plugin_id.canonical(),
+            cwd: None,
+        };
+        let mut old = Box::pin(store.probe(&catalog, &configurations, request.clone()));
+        assert!(futures::poll!(&mut old).is_pending());
+        wait_accepted(&server, 1).await;
+        store.invalidate_plugin(&identity.plugin_id);
+        assert_eq!(
+            events.recv().await.expect("invalidation").expect("event"),
+            AppEvent::McpHealthChanged {
+                plugin_id: identity.plugin_id.canonical()
+            }
+        );
+        let mut replacement = Box::pin(store.probe(&catalog, &configurations, request));
+        assert!(futures::poll!(&mut replacement).is_pending());
+        assert_eq!(
+            old.await.expect("old").entry.status,
+            super::unknown_not_probed()
+        );
+        assert!(store.ready_entry(&identity).is_none());
+        let current = replacement.await.expect("replacement");
+        assert_eq!(store.status_for(&identity), current.entry.status);
+        wait_accepted(&server, 3).await;
+        assert_eq!(server.accepts(), 3);
+        let _ = events.recv().await.expect("replacement event");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), events.recv())
+                .await
+                .is_err()
+        );
+    });
+}
+
+/// Authentication rejection is final. Retrying would retransmit a rejected credential.
+#[test]
+fn unauthorized_http_probe_never_retries() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    with_scoped_trace(async {
+        let fixture = Fixture::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        let (store, _) = store();
+        let member = http_member_with_secret(
+            &fixture,
+            "http-tool",
+            Url::parse(&format!("http://{address}/mcp")).expect("url"),
+        );
+        let catalog = FakeCatalog::new(vec![member.candidate.clone()]);
+        let configurations = complete_configurations(std::slice::from_ref(&member));
+        let request = ProbeMcpHealthRequest {
+            plugin_id: member.candidate.plugin_id.canonical(),
+            cwd: None,
+        };
+        let serve = async {
+            let (mut peer, _) = listener.accept().await.expect("request");
+            let mut buffer = [0; 1];
+            peer.read_exact(&mut buffer).await.expect("request byte");
+            peer.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .expect("401");
+            peer.shutdown().await.expect("finish");
+            let _ = peer.read_to_end(&mut Vec::new()).await;
+        };
+        let (response, ()) = tokio::join!(store.probe(&catalog, &configurations, request), serve);
+        assert_eq!(
+            response.expect("result").entry.status,
+            McpHealthStatus::Unhealthy {
+                error_code: McpHealthErrorCode::McpHttpUnauthorized,
+            }
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+    });
+}
+
 /// A fresh store has no history: nothing about health survives a process restart.
 #[test]
 fn restart_starts_from_not_probed() {
@@ -1209,6 +1305,7 @@ fn redact_probe_diagnostics_scrubs_settings_short_values_and_bound_wrappers() {
             operation: Some(ora_utils::mcp::ProbeOperation::Eof),
             io_error_kind: Some(std::io::ErrorKind::UnexpectedEof),
             process_exited: Some(true),
+            child_reaped: true,
             exit_code: Some(1),
             killed_by_host: Some(false),
             stderr_tail: Some(
@@ -1264,6 +1361,7 @@ fn redact_probe_diagnostics_drops_partial_first_line_after_truncation() {
         operation: Some(ora_utils::mcp::ProbeOperation::Eof),
         io_error_kind: Some(std::io::ErrorKind::UnexpectedEof),
         process_exited: Some(true),
+        child_reaped: true,
         exit_code: Some(1),
         killed_by_host: Some(false),
         stderr_tail: Some(tail.to_string()),
@@ -1347,6 +1445,7 @@ fn redact_probe_diagnostics_scrubs_numeric_settings_and_keeps_booleans() {
             operation: Some(ora_utils::mcp::ProbeOperation::Eof),
             io_error_kind: Some(std::io::ErrorKind::UnexpectedEof),
             process_exited: Some(true),
+            child_reaped: true,
             exit_code: Some(1),
             killed_by_host: Some(false),
             stderr_tail: Some(

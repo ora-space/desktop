@@ -31,6 +31,13 @@ use tempfile::TempDir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+/// Windows can spend several seconds scanning the freshly copied test executable.
+const FIXTURE_TIMEOUT: Duration = if cfg!(windows) {
+    ora_utils::mcp::DEFAULT_PROBE_TIMEOUT
+} else {
+    Duration::from_secs(4)
+};
+
 /// Opens a throwaway SQLite pool under `root`.
 fn test_pool(root: &Path) -> RepositoryPool {
     ora_logging::initialize_test_clock();
@@ -54,18 +61,20 @@ fn test_plugins_with_host(
     pool: &RepositoryPool,
 ) -> (Plugins, AppEventHub, Arc<PluginApi>) {
     let events = AppEventHub::new();
-    let host = Arc::new(
-        PluginApi::open(
-            pool.clone(),
-            root.to_path_buf(),
-            std::path::PathBuf::from("deno"),
-            SystemClock,
-            events.publisher(),
-            Arc::new(Settings::new(pool.clone())),
-            Default::default(),
-        )
-        .expect("open plugin host"),
-    );
+    let mut host = PluginApi::open(
+        pool.clone(),
+        root.to_path_buf(),
+        std::path::PathBuf::from("deno"),
+        SystemClock,
+        events.publisher(),
+        Arc::new(Settings::new(pool.clone())),
+        Default::default(),
+    )
+    .expect("open plugin host");
+    // Keep real process startup coverage without spending 30 seconds per timeout case.
+    host.mcp_health =
+        crate::session_setup::McpHealthStore::new(events.publisher(), FIXTURE_TIMEOUT);
+    let host = Arc::new(host);
     let runtime = Arc::new(
         open_agent_runtime(AgentRuntimeSetup {
             admission: crate::worktree_admission::WorktreeAdmission::default(),
@@ -224,8 +233,7 @@ async fn import_mcp(plugins: &Plugins, root: &Path, identifier: &str, config: &s
 
 /// Polls the card health view until the named plugin leaves `Unknown(not_probed)`.
 async fn wait_for_card_health(plugins: &Plugins, plugin_id: &str) -> ListMcpHealthResponse {
-    let deadline =
-        Instant::now() + ora_utils::mcp::DEFAULT_PROBE_TIMEOUT * 2 + Duration::from_secs(5);
+    let deadline = Instant::now() + FIXTURE_TIMEOUT * 2 + Duration::from_secs(5);
     loop {
         let listed = plugins
             .list_mcp_health(ListMcpHealthRequest { cwd: None })
@@ -1163,11 +1171,10 @@ async fn import_held_stdio_probe(
         .await
         .expect("import held MCP")
         .plugin_id;
-    let (mut gate, _) =
-        tokio::time::timeout(ora_utils::mcp::DEFAULT_PROBE_TIMEOUT, listener.accept())
-            .await
-            .expect("fixture must reach initialize")
-            .expect("accept fixture gate");
+    let (mut gate, _) = tokio::time::timeout(FIXTURE_TIMEOUT, listener.accept())
+        .await
+        .expect("fixture must reach initialize")
+        .expect("accept fixture gate");
     let pid = tokio::time::timeout(Duration::from_secs(2), gate.read_u32_le())
         .await
         .expect("fixture PID deadline")
@@ -1238,25 +1245,22 @@ fn cold_stdio_probe_recovers_without_publishing_a_transient_failure() {
             .block_on(async {
                 let (plugin_id, _gate, _, listener) =
                     import_held_stdio_probe(&plugins, temporary.path()).await;
-                tokio::time::timeout(
-                    ora_utils::mcp::DEFAULT_PROBE_TIMEOUT + Duration::from_secs(5),
-                    async {
-                        let (mut retry, _) = listener.accept().await.expect("second connection");
-                        retry.read_u32_le().await.expect("retry PID");
-                        let pending = plugins
-                            .list_mcp_health(ListMcpHealthRequest { cwd: None })
-                            .expect("in-flight health");
-                        assert_eq!(
-                            pending.entries[0].status,
-                            McpHealthStatus::Unknown {
-                                reason: McpHealthUnknownReason::NotProbed,
-                            }
-                        );
-                        retry.write_u8(1).await.expect("allow handshake");
-                        let listed = wait_for_card_health(&plugins, &plugin_id).await;
-                        assert_eq!(listed.entries[0].status, McpHealthStatus::Healthy);
-                    },
-                )
+                tokio::time::timeout(FIXTURE_TIMEOUT + Duration::from_secs(5), async {
+                    let (mut retry, _) = listener.accept().await.expect("second connection");
+                    retry.read_u32_le().await.expect("retry PID");
+                    let pending = plugins
+                        .list_mcp_health(ListMcpHealthRequest { cwd: None })
+                        .expect("in-flight health");
+                    assert_eq!(
+                        pending.entries[0].status,
+                        McpHealthStatus::Unknown {
+                            reason: McpHealthUnknownReason::NotProbed,
+                        }
+                    );
+                    retry.write_u8(1).await.expect("allow handshake");
+                    let listed = wait_for_card_health(&plugins, &plugin_id).await;
+                    assert_eq!(listed.entries[0].status, McpHealthStatus::Healthy);
+                })
                 .await
                 .expect("recovery deadline");
             });
@@ -1281,7 +1285,7 @@ fn held_stdio_probe_timeout_reports_phase_and_reclaims_child() {
                 let (plugin_id, mut gate, pid, listener) =
                     import_held_stdio_probe(&plugins, temporary.path()).await;
                 let (mut retry, _) = tokio::time::timeout(
-                    ora_utils::mcp::DEFAULT_PROBE_TIMEOUT + Duration::from_secs(5),
+                    FIXTURE_TIMEOUT + Duration::from_secs(5),
                     listener.accept(),
                 ).await.expect("retry deadline").expect("retry connection");
                 let retry_pid = tokio::time::timeout(Duration::from_secs(3), retry.read_u32_le())

@@ -49,7 +49,7 @@ setup 成功表示完整列表已交付并被接受，从不表示 Agent 已经�
 交付并不能证明任何连接，所以宿主维护第三个与交付无关的事实：**宿主 MCP 健康**，由宿主自己执行的有界 MCP 握手得出。
 
 - **探测时机**。MCP 包安装后符合条件或保存的配置完整时，宿主发起探测。`session/new` 和 `session/load` 只补测状态未知的成员，复用身份匹配的结果，包括失败结果。同一身份的并发触发共享一次探测。安装、保存和启动会话都不等待探测完成。
-- **如何**：探测使用与 setup 交付相同的已解析传输（从不再解析一次配置），执行 `initialize`、`notifications/initialized` 和 `tools/list` 后断开；stdio 探测还会确认子进程已被回收。每次限时 15 秒，仅首次超时自动重试一次。并发检测共享两次尝试，只显示最终结果。手动检测最多约需 30 秒。客户端在 `ora-utils` 中，放在单独的 feature 后面，安装时不使用，安装仍然既不运行命令也不建立连接。
+- **如何**：探测使用与 setup 交付相同的已解析传输（从不再解析一次配置），执行 `initialize`、`notifications/initialized` 和 `tools/list` 后断开；stdio 探测还会确认子进程已被回收。每次握手限时 15 秒。仅首次连接或握手超时，且本地资源已回收、原身份仍有效时自动重试一次。更换凭据或卸载插件会使旧检测失效。握手成功后 HTTP DELETE 清理超时不影响健康，也不重试。并发检测共享两次尝试，只显示最终结果。手动检测约需最多 30 秒，强制清理和诊断另计。客户端在 `ora-utils` 中，放在单独的 feature 后面，安装时不使用，安装仍然既不运行命令也不建立连接。
 - **身份**：插件 id、精确的包版本、配置 revision 和传输方式；对替换了 `{ "context": "workspace" }` 的成员，还包括会话的绝对 cwd。插件卡片没有会话目录，所以这类成员在卡片上保持 `Unknown(context_missing)`。卸载、更新、配置变化或失去资格都会丢弃旧结果。什么都不持久化；重启之后一切都是 `Unknown(not_probed)`。
 - **结果**：`Healthy`；`Unhealthy { code }`，code 为 `mcp_spawn_failed`、`mcp_exited_prematurely`、`mcp_handshake_failed`、`mcp_probe_timeout`、`mcp_tools_unavailable`、`mcp_http_unreachable`、`mcp_http_unauthorized`、`mcp_http_server_error` 之一；或 `Unknown { not_probed | context_missing }`。这组 code 与 setup 错误相互独立。
 
