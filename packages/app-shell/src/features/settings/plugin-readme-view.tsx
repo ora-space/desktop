@@ -88,7 +88,8 @@ export function PluginReadmeView({
   const readme = usePluginReadme(plugin.id);
 
   return (
-    <div className="space-y-5">
+    // Keep the right-aligned actions clear of the dialog close button as the page scrolls.
+    <div className="space-y-5 sm:pr-3">
       <div className="flex items-center justify-between gap-3">
         <Breadcrumb className="min-w-0">
           <BreadcrumbList className="flex-nowrap">
