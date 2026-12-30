@@ -170,5 +170,18 @@ describe("workflow connection gestures", () => {
         { source: "a", target: "b", sourceHandle: null, targetHandle: null },
       ),
     ).toBe(true);
+    // The literal branch id "null" is a real id, not the absence of one.
+    expect(
+      isUnchangedReconnect(
+        { source: "a", sourceHandle: null, target: "b" },
+        { source: "a", sourceHandle: "null", target: "b", targetHandle: null },
+      ),
+    ).toBe(false);
+    expect(
+      isUnchangedReconnect(
+        { source: "a", sourceHandle: "null", target: "b" },
+        { source: "a", sourceHandle: null, target: "b", targetHandle: null },
+      ),
+    ).toBe(false);
   });
 });

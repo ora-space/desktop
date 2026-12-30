@@ -569,7 +569,10 @@ describe("WorkflowCanvas whole-card reconnection", () => {
     expect(originalTitle).not.toBeNull();
     expect(originalInput).not.toBeNull();
     expect(edgeTarget).not.toBeNull();
-    vi.spyOn(originalInput as HTMLElement, "getBoundingClientRect").mockReturnValue(
+    vi.spyOn(
+      originalInput as HTMLElement,
+      "getBoundingClientRect",
+    ).mockReturnValue(
       clientRect({ left: 640, top: 48, width: 10, height: 10 }),
     );
     document.elementFromPoint = () => originalTitle as HTMLElement;
