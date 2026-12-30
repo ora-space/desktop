@@ -149,13 +149,19 @@ function validateWorkflowDocument(definition: WorkflowDefinition): void {
   }
 
   const nodeIds = new Set<string>();
-  for (const node of definition.nodes) {
-    if (node.id.trim() === "") {
-      issues.push("node id must not be empty");
-    } else if (nodeIds.has(node.id)) {
-      issues.push(`duplicate node id ${node.id}`);
+  for (const [index, node] of definition.nodes.entries()) {
+    if (node.id === undefined) {
+      issues.push(`node[${index}] is missing id`);
+    } else if (typeof node.id !== "string") {
+      issues.push(`node[${index}] id must be a string`);
+    } else {
+      if (node.id.trim() === "") {
+        issues.push("node id must not be empty");
+      } else if (nodeIds.has(node.id)) {
+        issues.push(`duplicate node id ${node.id}`);
+      }
+      nodeIds.add(node.id);
     }
-    nodeIds.add(node.id);
     if (
       !Number.isFinite(node.position.x) ||
       !Number.isFinite(node.position.y)
@@ -165,16 +171,40 @@ function validateWorkflowDocument(definition: WorkflowDefinition): void {
   }
 
   const edgeIds = new Set<string>();
-  for (const edge of definition.edges) {
-    if (edge.id.trim() === "") {
-      issues.push("edge id must not be empty");
-    } else if (edgeIds.has(edge.id)) {
-      issues.push(`duplicate edge id ${edge.id}`);
+  for (const [index, edge] of definition.edges.entries()) {
+    const location = `edge[${index}] (${JSON.stringify(edge.source)} → ${JSON.stringify(edge.target)})`;
+    if (edge.id === undefined) {
+      issues.push(`${location} is missing id`);
+    } else if (typeof edge.id !== "string") {
+      issues.push(`${location} id must be a string`);
+    } else {
+      if (edge.id.trim() === "") {
+        issues.push("edge id must not be empty");
+      } else if (edgeIds.has(edge.id)) {
+        issues.push(`duplicate edge id ${edge.id}`);
+      }
+      edgeIds.add(edge.id);
     }
-    edgeIds.add(edge.id);
-    if (!nodeIds.has(edge.source) || !nodeIds.has(edge.target)) {
+    let validEndpoints = true;
+    if (edge.source === undefined) {
+      issues.push(`${location} is missing source`);
+      validEndpoints = false;
+    } else if (typeof edge.source !== "string") {
+      issues.push(`${location} source must be a string`);
+      validEndpoints = false;
+    }
+    if (edge.target === undefined) {
+      issues.push(`${location} is missing target`);
+      validEndpoints = false;
+    } else if (typeof edge.target !== "string") {
+      issues.push(`${location} target must be a string`);
+      validEndpoints = false;
+    }
+    if (
+      validEndpoints &&
+      (!nodeIds.has(edge.source) || !nodeIds.has(edge.target))
+    ) {
       issues.push(`edge ${edge.id || "<empty>"} references an unknown node`);
-      continue;
     }
   }
 
