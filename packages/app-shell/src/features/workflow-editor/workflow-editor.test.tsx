@@ -5103,6 +5103,8 @@ describe("WorkflowEditor", () => {
 
   it("wraps an unbroken node id in the import validation error", async () => {
     const user = userEvent.setup();
+    // With the sidebar collapsed, the error is mirrored in the header strip.
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
     const state = createFixtureState();
     renderEditor(undefined, state);
     await screen.findByLabelText("工作流画布");
@@ -5132,6 +5134,13 @@ describe("WorkflowEditor", () => {
     const alert = await within(dialog).findByRole("alert");
     expect(alert).toHaveTextContent(`duplicate node id ${longId}`);
     expect(alert).toHaveClass("break-words");
+    // The same message is mirrored in the collapsed-sidebar strip.
+    const sidebarAlert = screen
+      .getAllByRole("alert")
+      .find((candidate) => !dialog.contains(candidate));
+    expect(sidebarAlert).toHaveTextContent(`duplicate node id ${longId}`);
+    expect(sidebarAlert).toHaveClass("break-words");
+    useUiStore.setState({ sidebarCollapsed: false });
     expect(state.workflows).toHaveLength(workflowCount);
   });
 

@@ -3516,7 +3516,7 @@ function WorkflowEditorContent({
       {sidebarCollapsed && managerError !== null && (
         <p
           role="alert"
-          className="border-b border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          className="break-words border-b border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive"
         >
           {managerError}
         </p>
