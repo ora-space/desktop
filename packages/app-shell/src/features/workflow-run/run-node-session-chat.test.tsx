@@ -516,6 +516,48 @@ describe("RunNodeSessionChat", () => {
     ).toHaveLength(2);
   });
 
+  it.each([
+    { sentLocally: true, protocolMessageId: undefined },
+    { sentLocally: false, protocolMessageId: "ora:workflow-follow-up:123" },
+  ])(
+    "keeps a first human turn after a failed or damaged replay %o",
+    ({ sentLocally, protocolMessageId }) => {
+      renderDock("awaiting_input", false, [
+        {
+          id: "follow-up",
+          sentLocally,
+          userMessage: {
+            kind: "message",
+            id: "follow-up-user",
+            role: "user",
+            content: "Inspect the workflow",
+            createdAt: 3,
+            ...(protocolMessageId ? { protocolMessageId } : {}),
+          },
+          items: [
+            {
+              kind: "message",
+              id: "reply",
+              role: "assistant",
+              content: "Follow-up reply",
+              createdAt: 4,
+            },
+          ],
+          status: "completed",
+          stopReason: "end_turn",
+          error: null,
+          createdAt: 3,
+        },
+      ]);
+      expect(screen.getByText("Inspect the workflow")).toBeVisible();
+      expect(
+        screen
+          .getByTestId("conversation-anchor-list")
+          .querySelectorAll("[data-conversation-tick]"),
+      ).toHaveLength(2);
+    },
+  );
+
   it("loads a non-interactive node through the same surface without interaction controls", async () => {
     const loadSpy = renderReadOnlyDock();
 

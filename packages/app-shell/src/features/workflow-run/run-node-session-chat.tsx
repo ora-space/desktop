@@ -1096,8 +1096,14 @@ export function RunNodeSessionChat({
       <ChatView
         sessionId={sessionId}
         turns={turns}
-        // An empty or failed replay can leave a human follow-up as the first local turn.
-        hideInitialUserMessage={!turns[0]?.sentLocally}
+        // A damaged replay may start with a human follow-up. Older recordings
+        // lack host IDs, so retain the opening-turn fallback for those histories.
+        hideInitialUserMessage={
+          !turns[0]?.sentLocally &&
+          !turns[0]?.userMessage.protocolMessageId?.startsWith(
+            "ora:workflow-follow-up:",
+          )
+        }
         modelChanges={conversation?.modelChanges}
         userName={t("account.unknownIdentity")}
         isResponding={isResponding}
