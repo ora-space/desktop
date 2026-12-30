@@ -150,6 +150,17 @@ function renderBanner(options: {
   };
 }
 
+/** Lets the test settle concurrent Host requests in a specific order. */
+function pendingProbe() {
+  let resolve!: (result: { entry: McpHealthEntry }) => void;
+  let reject!: (cause: Error) => void;
+  const promise = new Promise<{ entry: McpHealthEntry }>((accept, fail) => {
+    resolve = accept;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
 describe("SessionMcpHealthBanner", () => {
   const unhealthy = entry("official/unreachable", {
     status: "unhealthy",
@@ -164,6 +175,40 @@ describe("SessionMcpHealthBanner", () => {
     expect(screen.queryByRole("status")).toBeNull();
     await screen.findByTestId("mcp-health-settled");
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("does not overwrite a new configuration when an older probe finishes", async () => {
+    const user = userEvent.setup();
+    const { probe, listHealth, update } = renderBanner({
+      bound: session({ mode: "automatic" }),
+      entries: [unhealthy],
+    });
+    const result = pendingProbe();
+    probe.mockImplementationOnce(() => result.promise);
+    await user.click(
+      await screen.findByRole("button", { name: /重新检测|Recheck/ }),
+    );
+    const revised = entry("official/unreachable", {
+      status: "unhealthy",
+      error_code: "mcp_probe_timeout",
+    });
+    revised.identity.configurationRevision++;
+    update([revised]);
+    expect(screen.getByRole("status")).toHaveTextContent("mcp_probe_timeout");
+    // A failed refresh must not mask a stale write to the cached list.
+    listHealth.mockRejectedValueOnce(new Error("refresh failed"));
+    await act(async () =>
+      result.resolve({
+        entry: entry("official/unreachable", { status: "healthy" }),
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("mcp-health-settled")).toBeNull(),
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("mcp_probe_timeout");
+    expect(
+      screen.getByRole("button", { name: /重新检测|Recheck/ }),
+    ).toBeEnabled();
   });
 
   it("rechecks only the requested server with the Session cwd and clears recovered rows", async () => {

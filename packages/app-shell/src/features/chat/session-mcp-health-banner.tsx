@@ -3,6 +3,7 @@ import type {
   Session,
   SessionMcpSelection,
 } from "@ora/contracts";
+import { hashKey } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Button } from "@ora/ui";
 import { useState } from "react";
@@ -96,7 +97,7 @@ function McpFailureNotice({
         </p>
         {unhealthy.map((entry) => (
           <p
-            key={`${entry.identity.pluginId}:${entry.identity.cwd ?? ""}`}
+            key={hashKey([entry.identity])}
             data-mcp-health-code={
               entry.status.status === "unhealthy"
                 ? entry.status.error_code
