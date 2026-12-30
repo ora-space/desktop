@@ -23,6 +23,7 @@ export interface ConversationNavigationPresentation {
 interface ConversationNavigatorProps extends ConversationNavigationPresentation {
   /** Full-chat turns; embedded callers can provide already-projected anchors instead. */
   turns?: ChatTurn[];
+  hideInitialUserMessage?: boolean;
   /** Role-aware anchors rendered by the shared navigation skin. */
   anchors?: ConversationAnchor[];
   activeAnchorId: string | null;
@@ -62,6 +63,7 @@ export function ConversationNavigator({
   onNavigateToTail,
   placement = "viewport",
   minAnchors = 3,
+  hideInitialUserMessage = false,
 }: ConversationNavigatorProps) {
   const { t } = useTranslation();
   const anchorListRef = useRef<HTMLDivElement>(null);
@@ -74,7 +76,9 @@ export function ConversationNavigator({
   const [preview, setPreview] = useState<AnchorPreview | null>(null);
   const [previousControlHovered, setPreviousControlHovered] = useState(false);
   const [nextControlHovered, setNextControlHovered] = useState(false);
-  const anchors = providedAnchors ?? conversationAnchors(turns ?? [], t);
+  const anchors =
+    providedAnchors ??
+    conversationAnchors(turns ?? [], t, hideInitialUserMessage);
   const previewAnchorId = preview?.anchorId ?? null;
   const previewAnchor = anchors.find((anchor) => anchor.id === previewAnchorId);
   const lastGeneratedAnchorId = anchors.at(-1)?.id;
@@ -465,33 +469,36 @@ export function ConversationNavigator({
 function conversationAnchors(
   turns: ChatTurn[],
   t: ReturnType<typeof useTranslation>["t"],
+  hideInitialUserMessage: boolean,
 ): ConversationAnchor[] {
   return turns.flatMap((turn, index) => {
     const number = index + 1;
-    const userPreview = previewMessage(
-      turn.userMessage.content,
-      t("chat.untitledTurn", { index: number }),
-    );
-    const userSummary = summarizeMessage(
-      userPreview,
-      t("chat.untitledTurn", { index: number }),
-    );
-    const userAnchor: ConversationAnchor = {
-      id: `${turn.id}:user`,
-      label: t("chat.userAnchorLabel", { index: number }),
-      preview: userPreview,
-      summary: userSummary,
-      role: "user",
-    };
-    if (turn.items.length === 0 && turn.status === "streaming")
-      return [userAnchor];
+    const anchors: ConversationAnchor[] = [];
+    if (!hideInitialUserMessage || index > 0) {
+      const userPreview = previewMessage(
+        turn.userMessage.content,
+        t("chat.untitledTurn", { index: number }),
+      );
+      const userSummary = summarizeMessage(
+        userPreview,
+        t("chat.untitledTurn", { index: number }),
+      );
+      anchors.push({
+        id: `${turn.id}:user`,
+        label: t("chat.userAnchorLabel", { index: number }),
+        preview: userPreview,
+        summary: userSummary,
+        role: "user",
+      });
+    }
+    if (turn.items.length === 0 && turn.status === "streaming") return anchors;
     const assistantPreview = responsePreview(turn, t("chat.assistantReplied"));
     const assistantSummary = summarizeMessage(
       assistantPreview,
       t("chat.assistantReplied"),
     );
     return [
-      userAnchor,
+      ...anchors,
       {
         id: `${turn.id}:response`,
         label: t("chat.responseAnchorLabel", { index: number }),

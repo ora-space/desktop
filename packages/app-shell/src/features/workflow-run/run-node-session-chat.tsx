@@ -1096,6 +1096,8 @@ export function RunNodeSessionChat({
       <ChatView
         sessionId={sessionId}
         turns={turns}
+        // An empty or failed replay can leave a human follow-up as the first local turn.
+        hideInitialUserMessage={!turns[0]?.sentLocally}
         modelChanges={conversation?.modelChanges}
         userName={t("account.unknownIdentity")}
         isResponding={isResponding}

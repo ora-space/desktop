@@ -998,6 +998,7 @@ test("marks the turn as retrying and interrupts the stalled attempt's tools", as
   };
   assert.deepEqual(observedDuringRetry, {
     id: "local",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "local",
@@ -1017,6 +1018,7 @@ test("marks the turn as retrying and interrupts the stalled attempt's tools", as
   const [turn] = store.getState().conversations["ora-1"]!.turns;
   assert.deepEqual(turn, {
     id: "local",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "local",
@@ -1074,6 +1076,7 @@ test("marks the retry exhausted when the backend times out after re-sending", as
   const [turn] = store.getState().conversations["ora-1"]!.turns;
   assert.deepEqual(turn, {
     id: "local",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "local",
@@ -1969,6 +1972,7 @@ test("aborting a prompt retains the partial response and marks the turn cancelle
   assert.deepEqual(conversation?.turns, [
     {
       id: "id-1",
+      sentLocally: true,
       userMessage: {
         kind: "message",
         id: "id-1",
@@ -2086,6 +2090,7 @@ test("settles active tools when the provider completes with a cancelled stop rea
 
   assert.deepEqual(store.getState().conversations["ora-1"]?.turns[0], {
     id: "id-1",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "id-1",
@@ -2216,6 +2221,7 @@ test("omits response duration when session preparation fails", async () => {
 
   assert.deepEqual(store.getState().conversations["ora-1"]?.turns[0], {
     id: "turn",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "turn",
@@ -2269,6 +2275,7 @@ test("omits response duration when startup is stopped during preparation", async
   assert.equal(prompted, false);
   assert.deepEqual(store.getState().conversations["ora-1"]?.turns[0], {
     id: "turn",
+    sentLocally: true,
     userMessage: {
       kind: "message",
       id: "turn",
