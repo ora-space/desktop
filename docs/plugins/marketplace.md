@@ -95,14 +95,25 @@ reads the cached index; `readPluginReadme` reads a listing's README.
 ### Automatic refresh
 
 Desktop refreshes the index on an `ora-scheduler` job 15 seconds after startup and then every six
-hours (`0 0 */6 * * *`) in local time, in development builds too because it never installs or
-updates anything. A failed refresh is logged and not retried until the next tick.
+hours (`0 0 */6 * * *`) in local time, including development builds. Refresh never updates existing plugins. A failed refresh is logged and not retried until the next tick.
 
 The backend admits one rebuild at a time. A caller that arrives during a rebuild, including a user
 pressing Sync, is answered from the cached index instead of queued. The shell disables Sync while an
 automatic refresh runs, reported as the native event `marketplace-auto-sync-changed` (`started`,
 `finished`); admission is claimed before `started` is emitted. `finished` invalidates the listing
 query, which is why the shell mounts that bridge at its root.
+
+### Default plugins
+
+After manual or scheduled sync, Desktop can install a missing plugin in the background from an
+enabled source authorized by the application for that repository, branch and identifier.
+The Huawei yellow-zone source defaults to the latest compatible `ora-space.codeagent` release.
+Existing installations are preserved. Successful installation emits `default_installed` on
+`marketplace-auto-sync-changed` once. A later sync can retry temporary failures.
+
+A successful manual uninstall is remembered in this profile by namespace and identifier across
+restarts, source re-additions and version changes. You can still reinstall manually. Older profiles
+without an uninstall record qualify for an initial install if the plugin is missing.
 
 ## Installing and updating
 
