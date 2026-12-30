@@ -11,7 +11,7 @@ export function useDocumentActions(path: string | null) {
   const [file, setFile] = useState<string | null>(null);
   const [opened, setOpened] = useState<{
     path: string;
-    revision: string;
+    revision: string | null;
   } | null>(null);
   const [changed, setChanged] = useState<string | null>(null);
   const inspect = host.documentAction;
@@ -31,14 +31,10 @@ export function useDocumentActions(path: string | null) {
       checking = true;
       const result = await inspect(path, "inspect").catch(() => null);
       checking = false;
-      if (
-        !cancelled &&
-        result &&
-        (result.kind !== "file" || result.revision !== opened.revision)
-      ) {
-        setOpened(
-          result.kind === "file" ? { path, revision: result.revision } : null,
-        );
+      if (cancelled || !result) return;
+      const revision = result.kind === "file" ? result.revision : null;
+      if (revision !== opened.revision) {
+        setOpened({ path, revision });
         setChanged(path);
         toast.warning(t("locationActions.changed"));
       }

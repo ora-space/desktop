@@ -162,6 +162,50 @@ describe("ChatFileLink", () => {
       await screen.findByText(/文件已变化|File changed/),
     ).toBeInTheDocument();
   });
+  it("continues checking after a temporarily unavailable file returns", async ({
+    onTestFinished,
+  }) => {
+    const platform = desktopPlatform();
+    const { toast } = await import("@ora/ui");
+    const warning = vi.spyOn(toast, "warning");
+    onTestFinished(() => warning.mockRestore());
+    let revision: string | null = "first";
+    const documentAction = vi.fn(async () =>
+      revision === null
+        ? { kind: "unavailable" as const }
+        : { kind: "file" as const, revision },
+    );
+    const openDocument = vi.fn().mockResolvedValue(undefined);
+    await renderFileLink("src/lib.rs", {
+      platform: {
+        ...platform,
+        locationActions: {
+          ...platform.locationActions,
+          documentAction,
+          openDocument,
+        },
+      },
+    });
+    const user = userEvent.setup();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /lib.rs/ }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: /默认应用|default app/ }),
+    );
+    await waitFor(() => expect(openDocument).toHaveBeenCalledOnce());
+    const focus = async () => {
+      await act(async () => {
+        fireEvent.focus(window);
+      });
+    };
+    revision = null;
+    await focus();
+    await focus();
+    expect(warning).toHaveBeenCalledTimes(1);
+    revision = "restored";
+    await focus();
+    await focus();
+    expect(warning).toHaveBeenCalledTimes(2);
+  });
   it("does not monitor a failed launch", async () => {
     const platform = desktopPlatform();
     const documentAction = vi.fn(async () => ({
