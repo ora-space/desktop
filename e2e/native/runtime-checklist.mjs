@@ -1,6 +1,7 @@
 // Opt-in Windows Desktop WebView smoke test for the runtime deliverable checklist (Node 22+).
-// Covers the two e2e gaps of the checklist ADR: the editor checklist switch and the step card
-// checklist block, driven through the real window over CDP.
+// Covers the e2e gaps of the checklist ADR: the editor checklist switch and the step card
+// checklist block (confirmation, the refused plain completion with its retry, and force), driven
+// through the real window over CDP.
 // From the repository root, install dependencies and run Vite in its own terminal:
 //   deno install --frozen
 //   deno task --filter @ora/desktop dev
@@ -16,7 +17,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -166,6 +174,13 @@ async function click(label, selector, text, accessible = false) {
 
 function contains(text) {
   return page((text) => document.body.innerText.includes(text), text);
+}
+
+function bodyMatches(pattern) {
+  return page(
+    (source) => new RegExp(source).test(document.body.innerText),
+    pattern.source,
+  );
 }
 
 function textOf(selector) {
@@ -398,18 +413,76 @@ try {
     "pending",
     "confirming the checklist does not complete the node",
   );
+
+  // A confirmed checklist still checks its items: with the declared file gone, the real card
+  // refuses the plain completion, explains the missing item and keeps the ordinary retry.
+  const declaredFile = path.join(
+    fixtureRoot,
+    "workspace",
+    "reports",
+    "summary.md",
+  );
+  await rm(declaredFile);
   await click(
     "confirm and complete",
     '[data-testid="confirm-agent-completion"]',
   );
+  await poll("card explains the refused completion", () =>
+    bodyMatches(/The last completion was rejected|上次完成被拒绝/),
+  );
+  assert.match(
+    await textOf('[data-testid="node-step-bar"]'),
+    /Checklist items did not pass the completion check|清单项未通过完成检查/,
+  );
+  await poll("card names the missing declared item", () =>
+    bodyMatches(
+      /Runtime checklist: reports\/summary\.md is missing\.|运行时交付物清单：缺少 reports\/summary\.md。/,
+    ),
+  );
+  assert.equal(
+    await exists('[data-testid="retry-complete-node"]'),
+    true,
+    "the refused completion keeps the ordinary retry entry",
+  );
+  assert.equal(
+    await exists('[data-testid="complete-ready-node"]'),
+    false,
+    "the refused completion replaces the status bar completion entry",
+  );
+  assert.equal(
+    await exists('[data-testid="force-complete-node"]'),
+    true,
+    "the refused completion still offers force",
+  );
+  assert.equal(
+    (await agentRow()).status,
+    "pending",
+    "the refused completion leaves the node pending",
+  );
+
+  // Producing the missing item and retrying with the ordinary request completes the node; the
+  // returned result replaces the old refusal explanation.
+  await writeFile(declaredFile, "summary");
+  await click("complete again", '[data-testid="retry-complete-node"]');
   await poll(
-    "Agent completed after confirmation",
+    "Agent completed after the retry",
     async () => (await agentRow()).status === "succeeded",
+  );
+  await poll(
+    "the old refusal explanation is gone",
+    async () =>
+      !(await bodyMatches(/The last completion was rejected|上次完成被拒绝/)),
   );
   assert.equal(
     (await detail()).run.status,
     "succeeded",
     "the output step runs after the Agent",
+  );
+
+  // The refusal also raised an error toast in the bottom corner where the inspector scrolls its
+  // controls; let it dismiss before driving the editor.
+  await poll("refusal toast dismissed", () =>
+    page(() => !document.querySelector("[data-sonner-toast]")),
   );
 
   // Editor: the checklist switch writes schemaVersion 10 and the opt-in, and disabling removes it.
@@ -544,8 +617,41 @@ try {
   );
   assert.equal("checklist" in automatic.completion, false);
   assert.equal(automatic.schemaVersion, 4);
+
+  // Removing the last static completion file keeps the checklist opt-in and version 10.
+  await click("turn on interactive mode", switchSelector(interactiveSwitch));
+  await poll("interactive mode re-enables the checklist switch", async () => {
+    const state = await switchState(checklistSwitch);
+    return state && !state.disabled;
+  });
+  await click(
+    "enable the runtime checklist once more",
+    switchSelector(checklistSwitch),
+  );
+  await poll(
+    "draft records the opt-in beside the static file",
+    async () => (await agentConfig()).schemaVersion === 10,
+  );
+  await click(
+    "remove the last static file",
+    "button",
+    "^(Remove file|移除文件) 1$",
+    true,
+  );
+  const checklistOnly = await poll(
+    "draft keeps the checklist without static files",
+    async () => {
+      const config = await agentConfig();
+      return (
+        config.schemaVersion === 10 &&
+        !("files" in (config.completion ?? {})) &&
+        config
+      );
+    },
+  );
+  assert.deepEqual(checklistOnly.completion, { checklist: true });
   console.log(
-    "PASS checklist Desktop WebView: unconfirmed card offers confirm/force only, force dialog names the override, confirmation unlocks confirm-and-complete; editor switch writes and removes schemaVersion 10 and is disabled with a reason on end_turn and non-interactive nodes",
+    "PASS checklist Desktop WebView: unconfirmed card offers confirm/force only, force dialog names the override, confirmation unlocks confirm-and-complete, a missing declared item refuses the plain completion with a retry entry and the retry after producing it completes the node and drops the refusal; editor switch writes and removes schemaVersion 10, keeps the checklist when the last static file is removed, and is disabled with a reason on end_turn and non-interactive nodes",
   );
 } catch (error) {
   if (socket?.readyState === WebSocket.OPEN) {
