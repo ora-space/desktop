@@ -32,10 +32,11 @@ export function RunSessionIndex({
         variant="ghost"
         size="sm"
         className="h-7 shrink-0 gap-1.5 rounded-[var(--wf-radius-control)] px-2 text-xs font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+        title={t("chat.bindingRunIndex")}
         onClick={() => setOpen(true)}
       >
         <IconListDetails className="size-3.5 shrink-0" aria-hidden="true" />
-        <span className="max-w-[9rem] truncate">
+        <span className="max-w-[9rem] truncate @max-[46rem]/run-toolbar:sr-only">
           {t("chat.bindingRunIndex")}
         </span>
       </Button>

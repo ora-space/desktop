@@ -789,15 +789,17 @@ describe("RunNodeSessionChat", () => {
     expect(screen.queryByTestId("complete-current-node")).toBeNull();
 
     const actions = document.querySelector('[data-slot="composer-actions"]');
-    const composerContainer = actions?.parentElement?.firstElementChild;
+    const composerContainer = actions?.parentElement?.parentElement;
     expect(actions).not.toBeNull();
     expect(composerContainer).not.toBeNull();
-    expect(actions).toHaveClass("absolute", "right-3");
-    expect(actions?.parentElement).toHaveClass("relative");
+    expect(actions).toHaveClass("shrink-0");
+    expect(actions?.parentElement).toHaveClass("flex", "justify-between");
+    expect(composerContainer).toContainElement(composer as HTMLElement);
     expect(composerContainer).toHaveClass(
       "mx-auto",
       "max-w-[760px]",
-      "w-[calc(100%_-_13rem)]",
+      "min-w-0",
+      "w-full",
     );
     expect(
       within(actions as HTMLElement)

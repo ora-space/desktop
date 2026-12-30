@@ -811,7 +811,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       id="main-content"
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
     >
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] px-3">
+      <header className="@container/run-toolbar flex h-12 shrink-0 items-center gap-2 border-b border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] px-3">
         {sidebarCollapsed && (
           <Button
             variant="ghost"

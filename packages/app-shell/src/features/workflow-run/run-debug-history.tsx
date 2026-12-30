@@ -187,10 +187,11 @@ export function RunDebugHistory({ runId }: { runId: string }) {
         variant="ghost"
         size="sm"
         className="h-7 shrink-0 gap-1.5 rounded-[var(--wf-radius-control)] px-2 text-xs font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+        title={t("workflowRun.debug.history")}
         onClick={() => setOpen(true)}
       >
         <IconHistory className="size-3.5 shrink-0" aria-hidden="true" />
-        <span className="max-w-[10rem] truncate">
+        <span className="max-w-[10rem] truncate @max-[46rem]/run-toolbar:sr-only">
           {t("workflowRun.debug.history")}
         </span>
       </Button>
