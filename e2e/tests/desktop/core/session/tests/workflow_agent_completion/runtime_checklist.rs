@@ -2,13 +2,14 @@
 //!
 //! The host issues the checklist instruction and its attempt token in the prompt; the fake agent
 //! declares through the loopback checklist endpoint; the production park seals the declaration and
-//! each revision is read back from SQLite after the turn settles.
+//! each revision is read back from SQLite after the turn settles. The human confirmation and force
+//! paths live in the sibling `runtime_checklist_confirmation` module.
 
 use super::*;
 use pretty_assertions::assert_eq;
 
 /// A v10 interactive Agent graph that opts into the host-owned runtime checklist.
-fn runtime_checklist_graph(prompt: &str) -> Value {
+pub(super) fn runtime_checklist_graph(prompt: &str) -> Value {
     let mut graph = completion_graph(prompt, "agent", false);
     let config = &mut graph["nodes"][1]["data"]["agentConfig"];
     config["schemaVersion"] = json!(10);
@@ -35,7 +36,7 @@ fn checklist_calls(package_root: &std::path::Path) -> Result<Vec<Value>, serde_j
 }
 
 /// Reads the raw node-run payload SQLite stores, independent of the projected DTO.
-fn stored_payload(
+pub(super) fn stored_payload(
     setup: &DesktopTestSetup,
     node_run_id: &str,
 ) -> Result<Value, Box<dyn std::error::Error>> {
@@ -52,7 +53,7 @@ fn stored_payload(
 }
 
 /// Reads back the sealed checklist section of one parked node run from SQLite.
-fn stored_checklist(
+pub(super) fn stored_checklist(
     setup: &DesktopTestSetup,
     node_run_id: &str,
 ) -> Result<Value, Box<dyn std::error::Error>> {
