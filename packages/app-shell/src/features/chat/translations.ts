@@ -241,7 +241,6 @@ export const chatTranslations = {
     "chat.actionMenu.commands": "Agent 命令",
     "chat.actionMenu.roles": "角色",
     "chat.actionMenu.plugins": "Plugins",
-    "chat.actionMenu.actions": "Actions",
     "chat.actionMenu.commandsPending":
       "执行一轮对话后，Agent 自带命令和 skill 才会显示",
     "chat.actionMenu.showMore": "显示另外 {{count}} 项",
@@ -844,7 +843,6 @@ export const chatTranslations = {
     "chat.actionMenu.commands": "Agent commands",
     "chat.actionMenu.roles": "Roles",
     "chat.actionMenu.plugins": "Plugins",
-    "chat.actionMenu.actions": "Actions",
     "chat.actionMenu.commandsPending":
       "The Agent's own commands and skills appear after one turn of conversation",
     "chat.actionMenu.showMore": "Show {{count}} more",

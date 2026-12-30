@@ -75,6 +75,8 @@ export interface ComposerEditorHandle {
   /** Returns the viewport rectangle immediately below the current caret when layout is available. */
   getCaretRect: () => DOMRect | null;
   removeAtToken: () => void;
+  /** Consumes a slash query after a successful file choice. */
+  removeSlashToken: () => void;
   getDom: () => HTMLElement | null;
 }
 
@@ -427,6 +429,8 @@ export const ComposerEditor = forwardRef<
           return null;
         }
       },
+      removeSlashToken: () =>
+        deleteSlashTrigger(editor, slashQueryModeRef.current),
       removeAtToken: () => {
         deleteTriggerToken(editor, AT_TRIGGER_PATTERN);
       },

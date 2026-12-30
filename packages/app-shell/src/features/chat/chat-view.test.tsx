@@ -1,4 +1,6 @@
 import * as picker from "./model-selector";
+import { PlatformProvider, type PlatformAdapter } from "../../platform";
+import { createStubPlatform } from "../../test/stub-platform";
 import { testedProvider, visionTarget } from "./pdf-vision";
 import { useLayoutEffect } from "react";
 import { DocumentList } from "./document-attachments";
@@ -1517,18 +1519,280 @@ describe("Composer", () => {
     expect(onSend.mock.calls[0][3].payload).toContain("Page 2: two");
     expect(onSend.mock.calls[0][3].payload).not.toMatch(/private|Page 1:/);
   });
+  it.each(["plus", "slash"])(
+    "pins a single attachment picker outside the scrolling %s results",
+    async (trigger) => {
+      const user = userEvent.setup();
+      const view = renderWithI18n(
+        <Composer
+          allowDocuments
+          onSend={vi.fn()}
+          isResponding={false}
+          availableCommands={Array.from({ length: 15 }, (_, i) => ({
+            name: "command-" + i,
+            description: "Check",
+          }))}
+        />,
+      );
+      const editor = screen.getByRole("textbox");
+      if (trigger === "plus")
+        await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+      else await user.type(editor, "/");
+      const menu = screen.getByRole("listbox");
+      const picker = within(menu).getByRole("option", { name: "添加附件" });
+      const results = within(menu).getByRole("group", {
+        name: "Agent 命令",
+      }).parentElement!;
+      expect(results).not.toContainElement(picker);
+      await user.click(screen.getByRole("button", { name: /显示另外/ }));
+      expect(screen.getByRole("option", { name: "command-14" })).toBeVisible();
+      const input =
+        view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const opened = vi.fn();
+      input.addEventListener("click", opened);
+      await user.keyboard("{ArrowUp}");
+      expect(picker).toHaveAttribute("aria-selected", "true");
+      await user.keyboard("{Enter}");
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(composerText(editor)).toBe(trigger === "plus" ? "" : "/");
+      await user.upload(input, new File(["memo"], "memo.txt"));
+      await screen.findByText("1: memo");
+      expect(composerText(editor)).toBe("");
+    },
+  );
+
+  it("keeps the picker available without selecting it for an unrelated query", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const view = renderWithI18n(
+      <Composer
+        allowDocuments
+        onSend={onSend}
+        isResponding={false}
+        availableCommands={[]}
+      />,
+    );
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "kept");
+    await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+    const search = screen.getByRole("combobox", { name: "搜索快捷操作" });
+    await user.paste("zzunknown");
+    expect(search).toHaveValue("zzunknown");
+    const input =
+      view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const opened = vi.fn();
+    input.addEventListener("click", opened);
+    await user.keyboard("{Enter}");
+    expect(opened).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "添加附件" }));
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(composerText(editor)).toBe("kept");
+  });
+
+  it.each(["editor", "search"])(
+    "accepts pasted documents in the %s without copying query text into the draft",
+    async (target) => {
+      const user = userEvent.setup();
+      const onSend = vi.fn();
+      renderWithI18n(
+        <Composer
+          allowDocuments
+          onSend={onSend}
+          isResponding={false}
+          availableCommands={[]}
+        />,
+      );
+      const editor = screen.getByRole("textbox");
+      await user.type(editor, "original");
+      if (target === "search") {
+        await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+        await user.keyboard("unrelated");
+      }
+      const field =
+        target === "editor"
+          ? editor
+          : screen.getByRole("combobox", { name: "搜索快捷操作" });
+      fireEvent.paste(field, {
+        clipboardData: {
+          files: [
+            new File(["one"], "first.txt"),
+            new File(["two"], "second.md"),
+          ],
+          getData: () => "",
+        },
+      });
+      await screen.findByText("1: one");
+      await screen.findByText("1: two");
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(composerText(editor)).toBe("original");
+      expect(onSend).not.toHaveBeenCalled();
+    },
+  );
+
+  it("preserves a cancelled slash query and ignores a picker result after switching conversations", async () => {
+    const user = userEvent.setup();
+    const view = renderWithI18n(
+      <Composer allowDocuments isResponding={false} onSend={vi.fn()} />,
+    );
+    const editor = screen.getByRole("textbox");
+    const input =
+      view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    await user.type(editor, "draft /");
+    await user.click(screen.getByRole("option", { name: "添加附件" }));
+    fireEvent(input, new Event("cancel", { bubbles: true }));
+    expect(composerText(editor)).toBe("draft /");
+    await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+    await user.click(screen.getByRole("option", { name: "添加附件" }));
+    act(() =>
+      useWorkspaceSelectionStore
+        .getState()
+        .selectSession("picker-next", "task-1", "project-1"),
+    );
+    await flushComposerEffects();
+    await user.upload(input, new File(["private"], "previous.txt"));
+    expect(screen.queryByText("previous.txt")).toBeNull();
+    expect(input.value).toBe("");
+    expect(composerText(editor)).toBe("");
+  });
+
+  it("only reads native file drops inside the enabled composer and releases the subscription", async () => {
+    const user = userEvent.setup();
+    const platform = createStubPlatform();
+    const unsubscribe = vi.fn();
+    type Listener = Parameters<
+      NonNullable<PlatformAdapter["subscribeChatDrop"]>
+    >[0];
+    let deliver!: Listener;
+    platform.subscribeChatDrop = (listener) => {
+      deliver = listener;
+      return unsubscribe;
+    };
+    const onSend = vi.fn();
+    const renderComposer = (disabled: boolean) => (
+      <PlatformProvider adapter={platform}>
+        <Composer
+          allowDocuments
+          disabled={disabled}
+          isResponding={false}
+          onSend={onSend}
+        />
+      </PlatformProvider>
+    );
+    const view = renderWithI18n(renderComposer(true));
+    const hit = vi.fn(() => document.body as Element);
+    const previous = Object.getOwnPropertyDescriptor(
+      document,
+      "elementFromPoint",
+    );
+    Object.defineProperty(document, "elementFromPoint", {
+      value: hit,
+      configurable: true,
+    });
+    try {
+      const read = vi.fn(async (index: number) => {
+        if (index === 1) throw new Error("Unavailable");
+        return new TextEncoder().encode("native text").buffer;
+      });
+      const drop = {
+        x: 10,
+        y: 20,
+        names: ["native.txt", "failed.txt", "unsupported.exe"],
+        overflow: false,
+        read,
+      };
+      act(() => deliver(drop));
+      expect(hit).not.toHaveBeenCalled();
+      view.rerender(renderComposer(false));
+      act(() => deliver(drop));
+      expect(hit).toHaveBeenCalledWith(10, 20);
+      expect(read).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+      hit.mockReturnValue(screen.getByRole("textbox"));
+      act(() => deliver(drop));
+      await screen.findByText("1: native text");
+      expect(read.mock.calls).toEqual([[0], [1]]);
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(screen.getByText("failed.txt")).toBeVisible();
+      expect(screen.getByText("unsupported.exe")).toBeVisible();
+      expect(onSend).not.toHaveBeenCalled();
+      view.unmount();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previous)
+        Object.defineProperty(document, "elementFromPoint", previous);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  });
+
+  it.each(["disabled", "responding"])(
+    "does not accept file drops while %s",
+    async (state) => {
+      const view = renderWithI18n(
+        <Composer
+          allowDocuments
+          disabled={state === "disabled"}
+          isResponding={state === "responding"}
+          onSend={vi.fn()}
+        />,
+      );
+      const file = new File(["unused"], "ignored.txt");
+      fireEvent.drop(view.container.querySelector('[data-slot="composer"]')!, {
+        dataTransfer: { files: [file] },
+      });
+      expect(screen.queryByText("ignored.txt")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "打开快捷操作" }),
+      ).toBeDisabled();
+    },
+  );
+
+  it("enforces the same ten-file limit across paste and drop without losing existing attachments", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const view = renderWithI18n(
+      <Composer allowDocuments isResponding={false} onSend={onSend} />,
+    );
+    const editor = screen.getByRole("textbox");
+    const files = Array.from(
+      { length: 10 },
+      (_, index) => new File(["fixture " + index], "note-" + index + ".txt"),
+    );
+    fireEvent.paste(editor, { clipboardData: { files, getData: () => "" } });
+    await screen.findByText("1: fixture 9");
+    fireEvent.drop(view.container.querySelector('[data-slot="composer"]')!, {
+      dataTransfer: { files: [new File(["overflow"], "extra.txt")] },
+    });
+    expect(
+      await screen.findByText(/每条消息最多 10 份附件/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: /移除附件 note-/ }),
+    ).toHaveLength(10);
+    await user.type(editor, "check{Enter}");
+    expect(onSend).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: "移除附件 extra.txt" }),
+    );
+    await user.click(screen.getByRole("button", { name: "发送消息" }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0][3].payload).not.toContain("overflow");
+  });
   it("blocks failed drops without discarding valid siblings", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn();
     const view = renderWithI18n(
       <Composer allowDocuments onSend={onSend} isResponding={false} />,
     );
+    await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
     fireEvent.drop(view.container.querySelector('[data-slot="composer"]')!, {
       dataTransfer: {
         files: [new File(["ok"], "good.txt"), new File(["x"], "bad.xls")],
       },
     });
     await screen.findByText("1: ok");
+    expect(screen.queryByRole("listbox")).toBeNull();
     await user.type(screen.getByRole("textbox"), "check{Enter}");
     expect(onSend).not.toHaveBeenCalled();
     await user.click(
@@ -2558,7 +2822,7 @@ describe("Composer", () => {
 
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
-    expect(screen.getByText("Actions")).toBeVisible();
+    expect(screen.getByRole("option", { name: "添加图片" })).toBeVisible();
   });
 
   it("mentions a project file with @ when no task is selected yet", async () => {

@@ -35,9 +35,12 @@ interface ComposerActionMenuProps {
   search?: {
     value: string;
     onDismiss: () => void;
+    onPasteFiles: (files: File[]) => void;
     onChange: (value: string) => void;
     onKeyDown: (event: KeyboardEvent) => void;
   };
+  /** The picker remains available even when it is not a search hit. */
+  attachment?: Extract<ComposerAction, { group: "actions" }>;
   actions: ComposerAction[];
   activeIndex: number;
   expandedGroups: ReadonlySet<ComposerActionGroup>;
@@ -61,6 +64,7 @@ interface ComposerActionMenuProps {
 export function ComposerActionMenu({
   id,
   search,
+  attachment,
   actions,
   activeIndex,
   expandedGroups,
@@ -111,18 +115,67 @@ export function ComposerActionMenu({
     onActiveIndexChange(index);
   };
 
+  const renderOption = (action: ComposerAction) => {
+    const index = indexById.get(action.id) ?? -1;
+    if (index < 0) return null;
+    const rowLocked = selectionLocked && action.group === "files";
+    return (
+      <ActionOption
+        key={action.id}
+        id={`${id}-option-${index}`}
+        action={action}
+        active={index === activeIndex}
+        compactFile={filesPalette && action.group === "files"}
+        pluginSourceName={pluginSourceName}
+        selectionLocked={rowLocked}
+        buttonRef={(node) => {
+          optionRefs.current[index] = node;
+        }}
+        onPointerMove={(event) => {
+          // Wheel scroll synthesizes pointermove with an unchanged
+          // cursor, which would otherwise retarget the highlight
+          // and feel like the list is fighting the user.
+          const last = lastPointerRef.current;
+          if (
+            last !== null &&
+            last.x === event.clientX &&
+            last.y === event.clientY
+          ) {
+            return;
+          }
+          lastPointerRef.current = {
+            x: event.clientX,
+            y: event.clientY,
+          };
+          onActiveIndexChange(index);
+        }}
+        onSelect={() => {
+          if (rowLocked) return;
+          onSelect(action);
+        }}
+      />
+    );
+  };
+  const picker =
+    attachment ?? actions.find((action) => action.group === "actions");
+  const pickerMatched = picker && indexById.has(picker.id);
   const listbox = (
     <div
       id={id}
       role="listbox"
       aria-label={t("chat.actionMenu.label")}
       aria-busy={status === "loading"}
+      className={
+        filesPalette
+          ? undefined
+          : "flex max-h-[min(368px,calc(48vh-3rem))] flex-col"
+      }
     >
       {notice !== undefined && (
         <p
           role="status"
           className={`flex items-start gap-1.5 px-2 py-1.5 text-[12px] text-muted-foreground ${
-            actions.length > 0 ? "mb-1 border-b border-border/60" : ""
+            actions.length > 0 ? "mb-1" : ""
           }`}
         >
           <IconInfoCircle
@@ -138,7 +191,7 @@ export function ComposerActionMenu({
         className={
           filesPalette
             ? "max-h-[min(220px,36vh)] overflow-y-auto overscroll-contain scroll-py-1"
-            : "max-h-[min(320px,48vh)] overflow-y-auto overscroll-contain scroll-py-6"
+            : "min-h-0 max-h-[min(320px,48vh)] overflow-y-auto overscroll-contain scroll-py-6"
         }
       >
         {showStatus && statusMessage !== undefined && (
@@ -160,6 +213,7 @@ export function ComposerActionMenu({
           </p>
         )}
         {COMPOSER_ACTION_GROUPS.map((group) => {
+          if (group === "actions") return null;
           const groupActions = actions.filter(
             (action) => action.group === group,
           );
@@ -187,47 +241,7 @@ export function ComposerActionMenu({
                   {t(`chat.actionMenu.${group}`)}
                 </p>
               )}
-              {visibleGroupActions.map((action) => {
-                const index = indexById.get(action.id) ?? -1;
-                if (index < 0) return null;
-                const rowLocked = selectionLocked && action.group === "files";
-                return (
-                  <ActionOption
-                    key={action.id}
-                    id={`${id}-option-${index}`}
-                    action={action}
-                    active={index === activeIndex}
-                    compactFile={filesPalette && action.group === "files"}
-                    pluginSourceName={pluginSourceName}
-                    selectionLocked={rowLocked}
-                    buttonRef={(node) => {
-                      optionRefs.current[index] = node;
-                    }}
-                    onPointerMove={(event) => {
-                      // Wheel scroll synthesizes pointermove with an unchanged
-                      // cursor, which would otherwise retarget the highlight
-                      // and feel like the list is fighting the user.
-                      const last = lastPointerRef.current;
-                      if (
-                        last !== null &&
-                        last.x === event.clientX &&
-                        last.y === event.clientY
-                      ) {
-                        return;
-                      }
-                      lastPointerRef.current = {
-                        x: event.clientX,
-                        y: event.clientY,
-                      };
-                      onActiveIndexChange(index);
-                    }}
-                    onSelect={() => {
-                      if (rowLocked) return;
-                      onSelect(action);
-                    }}
-                  />
-                );
-              })}
+              {visibleGroupActions.map(renderOption)}
               {group !== "files" &&
                 groupActions.length > COLLAPSED_ACTION_GROUP_SIZE && (
                   <button
@@ -256,6 +270,11 @@ export function ComposerActionMenu({
           </p>
         )}
       </div>
+      {picker && pickerMatched && (
+        <div className={actions.length > 1 ? "mt-1 shrink-0" : "shrink-0"}>
+          {renderOption(picker)}
+        </div>
+      )}
     </div>
   );
 
@@ -268,8 +287,22 @@ export function ComposerActionMenu({
       }
     >
       {listbox}
+      {picker && !pickerMatched && (
+        <div className="mt-1">
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onSelect(picker)}
+            title={picker.description}
+            className={actionRowClass}
+          >
+            {actionIcon(picker)}
+            <span className="min-w-0 flex-1 truncate">{picker.label}</span>
+          </button>
+        </div>
+      )}
       {search && (
-        <label className="mt-1 flex items-center gap-2 border-t border-border/60 px-2 py-1.5 text-muted-foreground focus-within:border-ring focus-within:text-foreground">
+        <label className="mt-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground focus-within:bg-muted/50 focus-within:text-foreground">
           <IconSearch aria-hidden="true" className="size-4 shrink-0" />
           <input
             type="search"
@@ -287,6 +320,13 @@ export function ComposerActionMenu({
             placeholder={t("chat.actionMenu.search")}
             className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
             value={search.value}
+            onPaste={(event) => {
+              // Only intercept real files. Text pasted here must remain a search query.
+              if (!event.clipboardData.files.length) return;
+              event.preventDefault();
+              event.stopPropagation();
+              search.onPasteFiles([...event.clipboardData.files]);
+            }}
             onBlur={(event) => {
               if (event.relatedTarget) search.onDismiss();
             }}
@@ -445,7 +485,7 @@ function ActionOption({
     <button
       {...sharedProps}
       title={action.description || undefined}
-      className="group flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none transition-colors duration-150 hover:bg-accent aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      className={actionRowClass}
     >
       {actionIcon(action)}
       <span className="min-w-0 flex-1 truncate">{action.label}</span>
@@ -457,6 +497,9 @@ function ActionOption({
     </button>
   );
 }
+
+const actionRowClass =
+  "group flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none transition-colors duration-150 hover:bg-accent aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
 /** Chooses a consistent line icon for each capability group. Plugins show their own brand mark. */
 function actionIcon(

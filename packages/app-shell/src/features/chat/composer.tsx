@@ -261,6 +261,9 @@ export function Composer({
   const composerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<ComposerEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pickerTrigger = useRef<{ key: string; query: string | null } | null>(
+    null,
+  );
   const footerRef = useRef<HTMLDivElement>(null);
   const leftControlsRef = useRef<HTMLDivElement>(null);
   const rightControlsRef = useRef<HTMLDivElement>(null);
@@ -893,6 +896,14 @@ export function Composer({
         applyPlugin(action.plugin);
         return;
       case "actions":
+        // Only consume a matching slash trigger after the user actually chooses files.
+        pickerTrigger.current = {
+          key: conversationKey,
+          query:
+            !plusMenuOpen && filteredActions.includes(action)
+              ? slashQuery
+              : null,
+        };
         closeActionMenu();
         fileInputRef.current?.click();
     }
@@ -952,6 +963,7 @@ export function Composer({
         )
       )
         return;
+      closeActionMenu();
       const key = conversationKey;
       if (imagesBusy.current) {
         setAttachmentError(t("chat.documents.busy"));
@@ -1006,6 +1018,8 @@ export function Composer({
   }, [allowDocuments, platform]);
 
   async function pickFiles(files: File[]) {
+    if (!files.length || disabled || isResponding) return;
+    if (showActionMenu) closeActionMenu();
     if (imagesBusy.current) {
       setAttachmentError(t("chat.documents.busy"));
       return;
@@ -1271,6 +1285,13 @@ export function Composer({
               : {
                   value: plusQuery,
                   onDismiss: closeActionMenu,
+                  onPasteFiles: (files) => {
+                    handlePasteFiles(files);
+                    editorRef.current?.focus({
+                      at: "keep",
+                      preventScroll: true,
+                    });
+                  },
                   onChange: (value) => {
                     setPlusQuery(value);
                     actionHighlightSourceRef.current = "keyboard";
@@ -1296,6 +1317,11 @@ export function Composer({
                     }
                   },
                 }
+          }
+          attachment={
+            fileMentionActive
+              ? undefined
+              : allActions.find((action) => action.group === "actions")
           }
           actions={filteredActions}
           activeIndex={selectedActionIndex}
@@ -1445,9 +1471,27 @@ export function Composer({
               ].join(",")}
               multiple
               className="sr-only"
+              tabIndex={-1}
               onChange={(event) => {
-                void pickFiles(Array.from(event.target.files ?? []));
+                const files = Array.from(event.target.files ?? []);
+                const trigger = pickerTrigger.current;
+                pickerTrigger.current = null;
                 event.target.value = "";
+                if (
+                  !files.length ||
+                  disabled ||
+                  isResponding ||
+                  (trigger && trigger.key !== conversationKey)
+                )
+                  return;
+                if (
+                  !imagesBusy.current &&
+                  slashQuery !== null &&
+                  trigger?.query === slashQuery
+                ) {
+                  editorRef.current?.removeSlashToken();
+                }
+                void pickFiles(files);
               }}
             />
             <Button
