@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { localizeContractError } from "../../i18n/contract-error";
 import { usePlatform } from "../../platform";
+import { DragRegion } from "../../components/drag-region";
+import { WindowControls } from "../../components/window-controls";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -72,6 +74,7 @@ type PendingSettingsNavigation =
 /** Presents shared Ora preferences in a dense IDE-style settings surface. */
 export function SettingsDialog() {
   const { t } = useTranslation();
+  const customCaption = usePlatform().windowControls.kind === "overlay";
   const open = useUiStore((s) => s.settingsOpen);
   const setOpen = useUiStore((s) => s.setSettingsOpen);
   const category = useUiStore((s) => s.settingsCategory);
@@ -197,13 +200,17 @@ export function SettingsDialog() {
       >
         <DialogContent
           showCloseButton
-          className="h-[min(720px,calc(100dvh-2rem))] w-[min(1040px,calc(100vw-2rem))] max-w-none gap-0 overflow-hidden p-0 transition-[width,height] duration-200 sm:max-w-none"
+          className={cn(
+            "h-[min(720px,calc(100dvh-2rem))] w-[min(1040px,calc(100vw-2rem))] max-w-none gap-0 p-0 transition-[width,height] duration-200 sm:max-w-none",
+            customCaption &&
+              "top-[calc(50%+0.75rem)] h-[min(720px,calc(100dvh-3.5rem))]",
+          )}
         >
           <DialogHeader className="sr-only">
             <DialogTitle>{t("common.settings")}</DialogTitle>
             <DialogDescription>{t("settings.description")}</DialogDescription>
           </DialogHeader>
-          <div className="grid min-h-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] sm:grid-rows-1 sm:grid-cols-[210px_minmax(0,1fr)]">
+          <div className="grid min-h-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-[inherit] sm:grid-rows-1 sm:grid-cols-[210px_minmax(0,1fr)]">
             <aside className="flex flex-col border-b border-border bg-muted/35 p-3 sm:border-b-0 sm:border-r">
               <div className="hidden h-11 items-center gap-2 px-2 sm:flex">
                 <div className="flex size-7 items-center justify-center rounded-md bg-foreground text-background">
@@ -306,6 +313,14 @@ export function SettingsDialog() {
               </div>
             </ScrollArea>
           </div>
+          {/* Keep the caption inside the modal focus boundary. Offset from the
+              popup center to leave 40px above the panel and 16px below it. */}
+          {customCaption && (
+            <div className="absolute top-[calc(50%-50dvh-0.75rem)] left-1/2 flex h-10 w-screen -translate-x-1/2 items-center bg-background pr-1">
+              <DragRegion />
+              <WindowControls />
+            </div>
+          )}
         </DialogContent>
       </Dialog>
       <AlertDialog
