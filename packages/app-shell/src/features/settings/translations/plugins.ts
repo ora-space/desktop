@@ -143,6 +143,7 @@ export const pluginTranslations = {
     "settings.plugins.configuration.needsConfiguration": "需要配置",
     "settings.plugins.configuration.unavailableBadge": "配置不可用",
     "settings.plugins.invalidDeclaration": "配置声明无效",
+    "settings.plugins.mcpOnDemand": "按需连接",
     "settings.plugins.mcpHealth.healthy": "Host 已完成握手",
     "settings.plugins.mcpHealth.healthyHint":
       "检测成功只说明 Host 当前能完成握手与工具列表读取，不代表该 MCP 已在会话内生效。",
@@ -704,6 +705,7 @@ export const pluginTranslations = {
     "settings.plugins.configuration.unavailableBadge":
       "Configuration unavailable",
     "settings.plugins.invalidDeclaration": "Invalid configuration declaration",
+    "settings.plugins.mcpOnDemand": "Connects on demand",
     "settings.plugins.mcpHealth.healthy": "Host completed the handshake",
     "settings.plugins.mcpHealth.healthyHint":
       "A successful probe only means the Host can handshake and list tools right now; it does not mean this MCP is in effect inside a session.",

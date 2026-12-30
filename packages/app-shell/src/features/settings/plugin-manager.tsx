@@ -456,7 +456,9 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
               plugin.kind,
               plugin.runtime === "failed"
                 ? plugin.failureReason
-                : plugin.runtime,
+                : plugin.kind === "mcp" && plugin.runtime === "stopped"
+                  ? t("settings.plugins.mcpOnDemand")
+                  : plugin.runtime,
               ...(plugin.kind === "hook"
                 ? [
                     plugin.executable,
