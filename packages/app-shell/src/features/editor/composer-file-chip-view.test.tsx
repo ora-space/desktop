@@ -14,7 +14,7 @@ import { AppI18nProvider } from "../../i18n/i18n";
 import { TaskChangesNavigationProvider } from "../diff/task-changes-navigation";
 import { ComposerEditor, type ComposerEditorHandle } from "./composer-editor";
 
-function renderComposerWithNavigation() {
+function renderComposerWithNavigation(workspaceCwd?: string) {
   const editorRef = createRef<ComposerEditorHandle>();
   const openDiff = vi.fn();
   const openWorkspaceFile = vi.fn();
@@ -22,6 +22,7 @@ function renderComposerWithNavigation() {
   render(
     <AppI18nProvider>
       <TaskChangesNavigationProvider
+        workspaceCwd={workspaceCwd}
         onOpenDiff={openDiff}
         onOpenWorkspaceFile={openWorkspaceFile}
         onOpenWorkspaceDirectory={openWorkspaceDirectory}
@@ -58,6 +59,18 @@ describe("ComposerFileChipView navigation", () => {
     await user.click(chip);
 
     expect(openWorkspaceFile).toHaveBeenCalledWith("src/app.ts", { line: 4 });
+  });
+
+  it("opens pasted absolute references inside the checkout at the original lines", async () => {
+    const user = userEvent.setup();
+    const { openWorkspaceFile } = renderComposerWithNavigation("/project");
+    await user.click(screen.getByRole("textbox"));
+    await user.paste("```4:7:/project/src/demo.ts\ntext\n```");
+    await user.click(await screen.findByText("demo.ts"));
+    expect(openWorkspaceFile).toHaveBeenCalledWith("src/demo.ts", {
+      line: 4,
+      endLine: 7,
+    });
   });
 
   it("does not navigate when the composer has no navigation context", async () => {
@@ -268,42 +281,55 @@ describe("ComposerFileChipView navigation", () => {
     },
   );
 
-  it("keeps unsupported external reveals selectable without trying a workspace jump", async () => {
-    const user = userEvent.setup();
-    const stub = createStubPlatform();
-    const reveal = vi.fn();
-    const workspace = vi.fn();
-    const platform = {
-      ...stub,
-      locationActions: {
-        ...stub.locationActions,
-        canRevealInFileManager: false,
-        openDocument: reveal,
-        open: reveal,
-      },
-    };
-    const ref = createRef<ComposerEditorHandle>();
-    render(
-      <AppI18nProvider>
-        <PlatformProvider adapter={platform}>
-          <TaskChangesNavigationProvider
-            onOpenWorkspaceFile={workspace}
-            onOpenDiff={vi.fn()}
-          >
-            <ComposerEditor ref={ref} ariaLabel="Message" onSubmit={vi.fn()} />
-          </TaskChangesNavigationProvider>
-        </PlatformProvider>
-      </AppI18nProvider>,
-    );
-    act(() => ref.current?.insertFileChips([{ path: "/outside/demo.bin" }]));
-    const label = await screen.findByText("demo.bin");
-    expect(label.closest("[data-composer-file]")).not.toHaveAttribute(
-      "data-navigable",
-    );
-    await user.click(label);
-    expect(reveal).not.toHaveBeenCalled();
-    expect(workspace).not.toHaveBeenCalled();
-  });
+  it.each([
+    "/outside/demo.bin",
+    "/out/../demo.bin",
+    "/out//demo.bin",
+    "/OUT/demo.bin",
+  ])(
+    "keeps unsupported external path %s selectable without a workspace jump",
+    async (path) => {
+      const user = userEvent.setup();
+      const stub = createStubPlatform();
+      const reveal = vi.fn();
+      const workspace = vi.fn();
+      const platform = {
+        ...stub,
+        locationActions: {
+          ...stub.locationActions,
+          canRevealInFileManager: false,
+          openDocument: reveal,
+          open: reveal,
+        },
+      };
+      const ref = createRef<ComposerEditorHandle>();
+      render(
+        <AppI18nProvider>
+          <PlatformProvider adapter={platform}>
+            <TaskChangesNavigationProvider
+              workspaceCwd="/out"
+              onOpenWorkspaceFile={workspace}
+              onOpenDiff={vi.fn()}
+            >
+              <ComposerEditor
+                ref={ref}
+                ariaLabel="Message"
+                onSubmit={vi.fn()}
+              />
+            </TaskChangesNavigationProvider>
+          </PlatformProvider>
+        </AppI18nProvider>,
+      );
+      act(() => ref.current?.insertFileChips([{ path }]));
+      const label = await screen.findByText("demo.bin");
+      expect(label.closest("[data-composer-file]")).not.toHaveAttribute(
+        "data-navigable",
+      );
+      await user.click(label);
+      expect(reveal).not.toHaveBeenCalled();
+      expect(workspace).not.toHaveBeenCalled();
+    },
+  );
 
   it("jumps a directory mention to the folder, not a file open", async () => {
     const user = userEvent.setup();

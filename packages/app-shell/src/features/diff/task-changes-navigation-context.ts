@@ -29,6 +29,7 @@ export function fileNavigationLocation(
 }
 
 export interface TaskChangesNavigation {
+  workspaceCwd?: string;
   openDiff: (path: string, location?: FileNavigationLocation) => void;
   openWorkspaceFile: (path: string, location?: FileNavigationLocation) => void;
   openWorkspaceDirectory?: (path: string) => void;

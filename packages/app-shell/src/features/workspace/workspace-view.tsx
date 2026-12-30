@@ -1335,7 +1335,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         <SessionMcpHealthBanner session={session} />
         <WorkspaceDirectoryBanner missingPath={missingDirectory} />
         <SessionHistoryNotices session={session} />
-        <WorkspaceReviewLayout context={reviewContext}>
+        <WorkspaceReviewLayout
+          context={reviewContext}
+          workspaceCwd={workspaceCwdQuery.data}
+        >
           <WorkspaceChatPane
             sessionId={selection.sessionId}
             session={session}

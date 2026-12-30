@@ -6,7 +6,10 @@ import {
 import { IconX } from "@tabler/icons-react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { toast } from "@ora/ui";
-import { isAbsoluteWorkspacePath } from "../../lib/workspace-path";
+import {
+  isAbsoluteWorkspacePath,
+  stripTaskCwdPrefix,
+} from "../../lib/workspace-path";
 import { useOptionalPlatform } from "../../platform";
 import { useRef } from "react";
 import type {
@@ -17,6 +20,20 @@ import { useTranslation } from "react-i18next";
 import { useTaskChangesNavigation } from "../diff/task-changes-navigation-context";
 import { navigateToFileRef } from "../file-ref-chip-navigation";
 import { FileRefChipContent } from "../file-ref-chip";
+
+function workspaceReference(path: string, cwd: string): string | null {
+  // The common diff matcher ignores case, even on case-sensitive checkouts.
+  if (cwd.startsWith("/") && !path.startsWith(cwd.replace(/\/+$/, "") + "/"))
+    return null;
+  const relative = stripTaskCwdPrefix(path, cwd);
+  if (
+    !relative ||
+    isAbsoluteWorkspacePath(relative) ||
+    relative.split("/").includes("..")
+  )
+    return null;
+  return relative;
+}
 
 /**
  * Inline path mention chip: type/folder icon + basename, Cursor-style (no pill).
@@ -37,10 +54,15 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
   const workspace = useTaskChangesNavigation();
   const locations = useOptionalPlatform()?.locationActions;
   const absolute = isAbsoluteWorkspacePath(attrs.path);
-  const navigation = absolute ? null : workspace;
-  // Paste can also create chips. Only a guarded document reveal may handle an absolute path.
+  const local =
+    absolute && workspace?.workspaceCwd
+      ? workspaceReference(attrs.path, workspace.workspaceCwd)
+      : null;
+  const navigation = absolute && !local ? null : workspace;
+  // Paste can also create chips. Only guarded reveal may handle external paths.
   const external =
     absolute &&
+    !local &&
     locations?.canRevealInFileManager !== false &&
     locations?.openDocument;
   // Armed by the select-only mousedown branch so the click completing that
@@ -134,7 +156,10 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
         }
         event.preventDefault();
         event.stopPropagation();
-        navigateToFileRef(attrs, navigation);
+        navigateToFileRef(
+          local ? { ...attrs, path: local } : attrs,
+          navigation,
+        );
       }}
     >
       {editor.isEditable && (
