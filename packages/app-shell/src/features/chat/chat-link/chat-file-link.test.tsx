@@ -224,6 +224,14 @@ describe("ChatFileLink", () => {
     expect(openDocument).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button"));
     expect(openDocument).toHaveBeenCalledWith("D:/other dir/src/main.rs");
+    fireEvent.contextMenu(screen.getByRole("button"));
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: /文件管理器|Explorer/ }),
+    );
+    expect(openDocument).toHaveBeenCalledWith(
+      "D:/other dir/src/main.rs",
+      "explorer",
+    );
     expect(openDiff).not.toHaveBeenCalled();
     expect(openWorkspaceFile).not.toHaveBeenCalled();
   });

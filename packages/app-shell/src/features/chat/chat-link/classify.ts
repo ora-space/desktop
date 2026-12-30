@@ -338,19 +338,20 @@ function classifyFileCandidate(
 
   if (!hrefMissOpensFiles) {
     // No tool evidence: require a concrete path, not a command, API symbol or version.
-    const qualified = normalized.includes("/");
+    const explicitRelative = /^\.[\\/]/.test(input.raw.trimStart());
+    const qualified = normalized.includes("/") || explicitRelative;
     if (
       !qualified &&
       combinedBasenameCache.get(input.index)?.has(normalized.toLowerCase())
     )
       return { kind: "none" };
     if (
-      /^node\.js$/i.test(path) ||
+      (!explicitRelative && /^(?:node|next|vue)\.js$/i.test(path)) ||
       (qualified &&
         !isAbsoluteWorkspacePath(path) &&
-        !local.startsWith("./") &&
+        !explicitRelative &&
         !local.endsWith("/") &&
-        !isLikelyFileArtifactPath(path)) ||
+        (!isLikelyFileArtifactPath(path) || /\.\d+$/.test(path))) ||
       /[*?<>|"]/.test(path) ||
       path.replace(/^[a-z]:[\\/]/i, "").includes(":") ||
       /^[^/\\]*\s+[^/\\]*[\\/]/.test(path) ||
@@ -366,6 +367,7 @@ function classifyFileCandidate(
   // missing-path viewer for tokens the workspace cannot read.
   if (
     !explicitDirectory &&
+    !/^\.[\\/]/.test(input.raw.trimStart()) &&
     !isLikelyFileArtifactPath(path) &&
     !path.includes("/") &&
     !path.includes("\\")

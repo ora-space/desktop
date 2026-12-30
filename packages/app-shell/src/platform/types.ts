@@ -87,7 +87,10 @@ export interface LocationActionsCapability {
           | "binary";
       }
   >;
-  openDocument?(absolutePath: string): Promise<void>;
+  openDocument?(
+    absolutePath: string,
+    action?: "explorer" | "vscode",
+  ): Promise<void>;
   /** Opens one absolute path in the chosen host application. */
   open(target: LocationTarget, path: string): Promise<void>;
 }

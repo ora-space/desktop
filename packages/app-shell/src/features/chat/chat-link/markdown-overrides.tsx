@@ -320,7 +320,13 @@ function linkifyText(
   if (
     stripped !== "" &&
     isPathLikeToken(stripped) &&
-    !/[\s,;，、；。]/.test(stripped)
+    !/\s/.test(stripped) &&
+    (!/[,;，、；。]/.test(stripped) ||
+      artifactIndex?.edited.includes(stripped) ||
+      artifactIndex?.referenced.includes(stripped) ||
+      (includeNonFiles &&
+        (artifactIndex?.directories?.includes(stripped) ||
+          artifactIndex?.unknown?.includes(stripped))))
   ) {
     return (
       <ChatFileLink source="inline-code" raw={stripped} unmatched="text">

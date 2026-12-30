@@ -12,6 +12,8 @@ use tracing::Instrument;
 pub enum LocationTarget {
     Explorer,
     Document,
+    DocumentExplorer,
+    DocumentVsCode,
     Terminal,
     VsCode,
 }
@@ -110,9 +112,13 @@ fn open_location_error(
         ora_backend::ErrorClassification::HostUnavailable,
         PublicError::OpenLocationFailed(OpenLocationFailedParams {
             target: match target {
-                LocationTarget::Explorer | LocationTarget::Document => OpenLocationTarget::Explorer,
+                LocationTarget::Explorer
+                | LocationTarget::DocumentExplorer
+                | LocationTarget::Document => OpenLocationTarget::Explorer,
                 LocationTarget::Terminal => OpenLocationTarget::Terminal,
-                LocationTarget::VsCode => OpenLocationTarget::Vscode,
+                LocationTarget::VsCode | LocationTarget::DocumentVsCode => {
+                    OpenLocationTarget::Vscode
+                }
             },
         }),
         "failed to open the requested location",
@@ -131,16 +137,36 @@ fn open_location_blocking(target: LocationTarget, path: &str) -> Result<(), Back
     let normalized = native_location_path(path);
     let path = normalized.as_str();
 
+    if !Path::new(path).is_absolute() || path.contains('"') {
+        return Err(open_location_error(
+            target,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected an absolute location",
+            ),
+        ));
+    }
     match target {
         // explorer.exe returns a non-zero exit code even on success, so a clean spawn is the only
         // signal worth trusting here.
         LocationTarget::Document => {
             open_document(path).map_err(|source| open_location_error(target, source))
         }
-        LocationTarget::Explorer => {
-            checked_explorer(path).map_err(|source| open_location_error(target, source))
+        LocationTarget::Explorer | LocationTarget::DocumentExplorer => {
+            let directory = if requires_document_guard(target) {
+                local_metadata(path)
+                    .map_err(|source| open_location_error(target, source))?
+                    .is_dir()
+            } else {
+                Path::new(path).is_dir()
+            };
+            spawn_windows_explorer(explorer_invocation(path, directory))
+                .map_err(|source| open_location_error(target, source))
         }
-        LocationTarget::VsCode => {
+        LocationTarget::VsCode | LocationTarget::DocumentVsCode => {
+            if requires_document_guard(target) {
+                local_metadata(path).map_err(|source| open_location_error(target, source))?;
+            }
             open_vscode(path).map_err(|source| open_location_error(target, source))
         }
         // Prefer Windows Terminal; fall back to a PowerShell window opened in the target directory.
@@ -164,17 +190,7 @@ fn spawn_windows_explorer(invocation: ExplorerInvocation) -> std::io::Result<()>
     use std::process::Command;
 
     let mut command = Command::new("explorer");
-    match invocation {
-        ExplorerInvocation::OpenDirectory { path } => {
-            command.raw_arg(path);
-        }
-        ExplorerInvocation::RevealItem { path } => {
-            // `/select,` is one switch; the path is a separate unquoted argument so
-            // explorer.exe reveals the item instead of ShellExecute-opening it.
-            command.raw_arg("/select,");
-            command.raw_arg(path);
-        }
-    }
+    command.raw_arg(explorer_arguments(invocation));
     command.spawn().map(|_| ())
 }
 
@@ -387,15 +403,25 @@ pub(crate) fn local_metadata(path: &str) -> std::io::Result<std::fs::Metadata> {
     Ok(meta)
 }
 
-/// Missing items can still be revealed, but never bypass a rejected ancestor.
-#[cfg(windows)]
-fn checked_explorer(path: &str) -> std::io::Result<()> {
-    let directory = match local_metadata(path) {
-        Ok(meta) => meta.is_dir(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(e),
-    };
-    spawn_windows_explorer(explorer_invocation(path, directory))
+/// Quote paths for Explorer's comma-delimited command grammar.
+#[cfg(any(windows, test))]
+fn explorer_arguments(invocation: ExplorerInvocation) -> String {
+    match invocation {
+        ExplorerInvocation::OpenDirectory { path } => format!(r#""{path}""#),
+        ExplorerInvocation::RevealItem { path } => format!(r#"/select,"{path}""#),
+    }
+}
+
+/// User-selected workspace and export paths may reside on a share or junction.
+/// External assistant references always enter through the document targets.
+#[cfg(any(windows, test))]
+fn requires_document_guard(target: LocationTarget) -> bool {
+    matches!(
+        target,
+        LocationTarget::Document
+            | LocationTarget::DocumentExplorer
+            | LocationTarget::DocumentVsCode
+    )
 }
 
 /// Resolve the native executable beside the VS Code bin directory or in a standard install.
@@ -403,7 +429,6 @@ fn checked_explorer(path: &str) -> std::io::Result<()> {
 #[cfg(windows)]
 fn open_vscode(path: &str) -> std::io::Result<()> {
     use std::{env, path::PathBuf};
-    local_metadata(path)?;
     let path_var = env::var_os("PATH").unwrap_or_default();
     let mut installs = env::split_paths(&path_var)
         .filter(|dir| dir.is_absolute() && dir.ends_with("bin") && dir.join("code.cmd").is_file())
@@ -455,6 +480,38 @@ fn open_document(path: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod document_tests {
     use super::*;
+    /// A share is valid for workspace navigation but never for a document citation.
+    #[test]
+    fn distinguishes_workspace_from_external_navigation() {
+        let path = r"\\server\share\report.pdf";
+        for target in [LocationTarget::Explorer, LocationTarget::VsCode] {
+            assert!(!requires_document_guard(target));
+        }
+        for target in [
+            LocationTarget::Document,
+            LocationTarget::DocumentExplorer,
+            LocationTarget::DocumentVsCode,
+        ] {
+            assert!(requires_document_guard(target));
+            assert!(!local_document_path(path));
+            #[cfg(windows)]
+            assert!(open_location_blocking(target, path).is_err());
+        }
+    }
+
+    /// Commas inside a file or directory name must never start a separate switch.
+    #[test]
+    fn quotes_explorer_paths() {
+        assert_eq!(
+            explorer_arguments(explorer_invocation(r"C:\dir\a,b.txt", false)),
+            r#"/select,"C:\dir\a,b.txt""#
+        );
+        assert_eq!(
+            explorer_arguments(explorer_invocation(r"C:\dir\a,b\", true)),
+            r#""C:\dir\a,b\""#
+        );
+    }
+
     /// Mapped remote drives are disallowed even with an ordinary drive letter.
     #[test]
     fn rejects_remote_and_unknown_drives() {
