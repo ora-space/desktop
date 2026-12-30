@@ -117,3 +117,22 @@ task package:desktop -- --tag v0.9.1 \
 - 更新 server 用的对象存储地址必须是 https。下载需要凭证时，包地址会重定向到对象存储的预签名链接；Desktop 拒绝从 https 重定向到 http，Cloud server 也拒绝非 https 的存储地址（本机回环地址除外）。
 
 两个参数和版本号一样只临时修改工作区，结束后还原，构建失败时也会还原。没有用 `--update-endpoint` 构建过的旧安装仍然去问 GitHub，要先手动装一次内部包，之后才会从 server 升级。
+
+### 按市场源默认安装 Agent
+
+标准版和定制版共用 [只读发行规则](../../crates/backend/src/plugin/defaults/distribution.rs)。新增授权要随版本评审发布。该分支的发布者可以让 Agent 在匹配的机器上自动启动，请先核实仓库及发布权限。不要提交内网地址、凭据或签名。以下示例中的占位符要替换成规范 HTTPS 地址 UTF-8 字节的 SHA-256 小写十六进制值，不加换行。主机转小写，去默认端口、末尾斜杠和末尾一个 `.git`，保留路径大小写。摘要无法隐藏可猜测的地址。
+
+```rust
+Rule {
+    repository_sha256: "<sha256 of https://git.example.org/team/agents>",
+    branch: "main",
+    identifiers: &["team.assistant", "team.reviewer"],
+},
+Rule {
+    repository_sha256: "<sha256 of https://git.example.org/labs/tools>",
+    branch: "stable",
+    identifiers: &["labs.helper"],
+},
+```
+
+只在目标源下次同步成功后生效。新装与升级均补齐缺失项，跳过已安装的市场版本和同标识本地导入包。卸载选择保存在当前用户数据目录，删源重加也会保留。旧版本未记录的卸载会补装一次。坏包不会自动修复，下载摘要不符时下轮重试。若摘要匹配但内容无效，请手动安装或等待版本或摘要变化。

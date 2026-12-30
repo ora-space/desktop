@@ -160,3 +160,22 @@ task package:desktop -- --tag v0.9.1 \
 Both flags edit the working copy temporarily and are restored afterwards, also when the build fails,
 like the version. An installation built before it had `--update-endpoint` still asks GitHub; install
 one internal package by hand to move it to the server.
+
+### Default agents by marketplace source
+
+Standard and customized builds share the [read-only distribution rules](../../crates/backend/src/plugin/defaults/distribution.rs). Review new grants as release changes. Publishers on the selected branch can cause agents to start automatically on matching machines. Verify ownership and publishing permissions first. Keep internal addresses, credentials and signatures out of the repository. Replace each placeholder below with the lowercase SHA-256 hex digest of the normalized HTTPS URL encoded as UTF-8 without a newline. Lowercase the host, omit the default port, strip trailing slashes and one final `.git`, and preserve path case. A digest does not conceal a guessable address.
+
+```rust
+Rule {
+    repository_sha256: "<sha256 of https://git.example.org/team/agents>",
+    branch: "main",
+    identifiers: &["team.assistant", "team.reviewer"],
+},
+Rule {
+    repository_sha256: "<sha256 of https://git.example.org/labs/tools>",
+    branch: "stable",
+    identifiers: &["labs.helper"],
+},
+```
+
+Rules take effect after the next successful refresh of that source. New and upgraded profiles install missing agents, skipping existing marketplace versions and local imports with the same identifier. Explicit uninstall choices survive removing and adding the source in the same profile. An older release without an uninstall record may install the agent once again. Automatic installation leaves broken packages for manual repair. A checksum mismatch retries after the next sync. For invalid content with a matching checksum, install manually or wait for the version or digest to change.
