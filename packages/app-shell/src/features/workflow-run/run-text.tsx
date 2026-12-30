@@ -263,7 +263,11 @@ export function RunMarkdownBlock({
               typeof ResizeObserver !== "undefined" &&
               !expanded &&
               "max-h-[4lh] overflow-clip leading-6",
-            canToggle && !expanded && "mask-b-from-75%",
+            // Chromium puts overflowing code and table scrollers in the Tab order.
+            // Clip them only during preview so hidden rows cannot receive focus.
+            canToggle &&
+              !expanded &&
+              "mask-b-from-75% [&_.overflow-x-auto]:overflow-x-clip",
           )}
         >
           <div ref={content} className="flow-root leading-6">

@@ -1,3 +1,4 @@
+import { mockLongInstruction } from "./mock-long-instruction.test-helper";
 import {
   fireEvent,
   render,
@@ -83,30 +84,7 @@ describe("RunTextBlock", () => {
 describe("RunMarkdownBlock", () => {
   it("folds only overflowing instructions and copies all lines while folded", async () => {
     const user = userEvent.setup();
-    const disconnect = vi.fn();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(private readonly notify: ResizeObserverCallback) {}
-        observe(target: HTMLElement) {
-          target.style.lineHeight = "24px";
-          this.notify(
-            [
-              {
-                target,
-                contentRect: new DOMRect(0, 0, 320, 240),
-                borderBoxSize: [],
-                contentBoxSize: [],
-                devicePixelContentBoxSize: [],
-              },
-            ],
-            this,
-          );
-        }
-        unobserve() {}
-        disconnect = disconnect;
-      },
-    );
+    const disconnect = mockLongInstruction();
     const view = render(
       <RunMarkdownBlock label="指令" text={TEXT} collapsible />,
     );
@@ -115,12 +93,16 @@ describe("RunMarkdownBlock", () => {
       toggle.getAttribute("aria-controls")!,
     );
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(preview).toHaveClass("overflow-clip");
+    expect(preview).toHaveClass(
+      "overflow-clip",
+      "[&_.overflow-x-auto]:overflow-x-clip",
+    );
     await user.click(screen.getByRole("button", { name: "复制指令" }));
     expect(await navigator.clipboard.readText()).toBe(TEXT);
     await user.click(toggle);
     expect(toggle).toHaveAccessibleName("收起指令");
     expect(preview).not.toHaveClass("overflow-clip");
+    expect(preview).not.toHaveClass("[&_.overflow-x-auto]:overflow-x-clip");
     await user.keyboard("{Enter}");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     view.rerender(<RunMarkdownBlock label="输出" text={TEXT} />);
