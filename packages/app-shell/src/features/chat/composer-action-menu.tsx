@@ -13,6 +13,7 @@ import {
   IconPlug,
   IconRobot,
   IconSparkles,
+  IconSearch,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
@@ -31,6 +32,11 @@ import { AgentCommandIcon } from "./agent-command-icons.tsx";
 
 interface ComposerActionMenuProps {
   id: string;
+  search?: {
+    value: string;
+    onChange: (value: string) => void;
+    onKeyDown: (event: KeyboardEvent) => void;
+  };
   actions: ComposerAction[];
   activeIndex: number;
   expandedGroups: ReadonlySet<ComposerActionGroup>;
@@ -53,6 +59,7 @@ interface ComposerActionMenuProps {
 /** Renders the compact Cursor-style capability palette shared by slash, at, and plus. */
 export function ComposerActionMenu({
   id,
+  search,
   actions,
   activeIndex,
   expandedGroups,
@@ -61,7 +68,7 @@ export function ComposerActionMenu({
   onToggleGroup,
   onSelect,
   status = "ready",
-  statusMessage,
+  statusMessage: message,
   notice,
   truncated = false,
   filesPalette = false,
@@ -80,6 +87,8 @@ export function ComposerActionMenu({
     });
     return map;
   }, [allVisibleActions]);
+  const statusMessage =
+    search && actions.length === 0 ? t("chat.actionMenu.noMatches") : message;
   const showStatus = status !== "ready" || statusMessage !== undefined;
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -101,17 +110,12 @@ export function ComposerActionMenu({
     onActiveIndexChange(index);
   };
 
-  return (
+  const listbox = (
     <div
       id={id}
       role="listbox"
       aria-label={t("chat.actionMenu.label")}
       aria-busy={status === "loading"}
-      className={
-        filesPalette
-          ? "absolute bottom-[calc(100%+6px)] left-2 z-40 w-[min(280px,calc(100vw-32px))] overflow-hidden rounded-lg border border-border/80 bg-popover p-1 text-popover-foreground shadow-[0_8px_24px_rgba(0,0,0,0.12),0_1px_4px_rgba(0,0,0,0.06)] ring-1 ring-foreground/5 dark:shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
-          : "absolute bottom-[calc(100%+8px)] left-2 z-40 w-[min(324px,calc(100vw-32px))] overflow-hidden rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-[0_12px_32px_rgba(0,0,0,0.16),0_2px_8px_rgba(0,0,0,0.08)] ring-1 ring-foreground/5 dark:shadow-[0_16px_40px_rgba(0,0,0,0.45)]"
-      }
     >
       {notice !== undefined && (
         <p
@@ -251,6 +255,41 @@ export function ComposerActionMenu({
           </p>
         )}
       </div>
+    </div>
+  );
+
+  return (
+    <div
+      className={
+        filesPalette
+          ? "absolute bottom-[calc(100%+6px)] left-2 z-40 w-[min(280px,calc(100vw-32px))] overflow-hidden rounded-lg border border-border/80 bg-popover p-1 text-popover-foreground shadow-[0_8px_24px_rgba(0,0,0,0.12),0_1px_4px_rgba(0,0,0,0.06)] ring-1 ring-foreground/5 dark:shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
+          : "absolute bottom-[calc(100%+8px)] left-2 z-40 w-[min(324px,calc(100vw-32px))] overflow-hidden rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-[0_12px_32px_rgba(0,0,0,0.16),0_2px_8px_rgba(0,0,0,0.08)] ring-1 ring-foreground/5 dark:shadow-[0_16px_40px_rgba(0,0,0,0.45)]"
+      }
+    >
+      {search && (
+        <label className="mb-1 flex items-center gap-2 border-b border-border/60 px-2 py-1.5 text-muted-foreground">
+          <IconSearch aria-hidden="true" className="size-4 shrink-0" />
+          <input
+            autoFocus
+            role="combobox"
+            aria-label={t("chat.actionMenu.search")}
+            aria-controls={id}
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-activedescendant={
+              allVisibleActions.length
+                ? `${id}-option-${activeIndex}`
+                : undefined
+            }
+            placeholder={t("chat.actionMenu.search")}
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
+            value={search.value}
+            onChange={(event) => search.onChange(event.currentTarget.value)}
+            onKeyDown={(event) => search.onKeyDown(event.nativeEvent)}
+          />
+        </label>
+      )}
+      {listbox}
     </div>
   );
 }

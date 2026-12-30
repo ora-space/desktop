@@ -196,7 +196,8 @@ export function Composer({
   const [selectedActionIndex, setSelectedActionIndex] = useState(0);
   const actionHighlightSourceRef = useRef<"keyboard" | "pointer">("keyboard");
   const [menuDismissed, setMenuDismissed] = useState(false);
-  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [plusQuery, setPlusQuery] = useState<string | null>(null);
+  const plusMenuOpen = plusQuery !== null;
   const [expandedGroups, setExpandedGroups] = useState<
     ReadonlySet<ComposerActionGroup>
   >(new Set());
@@ -362,7 +363,7 @@ export function Composer({
     setQuery((current) =>
       queryStatesEqual(current, nextQuery) ? current : nextQuery,
     );
-    setPlusMenuOpen(false);
+    setPlusQuery(null);
     setMenuDismissed(false);
     setAttachmentError(null);
     suppressQueryMenuRef.current = true;
@@ -528,7 +529,7 @@ export function Composer({
     [allowDocuments, shownCommands, composerPlugins, roles, skills, t],
   );
   const filteredActions = useMemo(() => {
-    if (plusMenuOpen) return filterComposerActions(allActions, "");
+    if (plusQuery !== null) return filterComposerActions(allActions, plusQuery);
     if (atQuery !== null) {
       // Loading/error/debounce clears paths so the menu never offers stale hits.
       return buildComposerFileActions(fileMentions.entries);
@@ -538,7 +539,7 @@ export function Composer({
       allActions.filter((action) => action.group !== "plugins"),
       slashQuery ?? "",
     );
-  }, [allActions, atQuery, fileMentions.entries, plusMenuOpen, slashQuery]);
+  }, [allActions, atQuery, fileMentions.entries, plusQuery, slashQuery]);
   const visibleActions = useMemo(
     () => visibleComposerActions(filteredActions, expandedGroups),
     [expandedGroups, filteredActions],
@@ -584,7 +585,8 @@ export function Composer({
       (atQuery !== null && !menuDismissed && !suppressQueryMenuRef.current)) &&
     !disabled &&
     !isResponding &&
-    (visibleActions.length > 0 ||
+    (plusMenuOpen ||
+      visibleActions.length > 0 ||
       fileMentionActive ||
       commandsPendingNotice !== undefined);
 
@@ -896,7 +898,7 @@ export function Composer({
 
   /** Closes both menu triggers and restores the collapsed section state. */
   function closeActionMenu() {
-    setPlusMenuOpen(false);
+    setPlusQuery(null);
     setMenuDismissed(true);
     setExpandedGroups(new Set());
   }
@@ -1141,7 +1143,7 @@ export function Composer({
     // or `/…` suffix at the caret.
     if (suppressPersistRef.current) return;
     suppressQueryMenuRef.current = false;
-    setPlusMenuOpen(false);
+    setPlusQuery(null);
     setMenuDismissed(false);
     setExpandedGroups((current) => (current.size === 0 ? current : new Set()));
     actionHighlightSourceRef.current = "keyboard";
@@ -1224,7 +1226,7 @@ export function Composer({
     if (actionHighlightSourceRef.current !== "keyboard") return;
     const safeIndex = Math.min(selectedActionIndex, visibleActions.length - 1);
     actionOptionRefs.current[safeIndex]?.scrollIntoView?.({ block: "nearest" });
-  }, [selectedActionIndex, showActionMenu, visibleActions.length]);
+  }, [plusQuery, selectedActionIndex, showActionMenu, visibleActions.length]);
 
   useEffect(() => {
     if (!showActionMenu) return;
@@ -1261,6 +1263,26 @@ export function Composer({
       {showActionMenu && (
         <ComposerActionMenu
           id={actionMenuId}
+          search={
+            plusQuery === null
+              ? undefined
+              : {
+                  value: plusQuery,
+                  onChange: (value) => {
+                    setPlusQuery(value);
+                    actionHighlightSourceRef.current = "keyboard";
+                    setSelectedActionIndex(0);
+                  },
+                  onKeyDown: (event) => {
+                    if (event.isComposing) return;
+                    if (handleMenuKeyDown(event)) {
+                      event.stopPropagation();
+                      if (event.key === "Escape")
+                        editorRef.current?.focus({ at: "keep" });
+                    }
+                  },
+                }
+          }
           actions={filteredActions}
           activeIndex={selectedActionIndex}
           expandedGroups={expandedGroups}
@@ -1426,7 +1448,7 @@ export function Composer({
                 showActionMenu && plusMenuOpen ? actionMenuId : undefined
               }
               onClick={() => {
-                setPlusMenuOpen((current) => !current);
+                setPlusQuery(plusMenuOpen ? null : "");
                 setMenuDismissed(false);
                 setExpandedGroups(new Set());
                 setSelectedActionIndex(0);

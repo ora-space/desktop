@@ -1118,10 +1118,52 @@ describe("Composer", () => {
 
     expect(screen.getByText("Skills")).toBeVisible();
     expect(screen.getByText("Agent 命令")).toBeVisible();
+    await user.keyboard("DIFF");
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "搜索快捷操作" }), {
+      key: "Enter",
+      isComposing: true,
+    });
+    expect(screen.queryByText("Agent 命令")).not.toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: "code-review" }));
 
     expect(composerText(screen.getByRole("textbox"))).toBe("$code-review ");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("filters plus actions independently of the draft and resets when dismissed", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    renderWithI18n(
+      <Composer
+        onSend={onSend}
+        isResponding={false}
+        availableCommands={[
+          { name: "review", description: "Inspect changes" },
+          { name: "test", description: "Run checks" },
+        ]}
+      />,
+    );
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "draft ");
+    const open = screen.getByRole("button", { name: "打开快捷操作" });
+    await user.click(open);
+    const search = screen.getByRole("combobox", { name: "搜索快捷操作" });
+    expect(search).toHaveFocus();
+    await user.keyboard("missing{Enter}");
+    expect(screen.getByText("没有匹配的快捷操作")).toBeVisible();
+    expect(screen.queryByRole("option")).not.toBeInTheDocument();
+    expect(composerText(editor)).toBe("draft ");
+    await user.clear(search);
+    expect(screen.getByRole("option", { name: /review/ })).toBeVisible();
+    await user.keyboard("test{Escape}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    await user.click(open);
+    expect(screen.getByRole("combobox", { name: "搜索快捷操作" })).toHaveValue(
+      "",
+    );
+    await user.keyboard("{ArrowDown}REV{Enter}");
+    expect(composerText(editor)).toContain("/review");
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it("hides unavailable skills from the composer palette", async () => {
