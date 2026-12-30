@@ -536,6 +536,68 @@ describe("WorkflowCanvas whole-card reconnection", () => {
       },
     );
   });
+
+  it("does not resubmit a reconnect released on the edge's original card", async () => {
+    const onConnect = vi.fn();
+    const onReconnect = vi.fn();
+    const existingEdge: Edge = {
+      id: "existing",
+      source: ORIGIN_NODE_ID,
+      target: CANDIDATE_NODE_ID,
+      sourceHandle: null,
+      targetHandle: null,
+    };
+    const { container } = renderCanvas(
+      onConnect,
+      { edges: [existingEdge] },
+      onReconnect,
+    );
+    const flow = container.querySelector<HTMLElement>(".react-flow");
+    expect(flow).not.toBeNull();
+    vi.spyOn(flow as HTMLElement, "getBoundingClientRect").mockReturnValue(
+      clientRect({ left: 0, top: 0, width: 800, height: 600 }),
+    );
+    const originalTitle = container.querySelector<HTMLElement>(
+      `[data-workflow-node-id="${CANDIDATE_NODE_ID}"] h4`,
+    );
+    const originalInput = container.querySelector<HTMLElement>(
+      `[data-workflow-input="${CANDIDATE_NODE_ID}"]`,
+    );
+    const edgeTarget = container.querySelector<SVGElement>(
+      ".react-flow__edgeupdater-target",
+    );
+    expect(originalTitle).not.toBeNull();
+    expect(originalInput).not.toBeNull();
+    expect(edgeTarget).not.toBeNull();
+    vi.spyOn(originalInput as HTMLElement, "getBoundingClientRect").mockReturnValue(
+      clientRect({ left: 640, top: 48, width: 10, height: 10 }),
+    );
+    document.elementFromPoint = () => originalTitle as HTMLElement;
+
+    fireEvent.mouseDown(edgeTarget as SVGElement, {
+      button: 0,
+      clientX: 320,
+      clientY: 53,
+    });
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mousemove"));
+    });
+    fireEvent.pointerMove(originalTitle as HTMLElement, {
+      pointerId: 1,
+      ...TITLE_POINT,
+    });
+
+    // The original card is still a highlighted drop target; only the commit is skipped.
+    await waitFor(() => {
+      expect(originalInput).toHaveClass("workflow-port-candidate");
+    });
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mouseup"));
+    });
+
+    expect(onConnect).not.toHaveBeenCalled();
+    expect(onReconnect).not.toHaveBeenCalled();
+  });
 });
 
 /** A jsdom layout box for a port; React Flow measures handles from the DOM. */

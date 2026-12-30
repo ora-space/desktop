@@ -3,6 +3,7 @@ import type { Edge } from "@xyflow/react";
 import {
   candidateEndpointOf,
   connectionForCandidate,
+  isUnchangedReconnect,
   reconnectDraft,
 } from "./connection-gesture";
 
@@ -128,5 +129,46 @@ describe("workflow connection gestures", () => {
         reconnectDraft({ id: "e", source: "a", target: "b" }, "target"),
       ),
     ).toBe("source");
+  });
+
+  it("detects a reconnect that puts the endpoint back where it was", () => {
+    const edge: Edge = {
+      id: "edge",
+      source: "condition",
+      sourceHandle: "case-1",
+      target: "origin",
+    };
+
+    // Whole-card drafts and React Flow's own report both normalise absent handles to null.
+    expect(
+      isUnchangedReconnect(edge, {
+        source: "condition",
+        sourceHandle: "case-1",
+        target: "origin",
+        targetHandle: null,
+      }),
+    ).toBe(true);
+    expect(
+      isUnchangedReconnect(edge, {
+        source: "condition",
+        sourceHandle: "else",
+        target: "origin",
+        targetHandle: null,
+      }),
+    ).toBe(false);
+    expect(
+      isUnchangedReconnect(edge, {
+        source: "condition",
+        sourceHandle: "case-1",
+        target: "other",
+        targetHandle: null,
+      }),
+    ).toBe(false);
+    expect(
+      isUnchangedReconnect(
+        { source: "a", target: "b" },
+        { source: "a", target: "b", sourceHandle: null, targetHandle: null },
+      ),
+    ).toBe(true);
   });
 });

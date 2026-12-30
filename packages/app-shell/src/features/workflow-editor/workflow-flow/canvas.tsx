@@ -102,6 +102,7 @@ import {
 import {
   candidateEndpointOf,
   connectionForCandidate,
+  isUnchangedReconnect,
   reconnectDraft,
   type ConnectionDraft,
 } from "./connection-gesture";
@@ -1035,7 +1036,11 @@ function WorkflowCanvasInner({
             candidate.nodeId,
             candidate.sourceHandleId,
           );
-          if (isValidConnection(connection)) {
+          // Released back on its own card: same edge, nothing to commit.
+          if (
+            !isUnchangedReconnect(edge, connection) &&
+            isValidConnection(connection)
+          ) {
             onReconnect(edge, connection);
           }
         }

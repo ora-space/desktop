@@ -93,3 +93,23 @@ export function reconnectDraft(
     targetHandle: edge.targetHandle ?? null,
   };
 }
+
+/**
+ * True when a reconnect leaves both ends of the edge where they were. Dropping
+ * a dragged endpoint back on its own card (or port) resolves to the same edge;
+ * committing it would rewrite the edge and add an empty history step.
+ */
+export function isUnchangedReconnect(
+  edge: Pick<Edge, "source" | "target" | "sourceHandle" | "targetHandle">,
+  connection: Pick<
+    Connection,
+    "source" | "target" | "sourceHandle" | "targetHandle"
+  >,
+): boolean {
+  return (
+    connection.source === edge.source &&
+    connection.target === edge.target &&
+    (connection.sourceHandle ?? null) === (edge.sourceHandle ?? null) &&
+    (connection.targetHandle ?? null) === (edge.targetHandle ?? null)
+  );
+}
