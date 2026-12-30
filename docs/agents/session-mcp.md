@@ -127,8 +127,12 @@ structured event pairs the Session with its members' identity, code and probe du
 
 Choose **Recheck** beside a failed server in the Session banner to run a new Host probe with
 the Session directory. This also works for servers that require workspace arguments and cannot
-be checked from the plugin card. A successful check removes that warning. Dismissing the banner
-only hides the current warnings and leaves the Host results unchanged.
+be checked from the plugin card. The last failure stays visible during a recheck. If the request
+fails, you can retry. A successful check clears only that server's warning.
+
+Dismissing the banner leaves Host results unchanged. When some servers recover, the remaining
+warnings stay dismissed. A new failure, a changed error, or a failure after recovery shows the
+banner again.
 
 ## Node sessions
 
