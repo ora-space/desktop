@@ -885,18 +885,26 @@ async fn parked_close(order: Interleave, close_result: Close) {
 /// A parked Desktop session waits for a send, even after two MCP broadcasts.
 #[tokio::test(start_paused = true)]
 async fn parked_close_desktop_loads_latest_mcp_on_next_send() {
-    for revisions in [&[2][..], &[3], &[3, 4]] {
+    for revisions in [&[2][..], &[3], &[3, 4], &[3, 4, 5]] {
         desktop_next_send(Close::Reply, revisions).await;
         desktop_next_send(Close::Timeout, revisions).await;
     }
 }
 
-/// Explicit stop also drops the binding before the next on-demand restore.
-#[tokio::test(start_paused = true)]
-async fn stopped_desktop_loads_unannounced_mcp_once() {
+/// An attached Desktop session with independently controlled Desired and Active revisions.
+async fn attached_desktop() -> (
+    Fixture,
+    tokio::sync::watch::Sender<u64>,
+    tokio::sync::watch::Receiver<u64>,
+) {
+    let (setup, desired, active) = crate::NoSessionMcp::tracked();
+    (attached_mcp(setup.on_demand()).await, desired, active)
+}
+
+/// Install one already attached actor with the supplied host policy.
+async fn attached_mcp(setup: crate::NoSessionMcp) -> Fixture {
     ora_logging::initialize_test_clock();
     let fixture = Fixture::with_load_support(/*load_session_supported*/ true).await;
-    let (setup, desired, active) = crate::NoSessionMcp::tracked();
     let channel = fixture
         .supervisor
         .open_session_channel("item-0", "item-0")
@@ -905,8 +913,15 @@ async fn stopped_desktop_loads_unannounced_mcp_once() {
         "item-0",
         crate::TitleAcquisition::disabled(),
         channel,
-        setup.on_demand(),
+        setup,
     );
+    fixture
+}
+
+/// Explicit stop also drops the binding before the next on-demand restore.
+#[tokio::test(start_paused = true)]
+async fn stopped_desktop_loads_unannounced_mcp_once() {
+    let (fixture, desired, active) = attached_desktop().await;
     fixture
         .manager
         .stop_session(ora_contracts::StopSessionRequest {
@@ -918,6 +933,154 @@ async fn stopped_desktop_loads_unannounced_mcp_once() {
     fixture.manager.notify_mcp_desired_changed();
     local_history(&fixture).await;
     assert_desktop_loads(fixture, desired, active, &[3], /*reply_deadline*/ None).await;
+}
+
+/// An already attached session must also catch changes during successive refreshes.
+#[tokio::test(start_paused = true)]
+async fn live_desktop_rechecks_mcp_until_current() {
+    let (fixture, desired, active) = attached_desktop().await;
+    assert_desktop_loads(
+        fixture,
+        desired,
+        active,
+        &[3, 4, 5, 6],
+        /*reply_deadline*/ None,
+    )
+    .await;
+}
+
+/// A broadcast observed during load can already be obsolete by the response.
+#[tokio::test(start_paused = true)]
+async fn live_desktop_supersedes_an_intermediate_broadcast() {
+    for latest in [5, 3] {
+        let (mut fixture, desired, active) = attached_desktop().await;
+        let manager = fixture.manager.clone();
+        desired.send_replace(3);
+        let turn = manager.prompt_session(prompt("item-0"));
+        tokio::pin!(turn);
+        let mut loads = Vec::new();
+        let admitted = loop {
+            let frame = tokio::select! {
+                biased;
+                result = &mut turn => break result.unwrap(),
+                frame = fixture.next_frame() => frame,
+            };
+            assert_eq!(frame["method"], "session/load");
+            loads.push(frame["params"]["mcpServers"][0]["command"].clone());
+            assert!(loads.len() <= 2, "repeated load: {loads:?}");
+            if loads.len() == 1 {
+                desired.send_replace(4);
+                manager.notify_mcp_desired_changed();
+                // ReadOptions follows the notification in the actor's command queue.
+                manager
+                    .get_session_options(ora_contracts::GetSessionOptionsRequest {
+                        session_id: "item-0".into(),
+                    })
+                    .await
+                    .unwrap();
+                desired.send_replace(latest);
+            }
+            fixture
+                .agent
+                .send(AgentInput::RawFrame(
+                    json!({"jsonrpc":"2.0","id":frame["id"],"result":{}}),
+                ))
+                .unwrap();
+        };
+        let expected = if latest == 3 {
+            vec![json!("server-3")]
+        } else {
+            vec![json!("server-3"), json!("server-5")]
+        };
+        assert_eq!(loads, expected);
+        assert_eq!(*active.borrow(), latest);
+        let mut stream = opened(admitted).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        fixture
+            .agent
+            .send(AgentInput::Finish("item-0".into(), StopReason::EndTurn))
+            .unwrap();
+        assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+        fixture.shutdown().await;
+    }
+}
+
+/// Identity-preserving hosts own the last check and may reject a changed target.
+#[tokio::test(start_paused = true)]
+async fn preserving_host_commits_after_one_admission_refresh() {
+    let (setup, desired, active) = crate::NoSessionMcp::tracked();
+    let mut fixture = attached_mcp(setup).await;
+    let manager = fixture.manager.clone();
+    let (commit, mut observed) = tokio::sync::oneshot::channel();
+    desired.send_replace(3);
+    let turn = manager.prompt_session_with_admission(
+        prompt("item-0"),
+        agent_client_protocol_schema::v1::MessageId::new("turn-1"),
+        move || {
+            commit.send(*active.borrow()).unwrap();
+            Err(crate::RuntimeError::mcp_retry_required())
+        },
+    );
+    tokio::pin!(turn);
+    let load = tokio::select! {
+        _ = &mut turn => panic!("commit before refresh"),
+        frame = fixture.next_frame() => frame,
+    };
+    assert_eq!(load["method"], "session/load");
+    desired.send_replace(4);
+    fixture
+        .agent
+        .send(AgentInput::RawFrame(
+            json!({"jsonrpc":"2.0","id":load["id"],"result":{}}),
+        ))
+        .unwrap();
+    tokio::select! {
+        result = turn => assert!(result.err().expect("host rejection ignored").is_mcp_admission()),
+        frame = fixture.next_frame() => panic!("unexpected frame before commit: {frame}"),
+    }
+    assert_eq!(observed.try_recv().unwrap(), 3);
+    assert!(fixture.frames.try_recv().is_err());
+    fixture.shutdown().await;
+}
+
+/// A rejected catch-up load must not admit a prompt on the last successful snapshot.
+#[tokio::test(start_paused = true)]
+async fn live_desktop_rejects_failed_mcp_catch_up() {
+    use std::time::Duration;
+    let (mut fixture, desired, active) = attached_desktop().await;
+    let manager = fixture.manager.clone();
+    desired.send_replace(3);
+    let turn = manager.prompt_session(prompt("item-0"));
+    tokio::pin!(turn);
+    for revision in [3, 5] {
+        let load = tokio::select! {
+            _ = &mut turn => panic!("admission settled before revision {revision}"),
+            frame = tokio::time::timeout(Duration::from_secs(1), fixture.next_frame()) => frame.unwrap(),
+        };
+        assert_eq!(load["method"], "session/load");
+        assert_eq!(
+            load["params"]["mcpServers"][0]["command"],
+            format!("server-{revision}")
+        );
+        let reply = if revision == 3 {
+            // Neither change has been broadcast. Only the last one should be loaded.
+            desired.send_replace(4);
+            desired.send_replace(5);
+            json!({"jsonrpc":"2.0","id":load["id"],"result":{}})
+        } else {
+            json!({"jsonrpc":"2.0","id":load["id"],"error":{"code":-32603,"message":"load rejected"}})
+        };
+        fixture.agent.send(AgentInput::RawFrame(reply)).unwrap();
+    }
+    let error = tokio::time::timeout(Duration::from_secs(1), turn)
+        .await
+        .unwrap()
+        .err()
+        .expect("stale send admitted");
+    assert!(error.is_mcp_admission(), "{error:?}");
+    assert_eq!(*active.borrow(), 3);
+    assert!(fixture.frames.try_recv().is_err());
+    fixture.shutdown().await;
 }
 
 /// Each revision must load exactly once, including changes during the restore.
