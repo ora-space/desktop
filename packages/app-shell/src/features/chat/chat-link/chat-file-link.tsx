@@ -342,18 +342,6 @@ function LinkedChatFile({
                     {t("locationActions.vscode")}
                   </ContextMenuItem>
                 )}
-              {actions.isFile && (
-                <ContextMenuItem onClick={() => void actions.perform("saveAs")}>
-                  {t("locationActions.saveAs")}
-                </ContextMenuItem>
-              )}
-              {actions.isFile && (
-                <ContextMenuItem
-                  onClick={() => void actions.perform("copyText")}
-                >
-                  {t("locationActions.copyText")}
-                </ContextMenuItem>
-              )}
               <ContextMenuItem onClick={() => void copyPath()}>
                 {t("locationActions.copyPath")}
               </ContextMenuItem>
@@ -375,6 +363,22 @@ function LinkedChatFile({
             >
               {t("chat.fileLink.previewInFiles")}
             </ContextMenuItem>
+          )}
+          {osPath !== null && (
+            <>
+              {actions.isFile && (
+                <ContextMenuItem onClick={() => void actions.perform("saveAs")}>
+                  {t("locationActions.saveAs")}
+                </ContextMenuItem>
+              )}
+              {actions.isFile && (
+                <ContextMenuItem
+                  onClick={() => void actions.perform("copyText")}
+                >
+                  {t("locationActions.copyText")}
+                </ContextMenuItem>
+              )}
+            </>
           )}
         </ContextMenuContent>
       )}

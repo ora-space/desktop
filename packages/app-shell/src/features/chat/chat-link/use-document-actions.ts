@@ -23,15 +23,22 @@ export function useDocumentActions(path: string | null) {
     if (result?.kind === "file") setFile(path);
   };
   useEffect(() => {
-    if (!opened || opened.path !== path || !inspect || changed === path) return;
+    if (!opened || opened.path !== path || !inspect) return;
     let cancelled = false;
+    let checking = false;
     const check = async () => {
+      if (checking) return;
+      checking = true;
       const result = await inspect(path, "inspect").catch(() => null);
+      checking = false;
       if (
         !cancelled &&
         result &&
         (result.kind !== "file" || result.revision !== opened.revision)
       ) {
+        setOpened(
+          result.kind === "file" ? { path, revision: result.revision } : null,
+        );
         setChanged(path);
         toast.warning(t("locationActions.changed"));
       }
@@ -41,15 +48,19 @@ export function useDocumentActions(path: string | null) {
       cancelled = true;
       window.removeEventListener("focus", check);
     };
-  }, [opened, path, inspect, changed, t]);
+  }, [opened, path, inspect, t]);
   const launch = async (target: "document" | "vscode") => {
     if (!path) return;
     try {
       const result = await inspect?.(path, "inspect");
-      if (result?.kind === "file")
-        setOpened({ path, revision: result.revision });
-      if (target === "document") await host.openDocument?.(path);
-      else await host.open("vscode", path);
+      if (target === "document") {
+        if (!host.openDocument) return failure();
+        await host.openDocument(path);
+      } else await host.open("vscode", path);
+      setChanged(null);
+      setOpened(
+        result?.kind === "file" ? { path, revision: result.revision } : null,
+      );
     } catch {
       failure();
     }

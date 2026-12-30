@@ -116,7 +116,7 @@ export const workspaceTranslations = {
     "locationActions.binary": "仅支持复制 UTF-8 文本文件。",
     "locationActions.tooLarge": "文件超过 1 MiB，请使用另存为。",
     "locationActions.saved": "已保存副本",
-    "locationActions.exists": "目标文件已存在，请另选文件名。",
+    "locationActions.exists": "Ora 不会覆盖已有文件，请另选文件名。",
     "locationActions.changed":
       "文件已变化，Agent 可能仍在使用旧内容。请在下一条消息中提醒它重新读取。",
     "locationActions.openWeb": "在浏览器中打开",
@@ -317,7 +317,8 @@ export const workspaceTranslations = {
     "locationActions.binary": "Only UTF-8 text files can be copied.",
     "locationActions.tooLarge": "File exceeds 1 MiB. Use Save as.",
     "locationActions.saved": "Copy saved",
-    "locationActions.exists": "Destination exists. Choose another name.",
+    "locationActions.exists":
+      "Ora never replaces existing files. Choose another name.",
     "locationActions.changed":
       "File changed. Ask the Agent to reread it in your next message.",
     "locationActions.openWeb": "Open in browser",

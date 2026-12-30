@@ -149,6 +149,45 @@ describe("ChatFileLink", () => {
     expect(
       await screen.findByText(/文件已变化|File changed/),
     ).toBeInTheDocument();
+    fireEvent.contextMenu(button);
+    await user.click(
+      await screen.findByRole("menuitem", { name: /默认应用|default app/ }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/文件已变化|File changed/)).toBeNull(),
+    );
+    revision = "again";
+    fireEvent.focus(window);
+    expect(
+      await screen.findByText(/文件已变化|File changed/),
+    ).toBeInTheDocument();
+  });
+  it("does not monitor a failed launch", async () => {
+    const platform = desktopPlatform();
+    const documentAction = vi.fn(async () => ({
+      kind: "file" as const,
+      revision: "one",
+    }));
+    const openDocument = vi.fn().mockRejectedValue(new Error("no handler"));
+    await renderFileLink("src/lib.rs", {
+      platform: {
+        ...platform,
+        locationActions: {
+          ...platform.locationActions,
+          documentAction,
+          openDocument,
+        },
+      },
+    });
+    const user = userEvent.setup();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /lib.rs/ }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: /默认应用|default app/ }),
+    );
+    await waitFor(() => expect(openDocument).toHaveBeenCalledOnce());
+    documentAction.mockClear();
+    fireEvent.focus(window);
+    expect(documentAction).not.toHaveBeenCalled();
   });
   it("omits file operations when the host identifies a directory", async () => {
     const platform = desktopPlatform();
