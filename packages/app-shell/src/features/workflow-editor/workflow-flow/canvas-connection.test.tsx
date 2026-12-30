@@ -27,6 +27,7 @@ const CANDIDATE_OUTPUT_RECT = {
   height: 10,
 };
 const CONDITION_NODE_ID = "condition";
+const RECONNECT_NODE_ID = "reconnect-target";
 const CONDITION_CASE_RECT = { left: 640, top: 60, width: 10, height: 10 };
 const CONDITION_ELSE_RECT = { left: 640, top: 260, width: 10, height: 10 };
 const ELSE_POINT = { clientX: 420, clientY: 250 };
@@ -189,6 +190,7 @@ function windowedMouseEvent(
 function renderCanvas(
   onConnect: (connection: Connection) => void,
   graph: { nodes?: typeof nodes; edges?: Edge[] } = {},
+  onReconnect: WorkflowCanvasProps["onReconnect"] = vi.fn(),
 ) {
   const props = {
     capabilities: createMockWorkflowCapabilities("en-US"),
@@ -205,7 +207,7 @@ function renderCanvas(
     onUpdateAnnotation: vi.fn(),
     onOrganize: vi.fn(),
     onConnect,
-    onReconnect: vi.fn(),
+    onReconnect,
     onBeforeDelete: vi.fn(),
     onDelete: vi.fn(),
     onNodeDragStart: vi.fn(),
@@ -377,6 +379,228 @@ describe("WorkflowCanvas whole-card connections", () => {
       expect(onConnect).toHaveBeenCalledWith(expectedConnection);
     },
   );
+
+  it("does not replace React Flow's rejected input-to-input drop with a whole-card connection", async () => {
+    const onConnect = vi.fn();
+    const { container } = renderCanvas(onConnect);
+    const flow = container.querySelector<HTMLElement>(".react-flow");
+    expect(flow).not.toBeNull();
+    vi.spyOn(flow as HTMLElement, "getBoundingClientRect").mockReturnValue(
+      clientRect({ left: 0, top: 0, width: 800, height: 600 }),
+    );
+    const originInput = container.querySelector<HTMLElement>(
+      `[data-workflow-input="${ORIGIN_NODE_ID}"]`,
+    );
+    const candidateInput = container.querySelector<HTMLElement>(
+      `[data-workflow-input="${CANDIDATE_NODE_ID}"]`,
+    );
+    const candidateOutput = container.querySelector<HTMLElement>(
+      `[data-workflow-output="${CANDIDATE_NODE_ID}"]`,
+    );
+    expect(originInput).not.toBeNull();
+    expect(candidateInput).not.toBeNull();
+    expect(candidateOutput).not.toBeNull();
+    const inputPoint = { clientX: 324, clientY: 53 };
+    vi.spyOn(
+      candidateInput as HTMLElement,
+      "getBoundingClientRect",
+    ).mockReturnValue(
+      clientRect({ left: 320, top: 48, width: 10, height: 10 }),
+    );
+    vi.spyOn(
+      candidateOutput as HTMLElement,
+      "getBoundingClientRect",
+    ).mockReturnValue(clientRect(CANDIDATE_OUTPUT_RECT));
+    document.elementFromPoint = () => candidateInput as HTMLElement;
+
+    fireEvent.mouseDown(originInput as HTMLElement, {
+      button: 0,
+      clientX: 0,
+      clientY: 65,
+    });
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mousemove", inputPoint));
+    });
+    fireEvent.pointerMove(candidateInput as HTMLElement, {
+      pointerId: 1,
+      ...inputPoint,
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector("path.workflow-connection-preview"),
+      ).not.toBeNull();
+    });
+    // The preview path does not prove that candidate hit testing has run.
+    // Queue behind its RAF so an early mouseup cannot hide a stale candidate.
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+    });
+    expect(container.querySelector(".workflow-port-candidate")).toBeNull();
+
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mouseup", inputPoint));
+    });
+    expect(onConnect).not.toHaveBeenCalled();
+  });
+});
+
+describe("WorkflowCanvas whole-card reconnection", () => {
+  it("commits a real edge-anchor drag released on another card's body", async () => {
+    const onConnect = vi.fn();
+    const onReconnect = vi.fn();
+    const reconnectNodes: typeof nodes = [
+      ...nodes,
+      {
+        ...nodes[1],
+        id: RECONNECT_NODE_ID,
+        position: { x: 800, y: 0 },
+        data: {
+          kind: "agent",
+          title: "Reconnect target",
+          description: "",
+        },
+      },
+    ];
+    const existingEdge: Edge = {
+      id: "existing",
+      source: ORIGIN_NODE_ID,
+      target: CANDIDATE_NODE_ID,
+      sourceHandle: null,
+      targetHandle: null,
+    };
+    const { container } = renderCanvas(
+      onConnect,
+      { nodes: reconnectNodes, edges: [existingEdge] },
+      onReconnect,
+    );
+    const flow = container.querySelector<HTMLElement>(".react-flow");
+    expect(flow).not.toBeNull();
+    vi.spyOn(flow as HTMLElement, "getBoundingClientRect").mockReturnValue(
+      clientRect({ left: 0, top: 0, width: 800, height: 600 }),
+    );
+    const reconnectCard = container.querySelector<HTMLElement>(
+      `[data-workflow-node-id="${RECONNECT_NODE_ID}"]`,
+    );
+    const reconnectTitle = reconnectCard?.querySelector<HTMLElement>("h4");
+    const reconnectInput = container.querySelector<HTMLElement>(
+      `[data-workflow-input="${RECONNECT_NODE_ID}"]`,
+    );
+    const edgeTarget = container.querySelector<SVGElement>(
+      ".react-flow__edgeupdater-target",
+    );
+    expect(reconnectTitle).not.toBeNull();
+    expect(reconnectInput).not.toBeNull();
+    expect(edgeTarget).not.toBeNull();
+    vi.spyOn(
+      reconnectInput as HTMLElement,
+      "getBoundingClientRect",
+    ).mockReturnValue(
+      clientRect({ left: 640, top: 48, width: 10, height: 10 }),
+    );
+    document.elementFromPoint = () => reconnectTitle as HTMLElement;
+
+    fireEvent.mouseDown(edgeTarget as SVGElement, {
+      button: 0,
+      clientX: 320,
+      clientY: 53,
+    });
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mousemove"));
+    });
+    fireEvent.pointerMove(reconnectTitle as HTMLElement, {
+      pointerId: 1,
+      ...TITLE_POINT,
+    });
+
+    await waitFor(() => {
+      expect(reconnectInput).toHaveClass("workflow-port-candidate");
+    });
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mouseup"));
+    });
+
+    expect(onConnect).not.toHaveBeenCalled();
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(onReconnect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: existingEdge.id,
+      }),
+      {
+        source: ORIGIN_NODE_ID,
+        target: RECONNECT_NODE_ID,
+        sourceHandle: null,
+        targetHandle: null,
+      },
+    );
+  });
+
+  it("does not resubmit a reconnect released on the edge's original card", async () => {
+    const onConnect = vi.fn();
+    const onReconnect = vi.fn();
+    const existingEdge: Edge = {
+      id: "existing",
+      source: ORIGIN_NODE_ID,
+      target: CANDIDATE_NODE_ID,
+      sourceHandle: null,
+      targetHandle: null,
+    };
+    const { container } = renderCanvas(
+      onConnect,
+      { edges: [existingEdge] },
+      onReconnect,
+    );
+    const flow = container.querySelector<HTMLElement>(".react-flow");
+    expect(flow).not.toBeNull();
+    vi.spyOn(flow as HTMLElement, "getBoundingClientRect").mockReturnValue(
+      clientRect({ left: 0, top: 0, width: 800, height: 600 }),
+    );
+    const originalTitle = container.querySelector<HTMLElement>(
+      `[data-workflow-node-id="${CANDIDATE_NODE_ID}"] h4`,
+    );
+    const originalInput = container.querySelector<HTMLElement>(
+      `[data-workflow-input="${CANDIDATE_NODE_ID}"]`,
+    );
+    const edgeTarget = container.querySelector<SVGElement>(
+      ".react-flow__edgeupdater-target",
+    );
+    expect(originalTitle).not.toBeNull();
+    expect(originalInput).not.toBeNull();
+    expect(edgeTarget).not.toBeNull();
+    vi.spyOn(
+      originalInput as HTMLElement,
+      "getBoundingClientRect",
+    ).mockReturnValue(
+      clientRect({ left: 640, top: 48, width: 10, height: 10 }),
+    );
+    document.elementFromPoint = () => originalTitle as HTMLElement;
+
+    fireEvent.mouseDown(edgeTarget as SVGElement, {
+      button: 0,
+      clientX: 320,
+      clientY: 53,
+    });
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mousemove"));
+    });
+    fireEvent.pointerMove(originalTitle as HTMLElement, {
+      pointerId: 1,
+      ...TITLE_POINT,
+    });
+
+    // The original card is still a highlighted drop target; only the commit is skipped.
+    await waitFor(() => {
+      expect(originalInput).toHaveClass("workflow-port-candidate");
+    });
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mouseup"));
+    });
+
+    expect(onConnect).not.toHaveBeenCalled();
+    expect(onReconnect).not.toHaveBeenCalled();
+  });
 });
 
 /** A jsdom layout box for a port; React Flow measures handles from the DOM. */
