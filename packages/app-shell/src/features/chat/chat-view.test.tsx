@@ -3076,6 +3076,21 @@ describe("ChatView", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps ordinary chat spacing outside the embedded node session", () => {
+    renderWithI18n(
+      <ChatView
+        turns={[turn("t1", "hello", 1)]}
+        userName="Eric"
+        isResponding={false}
+        error={null}
+        onSend={() => {}}
+      />,
+    );
+    const list = screen.getByTestId("message-list");
+    expect(list.firstElementChild).toHaveClass("pt-5", "pb-6", "sm:pt-8");
+    expect(list.firstElementChild).not.toHaveClass("pb-1");
+  });
+
   it("disables composition and shows the unavailable Agent session error", () => {
     renderWithI18n(
       <ChatView

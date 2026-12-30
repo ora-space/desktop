@@ -267,7 +267,11 @@ export function RunMarkdownBlock({
           )}
         >
           <div ref={content} className="flow-root leading-6">
-            {empty ? "—" : <RunMarkdown text={text} />}
+            {empty ? (
+              "—"
+            ) : (
+              <RunMarkdown text={text} folded={canToggle && !expanded} />
+            )}
           </div>
         </div>
       </RunSelectableText>

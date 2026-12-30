@@ -1,3 +1,4 @@
+import { mockLongInstruction } from "./mock-long-instruction.test-helper";
 import {
   fireEvent,
   render,
@@ -81,32 +82,30 @@ describe("RunTextBlock", () => {
 });
 
 describe("RunMarkdownBlock", () => {
+  it("keeps code and table scrollbars measurable but out of folded keyboard navigation", async () => {
+    const user = userEvent.setup();
+    mockLongInstruction();
+    const { container } = render(
+      <RunMarkdownBlock
+        label="指令"
+        text={"~~~ts\nexample\n~~~\n\n| column |\n|---|\n| cell |"}
+        collapsible
+      />,
+    );
+    const pre = container.querySelector("pre");
+    const table = screen.getByRole("table").parentElement;
+    const toggle = await screen.findByRole("button", { name: "展开指令" });
+    for (const folded of [true, false, true]) {
+      for (const region of [pre, table]) {
+        expect(region).toHaveClass("overflow-x-auto");
+        expect(region?.getAttribute("tabindex")).toBe(folded ? "-1" : null);
+      }
+      await user.click(toggle);
+    }
+  });
   it("folds only overflowing instructions and copies all lines while folded", async () => {
     const user = userEvent.setup();
-    const disconnect = vi.fn();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(private readonly notify: ResizeObserverCallback) {}
-        observe(target: HTMLElement) {
-          target.style.lineHeight = "24px";
-          this.notify(
-            [
-              {
-                target,
-                contentRect: new DOMRect(0, 0, 320, 240),
-                borderBoxSize: [],
-                contentBoxSize: [],
-                devicePixelContentBoxSize: [],
-              },
-            ],
-            this,
-          );
-        }
-        unobserve() {}
-        disconnect = disconnect;
-      },
-    );
+    const disconnect = mockLongInstruction();
     const view = render(
       <RunMarkdownBlock label="指令" text={TEXT} collapsible />,
     );
@@ -121,6 +120,7 @@ describe("RunMarkdownBlock", () => {
     await user.click(toggle);
     expect(toggle).toHaveAccessibleName("收起指令");
     expect(preview).not.toHaveClass("overflow-clip");
+
     await user.keyboard("{Enter}");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     view.rerender(<RunMarkdownBlock label="输出" text={TEXT} />);

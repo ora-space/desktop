@@ -1,6 +1,7 @@
+import { mockLongInstruction } from "./mock-long-instruction.test-helper";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, onTestFinished } from "vitest";
 import {
   createChatStore,
   type ChatTurn,
@@ -421,6 +422,10 @@ describe("RunTheaterActCard conversation", () => {
 
   it("shows agent prompt and executor detail when flat fields are absent", async () => {
     const user = userEvent.setup();
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    mockLongInstruction();
     const longPrompt =
       "\n  " + "梳理现状、约束、风险与可选路径。".repeat(8) + "\n第二步\n";
     render(
@@ -451,6 +456,10 @@ describe("RunTheaterActCard conversation", () => {
       await screen.findByText("OpenCode · deepseek/deepseek-v4-flash"),
     ).toBeInTheDocument();
     const instruction = screen.getByRole("group", { name: "指令" });
+    expect(screen.getByRole("button", { name: "展开指令" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
     // The stage renders the prompt as Markdown, which normalizes the authored leading and
     // trailing whitespace; the copy action still hands back the authored text verbatim.
     expect(instruction.textContent).toContain(
