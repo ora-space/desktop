@@ -5145,19 +5145,40 @@ it("uninstalls a current plugin from its detail header", async () => {
   ).toBeInTheDocument();
 });
 
-/** The README page breadcrumb returns to the marketplace grid. */
-it("returns from the README page to the marketplace grid", async () => {
+/** The README page back button returns to the marketplace grid. */
+it.each([/^返回$|^Back$/, /^插件市场$|^Marketplace$/])(
+  "returns from the README page to the marketplace grid via %s",
+  async (name) => {
+    const user = userEvent.setup();
+    const { state, client } = clientWithWeather();
+    state.pluginReadmes.set("official/weather", "# Weather");
+    renderSettings(client);
+
+    await user.click(await screen.findByText("Weather"));
+    await user.click(await screen.findByRole("button", { name }));
+
+    expect(await screen.findByText("Weather plugin")).toBeInTheDocument();
+  },
+);
+
+it("ignores held activation keys and returns to the filtered marketplace on a fresh press", async () => {
   const user = userEvent.setup();
-  const { state, client } = clientWithWeather();
-  state.pluginReadmes.set("official/weather", "# Weather");
+  const { client } = clientWithWeather();
   renderSettings(client);
 
+  const search = { name: /搜索插件|Search plugins/ };
+  await user.type(await screen.findByRole("textbox", search), "weath");
   await user.click(await screen.findByText("Weather"));
-  await user.click(
-    await screen.findByRole("button", { name: /插件市场|Marketplace/ }),
-  );
-
-  expect(await screen.findByText("Weather plugin")).toBeInTheDocument();
+  const back = await screen.findByRole("button", {
+    name: /^返回$|^Back$/,
+  });
+  expect(back).toHaveFocus();
+  expect(back.textContent).toBe("");
+  expect(fireEvent.keyDown(back, { key: " ", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(back, { key: "Enter", repeat: true })).toBe(false);
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("textbox", search)).toHaveValue("weath");
+  expect(await screen.findByText("Weather plugin")).toBeVisible();
 });
 
 /** A listing with no README still opens its detail page and explains the absence. */
