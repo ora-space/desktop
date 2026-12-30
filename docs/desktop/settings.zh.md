@@ -91,7 +91,7 @@ worktree 根目录在 设置 → 数据与隐私 中，必须是已存在目录�
 
 ## Marketplace 源
 
-Marketplace 源在 设置 → 插件 → 管理 marketplace 中管理。对话框行为和源的各个字段见 [Marketplace](../plugins/marketplace.zh.md#源)。
+Marketplace 源在 设置 → 插件 → 市场源 中管理。对话框行为和源的各个字段见 [Marketplace](../plugins/marketplace.zh.md#源)。
 
 ## 升级与读取失败
 

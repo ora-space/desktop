@@ -160,7 +160,7 @@ directory and defaults to `~/.ora/worktrees`. It is a creation target only, see
 
 ## Marketplace sources
 
-Marketplace sources are managed in Settings → Plugins → Manage marketplace. The dialog's behavior
+Marketplace sources are managed in Settings → Plugins → Sources. The dialog's behavior
 and the source fields are described in [Marketplace](../plugins/marketplace.md#sources).
 
 ## Upgrades and read failures

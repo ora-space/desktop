@@ -96,7 +96,7 @@ export function PluginReadmeView({
               <BreadcrumbLink
                 render={<button type="button" onClick={onBack} />}
               >
-                {t("settings.plugins.title")}
+                {t("settings.plugins.marketplace")}
               </BreadcrumbLink>
             </BreadcrumbItem>
             <BreadcrumbSeparator />
