@@ -61,6 +61,16 @@ fn restart_at_failed_verdict(container: Container, test_name: &str) -> TestResul
         assert!(original_reply, "the original Agent reply must remain in the restored session history");
         drain_load(backend.sessions().load(LoadSessionRequest { session_id: session_id.into() })).await?;
         let passed = repair(&backend, &restored, FIRST_REPAIR).await?;
+        // Replay must recognize the repair even if every opening record is lost.
+        let repaired = read_session_history(&setup.backend_paths().app_data_directory.join("sessions"), session_id)?;
+        let mut human_blocks = repaired.lines.iter().skip(history.lines.len()).filter_map(|line| {
+            let ora_history::HistoryRecord::Update { update, .. } = &line.record else { return None };
+            let agent_client_protocol_schema::v1::SessionUpdate::UserMessageChunk(chunk) = update.as_ref() else { return None };
+            Some(&chunk.message_id)
+        });
+        let first_id = human_blocks.next().ok_or("missing repair message")?;
+        assert!(first_id.as_ref().is_some_and(|id| id.to_string().starts_with("ora:workflow-follow-up:")));
+        assert!(human_blocks.all(|id| id == first_id));
         let journal = fs::read_to_string(package.join("acp_prompts.jsonl"))?;
         let prompts = journal.lines().map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>()?;
         assert_eq!(prompts.len(), 2, "opening the new process must not replay the parked turn");

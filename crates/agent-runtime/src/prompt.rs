@@ -125,7 +125,12 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         self.send_prompt(
             request,
-            None,
+            // Preserve human provenance even if the opening turn becomes unreadable.
+            // This host ID is recorded on every block, never sent to the provider.
+            Some(MessageId::new(format!(
+                "ora:workflow-follow-up:{}",
+                uuid::Uuid::new_v4()
+            ))),
             inactivity_policy,
             None,
             instruction,
