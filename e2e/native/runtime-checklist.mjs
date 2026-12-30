@@ -458,7 +458,7 @@ try {
               option.textContent ?? "",
             ),
           )
-          ?.getAttribute("data-disabled") !== undefined,
+          ?.hasAttribute("data-disabled") === true,
     ),
   );
   await click("close the completion rule", "#workflow-agent-completion-signal");
