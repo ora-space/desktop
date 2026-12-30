@@ -1,8 +1,12 @@
+import { createContext, useContext } from "react";
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "@ora/ui";
 
+// Keep the scrollbars in layout: removing one can change the measured height
+// across the fold threshold and make the expand button oscillate.
+const FoldedPreview = createContext(false);
 /**
  * Stage-scale Markdown for run content the reader actually reads: node instructions and
  * committed output. Links stay inert text on purpose — the desktop shell owns navigation, so a
@@ -60,18 +64,28 @@ const runMarkdownComponents: Components = {
     </ol>
   ),
   p: ({ children }) => <p className="my-2 first:mt-0 last:mb-0">{children}</p>,
-  pre: ({ children }) => (
-    <pre className="my-3 overflow-x-auto rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5">
-      {children}
-    </pre>
-  ),
-  table: ({ children }) => (
-    <div className="my-3 overflow-x-auto">
-      <table className="w-full border-collapse text-left text-xs">
+  pre: function Pre({ children }) {
+    return (
+      <pre
+        tabIndex={useContext(FoldedPreview) ? -1 : undefined}
+        className="my-3 overflow-x-auto rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5"
+      >
         {children}
-      </table>
-    </div>
-  ),
+      </pre>
+    );
+  },
+  table: function Table({ children }) {
+    return (
+      <div
+        tabIndex={useContext(FoldedPreview) ? -1 : undefined}
+        className="my-3 overflow-x-auto"
+      >
+        <table className="w-full border-collapse text-left text-xs">
+          {children}
+        </table>
+      </div>
+    );
+  },
   td: ({ children, style }) => (
     <td
       style={style}
@@ -94,12 +108,17 @@ const runMarkdownComponents: Components = {
 };
 
 interface RunMarkdownProps {
+  folded?: boolean;
   text: string;
   className?: string;
 }
 
 /** Renders run text as Markdown; the caller owns selection, copy and surrounding chrome. */
-export function RunMarkdown({ text, className }: RunMarkdownProps) {
+export function RunMarkdown({
+  text,
+  className,
+  folded = false,
+}: RunMarkdownProps) {
   return (
     <div
       className={cn(
@@ -107,12 +126,14 @@ export function RunMarkdown({ text, className }: RunMarkdownProps) {
         className,
       )}
     >
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={runMarkdownComponents}
-      >
-        {text}
-      </ReactMarkdown>
+      <FoldedPreview.Provider value={folded}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          components={runMarkdownComponents}
+        >
+          {text}
+        </ReactMarkdown>
+      </FoldedPreview.Provider>
     </div>
   );
 }

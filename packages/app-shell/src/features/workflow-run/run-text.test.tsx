@@ -82,6 +82,27 @@ describe("RunTextBlock", () => {
 });
 
 describe("RunMarkdownBlock", () => {
+  it("keeps code and table scrollbars measurable but out of folded keyboard navigation", async () => {
+    const user = userEvent.setup();
+    mockLongInstruction();
+    const { container } = render(
+      <RunMarkdownBlock
+        label="指令"
+        text={"~~~ts\nexample\n~~~\n\n| column |\n|---|\n| cell |"}
+        collapsible
+      />,
+    );
+    const pre = container.querySelector("pre");
+    const table = screen.getByRole("table").parentElement;
+    const toggle = await screen.findByRole("button", { name: "展开指令" });
+    for (const folded of [true, false, true]) {
+      for (const region of [pre, table]) {
+        expect(region).toHaveClass("overflow-x-auto");
+        expect(region?.getAttribute("tabindex")).toBe(folded ? "-1" : null);
+      }
+      await user.click(toggle);
+    }
+  });
   it("folds only overflowing instructions and copies all lines while folded", async () => {
     const user = userEvent.setup();
     const disconnect = mockLongInstruction();
@@ -93,16 +114,13 @@ describe("RunMarkdownBlock", () => {
       toggle.getAttribute("aria-controls")!,
     );
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(preview).toHaveClass(
-      "overflow-clip",
-      "[&_.overflow-x-auto]:overflow-x-clip",
-    );
+    expect(preview).toHaveClass("overflow-clip");
     await user.click(screen.getByRole("button", { name: "复制指令" }));
     expect(await navigator.clipboard.readText()).toBe(TEXT);
     await user.click(toggle);
     expect(toggle).toHaveAccessibleName("收起指令");
     expect(preview).not.toHaveClass("overflow-clip");
-    expect(preview).not.toHaveClass("[&_.overflow-x-auto]:overflow-x-clip");
+
     await user.keyboard("{Enter}");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     view.rerender(<RunMarkdownBlock label="输出" text={TEXT} />);
