@@ -3013,6 +3013,56 @@ describe("Structured ACP content", () => {
 });
 
 describe("ChatView", () => {
+  it("fits a multiline node editor beside a wrapping step bar and resets for ordinary chat", () => {
+    const callbacks = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly notify: ResizeObserverCallback) {}
+        observe(target: Element) {
+          callbacks.set(target, () => this.notify([], this));
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const props = {
+      turns: [turn("t1", "working", 1)],
+      userName: "Eric",
+      isResponding: false,
+      error: null,
+      onSend: vi.fn(),
+    };
+    const view = renderWithI18n(
+      <ChatView
+        {...props}
+        conversationNavigation={{ placement: "container" }}
+      />,
+    );
+    const pane = screen.getByRole("main");
+    const editor = pane.querySelector<HTMLElement>(
+      '[data-slot="composer-editor"] .tiptap',
+    )!;
+    const slot = Array.from(pane.children).find((el) =>
+      el.contains(editor),
+    ) as HTMLElement;
+    const height = (el: Element, key: string, value: number) =>
+      Object.defineProperty(el, key, { configurable: true, value });
+    height(pane, "clientHeight", 360);
+    height(slot, "offsetHeight", 352);
+    height(editor, "offsetHeight", 200);
+    callbacks.get(pane)!();
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("96px");
+    height(slot, "offsetHeight", 280);
+    height(editor, "offsetHeight", 96);
+    callbacks.get(slot)!();
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("64px");
+    height(pane, "clientHeight", 600);
+    callbacks.get(pane)!();
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("200px");
+    view.rerender(<ChatView {...props} />);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("");
+  });
   it("shows session setup separately before starting the response timer", () => {
     const liveTurn = turn("turn-1", "hello", Date.now(), [], "streaming");
     const view = renderWithI18n(

@@ -179,6 +179,43 @@ export function ChatView({
   // load completion, the FLIP effect below fires exactly once.
   const isEmpty = composerVisible && turns.length === 0 && !isLoading;
   const composerSlotRef = useRef<HTMLDivElement>(null);
+  const embedded = conversationNavigation?.placement === "container";
+
+  // The workflow toolbar can wrap when the inspector opens. Measure its actual
+  // height so multiline input scrolls inside the editor, keeping Send in view.
+  useLayoutEffect(() => {
+    const slot = composerSlotRef.current;
+    const pane = slot?.parentElement;
+    if (
+      !embedded ||
+      !composerVisible ||
+      !slot ||
+      !pane ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+
+    const measure = () => {
+      const editor = slot.querySelector<HTMLElement>(
+        '[data-slot="composer-editor"] .tiptap',
+      );
+      if (!editor || !pane.clientHeight) return;
+      const chromeHeight = slot.offsetHeight - editor.offsetHeight;
+      const available = pane.clientHeight - chromeHeight;
+      // Reserve the last few lines and their actions, keeping at least one editable line.
+      const transcript = 112;
+      const limit = Math.max(32, Math.min(200, available - transcript));
+      slot.style.setProperty("--node-editor-limit", limit + "px");
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    observer.observe(slot);
+    return () => {
+      observer.disconnect();
+      slot.style.removeProperty("--node-editor-limit");
+    };
+  }, [embedded, composerVisible]);
   // Where the composer sat at the last commit, used as the FLIP origin. Only the
   // landing layout records it, because that is the only position it moves from.
   const landingTopRef = useRef<number | null>(null);
@@ -221,7 +258,7 @@ export function ChatView({
   return (
     <main
       data-session-transcript={sessionId}
-      className={`flex min-h-0 min-w-0 flex-1 flex-col bg-background ${isEmpty || conversationNavigation?.placement === "container" ? "overflow-y-auto" : ""}`}
+      className={`flex min-h-0 min-w-0 flex-1 flex-col bg-background ${isEmpty || embedded ? "overflow-y-auto" : ""}`}
       // Right-click stays inside Ora: suppress the browser/OS context menu (Refresh,
       // Back, Inspect) across the whole pane. Per-item menus like the chat file link's
       // are opened by their own inner triggers before this bubbles, so they keep working.
@@ -273,7 +310,7 @@ export function ChatView({
         ref={composerSlotRef}
         className={
           composerActions
-            ? `relative w-full shrink-0 px-3 ${isEmpty ? "mb-auto pb-10" : "pb-3 pt-1"}`
+            ? `relative w-full shrink-0 px-3 ${isEmpty ? "mb-auto pb-10" : "pb-1"}`
             : isEmpty
               ? "relative mb-auto w-full px-3 pb-10 sm:px-6"
               : "relative shrink-0 bg-gradient-to-t from-background via-background to-transparent px-3 pb-4 pt-6 sm:px-5"
