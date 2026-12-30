@@ -461,7 +461,7 @@ describe("RunNodeSessionChat", () => {
     ).not.toBeNull();
   });
 
-  it("places the shared conversation navigator inside the node session", () => {
+  it("hides the automatic prompt in the transcript and navigator but keeps human follow-ups", () => {
     renderDock("awaiting_input", false, [
       {
         id: "turn-1",
@@ -486,8 +486,26 @@ describe("RunNodeSessionChat", () => {
         error: null,
         createdAt: 1,
       },
+      {
+        id: "turn-2",
+        userMessage: {
+          kind: "message",
+          id: "turn-2-user",
+          role: "user",
+          content: "Please clarify",
+          createdAt: 3,
+        },
+        items: [],
+        status: "streaming",
+        stopReason: null,
+        error: null,
+        createdAt: 3,
+      },
     ]);
 
+    expect(screen.queryByText("Inspect the workflow")).toBeNull();
+    expect(screen.getByText("Inspection complete")).toBeVisible();
+    expect(screen.getByText("Please clarify")).toBeVisible();
     const anchorList = screen.getByTestId("conversation-anchor-list");
     const navigator = anchorList.closest("nav");
     expect(navigator).not.toBeNull();
@@ -549,7 +567,7 @@ describe("RunNodeSessionChat", () => {
     });
     expect(await screen.findByText("Turn timed out")).toBeInTheDocument();
     expect(screen.getByText("Recorded progress")).toBeInTheDocument();
-    expect(screen.getByText("Review this node")).toBeInTheDocument();
+    expect(screen.queryByText("Review this node")).toBeNull();
     expect(chatStore.getState().conversations[sessionId]?.error).toBeNull();
     expect(load).toHaveBeenCalledTimes(1);
   });
@@ -669,7 +687,10 @@ describe("RunNodeSessionChat", () => {
     expect(
       screen.queryByRole("status", { name: "正在加载历史记录…" }),
     ).toBeNull();
-    expect(screen.getByText("Automated workflow prompt")).toBeInTheDocument();
+    expect(screen.queryByText("Automated workflow prompt")).toBeNull();
+    expect(
+      screen.getByTestId("message-list").querySelector("[data-turn-user]"),
+    ).toBeNull();
   });
 
   it("cancels the session's active prompt instead of aborting its load stream", async () => {

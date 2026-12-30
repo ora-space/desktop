@@ -47,6 +47,7 @@ import type { SessionSetupPresentation } from "./session-setup";
 
 interface MessageListProps {
   turns: ChatTurn[];
+  hideInitialUserMessage?: boolean;
   /** Model switches to draw between the turns they happened after. */
   modelChanges?: ChatModelChange[];
   userName: string;
@@ -70,6 +71,7 @@ const EMPTY_MODEL_CHANGES: ChatModelChange[] = [];
 /** The scrollable turn thread, kept pinned to live ACP activity unless the reader scrolls away. */
 export function MessageList({
   turns,
+  hideInitialUserMessage = false,
   modelChanges = EMPTY_MODEL_CHANGES,
   userName,
   isResponding,
@@ -114,10 +116,13 @@ export function MessageList({
     return null;
   }, [artifactIndex, cwd, projectId, taskId]);
   const lastTurn = turns.at(-1);
+  const awaitingResponse =
+    lastTurn?.items.length === 0 && lastTurn.status === "streaming";
   const lastAnchorId =
-    lastTurn === undefined
+    lastTurn === undefined ||
+    (hideInitialUserMessage && turns.length === 1 && awaitingResponse)
       ? null
-      : `${lastTurn.id}:${lastTurn.items.length === 0 && lastTurn.status === "streaming" ? "user" : "response"}`;
+      : `${lastTurn.id}:${awaitingResponse ? "user" : "response"}`;
   const lastItem = lastTurn?.items.at(-1);
   const lastUserMessageId = lastTurn?.userMessage.id;
   // Hide the running indicator while the answer itself is streaming: the growing
@@ -144,8 +149,16 @@ export function MessageList({
         showRunning,
         sessionSetups,
         branchDivider,
+        hideInitialUserMessage,
       ),
-    [branchDivider, modelChanges, sessionSetups, showRunning, turns],
+    [
+      branchDivider,
+      hideInitialUserMessage,
+      modelChanges,
+      sessionSetups,
+      showRunning,
+      turns,
+    ],
   );
   // The virtualizer measures the viewport after mounting. Rendering every row
   // before that measurement can block the first paint of a loaded transcript.
@@ -382,6 +395,7 @@ export function MessageList({
         <ConversationNavigator
           {...conversationNavigation}
           turns={turns}
+          hideInitialUserMessage={hideInitialUserMessage}
           activeAnchorId={navigation.activeAnchorId}
           isAtTail={navigation.isAtTail}
           onNavigate={navigation.navigateToAnchor}

@@ -28,6 +28,8 @@ interface ChatViewProps {
   projectId?: string;
   workspaceId?: string;
   turns: ChatTurn[];
+  /** Omit an automatically supplied first prompt from both the thread and navigation. */
+  hideInitialUserMessage?: boolean;
   /** Model switches to draw between the turns they happened after. */
   modelChanges?: ChatModelChange[];
   userName: string;
@@ -135,6 +137,7 @@ export function ChatView({
   projectId,
   workspaceId,
   turns,
+  hideInitialUserMessage,
   modelChanges,
   userName,
   isResponding,
@@ -245,6 +248,7 @@ export function ChatView({
         <MessageList
           key={sessionId ?? workspaceId ?? taskId ?? projectId ?? "draft"}
           turns={turns}
+          hideInitialUserMessage={hideInitialUserMessage}
           modelChanges={modelChanges}
           userName={userName}
           isResponding={isResponding}

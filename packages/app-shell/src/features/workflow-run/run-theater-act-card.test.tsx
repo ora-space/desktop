@@ -476,8 +476,8 @@ describe("RunTheaterActCard conversation", () => {
       document.querySelector('[data-workflow-node-chrome="stage"]'),
     ).toHaveClass("h-full", "max-w-none", "overflow-hidden");
     expect(
-      screen.getByText("Review src/auth.ts and report regressions."),
-    ).toBeInTheDocument();
+      screen.queryByText("Review src/auth.ts and report regressions."),
+    ).toBeNull();
     expect(
       screen.getByRole("heading", { name: "Review complete" }),
     ).toBeInTheDocument();

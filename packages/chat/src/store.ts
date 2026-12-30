@@ -957,6 +957,7 @@ export function createChatStore(
       const turnId = createId();
       const turn: ChatTurn = {
         id: turnId,
+        sentLocally: true,
         userMessage: {
           kind: "message",
           id: createId(),

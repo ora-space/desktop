@@ -107,6 +107,8 @@ export interface ChatTurnRetry {
 /** Groups one user message with every agent update produced in response. */
 export interface ChatTurn {
   id: string;
+  /** True for turns created by sendMessage, including pending or failed sends before history loads. */
+  sentLocally?: boolean;
   userMessage: ChatMessage;
   items: ChatTurnItem[];
   status: ChatTurnStatus;
