@@ -110,9 +110,8 @@ export function PluginReadmeView({
         <Button
           autoFocus
           type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="text-muted-foreground hover:text-foreground"
+          variant="outline"
+          size="icon"
           aria-label={t("settings.plugins.back")}
           onClick={onBack}
           onKeyDown={(event) => {
@@ -122,7 +121,7 @@ export function PluginReadmeView({
             }
           }}
         >
-          <IconArrowLeft className="size-4" aria-hidden="true" />
+          <IconArrowLeft aria-hidden="true" />
         </Button>
       </div>
 
