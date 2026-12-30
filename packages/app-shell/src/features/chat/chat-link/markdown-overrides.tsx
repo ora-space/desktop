@@ -320,7 +320,7 @@ function linkifyText(
   if (
     stripped !== "" &&
     isPathLikeToken(stripped) &&
-    !/[\s，、；。]/.test(stripped)
+    !/[\s,;，、；。]/.test(stripped)
   ) {
     return (
       <ChatFileLink source="inline-code" raw={stripped} unmatched="text">

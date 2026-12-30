@@ -302,6 +302,12 @@ export function parseChatHref(href: string): ParsedChatHref {
   if (DANGEROUS_HREF_SCHEME.test(trimmed)) {
     return { kind: "inert" };
   }
+  // Bare file citations can resemble a URI scheme. Only accept numeric locations.
+  if (/^[\w.-]+:[1-9]\d*(?:-[1-9]\d*)?(?::[1-9]\d*)?$/.test(trimmed)) {
+    const parsed = parsePathCandidate(trimmed);
+    if (isLikelyFileArtifactPath(parsed.path))
+      return { kind: "file", ...parsed };
+  }
   const scheme = trimmed.match(HREF_SCHEME)?.[1];
   // Single-letter schemes are Windows drives (`C:`), not URL protocols.
   if (

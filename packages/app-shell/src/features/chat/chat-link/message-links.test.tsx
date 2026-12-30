@@ -1215,3 +1215,10 @@ it("offers browser and copy actions for web addresses", async () => {
   );
   expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/docs");
 });
+
+it("separates compact path lists and leaves slash prose alone", async () => {
+  await renderLinkedMarkdown("读/写 TCP/IP docs/a.md,docs/b.md");
+  expect(screen.getAllByRole("button").map((item) => item.textContent)).toEqual(
+    ["docs/a.md", "docs/b.md"],
+  );
+});

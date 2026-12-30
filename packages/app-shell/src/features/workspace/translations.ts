@@ -108,7 +108,7 @@ export const workspaceTranslations = {
     "locationActions.openWith": "用 {{app}} 打开",
     "locationActions.copyPath": "复制路径",
     "locationActions.documentFailed":
-      "无法打开本地文件，请确认路径存在且可访问。",
+      "无法打开本地文件，请确认文件可访问，且路径不经过网络盘或重解析点（如部分云盘文件）。",
     "locationActions.openFile": "在 Ora 中打开",
     "locationActions.defaultApp": "用默认应用打开（未知类型仅定位）",
     "locationActions.saveAs": "另存为…",
@@ -308,7 +308,7 @@ export const workspaceTranslations = {
     "locationActions.openWith": "Open in {{app}}",
     "locationActions.copyPath": "Copy Path",
     "locationActions.documentFailed":
-      "Unable to open the local file. Check the path and access permissions.",
+      "Unable to open the local file. Check access and avoid network drives or reparse points such as cloud placeholders.",
     "locationActions.openFile": "Open in Ora",
     "locationActions.defaultApp":
       "Open with default app (reveal unknown types)",
