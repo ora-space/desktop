@@ -35,6 +35,7 @@ import {
 } from "@ora/ui";
 import {
   IconArrowBigUpLines,
+  IconChevronLeft,
   IconCopy,
   IconDownload,
   IconLoader2,
@@ -88,19 +89,45 @@ export function PluginReadmeView({
 
   return (
     <div className="space-y-5">
-      <Breadcrumb>
-        <BreadcrumbList>
-          <BreadcrumbItem>
-            <BreadcrumbLink render={<button type="button" onClick={onBack} />}>
-              {t("settings.plugins.title")}
-            </BreadcrumbLink>
-          </BreadcrumbItem>
-          <BreadcrumbSeparator />
-          <BreadcrumbItem>
-            <BreadcrumbPage>{plugin.title || plugin.name}</BreadcrumbPage>
-          </BreadcrumbItem>
-        </BreadcrumbList>
-      </Breadcrumb>
+      <div className="flex items-center justify-between gap-3">
+        <Breadcrumb className="min-w-0">
+          <BreadcrumbList className="flex-nowrap">
+            <BreadcrumbItem className="shrink-0">
+              <BreadcrumbLink
+                render={<button type="button" onClick={onBack} />}
+              >
+                {t("settings.plugins.marketplace")}
+              </BreadcrumbLink>
+            </BreadcrumbItem>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem className="min-w-0">
+              <BreadcrumbPage className="truncate">
+                {plugin.title || plugin.name}
+              </BreadcrumbPage>
+            </BreadcrumbItem>
+          </BreadcrumbList>
+        </Breadcrumb>
+        <Button
+          autoFocus
+          type="button"
+          variant="outline"
+          size="icon"
+          aria-label={t("settings.plugins.back")}
+          onClick={onBack}
+          onKeyDown={(event) => {
+            // A key held on the card can repeat on the newly focused button.
+            if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+              event.preventDefault();
+            }
+          }}
+        >
+          <IconChevronLeft
+            className="size-4.5"
+            stroke={2.1}
+            aria-hidden="true"
+          />
+        </Button>
+      </div>
 
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start">
         <span className="flex min-w-0 flex-1 items-start gap-3">

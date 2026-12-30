@@ -4,6 +4,7 @@ import type { SkillPicks } from "@ora/editor/composer";
 import { IconCheck } from "@tabler/icons-react";
 import {
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -39,6 +40,7 @@ import {
   useConfirmWorkflowNodeChecklist,
 } from "../../state/data/workflow-runs";
 import { useAgents } from "../../state/hooks/use-agents";
+import { RunChatWorkspace } from "./run-chat-workspace";
 import { ChatView } from "../chat/chat-view";
 import { expandPromptRoleTokens } from "../chat/expand-prompt-role-tokens";
 import { isSelectedSkillRefusal } from "../chat/selected-skill-refusal";
@@ -115,6 +117,7 @@ export function RunNodeSessionChat({
   onNodeCompleted,
 }: RunNodeSessionChatProps) {
   const { t } = useTranslation();
+  const workspace = useContext(RunChatWorkspace);
   const chatStore = useChatStore();
   const client = useContractsClient();
   const agentsQuery = useAgents();
@@ -1094,6 +1097,11 @@ export function RunNodeSessionChat({
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden rounded-xl border border-border/70 bg-background">
       <ChatView
+        taskId={workspace.kind === "task" ? workspace.taskId : undefined}
+        projectId={workspace.kind === "none" ? undefined : workspace.projectId}
+        workspaceId={
+          workspace.kind === "none" ? undefined : workspace.workspaceId
+        }
         sessionId={sessionId}
         turns={turns}
         // A damaged replay may start with a human follow-up. Older recordings

@@ -83,6 +83,33 @@ async function renderFileLink(
 }
 
 describe("ChatFileLink", () => {
+  it("opens external file URIs via the guarded host without routing to a same-named workspace file", async () => {
+    const platform = desktopPlatform();
+    const openDocument = vi.fn().mockResolvedValue(undefined);
+    const { openDiff, openWorkspaceFile } = await renderFileLink(
+      "file:///D:/other%20dir/src/main.rs#L5",
+      {
+        platform: {
+          ...platform,
+          locationActions: { ...platform.locationActions, openDocument },
+        },
+      },
+    );
+    expect(openDocument).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button"));
+    expect(openDocument).toHaveBeenCalledWith("D:/other dir/src/main.rs");
+    fireEvent.contextMenu(screen.getByRole("button"));
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: /文件管理器|Explorer/ }),
+    );
+    expect(openDocument).toHaveBeenCalledWith(
+      "D:/other dir/src/main.rs",
+      "explorer",
+    );
+    expect(openDiff).not.toHaveBeenCalled();
+    expect(openWorkspaceFile).not.toHaveBeenCalled();
+  });
+
   it("opens edited files in Changes and referenced files in Files", async () => {
     const user = userEvent.setup();
     const edited = await renderFileLink("src/main.rs");

@@ -3019,7 +3019,11 @@ describe("WorkspaceView", () => {
       );
       const editor = () =>
         within(container.querySelector<HTMLElement>("[data-inline-edit]")!);
-      await user.type(editor().getByRole("textbox"), " modified");
+      const textbox = editor().getByRole("textbox");
+      // Let the editor place the caret at the end without a second click.
+      await waitFor(() => expect(textbox).toHaveFocus());
+      await user.keyboard(" modified");
+      expect(textbox).toHaveTextContent("hello modified");
       await user.click(editor().getByRole("button", { name: /重发|Resend/ }));
       if (risk)
         await user.click(

@@ -9,6 +9,7 @@ export const settingsTranslations = {
     "settings.catalog.more": "继续显示",
     "settings.catalog.created": "刚刚创建",
     "settings.catalog.noResults": "没有匹配项，请尝试其他关键词。",
+    "settings.close": "关闭设置",
     "settings.description":
       "配置 Ora 的界面、角色、技能、模型和 Agent 执行策略。",
     "settings.nav.appearance": "外观",
@@ -238,6 +239,7 @@ export const settingsTranslations = {
     "settings.catalog.more": "Show more",
     "settings.catalog.created": "Just created",
     "settings.catalog.noResults": "No matches. Try a different search.",
+    "settings.close": "Close settings",
     "settings.description":
       "Configure Ora appearance, roles, skills, models, and agent execution policies.",
     "settings.nav.appearance": "Appearance",

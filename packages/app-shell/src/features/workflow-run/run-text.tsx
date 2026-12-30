@@ -221,7 +221,13 @@ export function RunMarkdownBlock({
 
   return (
     <div className="group/run-text relative min-w-0">
-      <div className="flex min-h-6 items-center justify-between gap-2">
+      {/* Reserve the toggle's height even before the first measurement. */}
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2",
+          collapsible ? "min-h-7" : "min-h-6",
+        )}
+      >
         <p
           className={cn(
             "min-w-0 truncate text-[11px] text-muted-foreground",
