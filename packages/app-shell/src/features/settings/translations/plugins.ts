@@ -294,6 +294,13 @@ export const pluginTranslations = {
     "settings.plugins.logLevel.error": "Error",
     "settings.plugins.logLevelUpdateFailed": "插件日志级别未能保存。",
     "settings.plugins.downloadLog": "下载日志",
+    "settings.plugins.noLogs": "该插件暂无日志。使用插件后再试。",
+    "settings.plugins.readFailed":
+      "无法读取插件日志，请确认插件仍已安装且日志可读。",
+    "settings.plugins.destinationBusy":
+      "正在写入该文件，请稍后重试或选择其他文件名。",
+    "settings.plugins.saveFailed":
+      "无法保存插件日志，请选择其他位置或检查写入权限和剩余空间。",
     "settings.plugins.logDownloaded": "插件日志已下载。",
     "settings.plugins.logDownloadFailed": "插件日志下载失败，请稍后重试。",
     "settings.plugins.uninstall": "卸载",
@@ -867,6 +874,13 @@ export const pluginTranslations = {
     "settings.plugins.logLevelUpdateFailed":
       "The plugin log level could not be saved.",
     "settings.plugins.downloadLog": "Download log",
+    "settings.plugins.noLogs": "No logs yet. Try again after using the plugin.",
+    "settings.plugins.readFailed":
+      "Could not read the log. Check that the plugin is installed and its log is readable.",
+    "settings.plugins.destinationBusy":
+      "This file is being written. Try again later or choose another name.",
+    "settings.plugins.saveFailed":
+      "Could not save the log. Choose another location or check write permissions and free space.",
     "settings.plugins.logDownloaded": "The plugin log was downloaded.",
     "settings.plugins.logDownloadFailed":
       "Could not download the plugin log. Try again later.",
