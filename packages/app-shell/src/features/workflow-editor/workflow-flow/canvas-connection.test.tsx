@@ -377,6 +377,65 @@ describe("WorkflowCanvas whole-card connections", () => {
       expect(onConnect).toHaveBeenCalledWith(expectedConnection);
     },
   );
+
+  it("does not replace React Flow's rejected input-to-input drop with a whole-card connection", async () => {
+    const onConnect = vi.fn();
+    const { container } = renderCanvas(onConnect);
+    const flow = container.querySelector<HTMLElement>(".react-flow");
+    expect(flow).not.toBeNull();
+    vi.spyOn(flow as HTMLElement, "getBoundingClientRect").mockReturnValue(
+      clientRect({ left: 0, top: 0, width: 800, height: 600 }),
+    );
+    const originInput = container.querySelector<HTMLElement>(
+      `[data-workflow-input="${ORIGIN_NODE_ID}"]`,
+    );
+    const candidateInput = container.querySelector<HTMLElement>(
+      `[data-workflow-input="${CANDIDATE_NODE_ID}"]`,
+    );
+    const candidateOutput = container.querySelector<HTMLElement>(
+      `[data-workflow-output="${CANDIDATE_NODE_ID}"]`,
+    );
+    expect(originInput).not.toBeNull();
+    expect(candidateInput).not.toBeNull();
+    expect(candidateOutput).not.toBeNull();
+    const inputPoint = { clientX: 324, clientY: 53 };
+    vi.spyOn(
+      candidateInput as HTMLElement,
+      "getBoundingClientRect",
+    ).mockReturnValue(
+      clientRect({ left: 320, top: 48, width: 10, height: 10 }),
+    );
+    vi.spyOn(
+      candidateOutput as HTMLElement,
+      "getBoundingClientRect",
+    ).mockReturnValue(clientRect(CANDIDATE_OUTPUT_RECT));
+    document.elementFromPoint = () => candidateInput as HTMLElement;
+
+    fireEvent.mouseDown(originInput as HTMLElement, {
+      button: 0,
+      clientX: 0,
+      clientY: 65,
+    });
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mousemove", inputPoint));
+    });
+    fireEvent.pointerMove(candidateInput as HTMLElement, {
+      pointerId: 1,
+      ...inputPoint,
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector("path.workflow-connection-preview"),
+      ).not.toBeNull();
+    });
+    expect(container.querySelector(".workflow-port-candidate")).toBeNull();
+
+    await act(async () => {
+      document.dispatchEvent(windowedMouseEvent("mouseup", inputPoint));
+    });
+    expect(onConnect).not.toHaveBeenCalled();
+  });
 });
 
 /** A jsdom layout box for a port; React Flow measures handles from the DOM. */

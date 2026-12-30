@@ -190,13 +190,18 @@ const projectedCanvasNodeCache = new Map<
   }
 >();
 
-/** Finds the workflow card under a pointer so the whole card remains a forgiving drop zone. */
+/** Finds a workflow card body under a pointer so the whole card remains a
+ * forgiving drop zone. Explicit ports belong to React Flow's own hit testing:
+ * falling back to their card would override a rejected same-type connection. */
 function workflowNodeAtClientPoint(
   clientX: number,
   clientY: number,
 ): string | null {
   const element = document.elementFromPoint(clientX, clientY);
-  if (!(element instanceof Element)) {
+  if (
+    !(element instanceof Element) ||
+    element.closest(".react-flow__handle") !== null
+  ) {
     return null;
   }
   return (
