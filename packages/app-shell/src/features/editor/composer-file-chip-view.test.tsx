@@ -8,6 +8,8 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { createStubPlatform } from "../../test/stub-platform";
+import { PlatformProvider } from "../../platform";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { TaskChangesNavigationProvider } from "../diff/task-changes-navigation";
 import { ComposerEditor, type ComposerEditorHandle } from "./composer-editor";
@@ -199,6 +201,30 @@ describe("ComposerFileChipView navigation", () => {
     fireEvent.click(chip, { button: 0, detail: 1 });
 
     expect(openWorkspaceFile).toHaveBeenCalledWith("src/app.ts", { line: 4 });
+  });
+
+  it("reveals an external dropped path in the file manager without opening its contents", async () => {
+    const user = userEvent.setup();
+    const editorRef = createRef<ComposerEditorHandle>();
+    const platform = createStubPlatform();
+    const open = vi.fn(async () => undefined);
+    platform.locationActions.open = open;
+    const path = "C:/outside/demo.xyz";
+    render(
+      <AppI18nProvider>
+        <PlatformProvider adapter={platform}>
+          <ComposerEditor
+            ref={editorRef}
+            ariaLabel="Message"
+            onSubmit={vi.fn()}
+          />
+        </PlatformProvider>
+      </AppI18nProvider>,
+    );
+    act(() => editorRef.current?.insertFileChips([{ path, kind: "file" }]));
+    expect(open).not.toHaveBeenCalled();
+    await user.click(await screen.findByText("demo.xyz"));
+    expect(open).toHaveBeenCalledWith("explorer", path);
   });
 
   it("jumps a directory mention to the folder, not a file open", async () => {

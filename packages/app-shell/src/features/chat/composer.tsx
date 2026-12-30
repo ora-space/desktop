@@ -1,4 +1,5 @@
-import { useOptionalPlatform } from "../../platform";
+import { stripTaskCwdPrefix } from "../../lib/workspace-path";
+import { type NativeChatDrop, useOptionalPlatform } from "../../platform";
 import { usePdfDelivery } from "./use-pdf-delivery";
 import { unknownTarget } from "./pdf-vision";
 import { DocumentList } from "./document-attachments";
@@ -100,6 +101,7 @@ interface ComposerProps {
   taskId?: string;
   /** Project checkout used for @ mentions when no task is selected yet. */
   projectId?: string;
+  workspaceId?: string;
   /** `skillPicks` is present only when the message mentions Skills picked from the menu. */
   onSend: (
     text: string,
@@ -175,6 +177,7 @@ export function Composer({
   allowDocuments = false,
   taskId,
   projectId,
+  workspaceId,
   onSend,
   onStop,
   isResponding,
@@ -961,63 +964,76 @@ export function Composer({
       setDragOver(acceptsDrop(point));
     },
   );
-  const handleNativeDrop = useEffectEvent(
-    async (drop: {
-      x: number;
-      y: number;
-      names: string[];
-      overflow: boolean;
-      read: (index: number) => Promise<ArrayBuffer>;
-    }) => {
-      setDragOver(false);
-      if (!acceptsDrop(drop)) return;
-      closeActionMenu();
-      const key = conversationKey;
-      if (imagesBusy.current) {
-        setAttachmentError(t("chat.documents.busy"));
-        return;
-      }
-      imagesBusy.current = true;
-      setReadingImages(true);
-      const files: File[] = [];
-      const types: Record<string, string> = {
-        png: "image/png",
-        jpg: "image/jpeg",
-        jpeg: "image/jpeg",
-        bmp: "image/bmp",
-        webp: "image/webp",
-        avif: "image/avif",
-        gif: "image/gif",
-      };
-      try {
-        for (const [index, name] of drop.names.entries()) {
-          const ext = name.split(".").at(-1)?.toLowerCase() ?? "";
-          const type = Object.hasOwn(types, ext) ? types[ext] : "";
-          try {
-            if (!type && !documentExtensions.includes(ext)) {
-              addDocument(key, new File([], name), "unsupported");
-              continue;
-            }
-            const data = await drop.read(index);
-            if (conversationKeyRef.current !== key) return;
-            files.push(new File([data], name, { type }));
-          } catch (error) {
-            if (conversationKeyRef.current !== key) return;
-            addDocument(
-              key,
-              new File([], name),
-              error === "limit" ? "limit" : "unreadable",
-            );
-          }
+  const handleNativeDrop = useEffectEvent(async (drop: NativeChatDrop) => {
+    setDragOver(false);
+    if (!acceptsDrop(drop)) return;
+    closeActionMenu();
+    const key = conversationKey;
+    if (imagesBusy.current) {
+      setAttachmentError(t("chat.documents.busy"));
+      return;
+    }
+    imagesBusy.current = true;
+    setReadingImages(true);
+    const files: File[] = [];
+    const references: { path: string; kind: "file" | "directory" }[] = [];
+    const types: Record<string, string> = {
+      png: "image/png",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      bmp: "image/bmp",
+      webp: "image/webp",
+      avif: "image/avif",
+      gif: "image/gif",
+    };
+    try {
+      for (const [index, name] of drop.names.entries()) {
+        const ext = name.split(".").at(-1)?.toLowerCase() ?? "";
+        const type = Object.hasOwn(types, ext) ? types[ext] : "";
+        try {
+          const referenceOnly = !type && !documentExtensions.includes(ext);
+          const data = await drop.read(index, referenceOnly);
+          if (conversationKeyRef.current !== key) return;
+          if ("path" in data) references.push(data);
+          else files.push(new File([data], name, { type }));
+        } catch (error) {
+          if (conversationKeyRef.current !== key) return;
+          addDocument(
+            key,
+            new File([], name),
+            error === "limit" ? "limit" : "unreadable",
+          );
         }
-        if (drop.overflow) addDocument(key, new File([], "…"), "count");
-      } finally {
-        imagesBusy.current = false;
-        setReadingImages(false);
       }
-      await pickFiles(files);
-    },
-  );
+      if (references.length) {
+        const locations = platform?.locationActions;
+        const root = await (
+          taskId
+            ? locations?.resolveTaskCwd(taskId)
+            : workspaceId
+              ? locations?.resolveWorkspaceCwd(workspaceId)
+              : undefined
+        )?.catch(() => undefined);
+        if (conversationKeyRef.current !== key) return;
+        const editor = editorRef.current;
+        if (editor) {
+          // Append without replacing a selection in the existing draft.
+          editor.focus({ at: "end" });
+          editor.insertFileChips(
+            references.map(({ path, kind }) => {
+              const relative = root && stripTaskCwdPrefix(path, root);
+              return { path: relative || path, kind };
+            }),
+          );
+        } else setAttachmentError(t("chat.fileContext.injectFailed"));
+      }
+      if (drop.overflow) addDocument(key, new File([], "…"), "count");
+    } finally {
+      imagesBusy.current = false;
+      setReadingImages(false);
+    }
+    await pickFiles(files);
+  });
   useEffect(() => {
     if (allowDocuments)
       return platform?.subscribeChatDrop?.(

@@ -420,6 +420,13 @@ describe("TauriPlatformAdapter", () => {
     expect(invokeMock).toHaveBeenCalledWith("read_chat_drop", {
       id: 7,
       index: 0,
+      referenceOnly: false,
+    });
+    await listener.mock.calls[0][0].read(1, true);
+    expect(invokeMock).toHaveBeenLastCalledWith("read_chat_drop", {
+      id: 7,
+      index: 1,
+      referenceOnly: true,
     });
     dispose();
     move({ payload: { type: "over", position } });

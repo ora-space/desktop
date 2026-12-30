@@ -431,13 +431,7 @@ export interface PlatformAdapter {
   openExternalUrl(url: string): Promise<void>;
   /** Screen hit-testing happens before the composer redeems these one-use grants. */
   subscribeChatDrop?(
-    listener: (drop: {
-      x: number;
-      y: number;
-      names: string[];
-      overflow: boolean;
-      read: (index: number) => Promise<ArrayBuffer>;
-    }) => void,
+    listener: (drop: NativeChatDrop) => void,
     onHover?: (point: { x: number; y: number } | null) => void,
   ): () => void;
   /**
@@ -449,6 +443,18 @@ export interface PlatformAdapter {
   ): () => void;
   /** Reads a user-dropped file so the import picker can preview it as a `File`. */
   readOsTextFile?(path: string): Promise<OsDroppedTextFile>;
+}
+
+/** An OS drop grants access only to the indexed items, once per item. */
+export interface NativeChatDrop {
+  x: number;
+  y: number;
+  names: string[];
+  overflow: boolean;
+  read: (
+    index: number,
+    referenceOnly?: boolean,
+  ) => Promise<ArrayBuffer | { path: string; kind: "file" | "directory" }>;
 }
 
 /** Contents of a file the user dropped onto the desktop window. */

@@ -25,6 +25,7 @@ import {
   type DownloadAction,
   type LocationActionsCapability,
   type LocationTarget,
+  type NativeChatDrop,
   type OsDroppedTextFile,
   PathSelectionInProgressError,
   type PlatformAdapter,
@@ -479,13 +480,7 @@ export class TauriPlatformAdapter implements PlatformAdapter {
    * so the import picker must use this event instead of the browser drop payload.
    */
   subscribeChatDrop(
-    listener: (drop: {
-      x: number;
-      y: number;
-      names: string[];
-      overflow: boolean;
-      read: (index: number) => Promise<ArrayBuffer>;
-    }) => void,
+    listener: (drop: NativeChatDrop) => void,
     onHover?: (point: { x: number; y: number } | null) => void,
   ): () => void {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
@@ -519,7 +514,8 @@ export class TauriPlatformAdapter implements PlatformAdapter {
         ...point(payload),
         names,
         overflow,
-        read: (index) => invoke<ArrayBuffer>("read_chat_drop", { id, index }),
+        read: (index, referenceOnly = false) =>
+          invoke("read_chat_drop", { id, index, referenceOnly }),
       });
     });
     return () => {

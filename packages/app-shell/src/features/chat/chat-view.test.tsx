@@ -1752,6 +1752,7 @@ describe("Composer", () => {
     >[0];
     let deliver!: Listener;
     let hover!: (point: { x: number; y: number } | null) => void;
+    platform.locationActions.resolveWorkspaceCwd = vi.fn(async () => "C:/work");
     platform.subscribeChatDrop = (listener, onHover) => {
       hover = onHover!;
       deliver = listener;
@@ -1763,6 +1764,7 @@ describe("Composer", () => {
         <Composer
           allowDocuments
           disabled={disabled}
+          workspaceId="drop-workspace"
           isResponding={false}
           onSend={onSend}
         />
@@ -1780,13 +1782,17 @@ describe("Composer", () => {
     });
     try {
       const read = vi.fn(async (index: number) => {
+        if (index === 2)
+          return { path: "C:/work/unsupported.exe", kind: "file" as const };
+        if (index === 3)
+          return { path: "C:/work/资料.pdf", kind: "directory" as const };
         if (index === 1) throw new Error("Unavailable");
         return new TextEncoder().encode("native text").buffer;
       });
       const drop = {
         x: 10,
         y: 20,
-        names: ["native.txt", "failed.txt", "unsupported.exe"],
+        names: ["native.txt", "failed.txt", "unsupported.exe", "资料.pdf"],
         overflow: false,
         read,
       };
@@ -1810,10 +1816,30 @@ describe("Composer", () => {
       act(() => deliver(drop));
       expect(composer).not.toHaveAttribute("data-drag-over");
       await screen.findByText("1: native text");
-      expect(read.mock.calls).toEqual([[0], [1]]);
+      expect(read.mock.calls).toEqual([
+        [0, false],
+        [1, false],
+        [2, true],
+        [3, false],
+      ]);
+      expect(composerText(screen.getByRole("textbox"))).toContain(
+        "unsupported.exe",
+      );
+      expect(composerText(screen.getByRole("textbox"))).toContain("资料.pdf");
+      expect(
+        screen.getByRole("textbox").querySelectorAll("[data-composer-file]"),
+      ).toHaveLength(2);
       expect(screen.queryByRole("listbox")).toBeNull();
       expect(screen.getByText("failed.txt")).toBeVisible();
       expect(screen.getByText("unsupported.exe")).toBeVisible();
+      expect(
+        screen
+          .getByRole("textbox")
+          .querySelector('[data-composer-file="资料.pdf"]'),
+      ).toHaveAttribute("data-kind", "directory");
+      expect(composerText(screen.getByRole("textbox"))).not.toContain(
+        "C:/work/",
+      );
       expect(onSend).not.toHaveBeenCalled();
       view.unmount();
       expect(unsubscribe).toHaveBeenCalledTimes(1);

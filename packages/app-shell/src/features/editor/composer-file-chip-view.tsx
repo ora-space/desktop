@@ -5,6 +5,9 @@ import {
 } from "@ora/editor/composer";
 import { IconX } from "@tabler/icons-react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
+import { toast } from "@ora/ui";
+import { isAbsoluteWorkspacePath } from "../../lib/workspace-path";
+import { useOptionalPlatform } from "../../platform";
 import { useRef } from "react";
 import type {
   DragEvent as ReactDragEvent,
@@ -32,6 +35,9 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
   const kind = attrs.kind === "directory" ? "directory" : "file";
   const title = composerFileChipTitle(attrs);
   const navigation = useTaskChangesNavigation();
+  const platform = useOptionalPlatform();
+  const external =
+    isAbsoluteWorkspacePath(attrs.path) && platform?.locationActions;
   // Armed by the select-only mousedown branch so the click completing that
   // same press does not also navigate.
   const suppressNextClickRef = useRef(false);
@@ -70,7 +76,9 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
       className="composer-file-ref"
       data-composer-file={attrs.path}
       data-kind={kind}
-      {...(navigation === null ? {} : { "data-navigable": "true" })}
+      {...(navigation === null && !external
+        ? {}
+        : { "data-navigable": "true" })}
       {...(attrs.startLine === undefined
         ? {}
         : { "data-start-line": String(attrs.startLine) })}
@@ -101,6 +109,18 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
           return;
         }
         if (event.button !== 0) return;
+        if (external) {
+          event.preventDefault();
+          event.stopPropagation();
+          void external.open("explorer", attrs.path).catch(() =>
+            toast.error(
+              t("locationActions.openFailed", {
+                app: t("locationActions.explorer"),
+              }),
+            ),
+          );
+          return;
+        }
         if (navigation === null) {
           // No Files/Changes jump: treat the click as a select so the chip
           // highlights and the caret is not swallowed by a NodeSelection.
