@@ -131,12 +131,10 @@ export const pluginTranslations = {
     "settings.plugins.search": "搜索插件",
     "settings.plugins.installed": "已安装",
     "settings.plugins.noneInstalled": "尚未安装任何插件。",
-    "settings.plugins.manageInstalled": "管理插件",
     "settings.plugins.sourcePluginNotFound":
       "未找到来源插件，可能已被卸载或移除。",
-    "settings.plugins.manageDescription": "配置或卸载已安装的插件。",
     "settings.plugins.configuration.configure": "配置",
-    "settings.plugins.configuration.back": "返回插件管理",
+    "settings.plugins.configuration.back": "返回已安装",
     "settings.plugins.configuration.description":
       "此界面由插件声明生成。保存后配置会在所有工作区共享。",
     "settings.plugins.configuration.needsConfiguration": "需要配置",
@@ -192,6 +190,7 @@ export const pluginTranslations = {
     "settings.plugins.configuration.recoverTitle": "备份损坏配置并恢复？",
     "settings.plugins.configuration.storedValueInvalid":
       "已保存的值与当前声明不兼容。保存新值或重置此项以修复。",
+    "settings.plugins.scan": "扫描",
     "settings.plugins.scanInstalled": "扫描已安装插件",
     "settings.plugins.scanFailed": "扫描已安装插件失败。",
     "settings.plugins.marketLoadFailed": "无法加载插件市场。",
@@ -203,7 +202,9 @@ export const pluginTranslations = {
     "settings.plugins.syncingMarketplace": "正在同步…",
     "settings.plugins.syncFailed": "同步插件市场失败。",
     "settings.plugins.back": "返回",
-    "settings.plugins.manageSources": "管理市场源",
+    "settings.plugins.sources": "市场源",
+    "settings.plugins.sourcesDescription":
+      "不同来源的同名插件会分别列出。安装和更新使用所选条目的来源。",
     "settings.plugins.sourceUrl": "Git URL",
     "settings.plugins.sourceUseProxy": "使用代理",
     "settings.plugins.sourceBranch": "分支",
@@ -690,13 +691,10 @@ export const pluginTranslations = {
     "settings.plugins.search": "Search plugins",
     "settings.plugins.installed": "Installed",
     "settings.plugins.noneInstalled": "No plugins installed yet.",
-    "settings.plugins.manageInstalled": "Manage plugins",
     "settings.plugins.sourcePluginNotFound":
       "Source plugin not found; it may have been uninstalled or removed.",
-    "settings.plugins.manageDescription":
-      "Configure or uninstall the plugins you have installed.",
     "settings.plugins.configuration.configure": "Configure",
-    "settings.plugins.configuration.back": "Back to plugin manager",
+    "settings.plugins.configuration.back": "Back to Installed",
     "settings.plugins.configuration.description":
       "This host-rendered configuration is shared across workspaces after saving.",
     "settings.plugins.configuration.needsConfiguration": "Needs Configuration",
@@ -764,6 +762,7 @@ export const pluginTranslations = {
       "Back up damaged configuration and recover?",
     "settings.plugins.configuration.storedValueInvalid":
       "The saved value is incompatible with the current declaration. Save a replacement or reset this field.",
+    "settings.plugins.scan": "Scan",
     "settings.plugins.scanInstalled": "Scan installed plugins",
     "settings.plugins.scanFailed": "Failed to scan installed plugins.",
     "settings.plugins.marketLoadFailed":
@@ -776,7 +775,9 @@ export const pluginTranslations = {
     "settings.plugins.syncingMarketplace": "Syncing…",
     "settings.plugins.syncFailed": "Failed to sync the plugin marketplace.",
     "settings.plugins.back": "Back",
-    "settings.plugins.manageSources": "Manage sources",
+    "settings.plugins.sources": "Sources",
+    "settings.plugins.sourcesDescription":
+      "Plugins with the same name from different sources are listed separately. Installs and updates use the source of the selected entry.",
     "settings.plugins.sourceUrl": "Git URL",
     "settings.plugins.sourceUseProxy": "Use proxy",
     "settings.plugins.sourceBranch": "Branch",

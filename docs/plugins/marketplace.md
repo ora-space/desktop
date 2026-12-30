@@ -8,7 +8,7 @@ and installs packs of plugins together. Source checkouts and the index live unde
 `ora-plugin-registry`; source configuration, sync and installation are composed in `ora-backend`.
 The package model is in [Plugin system](plugin-system.md).
 
-The marketplace previews up to four plugins per category. Expand or collapse individual categories, or select a category above the list to focus on it. Search covers the whole marketplace. Clearing the search restores the original groups. Manage plugins previews up to six entries. Use Show all or Collapse list at the bottom of a long list. Search covers all installed plugins.
+The marketplace previews up to four plugins per category. Expand or collapse individual categories, or select a category above the list to focus on it. Search covers the whole marketplace. Clearing the search restores the original groups. The Installed tab previews up to six entries. Use Show all or Collapse list at the bottom of a long list. Search covers all installed plugins.
 
 ## Sources
 
@@ -61,7 +61,7 @@ persisted retrieval configuration is an internal error.
 
 ### The source dialog
 
-In Settings → Plugins → Manage marketplace, **Add source** opens a dialog focused on the URL field.
+In Settings → Plugins → Sources, **Add source** opens a dialog focused on the URL field.
 Choosing S3 SigV4 reveals Endpoint, Bucket, Region and both credentials. The Backend validates
 repository identity, branch syntax, S3 fields and conflicts. Enter submits; Cancel, Escape and the
 close button discard the draft without closing Settings. While submitting, duplicate requests and

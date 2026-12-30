@@ -52,7 +52,6 @@ function renderManager(
               plugins={plugins}
               filter={{ kind: "search", text: "" }}
               onFilterChange={() => undefined}
-              onBack={() => undefined}
               onConfigure={() => undefined}
               onImport={() => undefined}
               importing={false}
