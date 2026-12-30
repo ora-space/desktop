@@ -43,6 +43,10 @@ import {
   createWorkflowRunMemory,
   workflowRunHandlers,
 } from "../../test/memory/workflow-runs";
+import { PlatformProvider } from "../../platform";
+import { createStubPlatform } from "../../test/stub-platform";
+import { RunChatWorkspace } from "./run-chat-workspace";
+import { TaskChangesNavigationProvider } from "../diff/task-changes-navigation";
 import { RunNodeSessionChat } from "./run-node-session-chat";
 import { workflowRunKeys } from "../../state/data/workflow-runs";
 
@@ -263,6 +267,67 @@ function renderReadOnlyDock() {
 }
 
 describe("RunNodeSessionChat", () => {
+  it("opens an unindexed node citation in the run's workspace Files panel", async () => {
+    const client = createTestClient(
+      createFixtureHandlers(createFixtureState()),
+    );
+    const chatStore = createChatStore(client.session);
+    const turn: ChatTurn = {
+      id: "node-turn",
+      userMessage: {
+        kind: "message",
+        role: "user",
+        content: "go",
+        id: "user",
+        createdAt: 1,
+      },
+      items: [
+        {
+          kind: "message",
+          role: "assistant",
+          id: "answer",
+          content: "See drafts/active/2433.html",
+          createdAt: 2,
+        },
+      ],
+      status: "completed",
+      stopReason: "end_turn",
+      error: null,
+      createdAt: 1,
+    };
+    chatStore.setState({
+      conversations: { [sessionId]: seededConversation(false, [turn]) },
+    });
+    const open = vi.fn();
+    render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <TaskChangesNavigationProvider
+          onOpenDiff={vi.fn()}
+          onOpenWorkspaceFile={open}
+        >
+          <RunChatWorkspace.Provider
+            value={{
+              kind: "project",
+              projectId: "p1",
+              workspaceId: "workspace-t1",
+            }}
+          >
+            <RunNodeSessionChat sessionId={sessionId} status="running" />
+          </RunChatWorkspace.Provider>
+        </TaskChangesNavigationProvider>
+      </PlatformProvider>,
+      {
+        wrapper: createHookWrapper(client, createTestQueryClient(), chatStore),
+      },
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: /^(打开文件|Open file).*2433\.html/i,
+      }),
+    );
+    expect(open.mock.calls[0]?.[0]).toBe("drafts/active/2433.html");
+  });
+
   // Surfaces are still mounted here and follow the selection.
   afterEach(() =>
     act(() => useWorkspaceSelectionStore.getState().clearSelection()),

@@ -471,7 +471,9 @@ describe("session-wide chat links", () => {
     expect(openWorkspaceArtifact).not.toHaveBeenCalled();
   });
 
-  it("keeps a read-only Files link on an earlier turn even if a later turn edits the file", async ({ onTestFinished }) => {
+  it("keeps a read-only Files link on an earlier turn even if a later turn edits the file", async ({
+    onTestFinished,
+  }) => {
     const height = vi
       .spyOn(HTMLElement.prototype, "offsetHeight", "get")
       .mockReturnValue(1200);
@@ -1198,4 +1200,20 @@ describe("session-wide chat links", () => {
     );
     expect(openWorkspaceFile).toHaveBeenCalledWith("docs/guide.md", undefined);
   });
+});
+
+it("separates compact path lists and leaves slash prose alone", async () => {
+  await renderLinkedMarkdown("读/写 TCP/IP docs/a.md,docs/b.md");
+  expect(screen.getAllByRole("button").map((item) => item.textContent)).toEqual(
+    ["docs/a.md", "docs/b.md"],
+  );
+});
+
+it("keeps an indexed filename containing a comma intact", async () => {
+  const raw = "docs/report,v2.md";
+  const { openWorkspaceFile } = await renderLinkedMarkdown(raw, {
+    index: { edited: [], referenced: [raw] },
+  });
+  await userEvent.click(screen.getByRole("button"));
+  expect(openWorkspaceFile).toHaveBeenCalledWith(raw, undefined);
 });
