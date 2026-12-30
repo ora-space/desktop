@@ -1277,8 +1277,13 @@ export function Composer({
                     if (event.isComposing) return;
                     if (handleMenuKeyDown(event)) {
                       event.stopPropagation();
-                      if (event.key === "Escape")
-                        editorRef.current?.focus({ at: "keep" });
+                      if (event.key === "Escape") {
+                        // Restore focus synchronously so it cannot steal focus on a quick reopen.
+                        editorRef.current?.focus({
+                          at: "keep",
+                          preventScroll: true,
+                        });
+                      }
                     }
                   },
                 }

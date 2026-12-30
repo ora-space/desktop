@@ -1155,15 +1155,57 @@ describe("Composer", () => {
     expect(composerText(editor)).toBe("draft ");
     await user.clear(search);
     expect(screen.getByRole("option", { name: /review/ })).toBeVisible();
-    await user.keyboard("test{Escape}");
+    await user.keyboard("test");
+    // Reopen before the next animation frame. A delayed editor focus would steal the query.
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+      frames.push(fn),
+    );
+    await user.keyboard("{Escape}");
+    expect(editor).toHaveFocus();
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     await user.click(open);
     expect(screen.getByRole("combobox", { name: "搜索快捷操作" })).toHaveValue(
       "",
     );
+    vi.unstubAllGlobals();
+    act(() => {
+      for (const frame of frames) frame(performance.now());
+    });
+    expect(
+      screen.getByRole("combobox", { name: "搜索快捷操作" }),
+    ).toHaveFocus();
     await user.keyboard("{ArrowDown}REV{Enter}");
     expect(composerText(editor)).toContain("/review");
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("searches collapsed commands by Chinese description and navigates only the matches", async () => {
+    const user = userEvent.setup();
+    renderWithI18n(
+      <Composer
+        isResponding={false}
+        onSend={vi.fn()}
+        availableCommands={[
+          ...Array.from({ length: 6 }, (_, i) => ({
+            name: "check" + i,
+            description: "Check",
+          })),
+          { name: "summary", description: "生成摘要" },
+          { name: "translate", description: "生成译文" },
+        ]}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
+    expect(screen.queryByRole("option", { name: /translate/ })).toBeNull();
+    await user.keyboard(" 生成 ");
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    await user.keyboard("{ArrowDown}");
+    expect(
+      screen.getByRole("option", { name: /translate/, selected: true }),
+    ).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(composerText(screen.getByRole("textbox"))).toContain("/translate");
   });
 
   it("hides unavailable skills from the composer palette", async () => {

@@ -266,10 +266,12 @@ export function ComposerActionMenu({
           : "absolute bottom-[calc(100%+8px)] left-2 z-40 w-[min(324px,calc(100vw-32px))] overflow-hidden rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-[0_12px_32px_rgba(0,0,0,0.16),0_2px_8px_rgba(0,0,0,0.08)] ring-1 ring-foreground/5 dark:shadow-[0_16px_40px_rgba(0,0,0,0.45)]"
       }
     >
+      {listbox}
       {search && (
-        <label className="mb-1 flex items-center gap-2 border-b border-border/60 px-2 py-1.5 text-muted-foreground">
+        <label className="mt-1 flex items-center gap-2 border-t border-border/60 px-2 py-1.5 text-muted-foreground focus-within:border-ring focus-within:text-foreground">
           <IconSearch aria-hidden="true" className="size-4 shrink-0" />
           <input
+            type="search"
             autoFocus
             role="combobox"
             aria-label={t("chat.actionMenu.search")}
@@ -289,7 +291,6 @@ export function ComposerActionMenu({
           />
         </label>
       )}
-      {listbox}
     </div>
   );
 }
