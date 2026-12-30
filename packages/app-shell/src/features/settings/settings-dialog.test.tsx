@@ -561,12 +561,7 @@ async function editWeatherConfiguration(
 ): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Plugins" }));
   await user.click(
-    await screen.findByRole("button", {
-      name: /Plugin management actions/,
-    }),
-  );
-  await user.click(
-    await screen.findByRole("menuitem", { name: /Manage plugins/ }),
+    await screen.findByRole("button", { name: /Manage plugins/ }),
   );
   await user.click(await screen.findByRole("button", { name: "Configure" }));
   await user.type(await screen.findByLabelText("Endpoint"), "https://api");

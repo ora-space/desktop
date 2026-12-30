@@ -134,7 +134,6 @@ export const pluginTranslations = {
     "settings.plugins.manageInstalled": "管理插件",
     "settings.plugins.sourcePluginNotFound":
       "未找到来源插件，可能已被卸载或移除。",
-    "settings.plugins.manageActions": "插件管理操作",
     "settings.plugins.manageDescription": "配置或卸载已安装的插件。",
     "settings.plugins.configuration.configure": "配置",
     "settings.plugins.configuration.back": "返回插件管理",
@@ -204,7 +203,7 @@ export const pluginTranslations = {
     "settings.plugins.syncingMarketplace": "正在同步…",
     "settings.plugins.syncFailed": "同步插件市场失败。",
     "settings.plugins.back": "返回",
-    "settings.plugins.manageSources": "管理市场",
+    "settings.plugins.manageSources": "管理市场源",
     "settings.plugins.sourceUrl": "Git URL",
     "settings.plugins.sourceUseProxy": "使用代理",
     "settings.plugins.sourceBranch": "分支",
@@ -694,7 +693,6 @@ export const pluginTranslations = {
     "settings.plugins.manageInstalled": "Manage plugins",
     "settings.plugins.sourcePluginNotFound":
       "Source plugin not found; it may have been uninstalled or removed.",
-    "settings.plugins.manageActions": "Plugin management actions",
     "settings.plugins.manageDescription":
       "Configure or uninstall the plugins you have installed.",
     "settings.plugins.configuration.configure": "Configure",
@@ -778,7 +776,7 @@ export const pluginTranslations = {
     "settings.plugins.syncingMarketplace": "Syncing…",
     "settings.plugins.syncFailed": "Failed to sync the plugin marketplace.",
     "settings.plugins.back": "Back",
-    "settings.plugins.manageSources": "Manage marketplace",
+    "settings.plugins.manageSources": "Manage sources",
     "settings.plugins.sourceUrl": "Git URL",
     "settings.plugins.sourceUseProxy": "Use proxy",
     "settings.plugins.sourceBranch": "Branch",
@@ -943,7 +941,8 @@ export const pluginTranslations = {
     "settings.plugins.downloadProgress": "Plugin download progress",
     "settings.plugins.cancel": "Cancel",
     "settings.plugins.installFailed": "Install failed",
-    "settings.plugins.defaultInstalled": "Automatically installed {{identifier}}.",
+    "settings.plugins.defaultInstalled":
+      "Automatically installed {{identifier}}.",
     "settings.plugins.installSuccess": "Plugin installed.",
     "settings.plugins.installSuccessDocumentsNotImported":
       "Plugin installed, but its workflows were not imported.",

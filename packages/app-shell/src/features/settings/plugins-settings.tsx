@@ -31,21 +31,18 @@ import {
   AlertTitle,
   Badge,
   Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
   ScrollArea,
   toast,
 } from "@ora/ui";
 import {
   IconAlertTriangle,
   IconArrowBigUpLines,
+  IconBuildingStore,
   IconCheck,
   IconDownload,
   IconLoader2,
+  IconPuzzle,
   IconRefresh,
-  IconSettings,
   IconTrash,
 } from "@tabler/icons-react";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
@@ -197,6 +194,8 @@ function PluginsPane({
   const [managing, setManaging] = useState(
     initialRequest?.kind === "manage" || initialRequest?.kind === "configure",
   );
+  const pluginsButton = useRef<HTMLButtonElement>(null);
+  const sourcesButton = useRef<HTMLButtonElement>(null);
   const [managingSources, setManagingSources] = useState(false);
   const [managerFilter, setManagerFilter] =
     useState<InstalledPluginFilter>(EMPTY_MANAGER_FILTER);
@@ -464,6 +463,15 @@ function PluginsPane({
     setHandedOffDetailPluginId(null);
   }
 
+  const returnFocus = useRef<"plugins" | "sources" | null>(null);
+  useEffect(() => {
+    if (!returnFocus.current) return;
+    const target =
+      returnFocus.current === "plugins" ? pluginsButton : sourcesButton;
+    target.current?.focus();
+    returnFocus.current = null;
+  }, [managing, managingSources]);
+
   // Remembers which `detailPluginId` was already resolved (either opened or reported missing) so
   // uninstalling or delisting a previously opened plugin does not falsely toast "not found", and
   // missing `onDetailClose` callbacks cannot trigger duplicate toasts.
@@ -596,7 +604,12 @@ function PluginsPane({
   if (managingSources) {
     return (
       <PluginsScroll>
-        <PluginSourcesManager onBack={() => setManagingSources(false)} />
+        <PluginSourcesManager
+          onBack={() => {
+            returnFocus.current = "sources";
+            setManagingSources(false);
+          }}
+        />
       </PluginsScroll>
     );
   }
@@ -627,7 +640,10 @@ function PluginsPane({
           directoryStatus={installed.status}
           filter={managerFilter}
           onFilterChange={setManagerFilter}
-          onBack={() => setManaging(false)}
+          onBack={() => {
+            returnFocus.current = "plugins";
+            setManaging(false);
+          }}
           availableById={availableById}
           packs={packInstallations.data ?? EMPTY_PACKS}
           onImport={() => void handleImport()}
@@ -657,31 +673,33 @@ function PluginsPane({
   return (
     <>
       <header className="shrink-0 border-b border-border px-5 pt-5 pb-4 sm:px-8 sm:pt-8">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold">
             {t("settings.plugins.title")}
           </h2>
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              aria-label={t("settings.plugins.manageActions")}
-              className="flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-accent data-popup-open:text-foreground"
+          <div className="flex flex-wrap gap-2">
+            <Button
+              ref={pluginsButton}
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setManagerFilter(EMPTY_MANAGER_FILTER);
+                setManaging(true);
+              }}
             >
-              <IconSettings className="size-4" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-44">
-              <DropdownMenuItem
-                onClick={() => {
-                  setManagerFilter(EMPTY_MANAGER_FILTER);
-                  setManaging(true);
-                }}
-              >
-                {t("settings.plugins.manageInstalled")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setManagingSources(true)}>
-                {t("settings.plugins.manageSources")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+              <IconPuzzle aria-hidden="true" />
+              {t("settings.plugins.manageInstalled")}
+            </Button>
+            <Button
+              ref={sourcesButton}
+              variant="outline"
+              size="sm"
+              onClick={() => setManagingSources(true)}
+            >
+              <IconBuildingStore aria-hidden="true" />
+              {t("settings.plugins.manageSources")}
+            </Button>
+          </div>
         </div>
 
         <div className="mt-3 space-y-3">

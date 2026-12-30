@@ -87,7 +87,9 @@ export function PluginSourcesManager({ onBack }: { onBack: () => void }) {
       <Breadcrumb>
         <BreadcrumbList>
           <BreadcrumbItem>
-            <BreadcrumbLink render={<button type="button" onClick={onBack} />}>
+            <BreadcrumbLink
+              render={<button autoFocus type="button" onClick={onBack} />}
+            >
               {t("settings.plugins.title")}
             </BreadcrumbLink>
           </BreadcrumbItem>
