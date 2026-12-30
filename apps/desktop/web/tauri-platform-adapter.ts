@@ -497,9 +497,11 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
       return () => undefined;
     let active = true;
+    // GTK already reports logical widget positions, while WebView2 reports physical pixels.
+    const logical = detectWindowManagerOs() === "linux";
     const point = ({ x, y }: { x: number; y: number }) => ({
-      x: x / window.devicePixelRatio,
-      y: y / window.devicePixelRatio,
+      x: logical ? x : x / window.devicePixelRatio,
+      y: logical ? y : y / window.devicePixelRatio,
     });
     // Hover supplies coordinates only. File reads still require a native one-use grant.
     const removeHover =
