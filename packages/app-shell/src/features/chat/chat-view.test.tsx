@@ -3048,26 +3048,25 @@ describe("ChatView", () => {
     ) as HTMLElement;
     const height = (el: Element, key: string, value: number) =>
       Object.defineProperty(el, key, { configurable: true, value });
+    const resize = async (target: Element) => {
+      await act(async () => {
+        callbacks.get(target)!();
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+      });
+    };
     height(pane, "clientHeight", 360);
     height(slot, "offsetHeight", 352);
     height(editor, "offsetHeight", 200);
-    callbacks.get(pane)!();
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => resolve()),
-    );
+    await resize(pane);
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("96px");
     height(slot, "offsetHeight", 280);
     height(editor, "offsetHeight", 96);
-    callbacks.get(slot)!();
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => resolve()),
-    );
+    await resize(slot);
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("64px");
     height(pane, "clientHeight", 600);
-    callbacks.get(pane)!();
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => resolve()),
-    );
+    await resize(pane);
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("200px");
     view.rerender(<ChatView {...props} />);
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("");
