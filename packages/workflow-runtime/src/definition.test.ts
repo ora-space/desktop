@@ -2,16 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   normalizeWorkflowDocument,
   validateWorkflowDefinition,
-  WorkflowDefinitionValidationError,
   type WorkflowDefinitionInput,
+  WorkflowDefinitionValidationError,
 } from "./definition";
 import { parseWorkflowGraph, serializeWorkflowGraph } from "./graph-codec";
 import type { WorkflowAgentConfig } from "./types";
 
 /** Builds an authoring document whose malformed JSON fields can be exercised at runtime. */
-function documentWithEdges(
-  edges: readonly Record<string, unknown>[],
-): WorkflowDefinitionInput {
+function documentWithEdges(edges: readonly unknown[]): WorkflowDefinitionInput {
   return {
     id: "workflow",
     name: "Malformed fields",
@@ -121,6 +119,139 @@ describe("authoring document normalization", () => {
     delete (input.nodes[1] as Partial<(typeof input.nodes)[number]>).id;
 
     expectValidationIssues(input, ["node[1] is missing id"]);
+  });
+
+  it("reports a null edge as a validation issue", () => {
+    expectValidationIssues(documentWithEdges([null]), [
+      "edge[0] must be an object",
+    ]);
+  });
+
+  it.each([null, undefined, {}, "0,0"])(
+    "reports a missing or non-object position (%p) as a validation issue",
+    (position) => {
+      const input = documentWithEdges([]);
+      const node = input.nodes[0] as unknown as Record<string, unknown>;
+      node.position = position;
+
+      expectValidationIssues(input, ["node a has a non-finite position"]);
+    },
+  );
+
+  it.each([null, [], "0"])(
+    "reports a non-object viewport (%p) as a validation issue",
+    (viewport) => {
+      const input = documentWithEdges([]);
+      (input as unknown as Record<string, unknown>).viewport = viewport;
+
+      expectValidationIssues(input, [
+        "viewport must contain finite coordinates and a positive zoom",
+      ]);
+    },
+  );
+
+  it("uses the node index when a malformed id accompanies invalid coordinates", () => {
+    const input = documentWithEdges([]);
+    const node = input.nodes[0] as unknown as Record<string, unknown>;
+    node.id = { toString: null };
+    node.position = {};
+
+    expectValidationIssues(input, [
+      "node[0] id must be a string",
+      "node[0] has a non-finite position",
+    ]);
+  });
+
+  it.each(["source", "target"] as const)(
+    "describes a deeply nested edge %s by type",
+    (field) => {
+      let nested: unknown = "leaf";
+      for (let depth = 0; depth < 10_000; depth += 1) {
+        nested = { nested };
+      }
+      const endpoint = { nested, toJSON: null };
+      const edge = {
+        id: "edge-0",
+        source: field === "source" ? endpoint : "a",
+        target: field === "target" ? endpoint : "b",
+      };
+      const location = field === "source" ? '(object → "b")' : '("a" → object)';
+
+      expectValidationIssues(documentWithEdges([edge]), [
+        `edge[0] ${location} ${field} must be a string`,
+      ]);
+    },
+  );
+
+  it.each([undefined, "", "   "])(
+    "uses the node index for a position issue when the id is %p",
+    (id) => {
+      const input = documentWithEdges([]);
+      const node = input.nodes[0] as unknown as Record<string, unknown>;
+      node.id = id;
+      node.position = {};
+
+      expectValidationIssues(input, [
+        id === undefined
+          ? "node[0] is missing id"
+          : "node id must not be empty",
+        "node[0] has a non-finite position",
+      ]);
+    },
+  );
+
+  it.each([undefined, "", "   "])(
+    "uses the edge index for an unknown-node issue when the id is %p",
+    (id) => {
+      expectValidationIssues(
+        documentWithEdges([{ id, source: "missing", target: "b" }]),
+        [
+          id === undefined
+            ? 'edge[0] ("missing" → "b") is missing id'
+            : "edge id must not be empty",
+          "edge[0] references an unknown node",
+        ],
+      );
+    },
+  );
+
+  it("uses the edge index for an unknown-node issue when its id is malformed", () => {
+    expectValidationIssues(
+      documentWithEdges([
+        {
+          id: { toString: null },
+          source: "missing",
+          target: "b",
+        },
+      ]),
+      [
+        'edge[0] ("missing" → "b") id must be a string',
+        "edge[0] references an unknown node",
+      ],
+    );
+  });
+
+  it("reports node indices in original file order before container reordering", () => {
+    const input = documentWithEdges([]);
+    input.nodes = [
+      {
+        position: { x: 0, y: 0 },
+        parentId: "loop",
+        data: {
+          kind: "agent",
+          title: "Child",
+          description: "",
+          containerId: "loop",
+        },
+      },
+      {
+        id: "loop",
+        position: { x: 0, y: 0 },
+        data: { kind: "loop", title: "Loop", description: "" },
+      },
+    ] as unknown as WorkflowDefinitionInput["nodes"];
+
+    expectValidationIssues(input, ["node[0] is missing id"]);
   });
 
   it("preserves spare cycles through persistence while executable validation remains strict", () => {

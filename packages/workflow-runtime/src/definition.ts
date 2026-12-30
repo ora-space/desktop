@@ -58,6 +58,7 @@ export interface WorkflowDefinitionInput {
 export function normalizeWorkflowDocument(
   input: WorkflowDefinitionInput,
 ): WorkflowDefinition {
+  validateWorkflowDocument(input);
   const containerNodes = workflowContainerNodes(input.nodes);
   const definition: WorkflowDefinition = {
     id: input.id,
@@ -136,10 +137,26 @@ function normalizeWorkflowNodeData(data: WorkflowNodeData): WorkflowNodeData {
   return cloned;
 }
 
+/** Describes only scalar endpoints without recursively serializing untrusted input. */
+function workflowEndpointDescription(value: unknown): string {
+  if (value === undefined) return "undefined";
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return JSON.stringify(value) ?? "null";
+  }
+  return typeof value;
+}
+
 /**
  * Checks document identity and geometry without imposing runtime reachability or DAG rules.
  */
-function validateWorkflowDocument(definition: WorkflowDefinition): void {
+function validateWorkflowDocument(
+  definition: WorkflowDefinition | WorkflowDefinitionInput,
+): void {
   const issues: string[] = [];
   if (definition.id.trim() === "") {
     issues.push("definition id must not be empty");
@@ -150,6 +167,10 @@ function validateWorkflowDocument(definition: WorkflowDefinition): void {
 
   const nodeIds = new Set<string>();
   for (const [index, node] of definition.nodes.entries()) {
+    if (typeof node !== "object" || node === null || Array.isArray(node)) {
+      issues.push(`node[${index}] must be an object`);
+      continue;
+    }
     if (node.id === undefined) {
       issues.push(`node[${index}] is missing id`);
     } else if (typeof node.id !== "string") {
@@ -162,17 +183,28 @@ function validateWorkflowDocument(definition: WorkflowDefinition): void {
       }
       nodeIds.add(node.id);
     }
-    if (
-      !Number.isFinite(node.position.x) ||
-      !Number.isFinite(node.position.y)
-    ) {
-      issues.push(`node ${node.id || "<empty>"} has a non-finite position`);
+    const position: Partial<WorkflowPosition> | null | undefined =
+      typeof node.position === "object" && node.position !== null
+        ? node.position
+        : undefined;
+    if (!Number.isFinite(position?.x) || !Number.isFinite(position?.y)) {
+      const location =
+        typeof node.id === "string" && node.id.trim() !== ""
+          ? `node ${node.id}`
+          : `node[${index}]`;
+      issues.push(`${location} has a non-finite position`);
     }
   }
 
   const edgeIds = new Set<string>();
   for (const [index, edge] of definition.edges.entries()) {
-    const location = `edge[${index}] (${JSON.stringify(edge.source)} → ${JSON.stringify(edge.target)})`;
+    if (typeof edge !== "object" || edge === null || Array.isArray(edge)) {
+      issues.push(`edge[${index}] must be an object`);
+      continue;
+    }
+    const location = `edge[${index}] (${workflowEndpointDescription(
+      edge.source,
+    )} → ${workflowEndpointDescription(edge.target)})`;
     if (edge.id === undefined) {
       issues.push(`${location} is missing id`);
     } else if (typeof edge.id !== "string") {
@@ -204,15 +236,25 @@ function validateWorkflowDocument(definition: WorkflowDefinition): void {
       validEndpoints &&
       (!nodeIds.has(edge.source) || !nodeIds.has(edge.target))
     ) {
-      issues.push(`edge ${edge.id || "<empty>"} references an unknown node`);
+      const location =
+        typeof edge.id === "string" && edge.id.trim() !== ""
+          ? `edge ${edge.id}`
+          : `edge[${index}]`;
+      issues.push(`${location} references an unknown node`);
     }
   }
 
+  const viewport: Partial<WorkflowViewport> | null | undefined =
+    typeof definition.viewport === "object" &&
+    definition.viewport !== null &&
+    !Array.isArray(definition.viewport)
+      ? definition.viewport
+      : undefined;
   if (
-    !Number.isFinite(definition.viewport.x) ||
-    !Number.isFinite(definition.viewport.y) ||
-    !Number.isFinite(definition.viewport.zoom) ||
-    definition.viewport.zoom <= 0
+    !Number.isFinite(viewport?.x) ||
+    !Number.isFinite(viewport?.y) ||
+    !Number.isFinite(viewport?.zoom) ||
+    (viewport?.zoom ?? 0) <= 0
   ) {
     issues.push("viewport must contain finite coordinates and a positive zoom");
   }
