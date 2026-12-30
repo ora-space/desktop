@@ -62,6 +62,7 @@ import {
   buildComposerActions,
   buildComposerFileActions,
   filterComposerActions,
+  searchQuickActions,
   visibleComposerActions,
   type ComposerAction,
   type ComposerActionGroup,
@@ -529,7 +530,7 @@ export function Composer({
     [allowDocuments, shownCommands, composerPlugins, roles, skills, t],
   );
   const filteredActions = useMemo(() => {
-    if (plusQuery !== null) return filterComposerActions(allActions, plusQuery);
+    if (plusQuery !== null) return searchQuickActions(allActions, plusQuery);
     if (atQuery !== null) {
       // Loading/error/debounce clears paths so the menu never offers stale hits.
       return buildComposerFileActions(fileMentions.entries);
@@ -590,6 +591,7 @@ export function Composer({
       fileMentionActive ||
       commandsPendingNotice !== undefined);
 
+  const showEditorMenu = showActionMenu && !plusMenuOpen;
   const hasText = !query.isBlank;
   // While a turn is live the button is the stop control, so a send hint must
   // never attach to it even when the agent dropped out mid-turn.
@@ -1268,13 +1270,20 @@ export function Composer({
               ? undefined
               : {
                   value: plusQuery,
+                  onDismiss: closeActionMenu,
                   onChange: (value) => {
                     setPlusQuery(value);
                     actionHighlightSourceRef.current = "keyboard";
                     setSelectedActionIndex(0);
                   },
                   onKeyDown: (event) => {
-                    if (event.isComposing) return;
+                    if (event.isComposing || event.keyCode === 229) return;
+                    if (event.key === "Tab") return;
+                    if (event.key === "Enter" && visibleActions.length === 0) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      return;
+                    }
                     if (handleMenuKeyDown(event)) {
                       event.stopPropagation();
                       if (event.key === "Escape") {
@@ -1398,10 +1407,10 @@ export function Composer({
           ariaLabel={t("chat.messageLabel")}
           ariaAutoComplete="list"
           ariaHasPopup="listbox"
-          ariaExpanded={showActionMenu}
-          ariaControls={showActionMenu ? actionMenuId : undefined}
+          ariaExpanded={showEditorMenu}
+          ariaControls={showEditorMenu ? actionMenuId : undefined}
           ariaActivedescendant={
-            showActionMenu && visibleActions.length > 0
+            showEditorMenu && visibleActions.length > 0
               ? `${actionMenuId}-option-${selectedActionIndex}`
               : undefined
           }
@@ -1447,6 +1456,9 @@ export function Composer({
               size="icon-sm"
               disabled={disabled || isResponding}
               aria-label={t("chat.actionMenu.open")}
+              onMouseDown={(event) => {
+                if (plusMenuOpen) event.preventDefault();
+              }}
               aria-haspopup="listbox"
               aria-expanded={showActionMenu && plusMenuOpen}
               aria-controls={

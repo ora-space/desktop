@@ -1118,6 +1118,9 @@ describe("Composer", () => {
 
     expect(screen.getByText("Skills")).toBeVisible();
     expect(screen.getByText("Agent 命令")).toBeVisible();
+    await user.keyboard("$code-rev");
+    expect(screen.getByRole("option", { name: "code-review" })).toBeVisible();
+    await user.clear(screen.getByRole("combobox", { name: "搜索快捷操作" }));
     await user.keyboard("DIFF");
     fireEvent.keyDown(screen.getByRole("combobox", { name: "搜索快捷操作" }), {
       key: "Enter",
@@ -1199,6 +1202,7 @@ describe("Composer", () => {
     await user.click(screen.getByRole("button", { name: "打开快捷操作" }));
     expect(screen.queryByRole("option", { name: /translate/ })).toBeNull();
     await user.keyboard(" 生成 ");
+    expect(screen.getByRole("status")).toHaveTextContent("2 项");
     expect(screen.getAllByRole("option")).toHaveLength(2);
     await user.keyboard("{ArrowDown}");
     expect(
@@ -1206,6 +1210,53 @@ describe("Composer", () => {
     ).toBeVisible();
     await user.keyboard("{Enter}");
     expect(composerText(screen.getByRole("textbox"))).toContain("/translate");
+  });
+
+  it("keeps a pending search when commands arrive and discards it on focus changes", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const view = renderWithI18n(
+      <Composer
+        onSend={onSend}
+        isResponding={false}
+        availableCommands={null}
+      />,
+    );
+    const open = screen.getByRole("button", { name: "打开快捷操作" });
+    const editor = screen.getByRole("textbox");
+    await user.click(open);
+    const search = screen.getByRole("combobox", { name: "搜索快捷操作" });
+    await user.keyboard("/review");
+    expect(search).not.toHaveAttribute("aria-activedescendant");
+    expect(screen.getByText("没有匹配的快捷操作")).toBeVisible();
+    view.rerender(
+      <Composer
+        onSend={onSend}
+        isResponding={false}
+        availableCommands={[
+          { name: "test", description: "Test" },
+          { name: "review", description: "检查" },
+        ]}
+      />,
+    );
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("/review");
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(search).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "review" }).id,
+    );
+    await user.click(editor);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.click(open);
+    await user.keyboard("test");
+    await user.tab();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(composerText(editor)).toBe("");
+    await user.click(open);
+    await user.click(open);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it("hides unavailable skills from the composer palette", async () => {

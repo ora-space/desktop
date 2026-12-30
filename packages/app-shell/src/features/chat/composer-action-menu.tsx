@@ -34,6 +34,7 @@ interface ComposerActionMenuProps {
   id: string;
   search?: {
     value: string;
+    onDismiss: () => void;
     onChange: (value: string) => void;
     onKeyDown: (event: KeyboardEvent) => void;
   };
@@ -286,9 +287,20 @@ export function ComposerActionMenu({
             placeholder={t("chat.actionMenu.search")}
             className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
             value={search.value}
+            onBlur={(event) => {
+              if (event.relatedTarget) search.onDismiss();
+            }}
             onChange={(event) => search.onChange(event.currentTarget.value)}
             onKeyDown={(event) => search.onKeyDown(event.nativeEvent)}
           />
+          {search.value.trim() && actions.length > 0 && (
+            <span
+              role="status"
+              className="shrink-0 text-xs tabular-nums text-muted-foreground"
+            >
+              {t("chat.actionMenu.matchCount", { count: actions.length })}
+            </span>
+          )}
         </label>
       )}
     </div>
