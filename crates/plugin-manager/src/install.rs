@@ -1,6 +1,8 @@
 //! Installs and updates plugin releases by downloading and safely extracting their package.
 
+mod background;
 mod cache;
+pub use background::PreparedRelease;
 pub(crate) mod declaration;
 mod error;
 mod local;

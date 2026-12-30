@@ -229,6 +229,7 @@ impl PluginApi {
     pub(crate) fn rebuild_registry_index(
         &self,
     ) -> Result<SyncAvailablePluginsResponse, BackendError> {
+        let generation = self.defaults.invalidate();
         let git = Git::new(CliGitRunner);
         // This entire Git/cache rebuild runs synchronously on the host's blocking executor.
         let mut host_proxy = None;
@@ -319,6 +320,7 @@ impl PluginApi {
             .map_err(|error| {
                 BackendError::internal("failed to write plugin registry index", error)
             })?;
+        self.defaults.publish(generation, &sources, build.index());
         let origins = self.origins.plugin_origins();
         Ok(SyncAvailablePluginsResponse {
             updated_at: build.index().updated_at(),
