@@ -1897,37 +1897,58 @@ describe("Composer", () => {
     },
   );
 
-  it("preserves selected draft text when referencing a sidebar path and sends it once", async () => {
-    const user = userEvent.setup();
-    const send = vi.fn();
-    useWorkspaceSelectionStore
-      .getState()
-      .selectSession("sidebar", "task-1", "project-1");
-    renderWithI18n(
-      <Composer taskId="task-1" onSend={send} isResponding={false} />,
-    );
-    await flushComposerEffects();
-    const editor = screen.getByRole("textbox");
-    await user.type(editor, "keep my draft");
-    await user.keyboard("{Control>}a{/Control}");
-    expect(window.getSelection()?.toString()).toContain("keep my draft");
-    act(() => {
-      useComposerFileContextStore
+  it.each([
+    "keep my draft",
+    "keep my draft\n\n---",
+    "keep my draft\n\n```ts\nconst x = 1;\n```",
+  ])(
+    "preserves selected draft %s when referencing a sidebar path and sends it once",
+    async (draft) => {
+      const user = userEvent.setup();
+      const send = vi.fn();
+      useWorkspaceSelectionStore
         .getState()
-        .addSelection("sidebar", { path: "docs/使用 说明.md", kind: "file" });
-    });
-    await flushComposerEffects();
-    await waitFor(() =>
-      expect(editor.querySelectorAll("[data-composer-file]")).toHaveLength(1),
-    );
-    expect(composerText(editor)).toContain("keep my draft");
-    await user.click(
-      screen.getByRole("button", { name: /发送消息|Send message/ }),
-    );
-    expect(send).toHaveBeenCalledOnce();
-    expect(send.mock.calls[0][0]).toContain("keep my draft");
-    expect(send.mock.calls[0][0].split("docs/使用 说明.md")).toHaveLength(2);
-  });
+        .selectSession("sidebar", "task-1", "project-1");
+      renderWithI18n(
+        <Composer taskId="task-1" onSend={send} isResponding={false} />,
+      );
+      await flushComposerEffects();
+      const editor = screen.getByRole("textbox");
+      await user.click(editor);
+      await user.paste(draft);
+      const before = composerText(editor);
+      if (draft.endsWith("---"))
+        expect(editor.querySelector("hr")).not.toBeNull();
+      await user.keyboard("{Control>}a{/Control}");
+      expect(window.getSelection()?.toString()).toContain("keep my draft");
+      act(() => {
+        useComposerFileContextStore
+          .getState()
+          .addSelection("sidebar", { path: "docs/使用 说明.md", kind: "file" });
+      });
+      await flushComposerEffects();
+      await waitFor(() =>
+        expect(editor.querySelectorAll("[data-composer-file]")).toHaveLength(1),
+      );
+      expect(composerText(editor)).toContain(before);
+      if (draft.endsWith("---"))
+        expect(
+          editor.querySelector(
+            '[data-type="horizontalRule"] + p [data-composer-file]',
+          ),
+        ).not.toBeNull();
+      if (draft.endsWith("```"))
+        expect(
+          editor.querySelector("pre + p [data-composer-file]"),
+        ).not.toBeNull();
+      await user.click(
+        screen.getByRole("button", { name: /发送消息|Send message/ }),
+      );
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0][0]).toContain("keep my draft");
+      expect(send.mock.calls[0][0].split("docs/使用 说明.md")).toHaveLength(2);
+    },
+  );
 
   it("keeps extensionless drops as paths and discards a delayed reference after a conversation switch", async () => {
     const platform = createStubPlatform();

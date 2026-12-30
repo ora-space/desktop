@@ -487,11 +487,7 @@ export function Composer({
         return;
       }
       try {
-        // A sidebar action must never replace a selection parked in the draft.
-        const { from, to } = editor.getSelection();
-        if (from !== to) editor.focus({ at: "end" });
-        editor.insertFileChips(selections);
-        editor.focus({ at: "end" });
+        editor.appendFileChips(selections);
       } catch {
         setAttachmentError(t("chat.fileContext.injectFailed"));
       }
@@ -1020,9 +1016,7 @@ export function Composer({
         if (conversationKeyRef.current !== key) return;
         const editor = editorRef.current;
         if (editor) {
-          // Append without replacing a selection in the existing draft.
-          editor.focus({ at: "end" });
-          editor.insertFileChips(
+          editor.appendFileChips(
             references.map(({ path, kind }) => {
               const relative = root && stripTaskCwdPrefix(path, root);
               return { path: relative || path, kind };
