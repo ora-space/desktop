@@ -1,3 +1,5 @@
+import { sidebarSessionTitle } from "./sidebar-session-title";
+import { entryRows } from "../chat/entry-versions";
 import {
   useCallback,
   useEffect,
@@ -354,7 +356,14 @@ export function WorkspaceSidebar({
   );
 
   const newSessionLabel = t("sidebar.newSession");
+  const selectedVersion = useWorkspaceSelectionStore((s) =>
+    needle ? s.selection.sessionId : null,
+  );
   const visibleProjects = useMemo(() => {
+    const matches = (list: readonly Session[]) =>
+      entryRows(list, selectedVersion).some((row) =>
+        sidebarSessionTitle(row, t).toLowerCase().includes(needle),
+      );
     return projects.filter((project) => {
       if (!needle) return true;
       if (project.name.toLowerCase().includes(needle)) return true;
@@ -371,11 +380,7 @@ export function WorkspaceSidebar({
       }
       const directSessions =
         directSessionsByProjectId.get(project.id) ?? EMPTY_SESSIONS;
-      if (
-        directSessions.some((session) =>
-          session.title?.toLowerCase().includes(needle),
-        )
-      ) {
+      if (matches(directSessions)) {
         return true;
       }
       const projectIndex = searchedProjectIds.indexOf(project.id);
@@ -410,13 +415,13 @@ export function WorkspaceSidebar({
         }
         const taskSessions =
           sessionsByWorkspaceId.get(task.workspaceId) ?? EMPTY_SESSIONS;
-        return taskSessions.some((session) =>
-          session.title?.toLowerCase().includes(needle),
-        );
+        return matches(taskSessions);
       });
     });
   }, [
     needle,
+    selectedVersion,
+    t,
     newSessionLabel,
     projects,
     searchableDrafts,

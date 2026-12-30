@@ -1,3 +1,4 @@
+import { sidebarSessionTitle } from "./sidebar-session-title";
 import { Fragment } from "react";
 import { useTranslation } from "react-i18next";
 import type { Session } from "@ora/contracts";
@@ -24,7 +25,7 @@ export function SessionBranchTree({
   searchNeedle,
 }: Props) {
   const { t } = useTranslation();
-  const { roots, childrenByParentId } = groupSessionsForSidebar(
+  const { rows, roots, childrenByParentId } = groupSessionsForSidebar(
     sessions,
     selected,
   );
@@ -36,12 +37,8 @@ export function SessionBranchTree({
     const parents = new Map<string, string>();
     for (const [id, children] of childrenByParentId)
       for (const child of children) parents.set(entryId(child), id);
-    for (const session of sessions) {
-      if (
-        ![session.manualTitle, session.title].some((title) =>
-          title?.toLowerCase().includes(searchNeedle),
-        )
-      )
+    for (const session of rows) {
+      if (!sidebarSessionTitle(session, t).toLowerCase().includes(searchNeedle))
         continue;
       let parent = parents.get(entryId(session));
       while (parent && !forced.has(parent)) {
@@ -55,11 +52,7 @@ export function SessionBranchTree({
     const key = JSON.stringify([session.workspaceId, id]);
     const children = childrenByParentId.get(id);
     const open = forced.has(id) || expanded.has(key);
-    const title =
-      session.title ??
-      (session.forkTurn
-        ? t("chat.branch.fromTurn", { turn: session.forkTurn })
-        : t("sidebar.newSession"));
+    const title = sidebarSessionTitle(session, t);
     return (
       <Fragment key={key}>
         <SessionTreeRow

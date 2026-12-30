@@ -119,6 +119,7 @@ export const DraftSessionTreeRow = memo(function DraftSessionTreeRow({
       <TreeRowOverflowTooltip text={title}>
         <div
           role="button"
+          data-sidebar-row-primary=""
           tabIndex={0}
           onClick={handleSelect}
           onKeyDown={(event) => {
@@ -159,7 +160,7 @@ export const DraftSessionTreeRow = memo(function DraftSessionTreeRow({
               const focusableRows = navigation
                 ? [
                     ...navigation.querySelectorAll<HTMLElement>(
-                      '[role="button"][tabindex="0"]',
+                      "[data-sidebar-row-primary]",
                     ),
                   ]
                 : [];

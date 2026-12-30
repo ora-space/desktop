@@ -701,37 +701,62 @@ describe("WorkspaceSidebar", () => {
     expect(useDraftSessionsStore.getState().drafts).toHaveLength(0);
   });
 
-  it("keeps a typed draft until it is dismissed", async () => {
-    const user = userEvent.setup();
-    const state = workspaceWithOneSession();
-    state.sessions = [{ ...SESSION, title: "Review auth" }];
-    renderSidebar(state);
-
-    await user.click(
-      await screen.findByRole("button", { name: /新建对话|New chat/ }),
-    );
-    const draftId = useWorkspaceSelectionStore.getState().selection.draftId;
-    expect(draftId).toEqual(expect.any(String));
-    act(() => {
-      useDraftSessionsStore
+  it.each([true, false])(
+    "returns focus to the adjacent title after dismissing a typed draft (branches: %s)",
+    async (branched) => {
+      const user = userEvent.setup();
+      const state = workspaceWithOneSession();
+      state.sessions = [{ ...SESSION, title: "Review auth" }];
+      if (branched)
+        state.sessions.push({
+          ...SESSION,
+          id: "child",
+          parentSessionId: SESSION.id,
+          rootSessionId: SESSION.id,
+          forkKind: "after_turn",
+          branchNumber: 1,
+          title: "Child",
+        });
+      useWorkspaceSelectionStore
         .getState()
-        .updateContent(draftId!, { text: "keep this" });
-    });
+        .selectSession(SESSION.id, TASK.id, PROJECT.id);
+      renderSidebar(state);
+      await waitFor(() => expect(treeRow(TASK.title)).not.toBeNull());
+      await user.click(
+        within(treeRowShell(TASK.title)).getByRole("button", {
+          name: /在此任务中新建|Create in this task/,
+        }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: /^新建任务$|^New task$/ }),
+      );
+      const draftId = useWorkspaceSelectionStore.getState().selection.draftId;
+      expect(draftId).toEqual(expect.any(String));
+      act(() => {
+        useDraftSessionsStore
+          .getState()
+          .updateContent(draftId!, { text: "keep this" });
+      });
 
-    await waitFor(() => expect(treeRow("keep this")).not.toBeNull());
-    await user.click(screen.getByText("Review auth"));
-    expect(treeRow("keep this")).not.toBeNull();
-    expect(useDraftSessionsStore.getState().drafts).toHaveLength(1);
+      await waitFor(() => expect(treeRow("keep this")).not.toBeNull());
+      await user.click(screen.getByText("Review auth"));
+      expect(treeRow("keep this")).not.toBeNull();
+      expect(useDraftSessionsStore.getState().drafts).toHaveLength(1);
 
-    await user.click(
-      screen.getByRole("button", { name: /关闭草稿|Dismiss draft/ }),
-    );
-    expect(treeRow("keep this")).toBeNull();
-    expect(useDraftSessionsStore.getState().drafts).toHaveLength(0);
-    await waitFor(() =>
-      expect(document.activeElement?.getAttribute("role")).toBe("button"),
-    );
-  });
+      await user.click(
+        screen.getByRole("button", { name: /关闭草稿|Dismiss draft/ }),
+      );
+      expect(treeRow("keep this")).toBeNull();
+      expect(useDraftSessionsStore.getState().drafts).toHaveLength(0);
+      await waitFor(() =>
+        expect(
+          within(screen.getByRole("navigation"))
+            .getByText("Review auth")
+            .closest("button"),
+        ).toHaveFocus(),
+      );
+    },
+  );
 
   it("starts a muted draft from the Workspace create menu", async () => {
     const user = userEvent.setup();
@@ -1783,6 +1808,116 @@ describe("WorkspaceSidebar", () => {
       expect(screen.queryByText(/Charlie/)).toBeNull();
     },
   );
+
+  it.each([SESSION, DIRECT_SESSION])(
+    "searches only rendered entry titles in $workspaceId",
+    async (base) => {
+      const state = workspaceWithOneSession();
+      const root = { ...base, title: "Root conversation" };
+      const b: Session = {
+        ...base,
+        id: "b",
+        title: "Old title",
+        forkKind: "after_turn",
+        forkTurn: 8,
+        parentSessionId: base.id,
+        branchNumber: 1,
+      };
+      const edited: Session = {
+        ...b,
+        id: "edited",
+        entryId: b.id,
+        editAccepted: true,
+        forkKind: "edit",
+        title: null,
+      };
+      state.sessions = [
+        root,
+        b,
+        edited,
+        { ...b, id: "c", title: null, branchNumber: 2, forkTurn: 12 },
+      ];
+      const store = useWorkspaceSelectionStore.getState();
+      if (base.workspaceId === TASK.workspaceId)
+        store.selectSession(edited.id, TASK.id, PROJECT.id);
+      else store.selectSessionBeforeTask(edited.id, PROJECT.id);
+      renderSidebar(state);
+      await screen.findByText("Root conversation");
+      const search = screen.getByPlaceholderText(/搜索工作区|Search workspace/);
+      const filter = (value: string) =>
+        fireEvent.change(search, { target: { value } });
+      filter("Old title");
+      expect(screen.queryByText("Root conversation")).toBeNull();
+      filter(appI18n.t("chat.branch.fromTurn", { turn: 8 }));
+      expect(screen.queryByText("Root conversation")).toBeNull();
+      filter(appI18n.t("chat.branch.fromTurn", { turn: 12 }));
+      expect(
+        await screen.findByText(
+          "02 · " + appI18n.t("chat.branch.fromTurn", { turn: 12 }),
+        ),
+      ).toBeVisible();
+      expect(
+        screen.getByText("01 · " + appI18n.t("sidebar.newSession")),
+      ).toBeVisible();
+    },
+  );
+
+  it("keeps the pending marker, count and archive action on a nested long title", async () => {
+    const state = workspaceWithOneSession();
+    const root = { ...SESSION, title: "测试主会话" };
+    const child: Session = {
+      ...SESSION,
+      id: "pending-branch",
+      title: "嵌套分支：检查远程项目的依赖和权限并生成完整报告",
+      parentSessionId: root.id,
+      rootSessionId: root.id,
+      branchNumber: 1,
+      forkKind: "after_turn",
+    };
+    state.sessions = [
+      root,
+      child,
+      {
+        ...child,
+        id: "leaf",
+        parentSessionId: child.id,
+        title: "叶子会话",
+        branchNumber: 2,
+      },
+    ];
+    const { chatStore } = renderSidebar(state);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(
+      await screen.findByRole("button", {
+        name: /测试主会话.*分支|branches of 测试主会话/i,
+      }),
+    );
+    act(() => {
+      chatStore.setState({
+        conversations: {
+          [child.id]: conversation({
+            pendingPermissions: [
+              {
+                permissionRequestId: "check",
+                toolCall: { toolCallId: "check" },
+                options: [],
+              },
+            ],
+          }),
+        },
+      });
+    });
+    const button = screen.getByText(/01 · 嵌套分支/).closest("button")!;
+    button.focus();
+    const row = within(button.parentElement!);
+    expect(
+      row.getByRole("img", { name: appI18n.t("sidebar.interactionRequired") }),
+    ).toBeVisible();
+    expect(row.getByText("1")).toBeVisible();
+    expect(
+      row.getByRole("button", { name: appI18n.t("sidebar.archive") }),
+    ).toBeInTheDocument();
+  });
 
   it("shows a single active edit row and numbers only explicit branches", async () => {
     const state = workspaceWithOneSession();

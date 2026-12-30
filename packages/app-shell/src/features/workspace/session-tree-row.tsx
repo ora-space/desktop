@@ -245,6 +245,7 @@ export const SessionTreeRow = memo(function SessionTreeRow({
             <TreeRowOverflowTooltip text={title}>
               <button
                 type="button"
+                data-sidebar-row-primary=""
                 onClick={handleSelect}
                 className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 style={{ paddingLeft: branches ? 0 : iconLeft }}

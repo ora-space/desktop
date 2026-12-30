@@ -157,6 +157,7 @@ export function groupSessionsForSidebar(
   input: readonly Session[],
   selected?: string | null,
 ): {
+  rows: Session[];
   roots: Session[];
   childrenByParentId: Map<string, Session[]>;
 } {
@@ -201,7 +202,7 @@ export function groupSessionsForSidebar(
     list.push(row);
     childrenByParentId.set(parent, list);
   }
-  return { roots, childrenByParentId };
+  return { rows, roots, childrenByParentId };
 }
 
 /**
