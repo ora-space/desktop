@@ -506,9 +506,9 @@ describe("completion declaration transfer", () => {
     },
     {
       name: "an unsupported version",
-      config: { schemaVersion: 10 },
+      config: { schemaVersion: 11 },
       detail:
-        "unsupported agentConfig.schemaVersion 10; supported versions are 3 through 9",
+        "unsupported agentConfig.schemaVersion 11; supported versions are 3 through 10",
     },
     {
       name: "handoff without version 6",
@@ -526,7 +526,57 @@ describe("completion declaration transfer", () => {
         schemaVersion: 4,
         completion: { files: [{ path: "a.md" }], criteria: [] },
       },
-      detail: "only files is defined",
+      detail: "only files and checklist are defined",
+    },
+    {
+      name: "a checklist below version 10",
+      config: {
+        schemaVersion: 9,
+        interactive: true,
+        completionSignal: "agent",
+        completion: { checklist: true },
+      },
+      detail: "requires agentConfig.schemaVersion 10",
+    },
+    {
+      name: "a checklist with an end_turn policy",
+      config: {
+        schemaVersion: 10,
+        interactive: true,
+        completionSignal: "end_turn",
+        completion: { checklist: true },
+      },
+      detail: "requires completionSignal agent",
+    },
+    {
+      name: "a checklist on a non-interactive node",
+      config: {
+        schemaVersion: 10,
+        interactive: false,
+        completionSignal: "agent",
+        completion: { checklist: true },
+      },
+      detail: "requires an interactive Agent node",
+    },
+    {
+      name: "a checklist value that is not true",
+      config: {
+        schemaVersion: 10,
+        interactive: true,
+        completionSignal: "agent",
+        completion: { checklist: false },
+      },
+      detail: "completion.checklist must be true",
+    },
+    {
+      name: "an empty completion object",
+      config: {
+        schemaVersion: 10,
+        interactive: true,
+        completionSignal: "agent",
+        completion: {},
+      },
+      detail: "files or checklist: true",
     },
   ])("refuses $name instead of dropping it", ({ config, detail }) => {
     const workflow = createMockWorkflow("en-US");
@@ -542,6 +592,53 @@ describe("completion declaration transfer", () => {
     }
     expect(result.failure.nodeTitle).toBe(agent.data.title);
     expect(result.failure.detail).toContain(detail);
+  });
+
+  it("imports v10 checklist nodes together with handoff and task verdict and refuses container checklists", () => {
+    const workflow = createMockWorkflow("en-US");
+    const agent = workflow.nodes.find((node) => node.data.kind === "agent")!;
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      schemaVersion: 10,
+      interactive: true,
+      completionSignal: "agent",
+      handoff: true,
+      failureBlock: { criteria: "checks pass" },
+      completion: { checklist: true },
+    };
+    expect(parseWorkflowImportFile(JSON.stringify(workflow)).ok).toBe(true);
+
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      completion: {
+        files: [{ path: "reports/plan.md", mustChange: true }],
+        checklist: true,
+      },
+    };
+    expect(parseWorkflowImportFile(JSON.stringify(workflow)).ok).toBe(true);
+
+    // A container member may write v10 without the checklist key but cannot opt in.
+    agent.parentId = "iter-1";
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      completion: { files: [{ path: "reports/plan.md" }] },
+    };
+    expect(parseWorkflowImportFile(JSON.stringify(workflow)).ok).toBe(true);
+    agent.data.agentConfig = {
+      ...agent.data.agentConfig!,
+      completion: { checklist: true },
+    };
+    const containerChecklist = parseWorkflowImportFile(
+      JSON.stringify(workflow),
+    );
+    expect(containerChecklist.ok).toBe(false);
+    if (
+      containerChecklist.ok ||
+      containerChecklist.failure.reason !== "invalidAgentConfig"
+    ) {
+      throw new Error("expected an invalid Agent configuration failure");
+    }
+    expect(containerChecklist.failure.detail).toContain("Loop or Iteration");
   });
 
   it("enforces schemaVersion 9 for foreach interactive and while interactive failureBlock while keeping legacy while compat", () => {

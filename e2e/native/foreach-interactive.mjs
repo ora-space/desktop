@@ -152,6 +152,44 @@ function contains(text) {
   return page((text) => document.body.innerText.includes(text), text);
 }
 
+/** Check the active transcript only. The inspector may still show the configured instruction. */
+async function checkNodeTranscript(sessionId, expectedMessages) {
+  await poll("the selected node transcript is mounted", () =>
+    page((id) => {
+      const pane = document.querySelector("[data-session-transcript]");
+      return (
+        pane?.dataset.sessionTranscript === id &&
+        !!pane.querySelector('[data-testid="message-list"]')
+      );
+    }, sessionId),
+  );
+  const transcript = await page(() => {
+    const pane = document.querySelector("[data-session-transcript]");
+    const list = pane.querySelector('[data-testid="message-list"]');
+    return {
+      userRows: [...pane.querySelectorAll("[data-turn-user]")].map(
+        (row) => row.textContent,
+      ),
+      overflow: list.scrollWidth - list.clientWidth,
+    };
+  });
+  assert.ok(
+    transcript.overflow <= 1,
+    "the node transcript should fit the viewport",
+  );
+  assert.equal(
+    transcript.userRows.length,
+    expectedMessages.length,
+    "the automatic opening prompt must not become a user bubble",
+  );
+  expectedMessages.forEach((message, index) =>
+    assert.ok(
+      transcript.userRows[index].includes(message),
+      "retain the human follow-up",
+    ),
+  );
+}
+
 function verdict(row) {
   return JSON.parse(row.payload ?? "{}").completion?.taskVerdict?.status;
 }
@@ -285,6 +323,7 @@ try {
     ),
     false,
   );
+  await checkNodeTranscript(first.sessionId, []);
   await poll("continue action is available", () =>
     page(
       () => !!document.querySelector('[data-testid="continue-current-step"]'),
@@ -325,6 +364,7 @@ try {
     },
   );
   assert.equal(passed.sessionId, first.sessionId);
+  await checkNodeTranscript(first.sessionId, [repair]);
   assert.equal(
     (await detail()).nodes.some(
       (row) => row.nodeId === "consumer" || row.iteration === 1,
@@ -382,6 +422,7 @@ try {
   await poll("previous item shows its repair transcript", () =>
     contains(repair),
   );
+  await checkNodeTranscript(first.sessionId, [repair]);
   assert.equal(
     await page(() => {
       const box = document.querySelector(

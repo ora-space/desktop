@@ -3,6 +3,7 @@ import { WorkflowAgentHandoffField } from "./workflow-agent-handoff-field";
 import { WorkflowMcpFields } from "./workflow-mcp-fields";
 import { WorkflowAgentRetryFields } from "./workflow-agent-retry-fields";
 import { WorkflowAgentCompletionFields } from "./workflow-agent-completion-fields";
+import { withoutAgentChecklist } from "./workflow-agent-completion-declaration";
 import { WorkflowAgentInactivityField } from "./workflow-agent-inactivity-field";
 import { WorkflowAgentCompletionField } from "./workflow-agent-completion-field";
 import type { WorkflowMcpCatalogStatus } from "./mcp-catalog";
@@ -929,6 +930,15 @@ function AgentConfigurationFields({
                 }
                 if (!interactive) {
                   delete next.completionSignal;
+                  // The runtime checklist only exists on interactive nodes; turning interactive
+                  // off drops the opt-in and clears a checklist-only completion declaration so no
+                  // invalid graph stays behind.
+                  const completion = withoutAgentChecklist(config.completion);
+                  if (completion === undefined) {
+                    delete next.completion;
+                  } else {
+                    next.completion = completion;
+                  }
                 }
                 onChange({
                   ...next,

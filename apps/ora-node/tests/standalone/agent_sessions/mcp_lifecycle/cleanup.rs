@@ -2,6 +2,81 @@ use super::*;
 use pretty_assertions::assert_eq;
 use rusqlite::OptionalExtension;
 
+/// A real failing process can emit more than a pipe buffer without leaking its token to logs.
+#[test]
+fn noisy_probe_logs_a_closed_diagnostic_without_the_setting() {
+    ora_logging::with_trace_logging(|| {
+        let fixture = Fixture::new();
+        let server = GitServerFixture::new(fixture.path(), fixture.path().join("main/.git"));
+        let config = configuration(&fixture, &server);
+        let root = prepare(&fixture, &config, &server);
+        fs::write(
+            root.join("mcp-capabilities.json"),
+            r#"{"load":true,"http":true}"#,
+        )
+        .unwrap();
+        install_mcp(&fixture, "1.0.0");
+        let script = fixture
+            .config()
+            .home_directory
+            .join("plugins/installed/official/fixture.mcp/1.0.0/assets/server.py");
+        fs::write(
+            script,
+            r#"#!/usr/bin/python3
+import os, sys
+sys.stdin.readline()
+print("x" * 131072, "EACCES private-path", os.environ["TOKEN"], file=sys.stderr, flush=True)
+sys.exit(1)
+"#,
+        )
+        .unwrap();
+        let mut child = launch(&fixture, &config);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (mut stream, _) = connect(&fixture).await;
+                let mut input = start("hello");
+                input.payload.spec.mcp_lifecycle = true;
+                input.payload.spec.mcp = vec![SessionMcpBinding {
+                    plugin_id: PluginId::new("official/fixture.mcp"),
+                    plugin_version: PluginVersion::new("1.0.0"),
+                    settings: [(
+                        "token".into(),
+                        SettingValue::String("session-probe-secret".into()),
+                    )]
+                    .into(),
+                }];
+                send(
+                    &mut stream,
+                    ControllerToNodeMessage::StartAgentSession(input),
+                )
+                .await;
+                tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                    loop {
+                        send(&mut stream, get()).await;
+                        let state = reply(&mut stream).await.state.unwrap();
+                        if let Some(SessionMcpHealth::Unhealthy { code }) =
+                            state.members.first().map(|member| &member.health)
+                        {
+                            assert_eq!(*code, SessionMcpProbeErrorCode::McpExitedPrematurely);
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .expect("failed probe should settle");
+            });
+        child.terminate();
+        let log = fs::read_to_string(fixture.path().join("agent-service.log")).unwrap();
+        assert!(log.contains("node MCP health probe failed"));
+        assert!(log.contains("permission_denied"));
+        assert!(!log.contains("session-probe-secret") && !log.contains("private-path"));
+    });
+}
+
 #[test]
 fn probe_budget_reports_timeout_once_while_original_stop_bound_retains_capacity() {
     exercise_cleanup(Cleanup::Budget);

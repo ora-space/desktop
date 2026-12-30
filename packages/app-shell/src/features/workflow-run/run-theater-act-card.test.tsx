@@ -1,14 +1,17 @@
+import { mockLongInstruction } from "./mock-long-instruction.test-helper";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, onTestFinished } from "vitest";
 import {
   createChatStore,
   type ChatTurn,
   type SessionConversation,
 } from "@ora/chat";
 import type {
+  GraphWorkflowNodeState,
   WorkflowNodeConversationItem,
   WorkflowNodeData,
+  WorkflowNodeDeliverableChecklist,
 } from "@ora/workflow-runtime";
 import {
   createHookWrapper,
@@ -59,6 +62,46 @@ const INTERACTIVE_NODE_DATA: WorkflowNodeData = {
     prompt: "Review the current branch.",
     interactive: true,
   },
+};
+
+/** The frozen v10 opt-in that authorizes the session chat to read the run checklist projection. */
+const CHECKLIST_NODE_DATA: WorkflowNodeData = {
+  ...INTERACTIVE_NODE_DATA,
+  agentConfig: {
+    ...INTERACTIVE_NODE_DATA.agentConfig!,
+    schemaVersion: 10,
+    completionSignal: "agent",
+    completion: { checklist: true },
+  },
+};
+
+const UNCONFIRMED_CHECKLIST: WorkflowNodeDeliverableChecklist = {
+  status: "unconfirmed",
+  current: {
+    revision: 1,
+    declarationId: "declaration-1",
+    attemptId: "attempt-1",
+    turnKey: { userSeq: 1, endedSeq: 2 },
+    declaredAt: 1,
+    digest: "sha256:checklist",
+    items: [{ path: "reports/final.md", mustChange: true }],
+  },
+};
+
+const PARKED_CHECKLIST_STATE: GraphWorkflowNodeState = {
+  nodeRunId: "node-run-1",
+  status: "awaiting_input",
+  sessionId: "session-1",
+  completion: {
+    blockers: [{ kind: "agent_signal_pending", params: {} }],
+    warnings: [],
+    provisional: false,
+    ready: false,
+    needsConfirmation: false,
+    completionPolicy: "agent",
+    awaitsAgentSignal: true,
+  },
+  checklist: UNCONFIRMED_CHECKLIST,
 };
 
 it("renders condition semantics without Agent instruction, output or conversation placeholders", () => {
@@ -379,6 +422,10 @@ describe("RunTheaterActCard conversation", () => {
 
   it("shows agent prompt and executor detail when flat fields are absent", async () => {
     const user = userEvent.setup();
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    mockLongInstruction();
     const longPrompt =
       "\n  " + "梳理现状、约束、风险与可选路径。".repeat(8) + "\n第二步\n";
     render(
@@ -409,6 +456,10 @@ describe("RunTheaterActCard conversation", () => {
       await screen.findByText("OpenCode · deepseek/deepseek-v4-flash"),
     ).toBeInTheDocument();
     const instruction = screen.getByRole("group", { name: "指令" });
+    expect(screen.getByRole("button", { name: "展开指令" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
     // The stage renders the prompt as Markdown, which normalizes the authored leading and
     // trailing whitespace; the copy action still hands back the authored text verbatim.
     expect(instruction.textContent).toContain(
@@ -434,8 +485,8 @@ describe("RunTheaterActCard conversation", () => {
       document.querySelector('[data-workflow-node-chrome="stage"]'),
     ).toHaveClass("h-full", "max-w-none", "overflow-hidden");
     expect(
-      screen.getByText("Review src/auth.ts and report regressions."),
-    ).toBeInTheDocument();
+      screen.queryByText("Review src/auth.ts and report regressions."),
+    ).toBeNull();
     expect(
       screen.getByRole("heading", { name: "Review complete" }),
     ).toBeInTheDocument();
@@ -660,6 +711,51 @@ describe("RunTheaterActCard conversation", () => {
     expect(screen.getByText("等待参与")).toBeInTheDocument();
     expect(screen.queryByText("异常停靠")).toBeNull();
     expect(screen.queryByText("已暂停")).toBeNull();
+  });
+
+  it("wires the frozen checklist opt-in and run projection into the real session chat", async () => {
+    const user = userEvent.setup();
+    render(
+      <RunTheaterActCard
+        data={CHECKLIST_NODE_DATA}
+        state={PARKED_CHECKLIST_STATE}
+        runId="run-1"
+        nodeId="review"
+        live
+        conversation={CONVERSATION}
+      />,
+      { wrapper: createSessionWrapper() },
+    );
+
+    await user.click(screen.getByRole("button", { name: "查看节点会话" }));
+
+    expect(await screen.findByTestId("node-step-bar")).toHaveTextContent(
+      "交付物清单等待你的确认",
+    );
+    expect(
+      screen.getByTestId("confirm-deliverable-checklist"),
+    ).toBeInTheDocument();
+  });
+
+  it("ignores a stray run checklist when the frozen node did not opt in", async () => {
+    const user = userEvent.setup();
+    render(
+      <RunTheaterActCard
+        data={INTERACTIVE_NODE_DATA}
+        state={PARKED_CHECKLIST_STATE}
+        runId="run-1"
+        nodeId="review"
+        live
+        conversation={CONVERSATION}
+      />,
+      { wrapper: createSessionWrapper() },
+    );
+
+    await user.click(screen.getByRole("button", { name: "查看节点会话" }));
+
+    expect(await screen.findByTestId("node-step-bar")).toBeInTheDocument();
+    expect(screen.queryByTestId("deliverable-checklist")).toBeNull();
+    expect(screen.queryByTestId("confirm-deliverable-checklist")).toBeNull();
   });
 
   it("dismisses an open force confirmation when the displayed attempt is replaced", async () => {

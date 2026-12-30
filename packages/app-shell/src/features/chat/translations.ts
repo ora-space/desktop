@@ -216,9 +216,15 @@ export const chatTranslations = {
     "chat.historyNotice.unreadableRecords":
       "有 {{count}} 条历史记录无法读取，缺失位置未知。",
     "chat.historyNotice.unrecordedContent": "部分对话未能记录：{{reason}}",
-    "chat.mcpHealth.title": "当前会话有 MCP 在 Host 侧连不上",
+    "chat.mcpHealth.title": "Host 上次检测以下 MCP 时连接失败",
+    "chat.mcpHealth.dismiss": "关闭 MCP 提示",
     "chat.mcpHealth.member": "{{name}}（{{code}}）",
     "chat.mcpHealth.configure": "配置",
+    "chat.mcpHealth.recheck": "重新检测",
+    "chat.mcpHealth.recheckServer": "重新检测 {{name}}",
+    "chat.mcpHealth.checking": "检测中…",
+    "chat.mcpHealth.checkingServer": "正在检测 {{name}}",
+    "chat.mcpHealth.recheckFailed": "无法重新检测 MCP",
     "chat.send": "发送消息",
     "chat.starting": "正在启动…",
     "chat.unsupportedCommand":
@@ -810,9 +816,15 @@ export const chatTranslations = {
     "chat.historyNotice.unrecordedContent":
       "Part of the conversation was not recorded: {{reason}}",
     "chat.mcpHealth.title":
-      "Some MCP servers in this session are unreachable from the Host",
+      "The last Host connection check failed for these MCP servers",
+    "chat.mcpHealth.dismiss": "Dismiss MCP warning",
     "chat.mcpHealth.member": "{{name}} ({{code}})",
     "chat.mcpHealth.configure": "Configure",
+    "chat.mcpHealth.recheck": "Recheck",
+    "chat.mcpHealth.recheckServer": "Recheck {{name}}",
+    "chat.mcpHealth.checking": "Checking…",
+    "chat.mcpHealth.checkingServer": "Checking {{name}}",
+    "chat.mcpHealth.recheckFailed": "Could not recheck MCP health",
     "chat.send": "Send message",
     "chat.starting": "Starting…",
     "chat.unsupportedCommand":

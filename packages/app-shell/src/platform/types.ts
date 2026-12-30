@@ -338,9 +338,14 @@ export interface DiagnosticLogsCapability {
   ): Promise<string | null>;
   /**
    * Opens a host save flow for one installed plugin's own log and reports whether the user
-   * completed the download. `fileStem` only seeds the suggested file name.
+   * completed the download (true), cancelled (false), or needs a specific recovery action. `fileStem` only seeds the suggested file name.
    */
-  downloadPluginLog(pluginId: string, fileStem: string): Promise<boolean>;
+  downloadPluginLog(
+    pluginId: string,
+    fileStem: string,
+  ): Promise<
+    boolean | "noLogs" | "readFailed" | "destinationBusy" | "saveFailed"
+  >;
 }
 
 /** Describes one native OS notification the shell asks the host to show. */

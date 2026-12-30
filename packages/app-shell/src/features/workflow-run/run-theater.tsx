@@ -856,7 +856,9 @@ export function RunTheater({
               "absolute inset-0 flex flex-col",
               primaryConversationOpen
                 ? "overflow-hidden px-4 py-3"
-                : "overflow-auto px-6 pt-5 pb-10 [scrollbar-color:color-mix(in_oklab,var(--muted-foreground)_45%,transparent)_transparent] [scrollbar-width:thin] dark:scheme-dark",
+                : // Folding a card can remove the scrollbar. Keep the same
+                  // wrapping width for the instruction observer either way.
+                  "overflow-auto px-6 pt-5 pb-10 [scrollbar-gutter:stable] [scrollbar-color:color-mix(in_oklab,var(--muted-foreground)_45%,transparent)_transparent] [scrollbar-width:thin] dark:scheme-dark",
             )}
             style={{ right: inspectorVisualWidth }}
           >

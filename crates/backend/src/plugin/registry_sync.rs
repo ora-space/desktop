@@ -229,7 +229,17 @@ impl PluginApi {
     pub(crate) fn rebuild_registry_index(
         &self,
     ) -> Result<SyncAvailablePluginsResponse, BackendError> {
-        let git = Git::new(CliGitRunner);
+        self.rebuild_with(CliGitRunner, super::defaults::RULES)
+    }
+
+    /// Keep the refresh, cache and default-install pipeline identical for local transport tests.
+    pub(super) fn rebuild_with(
+        &self,
+        runner: impl gitlancer::GitRunner,
+        rules: &[super::defaults::Rule],
+    ) -> Result<SyncAvailablePluginsResponse, BackendError> {
+        let generation = self.defaults.invalidate();
+        let git = Git::new(runner);
         // This entire Git/cache rebuild runs synchronously on the host's blocking executor.
         let mut host_proxy = None;
         let configured = self.enabled_marketplace_sources()?;
@@ -319,6 +329,8 @@ impl PluginApi {
             .map_err(|error| {
                 BackendError::internal("failed to write plugin registry index", error)
             })?;
+        self.defaults
+            .publish(generation, rules, &sources, build.index());
         let origins = self.origins.plugin_origins();
         Ok(SyncAvailablePluginsResponse {
             updated_at: build.index().updated_at(),

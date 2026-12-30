@@ -31,6 +31,13 @@ export function WorkflowAgentCompletionField({
   // An interactive node without an explicit policy reads as the new default, matching what the
   // save normalizer writes; legacy frozen graphs are untouched until the editor saves them.
   const value = config.completionSignal === "end_turn" ? "end_turn" : "agent";
+  // The runtime checklist requires the agent completion signal, so the legacy end_turn option is
+  // disabled exactly like it is when a task verdict is enabled.
+  const checklistEnabled =
+    typeof config.completion === "object" &&
+    config.completion !== null &&
+    config.completion.checklist === true;
+  const endTurnDisabled = config.failureBlock != null || checklistEnabled;
 
   return (
     <>
@@ -49,7 +56,8 @@ export function WorkflowAgentCompletionField({
               });
             } else if (
               completionSignal === "end_turn" &&
-              config.failureBlock == null
+              config.failureBlock == null &&
+              !checklistEnabled
             ) {
               const next: WorkflowAgentConfig = {
                 ...config,
@@ -66,14 +74,18 @@ export function WorkflowAgentCompletionField({
           <SelectTrigger
             id="workflow-agent-completion-signal"
             className="h-8 w-full"
-            aria-describedby="workflow-agent-completion-signal-hint"
+            aria-describedby={
+              checklistEnabled
+                ? "workflow-agent-completion-signal-hint workflow-agent-completion-signal-checklist-hint"
+                : "workflow-agent-completion-signal-hint"
+            }
           >
             <SelectValue>
               {t(`settings.workflow.completionSignal.${value}`)}
             </SelectValue>
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="end_turn" disabled={config.failureBlock != null}>
+            <SelectItem value="end_turn" disabled={endTurnDisabled}>
               {t("settings.workflow.completionSignal.end_turn")}
             </SelectItem>
             <SelectItem value="agent">
@@ -87,6 +99,15 @@ export function WorkflowAgentCompletionField({
         >
           {t("settings.workflow.completionSignal.hint")}
         </p>
+        {checklistEnabled && (
+          <p
+            id="workflow-agent-completion-signal-checklist-hint"
+            role="status"
+            className="text-[10px] leading-relaxed text-muted-foreground"
+          >
+            {t("settings.workflow.completionSignal.checklistRequiresAgent")}
+          </p>
+        )}
       </InspectorField>
       {value === "agent" && (
         <div className="flex items-start justify-between gap-3">

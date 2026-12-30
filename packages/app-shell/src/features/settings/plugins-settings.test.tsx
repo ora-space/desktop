@@ -383,15 +383,10 @@ function renderSettings(
   };
 }
 
-/** Opens the header management menu and picks "Manage plugins" from the marketplace. */
+/** Opens "Manage plugins" from the marketplace. */
 async function openManagePlugins(user: ReturnType<typeof userEvent.setup>) {
   await user.click(
-    await screen.findByRole("button", {
-      name: /插件管理操作|Plugin management actions/,
-    }),
-  );
-  await user.click(
-    await screen.findByRole("menuitem", { name: /管理插件|Manage plugins/ }),
+    await screen.findByRole("tab", { name: /已安装|Installed/ }),
   );
 }
 
@@ -671,10 +666,12 @@ it("reports scan failure even if the cached directory still loads", async () => 
     }),
   );
   await openManagePlugins(user);
-  await user.click(
-    await screen.findByRole("button", { name: "扫描已安装插件" }),
-  );
-  await user.click(screen.getByRole("button", { name: "插件" }));
+  const scanButton = await screen.findByRole("button", {
+    name: "扫描已安装插件",
+  });
+  expect(scanButton).toHaveTextContent("扫描");
+  await user.click(scanButton);
+  await user.click(screen.getByRole("tab", { name: "插件市场" }));
   rejectScan();
   await waitFor(() =>
     expect(failure.mock.calls[0]?.[0]).toBe("扫描已安装插件失败。"),
@@ -708,7 +705,7 @@ it("keeps the workflow report after leaving a detail page mid-install", async ()
   );
   await user.click(await screen.findByText("Weather"));
   await user.click(await screen.findByRole("button", { name: "安装" }));
-  await user.click(screen.getByRole("button", { name: "插件" }));
+  await user.click(screen.getByRole("button", { name: "插件市场" }));
   expect(await screen.findByText("Weather plugin")).toBeVisible();
   await act(async () => finish());
   expect(await screen.findByRole("dialog")).toHaveTextContent("发布流程");
@@ -754,7 +751,7 @@ it("queues reports in completion order when two detail installs overlap", async 
   for (const title of ["Weather", "Rain"]) {
     await user.click(await screen.findByText(title));
     await user.click(await screen.findByRole("button", { name: "安装" }));
-    await user.click(screen.getByRole("button", { name: "插件" }));
+    await user.click(screen.getByRole("button", { name: "插件市场" }));
   }
   await act(async () => finish.get("official/rain")!());
   expect(await screen.findByRole("dialog")).toHaveTextContent("降雨流程");
@@ -955,9 +952,7 @@ it("opens a deep-linked plugin configuration inside plugin management", async ()
   expect(useUiStore.getState().pluginSettingsRequest).toBeNull();
 
   // Leaving the editor returns to plugin management, not the marketplace grid.
-  await user.click(
-    screen.getByRole("button", { name: /管理插件|Manage plugins/ }),
-  );
+  await user.click(screen.getByRole("button", { name: /已安装|Installed/ }));
   expect(
     await screen.findByRole("button", { name: /配置|Configure/ }),
   ).toBeInTheDocument();
@@ -1369,6 +1364,9 @@ it.each(["pre_existing", "adopted"] as const)(
       expect(screen.getByText(/接管|^adopted$/)).toBeInTheDocument();
     }
     await openManagePlugins(user);
+    expect(
+      screen.queryByText("Python Core (ora-space.python-core)"),
+    ).toBeNull();
     expect(await screen.findByText("Python Lint")).toBeInTheDocument();
     expect(
       screen.getAllByText(
@@ -4543,6 +4541,31 @@ it("removes an existing stored override when one field is reset and saved", asyn
   expect(save.mock.calls[0]?.[0].values).toEqual({});
 });
 
+it("returns from configuration to the focused Installed tab with its search intact", async () => {
+  const user = userEvent.setup();
+  const { client } = clientWithPluginConfiguration();
+  renderSettings(client);
+  await openManagePlugins(user);
+  await user.type(await screen.findByRole("textbox"), "weath");
+  await user.click(
+    await screen.findByRole("button", { name: /配置|Configure/ }),
+  );
+  const back = await screen.findByRole("button", { name: /已安装|Installed/ });
+  back.focus();
+  await user.keyboard("{Enter}");
+  expect(
+    await screen.findByRole("tab", {
+      name: /已安装|Installed/,
+      selected: true,
+    }),
+  ).toHaveFocus();
+  expect(screen.getByRole("textbox")).toHaveValue("weath");
+  await user.keyboard("{ArrowLeft}");
+  expect(
+    screen.getByRole("tab", { name: /插件市场|Marketplace/, selected: true }),
+  ).toHaveFocus();
+});
+
 /** Back navigation cannot silently discard a local configuration draft. */
 it("requires an explicit decision before leaving a dirty configuration editor", async () => {
   const user = userEvent.setup();
@@ -4554,9 +4577,7 @@ it("requires an explicit decision before leaving a dirty configuration editor", 
     await screen.findByRole("button", { name: /配置|Configure/ }),
   );
   await user.type(await screen.findByLabelText(/Endpoint/), "draft");
-  await user.click(
-    screen.getByRole("button", { name: /管理插件|Manage plugins/ }),
-  );
+  await user.click(screen.getByRole("button", { name: /已安装|Installed/ }));
 
   const dialog = await screen.findByRole("alertdialog");
   expect(
@@ -4835,24 +4856,71 @@ it("states the hook teardown before uninstalling and authorizes it once confirme
   });
 });
 
-/** The header gear offers the manage-plugin and manage-marketplace destinations. */
-it("opens the management menu from the marketplace header", async () => {
+it("reveals clipped plugin tabs without scrolling the surrounding dialog", async () => {
   const user = userEvent.setup();
   const { client } = clientWithWeather();
   renderSettings(client);
-
-  await user.click(
-    await screen.findByRole("button", {
-      name: /插件管理操作|Plugin management actions/,
-    }),
+  const market = await screen.findByRole("tab", {
+    name: /插件市场|Marketplace/,
+  });
+  const sources = screen.getByRole("tab", { name: /市场源|Sources/ });
+  const viewport = market.closest('[role="tablist"]')!.parentElement!;
+  Object.defineProperties(viewport, {
+    clientWidth: { value: 300 },
+    scrollWidth: { value: 500 },
+  });
+  vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(100, 0, 300, 50),
   );
+  vi.spyOn(sources, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(350 - viewport.scrollLeft, 0, 120, 42),
+  );
+  vi.spyOn(market, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(190 - viewport.scrollLeft, 0, 120, 42),
+  );
+  viewport.scrollTop = 12;
+  act(() => market.focus());
+  await user.keyboard("{End}");
+  expect(sources).toHaveFocus();
+  expect(viewport.scrollLeft).toBe(160);
+  expect(viewport.scrollTop).toBe(12);
+  await user.click(market);
+  expect(viewport.scrollLeft).toBe(0);
+  expect(viewport.scrollTop).toBe(12);
+});
 
+it("switches plugin tabs by keyboard and keeps each search independent", async () => {
+  const user = userEvent.setup();
+  const { client } = clientWithWeather();
+  renderSettings(client);
+  const market = await screen.findByRole("tab", {
+    name: /插件市场|Marketplace/,
+    selected: true,
+  });
+  const search = () =>
+    screen.getByRole("textbox", { name: /搜索插件|Search plugins/ });
+  await user.type(search(), "weather");
+  market.focus();
+  await user.keyboard("{ArrowRight}");
+  const installed = screen.getByRole("tab", {
+    name: /已安装|Installed/,
+    selected: true,
+  });
+  expect(installed).toHaveFocus();
+  await user.type(search(), "local");
+  installed.focus();
+  await user.keyboard("{ArrowRight}");
   expect(
-    await screen.findByRole("menuitem", { name: /管理插件|Manage plugins/ }),
-  ).toBeInTheDocument();
+    screen.getByRole("tab", { name: /市场源|Sources/, selected: true }),
+  ).toHaveFocus();
   expect(
-    screen.getByRole("menuitem", { name: /管理市场|Manage marketplace/ }),
-  ).toBeInTheDocument();
+    screen.getByRole("tabpanel", { name: /市场源|Sources/ }),
+  ).toBeVisible();
+  await user.keyboard("{Home}");
+  expect(market).toHaveFocus();
+  expect(search()).toHaveValue("weather");
+  await user.click(installed);
+  expect(search()).toHaveValue("local");
 });
 
 /** Clicking a marketplace card opens its README detail page rendered from the backend. */
@@ -5085,7 +5153,9 @@ it("returns from the README page to the marketplace grid", async () => {
   renderSettings(client);
 
   await user.click(await screen.findByText("Weather"));
-  await user.click(await screen.findByRole("button", { name: /插件|Plugins/ }));
+  await user.click(
+    await screen.findByRole("button", { name: /插件市场|Marketplace/ }),
+  );
 
   expect(await screen.findByText("Weather plugin")).toBeInTheDocument();
 });
@@ -6336,7 +6406,7 @@ it("opens the marketplace README view when jumping to a marketplace-visible sour
     await screen.findByText(/official\/weather · 1\.2\.0 · agent/),
   ).toBeVisible();
   expect(
-    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+    screen.queryByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeNull();
   expect(onDetailClose).not.toHaveBeenCalled();
 });
@@ -6368,7 +6438,7 @@ it("waits for the marketplace catalog before deciding whether to fall back to Pl
     ),
   );
   expect(
-    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+    screen.queryByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeNull();
   expect(onDetailClose).not.toHaveBeenCalled();
 
@@ -6378,7 +6448,7 @@ it("waits for the marketplace catalog before deciding whether to fall back to Pl
     await screen.findByText(/official\/weather · 1\.2\.0 · agent/),
   ).toBeVisible();
   expect(
-    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+    screen.queryByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeNull();
   expect(onDetailClose).not.toHaveBeenCalled();
 });
@@ -6422,7 +6492,7 @@ it("waits for a cached marketplace refetch before falling back to PluginManager"
     );
   });
   expect(
-    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+    screen.queryByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeNull();
   expect(onDetailClose).not.toHaveBeenCalled();
 
@@ -6432,7 +6502,7 @@ it("waits for a cached marketplace refetch before falling back to PluginManager"
     await screen.findByText(/official\/weather · 1\.2\.0 · agent/),
   ).toBeVisible();
   expect(
-    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+    screen.queryByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeNull();
   expect(onDetailClose).not.toHaveBeenCalled();
 });
@@ -6479,7 +6549,7 @@ it("waits for a cached installed-plugin refetch before reporting a source plugin
   await act(async () => resolveInstalled());
 
   expect(
-    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+    await screen.findByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeVisible();
   expect(screen.getByText(localPlugin.displayName)).toBeVisible();
   expect(infoSpy).not.toHaveBeenCalledWith(
@@ -6528,7 +6598,7 @@ it.each<{ scenario: string; plugin: InstalledPlugin }>([
     const { onDetailClose } = renderSettingsWithDetail(client, plugin.id);
 
     expect(
-      await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+      await screen.findByRole("tabpanel", { name: /已安装|Installed/ }),
     ).toBeVisible();
     expect(
       screen.getByRole("textbox", { name: /搜索插件|Search plugins/ }),
@@ -6538,12 +6608,12 @@ it.each<{ scenario: string; plugin: InstalledPlugin }>([
     await waitFor(() => expect(onDetailClose).toHaveBeenCalledTimes(1));
 
     // Navigating back returns to the marketplace.
-    await user.click(screen.getByRole("button", { name: /^插件$|^Plugins$/ }));
+    await user.click(screen.getByRole("tab", { name: /插件市场|Marketplace/ }));
     expect(
-      await screen.findByRole("heading", { name: /^插件$|^Plugins$/ }),
+      await screen.findByRole("tabpanel", { name: /插件市场|Marketplace/ }),
     ).toBeVisible();
     expect(
-      screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+      screen.queryByRole("tabpanel", { name: /已安装|Installed/ }),
     ).toBeNull();
   },
 );
@@ -6557,7 +6627,7 @@ it("keeps the user in PluginManager without a not-found toast after uninstalling
   renderSettingsWithDetail(client, localPlugin.id);
 
   expect(
-    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+    await screen.findByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeVisible();
   expect(screen.getByText(localPlugin.displayName)).toBeVisible();
 
@@ -6580,7 +6650,7 @@ it("keeps the user in PluginManager without a not-found toast after uninstalling
     expect(screen.queryByText(localPlugin.displayName)).toBeNull(),
   );
   expect(
-    screen.getByRole("heading", { name: /管理插件|Manage plugins/ }),
+    screen.getByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeVisible();
   expect(infoSpy).not.toHaveBeenCalledWith(
     expect.stringMatching(/未找到来源插件|Source plugin not found/),
@@ -6598,7 +6668,7 @@ it("does not toast not-found after in-place uninstall even when onDetailClose do
   });
 
   expect(
-    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+    await screen.findByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeVisible();
   await user.click(
     await screen.findByRole("button", {
@@ -6619,7 +6689,7 @@ it("does not toast not-found after in-place uninstall even when onDetailClose do
     expect(screen.queryByText(localPlugin.displayName)).toBeNull(),
   );
   expect(
-    screen.getByRole("heading", { name: /管理插件|Manage plugins/ }),
+    screen.getByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeVisible();
   expect(infoSpy).not.toHaveBeenCalledWith(
     expect.stringMatching(/未找到来源插件|Source plugin not found/),
@@ -6662,7 +6732,7 @@ it("opens the configuration editor when clicking Configure from a located source
   renderSettingsWithDetail(client, localPlugin.id);
 
   expect(
-    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+    await screen.findByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeVisible();
   await user.click(
     await screen.findByRole("button", { name: /配置|Configure/ }),
@@ -6672,7 +6742,7 @@ it("opens the configuration editor when clicking Configure from a located source
     "https://example.com",
   );
   expect(
-    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+    screen.queryByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeNull();
 });
 
@@ -6684,7 +6754,7 @@ it("applies a typed search filter after landing on a located source plugin card"
   renderSettingsWithDetail(client, localPlugin.id);
 
   expect(
-    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+    await screen.findByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeVisible();
   const searchBox = screen.getByRole("textbox", {
     name: /搜索插件|Search plugins/,
@@ -6727,7 +6797,7 @@ it("resolves a missing workflow dependency to the marketplace search when import
   });
 
   expect(
-    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+    await screen.findByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeVisible();
   await user.click(
     await screen.findByRole("button", { name: /导入插件|Import plugin/ }),
@@ -6739,7 +6809,7 @@ it("resolves a missing workflow dependency to the marketplace search when import
 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(
-    await screen.findByRole("heading", { name: /^插件$|^Plugins$/ }),
+    await screen.findByRole("tabpanel", { name: /插件市场|Marketplace/ }),
   ).toBeVisible();
   expect(
     screen.getByRole("textbox", { name: /搜索插件|Search plugins/ }),
@@ -6771,7 +6841,7 @@ it.each([
       ).toHaveTextContent(queryStatus),
     );
     expect(
-      screen.getByRole("heading", { name: /^插件$|^Plugins$/ }),
+      screen.getByRole("tabpanel", { name: /插件市场|Marketplace/ }),
     ).toBeVisible();
     expect(onDetailClose).not.toHaveBeenCalled();
     expect(infoSpy).not.toHaveBeenCalledWith(
@@ -6793,10 +6863,10 @@ it("notifies and stays on the marketplace when the source plugin is neither avai
     expect.stringMatching(/未找到来源插件|Source plugin not found/),
   );
   expect(
-    await screen.findByRole("heading", { name: /^插件$|^Plugins$/ }),
+    await screen.findByRole("tabpanel", { name: /插件市场|Marketplace/ }),
   ).toBeVisible();
   expect(
-    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+    screen.queryByRole("tabpanel", { name: /已安装|Installed/ }),
   ).toBeNull();
 });
 
@@ -7518,6 +7588,8 @@ it("filters a category directly and searches across categories with the keyboard
     name: /只看 Skill|Show only Skill/,
   });
   await user.click(filter);
+  await openManagePlugins(user);
+  await user.click(screen.getByRole("tab", { name: /插件市场|Marketplace/ }));
   expect(screen.queryByText("Maps")).toBeNull();
   expect(screen.getByText("Review")).toBeVisible();
   await user.keyboard("{Control>}f{/Control}");

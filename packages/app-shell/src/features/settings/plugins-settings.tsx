@@ -14,7 +14,14 @@ import {
   usePluginOperationStore,
 } from "../../state/stores/plugin-operation-store";
 import { workflowSkillInstallQuery } from "../workflow-editor/workflow-skill-reference";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import type {
   AvailablePlugin,
@@ -31,21 +38,23 @@ import {
   AlertTitle,
   Badge,
   Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
   ScrollArea,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  TabsContent,
   toast,
 } from "@ora/ui";
 import {
   IconAlertTriangle,
   IconArrowBigUpLines,
+  IconBuildingStore,
   IconCheck,
+  IconDatabase,
   IconDownload,
   IconLoader2,
+  IconPuzzle,
   IconRefresh,
-  IconSettings,
   IconTrash,
 } from "@tabler/icons-react";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
@@ -137,6 +146,78 @@ type PluginsSettingsProps = {
   onDetailClose?: () => void;
 };
 
+type PluginSection = "market" | "installed" | "sources";
+
+function PluginTabs({
+  section,
+  installedCount,
+}: {
+  section: PluginSection;
+  installedCount: number | undefined;
+}) {
+  const { t } = useTranslation();
+  const viewportRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const list = viewport?.querySelector<HTMLElement>('[role="tablist"]');
+    if (!viewport || !list) return;
+
+    // Scroll only this strip. scrollIntoView can also move the settings dialog.
+    const reveal = () => {
+      const tab = list.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (!tab || viewport.scrollWidth <= viewport.clientWidth) return;
+      const bounds = viewport.getBoundingClientRect();
+      const target = tab.getBoundingClientRect();
+      // Center the selection to keep adjacent tabs reachable by mouse.
+      viewport.scrollLeft +=
+        target.left - bounds.left + (target.width - bounds.width) / 2;
+    };
+
+    reveal();
+    // The installed count, locale or text size can change after selection.
+    const observer = new ResizeObserver(reveal);
+    observer.observe(viewport);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [section]);
+
+  return (
+    <div
+      ref={viewportRef}
+      className="@container mx-5 min-w-0 shrink-0 overflow-x-auto border-b px-1 pt-5 sm:ml-[min(2rem,32px)] sm:mr-8 sm:pt-6"
+    >
+      <TabsList
+        variant="line"
+        activateOnFocus
+        aria-label={t("settings.plugins.title")}
+        className="gap-1 p-0 pb-1 group-data-horizontal/tabs:h-10 @min-[22rem]:gap-3 @max-[22rem]:[&_svg]:hidden"
+      >
+        <TabsTrigger value="market">
+          <IconBuildingStore aria-hidden="true" />
+          {t("settings.plugins.marketplace")}
+        </TabsTrigger>
+        <TabsTrigger value="installed" autoFocus={section === "installed"}>
+          <IconPuzzle aria-hidden="true" />
+          {t("settings.plugins.installed")}
+          {installedCount !== undefined && (
+            <span
+              aria-hidden="true"
+              className="rounded-md bg-foreground/10 px-1.5 text-xs tabular-nums text-foreground"
+            >
+              {installedCount}
+            </span>
+          )}
+        </TabsTrigger>
+        <TabsTrigger value="sources">
+          <IconDatabase aria-hidden="true" />
+          {t("settings.plugins.sources")}
+        </TabsTrigger>
+      </TabsList>
+    </div>
+  );
+}
+
 /** Keep unread reports across category switches without keeping the marketplace mounted. */
 export function PluginsSettings({
   active = true,
@@ -194,10 +275,11 @@ function PluginsPane({
   const [query, setQuery] = useState(
     initialRequest?.kind === "marketplaceSearch" ? initialRequest.query : "",
   );
-  const [managing, setManaging] = useState(
-    initialRequest?.kind === "manage" || initialRequest?.kind === "configure",
+  const [section, setSection] = useState<PluginSection>(
+    initialRequest?.kind === "manage" || initialRequest?.kind === "configure"
+      ? "installed"
+      : "market",
   );
-  const [managingSources, setManagingSources] = useState(false);
   const [managerFilter, setManagerFilter] =
     useState<InstalledPluginFilter>(EMPTY_MANAGER_FILTER);
   const [configurationPlugin, setConfigurationPlugin] = useState<{
@@ -377,7 +459,7 @@ function PluginsPane({
       case "install":
         // Missing MCPs and Skills are installed from the marketplace, which is this pane's list.
         setConfigurationPlugin(null);
-        setManaging(false);
+        setSection("market");
         setCategory(null);
         setSearchCategory(null);
         setQuery(
@@ -387,7 +469,7 @@ function PluginsPane({
         );
         return;
       case "configureMcp":
-        setManaging(true);
+        setSection("installed");
         setConfigurationPlugin({
           id: dependency.id,
           displayName: dependency.label,
@@ -396,7 +478,7 @@ function PluginsPane({
       case "manageMcp":
         setConfigurationPlugin(null);
         setManagerFilter({ kind: "locate", pluginId: dependency.id });
-        setManaging(true);
+        setSection("installed");
         return;
       case "importSkill":
       case "reviewSkill":
@@ -408,9 +490,8 @@ function PluginsPane({
   /** Navigates from an unresolved workflow entry directly to the owning installed plugin card. */
   const openInstalledPlugin = (pluginId: string) => {
     setConfigurationPlugin(null);
-    setManagingSources(false);
     setManagerFilter({ kind: "locate", pluginId });
-    setManaging(true);
+    setSection("installed");
   };
 
   const resolveReportDependency = (
@@ -593,100 +674,34 @@ function PluginsPane({
     );
   }
 
-  if (managingSources) {
+  if (configurationPlugin !== null) {
     return (
       <PluginsScroll>
-        <PluginSourcesManager onBack={() => setManagingSources(false)} />
-      </PluginsScroll>
-    );
-  }
-
-  if (managing) {
-    if (configurationPlugin !== null) {
-      return (
-        <PluginsScroll>
-          <PluginConfigurationEditor
-            requiresRestart={
-              installedById.get(configurationPlugin.id)?.kind === "skill"
-            }
-            pluginId={configurationPlugin.id}
-            displayName={configurationPlugin.displayName}
-            onBack={() => {
-              setConfigurationPlugin(null);
-              setManagerFilter(EMPTY_MANAGER_FILTER);
-            }}
-            onNavigationGuardChange={onNavigationGuardChange}
-          />
-        </PluginsScroll>
-      );
-    }
-    return (
-      <PluginsScroll>
-        <PluginManager
-          plugins={installed.data ?? []}
-          directoryStatus={installed.status}
-          filter={managerFilter}
-          onFilterChange={setManagerFilter}
-          onBack={() => setManaging(false)}
-          availableById={availableById}
-          packs={packInstallations.data ?? EMPTY_PACKS}
-          onImport={() => void handleImport()}
-          importing={importPlugin.isPending || selecting}
-          onConfigure={(plugin) =>
-            setConfigurationPlugin({
-              id: plugin.id,
-              displayName: plugin.displayName,
-            })
+        <PluginConfigurationEditor
+          requiresRestart={
+            installedById.get(configurationPlugin.id)?.kind === "skill"
           }
-          onResolveDependency={resolveImportDependency}
+          pluginId={configurationPlugin.id}
+          displayName={configurationPlugin.displayName}
+          onBack={() => {
+            setConfigurationPlugin(null);
+            setManagerFilter((filter) =>
+              filter.kind === "locate" ? EMPTY_MANAGER_FILTER : filter,
+            );
+          }}
+          onNavigationGuardChange={onNavigationGuardChange}
         />
-        {/* The report belongs to the manager step that started the import, so it is composed
-            beside the list and closes with it rather than outliving the surface it came from. */}
-        {importReport !== null && (
-          <WorkflowImportReportDialog
-            input={importReport}
-            onClose={dismissReport}
-            onResolve={resolveReportDependency}
-            onOpenInstalledPlugin={openReportPlugin}
-          />
-        )}
       </PluginsScroll>
     );
   }
 
-  return (
+  const marketplace = (
     <>
-      <header className="shrink-0 border-b border-border px-5 pt-5 pb-4 sm:px-8 sm:pt-8">
-        <div className="flex items-center gap-1.5">
-          <h2 className="text-lg font-semibold">
-            {t("settings.plugins.title")}
-          </h2>
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              aria-label={t("settings.plugins.manageActions")}
-              className="flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-accent data-popup-open:text-foreground"
-            >
-              <IconSettings className="size-4" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-44">
-              <DropdownMenuItem
-                onClick={() => {
-                  setManagerFilter(EMPTY_MANAGER_FILTER);
-                  setManaging(true);
-                }}
-              >
-                {t("settings.plugins.manageInstalled")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setManagingSources(true)}>
-                {t("settings.plugins.manageSources")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-
-        <div className="mt-3 space-y-3">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+      <header className="shrink-0 border-b border-border px-5 py-4 sm:px-[min(2rem,32px)]">
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
             <CatalogSearch
+              wide
               label={t("settings.plugins.search")}
               value={query}
               onChange={(value) => {
@@ -697,7 +712,7 @@ function PluginsPane({
             <Button
               variant="ghost"
               size="sm"
-              className="shrink-0 min-w-32"
+              className="h-auto min-h-8 max-w-full min-w-32 shrink-0 whitespace-normal"
               disabled={syncing}
               onClick={() =>
                 sync.mutate(undefined, {
@@ -767,7 +782,10 @@ function PluginsPane({
         </div>
       </header>
       <ScrollArea className="min-h-0 flex-1">
-        <div ref={contentRef} className="space-y-5 px-5 pt-2 pb-12 sm:px-8">
+        <div
+          ref={contentRef}
+          className="space-y-5 px-5 pt-2 pb-12 sm:px-[min(2rem,32px)]"
+        >
           {syncFailures.length > 0 && (
             <Alert>
               <IconAlertTriangle />
@@ -892,6 +910,74 @@ function PluginsPane({
         />
       )}
     </>
+  );
+
+  return (
+    <Tabs
+      value={section}
+      className="min-h-0 flex-1 gap-0"
+      onValueChange={(next) => {
+        if (next === "market" || next === "installed" || next === "sources")
+          setSection(next);
+      }}
+    >
+      <PluginTabs section={section} installedCount={installed.data?.length} />
+      <TabsContent
+        value="market"
+        hidden={section !== "market"}
+        className="flex min-h-0 flex-col hidden:hidden"
+      >
+        {section === "market" && marketplace}
+      </TabsContent>
+      <TabsContent
+        value="installed"
+        hidden={section !== "installed"}
+        className="flex min-h-0 flex-col hidden:hidden"
+      >
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="px-5 pt-2 pb-4 sm:px-[min(2rem,32px)]">
+            <PluginManager
+              plugins={installed.data ?? []}
+              directoryStatus={installed.status}
+              filter={managerFilter}
+              onFilterChange={setManagerFilter}
+              availableById={availableById}
+              packs={packInstallations.data ?? EMPTY_PACKS}
+              onImport={() => void handleImport()}
+              importing={importPlugin.isPending || selecting}
+              onConfigure={(plugin) =>
+                setConfigurationPlugin({
+                  id: plugin.id,
+                  displayName: plugin.displayName,
+                })
+              }
+              onResolveDependency={resolveImportDependency}
+            />
+            {/* The report belongs to the manager step that started the import, so it is composed
+            beside the list and closes with it rather than outliving the surface it came from. */}
+            {importReport !== null && (
+              <WorkflowImportReportDialog
+                input={importReport}
+                onClose={dismissReport}
+                onResolve={resolveReportDependency}
+                onOpenInstalledPlugin={openReportPlugin}
+              />
+            )}
+          </div>
+        </ScrollArea>
+      </TabsContent>
+      <TabsContent
+        value="sources"
+        hidden={section !== "sources"}
+        className="flex min-h-0 flex-col hidden:hidden"
+      >
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="px-5 py-4 sm:px-[min(2rem,32px)]">
+            <PluginSourcesManager />
+          </div>
+        </ScrollArea>
+      </TabsContent>
+    </Tabs>
   );
 }
 

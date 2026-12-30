@@ -1,6 +1,6 @@
 .composer-editor-shell .tiptap {
-  min-height: 3.5rem;
-  max-height: 200px;
+  min-height: min(3.5rem, var(--node-editor-limit, 200px));
+  max-height: var(--node-editor-limit, 200px);
   overflow-y: auto;
   overscroll-behavior: contain;
   outline: none;

@@ -61,6 +61,7 @@ export function buildMessageListRows(
   showRunning: boolean,
   sessionSetups: SessionSetupPresentation[] = [],
   branchDivider?: BranchDividerPlacement,
+  hideInitialUserMessage = false,
 ): MessageListRow[] {
   const rows: MessageListRow[] = [];
   if (branchDivider) {
@@ -96,7 +97,9 @@ export function buildMessageListRows(
         modelName: change.modelName,
       });
     }
-    rows.push({ type: "user", key: `${turn.id}:user`, turnIndex });
+    if (!hideInitialUserMessage || turnIndex > 0) {
+      rows.push({ type: "user", key: `${turn.id}:user`, turnIndex });
+    }
     for (const setup of sessionSetups.filter(
       (candidate) => candidate.turnIndex === turnIndex,
     )) {

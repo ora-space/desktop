@@ -21,9 +21,12 @@ import {
 import {
   WORKFLOW_NODE_KINDS,
   isWorkflowPromptInactivity,
+  workflowAgentChecklistIssue,
   workflowAgentCompletionIssues,
   workflowAgentConfigHasHandoffKey,
+  workflowAgentConfigVersionAtLeast,
   workflowAgentFailureBlockIssue,
+  isWorkflowAgentConfigVersionSupported,
   type DemoWorkflow,
 } from "@ora/workflow-mock";
 
@@ -141,18 +144,12 @@ function agentConfigImportIssue(
   const version = config.schemaVersion;
   if (
     version !== undefined &&
-    version !== 3 &&
-    version !== 4 &&
-    version !== 5 &&
-    version !== 6 &&
-    version !== 7 &&
-    version !== 8 &&
-    version !== 9
+    !isWorkflowAgentConfigVersionSupported(version)
   ) {
-    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 9`;
+    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 10`;
   }
   if (workflowAgentConfigHasHandoffKey(config)) {
-    if (version !== 6 && version !== 7 && version !== 8 && version !== 9) {
+    if (!workflowAgentConfigVersionAtLeast(version, 6)) {
       return "agentConfig.handoff requires agentConfig.schemaVersion 6";
     }
     if (typeof config.handoff !== "boolean") {
@@ -163,14 +160,13 @@ function agentConfigImportIssue(
   if (completionIssues.length > 0) {
     return completionIssues[0]!;
   }
+  const checklistIssue = workflowAgentChecklistIssue(config, scope);
+  if (checklistIssue !== null) {
+    return checklistIssue;
+  }
   if (
     config.completion != null &&
-    version !== 4 &&
-    version !== 5 &&
-    version !== 6 &&
-    version !== 7 &&
-    version !== 8 &&
-    version !== 9
+    !workflowAgentConfigVersionAtLeast(version, 4)
   ) {
     return "agentConfig.completion requires agentConfig.schemaVersion 4";
   }
@@ -183,12 +179,7 @@ function agentConfigImportIssue(
   if (
     (config.completionSignal != null ||
       config.autoAcceptAgentCompletion != null) &&
-    version !== 4 &&
-    version !== 5 &&
-    version !== 6 &&
-    version !== 7 &&
-    version !== 8 &&
-    version !== 9
+    !workflowAgentConfigVersionAtLeast(version, 4)
   ) {
     return "agentConfig completion fields require agentConfig.schemaVersion 4";
   }

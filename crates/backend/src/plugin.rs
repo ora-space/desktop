@@ -1,3 +1,4 @@
+mod defaults;
 mod hook_lifecycle;
 mod listing;
 mod logo_roots;
@@ -162,6 +163,9 @@ pub(crate) struct PluginApi {
     /// file, so two of them must never overlap. It guards no value of its own: holding it *is*
     /// the rebuild slot.
     rebuilding: Mutex<()>,
+    defaults: defaults::DefaultInstalls,
+    // Order durable source edits against the final background package rename.
+    source_commit: Mutex<()>,
     /// Secret-free wakeup that asks live Sessions to re-read Desired MCP.
     mcp_wakeup: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     /// Runs the lifecycle commands Hook packages declare, and holds this session's results.
@@ -296,6 +300,8 @@ impl PluginApi {
             ),
             pack_installations: SqlitePackInstallationRepository::new(pool),
             rebuilding: Mutex::new(()),
+            defaults: defaults::DefaultInstalls::default(),
+            source_commit: Mutex::new(()),
             mcp_wakeup: OnceLock::new(),
             hook_lifecycle,
             mcp_health,
@@ -382,6 +388,10 @@ impl PluginApi {
         &self,
         request: AddMarketplaceSourceRequest,
     ) -> Result<AddMarketplaceSourceResponse, BackendError> {
+        let _commit = self
+            .source_commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sources = self
             .marketplace_sources
             .add(
@@ -395,6 +405,7 @@ impl PluginApi {
                 self.clock.now_timestamp_millis(),
             )
             .map_err(map_marketplace_source_error)?;
+        self.defaults.invalidate();
         Ok(AddMarketplaceSourceResponse { sources })
     }
 
@@ -403,10 +414,15 @@ impl PluginApi {
         &self,
         request: DeleteMarketplaceSourceRequest,
     ) -> Result<DeleteMarketplaceSourceResponse, BackendError> {
+        let _commit = self
+            .source_commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sources = self
             .marketplace_sources
             .delete(&request.url)
             .map_err(map_marketplace_source_error)?;
+        self.defaults.invalidate();
         Ok(DeleteMarketplaceSourceResponse { sources })
     }
 
@@ -415,10 +431,15 @@ impl PluginApi {
         &self,
         request: UpdateMarketplaceSourceRequest,
     ) -> Result<UpdateMarketplaceSourceResponse, BackendError> {
+        let _commit = self
+            .source_commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sources = self
             .marketplace_sources
             .update(request, self.clock.now_timestamp_millis())
             .map_err(map_marketplace_source_error)?;
+        self.defaults.invalidate();
         Ok(UpdateMarketplaceSourceResponse { sources })
     }
 

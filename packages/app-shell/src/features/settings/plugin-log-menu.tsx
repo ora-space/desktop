@@ -11,7 +11,7 @@ import {
 import { IconDownload, IconFileText, IconLoader2 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
-import { usePluginLogDownload } from "../../state/hooks/use-plugin-log-download";
+import type { PluginLogDownloadController } from "../../state/hooks/use-plugin-log-download";
 import { usePluginLogLevel } from "../../state/hooks/use-plugin-log-level";
 
 const LOG_LEVELS: RuntimeLogLevel[] = [
@@ -31,15 +31,14 @@ const LOG_LEVELS: RuntimeLogLevel[] = [
  */
 export function PluginLogMenuItems({
   pluginId,
-  displayName,
+  download,
 }: {
   pluginId: string;
-  displayName: string;
+  download: PluginLogDownloadController | undefined;
 }) {
   const { t } = useTranslation();
   const showContractError = useContractErrorToast();
   const { state, isLoading, isSaving, setLevel } = usePluginLogLevel(pluginId);
-  const download = usePluginLogDownload(pluginId, displayName);
   const current = state?.level;
   const readOnlyPath = state?.readOnlyPath;
 

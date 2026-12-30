@@ -16,6 +16,7 @@ import {
 } from "@ora/ui";
 import {
   IconArchive,
+  IconChevronRight,
   IconMessageCircle,
   IconPencil,
   IconTrash,
@@ -35,7 +36,14 @@ interface SessionTreeRowProps {
   taskId: string | null;
   projectId: string;
   title: string;
-  depth: 0 | 1 | 2 | 3;
+  depth: number;
+  nested: boolean;
+  branches?: {
+    count: number;
+    open: boolean;
+    forced: boolean;
+    toggle: () => void;
+  };
   /** Worktree rows delete the session; every direct Workspace row deletes only the session. */
   deleteAs: "session" | "task";
   /** Optional short version/branch badge shown after the title. */
@@ -43,7 +51,7 @@ interface SessionTreeRowProps {
 }
 
 /**
- * One session leaf with hover archive stub, right-click actions, and inline rename.
+ * One session row with hover archive stub, right-click actions, and inline rename.
  *
  * Activity/unread/selection are read here so chat tokens never re-render the rest of
  * the tree. The trigger is a `div` (via `render`) so WebKit/Tauri deliver `contextmenu`.
@@ -57,6 +65,8 @@ export const SessionTreeRow = memo(function SessionTreeRow({
   depth,
   deleteAs,
   badge,
+  nested,
+  branches,
 }: SessionTreeRowProps) {
   const { t } = useTranslation();
   const [informationOpen, setInformationOpen] = useState(false);
@@ -157,6 +167,9 @@ export const SessionTreeRow = memo(function SessionTreeRow({
     />
   );
 
+  // Reserve the disclosure column even for leaves and while renaming.
+  const disclosureLeft = 8 + depth * 18;
+  const iconLeft = disclosureLeft + 18;
   return (
     <>
       {informationOpen && (
@@ -169,7 +182,7 @@ export const SessionTreeRow = memo(function SessionTreeRow({
         <ContextMenuTrigger
           render={
             <div
-              className={`group/tree flex h-9 items-center rounded-md transition-colors ${
+              className={`group/tree relative flex h-9 items-center rounded-md transition-colors ${
                 active
                   ? "bg-sidebar-accent text-sidebar-accent-foreground"
                   : "hover:bg-sidebar-accent/70"
@@ -178,10 +191,40 @@ export const SessionTreeRow = memo(function SessionTreeRow({
             />
           }
         >
+          {nested && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute h-9 w-1.5 border-l border-border after:absolute after:top-1/2 after:w-full after:border-t after:border-border"
+              style={{ left: disclosureLeft - 9, width: branches ? 6 : 22 }}
+            />
+          )}
+          {!renaming && branches && (
+            <button
+              type="button"
+              aria-expanded={branches.open}
+              aria-disabled={branches.forced || undefined}
+              aria-label={t(
+                branches.open
+                  ? "sidebar.collapseBranches"
+                  : "sidebar.expandBranches",
+                { title },
+              )}
+              onClick={() => {
+                if (!branches.forced) branches.toggle();
+              }}
+              style={{ marginLeft: disclosureLeft }}
+              className="flex h-7 w-[18px] shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <IconChevronRight
+                aria-hidden="true"
+                className={branches.open ? "size-3.5 rotate-90" : "size-3.5"}
+              />
+            </button>
+          )}
           {renaming ? (
             <div
               className="flex h-full min-w-0 flex-1 items-center gap-2"
-              style={{ paddingLeft: `${8 + depth * 18}px` }}
+              style={{ paddingLeft: iconLeft }}
             >
               <span className="flex size-[18px] shrink-0 items-center justify-center">
                 {icon}
@@ -200,17 +243,12 @@ export const SessionTreeRow = memo(function SessionTreeRow({
             </div>
           ) : (
             <TreeRowOverflowTooltip text={title}>
-              <div
-                role="button"
-                tabIndex={0}
+              <button
+                type="button"
+                data-sidebar-row-primary=""
                 onClick={handleSelect}
-                onKeyDown={(event) => {
-                  if (event.key !== "Enter" && event.key !== " ") return;
-                  event.preventDefault();
-                  handleSelect();
-                }}
                 className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                style={{ paddingLeft: `${8 + depth * 18}px` }}
+                style={{ paddingLeft: branches ? 0 : iconLeft }}
               >
                 <span className="flex size-[18px] shrink-0 items-center justify-center">
                   {icon}
@@ -222,12 +260,20 @@ export const SessionTreeRow = memo(function SessionTreeRow({
                   {title}
                 </span>
                 {badge && (
-                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  <span className="max-w-[35%] truncate rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                     {badge}
                   </span>
                 )}
-              </div>
+              </button>
             </TreeRowOverflowTooltip>
+          )}
+          {!renaming && branches && (
+            <span
+              className="mx-1 shrink-0 rounded bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground"
+              title={t("sidebar.branchGroup", { count: branches.count })}
+            >
+              {branches.count}
+            </span>
           )}
           {!renaming && (
             <div className="mr-1 flex items-center opacity-0 transition-opacity duration-100 group-hover/tree:opacity-100 group-focus-within/tree:opacity-100">

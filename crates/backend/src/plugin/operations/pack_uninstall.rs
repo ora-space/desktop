@@ -27,10 +27,26 @@ impl Plugins {
             removals.iter().map(|(id, _)| id.clone()).collect(),
         )
         .await?;
+        let mut intents = Vec::new();
+        for id in removals
+            .iter()
+            .map(|(id, _)| id)
+            .chain(&plan.already_missing)
+        {
+            if let Some(intent) = self.record_uninstall(id)? {
+                intents.push((id.clone(), intent));
+            }
+        }
         let outcome = self
             .host
             .execute_pack_uninstall(&request.pack_id, plan, removals)
             .await;
+        for (id, intent) in intents {
+            intent.finish(
+                outcome.removed_member_ids.contains(&id)
+                    || outcome.already_missing_member_ids.contains(&id),
+            );
+        }
         // A partial result has already committed some removals. Invalidate those exact identities.
         for member_id in outcome
             .removed_member_ids

@@ -64,6 +64,7 @@ import {
   type AlignmentGuide,
 } from "./alignment";
 import { WorkflowConnectionStateProvider } from "./connection-state";
+import { nearestCandidateOutput } from "./connection-target";
 import { WorkflowConnectionLine } from "./connection-line";
 import {
   WorkflowCanvasControls,
@@ -99,7 +100,9 @@ import {
   WORKFLOW_SELECTED_NODE_Z_INDEX,
 } from "./z-index";
 import {
+  candidateEndpointOf,
   connectionForCandidate,
+  isUnchangedReconnect,
   reconnectDraft,
   type ConnectionDraft,
 } from "./connection-gesture";
@@ -188,13 +191,18 @@ const projectedCanvasNodeCache = new Map<
   }
 >();
 
-/** Finds the workflow card under a pointer so the whole card remains a forgiving drop zone. */
+/** Finds a workflow card body under a pointer so the whole card remains a
+ * forgiving drop zone. Explicit ports belong to React Flow's own hit testing:
+ * falling back to their card would override a rejected same-type connection. */
 function workflowNodeAtClientPoint(
   clientX: number,
   clientY: number,
 ): string | null {
   const element = document.elementFromPoint(clientX, clientY);
-  if (!(element instanceof Element)) {
+  if (
+    !(element instanceof Element) ||
+    element.closest(".react-flow__handle") !== null
+  ) {
     return null;
   }
   return (
@@ -212,6 +220,30 @@ function connectionEndClientPoint(
     return touch === null ? null : { x: touch.clientX, y: touch.clientY };
   }
   return { x: event.clientX, y: event.clientY };
+}
+
+/** The whole-card drop target under a pointer, with the one output port it must
+ * commit as `sourceHandle` when the card provides the source end. A card that
+ * provides the source end but renders no output port is not a candidate: its
+ * edge would have no anchor and no visible branch. */
+interface ConnectionCandidate {
+  nodeId: string;
+  sourceHandleId: string | null;
+}
+
+function connectionCandidateAtPoint(
+  draft: ConnectionDraft,
+  point: XYPosition,
+): ConnectionCandidate | null {
+  const nodeId = workflowNodeAtClientPoint(point.x, point.y);
+  if (nodeId === null) {
+    return null;
+  }
+  if (candidateEndpointOf(draft) === "target") {
+    return { nodeId, sourceHandleId: null };
+  }
+  const output = nearestCandidateOutput(nodeId, point);
+  return output === null ? null : { nodeId, sourceHandleId: output.id };
 }
 
 /** Wraps the flow in a provider so catalog drop can convert screen coordinates. */
@@ -298,12 +330,23 @@ function WorkflowCanvasInner({
   }, []);
   const [connectionDraft, setConnectionDraft] =
     useState<ConnectionDraft | null>(null);
+  const connectionDraftRef = useRef<ConnectionDraft | null>(null);
+  const updateConnectionDraft = useCallback(
+    (draft: ConnectionDraft | null): void => {
+      connectionDraftRef.current = draft;
+      setConnectionDraft(draft);
+    },
+    [],
+  );
   const connectionCandidateFrameRef = useRef<number | null>(null);
   const connectionCandidatePointRef = useRef<XYPosition | null>(null);
   const connectionCandidateNodeIdRef = useRef<string | null>(null);
+  const connectionCandidateHandleIdRef = useRef<string | null>(null);
   const [connectionCandidateNodeId, setConnectionCandidateNodeId] = useState<
     string | null
   >(null);
+  const [connectionCandidateHandleId, setConnectionCandidateHandleId] =
+    useState<string | null>(null);
   const {
     deleteElements,
     fitView,
@@ -563,16 +606,16 @@ function WorkflowCanvasInner({
   );
 
   const connectionState = useMemo(() => {
+    const draft = connectionDraft;
     return {
       connectionCandidateEndpoint:
-        connectionCandidateNodeId === null
-          ? null
-          : connectionDraft?.kind === "new"
-            ? ("target" as const)
-            : (connectionDraft?.endpoint ?? null),
+        connectionCandidateNodeId !== null && draft !== null
+          ? candidateEndpointOf(draft)
+          : null,
       connectionCandidateNodeId,
+      connectionCandidateHandleId,
     };
-  }, [connectionCandidateNodeId, connectionDraft]);
+  }, [connectionCandidateNodeId, connectionCandidateHandleId, connectionDraft]);
 
   useEffect(
     () => () => {
@@ -654,14 +697,21 @@ function WorkflowCanvasInner({
     [onNodeDragStop],
   );
 
-  /** Updates candidate state only when the actual card changes. */
+  /** Updates candidate state only when the card or its chosen port changes. */
   const commitConnectionCandidate = useCallback(
-    (candidateNodeId: string | null): void => {
-      if (connectionCandidateNodeIdRef.current === candidateNodeId) {
+    (candidate: ConnectionCandidate | null): void => {
+      const candidateNodeId = candidate?.nodeId ?? null;
+      const candidateHandleId = candidate?.sourceHandleId ?? null;
+      if (
+        connectionCandidateNodeIdRef.current === candidateNodeId &&
+        connectionCandidateHandleIdRef.current === candidateHandleId
+      ) {
         return;
       }
       connectionCandidateNodeIdRef.current = candidateNodeId;
+      connectionCandidateHandleIdRef.current = candidateHandleId;
       setConnectionCandidateNodeId(candidateNodeId);
+      setConnectionCandidateHandleId(candidateHandleId);
     },
     [],
   );
@@ -673,28 +723,41 @@ function WorkflowCanvasInner({
       connectionCandidateFrameRef.current = null;
     }
     connectionCandidatePointRef.current = null;
-    setConnectionDraft(null);
+    updateConnectionDraft(null);
     reconnectingEdgeIdRef.current = null;
     commitConnectionCandidate(null);
-  }, [commitConnectionCandidate]);
+  }, [commitConnectionCandidate, updateConnectionDraft]);
 
-  /** Records a source drag so nearby cards can provide the original forgiving target. */
-  const startConnection = useCallback((params: OnConnectStartParams): void => {
-    // React Flow also emits the generic connection lifecycle while reconnecting.
-    // The reconnect draft must remain authoritative or a moved endpoint becomes
-    // an accidental new edge.
-    if (
-      reconnectingEdgeIdRef.current === null &&
-      params.nodeId !== null &&
-      params.handleType === "source"
-    ) {
-      setConnectionDraft({
-        kind: "new",
-        source: params.nodeId,
-        sourceHandle: params.handleId,
-      });
-    }
-  }, []);
+  /** Records either drag direction so nearby cards can provide a forgiving endpoint. */
+  const startConnection = useCallback(
+    (params: OnConnectStartParams): void => {
+      // React Flow also emits the generic connection lifecycle while reconnecting.
+      // The reconnect draft must remain authoritative or a moved endpoint becomes
+      // an accidental new edge.
+      if (reconnectingEdgeIdRef.current !== null || params.nodeId === null) {
+        return;
+      }
+      if (params.handleType !== "source" && params.handleType !== "target") {
+        return;
+      }
+      updateConnectionDraft(
+        params.handleType === "source"
+          ? {
+              kind: "new",
+              endpoint: "source",
+              source: params.nodeId,
+              sourceHandle: params.handleId,
+            }
+          : {
+              kind: "new",
+              endpoint: "target",
+              target: params.nodeId,
+              targetHandle: params.handleId,
+            },
+      );
+    },
+    [updateConnectionDraft],
+  );
 
   /** Reopens a collapsed inspector for a workflow card click; drag-collapse keeps
    * the node selected, so a same-node click is a no-op for React Flow selection. */
@@ -836,9 +899,9 @@ function WorkflowCanvasInner({
   const handleReconnectStart = useCallback(
     (_event: unknown, edge: Edge, handleType: HandleType): void => {
       reconnectingEdgeIdRef.current = edge.id;
-      setConnectionDraft(reconnectDraft(edge, handleType));
+      updateConnectionDraft(reconnectDraft(edge, handleType));
     },
-    [],
+    [updateConnectionDraft],
   );
 
   /** Forwards React Flow's generic connect-start lifecycle to the draft tracker. */
@@ -905,13 +968,19 @@ function WorkflowCanvasInner({
       if (draft === null || point === null) {
         return;
       }
-      const candidate = workflowNodeAtClientPoint(point.x, point.y);
-      const validCandidate =
+      const candidate = connectionCandidateAtPoint(draft, point);
+      commitConnectionCandidate(
         candidate !== null &&
-        isValidConnection(connectionForCandidate(draft, candidate))
+          isValidConnection(
+            connectionForCandidate(
+              draft,
+              candidate.nodeId,
+              candidate.sourceHandleId,
+            ),
+          )
           ? candidate
-          : null;
-      commitConnectionCandidate(validCandidate);
+          : null,
+      );
     });
   }
 
@@ -929,9 +998,13 @@ function WorkflowCanvasInner({
       }
       const point = connectionEndClientPoint(event);
       if (connectionState.isValid !== true && point !== null) {
-        const candidate = workflowNodeAtClientPoint(point.x, point.y);
+        const candidate = connectionCandidateAtPoint(draft, point);
         if (candidate !== null) {
-          const connection = connectionForCandidate(draft, candidate);
+          const connection = connectionForCandidate(
+            draft,
+            candidate.nodeId,
+            candidate.sourceHandleId,
+          );
           if (isValidConnection(connection)) {
             onConnect(connection);
           }
@@ -950,24 +1023,31 @@ function WorkflowCanvasInner({
       _handleType: HandleType,
       connectionState: FinalConnectionState,
     ): void => {
-      const draft = connectionDraft;
+      // React Flow captures this callback on mousedown, before the reconnect
+      // draft reaches React state. Read the ref so a whole-card release sees it.
+      const draft = connectionDraftRef.current;
       const point = connectionEndClientPoint(event);
-      if (
-        connectionState.isValid !== true &&
-        draft?.kind === "reconnect" &&
-        point !== null
-      ) {
-        const candidate = workflowNodeAtClientPoint(point.x, point.y);
+      if (connectionState.isValid !== true && draft?.kind === "reconnect") {
+        const candidate =
+          point === null ? null : connectionCandidateAtPoint(draft, point);
         if (candidate !== null) {
-          const connection = connectionForCandidate(draft, candidate);
-          if (isValidConnection(connection)) {
+          const connection = connectionForCandidate(
+            draft,
+            candidate.nodeId,
+            candidate.sourceHandleId,
+          );
+          // Released back on its own card: same edge, nothing to commit.
+          if (
+            !isUnchangedReconnect(edge, connection) &&
+            isValidConnection(connection)
+          ) {
             onReconnect(edge, connection);
           }
         }
       }
       finishConnectionGesture();
     },
-    [connectionDraft, isValidConnection, onReconnect, finishConnectionGesture],
+    [isValidConnection, onReconnect, finishConnectionGesture],
   );
 
   /** Adds a clicked catalog item to the center of the currently visible canvas. */

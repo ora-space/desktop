@@ -338,6 +338,53 @@ describe("SettingsDialog developer options", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("keeps the settings draft open when minimizing a frameless window", async () => {
+    const state = createFixtureState();
+    addIncompleteWeatherPlugin(state);
+    const user = userEvent.setup();
+    const minimize = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    renderDialog(createTestClient(createFixtureHandlers(state)), {
+      ...createStubPlatform(),
+      windowControls: {
+        kind: "overlay",
+        os: "windows",
+        minimize,
+        close,
+        isMaximized: async () => false,
+        subscribeMaximized: () => () => {},
+        toggleMaximize: async () => {},
+      },
+    });
+
+    await editWeatherConfiguration(user);
+    const dialog = screen.getByRole("dialog");
+    const drag = dialog.querySelector("[data-tauri-drag-region]");
+    expect(drag).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Minimize" });
+    expect(drag).not.toContainElement(button);
+    await user.click(button);
+    expect(minimize).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Endpoint")).toHaveValue("https://api");
+    expect(
+      screen.getByRole("button", { name: "Close window" }),
+    ).toHaveAttribute("title", "Close window");
+    const dismiss = screen.getByRole("button", { name: "Close settings" });
+    expect(dismiss).toHaveAttribute("title", "Close settings");
+    await user.click(dismiss);
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("omits the custom caption on hosts with native controls", async () => {
+    renderDialog(createTestClient(createFixtureHandlers(createFixtureState())));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.querySelector("[data-tauri-drag-region]")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Window controls" })).toBeNull();
+  });
+
   it("protects unsaved plugin configuration when switching settings categories", async () => {
     const state = createFixtureState();
     addIncompleteWeatherPlugin(state);
@@ -456,7 +503,7 @@ describe("SettingsDialog developer options", () => {
     });
 
     expect(
-      await screen.findByRole("heading", { name: "Plugins" }),
+      await screen.findByRole("tablist", { name: "Plugins" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "Appearance" }),
@@ -560,14 +607,7 @@ async function editWeatherConfiguration(
   user: ReturnType<typeof userEvent.setup>,
 ): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Plugins" }));
-  await user.click(
-    await screen.findByRole("button", {
-      name: /Plugin management actions/,
-    }),
-  );
-  await user.click(
-    await screen.findByRole("menuitem", { name: /Manage plugins/ }),
-  );
+  await user.click(await screen.findByRole("tab", { name: "Installed" }));
   await user.click(await screen.findByRole("button", { name: "Configure" }));
   await user.type(await screen.findByLabelText("Endpoint"), "https://api");
 }

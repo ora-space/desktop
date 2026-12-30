@@ -27,6 +27,7 @@ import type {
   WorkflowNodeCompletion,
   WorkflowNodeCompletionBlocker,
   WorkflowNodeCompletionBlockerKind,
+  WorkflowNodeDeliverableChecklist,
   WorkflowNodeStopCause,
   GraphWorkflowNodeState,
 } from "@ora/workflow-runtime";
@@ -34,7 +35,10 @@ import type { WorkflowNodeIncompleteParams } from "@ora/contracts";
 import { useChatStore } from "../../chat-store-context";
 import { useContractsClient } from "../../contracts-client-context";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
-import { useCompleteWorkflowNode } from "../../state/data/workflow-runs";
+import {
+  useCompleteWorkflowNode,
+  useConfirmWorkflowNodeChecklist,
+} from "../../state/data/workflow-runs";
 import { useAgents } from "../../state/hooks/use-agents";
 import { RunChatWorkspace } from "./run-chat-workspace";
 import { ChatView } from "../chat/chat-view";
@@ -50,6 +54,7 @@ import {
   type StepBarNote,
   type StepBarNoteGroup,
 } from "./run-node-step-bar";
+import { RunNodeDeliverableChecklist } from "./run-node-deliverable-checklist";
 
 const RUNNING_SESSION_RELOAD_DELAY_MS = 250;
 const STREAM_OVERFLOW_MAX_AUTO_RETRIES = 2;
@@ -80,6 +85,10 @@ interface RunNodeSessionInteraction {
   nextNodeTitles?: string[];
   /** Downstream graph references this node's handoff while it is not yet submitted. */
   handoffPending?: boolean;
+  /** The frozen node opts into the runtime deliverable checklist (`completion.checklist: true`). */
+  checklistEnabled?: boolean;
+  /** Projected runtime checklist; absent means the payload carries no checklist key. */
+  checklist?: WorkflowNodeDeliverableChecklist;
 }
 
 interface RunNodeSessionChatProps {
@@ -125,6 +134,7 @@ export function RunNodeSessionChat({
     (state) => state.conversations[sessionId],
   );
   const complete = useCompleteWorkflowNode();
+  const confirmChecklist = useConfirmWorkflowNodeChecklist();
   const showContractError = useContractErrorToast();
   const interactive = interaction !== undefined;
   /** Force completion stays behind an explicit confirmation because it can advance half a turn. */
@@ -140,6 +150,14 @@ export function RunNodeSessionChat({
     blockers: WorkflowNodeCompletionBlocker[];
   }>({ identity: "", blockers: [] });
   const completion = interaction?.completion ?? UNKNOWN_COMPLETION;
+  // The frozen node's checklist opt-in decides whether any checklist branch or block applies;
+  // legacy nodes never read the new payload key and keep their existing card behavior.
+  const checklistEnabled = interaction?.checklistEnabled === true;
+  const checklist = interaction?.checklist;
+  const checklistStatus = checklistEnabled
+    ? (checklist?.status ?? "missing")
+    : undefined;
+  const checklistCurrent = checklist?.current;
   // A node parked before completion snapshots existed has no preview to gate on. It keeps the
   // ordinary completion entry: the backend materializes the snapshot from the session history and
   // applies the same blockers gate, returning `workflow_node_incomplete` when the turn is not
@@ -172,11 +190,14 @@ export function RunNodeSessionChat({
     ? completion.parkKind
     : undefined;
   // A user stop stays "awaiting input": the user chose to stop, so it is not a system failure.
+  // The backend parks an accepted-but-unconfirmed agent signal as `awaiting_user` too; that turn
+  // ended normally, so it must not read as the user's stop.
   const completionUserStopped =
     hasCompletionSnapshot &&
     !completionProvisional &&
     !completionNeedsConfirmation &&
     !completionAwaitingAgentSignal &&
+    !completionAgentConfirmation &&
     completionParkKind === "awaiting_user";
   // Timeout, truncation, refusal, unknown end, session crash, or an output-contract failure.
   const completionAbnormal =
@@ -191,11 +212,23 @@ export function RunNodeSessionChat({
     !completionProvisional &&
     !completionNeedsConfirmation &&
     completionParkKind === undefined;
-  // A new turn or another node makes the previous rejection stale; keep it while the same turn
-  // is polled again so a ready snapshot still explains why the last click was refused.
-  const completionTurnIdentity = `${interaction?.nodeRunId ?? ""}:${completion.turnKey?.userSeq ?? ""}:${completion.turnKey?.endedSeq ?? ""}`;
+  // A new turn, another node, a new checklist revision or a different checklist confirmation
+  // state makes the previous rejection stale; keep it while the same turn, revision and
+  // confirmation state is polled again so the card still explains why the last click was
+  // refused. Fixing files in the workspace does not change this identity.
+  const checklistIdentity = checklistEnabled
+    ? `:${checklistCurrent?.revision ?? ""}:${checklistCurrent?.digest ?? ""}:${checklistStatus ?? ""}`
+    : "";
+  const completionTurnIdentity = `${interaction?.nodeRunId ?? ""}:${completion.turnKey?.userSeq ?? ""}:${completion.turnKey?.endedSeq ?? ""}${checklistIdentity}`;
   const rejectionBlockers =
     rejection.identity === completionTurnIdentity ? rejection.blockers : [];
+  const checklistRejectionBlockers = checklistEnabled
+    ? rejectionBlockers.filter(
+        (blocker) =>
+          blocker.kind === "checklist_item_missing" ||
+          blocker.kind === "checklist_item_unchanged",
+      )
+    : [];
   const taskVerdictBlocker = [
     ...completion.blockers,
     ...rejectionBlockers,
@@ -412,23 +445,70 @@ export function RunNodeSessionChat({
       .catch(() => {});
   };
 
+  /**
+   * Scoped instruction for a checklist-enabled step whose turn ended normally.
+   *
+   * Neither the user-stop nor the "did not end normally" copy describes it: only the checklist
+   * gate (no declaration, a corrupt one, or a refused live check) keeps the step open, whatever
+   * ended the previous turn. The rejected case names the refusal so the agent can fix those paths.
+   */
+  const checklistContinuePrompt = (): string | undefined => {
+    if (!checklistEnabled || completionAbnormal) {
+      return undefined;
+    }
+    if (checklistStatus === "missing" || checklistStatus === "invalid") {
+      return t("workflowRun.stepCard.continueChecklistMissingPrompt");
+    }
+    if (
+      checklistStatus === "confirmed" &&
+      checklistRejectionBlockers.length > 0
+    ) {
+      return t("workflowRun.stepCard.continueChecklistRejectedPrompt", {
+        reason: otherRejectionBlockers
+          .map((blocker) =>
+            t(completionBlockerReasonKey(blocker.kind), {
+              path:
+                typeof blocker.params?.path === "string"
+                  ? blocker.params.path
+                  : "",
+            }),
+          )
+          .join(t("workflowRun.stepCard.reasonSeparator")),
+      });
+    }
+    return undefined;
+  };
+
   /** Sends one human turn with a scoped instruction; the backend adds the step boundary. */
   const handleContinue = async (ready: boolean) => {
-    const prompt = ready
-      ? t("workflowRun.stepCard.continueReadyPrompt")
-      : completionNeedsConfirmation
-        ? t("workflowRun.stepCard.continueUnconfirmedPrompt")
-        : completionUserStopped
-          ? t("workflowRun.stepCard.continueUserStoppedPrompt")
-          : completionAbnormal
-            ? t("workflowRun.stepCard.continueAbnormalPrompt", {
-                reason: completionParkReasonTexts(completion, t).join(
-                  t("workflowRun.stepCard.reasonSeparator"),
-                ),
-              })
-            : t("workflowRun.stepCard.continuePrompt", {
-                reason: completionBlockerReasonText(completion, t),
-              });
+    const checklistPrompt = checklistContinuePrompt();
+    let prompt: string;
+    if (ready) {
+      prompt = t("workflowRun.stepCard.continueReadyPrompt");
+    } else if (completionNeedsConfirmation) {
+      prompt = t("workflowRun.stepCard.continueUnconfirmedPrompt");
+    } else if (checklistPrompt !== undefined) {
+      prompt = checklistPrompt;
+    } else if (completionUserStopped) {
+      prompt = t("workflowRun.stepCard.continueUserStoppedPrompt");
+    } else if (completionAbnormal) {
+      prompt = t("workflowRun.stepCard.continueAbnormalPrompt", {
+        reason: completionParkReasonTexts(completion, t).join(
+          t("workflowRun.stepCard.reasonSeparator"),
+        ),
+      });
+    } else if (completionAgentConfirmation) {
+      // The agent reported completion and waits for the user's confirmation. The turn ended
+      // normally, so neither the stop nor the abnormal copy describes it; the generic blocker
+      // text would leak the untranslated `blocker.agent_confirmation_pending` key.
+      prompt = t("workflowRun.stepCard.continueAgentReportedPrompt");
+    } else if (completionAwaitingAgentSignal) {
+      prompt = t("workflowRun.stepCard.continueAwaitingSignalPrompt");
+    } else {
+      prompt = t("workflowRun.stepCard.continuePrompt", {
+        reason: completionBlockerReasonText(completion, t),
+      });
+    }
     await handleSend(prompt);
   };
 
@@ -460,7 +540,9 @@ export function RunNodeSessionChat({
           onNodeCompleted?.(interaction.nodeId);
         },
         // A rejected completion is a user-visible outcome, not a refresh: a stale turn or a
-        // changed output must say so instead of silently leaving the card unchanged.
+        // changed output must say so instead of silently leaving the card unchanged. Any other
+        // result of this request replaces the previous refusal (ADR D9.2): the card must not keep
+        // explaining a rejection that a later completion request has already superseded.
         onError: (error) => {
           if (
             error instanceof RemoteContractError &&
@@ -477,6 +559,8 @@ export function RunNodeSessionChat({
                     : { path: blocker.params.path },
               })),
             });
+          } else {
+            setRejection({ identity: completionTurnIdentity, blockers: [] });
           }
           showContractError(error);
         },
@@ -522,6 +606,8 @@ export function RunNodeSessionChat({
                     : { path: blocker.params.path },
               })),
             });
+          } else {
+            setRejection({ identity: completionTurnIdentity, blockers: [] });
           }
           showContractError(error);
         },
@@ -535,6 +621,84 @@ export function RunNodeSessionChat({
     openingTurnUnconfirmed,
     completionTurnIdentity,
   ]);
+
+  /**
+   * Confirms the current checklist revision the user is looking at.
+   *
+   * The request binds the displayed `revision` and `digest`; the backend rejects a stale pair with
+   * `workflow_node_checklist_changed`. A successful confirmation changes the checklist identity,
+   * which drops any old completion rejection, and clears it explicitly as well.
+   */
+  const handleConfirmChecklist = () => {
+    if (interaction === undefined || checklistCurrent === undefined) {
+      return;
+    }
+    confirmChecklist.mutate(
+      {
+        runId: interaction.runId,
+        nodeId: interaction.nodeId,
+        nodeRunId: interaction.nodeRunId,
+        revision: checklistCurrent.revision,
+        digest: checklistCurrent.digest,
+      },
+      {
+        onSuccess: () => {
+          setRejection({ identity: completionTurnIdentity, blockers: [] });
+        },
+        onError: (error) => {
+          showContractError(error);
+        },
+      },
+    );
+  };
+
+  /**
+   * Retries the ordinary completion after a confirmed checklist refused it on item blockers.
+   *
+   * It repeats the same normal gates the card would send (opening-turn confirmation and accepted
+   * agent signal) without `force`, so fixing the workspace and clicking again can complete.
+   */
+  const handleRetryConfirmedCompletion = () => {
+    const signalId = interaction?.completion?.agentSignal?.signalId;
+    if (completionAgentConfirmation && signalId !== undefined) {
+      handleCompleteAgent();
+      return;
+    }
+    const confirmInitial =
+      openingTurnUnconfirmed ||
+      completionNeedsConfirmation ||
+      (completionProvisional && completion.turnOrigin === "workflow");
+    handleComplete(false, confirmInitial);
+  };
+
+  /** Every step action waits while the agent is responding or a completion is in flight. */
+  const actionDisabled = isResponding || complete.isPending;
+  // The checklist branch handles `missing`/`invalid`/`unconfirmed` with its own primary action
+  // everywhere except abnormal stops and task verdicts, whose primary must stay continue/force.
+  const checklistPrimaryBranch =
+    checklistEnabled &&
+    checklistStatus !== undefined &&
+    checklistStatus !== "confirmed" &&
+    taskVerdictBlocker === undefined &&
+    !completionAbnormal;
+  const checklistInlineConfirm =
+    checklistEnabled &&
+    checklistStatus === "unconfirmed" &&
+    checklistCurrent !== undefined &&
+    !checklistPrimaryBranch;
+  const checklistBlock = checklistEnabled ? (
+    <RunNodeDeliverableChecklist
+      checklist={checklist}
+      onConfirm={handleConfirmChecklist}
+      confirmBusy={confirmChecklist.isPending}
+      confirmDisabled={
+        actionDisabled ||
+        confirmChecklist.isPending ||
+        checklistCurrent === undefined
+      }
+      showConfirm={checklistInlineConfirm}
+    />
+  ) : undefined;
 
   /**
    * The parked step's pending decision, rendered as a slim bar docked inside the composer shell.
@@ -562,7 +726,6 @@ export function RunNodeSessionChat({
             next: nextNodeLabel,
           })
         : t("workflowRun.stepCard.confirmInitialLastAction");
-    const actionDisabled = isResponding || complete.isPending;
     // A provisional workflow-origin snapshot still asks for the explicit confirmation; a
     // provisional human turn keeps the ordinary completion it has always offered.
     const provisionalNeedsConfirmation =
@@ -666,6 +829,7 @@ export function RunNodeSessionChat({
         <RunNodeStepBar
           tone="danger"
           summary={t(completionBlockerReasonKey(taskVerdictBlocker.kind))}
+          details={checklistBlock}
           noteGroups={noteGroups(
             verdictNotes.length > 0 ? { notes: verdictNotes } : undefined,
             rejectionGroup,
@@ -675,11 +839,77 @@ export function RunNodeSessionChat({
         />
       );
     }
+    if (checklistPrimaryBranch) {
+      if (checklistStatus === "unconfirmed") {
+        return (
+          <RunNodeStepBar
+            tone="waiting"
+            summary={t("workflowRun.stepBar.checklistUnconfirmed")}
+            details={checklistBlock}
+            noteGroups={noteGroups(rejectionGroup)}
+            secondary={[forceAction]}
+            primary={{
+              testId: "confirm-deliverable-checklist",
+              label: t("workflowRun.stepCard.confirmChecklistAction"),
+              icon: checkIcon,
+              busy: confirmChecklist.isPending,
+              disabled:
+                actionDisabled ||
+                confirmChecklist.isPending ||
+                checklistCurrent === undefined,
+              onClick: handleConfirmChecklist,
+            }}
+          />
+        );
+      }
+      return (
+        <RunNodeStepBar
+          tone={checklistStatus === "invalid" ? "danger" : "waiting"}
+          summary={t(
+            checklistStatus === "invalid"
+              ? "workflowRun.stepBar.checklistInvalid"
+              : "workflowRun.stepBar.checklistMissing",
+          )}
+          details={checklistBlock}
+          noteGroups={noteGroups(rejectionGroup)}
+          secondary={[forceAction]}
+          primary={continueAction()}
+        />
+      );
+    }
+    // A confirmed checklist whose completion was refused by item blockers keeps a retry of the
+    // ordinary completion beside continue and the documented force exit.
+    if (
+      checklistEnabled &&
+      checklistStatus === "confirmed" &&
+      checklistRejectionBlockers.length > 0 &&
+      !completionAbnormal
+    ) {
+      const retryCompleteAction: StepBarAction = {
+        testId: "retry-complete-node",
+        label: t("workflowRun.stepCard.retryCompleteAction"),
+        icon: checkIcon,
+        busy: complete.isPending,
+        disabled: actionDisabled,
+        onClick: handleRetryConfirmedCompletion,
+      };
+      return (
+        <RunNodeStepBar
+          tone="danger"
+          summary={t("workflowRun.stepBar.checklistRejected")}
+          details={checklistBlock}
+          noteGroups={noteGroups(rejectionGroup)}
+          secondary={[retryCompleteAction, forceAction]}
+          primary={continueAction()}
+        />
+      );
+    }
     if (completionReady) {
       return (
         <RunNodeStepBar
           tone="ready"
           summary={t("workflowRun.stepBar.ready")}
+          details={checklistBlock}
           noteGroups={noteGroups(rejectionGroup)}
           secondary={[
             {
@@ -702,6 +932,7 @@ export function RunNodeSessionChat({
         <RunNodeStepBar
           tone="waiting"
           summary={t("workflowRun.stepBar.unconfirmed")}
+          details={checklistBlock}
           noteGroups={noteGroups(rejectionGroup)}
           secondary={[continueAction()]}
           primary={confirmInitialAction()}
@@ -713,6 +944,7 @@ export function RunNodeSessionChat({
         <RunNodeStepBar
           tone="waiting"
           summary={t("workflowRun.stepBar.agentConfirmation")}
+          details={checklistBlock}
           noteGroups={noteGroups(rejectionGroup)}
           secondary={[continueAction()]}
           primary={{
@@ -731,6 +963,7 @@ export function RunNodeSessionChat({
         <RunNodeStepBar
           tone="waiting"
           summary={t("workflowRun.stepBar.awaitingAgentSignal")}
+          details={checklistBlock}
           noteGroups={noteGroups(rejectionGroup)}
           secondary={[forceAction]}
           primary={continueAction()}
@@ -742,6 +975,7 @@ export function RunNodeSessionChat({
         <RunNodeStepBar
           tone="waiting"
           summary={t("workflowRun.stepBar.provisional")}
+          details={checklistBlock}
           noteGroups={noteGroups(rejectionGroup)}
           secondary={[continueAction(), forceAction]}
           primary={
@@ -768,6 +1002,7 @@ export function RunNodeSessionChat({
                 : t("workflowRun.stepBar.abnormal")
               : t("workflowRun.stepBar.userStopped")
           }
+          details={checklistBlock}
           noteGroups={noteGroups(rejectionGroup)}
           secondary={[forceAction]}
           primary={continueAction(
@@ -785,6 +1020,7 @@ export function RunNodeSessionChat({
         <RunNodeStepBar
           tone="paused"
           summary={t("workflowRun.stepBar.blocked")}
+          details={checklistBlock}
           noteGroups={noteGroups(
             {
               notes: [
@@ -802,6 +1038,7 @@ export function RunNodeSessionChat({
       <RunNodeStepBar
         tone="paused"
         summary={t("workflowRun.stepBar.legacy")}
+        details={checklistBlock}
         noteGroups={noteGroups(rejectionGroup)}
         secondary={[continueAction(), forceAction]}
         primary={{
@@ -816,6 +1053,47 @@ export function RunNodeSessionChat({
     );
   })();
 
+  // Force overrides the checklist gate as a whole. Name every checklist reason the audit will
+  // record so the confirmation dialog can state the consequence instead of a generic override.
+  const checklistForceReasons: string[] = [];
+  if (checklistEnabled) {
+    const seen = new Set<string>();
+    const addReason = (kind: WorkflowNodeCompletionBlockerKind, path = "") => {
+      const key = `${kind}:${path}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      checklistForceReasons.push(t(completionBlockerReasonKey(kind), { path }));
+    };
+    if (checklistStatus === "missing" || checklistStatus === "invalid") {
+      addReason("checklist_missing");
+    }
+    if (checklistStatus === "unconfirmed") {
+      addReason("checklist_confirmation_pending");
+    }
+    for (const blocker of checklistRejectionBlockers) {
+      addReason(
+        blocker.kind,
+        typeof blocker.params?.path === "string" ? blocker.params.path : "",
+      );
+    }
+  }
+  const showConfirmedChecklistForceConsequence =
+    checklistEnabled &&
+    checklistStatus === "confirmed" &&
+    checklistRejectionBlockers.length === 0;
+  // Each reason is a complete sentence. Strip only interior terminal punctuation when joining so
+  // the separator does not produce "。；", while preserving the established single-reason copy.
+  const checklistForceReasonText =
+    checklistForceReasons.length > 1
+      ? checklistForceReasons
+          .map((reason, index) =>
+            index < checklistForceReasons.length - 1
+              ? reason.replace(/[。.]+$/u, "")
+              : reason,
+          )
+          .join(t("workflowRun.stepCard.reasonSeparator"))
+      : (checklistForceReasons[0] ?? "");
+
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden rounded-xl border border-border/70 bg-background">
       <ChatView
@@ -826,6 +1104,14 @@ export function RunNodeSessionChat({
         }
         sessionId={sessionId}
         turns={turns}
+        // A damaged replay may start with a human follow-up. Older recordings
+        // lack host IDs, so retain the opening-turn fallback for those histories.
+        hideInitialUserMessage={
+          !turns[0]?.sentLocally &&
+          !turns[0]?.userMessage.protocolMessageId?.startsWith(
+            "ora:workflow-follow-up:",
+          )
+        }
         modelChanges={conversation?.modelChanges}
         userName={t("account.unknownIdentity")}
         isResponding={isResponding}
@@ -884,13 +1170,35 @@ export function RunNodeSessionChat({
                     )
                   : openingTurnUnconfirmed
                     ? t("workflowRun.stepCard.forceDescriptionUnconfirmed")
-                    : completionUserStopped
-                      ? t("workflowRun.stepCard.forceDescriptionUserStopped")
-                      : t("workflowRun.stepCard.forceDescription")}
+                    : completionAgentConfirmation
+                      ? t("workflowRun.stepCard.forceDescriptionAgentReported")
+                      : completionUserStopped
+                        ? t("workflowRun.stepCard.forceDescriptionUserStopped")
+                        : t("workflowRun.stepCard.forceDescription")}
                 {verdictForceLosesStructuredOutput && (
                   <span className="mt-2 block">
                     {t(
                       "workflowRun.stepCard.verdictForceStructuredOutputMissing",
+                    )}
+                  </span>
+                )}
+                {checklistForceReasons.length > 0 && (
+                  <span
+                    data-testid="force-checklist-consequence"
+                    className="mt-2 block"
+                  >
+                    {t("workflowRun.stepCard.forceDescriptionChecklist", {
+                      reasons: checklistForceReasonText,
+                    })}
+                  </span>
+                )}
+                {showConfirmedChecklistForceConsequence && (
+                  <span
+                    data-testid="force-confirmed-checklist-consequence"
+                    className="mt-2 block"
+                  >
+                    {t(
+                      "workflowRun.stepCard.forceDescriptionChecklistConfirmed",
                     )}
                   </span>
                 )}

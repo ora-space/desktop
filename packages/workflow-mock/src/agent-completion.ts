@@ -162,11 +162,25 @@ export function workflowAgentCompletionIssues(value: unknown): string[] {
   if (!isRecord(value)) {
     return ["completion must be an object"];
   }
-  const extraKeys = Object.keys(value).filter((key) => key !== "files");
+  const extraKeys = Object.keys(value).filter(
+    (key) => key !== "files" && key !== "checklist",
+  );
   if (extraKeys.length > 0) {
     return [
-      `completion does not support ${extraKeys.map((key) => `'${key}'`).join(", ")}; only files is defined`,
+      `completion does not support ${extraKeys.map((key) => `'${key}'`).join(", ")}; only files and checklist are defined`,
     ];
+  }
+  // Only an explicit `true` enables the runtime checklist; false, null and non-booleans are
+  // rejected instead of normalized so a misspelled opt-in cannot silently disable the gate.
+  if (value.checklist !== undefined && value.checklist !== true) {
+    return ["completion.checklist must be true"];
+  }
+  const hasChecklist = value.checklist === true;
+  if (value.files === undefined) {
+    // `files` may be omitted when the checklist is enabled, but a declaration needs one source.
+    return hasChecklist
+      ? []
+      : ["completion must declare files or checklist: true"];
   }
   if (!Array.isArray(value.files)) {
     return ["completion.files must be an array"];
@@ -221,6 +235,48 @@ export function isWorkflowAgentCompletion(
     isRecord(value) &&
     workflowAgentCompletionIssues(value).length === 0
   );
+}
+
+/** Scope of an Agent node for the runtime checklist applicability rules. */
+export type WorkflowAgentChecklistScope = "root" | "iteration" | "loop";
+
+/** Returns whether a completion declaration opts into the runtime deliverable checklist. */
+export function workflowAgentCompletionHasChecklist(value: unknown): boolean {
+  return isRecord(value) && value.checklist === true;
+}
+
+/**
+ * Validates the runtime checklist opt-in against the version and scope rules of the decision.
+ *
+ * The checklist is v1-only for a root flat interactive Agent with an explicit agent completion
+ * signal. Container members may still write schemaVersion 10 without the checklist key; only the
+ * opt-in itself is refused there. Without an opt-in this check never reports an issue.
+ */
+export function workflowAgentChecklistIssue(
+  config: {
+    schemaVersion?: unknown;
+    interactive?: unknown;
+    completionSignal?: unknown;
+    completion?: unknown;
+  },
+  scope: WorkflowAgentChecklistScope = "root",
+): string | null {
+  if (!workflowAgentCompletionHasChecklist(config.completion)) {
+    return null;
+  }
+  if (config.schemaVersion !== 10) {
+    return "agentConfig.completion.checklist requires agentConfig.schemaVersion 10";
+  }
+  if (scope !== "root") {
+    return "agentConfig.completion.checklist is not supported inside Loop or Iteration containers";
+  }
+  if (config.interactive !== true) {
+    return "agentConfig.completion.checklist requires an interactive Agent node";
+  }
+  if (config.completionSignal !== "agent") {
+    return "agentConfig.completion.checklist requires completionSignal agent";
+  }
+  return null;
 }
 
 /**

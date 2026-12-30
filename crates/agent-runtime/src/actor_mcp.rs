@@ -17,7 +17,7 @@ use crate::host::SessionSetup;
 use crate::host::SkillCatalogSource;
 use crate::session_setup::{
     AgentSessionMcpCapabilities, BarrierGuard, BarrierReason, LiveMcpEvent, LiveMcpPromptAdmission,
-    SessionMcpSnapshot,
+    LiveMcpState, SessionMcpSnapshot,
 };
 use agent_client_protocol_schema::v1::AGENT_METHOD_NAMES;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
@@ -130,10 +130,21 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
 
     /// Prompt admission: refresh first when Active is missing, stale, in-flight, or blocked.
     pub(crate) async fn ensure_current_mcp(&mut self) -> Result<(), RuntimeError> {
-        let desired = self.session_mcp.desired_mcp_revision()?;
-        match self.live_mcp.prompt_admission(&desired) {
-            LiveMcpPromptAdmission::Admit => Ok(()),
-            LiveMcpPromptAdmission::RefreshFirst { .. } => self.refresh_mcp().await,
+        loop {
+            // A new snapshot can be visible before its notification reaches this actor.
+            // Re-read after every successful refresh, not just after the initial restore.
+            let desired = self.session_mcp.desired_mcp_revision()?;
+            if matches!(
+                self.live_mcp.prompt_admission(&desired),
+                LiveMcpPromptAdmission::Admit
+            ) {
+                return Ok(());
+            }
+            self.refresh_mcp().await?;
+            // Node checks freshness atomically at commit and owns replacement retries.
+            if self.session_mcp.preserve_provider_identity() {
+                return Ok(());
+            }
         }
     }
 
@@ -224,7 +235,17 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     let (state, more) = self
                         .live_mcp
                         .on_event(LiveMcpEvent::RefreshSucceeded(revision));
-                    self.live_mcp = state;
+                    // A notification during the load may already be obsolete. Desktop
+                    // resolves the latest snapshot on the next pass. Compare it with
+                    // what actually loaded instead of carrying the old target forward.
+                    self.live_mcp = match state {
+                        LiveMcpState::RefreshPending { active, .. }
+                            if !self.session_mcp.preserve_provider_identity() =>
+                        {
+                            LiveMcpState::Active(active)
+                        }
+                        state => state,
+                    };
                     if !more {
                         return Ok(());
                     }

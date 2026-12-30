@@ -28,6 +28,8 @@ interface ChatViewProps {
   projectId?: string;
   workspaceId?: string;
   turns: ChatTurn[];
+  /** Omit an automatically supplied first prompt from both the thread and navigation. */
+  hideInitialUserMessage?: boolean;
   /** Model switches to draw between the turns they happened after. */
   modelChanges?: ChatModelChange[];
   userName: string;
@@ -75,7 +77,7 @@ interface ChatViewProps {
    * built here so the chat pane stays unaware of workspace entities.
    */
   contextBar?: ReactNode;
-  /** Actions overlaid at the lower-right of the composer slot so the composer stays centered. */
+  /** Actions beside session information, leaving the full width for the composer. */
   composerActions?: ReactNode;
   /**
    * Optional content docked to the top of the composer shell (inside its card), so a pending
@@ -135,6 +137,7 @@ export function ChatView({
   projectId,
   workspaceId,
   turns,
+  hideInitialUserMessage,
   modelChanges,
   userName,
   isResponding,
@@ -176,6 +179,64 @@ export function ChatView({
   // load completion, the FLIP effect below fires exactly once.
   const isEmpty = composerVisible && turns.length === 0 && !isLoading;
   const composerSlotRef = useRef<HTMLDivElement>(null);
+  const embedded = conversationNavigation?.placement === "container";
+
+  // The workflow toolbar can wrap when the inspector opens. Measure its actual
+  // height so multiline input scrolls inside the editor, keeping Send in view.
+  useLayoutEffect(() => {
+    const slot = composerSlotRef.current;
+    const pane = slot?.parentElement;
+    if (
+      !embedded ||
+      !composerVisible ||
+      !slot ||
+      !pane ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+
+    const measure = () => {
+      const editor = slot.querySelector<HTMLElement>(
+        '[data-slot="composer-editor"] .tiptap',
+      );
+      if (!editor || !pane.clientHeight) return;
+      // Measure at full width. A temporary scrollbar can wrap the toolbar
+      // and keep the pane overflowing even after the editor shrinks.
+      pane.style.scrollbarWidth = "none";
+      // Rounding each box separately can make the limit oscillate by 1px.
+      const chromeHeight =
+        slot.getBoundingClientRect().height -
+        editor.getBoundingClientRect().height;
+      const available = pane.clientHeight - chromeHeight;
+      // Reserve the last few lines and their actions, keeping at least one editable line.
+      const transcript = 112;
+      const limit = Math.max(
+        32,
+        Math.min(200, Math.floor(available - transcript)),
+      );
+      slot.style.setProperty("--node-editor-limit", limit + "px");
+      // Keep the native drag handle when even a single line cannot fit.
+      pane.style.removeProperty("scrollbar-width");
+    };
+    measure();
+    // A wrapping step bar resizes the slot itself. Defer writes outside
+    // observer delivery so a draft cannot trigger a resize loop.
+    let frame: number | undefined;
+    const observer = new ResizeObserver(() => {
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        measure();
+      });
+    });
+    observer.observe(pane);
+    observer.observe(slot);
+    return () => {
+      observer.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      slot.style.removeProperty("--node-editor-limit");
+    };
+  }, [embedded, composerVisible]);
   // Where the composer sat at the last commit, used as the FLIP origin. Only the
   // landing layout records it, because that is the only position it moves from.
   const landingTopRef = useRef<number | null>(null);
@@ -218,7 +279,7 @@ export function ChatView({
   return (
     <main
       data-session-transcript={sessionId}
-      className={`flex min-h-0 min-w-0 flex-1 flex-col bg-background ${isEmpty ? "overflow-y-auto" : ""}`}
+      className={`flex min-h-0 min-w-0 flex-1 flex-col bg-background ${embedded || isEmpty ? "overflow-y-auto" : ""}`}
       // Right-click stays inside Ora: suppress the browser/OS context menu (Refresh,
       // Back, Inspect) across the whole pane. Per-item menus like the chat file link's
       // are opened by their own inner triggers before this bubbles, so they keep working.
@@ -245,6 +306,7 @@ export function ChatView({
         <MessageList
           key={sessionId ?? workspaceId ?? taskId ?? projectId ?? "draft"}
           turns={turns}
+          hideInitialUserMessage={hideInitialUserMessage}
           modelChanges={modelChanges}
           userName={userName}
           isResponding={isResponding}
@@ -268,20 +330,14 @@ export function ChatView({
       <div
         ref={composerSlotRef}
         className={
-          isEmpty
-            ? "relative mb-auto w-full px-3 pb-10 sm:px-6"
-            : // Gradient fade so the thread dissolves under the composer instead of hard-clipping.
-              "relative shrink-0 bg-gradient-to-t from-background via-background to-transparent px-3 pb-4 pt-6 sm:px-5"
+          composerActions
+            ? `relative w-full shrink-0 px-3 ${isEmpty ? "mb-auto pb-10" : "pb-1"}`
+            : isEmpty
+              ? "relative mb-auto w-full px-3 pb-10 sm:px-6"
+              : "relative shrink-0 bg-gradient-to-t from-background via-background to-transparent px-3 pb-4 pt-6 sm:px-5"
         }
       >
-        {/* Keep the composer centred at its normal 760px cap. Below the width where the trailing
-            actions would overlap it, reserve the same clearance on both sides: the input narrows
-            without either shifting off-centre or sharing space with the action buttons. */}
-        <div
-          className={`mx-auto max-w-[760px] ${
-            composerActions ? "w-[calc(100%_-_13rem)]" : "w-full"
-          }`}
-        >
+        <div className="mx-auto w-full min-w-0 max-w-[760px]">
           {error && (
             <div
               role="alert"
@@ -316,7 +372,26 @@ export function ChatView({
               )}
             </div>
           )}
-          <SessionInformation key={sessionId ?? "new"} sessionId={sessionId} />
+          <div
+            className={
+              composerActions
+                ? "flex items-center justify-between gap-2"
+                : "contents"
+            }
+          >
+            <SessionInformation
+              key={sessionId ?? "new"}
+              sessionId={sessionId}
+            />
+            {composerActions && (
+              <div
+                data-slot="composer-actions"
+                className="flex shrink-0 items-center gap-2"
+              >
+                {composerActions}
+              </div>
+            )}
+          </div>
           {pendingPermissions.map((request) => (
             <section
               key={request.permissionRequestId}
@@ -401,14 +476,6 @@ export function ChatView({
             </Tooltip>
           )}
         </div>
-        {composerActions && (
-          <div
-            data-slot="composer-actions"
-            className={`absolute z-10 flex items-center gap-2 ${isEmpty ? "bottom-10 right-3 sm:right-6" : "bottom-4 right-3 sm:right-5"}`}
-          >
-            {composerActions}
-          </div>
-        )}
       </div>
     </main>
   );

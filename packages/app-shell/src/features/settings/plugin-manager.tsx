@@ -21,12 +21,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Badge,
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
   Button,
   DropdownMenu,
   DropdownMenuContent,
@@ -71,6 +65,7 @@ import type {
   WorkflowDependencyFix,
 } from "../workflow-editor/workflow-transfer";
 import { useRetryWorkflowImport } from "../../state/hooks/use-retry-workflow-import";
+import { usePluginLogDownload } from "../../state/hooks/use-plugin-log-download";
 import { usePluginMutations } from "../../state/hooks/use-plugin-mutations";
 import { usePluginScan } from "../../state/hooks/use-plugin-scan";
 import { useUpdatePlugin } from "../../state/hooks/use-update-plugin";
@@ -88,7 +83,6 @@ import { useDeveloperMode } from "../../state/hooks/use-developer-mode";
 export function PluginManager({
   directoryStatus = "success",
   plugins,
-  onBack,
   onConfigure,
   onResolveDependency,
   availableById,
@@ -100,7 +94,6 @@ export function PluginManager({
 }: {
   directoryStatus?: "pending" | "error" | "success";
   plugins: InstalledPlugin[];
-  onBack: () => void;
   onConfigure: (plugin: Pick<InstalledPlugin, "id" | "displayName">) => void;
   /**
    * Resolves a reported workflow dependency inside the hosting settings pane, rather than queuing
@@ -138,42 +131,10 @@ export function PluginManager({
   const contentRef = useCatalogScroll(searchText);
 
   return (
-    <div ref={contentRef} className="space-y-5">
-      <Breadcrumb>
-        <BreadcrumbList>
-          <BreadcrumbItem>
-            <BreadcrumbLink render={<button type="button" onClick={onBack} />}>
-              {t("settings.plugins.title")}
-            </BreadcrumbLink>
-          </BreadcrumbItem>
-          <BreadcrumbSeparator />
-          <BreadcrumbItem>
-            <BreadcrumbPage>
-              {t("settings.plugins.manageInstalled")}
-            </BreadcrumbPage>
-          </BreadcrumbItem>
-        </BreadcrumbList>
-      </Breadcrumb>
-
-      <header>
-        <div className="flex items-center gap-2">
-          <h2 className="text-lg font-semibold">
-            {t("settings.plugins.manageInstalled")}
-          </h2>
-          <span
-            aria-live="polite"
-            className="rounded-md bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground"
-          >
-            {visible.length}
-          </span>
-        </div>
-        <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">
-          {t("settings.plugins.manageDescription")}
-        </p>
-      </header>
-
-      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover py-2 sm:pr-4">
+    <div ref={contentRef} className="space-y-2">
+      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover py-2">
         <CatalogSearch
+          wide
           label={t("settings.plugins.search")}
           value={searchText}
           onChange={(text) => onFilterChange({ kind: "search", text })}
@@ -187,6 +148,7 @@ export function PluginManager({
               showContractError(error, t("settings.plugins.scanFailed"));
             })
           }
+          title={t("settings.plugins.scanInstalled")}
           aria-label={t("settings.plugins.scanInstalled")}
         >
           {scan.isPending ? (
@@ -194,6 +156,7 @@ export function PluginManager({
           ) : (
             <IconRefresh />
           )}
+          {t("settings.plugins.scan")}
         </Button>
         <Button
           variant="outline"
@@ -292,6 +255,8 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
     packTitle(pack.packId, availableById),
   );
   const showContractError = useContractErrorToast();
+  // The menu unmounts on selection, but the native save flow outlives it.
+  const logDownload = usePluginLogDownload(plugin.id, plugin.displayName);
   const update = useUpdatePlugin(plugin.id);
   const mutations = usePluginMutations(
     plugin.id,
@@ -418,7 +383,7 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
       <div
         data-catalog-item
         tabIndex={-1}
-        className="flex items-center gap-3 py-3"
+        className="flex items-center gap-3 py-2.5"
       >
         <PluginLogo logo={plugin.logo} />
         <span className="min-w-0 flex-1">
@@ -453,7 +418,9 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
               plugin.kind,
               plugin.runtime === "failed"
                 ? plugin.failureReason
-                : plugin.runtime,
+                : plugin.kind === "mcp" && plugin.runtime === "stopped"
+                  ? t("settings.plugins.mcpOnDemand")
+                  : plugin.runtime,
               ...(plugin.kind === "hook"
                 ? [
                     plugin.executable,
@@ -464,7 +431,7 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
                   ]
                 : []),
             ].join(" · ")}
-            className="mt-0.5 text-[11px] text-muted-foreground/80"
+            className="mt-0.5 text-xs text-muted-foreground"
           />
           {available?.updateStatus === "local_newer" && (
             <span className="block text-xs wrap-anywhere text-muted-foreground">
@@ -638,7 +605,7 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
               plugin.installationValidity.validity === "valid" && (
                 <PluginLogMenuItems
                   pluginId={plugin.id}
-                  displayName={plugin.displayName}
+                  download={logDownload}
                 />
               )}
             <DropdownMenuItem

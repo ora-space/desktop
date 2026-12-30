@@ -3787,6 +3787,88 @@ describe("WorkflowEditor", () => {
     expect(screen.getByLabelText("角色")).toHaveTextContent("Tester");
   });
 
+  it("checks the configured Agent model in the editor's model picker", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.agentModelsByCli = {
+      [AGENT_REF.codeagentcli]: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "gpt-5",
+          options: [
+            { value: "gpt-5", name: "GPT 5" },
+            { value: "gpt-5.2", name: "GPT 5.2" },
+          ],
+        },
+      ],
+    };
+    renderEditor(undefined, state);
+
+    const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
+    const modelSelect = screen.getByLabelText("Agent 模型");
+    await waitFor(() => expect(modelSelect).toBeEnabled());
+    await user.click(modelSelect);
+    expect(
+      await screen.findByRole("option", { name: "GPT 5" }),
+    ).toHaveAttribute("data-checked", "true");
+    expect(screen.getByRole("option", { name: "GPT 5.2" })).not.toHaveAttribute(
+      "data-checked",
+    );
+
+    await user.click(screen.getByRole("option", { name: "GPT 5.2" }));
+    expect(modelSelect).toHaveTextContent("GPT 5.2");
+    await user.click(modelSelect);
+    expect(
+      await screen.findByRole("option", { name: "GPT 5.2" }),
+    ).toHaveAttribute("data-checked", "true");
+    expect(screen.getByRole("option", { name: "GPT 5" })).not.toHaveAttribute(
+      "data-checked",
+    );
+  });
+
+  it("checks the locally previewed Agent model when its CLI is the one being browsed", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.agentModelsByCli = Object.fromEntries(
+      Object.values(AGENT_REF).map((agentRef) => [
+        agentRef,
+        agentRef === AGENT_REF.codeagentcli
+          ? [
+              {
+                id: "model",
+                name: "Model",
+                category: "model" as const,
+                type: "select" as const,
+                currentValue: "gpt-5.2",
+                options: [
+                  { value: "gpt-5.2", name: "GPT 5.2" },
+                  { value: "gpt-5.3", name: "GPT 5.3" },
+                ],
+              },
+            ]
+          : null,
+      ]),
+    );
+    renderEditor(undefined, state);
+
+    const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
+    expect(await screen.findByText(/本机自动匹配.*gpt-5/)).toBeVisible();
+    const modelSelect = screen.getByLabelText("Agent 模型");
+    await waitFor(() => expect(modelSelect).toBeEnabled());
+    await user.click(modelSelect);
+    expect(
+      await screen.findByRole("option", { name: "GPT 5.2" }),
+    ).toHaveAttribute("data-checked", "true");
+    expect(screen.getByRole("option", { name: "GPT 5.3" })).not.toHaveAttribute(
+      "data-checked",
+    );
+  });
+
   it("keeps a manually switched Agent CLI when that CLI reports no models", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
@@ -4069,6 +4151,58 @@ describe("WorkflowEditor", () => {
         document.querySelector(".react-flow__edgeupdater-target"),
       ).not.toBeNull();
     });
+  });
+
+  it("does not resubmit a reconnect released back on the original port", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+
+    const connection = await screen.findByRole("button", {
+      name: "Edge from start to understand",
+    });
+    await user.click(connection);
+    expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+
+    const edgeTarget = document.querySelector<SVGElement>(
+      ".react-flow__edgeupdater-target",
+    );
+    const understandInput = document.querySelector<HTMLElement>(
+      '[data-workflow-input="understand"]',
+    );
+    expect(edgeTarget).not.toBeNull();
+    expect(understandInput).not.toBeNull();
+    // React Flow validates the drop against the port under the pointer; dropping on
+    // the edge's own target port is valid, so it reports an unchanged connection.
+    document.elementFromPoint = () => understandInput as HTMLElement;
+
+    fireEvent.mouseDown(edgeTarget as SVGElement, {
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+    });
+    await act(async () => {
+      document.dispatchEvent(
+        new MouseEvent("mousemove", { bubbles: true, clientX: 1, clientY: 1 }),
+      );
+    });
+    await act(async () => {
+      document.dispatchEvent(
+        new MouseEvent("mouseup", { bubbles: true, clientX: 1, clientY: 1 }),
+      );
+    });
+
+    // The edge keeps its id and the editor records no history or autosave for it.
+    expect(
+      await screen.findByRole("button", {
+        name: "Edge from start to understand",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+    const record = state.workflows.find(
+      (candidate) => candidate.workflow.id === "code-review",
+    )!;
+    expect(record.draft.graph).not.toContain("xy-edge__");
   });
 
   it("creates a workflow from the left manager and allows renaming it", async () => {

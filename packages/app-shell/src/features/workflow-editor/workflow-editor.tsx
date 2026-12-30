@@ -134,6 +134,7 @@ import { useWorkflowAgentModels } from "../../state/hooks/use-workflow-agent-mod
 import { localizeContractError } from "../../i18n/contract-error";
 import { WorkflowCanvas } from "./workflow-canvas";
 import { WorkflowScrollSelectedNode } from "./workflow-flow/controls";
+import { isUnchangedReconnect } from "./workflow-flow/connection-gesture";
 import {
   captureSelection,
   isCuttableWorkflowNode,
@@ -2841,7 +2842,8 @@ function WorkflowEditorContent({
   /** Uses React Flow's reconnect helper to move an edge endpoint. */
   function reconnectEdge(edge: Edge, connection: Connection): void {
     const current = workflowRef.current ?? workflow;
-    if (current === null) {
+    // React Flow also reports a drop back on the endpoint's own port as valid.
+    if (current === null || isUnchangedReconnect(edge, connection)) {
       return;
     }
     updateWorkflow(

@@ -10,6 +10,7 @@ use ts_rs::TS;
 pub enum MarketplaceAutoSyncEvent {
     Started,
     Finished,
+    DefaultInstalled { identifier: String },
 }
 
 /// Exports the payload while leaving event routing and grants with Desktop.

@@ -42,14 +42,23 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             .await;
     }
 
+    /// Drop state tied to this binding when the next send will attach on demand.
+    /// A previous refresh target must not look like a change during that restore.
+    fn detach_channel(&mut self) -> Option<SessionChannel> {
+        self.forget_announced_skills();
+        if !self.session_mcp.preserve_provider_identity() {
+            self.live_mcp = LiveMcpState::Inactive;
+        }
+        self.channel.take()
+    }
+
     /// A parked conversation still serves local history while its original
     /// provider releases the registration. Never persist a lifecycle change.
     pub(super) fn park_channel(
         &mut self,
         closing: &mut tokio::task::JoinSet<crate::routing::ChannelIdentity>,
     ) {
-        self.forget_announced_skills();
-        if let Some(channel) = self.channel.take()
+        if let Some(channel) = self.detach_channel()
             && channel.connection.close_session_supported
         {
             let id = self.provider_session_id().to_owned();
@@ -62,8 +71,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
 
     /// Closes only this live ACP registration and preserves provider-owned history.
     pub(super) async fn unload(&mut self) {
-        self.forget_announced_skills();
-        if let Some(channel) = self.channel.take() {
+        if let Some(channel) = self.detach_channel() {
             self.close_provider_session(&channel).await;
         }
         self.persist_session_status(SessionStatus::Stopped);
