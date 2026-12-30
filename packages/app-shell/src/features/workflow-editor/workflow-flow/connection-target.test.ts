@@ -9,7 +9,7 @@ afterEach(() => {
 });
 
 /** Adds one handle element whose layout box is reported by jsdom stubs. React
- * Flow renders the id-less port's `data-handleid` as the string "null". */
+ * Flow omits `data-handleid` for an id-less port. */
 function mountHandle(
   attribute: "data-workflow-input" | "data-workflow-output",
   nodeId: string,
@@ -18,7 +18,9 @@ function mountHandle(
 ): HTMLElement {
   const handle = document.createElement("div");
   handle.setAttribute(attribute, nodeId);
-  handle.setAttribute("data-handleid", String(handleId));
+  if (handleId !== null) {
+    handle.setAttribute("data-handleid", handleId);
+  }
   document.body.append(handle);
   vi.spyOn(handle, "getBoundingClientRect").mockReturnValue({
     ...rect,
@@ -171,6 +173,26 @@ describe("nearestCandidateOutput", () => {
       id: "else",
       center: { x: 253, y: 265 },
     });
+  });
+
+  it('preserves the literal string "null" as a branch id', () => {
+    mountHandle(
+      "data-workflow-output",
+      "condition-1",
+      { left: 248, top: 60, width: 10, height: 10 },
+      "null",
+    );
+
+    expect(nearestCandidateOutput("condition-1", { x: 400, y: 40 })).toEqual({
+      id: "null",
+      center: { x: 253, y: 65 },
+    });
+    expect(
+      measureCandidateHandlePoint("condition-1", "source", (p) => p, "null"),
+    ).toEqual({ x: 253, y: 65 });
+    expect(
+      measureCandidateHandlePoint("condition-1", "source", (p) => p, null),
+    ).toBeNull();
   });
 
   it("reports the id-less port of a single-output card", () => {

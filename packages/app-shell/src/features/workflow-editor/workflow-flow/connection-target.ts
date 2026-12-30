@@ -29,10 +29,10 @@ function escapeAttributeValue(value: string): string {
   return value.replace(/["\\]/g, "\\$&");
 }
 
-/** Reads React Flow's `data-handleid`, which it renders as the string "null" for id-less ports. */
+/** Reads React Flow's `data-handleid`; an omitted attribute means an id-less
+ * port, while the literal string "null" remains a valid user-authored id. */
 function domHandleId(element: HTMLElement): string | null {
-  const value = element.dataset.handleid;
-  return value === undefined || value === "null" ? null : value;
+  return element.dataset.handleid ?? null;
 }
 
 /** Lists the layout boxes of a card's rendered ports on one side. */
