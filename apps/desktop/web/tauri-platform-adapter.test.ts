@@ -524,6 +524,25 @@ describe("TauriPlatformAdapter", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps guarded Windows chat targets distinct from workspace navigation", async () => {
+    vi.stubGlobal("navigator", { userAgent: "Windows NT 10.0" });
+    try {
+      const host = createTauriPlatformAdapter().locationActions;
+      const path = "C:/repo/docs/file.pdf";
+      for (const action of ["explorer", "vscode"] as const) {
+        await host.openDocument?.(path, action);
+        await host.open(action, path);
+      }
+      expect(invokeMock.mock.calls).toEqual(
+        ["documentexplorer", "explorer", "documentvscode", "vscode"].map(
+          (target) => ["open_location", { request: { target, path } }],
+        ),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("downloads one plugin's log under a sanitized suggested name", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 8, 3, 12));

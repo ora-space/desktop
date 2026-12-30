@@ -21,13 +21,16 @@ const index: SessionArtifactIndex = {
   referenced: ["src/lib.rs"],
 };
 
-function desktopPlatform(open = vi.fn()): PlatformAdapter {
+function desktopPlatform(
+  openDocument = vi.fn().mockResolvedValue(undefined),
+): PlatformAdapter {
   return {
     ...createStubPlatform(),
     locationActions: {
       resolveTaskCwd: async () => "C:/repo",
       resolveWorkspaceCwd: async () => "C:/repo",
-      open,
+      open: vi.fn(),
+      openDocument,
     },
   };
 }
@@ -369,6 +372,22 @@ describe("ChatFileLink", () => {
     ).toBeNull();
   });
 
+  it.each(["explorer", "vscode"] as const)(
+    "does not bypass a rejected %s handoff for relative references",
+    async (target) => {
+      const guarded = vi.fn().mockRejectedValue(new Error("blocked"));
+      const platform = desktopPlatform(guarded);
+      await renderFileLink("src/main.rs", { platform });
+      fireEvent.contextMenu(screen.getByRole("button", { name: /main.rs/ }));
+      await userEvent.click(
+        screen.getByRole("menuitem", {
+          name: target === "explorer" ? /文件管理器|Explorer/ : /VS Code/,
+        }),
+      );
+      expect(guarded).toHaveBeenCalledWith("C:/repo/src/main.rs", target);
+      expect(platform.locationActions.open).not.toHaveBeenCalled();
+    },
+  );
   it("offers Explorer and VS Code without Terminal on the desktop host", async () => {
     await renderFileLink("src/main.rs", { platform: desktopPlatform() });
     fireEvent.contextMenu(
@@ -444,7 +463,7 @@ describe("ChatFileLink", () => {
       screen.getByRole("menuitem", { name: /文件管理器|Explorer/ }),
     );
     await waitFor(() => {
-      expect(open).toHaveBeenCalledWith("explorer", "C:/repo/src/main.rs");
+      expect(open).toHaveBeenCalledWith("C:/repo/src/main.rs", "explorer");
     });
   });
 

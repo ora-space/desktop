@@ -49,10 +49,10 @@ export function useDocumentActions(path: string | null) {
     if (!path) return;
     try {
       const result = await inspect?.(path, "inspect");
+      if (!host.openDocument) return failure();
       if (target === "document") {
-        if (!host.openDocument) return failure();
         await host.openDocument(path);
-      } else await host.open("vscode", path);
+      } else await host.openDocument(path, "vscode");
       setChanged(null);
       setOpened(
         result?.kind === "file" ? { path, revision: result.revision } : null,

@@ -259,22 +259,12 @@ function LinkedChatFile({
     },
   };
 
-  const openOs = async (target: "explorer" | "vscode") => {
-    if (osPath === null) return;
+  const reveal = async () => {
+    if (!osPath || !locationActions.openDocument) return;
     try {
-      if (classified.kind === "document")
-        await locationActions.openDocument?.(osPath, target);
-      else await locationActions.open(target, osPath);
+      await locationActions.openDocument(osPath, "explorer");
     } catch {
-      toast.error(
-        t("locationActions.openFailed", {
-          app: t(
-            target === "explorer"
-              ? "locationActions.explorer"
-              : "locationActions.vscode",
-          ),
-        }),
-      );
+      toast.error(t("locationActions.documentFailed"));
     }
   };
 
@@ -331,12 +321,14 @@ function LinkedChatFile({
                   {t("locationActions.defaultApp")}
                 </ContextMenuItem>
               )}
-              {locationActions.canRevealInFileManager !== false && (
-                <ContextMenuItem onClick={() => void openOs("explorer")}>
-                  {t("locationActions.explorer")}
-                </ContextMenuItem>
-              )}
-              {locationActions.canRevealInFileManager !== false &&
+              {locationActions.openDocument &&
+                locationActions.canRevealInFileManager !== false && (
+                  <ContextMenuItem onClick={() => void reveal()}>
+                    {t("locationActions.explorer")}
+                  </ContextMenuItem>
+                )}
+              {locationActions.openDocument &&
+                locationActions.canRevealInFileManager !== false &&
                 classified.kind !== "document" && (
                   <ContextMenuItem
                     onClick={() => void actions.launch("vscode")}

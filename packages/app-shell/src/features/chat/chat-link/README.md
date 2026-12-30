@@ -63,6 +63,10 @@ Workflow node sessions use the run workspace from the existing review layout. Wi
 
 ## Context menus
 
+Windows chat links, including relative references, use guarded document targets
+for Explorer and VS Code. Rejected paths never fall back to workspace launchers.
+Workspace toolbar, file tree and diagnostic export actions keep their original routes.
+
 Web citations offer browser and address-copy actions. Windows file links use
 the native document action for explicit save and copy gestures. A directory
 never offers file content operations. A mounted link compares its last

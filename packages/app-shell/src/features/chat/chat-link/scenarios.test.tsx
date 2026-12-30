@@ -53,13 +53,16 @@ const index: SessionArtifactIndex = {
   referenced: ["src/lib.rs"],
 };
 
-function desktopPlatform(open = vi.fn()): PlatformAdapter {
+function desktopPlatform(
+  openDocument = vi.fn().mockResolvedValue(undefined),
+): PlatformAdapter {
   return {
     ...createStubPlatform(),
     locationActions: {
       resolveTaskCwd: async () => "C:/repo",
       resolveWorkspaceCwd: async () => "C:/repo",
-      open,
+      open: vi.fn(),
+      openDocument,
     },
   };
 }
@@ -303,7 +306,9 @@ describe("chat link usage scenarios", () => {
       expect(referenced.openDiff).not.toHaveBeenCalled();
     });
 
-    it("keeps a read-only mention on Files after a later turn edits the same path", async ({ onTestFinished }) => {
+    it("keeps a read-only mention on Files after a later turn edits the same path", async ({
+      onTestFinished,
+    }) => {
       const height = vi
         .spyOn(HTMLElement.prototype, "offsetHeight", "get")
         .mockReturnValue(1200);
@@ -387,7 +392,7 @@ describe("chat link usage scenarios", () => {
       expect(screen.queryByText(/Remote Ora request failed/)).toBeNull();
     });
 
-    it("still hands the deleted file path to the system file manager", async () => {
+    it("passes a stale citation through guarded reveal for host validation", async () => {
       const user = userEvent.setup();
       const open = vi.fn();
       await renderFileLink("src/lib.rs", {
@@ -406,7 +411,7 @@ describe("chat link usage scenarios", () => {
         screen.getByRole("menuitem", { name: /文件管理器|Explorer/ }),
       );
       await waitFor(() => {
-        expect(open).toHaveBeenCalledWith("explorer", "C:/repo/src/lib.rs");
+        expect(open).toHaveBeenCalledWith("C:/repo/src/lib.rs", "explorer");
       });
     });
   });
