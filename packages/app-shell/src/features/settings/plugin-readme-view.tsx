@@ -35,7 +35,7 @@ import {
 } from "@ora/ui";
 import {
   IconArrowBigUpLines,
-  IconArrowLeft,
+  IconChevronLeft,
   IconCopy,
   IconDownload,
   IconLoader2,
@@ -121,7 +121,11 @@ export function PluginReadmeView({
             }
           }}
         >
-          <IconArrowLeft aria-hidden="true" />
+          <IconChevronLeft
+            className="size-4.5"
+            stroke={2.1}
+            aria-hidden="true"
+          />
         </Button>
       </div>
 
