@@ -141,25 +141,27 @@ export function MessageList({
     (sessionSetups.every((setup) => setup.turnIndex !== turns.length - 1) ||
       lastTurn?.responseStartedAt !== undefined) &&
     (!streamingBody || retrying);
-  const rows = useMemo(
-    () =>
-      buildMessageListRows(
-        turns,
-        modelChanges,
-        showRunning,
-        sessionSetups,
-        branchDivider,
-        hideInitialUserMessage,
-      ),
-    [
+  const embedded = conversationNavigation?.placement === "container";
+  const rows = useMemo(() => {
+    const list = buildMessageListRows(
+      turns,
+      modelChanges,
+      showRunning,
+      sessionSetups,
       branchDivider,
       hideInitialUserMessage,
-      modelChanges,
-      sessionSetups,
-      showRunning,
-      turns,
-    ],
-  );
+    );
+    // Keep the last answer in view when the step controls leave only a few lines.
+    return embedded ? list.filter((row) => row.type !== "pad") : list;
+  }, [
+    embedded,
+    branchDivider,
+    hideInitialUserMessage,
+    modelChanges,
+    sessionSetups,
+    showRunning,
+    turns,
+  ]);
   // The virtualizer measures the viewport after mounting. Rendering every row
   // before that measurement can block the first paint of a loaded transcript.
   const windowed = rows.length >= MESSAGE_LIST_VIRTUALIZE_MIN_ROWS;
@@ -269,7 +271,11 @@ export function MessageList({
             key={row.key}
             data-index={virtualItem.index}
             ref={virtualizer.measureElement}
-            className="absolute left-0 top-0 w-full"
+            className={
+              embedded
+                ? "absolute inset-x-5 top-0"
+                : "absolute left-0 top-0 w-full"
+            }
             style={{ transform: `translateY(${virtualItem.start}px)` }}
           >
             <MessageListRowView
@@ -297,7 +303,9 @@ export function MessageList({
 
   return (
     <ChatLinkContext.Provider value={chatLinkValue}>
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        className={`relative flex flex-1 flex-col overflow-hidden ${embedded ? "min-h-24" : "min-h-0"}`}
+      >
         <div className="relative min-h-0 flex-1 overflow-hidden">
           <TextEditContextMenu
             editable={false}
@@ -370,11 +378,15 @@ export function MessageList({
           >
             <div
               ref={contentRef}
-              className="mx-auto w-full max-w-[760px] px-3 pb-6 pt-5 sm:px-5 sm:pt-8"
+              className={
+                embedded
+                  ? "mx-auto w-full max-w-[760px] px-5 pt-2 pb-1"
+                  : "mx-auto w-full max-w-[760px] px-3 pb-6 pt-5 sm:px-5 sm:pt-8"
+              }
               style={
                 windowed
                   ? {
-                      height: `calc(${virtualizer.getTotalSize()}px + var(--spacing) * 6)`,
+                      height: `calc(${virtualizer.getTotalSize()}px + var(--spacing) * ${embedded ? 1 : 6})`,
                       position: "relative",
                     }
                   : undefined
@@ -389,7 +401,7 @@ export function MessageList({
           <div
             aria-hidden="true"
             data-slot="transcript-fade"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-background to-transparent"
+            className={`pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-background to-transparent ${embedded ? "h-1" : "h-5"}`}
           />
         </div>
         <ConversationNavigator

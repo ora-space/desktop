@@ -407,6 +407,8 @@ export function RunTheaterActCard({
           <RunMarkdownBlock
             label={t("workflowRun.theater.instruction")}
             labelClassName={STAGE_LABEL_CLASS}
+            key={instruction}
+            collapsible
             text={instruction}
           />
         </section>
