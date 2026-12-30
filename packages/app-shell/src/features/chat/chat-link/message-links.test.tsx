@@ -1208,3 +1208,12 @@ it("separates compact path lists and leaves slash prose alone", async () => {
     ["docs/a.md", "docs/b.md"],
   );
 });
+
+it("keeps an indexed filename containing a comma intact", async () => {
+  const raw = "docs/report,v2.md";
+  const { openWorkspaceFile } = await renderLinkedMarkdown(raw, {
+    index: { edited: [], referenced: [raw] },
+  });
+  await userEvent.click(screen.getByRole("button"));
+  expect(openWorkspaceFile).toHaveBeenCalledWith(raw, undefined);
+});

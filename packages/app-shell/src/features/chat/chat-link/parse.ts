@@ -252,6 +252,7 @@ function isNamedWorkspaceFile(path: string): boolean {
 export function isPathLikeToken(raw: string): boolean {
   const { path } = parsePathCandidate(raw);
   if (looksLikeGlobPattern(path)) return false;
+  if (/^\.[\\/]/.test(raw.trimStart()) && path) return true;
   if (path.includes("/") || path.includes("\\")) return true;
   if (isAbsoluteWorkspacePath(path)) return true;
   return isNamedWorkspaceFile(path);

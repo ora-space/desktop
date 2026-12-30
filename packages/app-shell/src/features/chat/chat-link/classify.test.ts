@@ -444,6 +444,10 @@ describe("unindexed assistant references", () => {
   ])("opens %s without tool use", (raw) =>
     expect(classify(raw)).toMatchObject({ kind: "files" }),
   );
+  it.each(["./scripts/bootstrap", "./x"])(
+    "keeps explicit relative paths %s",
+    (raw) => expect(classify(raw)).toMatchObject({ kind: "artifact" }),
+  );
   it("retains line citations", () =>
     expect(classify("docs/notes.md (lines 4-8)")).toMatchObject({
       kind: "files",
@@ -474,6 +478,11 @@ describe("unindexed assistant references", () => {
     "origin/main",
     "application/json",
     "Node.js",
+    "Next.js",
+    "Vue.js",
+    "1.5/2.5",
+    "release/v1.2",
+    "v1.2/v1.3",
     "feature/foo",
     "@scope/pkg",
     "s/a/b/g",
