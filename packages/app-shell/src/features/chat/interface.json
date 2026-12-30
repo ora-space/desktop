@@ -12,10 +12,8 @@
     "./branch-helpers": {
       "exports": [
         "buildPromptBlocks",
-        "collapseOrphanRoots",
         "extractUserImages",
         "groupSessionsForSidebar",
-        "groupSiblingsByForkPoint",
         "inheritedTurnCount",
         "resolveForkAnchor"
       ],
@@ -26,7 +24,7 @@
       "purpose": "Workspace provides the active session and version selection to chat message rows."
     },
     "./entry-versions": {
-      "exports": ["entryId", "unfinished", "rememberVersion"],
+      "exports": ["entryId", "entryRows", "unfinished", "rememberVersion"],
       "purpose": "Workspace groups session versions and restores the last viewed edit within each entry."
     },
     "./branch-risk-dialog": {

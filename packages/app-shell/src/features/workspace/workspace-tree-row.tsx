@@ -218,6 +218,7 @@ export function TreeRow({
             <TreeRowOverflowTooltip text={label}>
               <div
                 role="button"
+                data-sidebar-row-primary=""
                 tabIndex={0}
                 onClick={onClick}
                 onDoubleClick={onDoubleClick}

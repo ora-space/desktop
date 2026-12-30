@@ -5,9 +5,7 @@ import type { ChatTurn } from "@ora/chat";
 import {
   branchSiblings,
   buildPromptBlocks,
-  collapseOrphanRoots,
   groupSessionsForSidebar,
-  groupSiblingsByForkPoint,
   hasUnrestorableFileAttachments,
   inheritedTurnCount,
   isEditUnchanged,
@@ -172,6 +170,27 @@ describe("branch helpers", () => {
     ).toBe(true);
   });
 
+  it("does not infer branch ancestry from an edit when the original is unavailable", () => {
+    const root = session({ id: "root" });
+    const edited = session({
+      id: "edited",
+      entryId: "unknown",
+      forkKind: "edit",
+      editAccepted: true,
+      parentSessionId: "root",
+    });
+    const child = session({
+      id: "child",
+      forkKind: "after_turn",
+      parentSessionId: "edited",
+    });
+    const tree = groupSessionsForSidebar([root, edited, child]);
+    expect(tree.roots.map((s) => s.id)).toEqual(["root", "edited"]);
+    expect(tree.childrenByParentId.get("unknown")?.map((s) => s.id)).toEqual([
+      "child",
+    ]);
+  });
+
   it("groups sidebar branches under their parent and keeps orphan branches visible", () => {
     const root = session({ id: "root" });
     const child1 = session({
@@ -206,11 +225,6 @@ describe("branch helpers", () => {
       "c1",
       "c2",
     ]);
-    expect(groupSiblingsByForkPoint([child1, child2])).toHaveLength(1);
-
-    const collapsed = collapseOrphanRoots([root, child1, child2]);
-    expect(collapsed.map((entry) => entry.session.id)).toEqual(["root", "c1"]);
-    expect(collapsed[1]?.orphanSiblings.map((s) => s.id)).toEqual(["c2"]);
   });
 });
 
