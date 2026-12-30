@@ -703,7 +703,7 @@ it("keeps the workflow report after leaving a detail page mid-install", async ()
   );
   await user.click(await screen.findByText("Weather"));
   await user.click(await screen.findByRole("button", { name: "安装" }));
-  await user.click(screen.getByRole("button", { name: "返回插件市场" }));
+  await user.click(screen.getByRole("button", { name: "插件" }));
   expect(await screen.findByText("Weather plugin")).toBeVisible();
   await act(async () => finish());
   expect(await screen.findByRole("dialog")).toHaveTextContent("发布流程");
@@ -749,7 +749,7 @@ it("queues reports in completion order when two detail installs overlap", async 
   for (const title of ["Weather", "Rain"]) {
     await user.click(await screen.findByText(title));
     await user.click(await screen.findByRole("button", { name: "安装" }));
-    await user.click(screen.getByRole("button", { name: "返回插件市场" }));
+    await user.click(screen.getByRole("button", { name: "插件" }));
   }
   await act(async () => finish.get("official/rain")!());
   expect(await screen.findByRole("dialog")).toHaveTextContent("降雨流程");
@@ -5087,14 +5087,14 @@ it("returns from the README page to the marketplace grid", async () => {
   await user.click(await screen.findByText("Weather"));
   await user.click(
     await screen.findByRole("button", {
-      name: /返回插件市场|Back to marketplace/,
+      name: /^返回$|^Back$/,
     }),
   );
 
   expect(await screen.findByText("Weather plugin")).toBeInTheDocument();
 });
 
-it("ignores held Enter and returns to the filtered marketplace on a fresh press", async () => {
+it("ignores held activation keys and returns to the filtered marketplace on a fresh press", async () => {
   const user = userEvent.setup();
   const { client } = clientWithWeather();
   renderSettings(client);
@@ -5103,9 +5103,11 @@ it("ignores held Enter and returns to the filtered marketplace on a fresh press"
   await user.type(await screen.findByRole("textbox", search), "weath");
   await user.click(await screen.findByText("Weather"));
   const back = await screen.findByRole("button", {
-    name: /返回插件市场|Back to marketplace/,
+    name: /^返回$|^Back$/,
   });
   expect(back).toHaveFocus();
+  expect(back.textContent).toBe("");
+  expect(fireEvent.keyDown(back, { key: " ", repeat: true })).toBe(false);
   expect(fireEvent.keyDown(back, { key: "Enter", repeat: true })).toBe(false);
   await user.keyboard("{Enter}");
   expect(await screen.findByRole("textbox", search)).toHaveValue("weath");

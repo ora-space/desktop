@@ -24,6 +24,12 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
   Button,
   toast,
 } from "@ora/ui";
@@ -62,7 +68,7 @@ import { useWorkflowUninstallImpact } from "./use-workflow-uninstall-impact";
 import { WorkflowUninstallImpact } from "./workflow-uninstall-impact";
 import { RemovalDialogBody, RemovalDialogContent } from "./removal-dialog-body";
 
-/** The marketplace detail page with the listing's rendered README. */
+/** The marketplace detail page: breadcrumb back navigation plus the listing's rendered README. */
 export function PluginReadmeView({
   plugin,
   installed,
@@ -83,20 +89,42 @@ export function PluginReadmeView({
 
   return (
     <div className="space-y-5">
-      <Button
-        autoFocus
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={onBack}
-        onKeyDown={(event) => {
-          // Holding Enter on the card must not activate the newly focused button.
-          if (event.key === "Enter" && event.repeat) event.preventDefault();
-        }}
-      >
-        <IconArrowLeft aria-hidden="true" />
-        {t("settings.plugins.backToMarketplace")}
-      </Button>
+      <div className="flex items-center justify-between gap-3">
+        <Breadcrumb className="min-w-0">
+          <BreadcrumbList className="flex-nowrap">
+            <BreadcrumbItem className="shrink-0">
+              <BreadcrumbLink
+                render={<button type="button" onClick={onBack} />}
+              >
+                {t("settings.plugins.title")}
+              </BreadcrumbLink>
+            </BreadcrumbItem>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem className="min-w-0">
+              <BreadcrumbPage className="truncate">
+                {plugin.title || plugin.name}
+              </BreadcrumbPage>
+            </BreadcrumbItem>
+          </BreadcrumbList>
+        </Breadcrumb>
+        <Button
+          autoFocus
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="text-muted-foreground hover:text-foreground"
+          aria-label={t("settings.plugins.back")}
+          onClick={onBack}
+          onKeyDown={(event) => {
+            // A key held on the card can repeat on the newly focused button.
+            if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+              event.preventDefault();
+            }
+          }}
+        >
+          <IconArrowLeft className="size-4" aria-hidden="true" />
+        </Button>
+      </div>
 
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start">
         <span className="flex min-w-0 flex-1 items-start gap-3">
