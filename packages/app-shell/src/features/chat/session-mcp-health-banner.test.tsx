@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   ContractsClient,
@@ -25,6 +25,7 @@ import {
 import { PlatformProvider } from "../../platform";
 import { createStubPlatform } from "../../test/stub-platform";
 import "../../i18n/i18n-instance";
+import { mcpHealthKeys } from "../../state/data/mcp-health";
 import { useMcpHealth } from "../../state/hooks/use-mcp-health";
 import { useUiStore } from "../../state/stores/ui-store";
 import { SessionMcpHealthBanner } from "./session-mcp-health-banner";
@@ -99,6 +100,7 @@ function renderBanner(options: {
   plugins?: InstalledPlugin[];
   entries?: McpHealthEntry[];
   bound: Session;
+  cardEntries?: McpHealthEntry[];
 }) {
   const state = createPluginMemory();
   state.installedPlugins = options.plugins ?? [];
@@ -113,25 +115,89 @@ function renderBanner(options: {
       resolveWorkspaceCwd: async () => WORKSPACE_CWD,
     },
   };
+  const queries = createTestQueryClient();
+  if (options.cardEntries)
+    queries.setQueryData(mcpHealthKeys.view(null), options.cardEntries);
   const Wrapper = createHookWrapper(
     client,
-    createTestQueryClient(),
+    queries,
     createChatStore(client.session),
   );
-  render(
+  const view = (bound: Session) => (
     <Wrapper>
       <PlatformProvider adapter={platform}>
-        <SessionMcpHealthBanner session={options.bound} />
+        <SessionMcpHealthBanner session={bound} />
         <HealthSettled />
       </PlatformProvider>
-    </Wrapper>,
+    </Wrapper>
   );
+  const { rerender } = render(view(options.bound));
+  return {
+    update(entries: McpHealthEntry[], bound = options.bound) {
+      act(() => {
+        queries.setQueryData(mcpHealthKeys.view(WORKSPACE_CWD), entries);
+        rerender(view(bound));
+      });
+    },
+  };
 }
 
 describe("SessionMcpHealthBanner", () => {
   const unhealthy = entry("official/unreachable", {
     status: "unhealthy",
     error_code: "mcp_http_unauthorized",
+  });
+
+  it("never shows cached card failures while resolving the workspace", async () => {
+    renderBanner({
+      bound: session({ mode: "automatic" }),
+      cardEntries: [unhealthy],
+    });
+    expect(screen.queryByRole("status")).toBeNull();
+    await screen.findByTestId("mcp-health-settled");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("dismisses persistent failures until recovery, even if their order changes", async () => {
+    const user = userEvent.setup();
+    const other = entry("official/other", unhealthy.status);
+    const { update } = renderBanner({
+      bound: session({ mode: "automatic" }),
+      entries: [unhealthy, other],
+    });
+    await user.click(
+      await screen.findByRole("button", {
+        name: /关闭 MCP 提示|Dismiss MCP warning/,
+      }),
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    update([other, unhealthy]);
+    expect(screen.queryByRole("status")).toBeNull();
+    update([]);
+    update([unhealthy, other]);
+    expect(await screen.findByRole("status")).toBeVisible();
+  });
+
+  it("does not silence a different session or a new failure", async () => {
+    const user = userEvent.setup();
+    const bound = session({ mode: "automatic" });
+    const { update } = renderBanner({ bound, entries: [unhealthy] });
+    const dismiss = async () =>
+      user.click(
+        await screen.findByRole("button", {
+          name: /关闭 MCP 提示|Dismiss MCP warning/,
+        }),
+      );
+    await dismiss();
+    update([unhealthy], { ...bound, id: "session-2" });
+    await dismiss();
+    update([entry("official/other", unhealthy.status)], {
+      ...bound,
+      id: "session-2",
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "official/other",
+    );
   });
 
   it("reports an unreachable server in an automatically discovered session", async () => {

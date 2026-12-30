@@ -5,7 +5,8 @@ import type {
 } from "@ora/contracts";
 import { useTranslation } from "react-i18next";
 import { Button } from "@ora/ui";
-import { IconAlertTriangle } from "@tabler/icons-react";
+import { useState } from "react";
+import { IconAlertTriangle, IconX } from "@tabler/icons-react";
 import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
 import { useMcpHealth } from "../../state/hooks/use-mcp-health";
 import { useWorkspaceCwd } from "../../state/hooks/use-workspace-cwd";
@@ -25,15 +26,13 @@ export function SessionMcpHealthBanner({
 }: {
   session: Session | undefined;
 }) {
-  const { t } = useTranslation();
   // A Session's MCP view is bound to its workspace directory; without one the card view would
   // answer a different question, so the banner waits instead of querying with `null`.
   const cwd = useWorkspaceCwd(session?.workspaceId).data;
   const health = useMcpHealth(cwd);
   const plugins = useInstalledPlugins();
-  const openPluginSettings = useUiStore((state) => state.openPluginSettings);
-
-  if (session === undefined || health.data === undefined) return null;
+  // A disabled query may still expose cached plugin-card results.
+  if (!cwd || session === undefined || !health.isSuccess) return null;
   const inSession = selectionFilter(session.mcpSelection);
   const unhealthy = health.data.filter(
     (entry) =>
@@ -41,9 +40,33 @@ export function SessionMcpHealthBanner({
   );
   if (unhealthy.length === 0) return null;
 
+  // Keep dismissal across refreshes of the same failures. Recovery unmounts the notice.
+  const failures = unhealthy
+    .map(({ identity, status }) => JSON.stringify([identity, status]))
+    .sort();
+  return (
+    <McpFailureNotice
+      key={JSON.stringify([session.id, cwd, failures])}
+      unhealthy={unhealthy}
+      plugins={plugins.data}
+    />
+  );
+}
+
+function McpFailureNotice({
+  unhealthy,
+  plugins,
+}: {
+  unhealthy: McpHealthEntry[];
+  plugins: ReturnType<typeof useInstalledPlugins>["data"];
+}) {
+  const { t } = useTranslation();
+  const [dismissed, setDismissed] = useState(false);
+  const openPluginSettings = useUiStore((state) => state.openPluginSettings);
+  if (dismissed) return null;
+
   const displayName = (pluginId: string) =>
-    plugins.data?.find((plugin) => plugin.id === pluginId)?.displayName ??
-    pluginId;
+    plugins?.find((plugin) => plugin.id === pluginId)?.displayName ?? pluginId;
 
   return (
     <div
@@ -87,6 +110,15 @@ export function SessionMcpHealthBanner({
           </p>
         ))}
       </div>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label={t("chat.mcpHealth.dismiss")}
+        onClick={() => setDismissed(true)}
+      >
+        <IconX aria-hidden="true" />
+      </Button>
     </div>
   );
 }
