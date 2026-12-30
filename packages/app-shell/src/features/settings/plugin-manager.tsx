@@ -71,6 +71,7 @@ import type {
   WorkflowDependencyFix,
 } from "../workflow-editor/workflow-transfer";
 import { useRetryWorkflowImport } from "../../state/hooks/use-retry-workflow-import";
+import { usePluginLogDownload } from "../../state/hooks/use-plugin-log-download";
 import { usePluginMutations } from "../../state/hooks/use-plugin-mutations";
 import { usePluginScan } from "../../state/hooks/use-plugin-scan";
 import { useUpdatePlugin } from "../../state/hooks/use-update-plugin";
@@ -292,6 +293,8 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
     packTitle(pack.packId, availableById),
   );
   const showContractError = useContractErrorToast();
+  // The menu unmounts on selection, but the native save flow outlives it.
+  const logDownload = usePluginLogDownload(plugin.id, plugin.displayName);
   const update = useUpdatePlugin(plugin.id);
   const mutations = usePluginMutations(
     plugin.id,
@@ -638,7 +641,7 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
               plugin.installationValidity.validity === "valid" && (
                 <PluginLogMenuItems
                   pluginId={plugin.id}
-                  displayName={plugin.displayName}
+                  download={logDownload}
                 />
               )}
             <DropdownMenuItem
