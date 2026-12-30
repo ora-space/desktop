@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   ContractsClient,
@@ -105,7 +105,8 @@ function renderBanner(options: {
   const state = createPluginMemory();
   state.installedPlugins = options.plugins ?? [];
   seedMcpHealth(state, WORKSPACE_CWD, options.entries ?? []);
-  const backendHandlers: TestHandlers = pluginHandlers(state);
+  const backendHandlers = pluginHandlers(state);
+  const listHealth = vi.spyOn(backendHandlers, "listMcpHealth");
   const client: ContractsClient = createTestClient(backendHandlers);
   const stub = createStubPlatform();
   const platform = {
@@ -133,6 +134,9 @@ function renderBanner(options: {
   );
   const { rerender } = render(view(options.bound));
   return {
+    listHealth,
+    refresh: () =>
+      queries.refetchQueries({ queryKey: mcpHealthKeys.view(WORKSPACE_CWD) }),
     update(entries: McpHealthEntry[], bound = options.bound) {
       act(() => {
         queries.setQueryData(mcpHealthKeys.view(WORKSPACE_CWD), entries);
@@ -176,6 +180,27 @@ describe("SessionMcpHealthBanner", () => {
     update([]);
     update([unhealthy, other]);
     expect(await screen.findByRole("status")).toBeVisible();
+  });
+
+  it("keeps a dismissal when a failed refresh retries with the same failures", async () => {
+    const user = userEvent.setup();
+    const { listHealth, refresh } = renderBanner({
+      bound: session({ mode: "automatic" }),
+      entries: [unhealthy],
+    });
+    await user.click(
+      await screen.findByRole("button", {
+        name: /关闭 MCP 提示|Dismiss MCP warning/,
+      }),
+    );
+    listHealth.mockRejectedValueOnce(new Error("temporary query failure"));
+    await act(refresh);
+    await waitFor(() =>
+      expect(screen.queryByTestId("mcp-health-settled")).toBeNull(),
+    );
+    await act(refresh);
+    await screen.findByTestId("mcp-health-settled");
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("does not silence a different session or a new failure", async () => {

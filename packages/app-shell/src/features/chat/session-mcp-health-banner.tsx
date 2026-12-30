@@ -31,8 +31,9 @@ export function SessionMcpHealthBanner({
   const cwd = useWorkspaceCwd(session?.workspaceId).data;
   const health = useMcpHealth(cwd);
   const plugins = useInstalledPlugins();
-  // A disabled query may still expose cached plugin-card results.
-  if (!cwd || session === undefined || !health.isSuccess) return null;
+  // Exclude card data, but retain workspace data across failed refreshes so the same
+  // dismissed failures stay hidden until recovery, a changed failure set or a session switch.
+  if (!cwd || session === undefined || health.data === undefined) return null;
   const inSession = selectionFilter(session.mcpSelection);
   const unhealthy = health.data.filter(
     (entry) =>
