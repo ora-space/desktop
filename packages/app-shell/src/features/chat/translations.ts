@@ -220,6 +220,10 @@ export const chatTranslations = {
     "chat.mcpHealth.dismiss": "关闭 MCP 提示",
     "chat.mcpHealth.member": "{{name}}（{{code}}）",
     "chat.mcpHealth.configure": "配置",
+    "chat.mcpHealth.recheck": "重新检测",
+    "chat.mcpHealth.recheckServer": "重新检测 {{name}}",
+    "chat.mcpHealth.checking": "检测中…",
+    "chat.mcpHealth.recheckFailed": "无法重新检测 MCP",
     "chat.send": "发送消息",
     "chat.starting": "正在启动…",
     "chat.unsupportedCommand":
@@ -815,6 +819,10 @@ export const chatTranslations = {
     "chat.mcpHealth.dismiss": "Dismiss MCP warning",
     "chat.mcpHealth.member": "{{name}} ({{code}})",
     "chat.mcpHealth.configure": "Configure",
+    "chat.mcpHealth.recheck": "Recheck",
+    "chat.mcpHealth.recheckServer": "Recheck {{name}}",
+    "chat.mcpHealth.checking": "Checking…",
+    "chat.mcpHealth.recheckFailed": "Could not recheck MCP health",
     "chat.send": "Send message",
     "chat.starting": "Starting…",
     "chat.unsupportedCommand":

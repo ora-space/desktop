@@ -8,6 +8,7 @@ import type {
   SessionMcpSelection,
 } from "@ora/contracts";
 import { createChatStore } from "@ora/chat";
+import { toast } from "@ora/ui";
 import { describe, expect, it, vi } from "vitest";
 import {
   createHookWrapper,
@@ -107,6 +108,7 @@ function renderBanner(options: {
   seedMcpHealth(state, WORKSPACE_CWD, options.entries ?? []);
   const backendHandlers = pluginHandlers(state);
   const listHealth = vi.spyOn(backendHandlers, "listMcpHealth");
+  const probe = vi.spyOn(backendHandlers, "probeMcpHealth");
   const client: ContractsClient = createTestClient(backendHandlers);
   const stub = createStubPlatform();
   const platform = {
@@ -135,6 +137,8 @@ function renderBanner(options: {
   const { rerender } = render(view(options.bound));
   return {
     listHealth,
+    probe,
+    state,
     refresh: () =>
       queries.refetchQueries({ queryKey: mcpHealthKeys.view(WORKSPACE_CWD) }),
     update(entries: McpHealthEntry[], bound = options.bound) {
@@ -160,6 +164,107 @@ describe("SessionMcpHealthBanner", () => {
     expect(screen.queryByRole("status")).toBeNull();
     await screen.findByTestId("mcp-health-settled");
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("rechecks only the requested server with the Session cwd and clears recovered rows", async () => {
+    const user = userEvent.setup();
+    const timeout = entry("official/slow", {
+      status: "unhealthy",
+      error_code: "mcp_probe_timeout",
+    });
+    const { probe, state } = renderBanner({
+      bound: session({ mode: "automatic" }),
+      entries: [timeout, unhealthy],
+    });
+    const slow = await screen.findByRole("button", {
+      name: /重新检测 official\/slow|Recheck official\/slow/,
+    });
+    expect(probe).not.toHaveBeenCalled();
+    state.probeMcpHealthResult = entry("official/slow", { status: "healthy" });
+    await user.click(slow);
+    await waitFor(() => expect(slow).not.toBeInTheDocument());
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe.mock.calls[0]?.[0]).toEqual({
+      pluginId: "official/slow",
+      cwd: WORKSPACE_CWD,
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "official/unreachable",
+    );
+    expect(screen.getByRole("status")).not.toHaveTextContent("official/slow");
+    state.probeMcpHealthResult = entry("official/unreachable", {
+      status: "healthy",
+    });
+    await user.click(screen.getByRole("button", { name: /重新检测|Recheck/ }));
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+
+  it("allows dismissal during a pending check without repeating the same warning", async () => {
+    const user = userEvent.setup();
+    const { probe, listHealth, update } = renderBanner({
+      bound: session({ mode: "automatic" }),
+      entries: [unhealthy],
+    });
+    let finish!: () => void;
+    probe.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ entry: unhealthy });
+        }),
+    );
+    const recheck = await screen.findByRole("button", {
+      name: /重新检测|Recheck/,
+    });
+    await user.click(recheck);
+    await waitFor(() => expect(recheck).toBeDisabled());
+    update([unhealthy, entry("official/other", unhealthy.status)]);
+    expect(
+      screen.getByRole("button", {
+        name: /重新检测 official\/other|Recheck official\/other/,
+      }),
+    ).toBeEnabled();
+    update([unhealthy]);
+    expect(recheck).toBeDisabled();
+    await user.click(recheck);
+    expect(probe).toHaveBeenCalledTimes(1);
+    await user.click(
+      screen.getByRole("button", { name: /关闭 MCP 提示|Dismiss MCP warning/ }),
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    const before = listHealth.mock.calls.length;
+    await act(async () => finish());
+    await waitFor(() =>
+      expect(listHealth.mock.calls.length).toBeGreaterThan(before),
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps a failed request retryable and reports the error", async () => {
+    const user = userEvent.setup();
+    const showError = vi.spyOn(toast, "error").mockReturnValue("test");
+    try {
+      const { state } = renderBanner({
+        bound: session({ mode: "automatic" }),
+        entries: [unhealthy],
+      });
+      state.probeMcpHealthResult = null;
+      const recheck = await screen.findByRole("button", {
+        name: /重新检测|Recheck/,
+      });
+      await user.click(recheck);
+      await waitFor(() => expect(showError).toHaveBeenCalledOnce());
+      await waitFor(() => expect(recheck).toBeEnabled());
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "mcp_http_unauthorized",
+      );
+      state.probeMcpHealthResult = entry("official/unreachable", {
+        status: "healthy",
+      });
+      await user.click(recheck);
+      await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    } finally {
+      showError.mockRestore();
+    }
   });
 
   it("dismisses persistent failures until recovery, even if their order changes", async () => {
