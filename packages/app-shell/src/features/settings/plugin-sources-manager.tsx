@@ -34,8 +34,8 @@ import {
 /**
  * Lists, adds, and removes the backend-persisted marketplace Git sources.
  *
- * Sources are shown in backend precedence order; the first source wins when
- * two sources publish the same plugin id. Adding and removing writes the
+ * Each listing belongs to its publishing source, regardless of list order.
+ * Adding or removing a source writes the
  * configuration immediately, while the cached registry index is refreshed
  * through the normal marketplace sync button owned by `PluginsSettings`.
  */

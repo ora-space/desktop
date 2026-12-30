@@ -204,7 +204,7 @@ export const pluginTranslations = {
     "settings.plugins.back": "返回",
     "settings.plugins.sources": "市场源",
     "settings.plugins.sourcesDescription":
-      "从 Git 仓库获取插件。多个来源提供同一插件时，优先使用排在前面的来源。",
+      "不同来源的同名插件会分别列出。安装和更新使用所选条目的来源。",
     "settings.plugins.sourceUrl": "Git URL",
     "settings.plugins.sourceUseProxy": "使用代理",
     "settings.plugins.sourceBranch": "分支",
@@ -777,7 +777,7 @@ export const pluginTranslations = {
     "settings.plugins.back": "Back",
     "settings.plugins.sources": "Sources",
     "settings.plugins.sourcesDescription":
-      "Plugins come from Git repositories. If multiple sources offer the same plugin, the first one wins.",
+      "Plugins with the same name from different sources are listed separately. Installs and updates use the source of the selected entry.",
     "settings.plugins.sourceUrl": "Git URL",
     "settings.plugins.sourceUseProxy": "Use proxy",
     "settings.plugins.sourceBranch": "Branch",
