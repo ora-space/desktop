@@ -208,7 +208,7 @@ describe("ComposerFileChipView navigation", () => {
     const editorRef = createRef<ComposerEditorHandle>();
     const platform = createStubPlatform();
     const open = vi.fn(async () => undefined);
-    platform.locationActions.open = open;
+    platform.locationActions.openDocument = open;
     const path = "C:/outside/demo.xyz";
     render(
       <AppI18nProvider>
@@ -224,7 +224,85 @@ describe("ComposerFileChipView navigation", () => {
     act(() => editorRef.current?.insertFileChips([{ path, kind: "file" }]));
     expect(open).not.toHaveBeenCalled();
     await user.click(await screen.findByText("demo.xyz"));
-    expect(open).toHaveBeenCalledWith("explorer", path);
+    expect(open).toHaveBeenCalledWith(path, "explorer");
+  });
+
+  it.each(["html", "text"])(
+    "routes pasted %s references through guarded reveal only",
+    async (format) => {
+      const user = userEvent.setup();
+      const platform = createStubPlatform();
+      const open = vi.fn();
+      const guarded = vi.fn().mockRejectedValue(new Error("not local"));
+      platform.locationActions.open = open;
+      platform.locationActions.openDocument = guarded;
+      render(
+        <AppI18nProvider>
+          <PlatformProvider adapter={platform}>
+            <ComposerEditor ariaLabel="Message" onSubmit={vi.fn()} />
+          </PlatformProvider>
+        </AppI18nProvider>,
+      );
+      const editor = screen.getByRole("textbox");
+      await user.click(editor);
+      const path = "//files.invalid/share/demo.md";
+      if (format === "html") {
+        fireEvent.paste(editor, {
+          clipboardData: {
+            files: [],
+            types: ["text/html"],
+            getData: (type: string) =>
+              type === "text/html"
+                ? '<span data-composer-file="' + path + '">demo.md</span>'
+                : "",
+          },
+        });
+      } else {
+        await user.paste("```1:1:" + path + "\ntext\n```");
+      }
+      const chip = await screen.findByText("demo.md");
+      expect(guarded).not.toHaveBeenCalled();
+      await user.click(chip);
+      expect(guarded).toHaveBeenCalledWith(path, "explorer");
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps unsupported external reveals selectable without trying a workspace jump", async () => {
+    const user = userEvent.setup();
+    const stub = createStubPlatform();
+    const reveal = vi.fn();
+    const workspace = vi.fn();
+    const platform = {
+      ...stub,
+      locationActions: {
+        ...stub.locationActions,
+        canRevealInFileManager: false,
+        openDocument: reveal,
+        open: reveal,
+      },
+    };
+    const ref = createRef<ComposerEditorHandle>();
+    render(
+      <AppI18nProvider>
+        <PlatformProvider adapter={platform}>
+          <TaskChangesNavigationProvider
+            onOpenWorkspaceFile={workspace}
+            onOpenDiff={vi.fn()}
+          >
+            <ComposerEditor ref={ref} ariaLabel="Message" onSubmit={vi.fn()} />
+          </TaskChangesNavigationProvider>
+        </PlatformProvider>
+      </AppI18nProvider>,
+    );
+    act(() => ref.current?.insertFileChips([{ path: "/outside/demo.bin" }]));
+    const label = await screen.findByText("demo.bin");
+    expect(label.closest("[data-composer-file]")).not.toHaveAttribute(
+      "data-navigable",
+    );
+    await user.click(label);
+    expect(reveal).not.toHaveBeenCalled();
+    expect(workspace).not.toHaveBeenCalled();
   });
 
   it("jumps a directory mention to the folder, not a file open", async () => {

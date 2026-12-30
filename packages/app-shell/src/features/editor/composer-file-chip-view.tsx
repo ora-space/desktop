@@ -34,10 +34,15 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
   const attrs = composerFileAttrsFromUnknown(node.attrs);
   const kind = attrs.kind === "directory" ? "directory" : "file";
   const title = composerFileChipTitle(attrs);
-  const navigation = useTaskChangesNavigation();
-  const platform = useOptionalPlatform();
+  const workspace = useTaskChangesNavigation();
+  const locations = useOptionalPlatform()?.locationActions;
+  const absolute = isAbsoluteWorkspacePath(attrs.path);
+  const navigation = absolute ? null : workspace;
+  // Paste can also create chips. Only a guarded document reveal may handle an absolute path.
   const external =
-    isAbsoluteWorkspacePath(attrs.path) && platform?.locationActions;
+    absolute &&
+    locations?.canRevealInFileManager !== false &&
+    locations?.openDocument;
   // Armed by the select-only mousedown branch so the click completing that
   // same press does not also navigate.
   const suppressNextClickRef = useRef(false);
@@ -112,7 +117,7 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
         if (external) {
           event.preventDefault();
           event.stopPropagation();
-          void external.open("explorer", attrs.path).catch(() =>
+          void external(attrs.path, "explorer").catch(() =>
             toast.error(
               t("locationActions.openFailed", {
                 app: t("locationActions.explorer"),
