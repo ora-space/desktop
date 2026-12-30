@@ -22,6 +22,7 @@ import type {
   MarketplaceArtifactRetrievalUpdate,
   MarketplaceSource,
 } from "@ora/contracts";
+import { OverflowText } from "../../components/overflow-text";
 import { PluginSourceAddDialog } from "./plugin-source-add-dialog";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import {
@@ -99,13 +100,19 @@ export function PluginSourcesManager() {
               <span
                 className={`min-w-0 flex-1 ${source.enabled ? "" : "opacity-50"}`}
               >
-                <span className="block truncate text-sm font-medium">
-                  {source.url}
-                </span>
-                <span className="block truncate text-xs text-muted-foreground">
+                <OverflowText
+                  text={source.url}
+                  keyboardReachable
+                  className="text-sm font-medium"
+                />
+                <OverflowText
+                  text={source.branch}
+                  keyboardReachable
+                  className="text-xs text-muted-foreground"
+                >
                   {t("settings.plugins.sourceBranch")}:{" "}
                   <span className="font-mono">{source.branch}</span>
-                </span>
+                </OverflowText>
               </span>
               <label className="flex items-center gap-2">
                 <Switch

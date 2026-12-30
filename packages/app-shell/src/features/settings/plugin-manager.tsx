@@ -131,8 +131,8 @@ export function PluginManager({
   const contentRef = useCatalogScroll(searchText);
 
   return (
-    <div ref={contentRef} className="space-y-5">
-      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover py-2 sm:pr-4">
+    <div ref={contentRef} className="space-y-2">
+      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover py-2">
         <CatalogSearch
           label={t("settings.plugins.search")}
           value={searchText}
@@ -147,6 +147,7 @@ export function PluginManager({
               showContractError(error, t("settings.plugins.scanFailed"));
             })
           }
+          title={t("settings.plugins.scanInstalled")}
           aria-label={t("settings.plugins.scanInstalled")}
         >
           {scan.isPending ? (
@@ -154,6 +155,7 @@ export function PluginManager({
           ) : (
             <IconRefresh />
           )}
+          {t("settings.plugins.scan")}
         </Button>
         <Button
           variant="outline"
@@ -380,7 +382,7 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
       <div
         data-catalog-item
         tabIndex={-1}
-        className="flex items-center gap-3 py-3"
+        className="flex items-center gap-3 py-2.5"
       >
         <PluginLogo logo={plugin.logo} />
         <span className="min-w-0 flex-1">
@@ -428,7 +430,7 @@ const InstalledPluginRow = memo(function InstalledPluginRow({
                   ]
                 : []),
             ].join(" · ")}
-            className="mt-0.5 text-[11px] text-muted-foreground/80"
+            className="mt-0.5 text-xs text-muted-foreground"
           />
           {available?.updateStatus === "local_newer" && (
             <span className="block text-xs wrap-anywhere text-muted-foreground">

@@ -666,9 +666,11 @@ it("reports scan failure even if the cached directory still loads", async () => 
     }),
   );
   await openManagePlugins(user);
-  await user.click(
-    await screen.findByRole("button", { name: "扫描已安装插件" }),
-  );
+  const scanButton = await screen.findByRole("button", {
+    name: "扫描已安装插件",
+  });
+  expect(scanButton).toHaveTextContent("扫描");
+  await user.click(scanButton);
   await user.click(screen.getByRole("tab", { name: "插件市场" }));
   rejectScan();
   await waitFor(() =>

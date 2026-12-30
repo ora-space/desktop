@@ -855,7 +855,7 @@ function PluginsPane({
             {installed.data && (
               <span
                 aria-hidden="true"
-                className="rounded-md bg-muted px-1.5 text-xs tabular-nums text-muted-foreground"
+                className="rounded-md bg-foreground/10 px-1.5 text-xs tabular-nums text-foreground"
               >
                 {installed.data.length}
               </span>
@@ -880,7 +880,7 @@ function PluginsPane({
         className="flex min-h-0 flex-col hidden:hidden"
       >
         <ScrollArea className="min-h-0 flex-1">
-          <div className="px-5 pt-2 pb-12 sm:px-8">
+          <div className="px-5 pt-2 pb-4 sm:px-8">
             <PluginManager
               plugins={installed.data ?? []}
               directoryStatus={installed.status}

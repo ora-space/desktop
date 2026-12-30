@@ -190,6 +190,7 @@ export const pluginTranslations = {
     "settings.plugins.configuration.recoverTitle": "备份损坏配置并恢复？",
     "settings.plugins.configuration.storedValueInvalid":
       "已保存的值与当前声明不兼容。保存新值或重置此项以修复。",
+    "settings.plugins.scan": "扫描",
     "settings.plugins.scanInstalled": "扫描已安装插件",
     "settings.plugins.scanFailed": "扫描已安装插件失败。",
     "settings.plugins.marketLoadFailed": "无法加载插件市场。",
@@ -761,6 +762,7 @@ export const pluginTranslations = {
       "Back up damaged configuration and recover?",
     "settings.plugins.configuration.storedValueInvalid":
       "The saved value is incompatible with the current declaration. Save a replacement or reset this field.",
+    "settings.plugins.scan": "Scan",
     "settings.plugins.scanInstalled": "Scan installed plugins",
     "settings.plugins.scanFailed": "Failed to scan installed plugins.",
     "settings.plugins.marketLoadFailed":
