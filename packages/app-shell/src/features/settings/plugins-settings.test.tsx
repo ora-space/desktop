@@ -383,15 +383,10 @@ function renderSettings(
   };
 }
 
-/** Opens the header management menu and picks "Manage plugins" from the marketplace. */
+/** Opens "Manage plugins" from the marketplace. */
 async function openManagePlugins(user: ReturnType<typeof userEvent.setup>) {
   await user.click(
-    await screen.findByRole("button", {
-      name: /插件管理操作|Plugin management actions/,
-    }),
-  );
-  await user.click(
-    await screen.findByRole("menuitem", { name: /管理插件|Manage plugins/ }),
+    await screen.findByRole("button", { name: /管理插件|Manage plugins/ }),
   );
 }
 
@@ -4835,24 +4830,29 @@ it("states the hook teardown before uninstalling and authorizes it once confirme
   });
 });
 
-/** The header gear offers the manage-plugin and manage-marketplace destinations. */
-it("opens the management menu from the marketplace header", async () => {
+it("exposes both managers directly and restores keyboard focus on return", async () => {
   const user = userEvent.setup();
   const { client } = clientWithWeather();
   renderSettings(client);
 
-  await user.click(
-    await screen.findByRole("button", {
-      name: /插件管理操作|Plugin management actions/,
-    }),
-  );
-
+  const plugins = await screen.findByRole("button", {
+    name: /管理插件|Manage plugins/,
+  });
+  plugins.focus();
+  await user.tab();
   expect(
-    await screen.findByRole("menuitem", { name: /管理插件|Manage plugins/ }),
-  ).toBeInTheDocument();
-  expect(
-    screen.getByRole("menuitem", { name: /管理市场|Manage marketplace/ }),
-  ).toBeInTheDocument();
+    screen.getByRole("button", { name: /管理市场源|Manage sources/ }),
+  ).toHaveFocus();
+  for (const name of [/管理市场源|Manage sources/, /管理插件|Manage plugins/]) {
+    screen.getByRole("button", { name }).focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("heading", { name })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^(插件|Plugins)$/ }),
+    ).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("button", { name })).toHaveFocus();
+  }
 });
 
 /** Clicking a marketplace card opens its README detail page rendered from the backend. */

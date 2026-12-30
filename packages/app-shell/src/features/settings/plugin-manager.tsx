@@ -143,7 +143,9 @@ export function PluginManager({
       <Breadcrumb>
         <BreadcrumbList>
           <BreadcrumbItem>
-            <BreadcrumbLink render={<button type="button" onClick={onBack} />}>
+            <BreadcrumbLink
+              render={<button autoFocus type="button" onClick={onBack} />}
+            >
               {t("settings.plugins.title")}
             </BreadcrumbLink>
           </BreadcrumbItem>
