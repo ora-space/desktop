@@ -200,6 +200,9 @@ export function ChatView({
         '[data-slot="composer-editor"] .tiptap',
       );
       if (!editor || !pane.clientHeight) return;
+      // Measure at full width. A temporary scrollbar can wrap the toolbar
+      // and keep the pane overflowing even after the editor shrinks.
+      pane.style.scrollbarWidth = "none";
       // Rounding each box separately can make the limit oscillate by 1px.
       const chromeHeight =
         slot.getBoundingClientRect().height -
@@ -212,6 +215,8 @@ export function ChatView({
         Math.min(200, Math.floor(available - transcript)),
       );
       slot.style.setProperty("--node-editor-limit", limit + "px");
+      // Keep the native drag handle when even a single line cannot fit.
+      pane.style.removeProperty("scrollbar-width");
     };
     measure();
     // A wrapping step bar resizes the slot itself. Defer writes outside
@@ -274,9 +279,7 @@ export function ChatView({
   return (
     <main
       data-session-transcript={sessionId}
-      // A temporary scrollbar during resize can wrap the toolbar and keep
-      // the pane overflowing even after the editor shrinks.
-      className={`flex min-h-0 min-w-0 flex-1 flex-col bg-background ${embedded ? "scrollbar-hide overflow-y-auto" : isEmpty ? "overflow-y-auto" : ""}`}
+      className={`flex min-h-0 min-w-0 flex-1 flex-col bg-background ${embedded || isEmpty ? "overflow-y-auto" : ""}`}
       // Right-click stays inside Ora: suppress the browser/OS context menu (Refresh,
       // Back, Inspect) across the whole pane. Per-item menus like the chat file link's
       // are opened by their own inner triggers before this bubbles, so they keep working.

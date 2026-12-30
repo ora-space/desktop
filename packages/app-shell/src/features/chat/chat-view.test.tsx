@@ -3079,6 +3079,12 @@ describe("ChatView", () => {
     layout(486, 373.25, 137);
     await resize(slot);
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("137px");
+    // A full checklist plus rejection notes can exceed even the minimum.
+    layout(335, 466, 32);
+    await resize(slot);
+    expect(pane).toHaveClass("overflow-y-auto");
+    expect(pane).not.toHaveClass("scrollbar-hide");
+    expect(pane.style.scrollbarWidth).not.toBe("none");
     layout(335, 373.25, 137);
     await resize(pane);
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("32px");
