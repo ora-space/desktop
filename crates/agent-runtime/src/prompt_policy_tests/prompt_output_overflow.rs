@@ -897,9 +897,14 @@ async fn attached_desktop() -> (
     tokio::sync::watch::Sender<u64>,
     tokio::sync::watch::Receiver<u64>,
 ) {
+    let (setup, desired, active) = crate::NoSessionMcp::tracked();
+    (attached_mcp(setup.on_demand()).await, desired, active)
+}
+
+/// Install one already attached actor with the supplied host policy.
+async fn attached_mcp(setup: crate::NoSessionMcp) -> Fixture {
     ora_logging::initialize_test_clock();
     let fixture = Fixture::with_load_support(/*load_session_supported*/ true).await;
-    let (setup, desired, active) = crate::NoSessionMcp::tracked();
     let channel = fixture
         .supervisor
         .open_session_channel("item-0", "item-0")
@@ -908,9 +913,9 @@ async fn attached_desktop() -> (
         "item-0",
         crate::TitleAcquisition::disabled(),
         channel,
-        setup.on_demand(),
+        setup,
     );
-    (fixture, desired, active)
+    fixture
 }
 
 /// Explicit stop also drops the binding before the next on-demand restore.
@@ -942,6 +947,100 @@ async fn live_desktop_rechecks_mcp_until_current() {
         /*reply_deadline*/ None,
     )
     .await;
+}
+
+/// A broadcast observed during load can already be obsolete by the response.
+#[tokio::test(start_paused = true)]
+async fn live_desktop_supersedes_an_intermediate_broadcast() {
+    for latest in [5, 3] {
+        let (mut fixture, desired, active) = attached_desktop().await;
+        let manager = fixture.manager.clone();
+        desired.send_replace(3);
+        let turn = manager.prompt_session(prompt("item-0"));
+        tokio::pin!(turn);
+        let mut loads = Vec::new();
+        let admitted = loop {
+            let frame = tokio::select! {
+                biased;
+                result = &mut turn => break result.unwrap(),
+                frame = fixture.next_frame() => frame,
+            };
+            assert_eq!(frame["method"], "session/load");
+            loads.push(frame["params"]["mcpServers"][0]["command"].clone());
+            assert!(loads.len() <= 2, "repeated load: {loads:?}");
+            if loads.len() == 1 {
+                desired.send_replace(4);
+                manager.notify_mcp_desired_changed();
+                // ReadOptions follows the notification in the actor's command queue.
+                manager
+                    .get_session_options(ora_contracts::GetSessionOptionsRequest {
+                        session_id: "item-0".into(),
+                    })
+                    .await
+                    .unwrap();
+                desired.send_replace(latest);
+            }
+            fixture
+                .agent
+                .send(AgentInput::RawFrame(
+                    json!({"jsonrpc":"2.0","id":frame["id"],"result":{}}),
+                ))
+                .unwrap();
+        };
+        let expected = if latest == 3 {
+            vec![json!("server-3")]
+        } else {
+            vec![json!("server-3"), json!("server-5")]
+        };
+        assert_eq!(loads, expected);
+        assert_eq!(*active.borrow(), latest);
+        let mut stream = opened(admitted).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        fixture
+            .agent
+            .send(AgentInput::Finish("item-0".into(), StopReason::EndTurn))
+            .unwrap();
+        assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+        fixture.shutdown().await;
+    }
+}
+
+/// Identity-preserving hosts own the last check and may reject a changed target.
+#[tokio::test(start_paused = true)]
+async fn preserving_host_commits_after_one_admission_refresh() {
+    let (setup, desired, active) = crate::NoSessionMcp::tracked();
+    let mut fixture = attached_mcp(setup).await;
+    let manager = fixture.manager.clone();
+    let (commit, mut observed) = tokio::sync::oneshot::channel();
+    desired.send_replace(3);
+    let turn = manager.prompt_session_with_admission(
+        prompt("item-0"),
+        agent_client_protocol_schema::v1::MessageId::new("turn-1"),
+        move || {
+            commit.send(*active.borrow()).unwrap();
+            Err(crate::RuntimeError::mcp_retry_required())
+        },
+    );
+    tokio::pin!(turn);
+    let load = tokio::select! {
+        _ = &mut turn => panic!("commit before refresh"),
+        frame = fixture.next_frame() => frame,
+    };
+    assert_eq!(load["method"], "session/load");
+    desired.send_replace(4);
+    fixture
+        .agent
+        .send(AgentInput::RawFrame(
+            json!({"jsonrpc":"2.0","id":load["id"],"result":{}}),
+        ))
+        .unwrap();
+    tokio::select! {
+        result = turn => assert!(result.err().expect("host rejection ignored").is_mcp_admission()),
+        frame = fixture.next_frame() => panic!("unexpected frame before commit: {frame}"),
+    }
+    assert_eq!(observed.try_recv().unwrap(), 3);
+    assert!(fixture.frames.try_recv().is_err());
+    fixture.shutdown().await;
 }
 
 /// A rejected catch-up load must not admit a prompt on the last successful snapshot.

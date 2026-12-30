@@ -17,7 +17,7 @@ use crate::host::SessionSetup;
 use crate::host::SkillCatalogSource;
 use crate::session_setup::{
     AgentSessionMcpCapabilities, BarrierGuard, BarrierReason, LiveMcpEvent, LiveMcpPromptAdmission,
-    SessionMcpSnapshot,
+    LiveMcpState, SessionMcpSnapshot,
 };
 use agent_client_protocol_schema::v1::AGENT_METHOD_NAMES;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
@@ -235,7 +235,17 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     let (state, more) = self
                         .live_mcp
                         .on_event(LiveMcpEvent::RefreshSucceeded(revision));
-                    self.live_mcp = state;
+                    // A notification during the load may already be obsolete. Desktop
+                    // resolves the latest snapshot on the next pass. Compare it with
+                    // what actually loaded instead of carrying the old target forward.
+                    self.live_mcp = match state {
+                        LiveMcpState::RefreshPending { active, .. }
+                            if !self.session_mcp.preserve_provider_identity() =>
+                        {
+                            LiveMcpState::Active(active)
+                        }
+                        state => state,
+                    };
                     if !more {
                         return Ok(());
                     }
