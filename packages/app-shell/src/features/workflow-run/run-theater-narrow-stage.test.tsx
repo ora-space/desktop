@@ -48,7 +48,7 @@ class ManualResizeObserver implements ResizeObserver {
     return this.targets.has(target);
   }
 
-  emit(target: Element, width: number): void {
+  emit(target: Element, width: number, height = 0): void {
     if (!this.targets.has(target)) {
       return;
     }
@@ -56,7 +56,7 @@ class ManualResizeObserver implements ResizeObserver {
       [
         {
           target,
-          contentRect: { width } as DOMRectReadOnly,
+          contentRect: { width, height } as DOMRectReadOnly,
         } as ResizeObserverEntry,
       ],
       this,
@@ -279,6 +279,43 @@ describe("fitInspectorWidth", () => {
 });
 
 describe("RunTheater narrow stage inspector", () => {
+  it("keeps the instruction layout stable across folding and rewrapping", async () => {
+    const user = userEvent.setup();
+    mountTheater();
+    const content = screen
+      .getByText("Draft the summary")
+      .closest(".flow-root")!;
+    const observer = ManualResizeObserver.instances.find((item) =>
+      item.observes(content),
+    )!;
+    // jsdom has no line layout. Deliver the natural four/five-line sizes.
+    (content as HTMLElement).style.lineHeight = "24px";
+    const measure = (width: number, height: number) =>
+      act(() => observer.emit(content, width, height));
+    const header = screen.getByRole("button", { name: "复制指令" })
+      .parentElement!.parentElement!;
+    expect(stageContent()).toHaveClass("[scrollbar-gutter:stable]");
+    expect(header).toHaveClass("min-h-7");
+    measure(340, 96);
+    expect(screen.queryByRole("button", { name: "展开指令" })).toBeNull();
+    measure(320, 120);
+    const toggle = screen.getByRole("button", { name: "展开指令" });
+    await user.click(toggle);
+    measure(319.5, 120);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await user.click(toggle);
+    measure(320, 120);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(header).toHaveClass("min-h-7");
+    measure(340, 96);
+    expect(toggle).not.toBeInTheDocument();
+    measure(320, 120);
+    expect(screen.getByRole("button", { name: "展开指令" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
   it("yields the inspector when the 900px dual-panel layout leaves 440px for the stage", async () => {
     const user = userEvent.setup();
     const reviewWidth = responsiveReviewWidth(900);
