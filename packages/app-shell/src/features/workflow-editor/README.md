@@ -93,8 +93,8 @@ category.
   preview resolves MCP/Skill references against the installed catalogs; missing or
   unavailable plugins warn but never block. Install on a missing MCP or Skill opens the plugin
   marketplace with its identity searched; an MCP with incomplete or unreadable
-  configuration opens its configuration editor under Manage plugins, an MCP with an invalid
-  declaration opens Manage plugins, and an unusable Skill opens the Skills page. Users may create a draft
+  configuration opens its configuration editor under the Installed tab, an MCP with an invalid
+  declaration opens the Installed tab, and an unusable Skill opens the Skills page. Users may create a draft
   only or publish with an editable version, and the new row is marked for the session.
 - Export offers the live draft or any published version, lists each recorded plugin
   reference with its enabled state, and previews the exact file content. Files record
