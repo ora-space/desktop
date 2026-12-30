@@ -1,7 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { usePlatform } from "../../platform";
-import { invalidateAvailablePlugins } from "../../state/data/plugins";
+import { toast } from "@ora/ui";
+import { appI18n } from "../../i18n/i18n-instance";
+import {
+  invalidateAvailablePlugins,
+  invalidatePluginQueries,
+} from "../../state/data/plugins";
 import { useMarketplaceSyncStore } from "../../state/stores/marketplace-sync-store";
 
 /**
@@ -22,6 +27,15 @@ export function MarketplaceAutoSyncBridge() {
     void pluginMarketplace
       .onAutoSyncChanged((event) => {
         if (disposed) return;
+        if (event.kind === "default_installed") {
+          void invalidatePluginQueries(queryClient);
+          toast.success(
+            appI18n.t("settings.plugins.defaultInstalled", {
+              identifier: event.identifier,
+            }),
+          );
+          return;
+        }
         useMarketplaceSyncStore
           .getState()
           .setHostRefreshing(event.kind === "started");

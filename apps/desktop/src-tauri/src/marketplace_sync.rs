@@ -5,8 +5,7 @@
 //! This module drives that refresh on its own: once shortly after startup, and every six hours
 //! afterwards.
 //!
-//! A refresh only rebuilds the cached listing; it never installs or updates an installed plugin,
-//! so it needs no user consent and is safe to run unattended in every build.
+//! Only fresh entries authorized by local distribution policy reach the default install worker.
 
 #[path = "../bindings/marketplace_sync.rs"]
 mod binding;
@@ -52,9 +51,16 @@ impl AutoSyncTrigger {
 /// Both handles are retained for the life of the application: dropping either one cancels the
 /// work it represents.
 pub struct MarketplaceSyncService {
+    worker: tauri::async_runtime::JoinHandle<()>,
     _scheduler: Scheduler,
     _startup_sync: DelayHandle,
     _periodic_sync: CronHandle,
+}
+
+impl Drop for MarketplaceSyncService {
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
 }
 
 impl MarketplaceSyncService {
@@ -70,8 +76,22 @@ impl MarketplaceSyncService {
         let startup_sync = scheduler.schedule_after(STARTUP_SYNC_DELAY, async move {
             run_auto_sync(startup_app, startup_plugins, AutoSyncTrigger::Startup).await;
         })?;
-        let periodic_sync = scheduler.schedule_cron(MarketplaceSyncJob { app, plugins })?;
+        let periodic_sync = scheduler.schedule_cron(MarketplaceSyncJob {
+            app: app.clone(),
+            plugins: plugins.clone(),
+        })?;
+        let worker = tauri::async_runtime::spawn(async move {
+            plugins
+                .run_default_installs(|identifier| {
+                    emit_status(
+                        &app,
+                        MarketplaceAutoSyncEvent::DefaultInstalled { identifier },
+                    )
+                })
+                .await;
+        });
         Ok(Self {
+            worker,
             _scheduler: scheduler,
             _startup_sync: startup_sync,
             _periodic_sync: periodic_sync,
