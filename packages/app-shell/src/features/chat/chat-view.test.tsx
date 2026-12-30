@@ -4552,6 +4552,58 @@ describe("ConversationNavigator", () => {
     );
   }
 
+  it("keeps the active tick visible when the embedded rail shrinks without navigating", () => {
+    const callbacks = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly notify: ResizeObserverCallback) {}
+        observe(target: Element) {
+          callbacks.set(target, () => this.notify([], this));
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const navigate = vi.fn();
+    renderWithI18n(
+      <TooltipProvider>
+        <ConversationNavigator
+          placement="container"
+          turns={turns}
+          activeAnchorId="turn-2:user"
+          isAtTail={false}
+          onNavigate={navigate}
+          onNavigateToTail={navigate}
+        />
+      </TooltipProvider>,
+    );
+    const list = screen.getByTestId("conversation-anchor-list");
+    const active = list.querySelector<HTMLElement>(
+      '[aria-current="location"]',
+    )!;
+    Object.defineProperties(active, {
+      offsetTop: { value: 33 },
+      offsetHeight: { value: 16 },
+    });
+    const resize = (height: number) => {
+      Object.defineProperty(list, "clientHeight", {
+        configurable: true,
+        value: height,
+      });
+      callbacks.get(list)!();
+    };
+    resize(96);
+    resize(18);
+    expect(list.scrollTop).toBe(31);
+    list.scrollTop = 60;
+    resize(18);
+    expect(list.scrollTop).toBe(60);
+    resize(14);
+    expect(list.scrollTop).toBe(33);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it("moves one anchor at a time and keeps disabled boundary controls visible", async () => {
     const user = userEvent.setup();
     const onNavigate = vi.fn();

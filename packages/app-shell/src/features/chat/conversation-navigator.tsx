@@ -207,6 +207,36 @@ export function ConversationNavigator({
     previousTrackHeightRef.current = trackHeight;
   }, [activeAnchorId, anchors.length, lastGeneratedAnchorId]);
 
+  const showRail = anchors.length >= minAnchors;
+  useLayoutEffect(() => {
+    const list = anchorListRef.current;
+    if (
+      placement !== "container" ||
+      !showRail ||
+      !list ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+
+    // A growing composer can shrink the rail without changing the active
+    // anchor. Scroll only the tick list, never the surrounding transcript.
+    let height = list.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const previous = height;
+      height = list.clientHeight;
+      if (!height || height >= previous) return;
+      const tick = list.querySelector<HTMLElement>('[aria-current="location"]');
+      if (!tick) return;
+      const top = tick.offsetTop;
+      const bottom = top + tick.offsetHeight;
+      if (top < list.scrollTop) list.scrollTop = top;
+      else if (bottom > list.scrollTop + height)
+        list.scrollTop = bottom - height;
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [placement, showRail]);
+
   useEffect(() => {
     const list = anchorListRef.current;
     if (!list) return;
@@ -253,7 +283,7 @@ export function ConversationNavigator({
     });
   }, [preview]);
 
-  if (anchors.length < minAnchors) return null;
+  if (!showRail) return null;
 
   const matchedActiveIndex = anchors.findIndex(
     (anchor) => anchor.id === activeAnchorId,
@@ -331,7 +361,7 @@ export function ConversationNavigator({
               setPreview(null);
             }}
             onScroll={syncPreviewWithPointer}
-            className="scrollbar-hide max-h-48 overflow-y-auto overscroll-contain py-px"
+            className="scrollbar-hide relative max-h-48 overflow-y-auto overscroll-contain py-px"
           >
             <div
               ref={anchorTrackRef}
