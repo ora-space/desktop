@@ -5,7 +5,7 @@ import type {
 } from "@ora/contracts";
 import { hashKey } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Button } from "@ora/ui";
+import { Button, cn } from "@ora/ui";
 import { useState } from "react";
 import { IconAlertTriangle, IconX } from "@tabler/icons-react";
 import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
@@ -96,20 +96,28 @@ function McpFailureNotice({
   const failures = unhealthy.map(({ identity, status }) =>
     hashKey([identity, status]),
   );
-  if (failures.every((failure) => dismissed.includes(failure))) {
+  const hidden = failures.every((failure) => dismissed.includes(failure));
+  if (hidden) {
     if (failures.length !== dismissed.length) setDismissed(failures);
-    return null;
+  } else if (dismissed.length) {
+    setDismissed([]);
   }
-  if (dismissed.length) setDismissed([]);
+  if (!unhealthy.length) return null;
 
   const displayName = (pluginId: string) =>
     plugins?.find((plugin) => plugin.id === pluginId)?.displayName ?? pluginId;
 
+  // Keep each identity's mutation observer alive while dismissed. A new failure can
+  // reopen the banner before a previous check settles.
   return (
     <div
+      hidden={hidden}
       role="status"
       data-mcp-health-banner="unhealthy"
-      className="mx-3 mb-2 flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs sm:mx-4"
+      className={cn(
+        "mx-3 mb-2 items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs sm:mx-4",
+        hidden ? "hidden" : "flex",
+      )}
     >
       <IconAlertTriangle
         className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
@@ -187,7 +195,11 @@ function RecheckMcpButton({
       className="h-5 px-1.5 text-[11px]"
       disabled={probe.isPending}
       aria-busy={probe.isPending}
-      aria-label={t("chat.mcpHealth.recheckServer", { name })}
+      aria-label={
+        probe.isPending
+          ? t("chat.mcpHealth.checkingServer", { name })
+          : t("chat.mcpHealth.recheckServer", { name })
+      }
       onClick={() =>
         probe.mutate(undefined, {
           onError: (cause) =>

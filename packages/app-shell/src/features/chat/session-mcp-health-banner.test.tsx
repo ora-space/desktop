@@ -195,6 +195,10 @@ describe("SessionMcpHealthBanner", () => {
     revised.identity.configurationRevision++;
     update([revised]);
     expect(screen.getByRole("status")).toHaveTextContent("mcp_probe_timeout");
+    // A replacement must be actionable before the previous request returns.
+    expect(
+      screen.getByRole("button", { name: /重新检测|Recheck/ }),
+    ).toBeEnabled();
     // A failed refresh must not mask a stale write to the cached list.
     listHealth.mockRejectedValueOnce(new Error("refresh failed"));
     await act(async () =>
@@ -346,6 +350,54 @@ describe("SessionMcpHealthBanner", () => {
     update([]);
     update([pending]);
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps a pending check busy when a new failure reopens the dismissed banner", async () => {
+    const user = userEvent.setup();
+    const { probe, state, update } = renderBanner({
+      bound: session({ mode: "automatic" }),
+      entries: [unhealthy],
+    });
+    const pending = pendingProbe();
+    probe.mockImplementationOnce(() => pending.promise);
+    await user.click(
+      await screen.findByRole("button", { name: /official\/unreachable/ }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: /关闭 MCP 提示|Dismiss MCP warning/ }),
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /official\/unreachable/ }),
+    ).toBeNull();
+
+    const other = entry("official/other", unhealthy.status);
+    update([
+      entry("official/unreachable", {
+        status: "unknown",
+        reason: "not_probed",
+      }),
+      other,
+    ]);
+    const busy = screen.getByRole("button", { name: /official\/unreachable/ });
+    expect(busy).toBeDisabled();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(busy).toHaveAccessibleName(
+      /正在检测 official\/unreachable|Checking official\/unreachable/,
+    );
+    expect(
+      screen.getByRole("button", { name: /official\/other/ }),
+    ).toBeEnabled();
+    await user.click(busy);
+    expect(probe).toHaveBeenCalledTimes(1);
+
+    seedMcpHealth(state, WORKSPACE_CWD, [unhealthy, other]);
+    await act(async () => pending.resolve({ entry: unhealthy }));
+    const retry = await screen.findByRole("button", {
+      name: /重新检测 official\/unreachable|Recheck official\/unreachable/,
+    });
+    expect(retry).toBeEnabled();
+    expect(retry).toHaveAttribute("aria-busy", "false");
   });
 
   it("allows dismissal during a pending check without repeating the same warning", async () => {

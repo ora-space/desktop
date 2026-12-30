@@ -132,7 +132,8 @@ fails, you can retry. A successful check clears only that server's warning.
 
 Dismissing the banner leaves Host results unchanged. When some servers recover, the remaining
 warnings stay dismissed. A new failure, a changed error, or a failure after recovery shows the
-banner again.
+banner again. If a check is still running when the banner reopens, its button stays disabled
+and identifies the server being checked until the request finishes.
 
 ## Node sessions
 
