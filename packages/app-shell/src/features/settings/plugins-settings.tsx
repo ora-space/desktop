@@ -14,7 +14,14 @@ import {
   usePluginOperationStore,
 } from "../../state/stores/plugin-operation-store";
 import { workflowSkillInstallQuery } from "../workflow-editor/workflow-skill-reference";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import type {
   AvailablePlugin,
@@ -139,6 +146,78 @@ type PluginsSettingsProps = {
   onDetailClose?: () => void;
 };
 
+type PluginSection = "market" | "installed" | "sources";
+
+function PluginTabs({
+  section,
+  installedCount,
+}: {
+  section: PluginSection;
+  installedCount: number | undefined;
+}) {
+  const { t } = useTranslation();
+  const viewportRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const list = viewport?.querySelector<HTMLElement>('[role="tablist"]');
+    if (!viewport || !list) return;
+
+    // Scroll only this strip. scrollIntoView can also move the settings dialog.
+    const reveal = () => {
+      const tab = list.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (!tab || viewport.scrollWidth <= viewport.clientWidth) return;
+      const bounds = viewport.getBoundingClientRect();
+      const target = tab.getBoundingClientRect();
+      // Center the selection to keep adjacent tabs reachable by mouse.
+      viewport.scrollLeft +=
+        target.left - bounds.left + (target.width - bounds.width) / 2;
+    };
+
+    reveal();
+    // The installed count, locale or text size can change after selection.
+    const observer = new ResizeObserver(reveal);
+    observer.observe(viewport);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [section]);
+
+  return (
+    <div
+      ref={viewportRef}
+      className="@container mx-5 min-w-0 shrink-0 overflow-x-auto border-b px-1 pt-5 sm:ml-[min(2rem,32px)] sm:mr-8 sm:pt-6"
+    >
+      <TabsList
+        variant="line"
+        activateOnFocus
+        aria-label={t("settings.plugins.title")}
+        className="gap-1 p-0 pb-1 group-data-horizontal/tabs:h-10 @min-[22rem]:gap-3 @max-[22rem]:[&_svg]:hidden"
+      >
+        <TabsTrigger value="market">
+          <IconBuildingStore aria-hidden="true" />
+          {t("settings.plugins.marketplace")}
+        </TabsTrigger>
+        <TabsTrigger value="installed" autoFocus={section === "installed"}>
+          <IconPuzzle aria-hidden="true" />
+          {t("settings.plugins.installed")}
+          {installedCount !== undefined && (
+            <span
+              aria-hidden="true"
+              className="rounded-md bg-foreground/10 px-1.5 text-xs tabular-nums text-foreground"
+            >
+              {installedCount}
+            </span>
+          )}
+        </TabsTrigger>
+        <TabsTrigger value="sources">
+          <IconDatabase aria-hidden="true" />
+          {t("settings.plugins.sources")}
+        </TabsTrigger>
+      </TabsList>
+    </div>
+  );
+}
+
 /** Keep unread reports across category switches without keeping the marketplace mounted. */
 export function PluginsSettings({
   active = true,
@@ -196,7 +275,7 @@ function PluginsPane({
   const [query, setQuery] = useState(
     initialRequest?.kind === "marketplaceSearch" ? initialRequest.query : "",
   );
-  const [section, setSection] = useState<"market" | "installed" | "sources">(
+  const [section, setSection] = useState<PluginSection>(
     initialRequest?.kind === "manage" || initialRequest?.kind === "configure"
       ? "installed"
       : "market",
@@ -618,10 +697,11 @@ function PluginsPane({
 
   const marketplace = (
     <>
-      <header className="shrink-0 border-b border-border px-5 py-4 sm:px-8">
+      <header className="shrink-0 border-b border-border px-5 py-4 sm:px-[min(2rem,32px)]">
         <div className="space-y-3">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="flex flex-wrap items-center gap-3">
             <CatalogSearch
+              wide
               label={t("settings.plugins.search")}
               value={query}
               onChange={(value) => {
@@ -632,7 +712,7 @@ function PluginsPane({
             <Button
               variant="ghost"
               size="sm"
-              className="shrink-0 min-w-32"
+              className="h-auto min-h-8 max-w-full min-w-32 shrink-0 whitespace-normal"
               disabled={syncing}
               onClick={() =>
                 sync.mutate(undefined, {
@@ -702,7 +782,10 @@ function PluginsPane({
         </div>
       </header>
       <ScrollArea className="min-h-0 flex-1">
-        <div ref={contentRef} className="space-y-5 px-5 pt-2 pb-12 sm:px-8">
+        <div
+          ref={contentRef}
+          className="space-y-5 px-5 pt-2 pb-12 sm:px-[min(2rem,32px)]"
+        >
           {syncFailures.length > 0 && (
             <Alert>
               <IconAlertTriangle />
@@ -838,35 +921,7 @@ function PluginsPane({
           setSection(next);
       }}
     >
-      <div className="mx-5 min-w-0 shrink-0 overflow-x-auto border-b px-1 pt-5 sm:mx-8 sm:pt-6">
-        <TabsList
-          variant="line"
-          activateOnFocus
-          aria-label={t("settings.plugins.title")}
-          className="gap-3 p-0 pb-1 group-data-horizontal/tabs:h-10"
-        >
-          <TabsTrigger value="market">
-            <IconBuildingStore aria-hidden="true" />
-            {t("settings.plugins.marketplace")}
-          </TabsTrigger>
-          <TabsTrigger value="installed" autoFocus={section === "installed"}>
-            <IconPuzzle aria-hidden="true" />
-            {t("settings.plugins.installed")}
-            {installed.data && (
-              <span
-                aria-hidden="true"
-                className="rounded-md bg-foreground/10 px-1.5 text-xs tabular-nums text-foreground"
-              >
-                {installed.data.length}
-              </span>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="sources">
-            <IconDatabase aria-hidden="true" />
-            {t("settings.plugins.sources")}
-          </TabsTrigger>
-        </TabsList>
-      </div>
+      <PluginTabs section={section} installedCount={installed.data?.length} />
       <TabsContent
         value="market"
         hidden={section !== "market"}
@@ -880,7 +935,7 @@ function PluginsPane({
         className="flex min-h-0 flex-col hidden:hidden"
       >
         <ScrollArea className="min-h-0 flex-1">
-          <div className="px-5 pt-2 pb-4 sm:px-8">
+          <div className="px-5 pt-2 pb-4 sm:px-[min(2rem,32px)]">
             <PluginManager
               plugins={installed.data ?? []}
               directoryStatus={installed.status}
@@ -917,7 +972,7 @@ function PluginsPane({
         className="flex min-h-0 flex-col hidden:hidden"
       >
         <ScrollArea className="min-h-0 flex-1">
-          <div className="px-5 py-4 sm:px-8">
+          <div className="px-5 py-4 sm:px-[min(2rem,32px)]">
             <PluginSourcesManager />
           </div>
         </ScrollArea>

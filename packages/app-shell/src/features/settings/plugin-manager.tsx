@@ -134,6 +134,7 @@ export function PluginManager({
     <div ref={contentRef} className="space-y-2">
       <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover py-2">
         <CatalogSearch
+          wide
           label={t("settings.plugins.search")}
           value={searchText}
           onChange={(text) => onFilterChange({ kind: "search", text })}

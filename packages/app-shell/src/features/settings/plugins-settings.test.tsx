@@ -4856,6 +4856,39 @@ it("states the hook teardown before uninstalling and authorizes it once confirme
   });
 });
 
+it("reveals clipped plugin tabs without scrolling the surrounding dialog", async () => {
+  const user = userEvent.setup();
+  const { client } = clientWithWeather();
+  renderSettings(client);
+  const market = await screen.findByRole("tab", {
+    name: /插件市场|Marketplace/,
+  });
+  const sources = screen.getByRole("tab", { name: /市场源|Sources/ });
+  const viewport = market.closest('[role="tablist"]')!.parentElement!;
+  Object.defineProperties(viewport, {
+    clientWidth: { value: 300 },
+    scrollWidth: { value: 500 },
+  });
+  vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(100, 0, 300, 50),
+  );
+  vi.spyOn(sources, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(350 - viewport.scrollLeft, 0, 120, 42),
+  );
+  vi.spyOn(market, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(190 - viewport.scrollLeft, 0, 120, 42),
+  );
+  viewport.scrollTop = 12;
+  act(() => market.focus());
+  await user.keyboard("{End}");
+  expect(sources).toHaveFocus();
+  expect(viewport.scrollLeft).toBe(160);
+  expect(viewport.scrollTop).toBe(12);
+  await user.click(market);
+  expect(viewport.scrollLeft).toBe(0);
+  expect(viewport.scrollTop).toBe(12);
+});
+
 it("switches plugin tabs by keyboard and keeps each search independent", async () => {
   const user = userEvent.setup();
   const { client } = clientWithWeather();

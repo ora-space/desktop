@@ -80,7 +80,7 @@ export function PluginSourcesManager() {
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <p className="min-w-48 flex-1 text-sm leading-6 text-muted-foreground">
+        <p className="min-w-[min(12rem,100%)] flex-1 text-sm leading-6 text-muted-foreground">
           {t("settings.plugins.sourcesDescription")}
         </p>
         <PluginSourceAddDialog />
