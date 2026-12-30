@@ -200,11 +200,17 @@ export function ChatView({
         '[data-slot="composer-editor"] .tiptap',
       );
       if (!editor || !pane.clientHeight) return;
-      const chromeHeight = slot.offsetHeight - editor.offsetHeight;
+      // Rounding each box separately can make the limit oscillate by 1px.
+      const chromeHeight =
+        slot.getBoundingClientRect().height -
+        editor.getBoundingClientRect().height;
       const available = pane.clientHeight - chromeHeight;
       // Reserve the last few lines and their actions, keeping at least one editable line.
       const transcript = 112;
-      const limit = Math.max(32, Math.min(200, available - transcript));
+      const limit = Math.max(
+        32,
+        Math.min(200, Math.floor(available - transcript)),
+      );
       slot.style.setProperty("--node-editor-limit", limit + "px");
     };
     measure();
@@ -268,7 +274,9 @@ export function ChatView({
   return (
     <main
       data-session-transcript={sessionId}
-      className={`flex min-h-0 min-w-0 flex-1 flex-col bg-background ${isEmpty || embedded ? "overflow-y-auto" : ""}`}
+      // A temporary scrollbar during resize can wrap the toolbar and keep
+      // the pane overflowing even after the editor shrinks.
+      className={`flex min-h-0 min-w-0 flex-1 flex-col bg-background ${embedded ? "scrollbar-hide overflow-y-auto" : isEmpty ? "overflow-y-auto" : ""}`}
       // Right-click stays inside Ora: suppress the browser/OS context menu (Refresh,
       // Back, Inspect) across the whole pane. Per-item menus like the chat file link's
       // are opened by their own inner triggers before this bubbles, so they keep working.

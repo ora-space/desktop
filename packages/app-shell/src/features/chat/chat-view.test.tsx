@@ -3046,26 +3046,43 @@ describe("ChatView", () => {
     const slot = Array.from(pane.children).find((el) =>
       el.contains(editor),
     ) as HTMLElement;
-    const height = (el: Element, key: string, value: number) =>
-      Object.defineProperty(el, key, { configurable: true, value });
+    const paneHeight = vi.spyOn(pane, "clientHeight", "get");
+    const slotRect = vi.spyOn(slot, "getBoundingClientRect");
+    const editorRect = vi.spyOn(editor, "getBoundingClientRect");
+    const layout = (panePx: number, slotPx: number, editorPx: number) => {
+      paneHeight.mockReturnValue(panePx);
+      slotRect.mockReturnValue(new DOMRect(0, 0, 300, slotPx));
+      editorRect.mockReturnValue(new DOMRect(0, 0, 266, editorPx));
+    };
     const resize = async (target: Element) => {
+      const previous = slot.style.getPropertyValue("--node-editor-limit");
       await act(async () => {
         callbacks.get(target)!();
+        expect(slot.style.getPropertyValue("--node-editor-limit")).toBe(
+          previous,
+        );
         await new Promise<void>((resolve) =>
           requestAnimationFrame(() => resolve()),
         );
       });
     };
-    height(pane, "clientHeight", 360);
-    height(slot, "offsetHeight", 352);
-    height(editor, "offsetHeight", 200);
+    layout(360, 352, 200);
     await resize(pane);
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("96px");
-    height(slot, "offsetHeight", 280);
-    height(editor, "offsetHeight", 96);
+    layout(360, 280, 96);
     await resize(slot);
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("64px");
-    height(pane, "clientHeight", 600);
+    // A five-line draft crosses the slot's rounding boundary when capped.
+    layout(486, 373.53125, 137.28125);
+    await resize(pane);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("137px");
+    layout(486, 373.25, 137);
+    await resize(slot);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("137px");
+    layout(335, 373.25, 137);
+    await resize(pane);
+    expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("32px");
+    layout(600, 268.25, 32);
     await resize(pane);
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("200px");
     view.rerender(<ChatView {...props} />);

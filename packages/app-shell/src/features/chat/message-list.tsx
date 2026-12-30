@@ -304,7 +304,7 @@ export function MessageList({
   return (
     <ChatLinkContext.Provider value={chatLinkValue}>
       <div
-        className={`relative flex flex-1 flex-col overflow-hidden ${embedded ? "min-h-12 has-[nav]:min-h-[68px]" : "min-h-0"}`}
+        className={`relative flex flex-1 flex-col overflow-hidden ${embedded ? "min-h-12 has-[nav]:min-h-16" : "min-h-0"}`}
       >
         <div className="relative min-h-0 flex-1 overflow-hidden">
           <TextEditContextMenu
