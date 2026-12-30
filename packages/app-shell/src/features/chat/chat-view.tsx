@@ -208,11 +208,21 @@ export function ChatView({
       slot.style.setProperty("--node-editor-limit", limit + "px");
     };
     measure();
-    const observer = new ResizeObserver(measure);
+    // A wrapping step bar resizes the slot itself. Defer writes outside
+    // observer delivery so a draft cannot trigger a resize loop.
+    let frame: number | undefined;
+    const observer = new ResizeObserver(() => {
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        measure();
+      });
+    });
     observer.observe(pane);
     observer.observe(slot);
     return () => {
       observer.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
       slot.style.removeProperty("--node-editor-limit");
     };
   }, [embedded, composerVisible]);

@@ -3013,7 +3013,7 @@ describe("Structured ACP content", () => {
 });
 
 describe("ChatView", () => {
-  it("fits a multiline node editor beside a wrapping step bar and resets for ordinary chat", () => {
+  it("fits a multiline node editor beside a wrapping step bar and resets for ordinary chat", async () => {
     const callbacks = new Map<Element, () => void>();
     vi.stubGlobal(
       "ResizeObserver",
@@ -3052,13 +3052,22 @@ describe("ChatView", () => {
     height(slot, "offsetHeight", 352);
     height(editor, "offsetHeight", 200);
     callbacks.get(pane)!();
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("96px");
     height(slot, "offsetHeight", 280);
     height(editor, "offsetHeight", 96);
     callbacks.get(slot)!();
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("64px");
     height(pane, "clientHeight", 600);
     callbacks.get(pane)!();
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("200px");
     view.rerender(<ChatView {...props} />);
     expect(slot.style.getPropertyValue("--node-editor-limit")).toBe("");
