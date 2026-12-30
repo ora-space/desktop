@@ -36,6 +36,7 @@ struct HandshakeFailure {
 
 /// Outcome of reclaiming the child process after the handshake finishes or times out.
 struct ReclaimOutcome {
+    reaped: bool,
     exit_code: Option<i32>,
     killed_by_host: bool,
 }
@@ -257,6 +258,7 @@ pub async fn probe_stdio_with_diagnostics(
             operation: Some(failure.operation),
             io_error_kind: failure.io_error_kind,
             process_exited,
+            child_reaped: reclaim.reaped,
             exit_code: reclaim.exit_code,
             killed_by_host: Some(reclaim.killed_by_host),
             stderr_tail,
@@ -495,6 +497,7 @@ async fn reclaim_child(
 ) -> ReclaimOutcome {
     if let Some(status) = early_status {
         return ReclaimOutcome {
+            reaped: true,
             exit_code: status.code(),
             killed_by_host: false,
         };
@@ -504,6 +507,7 @@ async fn reclaim_child(
         && let Ok(wait_result) = timeout(remaining, child.wait()).await
     {
         return ReclaimOutcome {
+            reaped: wait_result.is_ok(),
             exit_code: wait_result.ok().and_then(|status| status.code()),
             killed_by_host: false,
         };
@@ -511,9 +515,10 @@ async fn reclaim_child(
     // Escalate once the deadline is gone; `start_kill` + `wait` reaps the process and preserves
     // the resulting exit status when the OS reports one.
     let _ = child.start_kill();
-    let exit_code = child.wait().await.ok().and_then(|status| status.code());
+    let status = child.wait().await;
     ReclaimOutcome {
-        exit_code,
+        reaped: status.is_ok(),
+        exit_code: status.ok().and_then(|status| status.code()),
         killed_by_host: true,
     }
 }

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use url::Url;
 
-/// Hard timeout for one attempt, including handshake and teardown.
+/// Handshake deadline per attempt. Forced reclamation and diagnostics may finish later.
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Maximum stderr bytes retained from a stdio probe child process.
@@ -118,6 +118,8 @@ pub struct ProbeDiagnostics {
     pub io_error_kind: Option<std::io::ErrorKind>,
     /// Result of non-blocking `try_wait()` immediately when the handshake failed, before teardown.
     pub process_exited: Option<bool>,
+    /// A successful wait confirms exit even on Unix where a signal has no exit code.
+    pub child_reaped: bool,
     /// Final process exit code observed at failure or after reclamation.
     pub exit_code: Option<i32>,
     /// Whether teardown had to kill the child after the deadline elapsed.
