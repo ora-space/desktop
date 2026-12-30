@@ -189,8 +189,8 @@ function validateWorkflowDocument(
         : undefined;
     if (!Number.isFinite(position?.x) || !Number.isFinite(position?.y)) {
       const location =
-        typeof node.id === "string" || node.id === undefined
-          ? `node ${node.id || "<empty>"}`
+        typeof node.id === "string" && node.id.trim() !== ""
+          ? `node ${node.id}`
           : `node[${index}]`;
       issues.push(`${location} has a non-finite position`);
     }
@@ -237,8 +237,8 @@ function validateWorkflowDocument(
       (!nodeIds.has(edge.source) || !nodeIds.has(edge.target))
     ) {
       const location =
-        typeof edge.id === "string"
-          ? `edge ${edge.id || "<empty>"}`
+        typeof edge.id === "string" && edge.id.trim() !== ""
+          ? `edge ${edge.id}`
           : `edge[${index}]`;
       issues.push(`${location} references an unknown node`);
     }

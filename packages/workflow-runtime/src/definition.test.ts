@@ -183,6 +183,38 @@ describe("authoring document normalization", () => {
     },
   );
 
+  it.each([undefined, "", "   "])(
+    "uses the node index for a position issue when the id is %p",
+    (id) => {
+      const input = documentWithEdges([]);
+      const node = input.nodes[0] as unknown as Record<string, unknown>;
+      node.id = id;
+      node.position = {};
+
+      expectValidationIssues(input, [
+        id === undefined
+          ? "node[0] is missing id"
+          : "node id must not be empty",
+        "node[0] has a non-finite position",
+      ]);
+    },
+  );
+
+  it.each([undefined, "", "   "])(
+    "uses the edge index for an unknown-node issue when the id is %p",
+    (id) => {
+      expectValidationIssues(
+        documentWithEdges([{ id, source: "missing", target: "b" }]),
+        [
+          id === undefined
+            ? 'edge[0] ("missing" → "b") is missing id'
+            : "edge id must not be empty",
+          "edge[0] references an unknown node",
+        ],
+      );
+    },
+  );
+
   it("uses the edge index for an unknown-node issue when its id is malformed", () => {
     expectValidationIssues(
       documentWithEdges([
