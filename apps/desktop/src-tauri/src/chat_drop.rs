@@ -28,34 +28,34 @@ struct Notification {
 }
 
 /// Only hand out leaf names. The renderer cannot supply an arbitrary path to read.
-pub(crate) fn capture<R: tauri::Runtime>(view: &tauri::Webview<R>, event: &tauri::WebviewEvent) {
-    if view.label() != "main" {
+/// Tauri delivers drops on the main window content as WindowEvent, not a child webview event.
+pub(crate) fn capture<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
+    if window.label() != "main" || !matches!(event, tauri::WindowEvent::DragDrop(_)) {
         return;
     }
-    let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop {
-        paths, position, ..
-    }) = event
-    else {
-        return;
-    };
-    let state = view.state::<Drops>();
-    let Some((id, names)) = state.grant(paths) else {
-        return;
-    };
-    let _ = view.emit_to(
-        "main",
-        "chat-file-drop",
-        Notification {
+    if let Some(notification) = window.state::<Drops>().notification(event) {
+        let _ = window.emit_to("main", "chat-file-drop", notification);
+    }
+}
+
+impl Drops {
+    fn notification(&self, event: &tauri::WindowEvent) -> Option<Notification> {
+        let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+            paths, position, ..
+        }) = event
+        else {
+            return None;
+        };
+        let (id, names) = self.grant(paths)?;
+        Some(Notification {
             id,
             x: position.x,
             y: position.y,
             names,
             overflow: paths.len() > 10,
-        },
-    );
-}
+        })
+    }
 
-impl Drops {
     fn grant(&self, paths: &[PathBuf]) -> Option<(u64, Vec<String>)> {
         let mut pending = self.0.lock().ok()?;
         let id = pending.as_ref().map_or(1, |old| old.id.wrapping_add(1));
@@ -163,6 +163,31 @@ fn read_snapshot(path: &Path, size: u64) -> std::io::Result<Vec<u8>> {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn window_drop_reports_physical_position_and_bounded_leaf_names_only() {
+        use tauri::{DragDropEvent, PhysicalPosition, WindowEvent};
+
+        let drops = Drops::default();
+        let position = PhysicalPosition::new(871.0, 589.0);
+        let paths: Vec<_> = (0..11)
+            .map(|i| PathBuf::from(format!("private/{i}.txt")))
+            .collect();
+        let enter = WindowEvent::DragDrop(DragDropEvent::Enter {
+            paths: paths.clone(),
+            position,
+        });
+        assert!(drops.notification(&enter).is_none());
+        assert!(drops.0.lock().unwrap().is_none());
+        let event = WindowEvent::DragDrop(DragDropEvent::Drop { paths, position });
+        let notice = drops.notification(&event).unwrap();
+        assert_eq!((notice.x, notice.y), (871.0, 589.0));
+        assert_eq!(notice.names.len(), 10);
+        assert_eq!(notice.names[0], "0.txt");
+        assert_eq!(notice.names[9], "9.txt");
+        assert!(notice.overflow);
+        assert!(drops.take(notice.id, 10).is_err());
+    }
 
     #[test]
     fn grants_expire_and_are_replaced_and_consumed_once() {
