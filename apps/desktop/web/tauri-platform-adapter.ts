@@ -428,15 +428,26 @@ export class TauriPlatformAdapter implements PlatformAdapter {
   private async downloadPluginLog(
     pluginId: string,
     fileStem: string,
-  ): Promise<boolean> {
+  ): ReturnType<DiagnosticLogsCapability["downloadPluginLog"]> {
     const stem = fileStem.replace(/[^A-Za-z0-9._-]+/g, "-") || "plugin";
-    const saved = await this.saveThroughDialog(
-      `ora-plugin-${stem}-${localDateStamp()}.log`,
-      { name: "Log", extensions: ["log"] },
-      (destination) =>
-        invoke("download_plugin_log", { request: { pluginId, destination } }),
-    );
-    return saved !== null;
+    try {
+      const saved = await this.saveThroughDialog(
+        `ora-plugin-${stem}-${localDateStamp()}.log`,
+        { name: "Log", extensions: ["log"] },
+        (destination) =>
+          invoke("download_plugin_log", { request: { pluginId, destination } }),
+      );
+      return saved !== null;
+    } catch (error) {
+      if (
+        error === "noLogs" ||
+        error === "readFailed" ||
+        error === "destinationBusy" ||
+        error === "saveFailed"
+      )
+        return error;
+      throw error;
+    }
   }
 
   /** Runs one native save dialog and hands the chosen destination to the host command. */

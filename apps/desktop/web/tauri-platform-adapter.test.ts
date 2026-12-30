@@ -549,6 +549,35 @@ describe("TauriPlatformAdapter", () => {
     });
   });
 
+  it("skips the plugin command on cancellation and allows another dialog", async () => {
+    const logs = createTauriPlatformAdapter().diagnosticLogs;
+    saveMock
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("/tmp/plugin.log");
+    await expect(logs.downloadPluginLog("test.one", "One")).resolves.toBe(
+      false,
+    );
+    expect(invokeMock).not.toHaveBeenCalled();
+    await expect(logs.downloadPluginLog("test.two", "Two")).resolves.toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith("download_plugin_log", {
+      request: { pluginId: "test.two", destination: "/tmp/plugin.log" },
+    });
+  });
+
+  it.each(["noLogs", "readFailed", "destinationBusy", "saveFailed"])(
+    "preserves the plugin log outcome %s",
+    async (reason) => {
+      saveMock.mockResolvedValue("/tmp/plugin.log");
+      invokeMock.mockRejectedValueOnce(reason);
+      await expect(
+        createTauriPlatformAdapter().diagnosticLogs.downloadPluginLog(
+          "test.one",
+          "One",
+        ),
+      ).resolves.toBe(reason);
+    },
+  );
+
   it("does not invoke the host when diagnostic log saving is cancelled", async () => {
     saveMock.mockResolvedValue(null);
     const onExportStart = vi.fn();

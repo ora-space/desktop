@@ -1,5 +1,5 @@
 import { toast } from "@ora/ui";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useOptionalPlatform } from "../../platform";
 
@@ -22,20 +22,25 @@ export function usePluginLogDownload(
 ): PluginLogDownloadController | undefined {
   const { t } = useTranslation();
   const diagnosticLogs = useOptionalPlatform()?.diagnosticLogs;
+  const pending = useRef(false);
   const [isDownloading, setIsDownloading] = useState(false);
 
   const download = useCallback(async () => {
-    if (diagnosticLogs === undefined) return;
+    if (diagnosticLogs === undefined || pending.current) return;
+    pending.current = true;
     setIsDownloading(true);
     try {
-      const downloaded = await diagnosticLogs.downloadPluginLog(
+      const outcome = await diagnosticLogs.downloadPluginLog(
         pluginId,
         displayName,
       );
-      if (downloaded) toast.success(t("settings.plugins.logDownloaded"));
+      if (outcome === true) toast.success(t("settings.plugins.logDownloaded"));
+      else if (outcome === "noLogs") toast.info(t("settings.plugins.noLogs"));
+      else if (outcome !== false) toast.error(t(`settings.plugins.${outcome}`));
     } catch {
       toast.error(t("settings.plugins.logDownloadFailed"));
     } finally {
+      pending.current = false;
       setIsDownloading(false);
     }
   }, [diagnosticLogs, displayName, pluginId, t]);
