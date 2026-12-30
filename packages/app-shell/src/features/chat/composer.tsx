@@ -487,6 +487,9 @@ export function Composer({
         return;
       }
       try {
+        // A sidebar action must never replace a selection parked in the draft.
+        const { from, to } = editor.getSelection();
+        if (from !== to) editor.focus({ at: "end" });
         editor.insertFileChips(selections);
         editor.focus({ at: "end" });
       } catch {
@@ -988,7 +991,7 @@ export function Composer({
     };
     try {
       for (const [index, name] of drop.names.entries()) {
-        const ext = name.split(".").at(-1)?.toLowerCase() ?? "";
+        const ext = extensionOf(name);
         const type = Object.hasOwn(types, ext) ? types[ext] : "";
         try {
           const referenceOnly = !type && !documentExtensions.includes(ext);

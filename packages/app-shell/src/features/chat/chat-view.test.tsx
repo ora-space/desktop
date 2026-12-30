@@ -56,6 +56,8 @@ import { createPluginMemory, pluginHandlers } from "../../test/memory/plugins";
 import { formatClock } from "../../lib/format";
 import { ChatView } from "./chat-view";
 import { Composer } from "./composer";
+import { WorkspaceFilesView } from "../files/workspace-files-view";
+import { TaskChangesNavigationProvider } from "../diff/task-changes-navigation";
 import { ConversationNavigator } from "./conversation-navigator";
 import { MessageList } from "./message-list";
 import { ToolCallBlock } from "./tool-call-block";
@@ -142,9 +144,10 @@ function createTestQueryClient() {
 }
 
 /** Renders chat components wrapped in all providers required by the app shell. */
-function renderWithI18n(element: ReactNode) {
+function renderWithI18n(element: ReactNode, overrides?: Partial<TestHandlers>) {
   const clientHandlers: TestHandlers =
     createFixtureHandlers(createFixtureState());
+  Object.assign(clientHandlers, overrides);
   const client = createTestClient(clientHandlers);
   const queryClient = createTestQueryClient();
   const chatStore = createChatStore(client.session);
@@ -1741,6 +1744,188 @@ describe("Composer", () => {
     expect(screen.queryByText("previous.txt")).toBeNull();
     expect(input.value).toBe("");
     expect(composerText(editor)).toBe("");
+  });
+
+  it.each(["file", "directory"] as const)(
+    "references a tree %s, jumps to it, and preserves the path on retry",
+    async (kind) => {
+      const user = userEvent.setup();
+      const send = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(undefined);
+      const file = vi.fn();
+      const folder = vi.fn();
+      const path = "图表 2026";
+      useWorkspaceSelectionStore
+        .getState()
+        .selectSession("tree", "task-1", "project-1");
+      renderWithI18n(
+        <PlatformProvider adapter={createStubPlatform()}>
+          <TaskChangesNavigationProvider
+            onOpenDiff={vi.fn()}
+            onOpenWorkspaceFile={file}
+            onOpenWorkspaceDirectory={folder}
+          >
+            <Composer taskId="task-1" onSend={send} isResponding={false} />
+            <WorkspaceFilesView
+              projectId="project-1"
+              taskId="task-1"
+              hideHeader
+            />
+          </TaskChangesNavigationProvider>
+        </PlatformProvider>,
+        {
+          listWorkspaceDirectory: async () => ({
+            path: "",
+            entries: [{ name: path, path, kind, isSymbolicLink: false }],
+          }),
+        },
+      );
+      const row = await screen.findByRole("button", { name: /图表 2026/ });
+      const editor = screen.getByRole("textbox", {
+        name: /给 Ora 的消息|Message Ora/,
+      });
+      // JSDOM puts the file panel resize handle at every zero-coordinate mouse click.
+      act(() => editor.focus());
+      expect(editor).toHaveFocus();
+      await user.keyboard("inspect this ");
+      expect(composerText(editor)).toContain("inspect this");
+      await user.pointer({ keys: "[MouseRight>]", target: row });
+      await user.click(
+        await screen.findByRole("menuitem", {
+          name: /引用到对话|Reference in Chat/,
+        }),
+      );
+      await waitFor(() =>
+        expect(editor.querySelectorAll("[data-composer-file]")).toHaveLength(1),
+      );
+      expect(composerText(editor)).toContain("inspect");
+      const chip = editor.querySelector<HTMLElement>("[data-composer-file]")!;
+      expect(chip).toHaveAttribute("data-kind", kind);
+      await user.click(chip);
+      expect((kind === "file" ? file : folder).mock.calls[0][0]).toBe(path);
+      expect(kind === "file" ? folder : file).not.toHaveBeenCalled();
+      const submit = screen.getByRole("button", {
+        name: /发送消息|Send message/,
+      });
+      await user.click(submit);
+      await waitFor(() =>
+        expect(editor.querySelectorAll("[data-composer-file]")).toHaveLength(1),
+      );
+      expect(send.mock.calls[0][0]).toBe("inspect this `图表 2026`");
+      await user.click(submit);
+      expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+      expect(editor.querySelector("[data-composer-file]")).toBeNull();
+    },
+  );
+
+  it("preserves selected draft text when referencing a sidebar path and sends it once", async () => {
+    const user = userEvent.setup();
+    const send = vi.fn();
+    useWorkspaceSelectionStore
+      .getState()
+      .selectSession("sidebar", "task-1", "project-1");
+    renderWithI18n(
+      <Composer taskId="task-1" onSend={send} isResponding={false} />,
+    );
+    await flushComposerEffects();
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "keep my draft");
+    await user.keyboard("{Control>}a{/Control}");
+    expect(window.getSelection()?.toString()).toContain("keep my draft");
+    act(() => {
+      useComposerFileContextStore
+        .getState()
+        .addSelection("sidebar", { path: "docs/使用 说明.md", kind: "file" });
+    });
+    await flushComposerEffects();
+    await waitFor(() =>
+      expect(editor.querySelectorAll("[data-composer-file]")).toHaveLength(1),
+    );
+    expect(composerText(editor)).toContain("keep my draft");
+    await user.click(
+      screen.getByRole("button", { name: /发送消息|Send message/ }),
+    );
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][0]).toContain("keep my draft");
+    expect(send.mock.calls[0][0].split("docs/使用 说明.md")).toHaveLength(2);
+  });
+
+  it("keeps extensionless drops as paths and discards a delayed reference after a conversation switch", async () => {
+    const platform = createStubPlatform();
+    let deliver!: Parameters<
+      NonNullable<PlatformAdapter["subscribeChatDrop"]>
+    >[0];
+    platform.subscribeChatDrop = (listener) => {
+      deliver = listener;
+      return () => {};
+    };
+    const send = vi.fn();
+    useWorkspaceSelectionStore
+      .getState()
+      .selectSession("drop-origin", "task-1", "project-1");
+    renderWithI18n(
+      <PlatformProvider adapter={platform}>
+        <Composer allowDocuments isResponding={false} onSend={send} />
+      </PlatformProvider>,
+    );
+    await flushComposerEffects();
+    const editor = screen.getByRole("textbox");
+    const previous = Object.getOwnPropertyDescriptor(
+      document,
+      "elementFromPoint",
+    );
+    Object.defineProperty(document, "elementFromPoint", {
+      value: () => editor,
+      configurable: true,
+    });
+    try {
+      const read = vi.fn(async (index: number, referenceOnly?: boolean) => {
+        if (!referenceOnly) throw new Error("unexpected byte read");
+        return {
+          kind: "file" as const,
+          path: "C:/outside/" + (index ? "txt" : "png"),
+        };
+      });
+      act(() =>
+        deliver({ x: 1, y: 1, names: ["png", "txt"], overflow: false, read }),
+      );
+      await flushComposerEffects();
+      expect(read.mock.calls).toEqual([
+        [0, true],
+        [1, true],
+      ]);
+      expect(editor.querySelectorAll("[data-composer-file]")).toHaveLength(2);
+      let finish!: (value: { path: string; kind: "file" }) => void;
+      const delayed = new Promise<{ path: string; kind: "file" }>((resolve) => {
+        finish = resolve;
+      });
+      act(() =>
+        deliver({
+          x: 1,
+          y: 1,
+          names: ["private.xyz"],
+          overflow: false,
+          read: () => delayed,
+        }),
+      );
+      act(() =>
+        useWorkspaceSelectionStore
+          .getState()
+          .selectSession("drop-target", "task-2", "project-2"),
+      );
+      await flushComposerEffects();
+      finish({ path: "C:/outside/private.xyz", kind: "file" });
+      await flushComposerEffects();
+      expect(composerText(screen.getByRole("textbox"))).toBe("");
+      expect(screen.queryByText("private.xyz")).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      if (previous)
+        Object.defineProperty(document, "elementFromPoint", previous);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
   });
 
   it("only reads native file drops inside the enabled composer and releases the subscription", async () => {
