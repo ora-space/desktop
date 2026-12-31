@@ -21,6 +21,7 @@ import {
   IconGitBranch,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
+import type { WorkspaceDiffScope } from "@ora/contracts";
 import {
   TaskDiffView,
   type TaskDiffFileRequest,
@@ -103,6 +104,7 @@ export function WorkspaceReviewLayout({
   // A surface already occupying the slot (e.g. the view remounted) opens at once.
   const [open, setOpen] = useState(sidePanelInstance !== null);
   const [expanded, setExpanded] = useState(false);
+  const [diffScope, setDiffScope] = useState<WorkspaceDiffScope>();
   const [closing, setClosing] = useState(false);
   const [viewType, setViewType] = useState<TaskDiffViewType>("unified");
   const [fileTreeOpen, setFileTreeOpen] = useState(true);
@@ -379,6 +381,7 @@ export function WorkspaceReviewLayout({
   }
   if (contextKey !== previousContextKey) {
     setPreviousContextKey(contextKey);
+    setDiffScope(undefined);
     // Chat links and Files previews are checkout-scoped; clear them when the
     // selected project or task changes so paths from the previous root vanish.
     setFileRequest(undefined);
@@ -649,6 +652,8 @@ export function WorkspaceReviewLayout({
     ) : context.kind === "none" ? null : panel === "changes" ? (
       <TaskDiffView
         key={`${context.kind}:${context.workspaceId}`}
+        initialScope={diffScope}
+        onScopeChange={setDiffScope}
         workspaceId={context.workspaceId}
         hasBaseline={context.kind === "task"}
         viewType={viewType}

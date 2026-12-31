@@ -114,6 +114,8 @@ function cachedDiffFile(segment: string) {
 
 interface TaskDiffViewProps {
   workspaceId: string;
+  initialScope?: WorkspaceDiffScope;
+  onScopeChange?: (scope: WorkspaceDiffScope) => void;
   /**
    * Whether this workspace has a recorded baseline commit (an isolated task
    * worktree does; a project's main checkout does not). Gates the `Branch`/
@@ -167,6 +169,8 @@ const FOCUS_MODE_TOTAL_CHANGES = 2000;
 /** Renders a task worktree patch. */
 export function TaskDiffView({
   workspaceId,
+  initialScope,
+  onScopeChange,
   onFileLocated,
   hasBaseline,
   viewType,
@@ -181,8 +185,11 @@ export function TaskDiffView({
   const client = useContractsClient();
   const queryClient = useQueryClient();
   const [scope, setScope] = useState<WorkspaceDiffScope>(
-    hasBaseline ? "branch" : "unstaged",
+    initialScope ?? (hasBaseline ? "branch" : "unstaged"),
   );
+  useLayoutEffect(() => {
+    onScopeChange?.(scope);
+  }, [onScopeChange, scope]);
   const [gitActionsOpen, setGitActionsOpen] = useState(false);
   const [commitMessage, setCommitMessage] = useState("");
   const [pushOpen, setPushOpen] = useState(false);

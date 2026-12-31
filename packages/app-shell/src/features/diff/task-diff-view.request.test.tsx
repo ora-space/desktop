@@ -332,58 +332,76 @@ describe("TaskDiffView file requests", () => {
     },
   );
 
-  it("keeps a resolved chat jump in Changes across expansion and restore, but allows a new jump", async () => {
-    let patch = MULTI_FILE_PATCH;
-    const client = createTestClient({
-      getWorkspaceStatus: async () => ({ entries: [] }),
-      getWorkspaceDiff: async () => ({
-        kind: "patch",
-        contextLimited: false,
-        baseCommitId: null,
-        headCommitId: "head",
-        patch,
-      }),
-    });
-    const user = userEvent.setup();
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ContractsClientContext.Provider value={client}>
-          <PlatformProvider adapter={createStubPlatform()}>
-            <AppI18nProvider>
-              <WorkspaceReviewLayout
-                context={{
-                  kind: "project",
-                  projectId: "p",
-                  workspaceId: "task-1",
-                }}
-              >
-                <ChatLink />
-              </WorkspaceReviewLayout>
-            </AppI18nProvider>
-          </PlatformProvider>
-        </ContractsClientContext.Provider>
-      </QueryClientProvider>,
-    );
-    const click = async (name: string) =>
-      user.click(await screen.findByRole("button", { name }));
-    await click("Jump");
-    await screen.findByText("# demo");
-    patch = addedFilePatch(FIRST_FILE, "# remaining");
-    await click("刷新变更");
-    await screen.findByText("# remaining");
-    await click("宽屏展开变更面板");
-    await click("还原变更面板");
-    await screen.findByText("# remaining");
-    await click("Jump");
-    await waitFor(() =>
-      expect(useReviewStore.getState().byContext["project:p"]?.panel).toBe(
-        "files",
-      ),
-    );
-  });
+  it.each(["unstaged", "staged"] as const)(
+    "keeps a resolved %s chat jump across expansion and restore, but allows a new jump",
+    async (targetScope) => {
+      let patch = MULTI_FILE_PATCH;
+      const client = createTestClient({
+        getWorkspaceStatus: async () => ({
+          entries:
+            patch === MULTI_FILE_PATCH
+              ? [
+                  {
+                    path: REQUESTED_FILE,
+                    isStaged: targetScope === "staged",
+                    isUntracked: false,
+                  },
+                ]
+              : [],
+        }),
+        getWorkspaceDiff: async ({ scope }) => ({
+          kind: "patch",
+          contextLimited: false,
+          baseCommitId: null,
+          headCommitId: "head",
+          patch: scope === targetScope ? patch : "",
+        }),
+      });
+      const user = userEvent.setup();
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ContractsClientContext.Provider value={client}>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <AppI18nProvider>
+                <WorkspaceReviewLayout
+                  context={{
+                    kind: "project",
+                    projectId: "p",
+                    workspaceId: "task-1",
+                  }}
+                >
+                  <ChatLink />
+                </WorkspaceReviewLayout>
+              </AppI18nProvider>
+            </PlatformProvider>
+          </ContractsClientContext.Provider>
+        </QueryClientProvider>,
+      );
+      const click = async (name: string) =>
+        user.click(await screen.findByRole("button", { name }));
+      await click("Jump");
+      await screen.findByText("# demo");
+      await click("宽屏展开变更面板");
+      await screen.findByText("# demo");
+      await click("还原变更面板");
+      await screen.findByText("# demo");
+      patch = addedFilePatch(FIRST_FILE, "# remaining");
+      await click("刷新变更");
+      await screen.findByText("# remaining");
+      await click("宽屏展开变更面板");
+      await click("还原变更面板");
+      await screen.findByText("# remaining");
+      await click("Jump");
+      await waitFor(() =>
+        expect(useReviewStore.getState().byContext["project:p"]?.panel).toBe(
+          "files",
+        ),
+      );
+    },
+  );
 
   it("does not resolve a cached miss before the current refresh returns", async () => {
     let finish!: (response: GetWorkspaceDiffResponse) => void;
