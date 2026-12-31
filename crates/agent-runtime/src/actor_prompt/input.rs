@@ -24,10 +24,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 // cleanup so it cannot replace that answer or consume the correlated ack.
                 tokio::select! {
                     event = channel.events.recv() => match event {
-                        // Updates after the terminal belong to idle handling. Forwarding them
-                        // through a full owner queue would consume a pending unload command.
-                        Some(event @ SessionEvent::Update(..)) => {
-                            crate::events::consume_idle_event(self,channel,event).await;
+                        // Apply late metadata in place. Text after the terminal belongs neither
+                        // in the owner stream nor in the actor's unbounded command queue.
+                        Some(SessionEvent::Update(update, _)) => {
+                            channel.retain_commands(&update);
+                            self.observe_session_update(&update.update);
                             continue;
                         }
                         Some(event) => Some(ActiveInput::Event(event)),
