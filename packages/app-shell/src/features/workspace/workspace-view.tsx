@@ -602,10 +602,12 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       // Role expansion may have yielded since the composer checked the gate.
       if (modelReview && (!boundModel || boundModel !== pickedModel))
         throw new Error(t("managed.model"));
+      let firstAccepted = false;
       try {
         await chatStore.getState().sendMessage({
           oraSessionId: session.id,
           onPromptAccepted: () => {
+            firstAccepted = true;
             if (managedChat)
               void queryClient.invalidateQueries({ queryKey: managedChatKey });
           },
@@ -631,6 +633,16 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         ) {
           usePendingAgentStore.getState().clearPendingModel(boundModelKey);
         }
+      } catch (error) {
+        if (
+          original?.delivery === "created" &&
+          isPromptRefusal(error, firstAccepted)
+        )
+          noteFailedSendSession(error, session.id, {
+            projectId: null,
+            taskId: null,
+          });
+        throw error;
       } finally {
         // Connection failures can stop the provider process, so refresh the persisted
         // lifecycle snapshot after every finite prompt without polling idle sessions.
@@ -684,7 +696,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       const newer = useComposerInputStore.getState().byKey[currentKey];
       const separate = newer && composerInputHasContent(newer);
       const recoveryId = separate
-        ? useDraftSessionsStore.getState().ensureEmptyDraft({
+        ? useDraftSessionsStore.getState().createRecoveryDraft({
             projectId: project?.id ?? null,
             taskId: selection.taskId,
           })

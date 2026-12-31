@@ -849,22 +849,13 @@ export function Composer({
         const failedKey = failedSendSession(error) ?? sendConversationKey;
         const existing = useComposerInputStore.getState().byKey[failedKey];
         const scope = firstSendRecoveryScope(error);
-        // A refused managed intent already owns a draft. Reuse its id so a retry
-        // cannot mint another workspace or bypass the original delivery check.
-        const managedDraft =
-          scope?.projectId === null &&
-          sendDraftId &&
-          useDraftSessionsStore
-            .getState()
-            .drafts.some((d) => d.id === sendDraftId && !d.modelReviewSessionId)
-            ? sendDraftId
-            : undefined;
+        // A later submission can consume the managed intent and remove its
+        // draft. Keep the rejected input independent of that cleanup.
         const recoveryId =
           error instanceof DraftSendAbandonedError
             ? error.recoveredDraftId
             : scope && existing && composerInputHasContent(existing)
-              ? (managedDraft ??
-                useDraftSessionsStore.getState().ensureEmptyDraft(scope))
+              ? useDraftSessionsStore.getState().createRecoveryDraft(scope)
               : undefined;
         if (recoveryId) {
           const key = "draft:" + recoveryId;
@@ -880,6 +871,22 @@ export function Composer({
             ...(sentDoc ? { doc: sentDoc } : {}),
             ...(documents.length ? { documents: restoredDocuments } : {}),
           });
+          if (scope?.projectId === null && sendDraftId) {
+            const original = inputs.byKey["draft:" + sendDraftId];
+            const drafts = useDraftSessionsStore.getState();
+            const row = drafts.drafts.find((d) => d.id === sendDraftId);
+            // The created session owns the next input. Remove only the stale
+            // first-send placeholder, never a draft reopened in the meantime.
+            if (
+              row &&
+              !row.modelReviewSessionId &&
+              !row.sendInFlight &&
+              useWorkspaceSelectionStore.getState().selection.draftId !==
+                sendDraftId &&
+              (!original || !composerInputHasContent(original))
+            )
+              drafts.remove(sendDraftId);
+          }
           return;
         }
         // A background handshake can create a real version but require a

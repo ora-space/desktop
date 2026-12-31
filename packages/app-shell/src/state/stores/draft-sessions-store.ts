@@ -85,6 +85,8 @@ interface DraftSessionsState {
    */
   retarget: (id: string, scope: DraftScope) => void;
   ensureEmptyDraft: (scope: DraftScope) => string;
+  /** Allocate an independent identity for recovered content, never a live composer. */
+  createRecoveryDraft: (scope: DraftScope) => string;
   /** Replaces composer text and/or images on one draft. */
   updateContent: (
     id: string,
@@ -337,7 +339,9 @@ export const useDraftSessionsStore = create<DraftSessionsState>()(
             !draft.sendInFlight
           );
         });
-        if (existing !== undefined) return existing.id;
+        return existing?.id ?? get().createRecoveryDraft(scope);
+      },
+      createRecoveryDraft: (scope) => {
         const id = crypto.randomUUID();
         set((state) => ({
           drafts: [

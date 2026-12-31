@@ -1139,7 +1139,7 @@ describe("WorkspaceView", () => {
         },
         promptSession: async function* (request) {
           prompts.push(request);
-          if (delivery === "refused") {
+          if (delivery === "refused" && prompts.length === 1) {
             await gate;
             throw new RemoteContractError(
               {
@@ -1194,14 +1194,33 @@ describe("WorkspaceView", () => {
           release();
           await new Promise((r) => setTimeout(r, 0));
         });
-        await waitFor(() => {
-          const inputs = useComposerInputStore.getState().byKey;
-          expect(inputs.s1?.text).toBe("newer");
-          expect(
-            inputs["draft:" + chats[0]?.intentId]?.documents?.[0]?.name,
-          ).toBe("first.txt");
-        });
+        const recovered = () =>
+          useDraftSessionsStore
+            .getState()
+            .drafts.find(
+              (d) =>
+                d.id !== chats[0]?.intentId &&
+                useComposerInputStore.getState().byKey["draft:" + d.id]
+                  ?.documents?.[0]?.name === "first.txt",
+            );
+        await waitFor(() => expect(recovered()?.text).toBe("first"));
+        const savedId = recovered()!.id;
+        expect(useComposerInputStore.getState().byKey.s1?.text).toBe("newer");
         expect(prompts).toHaveLength(1);
+        await user.click(
+          screen.getByRole("button", { name: /发送消息|Send message/ }),
+        );
+        await waitFor(() => expect(prompts).toHaveLength(2));
+        expect(prompts[1]?.managedIntentId).toBe(chats[0]?.intentId);
+        expect(JSON.stringify(prompts[1]?.prompt)).not.toContain("first.txt");
+        await act(async () => {
+          await query.invalidateQueries({ queryKey: managedChatKey });
+        });
+        await waitFor(() =>
+          expect(store.getState().conversations.s1?.isResponding).toBe(false),
+        );
+        expect(recovered()?.id).toBe(savedId);
+        expect(recovered()?.text).toBe("first");
         return;
       }
       await act(async () => {
