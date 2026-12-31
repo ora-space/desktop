@@ -6,7 +6,6 @@ use crate::exec::command::{GitCommand, GitIntent};
 use crate::exec::env::GitEnv;
 use crate::exec::runner::GitRunner;
 use crate::git::Git;
-use crate::git::diff::{DiffRequest, DiffScope};
 use crate::parse::commit::parse_commit_response;
 use std::collections::HashSet;
 use std::path::Path;
@@ -97,11 +96,7 @@ impl<R: GitRunner> Git<R> {
         // The review list presents a rename as one row at its destination.
         // Restoring only that path would leave the source staged for deletion.
         // Resolve against the current index, never the task's branch baseline.
-        let staged = self.diff_files(DiffRequest {
-            worktree: request.worktree,
-            scope: DiffScope::Staged,
-            base_commit_id: None,
-        })?;
+        let staged = self.staged_files_for_restore(request.worktree)?;
         let mut selected = request
             .paths
             .iter()
@@ -123,9 +118,12 @@ impl<R: GitRunner> Git<R> {
         for file in &staged.files {
             for path in std::iter::once(&file.path).chain(file.old_path.iter()) {
                 let path = Path::new(path);
+                // A deleted parent (including a rename source) is absent
+                // from the index, so restoring a child cannot displace it.
+                let indexed_parent =
+                    file.status != "D" && path == Path::new(&file.path) && parents.contains(path);
                 if !selected.contains(path)
-                    && (parents.contains(path)
-                        || path.ancestors().skip(1).any(|p| selected.contains(p)))
+                    && (indexed_parent || path.ancestors().skip(1).any(|p| selected.contains(p)))
                 {
                     return Err(crate::error::DomainError::UnstageConflict(path.to_owned()).into());
                 }

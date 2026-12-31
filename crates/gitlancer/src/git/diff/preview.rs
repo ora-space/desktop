@@ -34,15 +34,39 @@ impl<R: GitRunner> Git<R> {
         &self,
         request: DiffRequest<'_>,
     ) -> Result<DiffFilesResponse, GitlancerError> {
+        self.changed_files(request, &["--name-status", "-z"])
+    }
+
+    /// Index writes must also account for gitlinks hidden by diff.ignoreSubmodules
+    /// or .gitmodules and intent-to-add entries omitted by the review diff.
+    pub(crate) fn staged_files_for_restore(
+        &self,
+        worktree: &crate::domain::worktree::WorktreeHandle,
+    ) -> Result<DiffFilesResponse, GitlancerError> {
+        self.changed_files(
+            DiffRequest {
+                worktree,
+                scope: DiffScope::Staged,
+                base_commit_id: None,
+            },
+            &[
+                "--name-status",
+                "-z",
+                "--ignore-submodules=none",
+                "--ita-visible-in-index",
+            ],
+        )
+    }
+
+    fn changed_files(
+        &self,
+        request: DiffRequest<'_>,
+        output: &[&str],
+    ) -> Result<DiffFilesResponse, GitlancerError> {
         let head_commit_id = self.diff_head(request.worktree)?;
         // Resolve the comparison and its response label from the same revision.
         let tracked = self.review_paths(
-            &build_tracked_diff_command(
-                &request,
-                &[],
-                &["--name-status", "-z"],
-                head_commit_id.as_str(),
-            ),
+            &build_tracked_diff_command(&request, &[], output, head_commit_id.as_str()),
             MAX_DIFF_BYTES,
         )?;
         let mut files = BTreeMap::new();

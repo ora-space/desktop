@@ -44,6 +44,78 @@ fn runtime_repository(scaffold: &TestScaffold) -> (Git<CliGitRunner>, gitlancer:
     (git, repository)
 }
 
+#[test]
+fn unstage_protects_gitlinks_hidden_from_review_by_git_config() {
+    let scaffold = TestScaffold::new("unstage-hidden-gitlink").unwrap();
+    seed_repository(&scaffold);
+    let (git, repository) = runtime_repository(&scaffold);
+    let worktree = git
+        .find_worktree(FindWorktreeRequest {
+            repository: &repository,
+            candidate_path: scaffold.repo_path(),
+        })
+        .unwrap();
+    let head = scaffold.run_git(["rev-parse", "HEAD"]).unwrap();
+    scaffold.run_git(["mv", "README.md", "moved"]).unwrap();
+    scaffold
+        .run_git([
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},README.md/submodule", head.trim()),
+        ])
+        .unwrap();
+    scaffold
+        .run_git(["config", "diff.ignoreSubmodules", "all"])
+        .unwrap();
+    let before = scaffold.run_git(["write-tree"]).unwrap();
+    assert!(matches!(
+        git.unstage(UnstageRequest {
+            worktree: &worktree,
+            paths: vec![worktree.resolve_repo_relative_path("moved").unwrap()],
+        }),
+        Err(GitlancerError::Domain(
+            gitlancer::DomainError::UnstageConflict(_)
+        ))
+    ));
+    assert_eq!(scaffold.run_git(["write-tree"]).unwrap(), before);
+}
+
+#[test]
+fn unstaging_a_new_child_preserves_the_staged_parent_deletion() {
+    let scaffold = TestScaffold::new("unstage-child").unwrap();
+    seed_repository(&scaffold);
+    let (git, repository) = runtime_repository(&scaffold);
+    let root = scaffold.repo_path();
+    let worktree = git
+        .find_worktree(FindWorktreeRequest {
+            repository: &repository,
+            candidate_path: root,
+        })
+        .unwrap();
+    scaffold.run_git(["rm", "README.md"]).unwrap();
+    scaffold
+        .write_file(root, "README.md/new", "different\n")
+        .unwrap();
+    scaffold.run_git(["add", "README.md/new"]).unwrap();
+    git.unstage(UnstageRequest {
+        worktree: &worktree,
+        paths: vec![
+            worktree
+                .resolve_repo_relative_path("README.md/new")
+                .unwrap(),
+        ],
+    })
+    .unwrap();
+    assert_eq!(
+        scaffold
+            .run_git(["diff", "--cached", "--name-status"])
+            .unwrap()
+            .trim(),
+        "D\tREADME.md"
+    );
+}
+
 /// A rename may cover its own destination, but never another staged blob.
 #[test]
 fn unstaging_rename_protects_partial_descendants_and_handles_nested_destinations() {
