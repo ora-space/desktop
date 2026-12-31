@@ -15,6 +15,7 @@ export const StageEditContext = createContext<{
 export type Mark = { stage: Stage; index: number };
 export const StageContext = createContext<{
   marks: Map<string, Mark>;
+  fold?: import("./use-stage-fold").StageFold;
   active?: string;
   layout: ReturnType<typeof readStages>["layout"];
   select: (id?: string) => void;

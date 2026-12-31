@@ -1,3 +1,4 @@
+import { temporaryStageReveals } from "../workflow-stage-projection";
 import { useStageMap } from "../workflow-stage-context";
 import { collapsedIterationAncestorIds } from "./scroll-geometry";
 import { StageNavigation } from "../workflow-stage-navigation";
@@ -379,14 +380,15 @@ function WorkflowCanvasInner({
       .map((node) => node.id);
     return new Set(collapsedIterationAncestorIds(members, nodes));
   }, [nodes, stages]);
-  const temporarilyExpandedIterationIds = useMemo(() => {
-    if (!stageAncestors.size) return externalExpansion;
-    const expanded = new Set(externalExpansion);
-    for (const id of stageAncestors) {
-      if (!manualFolds?.ids.has(id)) expanded.add(id);
-    }
-    return expanded;
-  }, [stageAncestors, manualFolds, externalExpansion]);
+  const temporarilyExpandedIterationIds = useMemo(
+    () =>
+      temporaryStageReveals(
+        stageAncestors,
+        externalExpansion,
+        manualFolds?.ids,
+      ),
+    [stageAncestors, manualFolds, externalExpansion],
+  );
 
   // Folding a temporary reveal must not flip the authored collapsed flag.
   function toggleIteration(id: string) {

@@ -1,6 +1,14 @@
 {
   "owner": "Workflow definition editing",
   "modules": {
+    "./stage-overview": {
+      "exports": ["StageOverview"],
+      "purpose": "Read-only cards and links for the workflow overview."
+    },
+    "./use-stage-fold": {
+      "exports": ["useStageFold", "useStageOverview", "StageFold"],
+      "purpose": "Run and editor share the isolated read-only stage projection and view selection."
+    },
     "./workflow-stage-context": {
       "exports": ["useStageDimmed", "useStageSurfaceColor"],
       "purpose": "The run overview dims nodes outside the selected stage and reuses the editor's stage surface color without changing the execution graph."
