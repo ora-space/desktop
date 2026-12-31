@@ -1,8 +1,9 @@
 //! Started by `ssh` for one question: hands the prompt to Ora and prints the answer.
 //!
 //! Nothing is stored and nothing is reported, because `ssh` shows this program's error output to
-//! nobody. Without an answer the program does not even exit: `ssh` would take that for an empty
-//! password and send it.
+//! nobody. Without an answer the program never exits successfully, because `ssh` would take that
+//! for an empty password and send it. It waits for longer than Ora lets a login take, so Ora has
+//! ended `ssh` by then, and exits with a failure only so that it does not stay behind.
 
 // Without a console subsystem Windows does not flash a window for every question. `ssh` passes
 // the standard output handle explicitly, so the answer still reaches it.
