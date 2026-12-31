@@ -2,7 +2,10 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type * as acp from "@agentclientprotocol/sdk";
 import { useComposerInputStore } from "./composer-input-store";
-import { createDebouncedJSONStorage } from "./debounced-json-storage";
+import {
+  createDebouncedJSONStorage,
+  flushDebouncedPersistStorage,
+} from "./debounced-json-storage";
 
 /** One image parked on a client-only session draft (memory only; not written to disk). */
 export interface DraftImage {
@@ -14,7 +17,7 @@ export interface DraftImage {
 
 export interface SessionDraft {
   id: string;
-  projectId: string;
+  projectId: string | null;
   taskId: string | null;
   text: string;
   images: DraftImage[];
@@ -47,11 +50,11 @@ export interface SessionDraft {
 export interface DraftReturnTo {
   sessionId: string;
   taskId: string | null;
-  projectId: string;
+  projectId: string | null;
 }
 
 export interface DraftScope {
-  projectId: string;
+  projectId: string | null;
   taskId: string | null;
 }
 
@@ -61,7 +64,7 @@ export interface DraftScope {
  */
 export interface DraftPlacement {
   id: string;
-  projectId: string;
+  projectId: string | null;
   taskId: string | null;
   pendingSessionId: string | null;
 }
@@ -73,6 +76,7 @@ interface DraftSessionsState {
    * unused. Contentful drafts are left alone so a typed-and-left row can sit
    * beside a new empty composer.
    */
+  retarget: (id: string, scope: DraftScope) => void;
   ensureEmptyDraft: (scope: DraftScope) => string;
   /** Replaces composer text and/or images on one draft. */
   updateContent: (
@@ -179,7 +183,7 @@ function clearDraftComposerKeys(draftIds: Iterable<string>): void {
 }
 
 /**
- * Disk shape for drafts: keep typed rows only. In-flight binds and image bytes
+ * Keep managed attachment markers without persisting binary data. In-flight binds and image bytes
  * are process-local — restoring a pendingSessionId across restart left
  * undismissable zombies pointing at sessions that no longer exist, and
  * attachment-only rows
@@ -196,10 +200,17 @@ function sanitizeDraftsForDisk(drafts: unknown): SessionDraft[] {
     if (
       typeof candidate.id !== "string" ||
       candidate.id.length === 0 ||
-      typeof candidate.projectId !== "string" ||
-      candidate.projectId.length === 0 ||
+      (candidate.projectId !== null &&
+        (typeof candidate.projectId !== "string" ||
+          candidate.projectId.length === 0)) ||
+      (candidate.projectId === null && candidate.taskId !== null) ||
       typeof candidate.text !== "string" ||
-      candidate.text.trim().length === 0
+      (candidate.text.trim().length === 0 &&
+        !(
+          candidate.projectId === null &&
+          (candidate.retainedAttachments === true ||
+            candidate.sendInFlight === true)
+        ))
     ) {
       continue;
     }
@@ -209,7 +220,8 @@ function sanitizeDraftsForDisk(drafts: unknown): SessionDraft[] {
       taskId: typeof candidate.taskId === "string" ? candidate.taskId : null,
       text: candidate.text,
       images: [],
-      retainedAttachments: false,
+      retainedAttachments:
+        candidate.projectId === null && candidate.retainedAttachments === true,
       pendingSessionId: null,
       returnTo: sanitizeReturnTo(candidate.returnTo),
       sendInFlight: false,
@@ -233,8 +245,11 @@ function sanitizeReturnTo(returnTo: unknown): DraftReturnTo | null {
     typeof returnTo.sessionId !== "string" ||
     returnTo.sessionId.length === 0 ||
     !("projectId" in returnTo) ||
-    typeof returnTo.projectId !== "string" ||
-    returnTo.projectId.length === 0
+    (returnTo.projectId !== null &&
+      (typeof returnTo.projectId !== "string" ||
+        returnTo.projectId.length === 0)) ||
+    (returnTo.projectId === null &&
+      !("taskId" in returnTo && returnTo.taskId === null))
   ) {
     return null;
   }
@@ -276,6 +291,14 @@ export const useDraftSessionsStore = create<DraftSessionsState>()(
   persist(
     (set, get) => ({
       drafts: [],
+      retarget: (id, scope) =>
+        set((state) => ({
+          drafts: state.drafts.map((d) =>
+            d.id === id && !d.sendInFlight && d.pendingSessionId === null
+              ? { ...d, ...scope, updatedAt: Date.now() }
+              : d,
+          ),
+        })),
       ensureEmptyDraft: (scope) => {
         const existing = get().drafts.find(
           (draft) =>
@@ -497,3 +520,26 @@ export const useDraftSessionsStore = create<DraftSessionsState>()(
     },
   ),
 );
+
+/** Fail closed if browser storage could not record the intent before Agent startup. */
+export function persistManagedIntent(id: string): boolean {
+  try {
+    const draft = useDraftSessionsStore
+      .getState()
+      .drafts.find((d) => d.id === id);
+    if (!draft || draft.projectId !== null || !draft.sendInFlight) return false;
+    flushDebouncedPersistStorage();
+    const snapshot = JSON.parse(
+      localStorage.getItem(SESSION_DRAFTS_STORAGE_KEY) ?? "null",
+    ) as { state?: { drafts?: unknown } } | null;
+    return sanitizeDraftsForDisk(snapshot?.state?.drafts).some(
+      (saved) =>
+        saved.id === id &&
+        saved.projectId === null &&
+        saved.text === draft.text &&
+        saved.retainedAttachments === draft.retainedAttachments,
+    );
+  } catch {
+    return false;
+  }
+}
