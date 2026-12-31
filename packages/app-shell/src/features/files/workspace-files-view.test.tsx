@@ -198,7 +198,6 @@ function renderRequestedFile(
 
 describe("WorkspaceFilesView file requests", () => {
   it("keeps YAML metadata literal and skips Markdown parsing while filtering files", async () => {
-    const user = userEvent.setup();
     const parse = vi.mocked(ReactMarkdown);
     parse.mockClear();
     const { container } = renderRequestedFile(
@@ -215,10 +214,13 @@ describe("WorkspaceFilesView file requests", () => {
     expect(screen.getAllByRole("heading")).toHaveLength(1);
     expect(parse).toHaveBeenCalled();
     parse.mockClear();
-    await user.type(
-      screen.getByRole("textbox", { name: /筛选文件|Filter files/i }),
-      "test",
-    );
+    const filter = screen.getByRole("textbox", {
+      name: /筛选文件|Filter files/i,
+    });
+    for (const value of ["t", "te", "tes", "test"]) {
+      fireEvent.change(filter, { target: { value } });
+      expect(filter).toHaveValue(value);
+    }
     expect(parse).not.toHaveBeenCalled();
   });
 
