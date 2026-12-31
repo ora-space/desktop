@@ -290,8 +290,6 @@ export function workspaceFileVisual(path: string): WorkspaceFileVisual {
   if (namedVisual !== undefined) return namedVisual;
 
   if (filename === "cargo.lock") return VISUALS_BY_EXTENSION.toml;
-  if (filename.startsWith(".env."))
-    return { ...CODE_VISUAL, language: "dotenv", label: "ENV" };
   const extension = filename.includes(".")
     ? (filename.split(".").at(-1) ?? "")
     : "";
@@ -309,8 +307,10 @@ export function workspaceFileVisual(path: string): WorkspaceFileVisual {
   if (Object.hasOwn(VISUALS_BY_EXTENSION, extension))
     return VISUALS_BY_EXTENSION[extension];
   const language = extensionAliases.get(extension) ?? extension;
-  return isBundledLanguage(language)
-    ? { ...CODE_VISUAL, language, label: extension.toUpperCase() }
+  if (isBundledLanguage(language))
+    return { ...CODE_VISUAL, language, label: extension.toUpperCase() };
+  return filename.startsWith(".env.")
+    ? { ...CODE_VISUAL, language: "dotenv", label: "ENV" }
     : CODE_VISUAL;
 }
 
