@@ -219,14 +219,31 @@ describe("TaskDiffView file requests", () => {
       });
       const user = userEvent.setup();
       await screen.findByRole("alert");
+      if (mode === "files") {
+        await user.click(
+          await screen.findByRole("button", { name: "按文件查看" }),
+        );
+        await screen.findByText("selected demo.md");
+        request({
+          requestId: 3,
+          path: "demo.md",
+          workspaceRelative: true,
+          line: 1,
+        });
+        expect(
+          document.querySelector(".diff-code-selected, .diff-selected"),
+        ).toBeNull();
+      }
       expect(missing).not.toHaveBeenCalled();
       failed = false;
       await user.click(screen.getByRole("button", { name: "刷新变更" }));
       if (mode === "files") {
-        await userEvent
-          .setup()
-          .click(await screen.findByRole("button", { name: "按文件查看" }));
         await screen.findByText("selected packages/app/demo.md");
+        await waitFor(() =>
+          expect(
+            document.querySelector(".diff-code-selected, .diff-selected"),
+          ).toHaveTextContent("selected packages/app/demo.md"),
+        );
       } else {
         await waitFor(() =>
           expect(
