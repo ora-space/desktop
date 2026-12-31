@@ -430,6 +430,19 @@ function parseToolOutputText(
         continue;
       }
     }
+    // Search results often repeat the same file across thousands of lines.
+    // Only skip an exact, already validated path with a numeric location.
+    // The artifact set has no line numbers. Listing rows and directory
+    // evidence above still need their own classification.
+    const previous = files.at(-1);
+    if (
+      !listing &&
+      previous &&
+      line.startsWith(previous) &&
+      /^:[1-9]\d*:/.test(line.slice(previous.length)) &&
+      !previous.includes(":")
+    )
+      continue;
     const token = pathTokenFromOutputLine(line);
     if (token === null) continue;
     const file = indexablePathFromToken(token);
