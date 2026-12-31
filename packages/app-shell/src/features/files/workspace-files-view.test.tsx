@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { ContractsClientContext } from "../../contracts-client-context";
 import { PlatformProvider } from "../../platform";
+import * as fileSelections from "../../state/actions/add-composer-file-selection";
 import { workspaceKeys } from "../../state/data/workspace";
 import {
   createTestClient,
@@ -935,6 +936,57 @@ describe("WorkspaceFilesView explorer tree", () => {
 });
 
 describe("WorkspaceFilesView explorer context menu", () => {
+  it.each(["file", "directory"] as const)(
+    "inserts a %s path into chat from the tree without copying it",
+    async (kind) => {
+      const user = userEvent.setup();
+      const handlers: TestHandlers =
+        createFixtureHandlers(createFixtureState());
+      handlers.listWorkspaceDirectory = async () => ({
+        path: "",
+        entries: [
+          { name: "example", path: "example", kind, isSymbolicLink: false },
+        ],
+      });
+      const client = createTestClient(handlers);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const quote = vi
+        .spyOn(fileSelections, "addComposerFileSelection")
+        .mockReturnValue(true);
+      try {
+        render(
+          <WorkspaceFilesView
+            projectId="project-1"
+            taskId="task-1"
+            hideHeader
+          />,
+          {
+            wrapper: withFilesProviders(
+              client,
+              queryClient,
+              createStubPlatform(),
+            ),
+          },
+        );
+        const row = await screen.findByRole("button", { name: /example/ });
+        await user.pointer({ keys: "[MouseRight>]", target: row });
+        await user.click(
+          await screen.findByRole("menuitem", {
+            name: /引用到对话|Reference in Chat/,
+          }),
+        );
+        expect(quote).toHaveBeenCalledExactlyOnceWith({
+          path: "example",
+          kind,
+        });
+      } finally {
+        quote.mockRestore();
+      }
+    },
+  );
+
   it("copies the absolute path and reveals the file in the host file manager", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);

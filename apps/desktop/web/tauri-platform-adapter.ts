@@ -25,6 +25,7 @@ import {
   type DownloadAction,
   type LocationActionsCapability,
   type LocationTarget,
+  type NativeChatDrop,
   type OsDroppedTextFile,
   PathSelectionInProgressError,
   type PlatformAdapter,
@@ -501,17 +502,29 @@ export class TauriPlatformAdapter implements PlatformAdapter {
    * so the import picker must use this event instead of the browser drop payload.
    */
   subscribeChatDrop(
-    listener: (drop: {
-      x: number;
-      y: number;
-      names: string[];
-      overflow: boolean;
-      read: (index: number) => Promise<ArrayBuffer>;
-    }) => void,
+    listener: (drop: NativeChatDrop) => void,
+    onHover?: (point: { x: number; y: number } | null) => void,
   ): () => void {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
       return () => undefined;
     let active = true;
+    // GTK already reports logical widget positions, while WebView2 reports physical pixels.
+    const logical = detectWindowManagerOs() === "linux";
+    const point = ({ x, y }: { x: number; y: number }) => ({
+      x: logical ? x : x / window.devicePixelRatio,
+      y: logical ? y : y / window.devicePixelRatio,
+    });
+    // Hover supplies coordinates only. File reads still require a native one-use grant.
+    const removeHover =
+      onHover &&
+      getCurrentWindow().onDragDropEvent(({ payload }) => {
+        if (!active) return;
+        onHover(
+          payload.type === "enter" || payload.type === "over"
+            ? point(payload.position)
+            : null,
+        );
+      });
     const remove = listen<{
       id: number;
       x: number;
@@ -520,18 +533,19 @@ export class TauriPlatformAdapter implements PlatformAdapter {
       overflow: boolean;
     }>("chat-file-drop", ({ payload }) => {
       if (!active) return;
-      const { id, x, y, names, overflow } = payload;
+      const { id, names, overflow } = payload;
       listener({
-        x: x / window.devicePixelRatio,
-        y: y / window.devicePixelRatio,
+        ...point(payload),
         names,
         overflow,
-        read: (index) => invoke<ArrayBuffer>("read_chat_drop", { id, index }),
+        read: (index, referenceOnly = false) =>
+          invoke("read_chat_drop", { id, index, referenceOnly }),
       });
     });
     return () => {
       active = false;
       void remove.then((stop) => stop());
+      void removeHover?.then((stop) => stop());
     };
   }
 

@@ -1,4 +1,5 @@
-import { useOptionalPlatform } from "../../platform";
+import { stripTaskCwdPrefix } from "../../lib/workspace-path";
+import { type NativeChatDrop, useOptionalPlatform } from "../../platform";
 import { usePdfDelivery } from "./use-pdf-delivery";
 import { unknownTarget } from "./pdf-vision";
 import { DocumentList } from "./document-attachments";
@@ -62,6 +63,7 @@ import {
   buildComposerActions,
   buildComposerFileActions,
   filterComposerActions,
+  searchQuickActions,
   visibleComposerActions,
   type ComposerAction,
   type ComposerActionGroup,
@@ -99,6 +101,7 @@ interface ComposerProps {
   taskId?: string;
   /** Project checkout used for @ mentions when no task is selected yet. */
   projectId?: string;
+  workspaceId?: string;
   /** `skillPicks` is present only when the message mentions Skills picked from the menu. */
   onSend: (
     text: string,
@@ -174,6 +177,7 @@ export function Composer({
   allowDocuments = false,
   taskId,
   projectId,
+  workspaceId,
   onSend,
   onStop,
   isResponding,
@@ -196,7 +200,8 @@ export function Composer({
   const [selectedActionIndex, setSelectedActionIndex] = useState(0);
   const actionHighlightSourceRef = useRef<"keyboard" | "pointer">("keyboard");
   const [menuDismissed, setMenuDismissed] = useState(false);
-  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [plusQuery, setPlusQuery] = useState<string | null>(null);
+  const plusMenuOpen = plusQuery !== null;
   const [expandedGroups, setExpandedGroups] = useState<
     ReadonlySet<ComposerActionGroup>
   >(new Set());
@@ -259,6 +264,9 @@ export function Composer({
   const composerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<ComposerEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pickerTrigger = useRef<{ key: string; query: string | null } | null>(
+    null,
+  );
   const footerRef = useRef<HTMLDivElement>(null);
   const leftControlsRef = useRef<HTMLDivElement>(null);
   const rightControlsRef = useRef<HTMLDivElement>(null);
@@ -362,7 +370,7 @@ export function Composer({
     setQuery((current) =>
       queryStatesEqual(current, nextQuery) ? current : nextQuery,
     );
-    setPlusMenuOpen(false);
+    setPlusQuery(null);
     setMenuDismissed(false);
     setAttachmentError(null);
     suppressQueryMenuRef.current = true;
@@ -479,8 +487,7 @@ export function Composer({
         return;
       }
       try {
-        editor.insertFileChips(selections);
-        editor.focus({ at: "end" });
+        editor.appendFileChips(selections);
       } catch {
         setAttachmentError(t("chat.fileContext.injectFailed"));
       }
@@ -528,7 +535,7 @@ export function Composer({
     [allowDocuments, shownCommands, composerPlugins, roles, skills, t],
   );
   const filteredActions = useMemo(() => {
-    if (plusMenuOpen) return filterComposerActions(allActions, "");
+    if (plusQuery !== null) return searchQuickActions(allActions, plusQuery);
     if (atQuery !== null) {
       // Loading/error/debounce clears paths so the menu never offers stale hits.
       return buildComposerFileActions(fileMentions.entries);
@@ -538,7 +545,7 @@ export function Composer({
       allActions.filter((action) => action.group !== "plugins"),
       slashQuery ?? "",
     );
-  }, [allActions, atQuery, fileMentions.entries, plusMenuOpen, slashQuery]);
+  }, [allActions, atQuery, fileMentions.entries, plusQuery, slashQuery]);
   const visibleActions = useMemo(
     () => visibleComposerActions(filteredActions, expandedGroups),
     [expandedGroups, filteredActions],
@@ -584,10 +591,12 @@ export function Composer({
       (atQuery !== null && !menuDismissed && !suppressQueryMenuRef.current)) &&
     !disabled &&
     !isResponding &&
-    (visibleActions.length > 0 ||
+    (plusMenuOpen ||
+      visibleActions.length > 0 ||
       fileMentionActive ||
       commandsPendingNotice !== undefined);
 
+  const showEditorMenu = showActionMenu && !plusMenuOpen;
   const hasText = !query.isBlank;
   // While a turn is live the button is the stop control, so a send hint must
   // never attach to it even when the agent dropped out mid-turn.
@@ -889,14 +898,21 @@ export function Composer({
         applyPlugin(action.plugin);
         return;
       case "actions":
+        // Only a bare slash is a trigger. A typed command belongs to the draft.
+        pickerTrigger.current = {
+          key: conversationKey,
+          query: !plusMenuOpen && slashQuery === "" ? "" : null,
+        };
         closeActionMenu();
+        if (plusMenuOpen)
+          editorRef.current?.focus({ at: "keep", preventScroll: true });
         fileInputRef.current?.click();
     }
   };
 
   /** Closes both menu triggers and restores the collapsed section state. */
   function closeActionMenu() {
-    setPlusMenuOpen(false);
+    setPlusQuery(null);
     setMenuDismissed(true);
     setExpandedGroups(new Set());
   }
@@ -931,77 +947,101 @@ export function Composer({
   };
 
   const platform = useOptionalPlatform();
-  const handleNativeDrop = useEffectEvent(
-    async (drop: {
-      x: number;
-      y: number;
-      names: string[];
-      overflow: boolean;
-      read: (index: number) => Promise<ArrayBuffer>;
-    }) => {
-      if (
-        disabled ||
-        isResponding ||
-        !allowDocuments ||
-        !composerRef.current?.contains(
-          document.elementFromPoint(drop.x, drop.y),
-        )
-      )
-        return;
-      const key = conversationKey;
-      if (imagesBusy.current) {
-        setAttachmentError(t("chat.documents.busy"));
-        return;
-      }
-      imagesBusy.current = true;
-      setReadingImages(true);
-      const files: File[] = [];
-      const types: Record<string, string> = {
-        png: "image/png",
-        jpg: "image/jpeg",
-        jpeg: "image/jpeg",
-        bmp: "image/bmp",
-        webp: "image/webp",
-        avif: "image/avif",
-        gif: "image/gif",
-      };
-      try {
-        for (const [index, name] of drop.names.entries()) {
-          const ext = name.split(".").at(-1)?.toLowerCase() ?? "";
-          const type = Object.hasOwn(types, ext) ? types[ext] : "";
-          try {
-            if (!type && !documentExtensions.includes(ext)) {
-              addDocument(key, new File([], name), "unsupported");
-              continue;
-            }
-            const data = await drop.read(index);
-            if (conversationKeyRef.current !== key) return;
-            files.push(new File([data], name, { type }));
-          } catch (error) {
-            if (conversationKeyRef.current !== key) return;
-            addDocument(
-              key,
-              new File([], name),
-              error === "limit" ? "limit" : "unreadable",
-            );
-          }
-        }
-        if (drop.overflow) addDocument(key, new File([], "…"), "count");
-      } finally {
-        imagesBusy.current = false;
-        setReadingImages(false);
-      }
-      await pickFiles(files);
+  const [dragOver, setDragOver] = useState(false);
+  const acceptsDrop = (point: { x: number; y: number } | null) =>
+    Boolean(
+      point &&
+      !disabled &&
+      !isResponding &&
+      allowDocuments &&
+      composerRef.current?.contains(
+        document.elementFromPoint(point.x, point.y),
+      ),
+    );
+  const handleNativeHover = useEffectEvent(
+    (point: { x: number; y: number } | null) => {
+      setDragOver(acceptsDrop(point));
     },
   );
+  const handleNativeDrop = useEffectEvent(async (drop: NativeChatDrop) => {
+    setDragOver(false);
+    if (!acceptsDrop(drop)) return;
+    closeActionMenu();
+    const key = conversationKey;
+    if (imagesBusy.current) {
+      setAttachmentError(t("chat.documents.busy"));
+      return;
+    }
+    imagesBusy.current = true;
+    setReadingImages(true);
+    const files: File[] = [];
+    const references: { path: string; kind: "file" | "directory" }[] = [];
+    const types: Record<string, string> = {
+      png: "image/png",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      bmp: "image/bmp",
+      webp: "image/webp",
+      avif: "image/avif",
+      gif: "image/gif",
+    };
+    try {
+      for (const [index, name] of drop.names.entries()) {
+        const ext = extensionOf(name);
+        const type = Object.hasOwn(types, ext) ? types[ext] : "";
+        try {
+          const referenceOnly = !type && !documentExtensions.includes(ext);
+          const data = await drop.read(index, referenceOnly);
+          if (conversationKeyRef.current !== key) return;
+          if ("path" in data) references.push(data);
+          else files.push(new File([data], name, { type }));
+        } catch (error) {
+          if (conversationKeyRef.current !== key) return;
+          addDocument(
+            key,
+            new File([], name),
+            error === "limit" ? "limit" : "unreadable",
+          );
+        }
+      }
+      if (references.length) {
+        const locations = platform?.locationActions;
+        const root = await (
+          taskId
+            ? locations?.resolveTaskCwd(taskId)
+            : workspaceId
+              ? locations?.resolveWorkspaceCwd(workspaceId)
+              : undefined
+        )?.catch(() => undefined);
+        if (conversationKeyRef.current !== key) return;
+        const editor = editorRef.current;
+        if (editor) {
+          editor.appendFileChips(
+            references.map(({ path, kind }) => {
+              const relative = root && stripTaskCwdPrefix(path, root);
+              return { path: relative || path, kind };
+            }),
+          );
+        } else setAttachmentError(t("chat.fileContext.injectFailed"));
+      }
+      if (drop.overflow) addDocument(key, new File([], "…"), "count");
+    } finally {
+      imagesBusy.current = false;
+      setReadingImages(false);
+    }
+    await pickFiles(files);
+  });
   useEffect(() => {
     if (allowDocuments)
       return platform?.subscribeChatDrop?.(
         (drop) => void handleNativeDrop(drop),
+        (point) => handleNativeHover(point),
       );
   }, [allowDocuments, platform]);
 
   async function pickFiles(files: File[]) {
+    if (!files.length || disabled) return;
+    if (showActionMenu) closeActionMenu();
     if (imagesBusy.current) {
       setAttachmentError(t("chat.documents.busy"));
       return;
@@ -1141,7 +1181,7 @@ export function Composer({
     // or `/…` suffix at the caret.
     if (suppressPersistRef.current) return;
     suppressQueryMenuRef.current = false;
-    setPlusMenuOpen(false);
+    setPlusQuery(null);
     setMenuDismissed(false);
     setExpandedGroups((current) => (current.size === 0 ? current : new Set()));
     actionHighlightSourceRef.current = "keyboard";
@@ -1220,7 +1260,7 @@ export function Composer({
     if (actionHighlightSourceRef.current !== "keyboard") return;
     const safeIndex = Math.min(selectedActionIndex, visibleActions.length - 1);
     actionOptionRefs.current[safeIndex]?.scrollIntoView?.({ block: "nearest" });
-  }, [selectedActionIndex, showActionMenu, visibleActions.length]);
+  }, [plusQuery, selectedActionIndex, showActionMenu, visibleActions.length]);
 
   useEffect(() => {
     if (!showActionMenu) return;
@@ -1247,7 +1287,10 @@ export function Composer({
           void pickFiles([...event.dataTransfer.files]);
       }}
       data-slot="composer"
-      className="relative flex flex-col rounded-xl border border-border bg-card shadow-[0_1px_3px_rgba(0,0,0,0.06),0_8px_24px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-[0_2px_4px_rgba(0,0,0,0.06),0_10px_28px_rgba(0,0,0,0.06)] focus-within:border-foreground/30 focus-within:shadow-[0_2px_4px_rgba(0,0,0,0.07),0_12px_32px_rgba(0,0,0,0.07)] focus-within:ring-2 focus-within:ring-ring/25 dark:shadow-[0_1px_3px_rgba(0,0,0,0.28),0_10px_28px_rgba(0,0,0,0.18)]"
+      data-drag-over={
+        (dragOver && allowDocuments && !disabled && !isResponding) || undefined
+      }
+      className="data-[drag-over]:ring-2 data-[drag-over]:ring-primary/50 data-[drag-over]:border-primary/60 data-[drag-over]:bg-accent/40 relative flex flex-col rounded-xl border border-border bg-card shadow-[0_1px_3px_rgba(0,0,0,0.06),0_8px_24px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-[0_2px_4px_rgba(0,0,0,0.06),0_10px_28px_rgba(0,0,0,0.06)] focus-within:border-foreground/30 focus-within:shadow-[0_2px_4px_rgba(0,0,0,0.07),0_12px_32px_rgba(0,0,0,0.07)] focus-within:ring-2 focus-within:ring-ring/25 dark:shadow-[0_1px_3px_rgba(0,0,0,0.28),0_10px_28px_rgba(0,0,0,0.18)]"
     >
       {banner !== undefined && (
         <div data-slot="composer-banner" className="shrink-0">
@@ -1257,6 +1300,50 @@ export function Composer({
       {showActionMenu && (
         <ComposerActionMenu
           id={actionMenuId}
+          search={
+            plusQuery === null
+              ? undefined
+              : {
+                  value: plusQuery,
+                  onDismiss: closeActionMenu,
+                  onPasteFiles: (files) => {
+                    handlePasteFiles(files);
+                    editorRef.current?.focus({
+                      at: "keep",
+                      preventScroll: true,
+                    });
+                  },
+                  onChange: (value) => {
+                    setPlusQuery(value);
+                    actionHighlightSourceRef.current = "keyboard";
+                    setSelectedActionIndex(0);
+                  },
+                  onKeyDown: (event) => {
+                    if (event.isComposing || event.keyCode === 229) return;
+                    if (event.key === "Tab") return;
+                    if (event.key === "Enter" && visibleActions.length === 0) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      return;
+                    }
+                    if (handleMenuKeyDown(event)) {
+                      event.stopPropagation();
+                      if (event.key === "Escape") {
+                        // Restore focus synchronously so it cannot steal focus on a quick reopen.
+                        editorRef.current?.focus({
+                          at: "keep",
+                          preventScroll: true,
+                        });
+                      }
+                    }
+                  },
+                }
+          }
+          attachment={
+            fileMentionActive
+              ? undefined
+              : allActions.find((action) => action.group === "actions")
+          }
           actions={filteredActions}
           activeIndex={selectedActionIndex}
           expandedGroups={expandedGroups}
@@ -1367,10 +1454,10 @@ export function Composer({
           ariaLabel={t("chat.messageLabel")}
           ariaAutoComplete="list"
           ariaHasPopup="listbox"
-          ariaExpanded={showActionMenu}
-          ariaControls={showActionMenu ? actionMenuId : undefined}
+          ariaExpanded={showEditorMenu}
+          ariaControls={showEditorMenu ? actionMenuId : undefined}
           ariaActivedescendant={
-            showActionMenu && visibleActions.length > 0
+            showEditorMenu && visibleActions.length > 0
               ? `${actionMenuId}-option-${selectedActionIndex}`
               : undefined
           }
@@ -1405,9 +1492,27 @@ export function Composer({
               ].join(",")}
               multiple
               className="sr-only"
+              tabIndex={-1}
               onChange={(event) => {
-                void pickFiles(Array.from(event.target.files ?? []));
+                const files = Array.from(event.target.files ?? []);
+                const trigger = pickerTrigger.current;
+                pickerTrigger.current = null;
                 event.target.value = "";
+                if (
+                  !files.length ||
+                  disabled ||
+                  isResponding ||
+                  (trigger && trigger.key !== conversationKey)
+                )
+                  return;
+                if (
+                  !imagesBusy.current &&
+                  slashQuery !== null &&
+                  trigger?.query === slashQuery
+                ) {
+                  editorRef.current?.removeSlashToken();
+                }
+                void pickFiles(files);
               }}
             />
             <Button
@@ -1416,13 +1521,21 @@ export function Composer({
               size="icon-sm"
               disabled={disabled || isResponding}
               aria-label={t("chat.actionMenu.open")}
+              onMouseDown={(event) => {
+                if (plusMenuOpen) event.preventDefault();
+              }}
               aria-haspopup="listbox"
               aria-expanded={showActionMenu && plusMenuOpen}
               aria-controls={
                 showActionMenu && plusMenuOpen ? actionMenuId : undefined
               }
               onClick={() => {
-                setPlusMenuOpen((current) => !current);
+                if (plusMenuOpen) {
+                  closeActionMenu();
+                  editorRef.current?.focus({ at: "keep", preventScroll: true });
+                  return;
+                }
+                setPlusQuery("");
                 setMenuDismissed(false);
                 setExpandedGroups(new Set());
                 setSelectedActionIndex(0);

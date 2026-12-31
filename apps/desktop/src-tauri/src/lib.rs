@@ -121,8 +121,8 @@ pub fn run() {
         // Regaining focus is when someone may have just revoked or re-approved access elsewhere,
         // so the Cloud token is re-checked then (the service throttles it).
         .manage(chat_drop::Drops::default())
-        .on_webview_event(chat_drop::capture)
         .on_window_event(|window, event| {
+            chat_drop::capture(window, event);
             if window.label() == "main"
                 && matches!(event, tauri::WindowEvent::Focused(true))
                 && let Some(state) = window.app_handle().try_state::<DesktopState>()

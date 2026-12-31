@@ -25,6 +25,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
     isFocused: isFocusedMock,
+    onDragDropEvent: onDragDropEventMock,
     onFocusChanged: onFocusChangedMock,
   }),
 }));
@@ -382,6 +383,67 @@ describe("TauriPlatformAdapter", () => {
       },
     });
   });
+
+  it.each([
+    ["Windows", 1.5, { x: 200, y: 80 }],
+    ["Linux", 2, { x: 300, y: 120 }],
+  ] as const)(
+    "maps %s hover and drops to logical coordinates and only reads on demand",
+    async (userAgent, devicePixelRatio, expected) => {
+      vi.stubGlobal("navigator", { userAgent });
+      vi.stubGlobal("window", { __TAURI_INTERNALS__: {}, devicePixelRatio });
+      const stop = vi.fn();
+      const stopHover = vi.fn();
+      listenMock.mockResolvedValue(stop);
+      onDragDropEventMock.mockResolvedValue(stopHover);
+      const listener = vi.fn();
+      const hover = vi.fn();
+      const dispose = createTauriPlatformAdapter().subscribeChatDrop(
+        listener,
+        hover,
+      );
+      const move = onDragDropEventMock.mock.calls[0][0];
+      const drop = listenMock.mock.calls.find(
+        ([event]) => event === "chat-file-drop",
+      )![1];
+      const position = { x: 300, y: 120 };
+      move({ payload: { type: "over", position } });
+      move({ payload: { type: "leave" } });
+      const event = {
+        event: "chat-file-drop",
+        id: 1,
+        payload: { ...position, id: 7, names: ["a.txt"], overflow: false },
+      };
+      drop(event);
+      expect(hover.mock.calls).toEqual([[expected], [null]]);
+      expect(listener.mock.calls[0][0]).toMatchObject({
+        ...expected,
+        names: ["a.txt"],
+      });
+      expect(invokeMock).not.toHaveBeenCalled();
+      await listener.mock.calls[0][0].read(0);
+      expect(invokeMock).toHaveBeenCalledWith("read_chat_drop", {
+        id: 7,
+        index: 0,
+        referenceOnly: false,
+      });
+      await listener.mock.calls[0][0].read(1, true);
+      expect(invokeMock).toHaveBeenLastCalledWith("read_chat_drop", {
+        id: 7,
+        index: 1,
+        referenceOnly: true,
+      });
+      dispose();
+      move({ payload: { type: "over", position } });
+      drop(event);
+      await Promise.resolve();
+      expect(listener).toHaveBeenCalledOnce();
+      expect(hover).toHaveBeenCalledTimes(2);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(stopHover).toHaveBeenCalledOnce();
+      vi.unstubAllGlobals();
+    },
+  );
 
   it("forwards native OS file drops and reads the dropped path", async () => {
     const stop = vi.fn();

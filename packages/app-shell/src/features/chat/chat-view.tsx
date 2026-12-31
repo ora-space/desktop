@@ -456,6 +456,7 @@ export function ChatView({
                   banner={trailing}
                   taskId={taskId}
                   projectId={projectId}
+                  workspaceId={workspaceId}
                   autoFocus
                   onSend={onSend}
                   onStop={onStop}
