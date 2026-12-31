@@ -13,6 +13,17 @@ pub(crate) const SESSION_OWNER_SQL: &str = "SELECT
      EXISTS(SELECT 1 FROM workflow_node_runs WHERE session_id = ?1),
      EXISTS(SELECT 1 FROM scheduled_runs WHERE session_id = ?1)";
 
+/// A missing project never confers managed access. Both admission and subsequent
+/// binding changes require a live owner, including the current managed location.
+const ACTIVE_WORKSPACES: &str = "SELECT w.id FROM workspaces w
+    WHERE w.is_deleted=0 AND w.lifecycle='active' AND (
+        (w.workspace_kind IN ('main','isolated') AND EXISTS (
+            SELECT 1 FROM projects p WHERE p.id=w.project_id AND p.is_deleted=0))
+        OR (w.workspace_kind='managed' AND w.project_id IS NULL AND EXISTS (
+            SELECT 1 FROM managed_chats c JOIN managed_locations l ON l.workspace_id=c.workspace_id
+            WHERE c.workspace_id=w.id AND l.location_id=w.location_id AND l.retired_at IS NULL))
+    )";
+
 /// Canonical column order shared by every session lookup and RETURNING clause.
 const SESSION_COLUMNS: &str = "id, workspace_id, agent_cli, agent_session_id, title, status, history_degraded_reason, mcp_selection, host_capabilities, created_at, updated_at, is_deleted, root_session_id, parent_session_id, fork_from_seq, cutoff_seq, fork_mode, fork_kind, entry_id, edited_from_id, branch_number, edit_accepted, manual_title, fork_turn, title_turn";
 
@@ -23,6 +34,23 @@ pub struct SqliteSessionRepository {
 }
 
 impl SqliteSessionRepository {
+    /// Checks a v1 header against the archived session and its original task.
+    /// A project-root task moved to its project's main workspace during import.
+    pub fn owns_legacy_history(
+        &self,
+        session: &Session,
+        task_id: &str,
+    ) -> Result<bool, RepositoryError> {
+        self.pool.with_connection(|db|{
+            let imported:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_task_sessions')",[],|r|r.get(0))?;
+            if !imported{return Ok(false);}
+            Ok(db.query_row("SELECT EXISTS(
+                 SELECT 1 FROM legacy_task_sessions s JOIN legacy_task_tasks t ON s.task_id=t.id
+                 WHERE s.id=?1 AND t.id=?2 AND (CASE WHEN t.worktree_id IS NULL THEN t.project_id ELSE t.id END)=?3)",
+                 params![session.id.as_ref(),task_id,session.workspace_id.as_ref()],|r|r.get(0))?)
+        }).map_err(session_repository_error_from_database)
+    }
+
     /// Compare the full confirmation snapshot in the same transaction as deletion.
     pub fn delete_versions(
         &self,
@@ -171,11 +199,13 @@ impl SessionRepository for SqliteSessionRepository {
                      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
                             ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
                             CASE WHEN ?18='after_turn' THEN (SELECT coalesce(max(branch_number),0)+1 FROM sessions WHERE root_session_id=?13) END, ?21, ?22, ?23, ?24
-                     WHERE EXISTS (
-                         SELECT 1 FROM workspaces w
-                         JOIN projects p ON p.id = w.project_id AND p.is_deleted = 0
-                         WHERE w.id = ?2 AND w.is_deleted = 0 AND w.lifecycle = 'active'
-                     )"
+                     WHERE EXISTS ({ACTIVE_WORKSPACES} AND w.id = ?2
+                        AND (w.workspace_kind <> 'managed' OR (
+                            ?9='none' AND (?14 IS NULL OR EXISTS (
+                                SELECT 1 FROM sessions parent
+                                WHERE parent.id=?14 AND parent.workspace_id=?2 AND parent.is_deleted=0
+                            ))
+                        )))"
                 );
                 let inserted_rows = transaction.execute(
                     &sql,
@@ -212,6 +242,22 @@ impl SessionRepository for SqliteSessionRepository {
                         rusqlite::Error::QueryReturnedNoRows,
                     ));
                 }
+                // Claim the root atomically with insertion. A second start for
+                // this intent cannot create another session, even after deletion.
+                if session.lineage.is_none() {
+                    let claimed = transaction.execute(
+                        "UPDATE managed_chats SET session_id=?1, delivery='created'
+                         WHERE workspace_id=?2 AND delivery='allocated'",
+                        params![session.id.as_ref(), session.workspace_id.as_ref()],
+                    )?;
+                    if claimed == 0 && transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM managed_chats WHERE workspace_id=?1)",
+                        [session.workspace_id.as_ref()],
+                        |row| row.get::<_, bool>(0),
+                    )? {
+                        return Err(rusqlite::Error::QueryReturnedNoRows.into());
+                    }
+                }
                 for range in &source_ranges {
                     transaction.execute(
                         "INSERT INTO session_source_ranges
@@ -245,7 +291,8 @@ impl SessionRepository for SqliteSessionRepository {
                 let sql = format!(
                     "SELECT {SESSION_COLUMNS}
                      FROM sessions
-                     WHERE id = ?1 AND is_deleted = 0"
+                     WHERE id = ?1 AND is_deleted = 0
+                       AND EXISTS ({ACTIVE_WORKSPACES} AND w.id = sessions.workspace_id)"
                 );
                 let mut statement = connection.prepare(&sql)?;
                 let mut rows = statement.query(params![session_id.as_ref()])?;
@@ -265,6 +312,7 @@ impl SessionRepository for SqliteSessionRepository {
                     "SELECT {SESSION_COLUMNS}
                      FROM sessions
                      WHERE is_deleted = 0
+                       AND EXISTS ({ACTIVE_WORKSPACES} AND w.id = sessions.workspace_id)
                      ORDER BY created_at, id"
                 );
                 let mut statement = connection.prepare(&sql)?;
@@ -288,6 +336,7 @@ impl SessionRepository for SqliteSessionRepository {
                     "SELECT {SESSION_COLUMNS}
                      FROM sessions s
                      WHERE s.is_deleted = 0
+                       AND EXISTS ({ACTIVE_WORKSPACES} AND w.id = s.workspace_id)
                        AND NOT EXISTS (
                            SELECT 1
                            FROM workflow_node_runs nr
@@ -362,12 +411,7 @@ impl SessionRepository for SqliteSessionRepository {
                 let sql = format!(
                     "UPDATE sessions SET status = ?2, updated_at = ?3
                      WHERE id = ?1 AND is_deleted = 0
-                       AND EXISTS (
-                           SELECT 1 FROM workspaces w
-                           JOIN projects p ON p.id = w.project_id AND p.is_deleted = 0
-                           WHERE w.id = sessions.workspace_id
-                             AND w.is_deleted = 0 AND w.lifecycle = 'active'
-                       )
+                       AND EXISTS ({ACTIVE_WORKSPACES} AND w.id = sessions.workspace_id)
                      RETURNING {SESSION_COLUMNS}"
                 );
                 let mut statement = connection.prepare(&sql)?;
@@ -396,6 +440,7 @@ impl SessionRepository for SqliteSessionRepository {
                 let sql = format!(
                     "UPDATE sessions SET agent_cli = ?2, agent_session_id = ?3, updated_at = ?4
                      WHERE id = ?1 AND is_deleted = 0
+                       AND EXISTS ({ACTIVE_WORKSPACES} AND w.id = sessions.workspace_id)
                      RETURNING {SESSION_COLUMNS}"
                 );
                 let mut statement = connection.prepare(&sql)?;

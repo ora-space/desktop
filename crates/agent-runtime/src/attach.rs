@@ -98,6 +98,15 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         if !attaching || !self.session_mcp.preserve_provider_identity() {
             self.ensure_current_mcp().await?;
         }
+        // Drain a named managed choice before publishing setup, so the picker and
+        // the first-send check both see any configuration queued during attachment.
+        if self.managed_version.is_some()
+            && model.is_some()
+            && let Some(mut channel) = self.channel.take()
+        {
+            super::events::drain_idle_events(self, &mut channel).await;
+            self.channel = Some(channel);
+        }
         // A retained channel may outlive admission on its supervisor. Refuse a new operation
         // once that owner begins retirement, even before its loss notification is delivered.
         let channel = self
@@ -174,6 +183,17 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             let error = RuntimeError::mcp_retry_required();
             self.session_mcp.mcp_failed(&error);
             return Err(error);
+        }
+        if self.managed_version.is_some()
+            && self
+                .repository
+                .managed_binding_stale(&self.session.id)
+                .map_err(|error| {
+                    RuntimeError::internal("failed to verify managed binding", error)
+                })?
+        {
+            self.reported_config_options.clear();
+            return self.rebuild_provider_session(model).await;
         }
         if let LoadRestoration::RebuildRequired { model: saved } = &self.load_restoration
             && !self.session_mcp.preserve_provider_identity()
@@ -390,6 +410,15 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         &mut self,
         model: Option<&str>,
     ) -> Result<Vec<SessionUpdate>, RuntimeError> {
+        // The prompt permit alone ends with admission failure. Pin a separate setup
+        // permit to session/new through durable handoff or observed provider exit.
+        let permit = match &self.managed_version {
+            Some(version) => version
+                .directory
+                .reserve_managed(&self.session.workspace_id)?
+                .map(std::sync::Arc::from),
+            None => None,
+        };
         let PendingProviderSession {
             release,
             agent_session_id,
@@ -409,6 +438,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             &self.session.agent_ref,
             &self.cwd,
             model,
+            permit,
         )
         .await?;
         // A workflow already has a bound executor. Do not publish the replacement
@@ -432,6 +462,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             "provider session rebuilt under the same agent",
         );
         self.forget_announcements();
+        // A replacement is a new authorization context even if the provider
+        // recycled its session id. Revoke before the new channel can handle tools.
+        if let Some(version) = &self.managed_version {
+            version
+                .auto_allow
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
         self.rebuilt_binding = Some(RebuiltBinding {
             agent_session_id,
             release,

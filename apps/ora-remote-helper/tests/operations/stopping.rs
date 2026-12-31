@@ -370,3 +370,47 @@ async fn ends_what_is_left_of_an_unknown_command() -> TestResult {
     assert_eq!(stopped.stop, stop(BY_USER, false));
     Ok(())
 }
+
+/// Both sides lost their record: Ora its data, the server the description of a running command. It
+/// is still listed, and only the user can stop it.
+#[tokio::test(flavor = "multi_thread")]
+async fn stops_a_command_nobody_has_a_record_of() -> TestResult {
+    let mut world = World::connected().await?;
+    let command = start(&world, "exec sleep 60", CommandMode::Background).await?;
+    let over = world.run("true", CommandMode::Background).await?;
+    world.finish(&over.id).await?;
+    world.acknowledged(&over.id).await?;
+    world.forget_everything().await?;
+    world.damage(&command.id)?;
+    world.damage(&over.id)?;
+    world.connect().await?;
+    let unfinished = world.operations.unfinished(&connection()).await?;
+    let [found] = unfinished.as_slice() else {
+        return Err(format!("not one operation: {unfinished:?}").into());
+    };
+    assert_eq!((&found.id, &found.session), (&command.id, &None));
+    assert!(found.is_unknown(), "{found:?}");
+    let RemoteProcesses::Supervised(processes) = &found.processes else {
+        return Err(format!("not supervised: {found:?}").into());
+    };
+    let [process] = processes.as_slice() else {
+        return Err(format!("not one process: {processes:?}").into());
+    };
+    assert_eq!(process.command_line, "sleep 60");
+    // No agent has to be told of it before it may go on.
+    assert_eq!(world.operations.untold_unknown(&connection()).await?, []);
+
+    let stopped = world
+        .operations
+        .stop_for_user(&command.id, Vec::new())
+        .await?
+        .ok_or("no such operation")?;
+    assert_eq!(
+        (stopped.may_run(), stopped.stop),
+        (false, stop(BY_USER, false))
+    );
+    let process = std::path::Path::new("/proc").join(process.process.pid.to_string());
+    assert!(!process.exists());
+    assert_eq!(world.operations.unfinished(&connection()).await?, []);
+    Ok(())
+}

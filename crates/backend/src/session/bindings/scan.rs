@@ -7,6 +7,7 @@
 
 use super::oversized::{OversizedOutcome, validate_oversized_non_binding_line};
 use ora_contracts::{BindingHistoryFileLimit, BindingHistoryState, SessionBindingSegment};
+use ora_db::SqliteSessionRepository;
 use ora_domain::Session;
 use ora_history::{HistoryLine, HistoryRecord, SCHEMA_VERSION, relative_history_file};
 use serde::Deserialize;
@@ -68,10 +69,21 @@ pub(crate) struct HistoryScanOutcome {
 }
 
 /// Streams a session history file from disk and projects its binding segments under `limits`.
+#[cfg(test)]
 pub(crate) fn scan_history_file(
     path: &Path,
     session: &Session,
     limits: BindingLimits,
+) -> HistoryScanOutcome {
+    scan_with_owner(path, session, limits, None)
+}
+
+/// Validates legacy identity only when the caller supplied its authoritative repository.
+pub(crate) fn scan_with_owner(
+    path: &Path,
+    session: &Session,
+    limits: BindingLimits,
+    owner: Option<&SqliteSessionRepository>,
 ) -> HistoryScanOutcome {
     let Ok(file) = File::open(path) else {
         return unavailable();
@@ -79,16 +91,28 @@ pub(crate) fn scan_history_file(
     let Ok(metadata) = file.metadata() else {
         return unavailable();
     };
-    scan_opened_history_file(file, metadata.len(), session, limits)
+    scan_opened_with_owner(file, metadata.len(), session, limits, owner)
 }
 
 /// Streams an already-opened history file handle under `limits`, using `prechecked_len` only as an
 /// early-exit hint while enforcing the byte budget across the full scan.
+#[cfg(test)]
 pub(crate) fn scan_opened_history_file(
     file: File,
     prechecked_len: u64,
     session: &Session,
     limits: BindingLimits,
+) -> HistoryScanOutcome {
+    scan_opened_with_owner(file, prechecked_len, session, limits, None)
+}
+
+/// Validates legacy identity only when the caller supplied its authoritative repository.
+pub(crate) fn scan_opened_with_owner(
+    file: File,
+    prechecked_len: u64,
+    session: &Session,
+    limits: BindingLimits,
+    owner: Option<&SqliteSessionRepository>,
 ) -> HistoryScanOutcome {
     if prechecked_len > limits.max_file_bytes {
         return HistoryScanOutcome {
@@ -98,24 +122,31 @@ pub(crate) fn scan_opened_history_file(
             stats: ScanStats::default(),
         };
     }
-    scan_stream(file, session, limits)
+    scan_reader(
+        BufReader::new(file.take(limits.max_file_bytes.saturating_add(1))),
+        session,
+        owner,
+        limits,
+    )
 }
 
 /// Streams JSONL lines from any byte reader under `limits`, capping underlying reads to `max_file_bytes + 1`
 /// so a growing stream stops immediately at the budget boundary.
+#[cfg(test)]
 pub(crate) fn scan_stream<R: Read>(
     reader: R,
     session: &Session,
     limits: BindingLimits,
 ) -> HistoryScanOutcome {
     let bounded = reader.take(limits.max_file_bytes.saturating_add(1));
-    scan_reader(BufReader::new(bounded), session, limits)
+    scan_reader(BufReader::new(bounded), session, None, limits)
 }
 
 /// Streams JSONL lines from a buffered reader under `limits`, tracking observable resource stats.
 fn scan_reader<R: BufRead>(
     mut reader: R,
     session: &Session,
+    owner: Option<&SqliteSessionRepository>,
     limits: BindingLimits,
 ) -> HistoryScanOutcome {
     let mut state = BindingHistoryState::Readable;
@@ -240,6 +271,7 @@ fn scan_reader<R: BufRead>(
     };
     project_binding_records(
         session,
+        owner,
         binding_records,
         conflicts,
         state,
@@ -251,6 +283,7 @@ fn scan_reader<R: BufRead>(
 /// Validates `Meta` identity and ordered `AgentSwitched` chain from collected binding records.
 fn project_binding_records(
     session: &Session,
+    owner: Option<&SqliteSessionRepository>,
     records: BTreeMap<u32, HistoryLine>,
     conflicts: HashSet<u32>,
     mut state: BindingHistoryState,
@@ -260,18 +293,39 @@ fn project_binding_records(
     let mut segments: Vec<SessionBindingSegment> = Vec::new();
     let mut identity_verified = false;
 
-    for (seq, line) in records {
+    let mut legacy = false;
+    for (seq, mut line) in records {
         if conflicts.contains(&seq) {
             identity_verified = false;
             continue;
         }
+        if legacy {
+            line.record.qualify_task_bindings();
+        }
         let (agent_ref, agent_session_id) = match line.record {
-            HistoryRecord::Meta(meta) => {
+            HistoryRecord::Meta(mut meta) => {
+                legacy = meta.schema_version == 1;
+                let valid_scope = if legacy {
+                    match owner.map(|repo| repo.owns_legacy_history(session, &meta.workspace_id)) {
+                        Some(Ok(owns_history)) => owns_history,
+                        None => false,
+                        Some(Err(_)) => {
+                            return HistoryScanOutcome {
+                                state: BindingHistoryState::Unavailable,
+                                segments: Vec::new(),
+                                file_limit_exceeded,
+                                stats,
+                            };
+                        }
+                    }
+                } else {
+                    meta.workspace_id == session.workspace_id.as_ref()
+                };
                 if seq != 0
                     || identity_verified
                     || !segments.is_empty()
                     || meta.session_id != session.id.as_ref()
-                    || meta.workspace_id != session.workspace_id.as_ref()
+                    || !valid_scope
                 {
                     return HistoryScanOutcome {
                         state: BindingHistoryState::Incomplete,
@@ -280,13 +334,16 @@ fn project_binding_records(
                         stats,
                     };
                 }
-                if meta.schema_version != SCHEMA_VERSION {
+                if !legacy && meta.schema_version != SCHEMA_VERSION {
                     return HistoryScanOutcome {
                         state: BindingHistoryState::Unsupported,
                         segments: Vec::new(),
                         file_limit_exceeded: None,
                         stats,
                     };
+                }
+                if legacy {
+                    meta.agent_ref.qualify_legacy();
                 }
                 identity_verified = true;
                 (meta.agent_ref, meta.agent_session_id)

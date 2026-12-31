@@ -1,10 +1,12 @@
 import type { ChatToolCall, ChatTurn } from "@ora/chat";
 import { displayPath } from "../turn-diff-files";
 import {
+  comparablePath,
   isAbsoluteWorkspacePath,
   normalizeDiffPath,
 } from "../../../lib/workspace-path";
 import { isLikelyFileArtifactPath, looksLikeGlobPattern } from "./parse";
+import { cachePerPathCase } from "./path-case";
 import { collectToolOutputArtifacts } from "./tool-output-paths";
 
 export interface SessionArtifactIndex {
@@ -98,10 +100,11 @@ function addReferencedPath(
   rawPath: string | null,
   edited: Map<string, string>,
   referenced: Map<string, string>,
+  matchCase: boolean,
 ): void {
   if (!isIndexableReferencedPath(rawPath)) return;
   const path = storedArtifactPath(rawPath);
-  const key = path.toLowerCase();
+  const key = comparablePath(path, matchCase);
   if (edited.has(key)) return;
   referenced.set(key, path);
 }
@@ -112,6 +115,7 @@ function addUnknownPath(
   edited: Map<string, string>,
   referenced: Map<string, string>,
   unknown: Map<string, string>,
+  matchCase: boolean,
 ): void {
   if (
     rawPath === null ||
@@ -121,12 +125,70 @@ function addUnknownPath(
     return;
   }
   const path = storedArtifactPath(rawPath).replace(/\/+$/, "");
-  const key = path.toLowerCase();
+  const key = comparablePath(path, matchCase);
   if (!edited.has(key) && !referenced.has(key)) unknown.set(key, path);
 }
 
-/** Collects edited and referenced paths for one turn without reading diff text. */
-export function collectTurnArtifactPaths(turn: ChatTurn): {
+// The chat store replaces tool objects on updates. A weak key allows reopening
+// the same transcript without retaining discarded sessions or sharing by id.
+const outputs = cachePerPathCase<
+  ChatToolCall,
+  ReturnType<typeof collectToolOutputArtifacts>
+>();
+
+/** Publish only a completed parse for the immutable tool that produced it. */
+export function rememberToolArtifacts(
+  tool: ChatToolCall,
+  result: ReturnType<typeof collectToolOutputArtifacts>,
+  matchCase = false,
+) {
+  outputs(matchCase).set(tool, result);
+}
+
+export function toolArtifacts(tool: ChatToolCall, matchCase = false) {
+  const cache = outputs(matchCase);
+  let result = cache.get(tool);
+  if (!result) {
+    result = collectToolOutputArtifacts(tool, matchCase);
+    cache.set(tool, result);
+  }
+  return result;
+}
+
+export function needsToolArtifacts(tool: ChatToolCall, matchCase = false) {
+  return !outputs(matchCase).has(tool);
+}
+
+export function pendingToolOutputs(
+  turns: ChatTurn[],
+  matchCase = false,
+): ChatToolCall[] {
+  const pending: ChatToolCall[] = [];
+  for (const turn of turns) {
+    for (const item of turn.items) {
+      if (
+        item.kind === "toolCall" &&
+        item.status !== "failed" &&
+        item.status !== "cancelled" &&
+        needsToolArtifacts(item, matchCase) &&
+        (item.content.length > 0 || item.rawOutput !== undefined)
+      )
+        pending.push(item);
+    }
+  }
+  return pending;
+}
+
+/**
+ * Collects edited and referenced paths for one turn without reading diff text.
+ *
+ * `matchCase` keeps paths that differ in case apart. Merging them here loses one of two files for
+ * good, so a project on a server needs it already while the index is built.
+ */
+export function collectTurnArtifactPaths(
+  turn: ChatTurn,
+  matchCase = false,
+): {
   edited: string[];
   referenced: string[];
   directories?: string[];
@@ -146,13 +208,13 @@ export function collectTurnArtifactPaths(turn: ChatTurn): {
       if (content.type !== "diff") continue;
       receivedProtocolDiff = true;
       const path = storedArtifactPath(content.path);
-      edited.set(path.toLowerCase(), path);
+      edited.set(comparablePath(path, matchCase), path);
     }
     if (!receivedProtocolDiff) {
       const fallback = fallbackEditPath(item);
       if (fallback !== null) {
         const path = storedArtifactPath(fallback);
-        edited.set(path.toLowerCase(), path);
+        edited.set(comparablePath(path, matchCase), path);
       }
     }
   }
@@ -170,34 +232,34 @@ export function collectTurnArtifactPaths(turn: ChatTurn): {
     for (const location of item.locations) {
       if (/[\\/]$/.test(location.path)) {
         const path = storedArtifactPath(location.path).replace(/\/+$/, "");
-        directories.set(path.toLowerCase(), path);
+        directories.set(comparablePath(path, matchCase), path);
       } else {
-        addReferencedPath(location.path, edited, referenced);
+        addReferencedPath(location.path, edited, referenced, matchCase);
         if (!isIndexableReferencedPath(location.path)) {
-          addUnknownPath(location.path, edited, referenced, unknown);
+          addUnknownPath(location.path, edited, referenced, unknown, matchCase);
         }
       }
     }
     if (item.locations.length === 0) {
       const fallback = fallbackReadPath(item);
-      addReferencedPath(fallback, edited, referenced);
+      addReferencedPath(fallback, edited, referenced, matchCase);
       if (!isIndexableReferencedPath(fallback)) {
-        addUnknownPath(fallback, edited, referenced, unknown);
+        addUnknownPath(fallback, edited, referenced, unknown, matchCase);
       }
     }
-    const outputArtifacts = collectToolOutputArtifacts(item);
+    const outputArtifacts = toolArtifacts(item, matchCase);
     for (const outputPath of outputArtifacts.files) {
       const path = storedArtifactPath(outputPath);
-      const key = path.toLowerCase();
+      const key = comparablePath(path, matchCase);
       if (!edited.has(key)) referenced.set(key, path);
     }
     for (const outputDirectory of outputArtifacts.directories) {
       const path = storedArtifactPath(outputDirectory).replace(/\/+$/, "");
-      directories.set(path.toLowerCase(), path);
+      directories.set(comparablePath(path, matchCase), path);
     }
     for (const outputUnknown of outputArtifacts.unknown) {
       const path = storedArtifactPath(outputUnknown).replace(/\/+$/, "");
-      unknown.set(path.toLowerCase(), path);
+      unknown.set(comparablePath(path, matchCase), path);
     }
   }
 
@@ -215,10 +277,13 @@ export function collectTurnArtifactPaths(turn: ChatTurn): {
  * Builds cumulative artifact indices for each turn in order.
  * Turn i only includes files edited or referenced up to turn i, so prior turns
  * where a file was only read maintain read-only links to Files.
+ *
+ * A `cache` holds results of one `matchCase` only.
  */
 export function collectCumulativeArtifactIndices(
   turns: ChatTurn[],
   cache?: Map<string, TurnArtifactCacheEntry>,
+  matchCase = false,
 ): SessionArtifactIndex[] {
   if (cache !== undefined) {
     const activeTurnIds = new Set(turns.map((turn) => turn.id));
@@ -246,7 +311,7 @@ export function collectCumulativeArtifactIndices(
     if (entry !== undefined && entry.source !== turn && toolsUnchanged) {
       entry.source = turn;
     } else if (entry === undefined || entry.source !== turn) {
-      const collected = collectTurnArtifactPaths(turn);
+      const collected = collectTurnArtifactPaths(turn, matchCase);
       entry = { source: turn, toolSources, ...collected };
       cache?.set(turn.id, entry);
     }
@@ -261,62 +326,68 @@ export function collectCumulativeArtifactIndices(
       continue;
     }
 
+    // A first turn without directory/unknown conflicts is already deduplicated.
+    // Reuse its immutable arrays, hydrating maps only if a later turn needs them.
+    if (!previousEntry && !entry.directories && !entry.unknown) {
+      entry.cumulative = { edited: entry.edited, referenced: entry.referenced };
+      entry.cumulativeParent = null;
+      indices.push(entry.cumulative);
+      previousEntry = entry;
+      mapsHydrated = false;
+      continue;
+    }
+
     if (!mapsHydrated) {
       edited.clear();
       referenced.clear();
       directories.clear();
       unknown.clear();
       for (const path of previousEntry?.cumulative?.edited ?? []) {
-        edited.set(path.toLowerCase(), path);
+        edited.set(comparablePath(path, matchCase), path);
       }
       for (const path of previousEntry?.cumulative?.referenced ?? []) {
-        referenced.set(path.toLowerCase(), path);
+        referenced.set(comparablePath(path, matchCase), path);
       }
       for (const path of previousEntry?.cumulative?.directories ?? []) {
-        directories.set(path.toLowerCase(), path);
+        directories.set(comparablePath(path, matchCase), path);
       }
       for (const path of previousEntry?.cumulative?.unknown ?? []) {
-        unknown.set(path.toLowerCase(), path);
+        unknown.set(comparablePath(path, matchCase), path);
       }
       mapsHydrated = true;
     }
 
     for (const path of entry.edited) {
-      const key = path.toLowerCase();
+      const key = comparablePath(path, matchCase);
       edited.set(key, path);
       referenced.delete(key);
       directories.delete(key);
       unknown.delete(key);
     }
     for (const path of entry.referenced) {
-      const key = path.toLowerCase();
+      const key = comparablePath(path, matchCase);
       if (edited.has(key)) continue;
       referenced.set(key, path);
       directories.delete(key);
       unknown.delete(key);
     }
     for (const path of entry.directories ?? []) {
-      const key = path.toLowerCase();
+      const key = comparablePath(path, matchCase);
       if (edited.has(key)) continue;
       directories.set(key, path);
       referenced.delete(key);
       unknown.delete(key);
     }
     for (const path of entry.unknown ?? []) {
-      const key = path.toLowerCase();
+      const key = comparablePath(path, matchCase);
       if (!edited.has(key) && !referenced.has(key) && !directories.has(key)) {
         unknown.set(key, path);
       }
     }
 
-    const currentReferenced = new Map(referenced);
-    for (const key of edited.keys()) {
-      currentReferenced.delete(key);
-    }
-
     const cumulative: SessionArtifactIndex = {
       edited: [...edited.values()],
-      referenced: [...currentReferenced.values()],
+      referenced: [...referenced.values()],
       ...(directories.size === 0
         ? {}
         : { directories: [...directories.values()] }),
@@ -338,7 +409,8 @@ export function collectCumulativeArtifactIndices(
 export function collectSessionArtifactIndex(
   turns: ChatTurn[],
   cache?: Map<string, TurnArtifactCacheEntry>,
+  matchCase = false,
 ): SessionArtifactIndex {
-  const cumulative = collectCumulativeArtifactIndices(turns, cache);
+  const cumulative = collectCumulativeArtifactIndices(turns, cache, matchCase);
   return cumulative.at(-1) ?? { edited: [], referenced: [] };
 }

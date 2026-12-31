@@ -8,12 +8,13 @@ import {
   type ReactNode,
 } from "react";
 import { ScrollArea } from "@ora/ui";
-import type { BundledLanguage, ThemedTokenWithVariants } from "shiki";
+import type { ThemedTokenWithVariants } from "shiki";
 import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import { workspaceFileVisual } from "./workspace-file-visuals";
 import {
   lineDisplayColumns,
+  MAX_HIGHLIGHT_BYTES,
   utf8ByteColumnToStringIndex,
 } from "./workspace-file-viewer-utils";
 import {
@@ -22,8 +23,6 @@ import {
 } from "../quote-line-selection";
 import "./workspace-file-viewer.css";
 import "../quote-line-selection.css";
-
-const MAX_HIGHLIGHT_BYTES = 512 * 1024;
 
 /** Rendered row height: `text-xs leading-5`, one non-wrapping line per row. */
 const LINE_HEIGHT_PX = 20;
@@ -70,6 +69,8 @@ export interface WorkspaceFileMatchTarget {
 }
 
 interface WorkspaceFileViewerProps {
+  /** Avoid sending a failed or pathological Markdown document to another parser. */
+  plainText?: boolean;
   content: string;
   path: string;
   target: WorkspaceFileMatchTarget | null;
@@ -93,6 +94,7 @@ interface HighlightedFile {
 
 /** Renders UTF-8 text with stable line numbers and scrolls selected search matches into view. */
 export function WorkspaceFileViewer({
+  plainText = false,
   content,
   path,
   target,
@@ -131,9 +133,10 @@ export function WorkspaceFileViewer({
     const timer = setTimeout(() => setDeferred(false), 0);
     return () => clearTimeout(timer);
   }, [deferred]);
-  const highlightKey = highlightEnabled
-    ? `${language}${HIGHLIGHT_KEY_SEPARATOR}${content}`
-    : null;
+  const highlightKey =
+    highlightEnabled && !plainText && language !== "text"
+      ? `${language}${HIGHLIGHT_KEY_SEPARATOR}${content}`
+      : null;
   const [highlighted, setHighlighted] = useState<HighlightedFile | null>(null);
 
   const anchors = useMemo<QuoteLineAnchor[]>(
@@ -243,7 +246,7 @@ export function WorkspaceFileViewer({
       pending = import("shiki")
         .then(({ codeToTokensWithThemes }) =>
           codeToTokensWithThemes(content, {
-            lang: language as BundledLanguage,
+            lang: language,
             themes: { light: "light-plus", dark: "dark-plus" },
           }),
         )

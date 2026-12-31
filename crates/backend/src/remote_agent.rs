@@ -27,7 +27,7 @@ use ora_contracts::{
     AppEvent, EmptyErrorParams, LOCAL_CALL_META_KEY, PublicError, REMOTE_NEWS_META_KEY,
     RemoteMissedCall as MissedCallView, RemoteNews, RemoteNewsTopic,
 };
-use ora_db::RepositoryPool;
+use ora_db::{RepositoryPool, SqliteWorkspaceRepository};
 use ora_domain::{RemoteConnectionId, RemoteMissedCall, SessionId, WorkspaceId};
 use ora_logging::ora_warn;
 use ora_remote::{CallError, HelperLink};
@@ -314,7 +314,18 @@ impl RemoteAgents {
             return Ok(ServedTools::default());
         }
         let (pool, workspace) = (self.0.pool.clone(), workspace.clone());
-        let remote = spawn_repository_work(move || remote_workspace(&pool, &workspace)).await?;
+        let remote = spawn_repository_work(move || {
+            // A chat without a project runs on this computer, and is no workspace of a project.
+            let is_chat = SqliteWorkspaceRepository::new(pool.clone())
+                .find_managed(workspace.as_ref())
+                .map_err(crate::managed_chat::db)?
+                .is_some();
+            if is_chat {
+                return Ok(None);
+            }
+            remote_workspace(&pool, &workspace)
+        })
+        .await?;
         let Some(workspace) = remote else {
             return Ok(ServedTools::default());
         };

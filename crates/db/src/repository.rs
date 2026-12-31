@@ -49,7 +49,9 @@ pub use pack_installation::{
 pub use project::SqliteProjectRepository;
 pub use remote_connection::{DeleteRemoteConnection, SqliteRemoteConnectionRepository};
 pub use remote_missed_call::SqliteRemoteMissedCallRepository;
-pub use remote_operation::SqliteRemoteOperationRepository;
+pub use remote_operation::{
+    RemoteOperationFindings, RemoteRecordSetback, SqliteRemoteOperationRepository,
+};
 pub use scheduled_run::SqliteScheduledRunRepository;
 pub use scheduled_task::SqliteScheduledTaskRepository;
 pub use session::SqliteSessionRepository;
@@ -64,6 +66,6 @@ pub use workflow_rewrite::RewriteAndPublishResult;
 pub use workflow_run::SqliteWorkflowRunRepository;
 pub use workflow_run_engine::{SnapshotResumeBasis, SqliteWorkflowRunEngineRepository};
 pub use workflow_script_confirmation::SqliteWorkflowScriptConfirmationRepository;
-pub use workspace::SqliteWorkspaceRepository;
+pub use workspace::{ManagedChat, SqliteWorkspaceRepository};
 pub use worktree::SqliteWorktreeRepository;
 pub use worktree_provisioning_lease::SqliteWorktreeProvisioningLeaseRepository;

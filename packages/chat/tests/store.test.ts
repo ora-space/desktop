@@ -3184,3 +3184,69 @@ test("loading a live turn never restores answered requests or retains them past 
   await loading;
   assert.deepEqual(pending(), []);
 });
+
+test("keeps the first managed intent on one wire attempt when the route disappears", async () => {
+  const attempts: Array<string | undefined> = [];
+  const client: ChatSessionClient = {
+    load: () => events<LoadSessionEvent>([{ type: "completed" }]),
+    prompt: (request) => {
+      attempts.push(request.managedIntentId);
+      throw sessionStoppedError();
+    },
+    respondToPermission: async () => ({}),
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  };
+  let id = 0;
+  const store = createChatStore(client, {
+    createId: () => "id-" + ++id,
+    now: () => 42,
+  });
+  await store.getState().loadSession("chat");
+  await assert.rejects(
+    store.getState().sendMessage({
+      oraSessionId: "chat",
+      text: "hello",
+      managedIntentId: "draft-id",
+    }),
+  );
+  assert.deepEqual(attempts, ["draft-id"]);
+});
+
+test("does not publish every recorded tool as a live intermediate turn", async () => {
+  const recordedAt = "2026-09-02T09:15:00+08:00";
+  const replay: LoadSessionEvent[] = [
+    textEvent("user_message_chunk", "inspect", "user", recordedAt),
+    ...Array.from({ length: 250 }, (_, i): LoadSessionEvent => ({
+      type: "session_update",
+      recordedAt,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: String(i),
+        title: "Read file",
+        status: "completed",
+      },
+    })),
+    textEvent("agent_message_chunk", "done", "answer", recordedAt),
+    { type: "turn_ended", stopReason: "end_turn", recordedAt },
+    { type: "completed" },
+  ];
+  const store = createChatStore({
+    load: () => events(replay),
+    prompt: () => events<PromptSessionEvent>([]),
+    respondToPermission: async () => ({}),
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  });
+  let previews = 0;
+  const unsubscribe = store.subscribe((state) => {
+    if (state.conversations["ora-1"]?.isResponding) previews++;
+  });
+  await store.getState().loadSession("ora-1");
+  unsubscribe();
+  assert.equal(previews, 0);
+  const turn = store.getState().conversations["ora-1"]?.turns[0];
+  assert.equal(turn?.items.length, 251);
+  assert.equal(turn?.status, "completed");
+  assert.equal(turn?.items.at(-1)?.kind, "message");
+});

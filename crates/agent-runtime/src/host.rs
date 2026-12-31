@@ -44,6 +44,40 @@ pub trait AgentRuntimeHost: Send + Sync + 'static {
 pub trait SessionStore: Clone + Send + Sync + 'static {
     type Error: Error + Send + Sync + 'static;
 
+    /// Query explicit workspace ownership. Errors must never fall back to unattended mode.
+    fn is_managed_chat(&self, _workspace_id: &WorkspaceId) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+
+    /// Atomically claim a first delivery just before the ACP write. A missing receipt
+    /// after this point is ambiguous; hosts must refuse to replay that intent.
+    fn claim_managed_delivery(
+        &self,
+        _session_id: &SessionId,
+        _intent: Option<&str>,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Release only a first delivery that the transport proved never entered its queue.
+    fn release_managed_delivery(
+        &self,
+        _session_id: &SessionId,
+        _intent: &str,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Record admission only once the provider transport accepts the first prompt.
+    fn mark_managed_accepted(&self, _session_id: &SessionId) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// A restored directory must not be opened with its previous provider binding.
+    fn managed_binding_stale(&self, _session_id: &SessionId) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+
     /// Only hosts with atomic membership validation can delete a whole entry.
     fn delete_versions(
         &self,
@@ -323,6 +357,15 @@ pub trait SessionSetup: Clone + Send + Sync + 'static {
 ///
 /// Delivery is best effort and must not block: the runtime publishes from inside session actors.
 pub trait RuntimeEvents: Clone + Send + Sync + 'static {
+    /// A live request, or its withdrawal. Never persist tool arguments in notification text.
+    fn managed_permission(
+        &self,
+        _session_id: &SessionId,
+        _request_id: &str,
+        _pending: Option<&ora_contracts::SessionPermissionRequest>,
+    ) {
+    }
+
     /// Opts a host into bounded-rate pending snapshots, independent of durable history callbacks.
     fn wants_record_previews(&self) -> bool {
         false
@@ -384,6 +427,19 @@ impl SessionDirectory {
 
 /// Maps a Workspace onto the directories its work happens in.
 pub trait WorkspaceDirectory: Send + Sync + 'static {
+    /// A neutral directory reserved for pre-session discovery.
+    fn discovery_cwd(&self) -> Result<PathBuf, RuntimeError> {
+        Err(crate::support::runtime_unavailable())
+    }
+
+    /// Acquire identity and directory permits before a managed provider can see the cwd.
+    fn reserve_managed(
+        &self,
+        _workspace_id: &WorkspaceId,
+    ) -> Result<Option<Box<dyn Send + Sync>>, RuntimeError> {
+        Ok(None)
+    }
+
     /// Resolves the absolute local directory holding one Workspace's project files.
     ///
     /// A host whose Workspace has no local project files must fail here instead of substituting

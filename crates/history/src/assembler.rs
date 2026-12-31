@@ -312,6 +312,11 @@ impl HistoryAssembler {
         records
     }
 
+    /// Seal text at an acknowledged steering boundary without closing active tools.
+    pub fn steering_boundary(&mut self) -> Vec<AssembledRecord> {
+        self.settle_texts(|_| true)
+    }
+
     /// Settles the open texts a caller has proved can no longer grow.
     fn settle_texts(
         &mut self,

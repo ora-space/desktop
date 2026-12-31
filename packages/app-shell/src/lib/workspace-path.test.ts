@@ -32,6 +32,13 @@ describe("pathsMatchForWorkspace", () => {
       true,
     );
   });
+
+  it("tells names apart that differ in case on a server", () => {
+    const matches = (left: string, right: string) =>
+      pathsMatchForWorkspace(left, right, true);
+    expect(matches("/data/app/src/Main.rs", "src/Main.rs")).toBe(true);
+    expect(matches("/data/app/src/Main.rs", "src/main.rs")).toBe(false);
+  });
 });
 
 describe("isAbsoluteWorkspacePath", () => {

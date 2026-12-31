@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
+import { createChatStore } from "@ora/chat";
 import { toast } from "@ora/ui";
 import type {
   AnswerRemotePromptRequest,
@@ -17,6 +18,7 @@ import type {
 } from "@ora/contracts";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { appI18n } from "../../i18n/i18n-instance";
+import { ChatStoreContext } from "../../chat-store-context";
 import { ContractsClientContext } from "../../contracts-client-context";
 import { remoteConnectionKeys } from "../../state/data/remote-connections";
 import {
@@ -109,6 +111,9 @@ function createHost(initial: RemoteConnection[]) {
     mayRun: [] as string[],
     removesCredentials: true,
     answers: [] as AnswerRemotePromptRequest[],
+    /** How many answers still get lost on the way, and those that did. */
+    losesAnswers: 0,
+    lostAnswers: [] as AnswerRemotePromptRequest[],
     /** What a test asks the person before it goes on. */
     asks: null as ((id: string) => Promise<void>) | null,
   };
@@ -193,6 +198,11 @@ function createHost(initial: RemoteConnection[]) {
     connectRemote: record("connect"),
     disconnectRemote: record("disconnect"),
     answerRemotePrompt: async (request) => {
+      if (host.losesAnswers > 0) {
+        host.losesAnswers -= 1;
+        host.lostAnswers.push(request);
+        throw new Error("lost");
+      }
       host.answers.push(request);
       const answered = (connection: RemoteConnection) =>
         connection.id === request.connectionId
@@ -214,10 +224,13 @@ async function renderPage(initial: RemoteConnection[]) {
   render(
     <QueryClientProvider client={queryClient}>
       <ContractsClientContext.Provider value={client}>
-        <AppI18nProvider>
-          <RemoteConnectionSettings />
-          <LoginPromptDialog />
-        </AppI18nProvider>
+        {/* Deleting a session along with a connection also drops what waits in its chat. */}
+        <ChatStoreContext.Provider value={createChatStore(client.session)}>
+          <AppI18nProvider>
+            <RemoteConnectionSettings />
+            <LoginPromptDialog />
+          </AppI18nProvider>
+        </ChatStoreContext.Provider>
       </ContractsClientContext.Provider>
     </QueryClientProvider>,
   );
@@ -301,15 +314,19 @@ it("leaves nothing behind when a tested server is not saved", async () => {
   expect(host.connections).toEqual([]);
 });
 
-it("points to the connection that already exists", async () => {
-  const { user } = await renderPage([
+it("points to the connection that already exists and still adds another", async () => {
+  const { host, user } = await renderPage([
     connectionOf({ host: "gpu.example", user: "bob" }),
   ]);
   const dialog = await fillNewServer(user);
-  expect(within(dialog).getByRole("alert")).toHaveTextContent("Build server");
-  expect(
-    within(dialog).getByRole("button", { name: "测试连接" }),
-  ).toBeDisabled();
+  expect(within(dialog).getByText(/已经添加过.*Build server/)).toBeVisible();
+
+  // After a server was set up anew, adding its address again is the only way back to it.
+  await user.click(within(dialog).getByRole("button", { name: "测试连接" }));
+  await user.click(await within(dialog).findByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(host.connections.map(({ id }) => id)).toEqual(["c1", "new-1"]),
+  );
 });
 
 it("asks for a password without offering to keep it by default", async () => {
@@ -428,9 +445,7 @@ it("asks for the password when the one from the form could not be handed over", 
   const { host, client } = createHost([
     connectionOf({ state: { kind: "awaitingInput" }, prompt: PASSWORD_PROMPT }),
   ]);
-  const answerPrompt = vi
-    .spyOn(client.remoteConnection, "answerPrompt")
-    .mockRejectedValueOnce(new Error("lost"));
+  host.losesAnswers = 1;
   const withdraw = offerPassword("c1", { value: "secret", remember: false });
   render(
     <StrictMode>
@@ -445,7 +460,9 @@ it("asks for the password when the one from the form could not be handed over", 
   );
 
   expect(await screen.findByRole("dialog", { name: /登录/ })).toBeVisible();
-  expect(answerPrompt).toHaveBeenCalledOnce();
+  expect(host.lostAnswers.map(({ answer }) => answer)).toEqual([
+    { kind: "text", value: "secret", remember: false },
+  ]);
   expect(host.answers).toEqual([]);
   withdraw();
 });
@@ -683,12 +700,18 @@ it("deletes nothing while the server could not be cleaned, unless told to leave 
   const { host, user } = await renderPage([
     connectionOf({ state: { kind: "connected", server: SERVER } }),
   ]);
-  host.running = { operations: [serverCommand()], isCertain: true };
+  const unreadable = serverCommand({
+    id: "operation-2",
+    subject: { kind: "command", command: "", directory: "/", background: true },
+  });
+  host.running = { operations: [serverCommand(), unreadable], isCertain: true };
   host.problems = [
     { kind: "stillRunning", commands: ["make test"], unreadable: 1 },
   ];
   const { dialog, confirm } = await openDeletion(user);
   expect(within(dialog).getByText(/删除会直接终止它们/)).toBeVisible();
+  // A command whose record cannot be read is still named as something that ends.
+  expect(within(dialog).getByText("命令内容不可读")).toBeVisible();
 
   await user.click(confirm);
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(

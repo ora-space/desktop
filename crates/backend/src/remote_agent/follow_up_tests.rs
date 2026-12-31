@@ -125,7 +125,7 @@ impl Case {
                 })
                 .to_string(),
                 record_id: "r1".to_owned(),
-                registered_at: None,
+                registration: None,
                 phase: RemoteOperationPhase::Finished,
                 outcome: Some(serde_json::to_string(outcome).expect("outcome")),
                 is_unknown: matches!(outcome, Outcome::Unknown(_)),

@@ -52,6 +52,14 @@ export type DeleteProjectEntryRequest = { projectId: string; path: string };
 export type DeleteWorkspaceEntryRequest = { taskId: string; path: string };
 
 /**
+ * Lists one directory under a verified managed workspace, including a retained one.
+ */
+export type ListManagedDirectoryRequest = {
+  workspaceId: string;
+  path?: string;
+};
+
+/**
  * Requests one immediate directory inside a project's checkout root.
  */
 export type ListProjectDirectoryRequest = { projectId: string; path?: string };
@@ -72,6 +80,11 @@ export type ListWorkspaceDirectoryResponse = {
    */
   omitted?: number;
 };
+
+/**
+ * A source relative to a managed workspace. Save destinations stay native.
+ */
+export type ManagedFileRequest = { workspaceId: string; path: string };
 
 /**
  * Moves or renames one existing path onto a missing destination inside a project checkout.
@@ -110,6 +123,11 @@ export type ReadWorkspaceFileResponse = {
   version: string;
   sizeBytes: number;
 };
+
+/**
+ * False when the user dismissed the native save dialog.
+ */
+export type SaveManagedFileAsResponse = { saved: boolean };
 
 /**
  * Requests a bounded ripgrep search inside a project's checkout root.

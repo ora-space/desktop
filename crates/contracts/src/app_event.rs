@@ -129,6 +129,8 @@ pub struct FailedNodeRun {
 #[serde(rename_all = "snake_case")]
 #[ts(export_to = "app-event.ts")]
 pub enum AttentionKind {
+    /// A managed chat is waiting for one permission decision.
+    ManagedPermission,
     /// The turn ended normally and the agent waits for the next prompt.
     TurnCompleted,
     /// The turn stopped at a token or turn-request limit.

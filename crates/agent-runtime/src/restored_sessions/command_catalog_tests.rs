@@ -278,6 +278,7 @@ fn a_catalog_reported_during_restore_reaches_the_admitted_prompt() {
             fixture.runtime.add_session("restored");
             let request = PromptSessionRequest {
                 message_id: None,
+                queued: false,
                 model: Some("b".to_string()),
                 ..prompt("restored")
             };

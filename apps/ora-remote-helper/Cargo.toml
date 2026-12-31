@@ -30,6 +30,7 @@ ora-remote = { workspace = true, features = ["test-support"] }
 ora-remote-operations = { workspace = true }
 ora-remote-tools = { workspace = true }
 pretty_assertions = { workspace = true }
+rusqlite = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

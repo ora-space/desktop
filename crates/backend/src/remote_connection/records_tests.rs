@@ -12,7 +12,7 @@ use ora_domain::{
 use ora_remote::{ConnectionRecords as _, HostKey, HostTrust, Profile, Records as _, Secret};
 use pretty_assertions::assert_eq;
 
-use super::{StoredConnection, profile};
+use super::{CredentialChanges, StoredConnection, profile};
 use crate::clock::SystemClock;
 use crate::remote_connection::fake_store::FakeStore;
 
@@ -25,6 +25,7 @@ const OTHER_KEY: &str =
 struct Fixture {
     pool: RepositoryPool,
     store: Arc<FakeStore>,
+    changes: CredentialChanges,
 }
 
 impl Fixture {
@@ -41,6 +42,7 @@ impl Fixture {
         let fixture = Self {
             pool,
             store: Arc::default(),
+            changes: CredentialChanges::default(),
         };
         fixture
             .repository()
@@ -74,6 +76,7 @@ impl Fixture {
             self.repository(),
             self.store.clone(),
             SystemClock,
+            &self.changes,
         )
     }
 
@@ -136,6 +139,79 @@ fn undeletable_credential_is_never_used_again() {
     assert_eq!(fixture.connection().credential, RemoteCredential::Disabled);
     fixture.remember("new");
     assert_eq!(fixture.saved().as_deref(), Some("new"));
+}
+
+/// Ora lists what is out of use when it starts and removes it a moment later. A password saved
+/// in between is in use and stays.
+#[test]
+fn removal_spares_a_password_saved_since_it_was_listed() {
+    let fixture = Fixture::new(RemoteLogin::Password);
+    fixture.remember("old");
+    fixture
+        .store
+        .refuses_deletion
+        .store(true, Ordering::Relaxed);
+    assert!(fixture.records().discard_credential().is_err());
+    fixture
+        .store
+        .refuses_deletion
+        .store(false, Ordering::Relaxed);
+    let listed = fixture.repository().leftover_credentials().expect("list");
+    assert_eq!(listed, vec![RemoteConnectionId::new("c1")]);
+
+    fixture.remember("new");
+    fixture
+        .records()
+        .remove_unused_credential()
+        .expect("removal");
+    assert_eq!(
+        (fixture.saved().as_deref(), fixture.connection().credential),
+        (Some("new"), RemoteCredential::Saved)
+    );
+
+    // What really is out of use goes, and is no longer listed.
+    fixture
+        .records()
+        .set_credential(RemoteCredential::Disabled)
+        .expect("take out of use");
+    fixture
+        .records()
+        .remove_unused_credential()
+        .expect("removal");
+    assert!(!fixture.is_stored());
+    assert_eq!(fixture.connection().credential, RemoteCredential::None);
+}
+
+/// A removal never lands between the two halves of a save, where the entry is written and not
+/// yet allowed: it would take the entry away and leave a state that says it is there.
+#[test]
+fn removal_waits_for_a_save_that_is_under_way() {
+    let fixture = Fixture::new(RemoteLogin::Password);
+    let removing = fixture.records();
+    let (started, removal) = std::sync::mpsc::channel();
+    *fixture.store.after_next_save.lock().expect("interruption") = Some(Box::new(move || {
+        let (finished, finish) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let removed = removing.remove_unused_credential();
+            let _ = finished.send(());
+            removed
+        });
+        // Long enough for a removal that does not wait to be over.
+        let _ = finish.recv_timeout(std::time::Duration::from_millis(200));
+        started.send(thread).expect("hand over the removal");
+    }));
+
+    fixture.remember("hunter2");
+    removal
+        .recv()
+        .expect("the save was interrupted")
+        .join()
+        .expect("the removal ended")
+        .expect("removal");
+    assert_eq!(
+        (fixture.saved().as_deref(), fixture.connection().credential),
+        (Some("hunter2"), RemoteCredential::Saved)
+    );
 }
 
 /// When the database fails after the secure store took the password, the password does not stay

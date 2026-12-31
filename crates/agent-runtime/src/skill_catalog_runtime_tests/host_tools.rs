@@ -511,6 +511,8 @@ async fn a_message_is_recorded_under_the_number_it_was_sent_with() {
             session_id: session.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new("first"))],
             message_id: Some("mine".to_owned()),
+            queued: false,
+            managed_intent_id: None,
             record_prompt: None,
             selected_skills: Vec::new(),
             model: None,

@@ -337,3 +337,47 @@ async fn publishes_runtime_notifications_as_application_events() {
         ],
     );
 }
+
+#[tokio::test]
+async fn managed_chat_permission_reminds_once_and_retains_full_scope_only_in_app() {
+    let hub = AppEventHub::new();
+    let mut events = hub.subscribe();
+    let publisher = DesktopRuntimeEvents::new(
+        hub.publisher(),
+        FixedOwners::default(),
+        FixedUnpublished(Some(HashSet::new())),
+    );
+    let session = SessionId::new("version-2");
+    let path = format!("C:/private/{}/result.txt", "long/".repeat(120));
+    let command = format!("read {path}");
+    let request: ora_contracts::SessionPermissionRequest =
+        serde_json::from_value(serde_json::json!({
+            "permissionRequestId":"one", "options":[],
+            "toolCall":{"toolCallId":"tool","rawInput":{"command":command,"path":path}}
+        }))
+        .expect("full scope");
+    publisher.managed_permission(&session, "one", Some(&request));
+    publisher.managed_permission(&session, "one", Some(&request));
+    assert_eq!(hub.publisher().managed_permissions()[0].request, request);
+    assert_eq!(
+        events.recv().await.expect("ready").expect("event"),
+        AppEvent::Ready
+    );
+    assert_eq!(
+        events.recv().await.expect("fact").expect("event"),
+        AppEvent::AttentionRequired(AttentionFact {
+            key: "managed-permission:one".into(),
+            kind: AttentionKind::ManagedPermission,
+            target: AttentionTarget::Session {
+                session_id: "version-2".into()
+            }
+        })
+    );
+    publisher.managed_permission(&session, "one", None);
+    assert!(hub.publisher().managed_permissions().is_empty());
+    publisher.session_title_updated(&session);
+    assert!(matches!(
+        events.recv().await,
+        Some(Ok(AppEvent::SessionTitleUpdated { .. }))
+    ));
+}

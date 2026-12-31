@@ -627,6 +627,8 @@ fn real_continuation_prompt_seals_turn_handoff_into_scoped_parked_payload() {
             let mut stream = sessions
                 .prompt(PromptSessionRequest {
                     message_id: None,
+                    queued: false,
+                    managed_intent_id: None,
                     session_id: session_id.clone(),
                     prompt: vec![ContentBlock::Text(TextContent::new("final turn"))],
                     record_prompt: None,

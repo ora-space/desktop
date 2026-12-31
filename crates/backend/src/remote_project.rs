@@ -250,21 +250,15 @@ impl RemoteProjects {
         query: &str,
         kind: WorkspaceSearchKind,
     ) -> Result<SearchWorkspaceResponse, BackendError> {
-        let query = query.trim();
-        let found = self
-            .executor
-            .search(
-                workspace,
-                &RemoteSearchQuery {
-                    text: query.to_owned(),
-                    target: match kind {
-                        WorkspaceSearchKind::Files => RemoteSearchTarget::Files,
-                        WorkspaceSearchKind::Content => RemoteSearchTarget::Contents,
-                    },
-                    max_matches: MAX_SEARCH_RESULTS,
-                },
-            )
-            .await;
+        let query = RemoteSearchQuery {
+            text: query.trim().to_owned(),
+            target: match kind {
+                WorkspaceSearchKind::Files => RemoteSearchTarget::Files,
+                WorkspaceSearchKind::Content => RemoteSearchTarget::Contents,
+            },
+            max_matches: MAX_SEARCH_RESULTS,
+        };
+        let found = self.executor.search(workspace, &query).await;
         let found = self.in_project(workspace, found).await?;
         Ok(SearchWorkspaceResponse {
             results: found
@@ -273,7 +267,7 @@ impl RemoteProjects {
                 .map(|found| match found {
                     RemoteSearchMatch::File { path } => WorkspaceSearchResult::File { path },
                     RemoteSearchMatch::Line { path, line, text } => {
-                        line_match(query, path, line, text)
+                        line_match(&query, path, line, text)
                     }
                 })
                 .collect(),
@@ -283,25 +277,35 @@ impl RemoteProjects {
 }
 
 /// Locates the text inside a matching line, which the server reports only as a whole.
-fn line_match(query: &str, path: String, line: u32, preview: String) -> WorkspaceSearchResult {
-    let exact = preview.find(query);
-    // Lower-casing can change byte positions, so the fallback is used only where it does not.
-    let found = exact.or_else(|| {
-        let lower = preview.to_lowercase();
-        (lower.len() == preview.len())
-            .then(|| lower.find(&query.to_lowercase()))
-            .flatten()
-            .filter(|start| preview.get(*start..start + query.len()).is_some())
-    });
-    let start = found.unwrap_or(0);
+///
+/// The server cuts long lines, so the text may lie beyond the preview. The result then names only
+/// the line: an empty `matched_text` highlights nothing, while a guessed one would highlight text
+/// that does not match.
+fn line_match(
+    query: &RemoteSearchQuery,
+    path: String,
+    line: u32,
+    preview: String,
+) -> WorkspaceSearchResult {
+    let text = query.text.as_str();
+    // Another spelling is a match only when the server ignored case too.
+    let located = preview
+        .find(text)
+        .or_else(|| {
+            query
+                .ignores_case()
+                .then(|| preview.to_lowercase().find(text))
+                .flatten()
+        })
+        .and_then(|start| Some((start, preview.get(start..start + text.len())?)))
+        // Lower-casing can move byte positions, so what is found there has to be the text itself.
+        .filter(|(_, found)| *found == text || found.to_lowercase() == text);
+    let (start, matched_text) = located.unwrap_or_default();
     WorkspaceSearchResult::Match {
         path,
         line,
         column: u32::try_from(start + 1).unwrap_or(u32::MAX),
-        matched_text: preview
-            .get(start..start + query.len())
-            .unwrap_or(query)
-            .to_owned(),
+        matched_text: matched_text.to_owned(),
         preview,
     }
 }

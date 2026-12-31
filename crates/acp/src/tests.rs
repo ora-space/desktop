@@ -564,3 +564,109 @@ async fn queued_response_retains_its_wire_credit() {
     drop(response);
     assert_eq!(std::sync::Arc::strong_count(&owner), 1);
 }
+
+/// One prompt remains live throughout steering. Its terminal response keeps its original id.
+#[tokio::test]
+async fn steering_is_correlated_without_idle_fallback() -> Result<(), AcpError> {
+    use crate::SteeringReply;
+    let (mut peer, mut link) = spawn_peer();
+    let session = SessionId::new("live");
+    let (prompt, first) = start_prompt(&peer, &mut link, &session).await;
+    for (outcome, expected) in [
+        ("promptRequired", SteeringReply::PromptRequired),
+        ("injected", SteeringReply::Injected),
+        ("failed", SteeringReply::Unknown),
+        ("unsupported", SteeringReply::Unknown),
+        ("startedNewTurn", SteeringReply::StartedNewTurn),
+    ] {
+        let pending = peer
+            .client
+            .start_steering(session.clone(), "change direction")
+            .await?;
+        let frame = link.next_outbound().await;
+        assert_ne!(first["id"], frame["id"]);
+        assert_eq!(frame["method"], "_session/steering");
+        assert_eq!(
+            frame["params"],
+            json!({"sessionId":"live","prompt":[{"type":"text","text":"change direction"}],"_meta":{"steering":{"idleBehavior":"promptRequired"}}})
+        );
+        link.send(response_frame(
+            &frame["id"],
+            json!({"outcome":outcome,"reason":"test"}),
+        ));
+        let Some(AcpInboundEvent::SessionResponse(reply)) = peer.next_event().await else {
+            panic!("steering reply missing")
+        };
+        assert!(!prompt.matches_response(&reply));
+        assert!(pending.matches_response(&reply));
+        assert_eq!(pending.finish(reply), expected);
+        assert!(link.outbound.try_recv().is_err());
+    }
+    link.send(response_frame(
+        &first["id"],
+        json!({"stopReason":"end_turn"}),
+    ));
+    let Some(AcpInboundEvent::SessionResponse(reply)) = peer.next_event().await else {
+        panic!("prompt reply missing")
+    };
+    assert_eq!(prompt.finish(reply)?["stopReason"], "end_turn");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn prompt_first_does_not_reset_steering_deadline() -> Result<(), AcpError> {
+    use std::time::Duration;
+    for seconds in [14, 15, 16] {
+        let (mut peer, mut link) = spawn_peer();
+        let session = SessionId::new("live");
+        let (prompt, first) = start_prompt(&peer, &mut link, &session).await;
+        let started = tokio::time::Instant::now();
+        let pending = peer.client.start_steering(session, "more").await?;
+        let frame = link.next_outbound().await;
+        tokio::time::advance(Duration::from_secs(10)).await;
+        link.send(response_frame(
+            &first["id"],
+            json!({"stopReason":"end_turn"}),
+        ));
+        let Some(AcpInboundEvent::SessionResponse(reply)) = peer.next_event().await else {
+            panic!("prompt reply missing")
+        };
+        assert!(!pending.matches_response(&reply));
+        prompt.finish(reply)?;
+        assert_eq!(pending.deadline(), started + Duration::from_secs(15));
+        tokio::time::advance(Duration::from_secs(seconds - 10)).await;
+        link.send(response_frame(&frame["id"], json!({"outcome":"injected"})));
+        let Some(AcpInboundEvent::SessionResponse(reply)) = peer.next_event().await else {
+            panic!("steering reply missing")
+        };
+        assert!(pending.matches_response(&reply));
+        let expected = if seconds < 15 {
+            crate::SteeringReply::Injected
+        } else {
+            crate::SteeringReply::Unknown
+        };
+        assert_eq!(pending.finish(reply), expected);
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocked_steering_write_is_bounded() {
+    struct Blocked;
+    impl AcpTransport for Blocked {
+        async fn send(&self, _: Value) -> Result<(), AcpError> {
+            std::future::pending().await
+        }
+    }
+    let (_sender, messages) = mpsc::unbounded_channel();
+    let peer = AcpPeer::spawn(messages as AcpMessages, Blocked);
+    let started = tokio::time::Instant::now();
+    let result = peer
+        .client
+        .start_steering(SessionId::new("live"), "more")
+        .await;
+    assert!(
+        matches!(result, Err(AcpError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut)
+    );
+    assert_eq!(started.elapsed(), std::time::Duration::from_secs(15));
+}

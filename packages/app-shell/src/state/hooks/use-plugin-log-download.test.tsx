@@ -3,6 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { appI18n } from "../../i18n/i18n-instance";
 import {
+  PathSelectionInProgressError,
   PlatformProvider,
   type DiagnosticLogsCapability,
 } from "../../platform";
@@ -55,6 +56,24 @@ it.each(["noLogs", "readFailed", "destinationBusy", "saveFailed"] as const)(
     expect(toast.success).toHaveBeenCalledOnce();
   },
 );
+
+it("explains an open file dialog and allows retry after it closes", async () => {
+  const { result, downloadPluginLog } = fixture();
+  downloadPluginLog
+    .mockRejectedValueOnce(new PathSelectionInProgressError())
+    .mockResolvedValueOnce(true);
+
+  await act(() => result.current!.download());
+  expect(toast.info).toHaveBeenCalledWith(
+    "已有文件选择框打开，请先完成或取消选择。",
+  );
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(result.current!.isDownloading).toBe(false);
+
+  await act(() => result.current!.download());
+  expect(toast.success).toHaveBeenCalledOnce();
+});
 
 it("ignores duplicate clicks, cancels silently and recovers from unexpected host errors", async () => {
   const { result, downloadPluginLog } = fixture();

@@ -26,6 +26,12 @@ enum StreamState<Event> {
 }
 
 impl SessionEventStream<crate::PromptSessionEvent> {
+    /// Returns a hint scoped to the current provider attempt, never to a whole logical turn.
+    /// The actor must still check the token, session and pending interactions before dispatch.
+    pub fn steering_attempt(&self) -> Option<uuid::Uuid> {
+        self.end_report.as_ref()?.steering.current()
+    }
+
     /// Attach the owning prompt's report and its single overflow slot.
     pub(super) fn with_end_report(
         mut self,
@@ -269,6 +275,7 @@ mod tests {
         assert!(stream.try_recv().is_none());
         sender
             .try_send(Ok(crate::PromptSessionEvent::PromptAccepted {
+                queue_safe: false,
                 turn_id: "turn".into(),
                 user_message_seq: None,
                 handoff_settled: false,

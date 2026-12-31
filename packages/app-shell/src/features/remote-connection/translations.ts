@@ -14,7 +14,7 @@ export const remoteConnectionTranslations = {
       "填写登录方式后先测试连接，通过后保存。测试会在这台服务器上安装 Ora 需要的程序。",
     "remote.add.next": "下一步：选择目录",
     "remote.add.duplicate":
-      "已经添加过这台服务器：{{name}}。请直接使用它，不用重复添加。",
+      "已经添加过同一地址和用户名的服务器：{{name}}。继续添加会得到另一个连接，和它互不影响。",
     "remote.add.invalid":
       "Ora 不能使用这些信息。请检查主机、用户名和私钥路径，私钥路径要写完整。",
     "remote.field.name": "名称",
@@ -195,6 +195,7 @@ export const remoteConnectionTranslations = {
       "没有删除：服务器现在不可用，没能清理。可以等它恢复后再试，或者取消勾选后再删除。",
     "remote.delete.problem.refused": "没有删除：清理服务器失败。{{detail}}",
     "remote.running.ends": "服务器上还有命令在运行，删除会直接终止它们：",
+    "remote.running.unreadable": "命令内容不可读",
     "remote.running.uncertain":
       "现在连不上服务器，无法确认这些命令是否仍在运行：",
     "remote.running.later":
@@ -243,7 +244,7 @@ export const remoteConnectionTranslations = {
       "Enter how to log in, test the connection, then save it. The test installs the program Ora needs on this server.",
     "remote.add.next": "Next: choose a directory",
     "remote.add.duplicate":
-      "This server was already added as {{name}}. Use that connection instead.",
+      "A server with this address and user name was already added as {{name}}. Adding it again creates a separate connection.",
     "remote.add.invalid":
       "Ora cannot use these details. Check the host, the user name and the full path of the private key.",
     "remote.field.name": "Name",
@@ -443,6 +444,7 @@ export const remoteConnectionTranslations = {
       "Nothing was deleted: the server could not be cleaned. {{detail}}",
     "remote.running.ends":
       "Commands still run on the server. Deleting ends them at once:",
+    "remote.running.unreadable": "The command text cannot be read",
     "remote.running.uncertain":
       "The server cannot be reached, so it is not known whether these commands still run:",
     "remote.running.later":

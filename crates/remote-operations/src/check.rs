@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use ora_db::{RemoteOperationFindings, RemoteRecordSetback};
 use ora_domain::{
     RemoteConnectionId, RemoteOperation, RemoteOperationId, RemoteOperationKind,
     RemoteOperationPhase,
@@ -12,8 +13,8 @@ use ora_domain::{
 use ora_logging::ora_warn;
 use ora_remote::{CallError, HelperLink};
 use ora_remote_protocol::{
-    CommandMode, GetOperation, ListOperations, OperationId, OperationLookup, OperationReport,
-    OperationSubject, UnreadableOperation,
+    CommandMode, GetOperation, ListOperations, OperationId, OperationLookup, OperationSubject,
+    RemotePath, RemoteProcesses, UnreadableOperation,
 };
 use thiserror::Error;
 use tokio::task::JoinSet;
@@ -82,20 +83,26 @@ impl RemoteOperations {
         }
         // What the server lists may be closed here already, or unknown after Ora's own data was
         // restored from a backup.
+        let mut found = Vec::new();
         for (id, answer) in &answers {
             if rows.contains_key(id) {
                 continue;
             }
-            let row = match (log.stored(id.clone()).await?, answer) {
-                (Some(row), _) => row,
-                (None, Answer::Found(report)) => {
-                    let row = unowned(connection, &record, report);
-                    log.insert(row.clone()).await?;
-                    row
+            if let Some(row) = log.stored(id.clone()).await? {
+                rows.insert(id.clone(), row);
+                continue;
+            }
+            let (kind, subject) = match answer {
+                Answer::Found(report) => (kind_of(&report.subject), report.subject.clone()),
+                // Only commands have processes. It runs, so it must be possible to stop it.
+                Answer::Unreadable(it) if it.processes != RemoteProcesses::None => {
+                    (RemoteOperationKind::BackgroundCommand, unknown_command()?)
                 }
-                // Nobody can say what it was.
-                (None, Answer::Missing | Answer::Unreadable(_)) => continue,
+                // Nobody can say what it was, and nothing of it is left.
+                Answer::Missing | Answer::Unreadable(_) => continue,
             };
+            let row = unowned(connection, &record, id.clone(), kind, &subject);
+            found.push(row.clone());
             rows.insert(id.clone(), row);
         }
 
@@ -126,24 +133,29 @@ impl RemoteOperations {
                     .is_none_or(|answer| rules::agrees(row, answer))
         });
         let is_intact = others.is_empty();
-        let fitting = fitting.into_iter().map(|row| row.id.clone()).collect();
-        if !is_intact {
+        let setback = (!is_intact).then(|| {
             ora_warn!(connection_id = %connection, "the server's record of operations went back to an older state");
-        }
-        let (ids, current, at) = (rows.into_keys().collect(), record.clone(), now());
-        log.update(ids, move |row| {
+            // What is missing or older than it was has served as evidence once this is stored. From
+            // then on the record is complete again.
+            RemoteRecordSetback {
+                connection_id: connection.clone(),
+                record_id: record.clone(),
+                except: fitting.into_iter().map(|row| row.id.clone()).collect(),
+            }
+        });
+        let findings = RemoteOperationFindings {
+            found,
+            settled: rows.into_keys().collect(),
+            setback,
+        };
+        let at = now();
+        log.settle(findings, move |row| {
             if let Some(answer) = answers.get(&row.id) {
-                let is_proof = is_intact && row.record_id == current;
+                let is_proof = is_intact && row.record_id == record;
                 rules::settle(row, answer, is_proof, at);
             }
         })
         .await?;
-        if !is_intact {
-            // What is missing or older than it was has served as evidence now. From here on the
-            // record is complete again.
-            log.forget_registrations(connection.clone(), record, fitting)
-                .await?;
-        }
         let unknown = log.untold_unknown_on(connection.clone()).await?;
         Ok(unknown.into_iter().map(|operation| operation.id).collect())
     }
@@ -227,34 +239,51 @@ async fn ask(link: &HelperLink, id: &RemoteOperationId) -> Result<Answer, CheckE
     }
 }
 
+fn kind_of(subject: &OperationSubject) -> RemoteOperationKind {
+    match subject {
+        OperationSubject::Edit { .. } => RemoteOperationKind::Edit,
+        OperationSubject::Write { .. } => RemoteOperationKind::Write,
+        OperationSubject::Command {
+            mode: CommandMode::Foreground { .. },
+            ..
+        } => RemoteOperationKind::ForegroundCommand,
+        OperationSubject::Command {
+            mode: CommandMode::Background,
+            ..
+        } => RemoteOperationKind::BackgroundCommand,
+    }
+}
+
+/// Stands for a command nobody has a description of any more, see [`Operation::subject`].
+///
+/// [`Operation::subject`]: crate::Operation::subject
+fn unknown_command() -> Result<OperationSubject, StorageError> {
+    Ok(OperationSubject::Command {
+        command: String::new(),
+        directory: RemotePath::new("/").map_err(StorageError::unreadable)?,
+        mode: CommandMode::Background,
+    })
+}
+
 /// An operation found on the server only. It belongs to no session, so it is only shown and
 /// stopped by the user.
 fn unowned(
     connection: &RemoteConnectionId,
     record: &str,
-    report: &OperationReport,
+    id: RemoteOperationId,
+    kind: RemoteOperationKind,
+    subject: &OperationSubject,
 ) -> RemoteOperation {
     let now = now();
     RemoteOperation {
-        id: stored_id(&report.operation),
+        id,
         connection_id: connection.clone(),
         session_id: None,
         turn_id: None,
-        kind: match &report.subject {
-            OperationSubject::Edit { .. } => RemoteOperationKind::Edit,
-            OperationSubject::Write { .. } => RemoteOperationKind::Write,
-            OperationSubject::Command {
-                mode: CommandMode::Foreground { .. },
-                ..
-            } => RemoteOperationKind::ForegroundCommand,
-            OperationSubject::Command {
-                mode: CommandMode::Background,
-                ..
-            } => RemoteOperationKind::BackgroundCommand,
-        },
-        subject: encode(&report.subject),
+        kind,
+        subject: encode(subject),
         record_id: record.to_owned(),
-        registered_at: None,
+        registration: None,
         phase: RemoteOperationPhase::Dispatched,
         outcome: None,
         is_unknown: false,

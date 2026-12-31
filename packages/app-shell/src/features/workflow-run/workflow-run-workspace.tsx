@@ -78,6 +78,7 @@ import {
   shouldStealFocusForArtifactReveal,
   type TheaterFocusStatusSample,
 } from "./run-focus";
+import { useStageFold } from "../workflow-editor/use-stage-fold";
 import { RunOverviewCanvas } from "./run-overview-canvas";
 import { RunTheater } from "./run-theater";
 import { RunStatusBadge } from "./run-status-mark";
@@ -219,6 +220,14 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   /** True while Changes/Files review panel is open (side or expanded). */
   const [reviewPanelOpen, setReviewPanelOpen] = useState(false);
   /** Re-fit Overview when the header control is activated (including while already there). */
+  const stageFold = useStageFold(
+    JSON.stringify([
+      fullRun?.id,
+      fullRun?.snapshotId,
+      fullRun?.definitionSnapshot.id,
+    ]),
+    true,
+  );
   const [overviewFitRequestKey, setOverviewFitRequestKey] = useState(0);
   const stageAreaRef = useRef<HTMLDivElement | null>(null);
 
@@ -910,9 +919,10 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
               onClick={() => {
                 setOpenInspectorOnTheaterEnter(false);
                 setViewMode("overview");
-                // Remount already fits when leaving Theater; bumping also
-                // refits after pane resize while Overview stays mounted.
-                setOverviewFitRequestKey((key) => key + 1);
+                if (viewMode === "overview") {
+                  stageFold.remember();
+                  setOverviewFitRequestKey((key) => key + 1);
+                }
               }}
             >
               <IconMap className="size-3.5" />
@@ -1095,6 +1105,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
             ) : (
               <WorkflowMembershipProvider unusedNodeIds={excludedNodeIds}>
                 <RunOverviewCanvas
+                  stageFold={stageFold}
                   run={fullRun ?? run}
                   progressRun={run}
                   focusedNodeId={stageFocusNodeId}

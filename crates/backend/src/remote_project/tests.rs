@@ -105,17 +105,43 @@ impl RemoteExecutor for OneDirectory {
     fn search<'a>(
         &'a self,
         _workspace: &'a RemoteWorkspace,
-        _query: &'a RemoteSearchQuery,
+        query: &'a RemoteSearchQuery,
     ) -> RemoteFuture<'a, RemoteSearchResults> {
+        let line = |line, text: String| RemoteSearchMatch::Line {
+            path: "a.txt".to_owned(),
+            line,
+            text,
+        };
         ready(Ok(RemoteSearchResults {
-            matches: vec![RemoteSearchMatch::Line {
-                path: "a.txt".to_owned(),
-                line: 2,
-                text: "let Total = 1;".to_owned(),
-            }],
+            matches: match query.text.as_str() {
+                "needle" | "Needle" => long_lines()
+                    .into_iter()
+                    .zip(1..)
+                    .map(|(text, number)| line(number, text))
+                    .collect(),
+                _ => vec![line(2, "let Total = 1;".to_owned())],
+            },
             incomplete: true,
         }))
     }
+}
+
+/// What arrives of lines that are longer than what the server sends of one.
+fn long_lines() -> [String; 5] {
+    /// What the server sends of a line at most.
+    const SENT_BYTES: usize = 2_000;
+    [
+        // It follows only after the part that was sent.
+        "x".repeat(SENT_BYTES),
+        // The cut goes through it.
+        format!("{}need", "x".repeat(SENT_BYTES - 4)),
+        // It was sent, and only what follows is missing.
+        format!("{}Needle{}", "x".repeat(100), "x".repeat(SENT_BYTES - 106)),
+        // Lower-casing makes the first letter longer, so positions after it move.
+        format!("\u{130}Needle{}", "x".repeat(SENT_BYTES - 8)),
+        // Another spelling was sent; the one that is written like the text may follow later.
+        format!("needle{}", "x".repeat(SENT_BYTES - 6)),
+    ]
 }
 
 /// No login of these tests gets as far as a secret.
@@ -411,6 +437,52 @@ async fn the_panel_is_told_what_it_does_not_show() {
         error.expect_err("refused").public_error(),
         &PublicError::RemoteConnectionDeleted(empty)
     );
+}
+
+/// A long line arrives cut. Its match is highlighted only when it can be located in what arrived;
+/// otherwise the result leads to the line without claiming that other text matched.
+#[tokio::test]
+async fn a_match_that_cannot_be_located_names_only_its_line() {
+    let fixture = Fixture::new().await;
+    let (project_id, _) = fixture.create().await;
+    let workspace = fixture
+        .projects
+        .project_workspace(&project_id)
+        .await
+        .expect("project location")
+        .expect("server project");
+
+    let [beyond, divided, sent, shifted, other] = long_lines();
+    let result = |line, column, matched_text: &str, preview| WorkspaceSearchResult::Match {
+        path: "a.txt".to_owned(),
+        line,
+        column,
+        matched_text: matched_text.to_owned(),
+        preview,
+    };
+    // Upper case in the text asks for exactly that, so another spelling is not the match.
+    for (text, shifted_match, other_match) in [
+        ("needle", (1, ""), (1, "needle")),
+        ("Needle", (3, "Needle"), (1, "")),
+    ] {
+        assert_eq!(
+            fixture
+                .projects
+                .search(&workspace, text, WorkspaceSearchKind::Content)
+                .await
+                .expect("search"),
+            SearchWorkspaceResponse {
+                results: vec![
+                    result(1, 1, "", beyond.clone()),
+                    result(2, 1, "", divided.clone()),
+                    result(3, 101, "Needle", sent.clone()),
+                    result(4, shifted_match.0, shifted_match.1, shifted.clone()),
+                    result(5, other_match.0, other_match.1, other.clone()),
+                ],
+                truncated: true,
+            },
+        );
+    }
 }
 
 /// A local project is not handed to a server, whatever its path looks like.

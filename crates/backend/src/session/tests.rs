@@ -268,8 +268,8 @@ fn picked_skills_come_from_the_tool_only_in_a_project_on_a_server() {
     );
 }
 
-/// A workspace that is no longer in use refuses every message. Picking a Skill asks for the workspace
-/// earlier than sending does, and must not be what makes the difference.
+/// A session of a workspace that is no longer in use takes no message: it is not found. Picking a
+/// Skill asks for the workspace as well, and must not be what makes the difference.
 #[test]
 fn a_picked_skill_does_not_change_which_sessions_take_messages() {
     run_test(async {
@@ -289,6 +289,8 @@ fn a_picked_skill_does_not_change_which_sessions_take_messages() {
         for selected_skills in [Vec::new(), vec![picked]] {
             let request = PromptSessionRequest {
                 message_id: None,
+                queued: false,
+                managed_intent_id: None,
                 session_id: "session-1".to_string(),
                 prompt: vec![ContentBlock::Text(TextContent::new("[skill 1: review]"))],
                 model: None,
@@ -298,7 +300,161 @@ fn a_picked_skill_does_not_change_which_sessions_take_messages() {
             let refusal = fixture.sessions.prompt(request).await.err();
             refusals.push(refusal.map(|error| error.public_error().clone()));
         }
-        let unavailable = PublicError::WorkspaceUnavailable(EmptyErrorParams {});
-        assert_eq!(refusals, [Some(unavailable.clone()), Some(unavailable)]);
+        let not_found = PublicError::SessionNotFound(EmptyErrorParams {});
+        assert_eq!(refusals, [Some(not_found.clone()), Some(not_found)]);
+    });
+}
+
+#[test]
+fn managed_chat_recovery_keeps_workspace_and_rejects_stale_identity_and_busy_directory() {
+    run_test(async {
+        use crate::managed_chat::{allocate, lock, verified};
+        let temp = TempDir::new().expect("managed fixture");
+        let paths = backend_paths(temp.path(), temp.path());
+        let generations = paths.app_data_directory.join("reaper-generations");
+        let backend = Backend::open(paths).expect("backend");
+        let sessions = backend.sessions();
+        let repo = sessions.managed_repo();
+        let root = &sessions.managed.root;
+        let (path, identity) = allocate(root).expect("allocate");
+        let id = uuid::Uuid::new_v4().to_string();
+        let chat = repo
+            .create_managed("intent", &id, &path, &identity)
+            .expect("register");
+        let original = verified(root, &chat).expect("verified");
+        assert!(
+            backend
+                .workspaces()
+                .list(ListWorkspacesRequest {})
+                .expect("list")
+                .workspaces
+                .is_empty()
+        );
+        assert_eq!(
+            backend.workspaces().resolve_managed_cwd(&id).expect("cwd"),
+            original
+        );
+        sessions
+            .repository
+            .create_session(Session::new(
+                SessionId::new("m"),
+                WorkspaceId::new(id.clone()),
+                AgentRef::parse("ora-space.fixture").expect("agent"),
+                "provider",
+                ora_domain::SessionStatus::Stopped,
+                ora_domain::SessionMcpSelection::Automatic,
+                AuditFields::new(1, 1, false),
+            ))
+            .expect("session");
+        std::fs::write(original.join("report"), "keep").expect("report");
+        std::fs::rename(&original, temp.path().join("old")).expect("move");
+        let recover = |identity| {
+            sessions.recover_managed(RecoverManagedRequest {
+                workspace_id: id.clone(),
+                identity,
+            })
+        };
+        let lease = lock(root, &id, false).expect("in-flight provider");
+        assert!(recover(None).await.is_err());
+        drop(lease);
+        let restored = recover(None).await.expect("replace missing");
+        assert_eq!(restored.workspace_id, id);
+        assert_ne!(restored.relative_path, path);
+        assert!(repo.managed_binding_stale("m").expect("binding"));
+        let current = backend
+            .workspaces()
+            .resolve_managed_cwd(&id)
+            .expect("new cwd");
+        std::fs::rename(&current, temp.path().join("second")).expect("move again");
+        std::fs::create_dir(&current).expect("user replacement");
+        assert!(recover(Some(identity)).await.is_err());
+        let preview = sessions
+            .list_managed(ListManagedRequest { measure: None })
+            .await
+            .expect("preview")
+            .chats
+            .remove(0);
+        assert_eq!(preview.state, ManagedDirectoryState::Changed);
+        let confirmed = recover(preview.identity).await.expect("adopt");
+        assert_eq!(confirmed.workspace_id, id);
+        assert_eq!(confirmed.state, ManagedDirectoryState::Available);
+        std::fs::write(current.join("retained"), "keep").expect("user file");
+        std::fs::create_dir_all(&generations).unwrap();
+        let prior = ora_utils::fs::ExclusiveFileLock::try_acquire(
+            &generations.join("generation-prior.lock"),
+        )
+        .unwrap();
+        for expected_versions in [None, Some(vec![("m".into(), false)])] {
+            assert!(
+                sessions
+                    .delete(DeleteSessionRequest {
+                        session_id: "m".into(),
+                        expected_versions,
+                    })
+                    .await
+                    .is_err()
+            );
+        }
+        // Reopening an entry automatically discards idle, unaccepted edits.
+        // A prior generation may still be writing even without a local actor.
+        let mut edit = sessions
+            .repository
+            .find_session(&SessionId::new("m"))
+            .unwrap()
+            .unwrap();
+        edit.id = SessionId::new("edit");
+        edit.agent_session_id = "provider-edit".into();
+        edit.entry_id = Some("m".into());
+        edit.edited_from_id = Some("m".into());
+        edit.edit_accepted = Some(false);
+        edit.lineage = Some(ora_domain::SessionLineage {
+            fork_turn: None,
+            title_turn: None,
+            root_session_id: "m".into(),
+            parent_session_id: "m".into(),
+            fork_from_seq: 1,
+            cutoff_seq: 1,
+            fork_mode: ora_domain::SessionForkMode::TranscriptRebuild,
+            fork_kind: ora_domain::SessionForkKind::Edit,
+            source_ranges: vec![],
+        });
+        sessions.repository.create_session(edit).unwrap();
+        let history = ora_history::history_path(&sessions.sessions_root, "edit").unwrap();
+        std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+        std::fs::write(&history, b"").unwrap();
+        let discard = || {
+            sessions.discard_unaccepted_branch(DiscardUnacceptedBranchRequest {
+                session_id: "edit".into(),
+            })
+        };
+        assert!(discard().await.is_err());
+        assert!(history.exists());
+        std::fs::write(current.join("retained"), "late").expect("old writer");
+        drop(prior);
+        assert!(discard().await.unwrap().discarded);
+        assert!(!history.exists());
+        sessions
+            .delete(DeleteSessionRequest {
+                session_id: "m".into(),
+                expected_versions: Some(vec![("m".into(), false)]),
+            })
+            .await
+            .expect("delete");
+        let inventory = sessions
+            .list_managed(ListManagedRequest {
+                measure: Some(true),
+            })
+            .await
+            .expect("inventory");
+        assert_eq!(inventory.chats[0].delivery, "deleted");
+        assert_eq!(inventory.chats[0].size, Some(4));
+        assert_eq!(
+            std::fs::read(temp.path().join("old/report")).expect("original"),
+            b"keep"
+        );
+        assert_eq!(
+            std::fs::read(current.join("retained")).expect("retained"),
+            b"late"
+        );
     });
 }

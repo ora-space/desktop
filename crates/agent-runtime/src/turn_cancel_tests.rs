@@ -346,6 +346,8 @@ fn unrun_actor(
     let inner = &fixture.manager.inner;
     let (commands, receiver) = mpsc::unbounded_channel();
     let actor = crate::RuntimeActor::<TestHost> {
+        steering_port: Default::default(),
+        managed_version: None,
         cleanup_outcomes: HashMap::new(),
         recorder: fixture.manager.open_recorder(&session).unwrap().recorder,
         session,

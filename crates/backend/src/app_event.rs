@@ -29,6 +29,7 @@ pub(crate) struct AppEventPublisher {
 /// The queues of the clients subscribed now; a client that went away leaves a dead entry behind.
 #[derive(Default)]
 struct Subscribers {
+    permissions: Mutex<std::collections::BTreeMap<String, ora_contracts::ManagedPermission>>,
     queues: Mutex<Vec<Weak<ClientQueue>>>,
 }
 
@@ -179,6 +180,40 @@ impl ClientQueue {
 }
 
 impl AppEventPublisher {
+    pub(crate) fn managed_permissions(&self) -> Vec<ora_contracts::ManagedPermission> {
+        self.subscribers
+            .permissions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
+    }
+    pub(crate) fn update_permission(
+        &self,
+        session_id: String,
+        id: &str,
+        pending: Option<&ora_contracts::SessionPermissionRequest>,
+    ) -> bool {
+        let mut map = self
+            .subscribers
+            .permissions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(request) = pending {
+            map.insert(
+                id.to_owned(),
+                ora_contracts::ManagedPermission {
+                    session_id,
+                    request: request.clone(),
+                },
+            )
+            .is_none()
+        } else {
+            map.remove(id);
+            false
+        }
+    }
     /// Publishes one invalidation without blocking the actor that changed durable state.
     pub(crate) fn try_publish(&self, event: AppEvent) {
         let queues = self.subscribers.live();

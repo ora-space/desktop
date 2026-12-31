@@ -1,6 +1,34 @@
 // Pure translation data: safe to compose without importing feature implementation.
 export const workspaceTranslations = {
   "zh-CN": {
+    "managed.sentText": "查看原始输入",
+    "managed.retained": "聊天记录已删除，文件已保留。",
+    "managed.saveAs": "另存为…",
+    "managed.chats": "聊天",
+    "managed.less": "收起",
+    "managed.more": "查看全部",
+    "managed.pending": "待确认 ({{count}})",
+    "managed.unknown": "结果待核实，请查看原聊天。不会自动重发。",
+    "managed.acknowledge": "已核对，继续聊天",
+    "managed.missing": "附件未随草稿保存，请移除提示后重新添加。",
+    "managed.remove": "移除",
+    "managed.unavailable": "目标不可用，已暂停发送。",
+    "managed.storage": "聊天文件",
+    "managed.keep": "仅删除聊天记录。独立分支和文件将保留。",
+    "managed.created": "创建",
+    "managed.last": "最后使用",
+    "managed.retry": "重试",
+    "managed.changed": "目录身份已变化。继续使用后该目录将永久排除回收。",
+    "managed.lost": "聊天文件夹已丢失。新文件夹不会恢复原文件。",
+    "managed.confirm": "以下版本和分支将使用此文件夹，原授权将失效。",
+    "managed.recover": "新建空目录",
+    "managed.reuse": "继续使用这个文件夹",
+    "managed.scope":
+      "聊天记录独立，文件共享。独立目录不能限制 Agent 的文件访问。未提交给 Ora 的操作由 Agent 管理。",
+    "managed.model": "所选模型不可用，请重新选择。",
+    "managed.useDefault": "使用 Agent 默认模型",
+    "managed.setup": "配置 Agent",
+    "managed.saveFailed": "无法保存发送状态，未发送。",
     "workspace.workflowRenderError.title": "无法显示这个工作流",
     "workspace.workflowRenderError.description":
       "工作流数据可能不完整或存在无效配置。请返回工作区后修正草稿；历史运行数据会保留。你仍可通过侧边栏打开其他会话。",
@@ -87,6 +115,7 @@ export const workspaceTranslations = {
       "该任务的会话记录、Git 工作树及其 ora/* 分支将被删除。未提交的修改和仅存在于该分支的提交将永久丢失，此操作无法撤销。",
     "delete.directTaskDescription":
       "仅删除该会话记录；项目目录本身不受影响，此操作无法撤销。",
+    "delete.queued": " 将同时删除 {{total}} 条排队消息。",
     "delete.entryDescription":
       "将永久删除此入口的 {{total}} 个版本（含原版）及 {{pending}} 个未完成的编辑。独立分支会保留。",
     "delete.sessionDescription": "该 Agent 会话将被永久删除，此操作无法撤销。",
@@ -215,8 +244,42 @@ export const workspaceTranslations = {
     "backgroundTasks.output.unreachable": "现在连不上服务器，读不到输出。",
     "backgroundTasks.output.failed": "读不到输出：{{detail}}",
     "backgroundTasks.output.cut": "前面的内容已省略",
+    "backgroundTasks.unreadable": "命令内容不可读",
   },
   "en-US": {
+    "managed.sentText": "View original input",
+    "managed.retained": "Chat history deleted. Files kept.",
+    "managed.saveAs": "Save as…",
+    "managed.chats": "Chats",
+    "managed.less": "Show less",
+    "managed.more": "View all",
+    "managed.pending": "Pending ({{count}})",
+    "managed.unknown":
+      "Delivery unknown. Check the original chat. Nothing will be resent automatically.",
+    "managed.acknowledge": "I've checked, continue chatting",
+    "managed.missing": "Attachments were not saved. Dismiss and attach again.",
+    "managed.remove": "Remove",
+    "managed.unavailable": "Target unavailable. Sending is paused.",
+    "managed.storage": "Chat files",
+    "managed.keep":
+      "Only the chat history will be deleted. Independent branches and files will be kept.",
+    "managed.created": "Created",
+    "managed.last": "Last used",
+    "managed.retry": "Retry",
+    "managed.changed":
+      "Folder identity changed. Continuing permanently excludes this folder from cleanup.",
+    "managed.lost":
+      "The chat folder is missing. Creating a folder will not restore its files.",
+    "managed.confirm":
+      "These versions and branches will use this folder. Existing permissions will expire.",
+    "managed.recover": "Create empty folder",
+    "managed.reuse": "Continue using this folder",
+    "managed.scope":
+      "Chat histories are separate. Branches share files. This folder does not restrict file access. The agent manages operations it does not submit to Ora.",
+    "managed.model": "The selected model is unavailable. Choose another model.",
+    "managed.useDefault": "Use Agent default model",
+    "managed.setup": "Configure agent",
+    "managed.saveFailed": "Could not save delivery state. Message not sent.",
     "workspace.workflowRenderError.title": "Unable to display this workflow",
     "workspace.workflowRenderError.description":
       "The workflow may contain incomplete or invalid configuration. Return to the workspace and correct its draft; historical run data is preserved. You can still open other sessions from the sidebar.",
@@ -312,6 +375,7 @@ export const workspaceTranslations = {
       "This task's session history, Git worktree, and its ora/* branch will be deleted. Uncommitted changes and commits that exist only on that branch will be permanently lost. This cannot be undone.",
     "delete.directTaskDescription":
       "Only this session's history is deleted; the project directory itself is untouched. This cannot be undone.",
+    "delete.queued": " This also deletes {{total}} queued messages.",
     "delete.entryDescription":
       "Permanently delete {{total}} versions (including the original) and {{pending}} unfinished edits. Independent branches will be kept.",
     "delete.sessionDescription":
@@ -458,5 +522,6 @@ export const workspaceTranslations = {
       "The server cannot be reached now, so there is no output to show.",
     "backgroundTasks.output.failed": "The output could not be read: {{detail}}",
     "backgroundTasks.output.cut": "Earlier output is left out",
+    "backgroundTasks.unreadable": "The command text cannot be read",
   },
 } as const;

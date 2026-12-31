@@ -4380,6 +4380,7 @@ dependencies = [
 name = "ora-fs"
 version = "0.0.0"
 dependencies = [
+ "encoding_rs",
  "notify",
  "ora-process",
  "ora-utils",
@@ -4758,6 +4759,7 @@ dependencies = [
  "ora-utils",
  "pretty_assertions",
  "regex",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -4775,6 +4777,7 @@ dependencies = [
  "ora-remote",
  "ora-remote-protocol",
  "pretty_assertions",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

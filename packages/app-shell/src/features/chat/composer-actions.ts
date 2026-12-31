@@ -53,7 +53,7 @@ export type ComposerAction =
       plugin: PluginEntry;
     }
   | {
-      id: "action:add-images";
+      id: "action:add-images" | "action:choose-target";
       group: "actions";
       documents?: boolean;
       label: string;

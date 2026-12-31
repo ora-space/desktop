@@ -38,6 +38,34 @@ pub enum WorkspaceEntryProblem {
     NotOpenable,
 }
 
+/// Lists one directory under a verified managed workspace, including a retained one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "file-system.ts")]
+pub struct ListManagedDirectoryRequest {
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+}
+
+/// A source relative to a managed workspace. Save destinations stay native.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "file-system.ts")]
+pub struct ManagedFileRequest {
+    pub workspace_id: String,
+    pub path: String,
+}
+
+/// False when the user dismissed the native save dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "file-system.ts")]
+pub struct SaveManagedFileAsResponse {
+    pub saved: bool,
+}
+
 /// Requests one immediate directory inside a task's managed worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -285,6 +313,9 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     WorkspaceEntryKind::export(config)?;
     WorkspaceEntry::export(config)?;
     WorkspaceEntryProblem::export(config)?;
+    ListManagedDirectoryRequest::export(config)?;
+    ManagedFileRequest::export(config)?;
+    SaveManagedFileAsResponse::export(config)?;
     ListWorkspaceDirectoryRequest::export(config)?;
     ListWorkspaceDirectoryResponse::export(config)?;
     ReadWorkspaceFileRequest::export(config)?;

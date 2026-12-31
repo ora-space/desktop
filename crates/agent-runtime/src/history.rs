@@ -151,6 +151,11 @@ impl<E: RuntimeEvents, C: HistoryClock> SessionRecorder<E, C> {
         prompt: &[ContentBlock],
         message_id: &MessageId,
     ) -> (RecordOutcome, Option<u32>) {
+        let mut prefix = if message_id.0.starts_with("ora.steer.v1/") {
+            self.assembler.steering_boundary()
+        } else {
+            Vec::new()
+        };
         let mut records = self.assembler.push_user_prompt(prompt);
         let first_seq = records.first().map(|record| record.seq);
         for record in &mut records {
@@ -160,7 +165,8 @@ impl<E: RuntimeEvents, C: HistoryClock> SessionRecorder<E, C> {
                 chunk.message_id = Some(message_id.clone());
             }
         }
-        let (outcome, written) = self.append_written(&records);
+        prefix.extend(records);
+        let (outcome, written) = self.append_written(&prefix);
         (outcome, if written { first_seq } else { None })
     }
 

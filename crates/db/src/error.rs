@@ -23,6 +23,12 @@ impl fmt::Display for MigrationDirection {
 /// Describes failures that can occur while validating or reconciling database migrations.
 #[derive(Debug, Error)]
 pub enum DatabaseError {
+    #[error("unsupported or inconsistent legacy task database")]
+    UnsupportedTaskDatabase,
+    #[error("cannot inspect legacy Git repository: {0}")]
+    LegacyRepository(#[source] std::io::Error),
+    #[error("cannot resolve legacy Git worktrees, retry migration after fixing Git: {0}")]
+    LegacyWorktrees(#[source] ora_application::TaskWorktreeProvisionerError),
     #[error("the workflow that owns this run was deleted")]
     WorkflowRunWorkflowDeleted,
     #[error("the SSH connection of this project does not exist")]

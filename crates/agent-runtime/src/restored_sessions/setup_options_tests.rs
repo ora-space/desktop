@@ -195,6 +195,7 @@ async fn views(acquired: Acquired, intent: Intent) -> (Vec<State>, Vec<State>, V
         .manager
         .prompt_session(PromptSessionRequest {
             message_id: None,
+            queued: false,
             model: request_model,
             ..prompt(&session_id)
         })

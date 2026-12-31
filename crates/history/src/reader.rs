@@ -155,5 +155,11 @@ fn order_lines(lines: Vec<HistoryLine>) -> Vec<HistoryLine> {
         .filter(|line| seen.insert(line.seq))
         .collect();
     latest.sort_by_key(|line| line.seq);
+    if matches!(latest.first().map(|line|&line.record),Some(crate::HistoryRecord::Meta(meta)) if meta.schema_version==1)
+    {
+        for line in &mut latest {
+            line.record.qualify_task_bindings();
+        }
+    }
     latest
 }

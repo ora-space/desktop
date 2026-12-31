@@ -6,10 +6,13 @@ import {
   type ReactNode,
 } from "react";
 import { ChatExternalLink } from "../chat-external-link";
+import { hasFileBasename } from "./classify";
 import { ChatFileLink } from "./chat-file-link";
 import { isPathLikeToken, parseChatHref } from "./parse";
-import { useChatLinkContext } from "./context";
+import { useChatLinkContext, type ChatLinkContextValue } from "./context";
 import type { SessionArtifactIndex } from "./artifact-index";
+import { cachePerPathCase } from "./path-case";
+import { comparablePath } from "../../../lib/workspace-path";
 import {
   isPlainPathList,
   pathTokenFromOutputLine,
@@ -22,8 +25,10 @@ const INLINE_CODE_CLASS =
 const WEB_LINK_CLASS =
   "font-medium text-primary underline decoration-primary/45 underline-offset-4 transition-colors hover:decoration-primary focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
-const artifactBasenameCache = new WeakMap<SessionArtifactIndex, Set<string>>();
-const fileBasenameCache = new WeakMap<SessionArtifactIndex, Set<string>>();
+const artifactBasenameCache = cachePerPathCase<
+  SessionArtifactIndex,
+  Set<string>
+>();
 
 /** Reads a single path token from react-markdown inline `code` children. */
 function singleTextChild(children: ReactNode): string | null {
@@ -97,10 +102,10 @@ export function ChatMarkdownParagraph({
   children,
   ...props
 }: ComponentPropsWithoutRef<"p">) {
-  const artifactIndex = useChatLinkContext()?.index;
+  const chatLink = useChatLinkContext();
   return (
     <p className="my-3 first:mt-0 last:mb-0" {...props}>
-      {linkifyChildren(children, artifactIndex, false)}
+      {linkifyChildren(children, chatLink, false)}
     </p>
   );
 }
@@ -110,10 +115,10 @@ export function ChatMarkdownListItem({
   children,
   ...props
 }: ComponentPropsWithoutRef<"li">) {
-  const artifactIndex = useChatLinkContext()?.index;
+  const chatLink = useChatLinkContext();
   return (
     <li className="my-1 pl-1" {...props}>
-      {linkifyChildren(children, artifactIndex, true)}
+      {linkifyChildren(children, chatLink, true)}
     </li>
   );
 }
@@ -123,10 +128,10 @@ export function ChatMarkdownTableCell({
   children,
   ...props
 }: ComponentPropsWithoutRef<"td">) {
-  const artifactIndex = useChatLinkContext()?.index;
+  const chatLink = useChatLinkContext();
   return (
     <td className="border-t border-border/70 px-3 py-2 align-top" {...props}>
-      {linkifyChildren(children, artifactIndex, true)}
+      {linkifyChildren(children, chatLink, true)}
     </td>
   );
 }
@@ -139,7 +144,7 @@ function PathLinkLines({
   text: string;
   lineClassName: string;
 }) {
-  const artifactIndex = useChatLinkContext()?.index;
+  const chatLink = useChatLinkContext();
   return (
     <>
       {text.split(/\r?\n/).map((line, index) => {
@@ -147,7 +152,7 @@ function PathLinkLines({
         const token = pathTokenFromOutputLine(line) ?? stripped;
         const wholeLineLink =
           token !== "" &&
-          shouldAttemptArtifactLink(token, artifactIndex, true) &&
+          shouldAttemptArtifactLink(token, chatLink, true) &&
           (token !== stripped || !/\s/.test(stripped));
         return (
           <div key={index} className={lineClassName}>
@@ -156,7 +161,7 @@ function PathLinkLines({
                 {line}
               </ChatFileLink>
             ) : (
-              linkifyText(line, artifactIndex, true) || "\u00a0"
+              linkifyText(line, chatLink, true) || "\u00a0"
             )}
           </div>
         );
@@ -203,12 +208,12 @@ export function ChatMarkdownPre({
 }: ComponentPropsWithoutRef<"pre"> & {
   renderCodeBlock: (code: string, language: string) => ReactNode;
 }) {
-  const artifactIndex = useChatLinkContext()?.index;
+  const chatLink = useChatLinkContext();
   const fenced = fencedCodeFromPreChild(children);
   if (fenced !== null) {
     if (
       isPlainPathList(fenced.code, fenced.language) ||
-      isIndexedArtifactList(fenced.code, fenced.language, artifactIndex)
+      isIndexedArtifactList(fenced.code, fenced.language, chatLink)
     ) {
       return <ChatPathListBlock code={fenced.code} />;
     }
@@ -221,12 +226,9 @@ export function ChatMarkdownPre({
 function isIndexedArtifactList(
   code: string,
   language: string,
-  artifactIndex: SessionArtifactIndex | undefined,
+  chatLink: ChatLinkContextValue | null,
 ): boolean {
-  if (
-    artifactIndex === undefined ||
-    (language !== "text" && language !== "plaintext")
-  ) {
+  if (chatLink === null || (language !== "text" && language !== "plaintext")) {
     return false;
   }
   const lines = code
@@ -236,9 +238,8 @@ function isIndexedArtifactList(
   const tokens = lines.flatMap(artifactTextTokens);
   return (
     tokens.length > 1 &&
-    tokens.filter((token) =>
-      shouldAttemptArtifactLink(token, artifactIndex, true),
-    ).length >= 2
+    tokens.filter((token) => shouldAttemptArtifactLink(token, chatLink, true))
+      .length >= 2
   );
 }
 
@@ -276,19 +277,19 @@ function fencedChildText(children: ReactNode): string {
 /** Walks markdown children and wraps path-like text that hits the session index. */
 function linkifyChildren(
   children: ReactNode,
-  artifactIndex: SessionArtifactIndex | undefined,
+  chatLink: ChatLinkContextValue | null,
   includeNonFiles: boolean,
 ): ReactNode {
   return Children.map(children, (child) => {
     if (typeof child === "string" || typeof child === "number") {
-      return linkifyText(String(child), artifactIndex, includeNonFiles);
+      return linkifyText(String(child), chatLink, includeNonFiles);
     }
     if (!isValidElement<{ children?: ReactNode }>(child)) return child;
     if (shouldSkipLinkify(child.type)) return child;
     return cloneElement(
       child,
       undefined,
-      linkifyChildren(child.props.children, artifactIndex, includeNonFiles),
+      linkifyChildren(child.props.children, chatLink, includeNonFiles),
     );
   });
 }
@@ -313,10 +314,11 @@ function shouldSkipLinkify(type: unknown): boolean {
 /** Scans prose tokens while keeping a natural-language line suffix attached. */
 function linkifyText(
   text: string,
-  artifactIndex: SessionArtifactIndex | undefined,
+  chatLink: ChatLinkContextValue | null,
   includeNonFiles: boolean,
 ): ReactNode {
   const stripped = stripListMarker(text);
+  const artifactIndex = chatLink?.index;
   if (
     stripped !== "" &&
     isPathLikeToken(stripped) &&
@@ -344,7 +346,7 @@ function linkifyText(
     const token = mention[0];
     if (start > offset) rendered.push(text.slice(offset, start));
     rendered.push(
-      shouldAttemptArtifactLink(token, artifactIndex, includeNonFiles) ? (
+      shouldAttemptArtifactLink(token, chatLink, includeNonFiles) ? (
         <ChatFileLink
           key={mentionIndex}
           source="inline-code"
@@ -380,37 +382,31 @@ function artifactTextTokens(text: string): string[] {
 /** Uses path syntax or an O(1) known basename hit before mounting a link component. */
 function shouldAttemptArtifactLink(
   raw: string,
-  artifactIndex: SessionArtifactIndex | undefined,
+  chatLink: ChatLinkContextValue | null,
   includeNonFiles: boolean,
 ): boolean {
   if (isPathLikeToken(raw)) return true;
-  if (artifactIndex === undefined) return false;
-  const cache = includeNonFiles ? artifactBasenameCache : fileBasenameCache;
+  if (chatLink === null) return false;
+  const { index: artifactIndex, onServer: matchCase = false } = chatLink;
+  const token = raw.replace(/[,;.，；。！？、：]+$/, "").replace(/[\\/]+$/, "");
+  if (hasFileBasename(artifactIndex, token, matchCase)) return true;
+  if (!includeNonFiles) return false;
+  const cache = artifactBasenameCache(matchCase);
   let basenames = cache.get(artifactIndex);
   if (basenames === undefined) {
-    const paths = includeNonFiles
-      ? [
-          ...artifactIndex.edited,
-          ...artifactIndex.referenced,
-          ...(artifactIndex.directories ?? []),
-          ...(artifactIndex.unknown ?? []),
-        ]
-      : [...artifactIndex.edited, ...artifactIndex.referenced];
+    const paths = [
+      ...(artifactIndex.directories ?? []),
+      ...(artifactIndex.unknown ?? []),
+    ];
     basenames = new Set(
       paths.map((path) =>
-        path
-          .replaceAll("\\", "/")
-          .replace(/\/+$/, "")
-          .split("/")
-          .at(-1)!
-          .toLowerCase(),
+        comparablePath(
+          path.replaceAll("\\", "/").replace(/\/+$/, "").split("/").at(-1)!,
+          matchCase,
+        ),
       ),
     );
     cache.set(artifactIndex, basenames);
   }
-  const token = raw
-    .replace(/[,;.，；。！？、：]+$/, "")
-    .replace(/[\\/]+$/, "")
-    .toLowerCase();
-  return basenames.has(token);
+  return basenames.has(comparablePath(token, matchCase));
 }

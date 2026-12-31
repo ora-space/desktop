@@ -530,6 +530,29 @@ it("never asks this computer for the directory of a project on a server", async 
   expect(resolve).not.toHaveBeenCalled();
 });
 
+it("lists a command whose record nobody can read, so that it can be stopped", async () => {
+  const user = userEvent.setup();
+  const session = await openSession();
+  session.memory.answer.operations = [
+    serverCommand({
+      subject: {
+        kind: "command",
+        command: "",
+        directory: "/",
+        background: true,
+      },
+      processes: [
+        { pid: 7, startTicks: 70, commandLine: "server", certain: true },
+      ],
+    }),
+  ];
+  await session.announce();
+  await user.click(await screen.findByRole("button", { name: /后台任务/ }));
+  const panel = await screen.findByRole("region", { name: "后台任务" });
+  expect(within(panel).getByText("命令内容不可读")).toBeVisible();
+  expect(within(panel).getByRole("button", { name: "停止" })).toBeEnabled();
+});
+
 it("keeps the list while the server is away, and stops a command later", async () => {
   const user = userEvent.setup();
   const session = await openSession();

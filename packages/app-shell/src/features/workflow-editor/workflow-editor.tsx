@@ -1,5 +1,8 @@
 import { SummaryCatalog } from "./workflow-flow/summary-catalog";
-import { StageProvider } from "./workflow-stage-navigation";
+import { changesPorts } from "./stage-overview-layout";
+import { StageOverview } from "./stage-overview";
+import { useStageFold, useStageOverview } from "./use-stage-fold";
+import { StageProvider, StageNavigation } from "./workflow-stage-navigation";
 import { StageEditContext } from "./workflow-stage-context";
 import { readStages, copyStages, type StageLayout } from "./workflow-stages";
 import {
@@ -640,6 +643,9 @@ function WorkflowEditorContent({
   );
   const [previewedVersion, setPreviewedVersion] =
     useState<MockWorkflowVersion | null>(null);
+  const fold = useStageFold(
+    JSON.stringify([workflow?.id, previewedVersion?.version]),
+  );
   const [publishDialogOpen, setPublishDialogOpen] = useState(false);
   /** Open import dialog step; nothing is persisted until the preview is confirmed. */
   const [importState, setImportState] = useState<WorkflowImportState | null>(
@@ -1019,6 +1025,18 @@ function WorkflowEditorContent({
     !draftRewriting
   ) {
     const ids = new Set(nodeFocusRequest.nodeIds);
+    if (fold.mode.kind === "overview") {
+      const layout = readStages(workflow.stageLayout, workflow.nodes).layout;
+      const targets = new Set(
+        workflow.nodes
+          .filter((n) => ids.has(n.id))
+          .map((n) => layout.byNode[n.id])
+          .filter(Boolean),
+      );
+      if (targets.size > 1) fold.change({ kind: "all" });
+      else if (targets.size)
+        fold.change({ kind: "overview", expanded: [...targets][0] });
+    }
     const ancestors = collapsedIterationAncestorIds(
       nodeFocusRequest.nodeIds,
       workflow.nodes,
@@ -1065,6 +1083,39 @@ function WorkflowEditorContent({
         : { ...workflow, ...previewedVersion.graph },
     [previewedVersion, workflow],
   );
+
+  const overview = useStageOverview(displayedWorkflow, fold);
+  const folded = !!overview && fold.mode.kind === "overview";
+  function explainFold() {
+    toast.message(t("settings.workflow.foldHint"));
+  }
+  function selectVisible(id?: string) {
+    if (previewedVersion !== null) return;
+    updateWorkflow(
+      (current) => ({
+        ...current,
+        nodes: current.nodes.map((n) =>
+          n.selected === (n.id === id) ? n : { ...n, selected: n.id === id },
+        ),
+        edges: current.edges.map((e) =>
+          e.selected ? { ...e, selected: false } : e,
+        ),
+        annotations: current.annotations?.map((a) =>
+          a.selected ? { ...a, selected: false } : a,
+        ),
+      }),
+      { persist: false },
+    );
+  }
+  const editorFold = overview
+    ? {
+        ...fold,
+        change: (mode: typeof fold.mode) => {
+          selectVisible();
+          fold.change(mode);
+        },
+      }
+    : undefined;
   const analysisGraph = useMemo(() => {
     if (displayedWorkflow === null) {
       return serializeWorkflowGraph({
@@ -1330,6 +1381,10 @@ function WorkflowEditorContent({
       options.history === undefined
         ? null
         : captureWorkflowHistorySnapshot(current);
+    if (folded && options.history?.event === "workflow.stages") {
+      toast.message(t("settings.workflow.foldHint"));
+      return;
+    }
     const next = updater(current);
     // Identity bail prevents measurement/select no-ops from re-rendering the
     // canvas or bumping the autosave generation (which would stale-loop saves).
@@ -1519,6 +1574,10 @@ function WorkflowEditorContent({
       ) {
         return false;
       }
+      if (folded && mode !== "copy") {
+        toast.message(t("settings.workflow.foldHint"));
+        return true;
+      }
       if (mode === "cut") {
         const selected = new Set(selectedIds);
         const targetedNodes = current.nodes.filter((node) =>
@@ -1657,6 +1716,7 @@ function WorkflowEditorContent({
       return true;
     },
     [
+      folded,
       clipboard,
       deleteElements,
       markWorkflowDirty,
@@ -1669,6 +1729,16 @@ function WorkflowEditorContent({
 
   useEffect(() => {
     function handleHistoryShortcut(event: KeyboardEvent): void {
+      if (
+        folded &&
+        !event.defaultPrevented &&
+        !isTextEntryTarget(event.target) &&
+        (event.key === "Delete" || event.key === "Backspace")
+      ) {
+        event.preventDefault();
+        toast.message(t("settings.workflow.foldHint"));
+        return;
+      }
       if (
         event.defaultPrevented ||
         event.isComposing ||
@@ -1722,7 +1792,14 @@ function WorkflowEditorContent({
     }
     window.addEventListener("keydown", handleHistoryShortcut);
     return () => window.removeEventListener("keydown", handleHistoryShortcut);
-  }, [applySelectionShortcut, previewedVersion, redoWorkflow, undoWorkflow]);
+  }, [
+    applySelectionShortcut,
+    previewedVersion,
+    redoWorkflow,
+    undoWorkflow,
+    folded,
+    t,
+  ]);
 
   /** Switches the active workflow after flushing any pending draft write. */
   async function selectWorkflow(workflowId: string): Promise<void> {
@@ -2993,7 +3070,8 @@ function WorkflowEditorContent({
     if (
       current === null ||
       previewedVersion !== null ||
-      deleteConfirmationPendingRef.current
+      deleteConfirmationPendingRef.current ||
+      folded
     ) {
       return false;
     }
@@ -3580,115 +3658,155 @@ function WorkflowEditorContent({
                     )}
                   </div>
                 )}
-                <StageProvider
-                  key={displayedWorkflow.id}
-                  raw={displayedWorkflow.stageLayout}
-                  nodes={displayedWorkflow.nodes}
-                >
-                  <WorkflowCanvas
-                    key={displayedWorkflow.id}
-                    capabilities={capabilities}
-                    nodes={displayedWorkflow.nodes}
-                    annotations={displayedWorkflow.annotations ?? []}
-                    edges={displayedWorkflow.edges}
-                    initialViewport={displayedWorkflow.viewport}
-                    temporarilyExpandedIterationIds={
-                      previewedVersion === null &&
-                      focusExpansion?.workflowId === displayedWorkflow.id
-                        ? focusExpansion.iterationIds
-                        : undefined
+                <div className="relative flex min-h-0 flex-1">
+                  <div
+                    className={
+                      folded
+                        ? "invisible absolute inset-0 flex"
+                        : "flex min-w-0 flex-1"
                     }
-                    onViewportEdit={markWorkflowDirty}
-                    onNodesChange={changeNodes}
-                    onEdgesChange={changeEdges}
-                    onAddNode={requestCreation}
-                    onInsertContainerNode={requestCreation}
-                    onToggleIterationCollapsed={toggleIterationCollapsed}
-                    onAddAnnotation={addAnnotation}
-                    onUpdateAnnotation={updateAnnotation}
-                    onOrganize={organizeNodes}
-                    onConnect={connectNodes}
-                    onReconnect={reconnectEdge}
-                    onBeforeDelete={beforeDelete}
-                    onDelete={completeDelete}
-                    onNodeDragStart={startNodeDrag}
-                    onNodeDragStop={stopNodeDrag}
-                    onDeleteAnnotation={deleteAnnotation}
-                    canPasteSelection={
-                      clipboard !== null &&
-                      selectionFitsWorkflow(
-                        clipboard,
-                        displayedWorkflow.nodes,
-                        clipboard.workflowId === displayedWorkflow.id,
-                      )
-                    }
-                    onCutSelection={(ids) => applySelectionShortcut("cut", ids)}
-                    onCopySelection={(ids) =>
-                      applySelectionShortcut("copy", ids)
-                    }
-                    onPasteSelection={() => applySelectionShortcut("paste")}
-                    onDuplicateSelection={(ids) =>
-                      applySelectionShortcut("duplicate", ids)
-                    }
-                    onAlignSelection={alignSelection}
-                    canUndo={workflowHistory.canUndo}
-                    canRedo={workflowHistory.canRedo}
-                    historyPast={workflowHistory.past}
-                    historyFuture={workflowHistory.future}
-                    historyCurrentEvent={workflowHistory.currentEvent}
-                    historyCurrentMeta={workflowHistory.currentMeta}
-                    onUndo={undoWorkflow}
-                    onRedo={redoWorkflow}
-                    onHistoryJump={jumpWorkflowHistory}
-                    onClearHistory={workflowHistory.clear}
-                    inspectorCollapsed={inspectorCollapsed}
-                    inspectorAvailable={inspectorAvailable}
-                    onExpandInspector={expandInspector}
-                    onConfigureGlobalVariables={() =>
-                      setGlobalVariablesDialogOpen(true)
-                    }
-                    versionHistory={versionHistory}
-                    previewedVersion={previewedVersion}
-                    activeVersion={draftQuery.data?.published?.version ?? null}
-                    draftUpdatedAt={draftUpdatedAt}
-                    onPreviewVersion={(version) =>
-                      void previewWorkflowVersion(version)
-                    }
-                    onActivateVersion={(version) =>
-                      void activateWorkflowVersion(version)
-                    }
-                    onPublishDraft={() => void openPublishDialog()}
-                    onDeleteVersion={(version) =>
-                      void deleteWorkflowVersion(version)
-                    }
-                    scrollSelectedNode={
-                      <WorkflowScrollSelectedNode
-                        focusRequest={requestedFocus}
-                        focusNodeIds={requestedFocus?.nodeIds.filter((id) =>
-                          workflow?.nodes.some((node) => node.id === id),
-                        )}
-                        onFocusComplete={(request) =>
-                          useWorkflowEditorStore
-                            .getState()
-                            .clearNodeFocus(request)
+                    inert={folded}
+                  >
+                    <StageProvider
+                      fold={folded ? undefined : editorFold}
+                      key={displayedWorkflow.id}
+                      raw={displayedWorkflow.stageLayout}
+                      nodes={displayedWorkflow.nodes}
+                    >
+                      <WorkflowCanvas
+                        key={displayedWorkflow.id}
+                        capabilities={capabilities}
+                        nodes={displayedWorkflow.nodes}
+                        annotations={displayedWorkflow.annotations ?? []}
+                        edges={displayedWorkflow.edges}
+                        initialViewport={displayedWorkflow.viewport}
+                        temporarilyExpandedIterationIds={
+                          previewedVersion === null &&
+                          focusExpansion?.workflowId === displayedWorkflow.id
+                            ? focusExpansion.iterationIds
+                            : undefined
                         }
-                        onRevealHiddenSelection={(ids) => {
-                          const current = workflowRef.current ?? workflow;
-                          if (current === null) {
-                            return;
-                          }
-                          for (const iterationId of collapsedIterationAncestorIds(
-                            ids,
-                            current.nodes,
-                          )) {
-                            toggleIterationCollapsed(iterationId);
-                          }
-                        }}
+                        onViewportEdit={markWorkflowDirty}
+                        onNodesChange={changeNodes}
+                        onEdgesChange={changeEdges}
+                        onAddNode={requestCreation}
+                        onInsertContainerNode={requestCreation}
+                        onToggleIterationCollapsed={toggleIterationCollapsed}
+                        onAddAnnotation={addAnnotation}
+                        onUpdateAnnotation={updateAnnotation}
+                        onOrganize={organizeNodes}
+                        onConnect={connectNodes}
+                        onReconnect={reconnectEdge}
+                        onBeforeDelete={beforeDelete}
+                        onDelete={completeDelete}
+                        onNodeDragStart={startNodeDrag}
+                        onNodeDragStop={stopNodeDrag}
+                        onDeleteAnnotation={deleteAnnotation}
+                        canPasteSelection={
+                          clipboard !== null &&
+                          selectionFitsWorkflow(
+                            clipboard,
+                            displayedWorkflow.nodes,
+                            clipboard.workflowId === displayedWorkflow.id,
+                          )
+                        }
+                        onCutSelection={(ids) =>
+                          applySelectionShortcut("cut", ids)
+                        }
+                        onCopySelection={(ids) =>
+                          applySelectionShortcut("copy", ids)
+                        }
+                        onPasteSelection={() => applySelectionShortcut("paste")}
+                        onDuplicateSelection={(ids) =>
+                          applySelectionShortcut("duplicate", ids)
+                        }
+                        onAlignSelection={alignSelection}
+                        canUndo={workflowHistory.canUndo}
+                        canRedo={workflowHistory.canRedo}
+                        historyPast={workflowHistory.past}
+                        historyFuture={workflowHistory.future}
+                        historyCurrentEvent={workflowHistory.currentEvent}
+                        historyCurrentMeta={workflowHistory.currentMeta}
+                        onUndo={undoWorkflow}
+                        onRedo={redoWorkflow}
+                        onHistoryJump={jumpWorkflowHistory}
+                        onClearHistory={workflowHistory.clear}
+                        inspectorCollapsed={inspectorCollapsed}
+                        inspectorAvailable={inspectorAvailable}
+                        onExpandInspector={expandInspector}
+                        onConfigureGlobalVariables={() =>
+                          setGlobalVariablesDialogOpen(true)
+                        }
+                        versionHistory={versionHistory}
+                        previewedVersion={previewedVersion}
+                        activeVersion={
+                          draftQuery.data?.published?.version ?? null
+                        }
+                        draftUpdatedAt={draftUpdatedAt}
+                        onPreviewVersion={(version) =>
+                          void previewWorkflowVersion(version)
+                        }
+                        onActivateVersion={(version) =>
+                          void activateWorkflowVersion(version)
+                        }
+                        onPublishDraft={() => void openPublishDialog()}
+                        onDeleteVersion={(version) =>
+                          void deleteWorkflowVersion(version)
+                        }
+                        scrollSelectedNode={
+                          <WorkflowScrollSelectedNode
+                            focusRequest={folded ? null : requestedFocus}
+                            focusNodeIds={requestedFocus?.nodeIds.filter((id) =>
+                              workflow?.nodes.some((node) => node.id === id),
+                            )}
+                            onFocusComplete={(request) =>
+                              useWorkflowEditorStore
+                                .getState()
+                                .clearNodeFocus(request)
+                            }
+                            onRevealHiddenSelection={(ids) => {
+                              const current = workflowRef.current ?? workflow;
+                              if (current === null) {
+                                return;
+                              }
+                              for (const iterationId of collapsedIterationAncestorIds(
+                                ids,
+                                current.nodes,
+                              )) {
+                                toggleIterationCollapsed(iterationId);
+                              }
+                            }}
+                          />
+                        }
+                        readOnly={previewedVersion !== null || folded}
                       />
-                    }
-                    readOnly={previewedVersion !== null}
-                  />
-                </StageProvider>
+                    </StageProvider>
+                  </div>
+                  {folded && overview && editorFold && (
+                    <StageProvider
+                      raw={displayedWorkflow.stageLayout}
+                      nodes={displayedWorkflow.nodes}
+                      fold={editorFold}
+                    >
+                      <StageOverview
+                        view={overview}
+                        fold={editorFold}
+                        editor
+                        locate={requestedFocus?.nodeIds}
+                        onLocated={() => {
+                          if (requestedFocus)
+                            useWorkflowEditorStore
+                              .getState()
+                              .clearNodeFocus(requestedFocus);
+                        }}
+                        unused={new Set(excludedNodeIds)}
+                        onSelect={selectVisible}
+                      >
+                        <StageNavigation />
+                      </StageOverview>
+                    </StageProvider>
+                  )}
+                </div>
               </WorkflowMembershipProvider>
             ) : loadCause !== null ? (
               <WorkflowLoadError
@@ -3852,7 +3970,15 @@ function WorkflowEditorContent({
                     void agentsQuery.refetch();
                     void skillsQuery.refetch();
                   }}
-                  onUpdate={(updatedNode) =>
+                  onUpdate={(updatedNode) => {
+                    if (
+                      folded &&
+                      selectedNode &&
+                      changesPorts(selectedNode.data, updatedNode.data)
+                    ) {
+                      explainFold();
+                      return;
+                    }
                     updateWorkflow(
                       (current) => ({
                         ...current,
@@ -3884,8 +4010,8 @@ function WorkflowEditorContent({
                           group: `node:${updatedNode.id}`,
                         },
                       },
-                    )
-                  }
+                    );
+                  }}
                   skillReplacement={{
                     isMissing: (reference) =>
                       skillsQuery.data !== undefined &&
@@ -3916,6 +4042,10 @@ function WorkflowEditorContent({
                     onReplace: replaceMissingSkill,
                   }}
                   onDelete={(nodeId) => {
+                    if (folded) {
+                      explainFold();
+                      return;
+                    }
                     void deleteElements({ nodes: [{ id: nodeId }] });
                   }}
                   onCloseNode={closeNodeInspector}

@@ -577,3 +577,55 @@ it.each(["href", "inline-code"] as const)(
     ).toEqual({ kind: "none" });
   },
 );
+
+describe("files on a server whose names differ only in case", () => {
+  const onServer = (raw: string, index: SessionArtifactIndex) =>
+    classifyChatCandidate({
+      source: "inline-code",
+      raw,
+      index,
+      hasNavigation: true,
+      cwd: "/data/app",
+      onServer: true,
+    });
+
+  it.each([
+    [["src/Foo.ts", "src/foo.ts"]],
+    [["src/foo.ts", "src/Foo.ts"]],
+    [["/data/app/src/Foo.ts", "/data/app/src/foo.ts"]],
+  ])("finds each by path, name and suffix among %j", (referenced) => {
+    const index = { edited: [], referenced };
+    for (const path of ["src/Foo.ts", "src/foo.ts"]) {
+      const name = path.slice("src/".length);
+      for (const raw of [path, name, `/data/app/${path}`, `./${path}`]) {
+        expect(onServer(raw, index)).toMatchObject({ kind: "files", path });
+      }
+    }
+    const nested = {
+      edited: [],
+      referenced: referenced.map((path) => path.replace("src/", "web/src/")),
+    };
+    for (const path of ["src/Foo.ts", "src/foo.ts"]) {
+      expect(onServer(path, nested)).toMatchObject({ path: `web/${path}` });
+    }
+  });
+
+  it("does not open another file for a name that is not there", () => {
+    const index = { edited: ["src/Foo.ts"], referenced: ["docs/README.md"] };
+    expect(onServer("src/foo.ts", index)).toMatchObject({
+      kind: "files",
+      path: "src/foo.ts",
+    });
+    // On this computer the same name is the known file, whatever its case.
+    expect(onServer("readme.md", index)).toMatchObject({ path: "readme.md" });
+    expect(
+      classifyChatCandidate({
+        source: "inline-code",
+        raw: "readme.md",
+        index,
+        hasNavigation: true,
+        cwd: "C:/repo",
+      }),
+    ).toMatchObject({ path: "docs/README.md" });
+  });
+});

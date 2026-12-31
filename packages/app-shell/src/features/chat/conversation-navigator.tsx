@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -15,7 +16,7 @@ import type { ConversationAnchor } from "./conversation-navigation";
 import { isWrittenByUser } from "./latest-operations";
 
 export interface ConversationNavigationPresentation {
-  /** Positions the rail against either the browser viewport or its nearest relative container. */
+  /** Centers the rail in either the browser viewport or its nearest relative container. */
   placement?: "viewport" | "container";
   /** Minimum number of prompt/response anchors required before the rail appears. */
   minAnchors?: number;
@@ -77,11 +78,63 @@ export function ConversationNavigator({
   const [preview, setPreview] = useState<AnchorPreview | null>(null);
   const [previousControlHovered, setPreviousControlHovered] = useState(false);
   const [nextControlHovered, setNextControlHovered] = useState(false);
-  const anchors =
-    providedAnchors ??
-    conversationAnchors(turns ?? [], t, hideInitialUserMessage);
+  const anchors = useMemo(
+    () =>
+      providedAnchors ??
+      conversationAnchors(turns ?? [], hideInitialUserMessage),
+    [providedAnchors, turns, hideInitialUserMessage],
+  );
+  const matchedActiveIndex = anchors.findIndex(
+    (anchor) => anchor.id === activeAnchorId,
+  );
+  const activeIndex =
+    matchedActiveIndex >= 0
+      ? matchedActiveIndex
+      : Math.max(0, anchors.length - 1);
+  // max-h-48 fits twelve h-4 ticks. Keep another viewport on each side.
+  const windowed = placement === "container" && anchors.length > 36;
+  const [firstVisible, setFirstVisible] = useState(activeIndex);
+  const focusedTick = useRef<Element | null>(null);
+  const moveWindow = useCallback((index: number) => {
+    const focus = document.activeElement;
+    focusedTick.current = anchorTrackRef.current?.contains(focus)
+      ? focus
+      : null;
+    setFirstVisible(index);
+  }, []);
+  const start = windowed
+    ? Math.min(Math.max(0, firstVisible - 12), anchors.length - 36)
+    : 0;
+  const end = windowed ? start + 36 : anchors.length;
+  useLayoutEffect(() => {
+    const previous = focusedTick.current;
+    focusedTick.current = null;
+    // Only restore focus if this window change removed the focused button.
+    if (
+      !previous ||
+      previous.isConnected ||
+      document.activeElement !== document.body
+    )
+      return;
+    const ticks = anchorTrackRef.current?.querySelectorAll<HTMLButtonElement>(
+      "[data-conversation-tick]",
+    );
+    ticks?.[Math.min(firstVisible - start, end - start - 1)]?.focus({
+      preventScroll: true,
+    });
+  }, [firstVisible, start, end]);
+
+  const visible = useMemo(
+    () =>
+      anchors
+        .slice(start, end)
+        .map((anchor) =>
+          "turn" in anchor ? projectAnchor(anchor, t) : anchor,
+        ),
+    [anchors, start, end, t],
+  );
   const previewAnchorId = preview?.anchorId ?? null;
-  const previewAnchor = anchors.find((anchor) => anchor.id === previewAnchorId);
+  const previewAnchor = visible.find((anchor) => anchor.id === previewAnchorId);
   const lastGeneratedAnchorId = anchors.at(-1)?.id;
 
   /** Positions the preview beside the actual tick while keeping it inside the viewport. */
@@ -143,6 +196,19 @@ export function ConversationNavigator({
     );
     if (!list || !track) return;
 
+    // A jump can target a tick outside the mounted range. Move only the rail.
+    if (
+      windowed &&
+      matchedActiveIndex >= 0 &&
+      (!activeButton || previousAnchorCountRef.current === null)
+    ) {
+      const height = track.scrollHeight / anchors.length;
+      list.scrollTop = Math.max(
+        0,
+        (matchedActiveIndex + 1) * height - list.clientHeight,
+      );
+      if (!activeButton) moveWindow(matchedActiveIndex);
+    }
     const previousCount = previousAnchorCountRef.current;
     const addedCount =
       previousCount === null ? 0 : Math.max(0, anchors.length - previousCount);
@@ -206,7 +272,14 @@ export function ConversationNavigator({
 
     previousAnchorCountRef.current = anchors.length;
     previousTrackHeightRef.current = trackHeight;
-  }, [activeAnchorId, anchors.length, lastGeneratedAnchorId]);
+  }, [
+    activeAnchorId,
+    anchors.length,
+    lastGeneratedAnchorId,
+    windowed,
+    matchedActiveIndex,
+    moveWindow,
+  ]);
 
   const showRail = anchors.length >= minAnchors;
   useLayoutEffect(() => {
@@ -286,13 +359,6 @@ export function ConversationNavigator({
 
   if (!showRail) return null;
 
-  const matchedActiveIndex = anchors.findIndex(
-    (anchor) => anchor.id === activeAnchorId,
-  );
-  const activeIndex =
-    matchedActiveIndex >= 0
-      ? matchedActiveIndex
-      : Math.max(0, anchors.length - 1);
   const isAtLastAnchor = activeIndex === anchors.length - 1;
   const isAtNavigationEnd = isAtLastAnchor && isAtTail;
 
@@ -310,169 +376,194 @@ export function ConversationNavigator({
 
   return (
     <>
-      <nav
-        aria-label={t("chat.historyNavigation")}
-        className={
-          placement === "container"
-            ? "group/history-nav pointer-events-none absolute right-0 top-1/2 z-20 flex max-h-full -translate-y-1/2 flex-col"
-            : "group/history-nav pointer-events-none fixed right-1.5 top-1/2 z-20 hidden -translate-y-1/2 sm:block"
-        }
-      >
-        <div className="pointer-events-auto relative flex min-h-0 w-7 flex-col items-center">
-          <Tooltip open={activeIndex === 0 && previousControlHovered}>
-            <TooltipTrigger
-              render={
-                <span
-                  className="mb-px inline-flex size-6 shrink-0"
-                  onMouseEnter={() => setPreviousControlHovered(true)}
-                  onMouseLeave={() => setPreviousControlHovered(false)}
-                />
-              }
-            >
-              <button
-                type="button"
-                aria-label={
-                  activeIndex === 0
-                    ? t("chat.firstMessageReached")
-                    : t("chat.previousMessage")
+      {/* Centered in the window but, without an own horizontal position, at the end of this line:
+          a panel beside the conversation must not lie under it. The line ends a little before the
+          edge unless that would push the rail over the text of a narrow conversation. */}
+      <div className="flex justify-end pr-[clamp(0px,calc((100%-800px)/2),6px)]">
+        <nav
+          aria-label={t("chat.historyNavigation")}
+          className={
+            placement === "container"
+              ? "group/history-nav pointer-events-none absolute right-0 top-1/2 z-20 flex max-h-full -translate-y-1/2 flex-col"
+              : "group/history-nav pointer-events-none fixed top-1/2 z-20 hidden -translate-y-1/2 sm:block"
+          }
+        >
+          <div className="pointer-events-auto relative flex min-h-0 w-7 flex-col items-center">
+            <Tooltip open={activeIndex === 0 && previousControlHovered}>
+              <TooltipTrigger
+                render={
+                  <span
+                    className="mb-px inline-flex size-6 shrink-0"
+                    onMouseEnter={() => setPreviousControlHovered(true)}
+                    onMouseLeave={() => setPreviousControlHovered(false)}
+                  />
                 }
-                disabled={activeIndex === 0}
-                onClick={() => navigateByAnchor(-1)}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] duration-150 group-hover/history-nav:opacity-100 group-focus-within/history-nav:opacity-100 hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:text-muted-foreground/35"
               >
-                <IconChevronUp className="size-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent
-              side="left"
-              className={NAVIGATION_OVERLAY_SURFACE_CLASS}
-            >
-              {t("chat.firstMessageReached")}
-            </TooltipContent>
-          </Tooltip>
+                <button
+                  type="button"
+                  aria-label={
+                    activeIndex === 0
+                      ? t("chat.firstMessageReached")
+                      : t("chat.previousMessage")
+                  }
+                  disabled={activeIndex === 0}
+                  onClick={() => navigateByAnchor(-1)}
+                  className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] duration-150 group-hover/history-nav:opacity-100 group-focus-within/history-nav:opacity-100 hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:text-muted-foreground/35"
+                >
+                  <IconChevronUp className="size-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent
+                side="left"
+                className={NAVIGATION_OVERLAY_SURFACE_CLASS}
+              >
+                {t("chat.firstMessageReached")}
+              </TooltipContent>
+            </Tooltip>
 
-          <div
-            ref={anchorListRef}
-            data-testid="conversation-anchor-list"
-            onMouseMove={(event) => {
-              pointerPositionRef.current = { y: event.clientY };
-            }}
-            onMouseLeave={() => {
-              pointerPositionRef.current = null;
-              setPreview(null);
-            }}
-            onScroll={syncPreviewWithPointer}
-            className="scrollbar-hide relative max-h-48 overflow-y-auto overscroll-contain py-px"
-          >
             <div
-              ref={anchorTrackRef}
-              data-testid="conversation-anchor-track"
-              className="flex flex-col items-end"
-            >
-              {anchors.map((anchor) => {
-                const active = anchor.id === activeAnchorId;
-                const previewed = anchor.id === previewAnchorId;
-                const baseWidth = ANCHOR_WIDTH[anchor.role];
-
-                return (
-                  <button
-                    key={anchor.id}
-                    type="button"
-                    aria-label={t("chat.jumpToAnchor", {
-                      label: anchor.label,
-                      message: anchor.summary,
-                    })}
-                    aria-current={active ? "location" : undefined}
-                    onMouseEnter={(event) => {
-                      pointerPositionRef.current = { y: event.clientY };
-                      showPreview(anchor.id, event.currentTarget);
-                    }}
-                    onFocus={(event) =>
-                      showPreview(anchor.id, event.currentTarget)
-                    }
-                    onBlur={() => setPreview(null)}
-                    onClick={() => onNavigate(anchor.id)}
-                    data-conversation-tick
-                    data-conversation-anchor-id={anchor.id}
-                    className="group/tick relative flex h-4 w-7 shrink-0 cursor-pointer items-center justify-end rounded-md pr-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-px origin-right rounded-full transition-[width,background-color,opacity] duration-200 ease-out motion-reduce:transition-none ${active ? "bg-foreground/85" : anchor.role === "user" ? "bg-muted-foreground/65" : "bg-muted-foreground/45 group-hover/tick:bg-foreground/70"}`}
-                      style={{
-                        width:
-                          active || previewed
-                            ? ANCHOR_WIDTH.emphasized
-                            : baseWidth,
-                        opacity:
-                          previewAnchorId === null || previewed ? 1 : 0.72,
-                      }}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <Tooltip open={isAtLastAnchor && nextControlHovered}>
-            <TooltipTrigger
-              render={
-                <span
-                  className="mt-px inline-flex size-6 shrink-0"
-                  onMouseEnter={() => setNextControlHovered(true)}
-                  onMouseLeave={() => setNextControlHovered(false)}
-                />
-              }
-            >
-              <button
-                type="button"
-                aria-label={
-                  isAtNavigationEnd
-                    ? t("chat.conversationBottomReached")
-                    : isAtLastAnchor
-                      ? t("chat.scrollToBottom")
-                      : t("chat.nextMessage")
+              ref={anchorListRef}
+              data-testid="conversation-anchor-list"
+              onMouseMove={(event) => {
+                pointerPositionRef.current = { y: event.clientY };
+              }}
+              onMouseLeave={() => {
+                pointerPositionRef.current = null;
+                setPreview(null);
+              }}
+              onScroll={(event) => {
+                const track = anchorTrackRef.current;
+                if (windowed && track?.scrollHeight) {
+                  moveWindow(
+                    Math.floor(
+                      (event.currentTarget.scrollTop * anchors.length) /
+                        track.scrollHeight,
+                    ),
+                  );
                 }
-                disabled={isAtNavigationEnd}
-                onClick={() => navigateByAnchor(1)}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] duration-150 group-hover/history-nav:opacity-100 group-focus-within/history-nav:opacity-100 hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:text-muted-foreground/35"
-              >
-                <IconChevronDown className="size-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent
-              side="left"
-              className={NAVIGATION_OVERLAY_SURFACE_CLASS}
+                syncPreviewWithPointer();
+              }}
+              className="scrollbar-hide relative max-h-48 overflow-y-auto overscroll-contain py-px"
             >
-              <span className="grid">
-                {/* Invisible copies keep the overlay's footprint stable while the
+              <div
+                ref={anchorTrackRef}
+                data-testid="conversation-anchor-track"
+                style={
+                  windowed
+                    ? {
+                        paddingTop: `calc(var(--spacing) * ${start * 4})`,
+                        paddingBottom: `calc(var(--spacing) * ${(anchors.length - end) * 4})`,
+                        overflowAnchor: "none",
+                      }
+                    : undefined
+                }
+                className="flex flex-col items-end"
+              >
+                {visible.map((anchor) => {
+                  const active = anchor.id === activeAnchorId;
+                  const previewed = anchor.id === previewAnchorId;
+                  const baseWidth = ANCHOR_WIDTH[anchor.role];
+
+                  return (
+                    <button
+                      key={anchor.id}
+                      type="button"
+                      aria-label={t("chat.jumpToAnchor", {
+                        label: anchor.label,
+                        message: anchor.summary,
+                      })}
+                      aria-current={active ? "location" : undefined}
+                      onMouseEnter={(event) => {
+                        pointerPositionRef.current = { y: event.clientY };
+                        showPreview(anchor.id, event.currentTarget);
+                      }}
+                      onFocus={(event) =>
+                        showPreview(anchor.id, event.currentTarget)
+                      }
+                      onBlur={() => setPreview(null)}
+                      onClick={() => onNavigate(anchor.id)}
+                      data-conversation-tick
+                      data-conversation-anchor-id={anchor.id}
+                      className="group/tick relative flex h-4 w-7 shrink-0 cursor-pointer items-center justify-end rounded-md pr-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`h-px origin-right rounded-full transition-[width,background-color,opacity] duration-200 ease-out motion-reduce:transition-none ${active ? "bg-foreground/85" : anchor.role === "user" ? "bg-muted-foreground/65" : "bg-muted-foreground/45 group-hover/tick:bg-foreground/70"}`}
+                        style={{
+                          width:
+                            active || previewed
+                              ? ANCHOR_WIDTH.emphasized
+                              : baseWidth,
+                          opacity:
+                            previewAnchorId === null || previewed ? 1 : 0.72,
+                        }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <Tooltip open={isAtLastAnchor && nextControlHovered}>
+              <TooltipTrigger
+                render={
+                  <span
+                    className="mt-px inline-flex size-6 shrink-0"
+                    onMouseEnter={() => setNextControlHovered(true)}
+                    onMouseLeave={() => setNextControlHovered(false)}
+                  />
+                }
+              >
+                <button
+                  type="button"
+                  aria-label={
+                    isAtNavigationEnd
+                      ? t("chat.conversationBottomReached")
+                      : isAtLastAnchor
+                        ? t("chat.scrollToBottom")
+                        : t("chat.nextMessage")
+                  }
+                  disabled={isAtNavigationEnd}
+                  onClick={() => navigateByAnchor(1)}
+                  className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] duration-150 group-hover/history-nav:opacity-100 group-focus-within/history-nav:opacity-100 hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:text-muted-foreground/35"
+                >
+                  <IconChevronDown className="size-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent
+                side="left"
+                className={NAVIGATION_OVERLAY_SURFACE_CLASS}
+              >
+                <span className="grid">
+                  {/* Invisible copies keep the overlay's footprint stable while the
                   visible label changes, so the positioner has nothing to reflow. */}
-                <span
-                  aria-hidden="true"
-                  className="invisible col-start-1 row-start-1"
-                >
-                  {t("chat.scrollToBottom")}
+                  <span
+                    aria-hidden="true"
+                    className="invisible col-start-1 row-start-1"
+                  >
+                    {t("chat.scrollToBottom")}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="invisible col-start-1 row-start-1"
+                  >
+                    {t("chat.conversationBottomReached")}
+                  </span>
+                  <span
+                    key={isAtNavigationEnd ? "reached" : "action"}
+                    data-testid="conversation-navigation-end-hint"
+                    className="col-start-1 row-start-1 animate-in fade-in-0 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none"
+                  >
+                    {isAtNavigationEnd
+                      ? t("chat.conversationBottomReached")
+                      : t("chat.scrollToBottom")}
+                  </span>
                 </span>
-                <span
-                  aria-hidden="true"
-                  className="invisible col-start-1 row-start-1"
-                >
-                  {t("chat.conversationBottomReached")}
-                </span>
-                <span
-                  key={isAtNavigationEnd ? "reached" : "action"}
-                  data-testid="conversation-navigation-end-hint"
-                  className="col-start-1 row-start-1 animate-in fade-in-0 duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none"
-                >
-                  {isAtNavigationEnd
-                    ? t("chat.conversationBottomReached")
-                    : t("chat.scrollToBottom")}
-                </span>
-              </span>
-            </TooltipContent>
-          </Tooltip>
-        </div>
-      </nav>
+              </TooltipContent>
+            </Tooltip>
+          </div>
+        </nav>
+      </div>
       {preview &&
         previewAnchor &&
         createPortal(
@@ -496,54 +587,63 @@ export function ConversationNavigator({
   );
 }
 
-/** Builds stable prompt/response pairs so line length communicates message role. */
+interface TurnAnchor {
+  id: string;
+  turn: ChatTurn;
+  number: number;
+  role: ConversationAnchor["role"];
+}
+
+/** Keep navigation order independent of which previews are mounted. */
 function conversationAnchors(
   turns: ChatTurn[],
-  t: ReturnType<typeof useTranslation>["t"],
   hideInitialUserMessage: boolean,
-): ConversationAnchor[] {
-  return turns.flatMap((turn, index) => {
+): TurnAnchor[] {
+  const anchors: TurnAnchor[] = [];
+  turns.forEach((turn, index) => {
     const number = index + 1;
-    const anchors: ConversationAnchor[] = [];
+    // A turn that Ora started has nothing the user wrote, so only its response is a stop.
     if ((!hideInitialUserMessage || index > 0) && isWrittenByUser(turn)) {
-      const userPreview = previewMessage(
-        turn.userMessage.content,
-        t("chat.untitledTurn", { index: number }),
-      );
-      const userSummary = summarizeMessage(
-        userPreview,
-        t("chat.untitledTurn", { index: number }),
-      );
+      anchors.push({ id: `${turn.id}:user`, turn, number, role: "user" });
+    }
+    if (turn.items.length || turn.status !== "streaming") {
       anchors.push({
-        id: `${turn.id}:user`,
-        label: t("chat.userAnchorLabel", { index: number }),
-        preview: userPreview,
-        summary: userSummary,
-        role: "user",
+        id: `${turn.id}:response`,
+        turn,
+        number,
+        role: "assistant",
       });
     }
-    if (turn.items.length === 0 && turn.status === "streaming") return anchors;
-    const assistantPreview = responsePreview(turn, t("chat.assistantReplied"));
-    const assistantSummary = summarizeMessage(
-      assistantPreview,
-      t("chat.assistantReplied"),
-    );
-    return [
-      ...anchors,
-      {
-        id: `${turn.id}:response`,
-        label: t("chat.responseAnchorLabel", { index: number }),
-        preview: assistantPreview,
-        summary: assistantSummary,
-        role: "assistant" as const,
-      },
-    ];
   });
+  return anchors;
+}
+
+function projectAnchor(
+  { id, turn, role, number }: TurnAnchor,
+  t: ReturnType<typeof useTranslation>["t"],
+): ConversationAnchor {
+  const user = role === "user";
+  const fallback = user
+    ? t("chat.untitledTurn", { index: number })
+    : t("chat.assistantReplied");
+  const preview = user
+    ? previewMessage(turn.userMessage.content, fallback)
+    : responsePreview(turn, fallback);
+  return {
+    id,
+    role,
+    preview,
+    label: user
+      ? t("chat.userAnchorLabel", { index: number })
+      : t("chat.responseAnchorLabel", { index: number }),
+    summary: summarizeMessage(preview, fallback),
+  };
 }
 
 /** Chooses the latest readable Agent activity for the response preview. */
 function responsePreview(turn: ChatTurn, fallback: string): string {
-  for (const item of [...turn.items].reverse()) {
+  for (let index = turn.items.length - 1; index >= 0; index--) {
+    const item = turn.items[index]!;
     switch (item.kind) {
       case "message":
       case "thought":

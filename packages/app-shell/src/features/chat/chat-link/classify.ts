@@ -1,5 +1,6 @@
 import { displayPath } from "../turn-diff-files";
 import {
+  comparablePath,
   isAbsoluteWorkspacePath,
   joinOsAbsolutePath,
   normalizeDiffPath,
@@ -13,6 +14,7 @@ import {
   parseChatHref,
   parsePathCandidate,
 } from "./parse";
+import { cachePerPathCase } from "./path-case";
 
 export type ChatLinkClassification =
   | { kind: "none" }
@@ -43,42 +45,69 @@ interface PathCollectionLookup {
   basenames: Map<string, string[]>;
 }
 
-const pathCollectionCache = new WeakMap<string[], PathCollectionLookup>();
-const combinedBasenameCache = new WeakMap<
-  SessionArtifactIndex,
-  Map<string, string[]>
->();
-
+const pathCollectionCache = cachePerPathCase<string[], PathCollectionLookup>();
 /** Last path segment after slash normalization, used for unique bare-filename hits. */
 function basename(path: string): string {
   return normalizeDiffPath(path).split("/").at(-1) ?? "";
 }
 
 /** Keep rooted and relative paths distinct even when their segments match. */
-function exactKey(path: string): string {
-  return displayPath(path)
-    .replaceAll("\\", "/")
-    .replace(/^\.\//, "")
-    .replace(/\/+$/, "")
-    .toLowerCase();
+function exactKey(path: string, matchCase: boolean): string {
+  return comparablePath(
+    displayPath(path)
+      .replaceAll("\\", "/")
+      .replace(/^\.\//, "")
+      .replace(/\/+$/, ""),
+    matchCase,
+  );
 }
 
 /** Builds exact and basename indexes once for each immutable artifact array. */
-function pathCollectionLookup(entries: string[]): PathCollectionLookup {
-  const cached = pathCollectionCache.get(entries);
+export function* preparePathLookup(entries: string[], matchCase = false) {
+  const cache = pathCollectionCache(matchCase);
+  const cached = cache.get(entries);
   if (cached !== undefined) return cached;
   const exact = new Map<string, string>();
   const basenames = new Map<string, string[]>();
+  let count = 0;
   for (const entry of entries) {
-    exact.set(exactKey(entry), entry);
-    const name = basename(entry).toLowerCase();
+    if (++count % 256 === 0) yield;
+    exact.set(exactKey(entry, matchCase), entry);
+    const name = comparablePath(basename(entry), matchCase);
     const hits = basenames.get(name) ?? [];
     hits.push(entry);
     basenames.set(name, hits);
   }
   const lookup = { exact, basenames };
-  pathCollectionCache.set(entries, lookup);
+  cache.set(entries, lookup);
   return lookup;
+}
+
+/** Small or synchronous callers finish immediately. Bulk loads prefill this cache in slices. */
+function pathCollectionLookup(
+  entries: string[],
+  matchCase: boolean,
+): PathCollectionLookup {
+  const cached = pathCollectionCache(matchCase).get(entries);
+  if (cached) return cached;
+  const builder = preparePathLookup(entries, matchCase);
+  for (;;) {
+    const result = builder.next();
+    if (result.done) return result.value;
+  }
+}
+
+/** Reuse the same normalized file names for Markdown and bare-name disambiguation. */
+export function hasFileBasename(
+  index: SessionArtifactIndex,
+  name: string,
+  matchCase = false,
+): boolean {
+  const target = comparablePath(name, matchCase);
+  return (
+    pathCollectionLookup(index.edited, matchCase).basenames.has(target) ||
+    pathCollectionLookup(index.referenced, matchCase).basenames.has(target)
+  );
 }
 
 /** Match either spelling of the same checkout file before trying suffixes. */
@@ -88,13 +117,13 @@ function exactHit(
   cwd?: string | null,
   matchCase = false,
 ): string | undefined {
-  const { exact } = pathCollectionLookup(entries);
-  const direct = exact.get(exactKey(path));
+  const { exact } = pathCollectionLookup(entries, matchCase);
+  const direct = exact.get(exactKey(path, matchCase));
   if (direct !== undefined || !cwd) return direct;
   const alternate = isAbsoluteWorkspacePath(path)
     ? toNavigationPath(path, cwd, matchCase)
     : joinOsAbsolutePath(path, cwd);
-  return alternate ? exact.get(exactKey(alternate)) : undefined;
+  return alternate ? exact.get(exactKey(alternate, matchCase)) : undefined;
 }
 
 /**
@@ -112,13 +141,19 @@ export function matchIndexPath(
     "",
   );
   if (!normalized.includes("/")) {
-    const target = normalized.toLowerCase();
-    const hits = pathCollectionLookup(entries).basenames.get(target) ?? [];
+    const target = comparablePath(normalized, matchCase);
+    const hits =
+      pathCollectionLookup(entries, matchCase).basenames.get(target) ?? [];
     if (hits.length <= 1) return hits[0] ?? null;
     // One listing reaches the index twice: qualified with its listing root from
     // the visible output, and bare from `rawOutput`. Both name the same entry,
     // so the workspace-root form wins instead of the pair cancelling out.
-    return uniqueShallowestHit(hits);
+    // /repo and repo have equal depth but distinct checkout targets.
+    return (
+      uniqueShallowestHit(hits, matchCase) ??
+      exactHit(candidate, entries, null, matchCase) ??
+      null
+    );
   }
 
   const exact = exactHit(candidate, entries, cwd, matchCase);
@@ -133,9 +168,11 @@ export function matchIndexPath(
     if (cwd && isAbsoluteWorkspacePath(entry)) {
       const relative = toNavigationPath(entry, cwd, matchCase);
       if (relative !== null)
-        return relative.toLowerCase().endsWith("/" + normalized.toLowerCase());
+        return comparablePath(relative, matchCase).endsWith(
+          "/" + comparablePath(normalized, matchCase),
+        );
     }
-    return pathsMatchForWorkspace(entry, normalized);
+    return pathsMatchForWorkspace(entry, normalized, matchCase);
   });
   return suffixHits.length === 1 ? suffixHits[0]! : null;
 }
@@ -150,42 +187,47 @@ function uniqueBasenameHit(
   cwd?: string | null,
   matchCase = false,
 ): string | null {
-  const target = normalizeDiffPath(displayPath(candidate)).toLowerCase();
+  const target = comparablePath(
+    normalizeDiffPath(displayPath(candidate)),
+    matchCase,
+  );
   if (target.includes("/") || target === "") return null;
-  let combined = combinedBasenameCache.get(index);
-  if (combined === undefined) {
-    combined = new Map<string, string[]>();
-    for (const entry of [...index.edited, ...index.referenced]) {
-      const name = basename(entry).toLowerCase();
-      const hits = combined.get(name) ?? [];
-      hits.push(entry);
-      combined.set(name, hits);
-    }
-    combinedBasenameCache.set(index, combined);
-  }
-  const hits = combined.get(target) ?? [];
+  const hits = [
+    ...(pathCollectionLookup(index.edited, matchCase).basenames.get(target) ??
+      []),
+    ...(pathCollectionLookup(index.referenced, matchCase).basenames.get(
+      target,
+    ) ?? []),
+  ];
   if (hits.length <= 1) return hits[0] ?? null;
 
   const relativeRoots = hits.filter((hit) => {
     const relative = toNavigationPath(hit, cwd, matchCase);
-    return relative !== null && relative.toLowerCase() === target;
+    return relative !== null && comparablePath(relative, matchCase) === target;
   });
   if (relativeRoots.length === 1) return relativeRoots[0]!;
-  return uniqueShallowestHit(hits);
+  return uniqueShallowestHit(hits, matchCase);
 }
 
 /**
  * When several files share a basename, prefer the unique ancestor whose parent
  * directory prefixes every other hit (workspace-root README.md over nested copies).
  */
-function uniqueShallowestHit(hits: string[]): string | null {
+function uniqueShallowestHit(
+  hits: string[],
+  matchCase: boolean,
+): string | null {
   const roots = hits.filter((hit) => {
-    const normalizedHit = normalizeDiffPath(displayPath(hit)).toLowerCase();
+    const normalizedHit = comparablePath(
+      normalizeDiffPath(displayPath(hit)),
+      matchCase,
+    );
     const dir = parentDir(normalizedHit);
     return hits.every((other) => {
-      const normalizedOther = normalizeDiffPath(
-        displayPath(other),
-      ).toLowerCase();
+      const normalizedOther = comparablePath(
+        normalizeDiffPath(displayPath(other)),
+        matchCase,
+      );
       if (normalizedOther === normalizedHit) return true;
       if (dir === "") return true;
       return normalizedOther.startsWith(`${dir}/`);
@@ -252,12 +294,14 @@ export function classifyChatCandidate(
   }
 
   const parsed = href.kind === "file" ? href : parsePathCandidate(input.raw);
+  const isIndexed = (entries: string[] | undefined) =>
+    matchIndexPath(parsed.path, entries ?? [], null, input.onServer) !== null;
   if (
     !isPathLikeToken(input.raw) &&
-    matchIndexPath(parsed.path, input.index.directories ?? []) === null &&
-    matchIndexPath(parsed.path, input.index.unknown ?? []) === null &&
-    matchIndexPath(parsed.path, input.index.edited) === null &&
-    matchIndexPath(parsed.path, input.index.referenced) === null
+    !isIndexed(input.index.directories) &&
+    !isIndexed(input.index.unknown) &&
+    !isIndexed(input.index.edited) &&
+    !isIndexed(input.index.referenced)
   ) {
     return { kind: "none" };
   }
@@ -294,7 +338,7 @@ function classifyFileCandidate(
   // report may share its entire relative name with an edited workspace file.
   if (
     isAbsoluteWorkspacePath(path) &&
-    (!input.cwd || stripTaskCwdPrefix(path, input.cwd) === null)
+    (!input.cwd || stripTaskCwdPrefix(path, input.cwd, input.onServer) === null)
   ) {
     if (
       input.cwd &&
@@ -322,8 +366,10 @@ function classifyFileCandidate(
       matchIndexPath(path, input.index.referenced, input.cwd, input.onServer))
     : uniqueBasenameHit(path, input.index, input.cwd, input.onServer);
   if (fileHit !== null) {
-    const fileKey = exactKey(fileHit);
-    const kind = pathCollectionLookup(input.index.edited).exact.has(fileKey)
+    const matchCase = input.onServer ?? false;
+    const kind = pathCollectionLookup(input.index.edited, matchCase).exact.has(
+      exactKey(fileHit, matchCase),
+    )
       ? "diff"
       : "files";
     return navigationClassification(
@@ -374,10 +420,7 @@ function classifyFileCandidate(
     // No tool evidence: require a concrete path, not a command, API symbol or version.
     const explicitRelative = /^\.[\\/]/.test(input.raw.trimStart());
     const qualified = normalized.includes("/") || explicitRelative;
-    if (
-      !qualified &&
-      combinedBasenameCache.get(input.index)?.has(normalized.toLowerCase())
-    )
+    if (!qualified && hasFileBasename(input.index, normalized, input.onServer))
       return { kind: "none" };
     if (
       (explicitRelative &&

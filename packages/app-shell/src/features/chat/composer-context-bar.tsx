@@ -1,3 +1,14 @@
+import { Dialog, DialogContent, DialogTitle, toast } from "@ora/ui";
+import { IconX } from "@tabler/icons-react";
+import {
+  useDraftSessionsStore,
+  type DraftScope,
+} from "../../state/stores/draft-sessions-store";
+import { useComposerInputStore } from "../../state/stores/composer-input-store";
+import {
+  useManagedChats,
+  useManagedPermissions,
+} from "../../state/hooks/use-managed-chats";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -47,6 +58,8 @@ import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selecti
  * chooses the machine; until then the environment tab picks a value with no execution behind it.
  */
 export function ComposerContextBar() {
+  const selection = useWorkspaceSelectionStore((s) => s.selection);
+  if (selection.sessionId || selection.draftId) return <FixedOrDraftTarget />;
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1">
       <ProjectTab />
@@ -378,5 +391,151 @@ function BranchTab() {
         </Command>
       </PopoverContent>
     </Popover>
+  );
+}
+
+function changeTarget(draftId: string, scope: DraftScope): boolean {
+  const store = useDraftSessionsStore.getState();
+  const draft = store.drafts.find((d) => d.id === draftId);
+  const selection = useWorkspaceSelectionStore.getState();
+  if (
+    !draft ||
+    draft.sendInFlight ||
+    draft.pendingSessionId ||
+    selection.selection.draftId !== draftId
+  )
+    return false;
+  const key = "draft:" + draftId;
+  const parked = useComposerInputStore.getState().byKey[key];
+  if (
+    draft.images.length ||
+    draft.retainedAttachments ||
+    parked?.documents?.length ||
+    parked?.documentsExpired ||
+    JSON.stringify(parked?.doc ?? {}).includes('"type":"composer')
+  )
+    return false;
+  useManagedPermissions.getState().set(key, false);
+  store.retarget(draftId, scope);
+  selection.selectDraft(draftId, scope.taskId, scope.projectId);
+  return true;
+}
+
+function FixedOrDraftTarget() {
+  const { t } = useTranslation();
+  const selection = useWorkspaceSelectionStore((s) => s.selection);
+  const { data: projects } = useProjects();
+  const { data: tasks } = useTasks();
+  const [choosing, setChoosing] = useState(false);
+  const name = selection.taskId
+    ? tasks?.find(
+        (task) =>
+          task.id === selection.taskId &&
+          task.projectId === selection.projectId,
+      )?.title
+    : projects?.find((project) => project.id === selection.projectId)?.name;
+  const label = name ?? t("chat.managed.targetMissing");
+  const draftId = selection.draftId;
+  if (!draftId)
+    return (
+      <span className="truncate text-xs text-muted-foreground">{label}</span>
+    );
+  return (
+    <div className="flex min-w-0 items-center">
+      <Button
+        type="button"
+        variant="ghost"
+        className={CONTEXT_TAB_CLASS}
+        onClick={() => setChoosing(true)}
+      >
+        <IconFolder className="size-3" />
+        <span className="truncate">{label}</span>
+        <IconChevronDown className="size-3" />
+      </Button>
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        aria-label={t("chat.managed.removeTarget")}
+        onClick={() => {
+          if (!changeTarget(draftId, { projectId: null, taskId: null }))
+            toast.error(t("chat.managed.checkTarget"));
+        }}
+      >
+        <IconX className="size-3" />
+      </Button>
+      {choosing && (
+        <DraftTargetDialog
+          draftId={draftId}
+          onClose={() => setChoosing(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+export function DraftTargetDialog({
+  draftId,
+  onClose,
+}: {
+  draftId: string;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const { data: projects = [] } = useProjects();
+  const { data: tasks = [] } = useTasks();
+  const { data } = useManagedChats();
+  const locked = data?.chats.some((c) => c.intentId === draftId);
+  const choose = (scope: DraftScope) => {
+    if (locked || !changeTarget(draftId, scope)) {
+      toast.error(t("chat.managed.checkTarget"));
+      return;
+    }
+    onClose();
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(value) => {
+        if (!value) onClose();
+      }}
+    >
+      <DialogContent className="sm:max-w-md">
+        <DialogTitle>{t("chat.managed.chooseTarget")}</DialogTitle>
+        <Command>
+          <CommandInput placeholder={t("chat.contextBar.searchProjects")} />
+          <CommandList>
+            <CommandEmpty>{t("chat.contextBar.noProjectsFound")}</CommandEmpty>
+            {projects.map((project) => (
+              <CommandGroup key={project.id} heading={project.name}>
+                <CommandItem
+                  value={project.name + " " + project.id}
+                  onSelect={() =>
+                    choose({ projectId: project.id, taskId: null })
+                  }
+                >
+                  <IconFolder />
+                  {project.name}
+                </CommandItem>
+                {tasks
+                  .filter((task) => task.projectId === project.id)
+                  .map((task) => (
+                    <CommandItem
+                      key={task.id}
+                      value={project.name + " " + task.title + " " + task.id}
+                      onSelect={() =>
+                        choose({ projectId: project.id, taskId: task.id })
+                      }
+                    >
+                      <IconGitBranch />
+                      {task.title}
+                    </CommandItem>
+                  ))}
+              </CommandGroup>
+            ))}
+          </CommandList>
+        </Command>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -41,10 +41,11 @@ impl Operations {
             directory: request.directory.clone(),
             mode: request.mode,
         };
-        let specification = self.specify(&request.operation, subject, request)?;
+        let mut specification = self.specify(&request.operation, subject, request)?;
         // Asked for before the turn, because login scripts may take long.
         let environment = self.environment();
-        let record = match self.register(&specification)? {
+        fault::point("command-specified");
+        let record = match self.register(&mut specification)? {
             Registration::New(record) => record,
             Registration::Known(report) => return Ok(*report),
         };
@@ -70,7 +71,7 @@ impl Operations {
     ) -> Result<(), RemoteError> {
         let _turn = self.connection.turn()?;
         let failed = |error: io::Error| io_failure(record.directory.display(), &error);
-        if record.is_stop_requested() {
+        if record.is_stop_requested().map_err(failed)? {
             return Err(RemoteError::new(
                 ErrorCode::Stopped,
                 "stopped before the command was started",
@@ -154,17 +155,20 @@ impl Operations {
         request: &StopCommand,
         deadline: Instant,
     ) -> Result<StopReply, RemoteError> {
-        if let Described::Known(report) = self.examine(record)? {
-            expect_command(*report)?;
-        }
+        let is_readable = match self.examine(record)? {
+            Described::Known(report) => expect_command(*report).map(|_| true)?,
+            Described::Unreadable(_) => false,
+        };
         {
             // In a turn, so that the command is either seen as stopped before it starts or
             // already has a supervisor that can be told.
             let _turn = self.connection.turn()?;
-            if !record.is_over() {
-                record
-                    .request_stop()
-                    .map_err(|error| io_failure(record.directory.display(), &error))?;
+            if !record.is_over()
+                && let Err(error) = record.request_stop()
+                // Such a record may not take the note either. The processes can be told anyway.
+                && is_readable
+            {
+                return Err(io_failure(record.directory.display(), &error));
             }
         }
         loop {
@@ -199,7 +203,7 @@ impl Operations {
         if record.is_over() {
             return Ok(());
         }
-        if record.is_supervised().unwrap_or(true) {
+        if record.has_supervisor().map_err(failed)? {
             return match record.living_supervisor().map_err(failed)? {
                 Some(supervisor) => signal(supervisor, Signal::USR1).map_err(failed),
                 None => Ok(()),

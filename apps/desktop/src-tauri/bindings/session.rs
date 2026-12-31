@@ -4,6 +4,36 @@ use super::{Binding, Permission};
 
 pub(super) const BINDINGS: &[Binding] = &[
     Binding::Unary {
+        operation: "acknowledgeManaged",
+        handler: "commands::session::acknowledge_managed",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "setManagedAutoAllow",
+        handler: "commands::session::set_managed_auto_allow",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "discoverManaged",
+        handler: "commands::session::discover_managed",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "recoverManaged",
+        handler: "commands::session::recover_managed",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "listManaged",
+        handler: "commands::session::list_managed",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "startManaged",
+        handler: "commands::session::start_managed",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "getSessionBindings",
         handler: "commands::session::get_session_bindings",
         permission: Permission::MainWebview,
@@ -11,6 +41,11 @@ pub(super) const BINDINGS: &[Binding] = &[
     Binding::Unary {
         operation: "startSession",
         handler: "commands::session::start_session",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "steerSession",
+        handler: "commands::session::steer_session",
         permission: Permission::MainWebview,
     },
     Binding::Unary {

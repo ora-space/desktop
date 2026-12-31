@@ -1,6 +1,16 @@
 // Pure translation data: safe to compose without importing feature implementation.
 export const chatTranslations = {
   "zh-CN": {
+    "chat.managed.auto": "本次会话自动允许",
+    "chat.managed.allowOnce": "仅允许这次",
+    "chat.managed.deny": "拒绝",
+    "chat.managed.noOnce": "Agent 未提供一次性许可，只能拒绝。",
+    "chat.managed.details": "完整操作范围",
+    "chat.managed.owner": "{{title}} · 版本 {{id}}",
+    "chat.managed.removeTarget": "移除项目",
+    "chat.managed.chooseTarget": "选择项目或工作树",
+    "chat.managed.checkTarget": "切换前请移除文件、附件和 Skill 引用。",
+    "chat.managed.targetMissing": "原目标未加载，不能发送。",
     "chat.sessionInformation": "会话信息 / 诊断",
     "chat.sessionInformationDescription":
       "查看 Ora 会话 ID、插件绑定时间线与运行诊断信息。",
@@ -192,7 +202,7 @@ export const chatTranslations = {
     "errors.permission_option_invalid": "所选权限选项无效。",
     "errors.prompt_empty": "消息不能为空。",
     "errors.prompt_too_large": "消息内容过大。",
-    "chat.new": "新建对话",
+    "chat.new": "新聊天",
     "chat.newThread": "新建对话",
     "chat.heading": "今天想构建什么？",
     "chat.subheading": "描述一个任务，Ora 会读取代码、修改文件并运行命令。",
@@ -310,6 +320,35 @@ export const chatTranslations = {
     "chat.mcpHealth.checkingServer": "正在检测 {{name}}",
     "chat.mcpHealth.recheckFailed": "无法重新检测 MCP",
     "chat.send": "发送消息",
+    "chat.queueStorage": "本地保存失败，队列已暂停。",
+    "chat.queueChanged": "请检查原工作区和 Agent，目标恢复后可继续。",
+    "chat.queueUnknown":
+      "队首结果待核对。请先检查历史，再移除该条或编辑并保存以允许重发。",
+    "chat.queueSending": "投递中",
+    "chat.queueWaiting": "会话建立后可排队",
+    "chat.queueTarget": "工作区、Agent 或模型已更改",
+    "chat.queueConfirm": "确认新目标并继续",
+    "chat.queue": "排队",
+    "chat.steer": "引导",
+    "chat.steer.pending": "正在提交给当前轮…",
+    "chat.steer.injected": "引导 · 已提交给当前轮",
+    "chat.steer.not_sent": "引导未发送",
+    "chat.steer.unknown":
+      "引导结果未知，队列已暂停。请核对回复，避免重复发送。",
+    "chat.steer.record_failed": "引导已提交，但历史记录保存失败。队列已暂停。",
+    "chat.steer.transfer_unverified": "请核对队列和历史，转入结果未完整保存。",
+    "chat.steer.dismiss": "已核对，移除原文",
+    "chat.queued": "排队中",
+    "chat.queueManual": "当前 Agent 版本尚未验证自动接续。点击继续可发送一条。",
+    "chat.queuePaused": "排队已暂停",
+    "chat.queueResume": "继续",
+    "chat.queuePause": "暂停",
+    "chat.queueEdit": "编辑",
+    "chat.queueRemove": "移除",
+    "chat.queueSave": "保存",
+    "chat.queueCancel": "取消",
+    "chat.queueInvalid":
+      "未加入队列。请检查当前会话，仅支持不含角色引用的纯文本，每条最多 32000 字符，最多 20 条。",
     "chat.starting": "正在启动…",
     "chat.unsupportedCommand":
       "当前 Agent 插件不支持命令 {{command}}。继续发送可能会导致未知行为，但你仍可以发送。",
@@ -672,6 +711,19 @@ export const chatTranslations = {
     "chat.selectedFileLines": "选中的文件行：",
   },
   "en-US": {
+    "chat.managed.auto": "Auto-allow for this version",
+    "chat.managed.allowOnce": "Allow once",
+    "chat.managed.deny": "Deny",
+    "chat.managed.noOnce":
+      "The agent offers no one-time permission. You can only deny.",
+    "chat.managed.details": "Full operation details",
+    "chat.managed.owner": "{{title}} · Version {{id}}",
+    "chat.managed.removeTarget": "Remove project",
+    "chat.managed.chooseTarget": "Choose a project or worktree",
+    "chat.managed.checkTarget":
+      "Remove file references, attachments and skills before switching.",
+    "chat.managed.targetMissing":
+      "The original target has not loaded. Sending is disabled.",
     "chat.bindingTimeUnknown": "History recording time unknown",
     "chat.bindingChildrenUnavailable":
       "Open this conversation and scroll to a turn with subagent details first.",
@@ -1020,6 +1072,39 @@ export const chatTranslations = {
     "chat.mcpHealth.checkingServer": "Checking {{name}}",
     "chat.mcpHealth.recheckFailed": "Could not recheck MCP health",
     "chat.send": "Send message",
+    "chat.queueStorage": "Local save failed. The queue is paused.",
+    "chat.queueChanged":
+      "Check the original workspace and agent before resuming.",
+    "chat.queueUnknown":
+      "Check the first message in history. Remove it, or edit and save it to allow resending.",
+    "chat.queueSending": "Sending",
+    "chat.queueWaiting": "You can queue messages once the session starts.",
+    "chat.queueTarget": "Workspace, agent or model changed",
+    "chat.queueConfirm": "Confirm target and resume",
+    "chat.queue": "Queue",
+    "chat.steer": "Steer",
+    "chat.steer.pending": "Submitting guidance…",
+    "chat.steer.injected": "Guidance submitted to this turn",
+    "chat.steer.not_sent": "Guidance was not sent",
+    "chat.steer.unknown":
+      "Delivery unknown. Queue paused. Check the reply before sending again.",
+    "chat.steer.record_failed":
+      "Guidance submitted but history could not be saved. Queue paused.",
+    "chat.steer.transfer_unverified":
+      "Check the queue and history. The transfer receipt could not be saved.",
+    "chat.steer.dismiss": "Reviewed, remove text",
+    "chat.queued": "Queued",
+    "chat.queueManual":
+      "Automatic continuation is unverified for this agent version. Resume to send one message.",
+    "chat.queuePaused": "Queue paused",
+    "chat.queueResume": "Resume",
+    "chat.queuePause": "Pause",
+    "chat.queueEdit": "Edit",
+    "chat.queueRemove": "Remove",
+    "chat.queueSave": "Save",
+    "chat.queueCancel": "Cancel",
+    "chat.queueInvalid":
+      "Cannot queue this message. Check the session and use plain text without role mentions (32,000 characters, 20 messages maximum).",
     "chat.starting": "Starting…",
     "chat.unsupportedCommand":
       "The current Agent plugin does not support the command {{command}}. Sending it may lead to unexpected behavior, but you can still send it.",

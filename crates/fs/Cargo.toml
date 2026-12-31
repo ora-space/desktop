@@ -11,6 +11,7 @@ workspace = true
 test-support = []
 
 [dependencies]
+encoding_rs = { workspace = true }
 notify = { workspace = true }
 ora-process = { workspace = true }
 ora-utils = { workspace = true }

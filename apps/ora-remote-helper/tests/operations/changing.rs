@@ -5,7 +5,7 @@ use ora_remote_operations::{EditRequest, NotExecuted, Operation, Outcome, Owner,
 use ora_remote_protocol::{ErrorCode, FileSlice, ReadFile, ReadFrom, RemoteError};
 use pretty_assertions::assert_eq;
 
-use crate::harness::{TestResult, World, connection, owner, session};
+use crate::harness::{TestResult, World, appears, connection, owner, session};
 
 const THREE_LINES: &str = "one\ntwo\nthree\n";
 
@@ -187,6 +187,78 @@ async fn starts_over_with_a_new_context() -> TestResult {
     }
     read_all(&world, &session(), "a.txt").await?;
     succeeds(&world, world.operations.write(&owner(), overwrite).await).await
+}
+
+/// A change asked for by the previous context is still being prepared when the new one reads the
+/// file. That does not make up for what the previous one never read.
+#[tokio::test(flavor = "multi_thread")]
+async fn does_not_lend_what_was_read_to_an_earlier_context() -> TestResult {
+    for is_edit in [true, false] {
+        let mut world = World::new()?;
+        let looked_up = world.log_in_pausing("paths-looked-up").await?;
+        let path = world.project()?.join("a.txt");
+        std::fs::write(&path, THREE_LINES)?;
+        let edit = replace(&world, "a.txt", "one", "1")?;
+        let overwrite = world.new_file("a.txt", "new\n")?;
+        let operations = world.operations.clone();
+        let asked = tokio::spawn(async move {
+            if is_edit {
+                operations.edit(&owner(), edit).await
+            } else {
+                operations.write(&owner(), overwrite).await
+            }
+        });
+        appears(&looked_up).await?;
+        world.operations.forget_context(&session()).await?;
+        read_all(&world, &session(), "a.txt").await?;
+        std::fs::remove_file(&looked_up)?;
+        let refusal = asked.await?;
+        assert!(
+            match &refusal {
+                Err(Refusal::NotRead { .. }) => is_edit,
+                Err(Refusal::NotReadCompletely { .. }) => !is_edit,
+                _ => false,
+            },
+            "{refusal:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path)?, THREE_LINES);
+    }
+    Ok(())
+}
+
+/// The link leads to the file that was read when Ora looks, and to an equal one right after.
+#[tokio::test(flavor = "multi_thread")]
+async fn does_not_change_an_equal_file_that_was_not_read() -> TestResult {
+    for is_edit in [true, false] {
+        let mut world = World::new()?;
+        let looked_up = world.log_in_pausing("paths-looked-up").await?;
+        let project = world.project()?;
+        let link = project.join("link");
+        for name in ["read", "other"] {
+            std::fs::write(project.join(name), THREE_LINES)?;
+        }
+        std::os::unix::fs::symlink("read", &link)?;
+        read_all(&world, &session(), "link").await?;
+        let edit = replace(&world, "link", "one", "1")?;
+        let overwrite = world.new_file("link", "new\n")?;
+        let operations = world.operations.clone();
+        let asked = tokio::spawn(async move {
+            if is_edit {
+                operations.edit(&owner(), edit).await
+            } else {
+                operations.write(&owner(), overwrite).await
+            }
+        });
+        appears(&looked_up).await?;
+        std::fs::remove_file(&link)?;
+        std::os::unix::fs::symlink("other", &link)?;
+        std::fs::remove_file(&looked_up)?;
+        finds_a_change(&world, asked.await?).await?;
+        for name in ["read", "other"] {
+            assert_eq!(std::fs::read_to_string(project.join(name))?, THREE_LINES);
+        }
+    }
+    Ok(())
 }
 
 /// A change whose result only a later login finds is followed like any other.

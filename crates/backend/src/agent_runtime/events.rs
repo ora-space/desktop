@@ -144,6 +144,27 @@ pub(crate) fn turn_attention_kind(record: &HistoryRecord) -> Option<AttentionKin
 impl<U: UnpublishedWorkflowSessions, O: SessionOwners> RuntimeEvents
     for DesktopRuntimeEvents<U, O>
 {
+    fn managed_permission(
+        &self,
+        session_id: &SessionId,
+        id: &str,
+        pending: Option<&ora_contracts::SessionPermissionRequest>,
+    ) {
+        if self
+            .app_events
+            .update_permission(session_id.to_string(), id, pending)
+        {
+            self.app_events
+                .try_publish(AppEvent::AttentionRequired(AttentionFact {
+                    key: format!("managed-permission:{id}"),
+                    target: AttentionTarget::Session {
+                        session_id: session_id.to_string(),
+                    },
+                    kind: AttentionKind::ManagedPermission,
+                }));
+        }
+    }
+
     fn session_title_updated(&self, session_id: &SessionId) {
         self.app_events.try_publish(AppEvent::SessionTitleUpdated {
             session_id: session_id.to_string(),

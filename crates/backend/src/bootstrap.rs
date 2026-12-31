@@ -11,7 +11,7 @@ use crate::remote_connection::{RemoteConnectionSetup, RemoteConnections};
 use crate::remote_project::RemoteProjects;
 use crate::scheduled_task::{ScheduledTaskApi, ScheduledTaskSetup};
 use crate::server_skills::ServerSkills;
-use crate::session::Sessions;
+use crate::session::{Sessions, SessionsSetup};
 use crate::settings::Settings;
 use crate::skill::SkillApi;
 use crate::skill_reconciliation::{
@@ -269,7 +269,7 @@ impl Backend {
                 admission: admission.clone(),
                 plugin_host: plugin.clone(),
                 pool: pool.clone(),
-                home_directory: paths.home_directory,
+                home_directory: paths.home_directory.clone(),
                 skills_root: skills_root.clone(),
                 skill_revision: skill_revision.clone(),
                 relative_path_base: relative_path_base.clone(),
@@ -382,15 +382,21 @@ impl Backend {
             run_admissions,
         }));
 
-        let session = Arc::new(Sessions::new(
-            pool.clone(),
-            skills_root.clone(),
-            sessions_root.clone(),
-            agent_runtime.clone(),
-            remote_agents.clone(),
-            workflow_run.session_turns(),
-            app_events.publisher(),
-        ));
+        let managed = crate::managed_chat::ManagedDirectories {
+            root: paths.home_directory.join("chats"),
+            admission: admission.clone(),
+            base: relative_path_base.clone(),
+        };
+        let session = Arc::new(Sessions::new(SessionsSetup {
+            pool: pool.clone(),
+            skills_root: skills_root.clone(),
+            sessions_root: sessions_root.clone(),
+            agent_runtime: agent_runtime.clone(),
+            remote_agents: remote_agents.clone(),
+            workflow_turns: workflow_run.session_turns(),
+            managed,
+            app_events: app_events.publisher(),
+        }));
 
         // Native-session ownership reads the same session rows and binding histories the
         // session domain owns; the handle stays read-only over both.
@@ -432,6 +438,7 @@ impl Backend {
             )),
             task,
             workspace: WorkspaceApi::new(
+                paths.home_directory.join("chats"),
                 pool.clone(),
                 git_cleanup,
                 relative_path_base,

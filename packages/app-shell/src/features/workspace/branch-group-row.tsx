@@ -11,9 +11,10 @@ interface Props {
   sessions: readonly Session[];
   selected: string | null;
   taskId: string | null;
-  projectId: string;
+  projectId: string | null;
   depth: 1 | 2;
   searchNeedle: string;
+  rootIds?: ReadonlySet<string>;
 }
 
 export function SessionBranchTree({
@@ -23,6 +24,7 @@ export function SessionBranchTree({
   projectId,
   depth,
   searchNeedle,
+  rootIds,
 }: Props) {
   const { t } = useTranslation();
   const { rows, roots, childrenByParentId } = groupSessionsForSidebar(
@@ -33,12 +35,16 @@ export function SessionBranchTree({
   const toggle = useUiStore((s) => s.toggleBranch);
   // Search never mutates manual expansion.
   const forced = new Set<string>();
-  if (searchNeedle) {
+  if (searchNeedle || (projectId === null && selected)) {
     const parents = new Map<string, string>();
     for (const [id, children] of childrenByParentId)
       for (const child of children) parents.set(entryId(child), id);
     for (const session of rows) {
-      if (!sidebarSessionTitle(session, t).toLowerCase().includes(searchNeedle))
+      if (
+        session.id !== selected &&
+        (!searchNeedle ||
+          !sidebarSessionTitle(session, t).toLowerCase().includes(searchNeedle))
+      )
         continue;
       let parent = parents.get(entryId(session));
       while (parent && !forced.has(parent)) {
@@ -81,5 +87,7 @@ export function SessionBranchTree({
       </Fragment>
     );
   }
-  return roots.map((root) => row(root, 0));
+  return roots
+    .filter((root) => !rootIds || rootIds.has(entryId(root)))
+    .map((root) => row(root, 0));
 }

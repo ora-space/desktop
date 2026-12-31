@@ -324,6 +324,8 @@ fn parent_with_two_turns(fixture: &ReviewDrainFixture, session_id: &str) -> Sess
 
 fn prompt_request(session_id: &str, text: &str) -> PromptSessionRequest {
     PromptSessionRequest {
+        queued: false,
+        managed_intent_id: None,
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(text))],
         message_id: None,

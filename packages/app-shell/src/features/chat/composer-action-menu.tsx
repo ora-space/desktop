@@ -8,6 +8,7 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import {
   IconDeviceLaptop,
   IconInfoCircle,
+  IconFolder,
   IconLoader2,
   IconPhoto,
   IconPaperclip,
@@ -297,6 +298,9 @@ export function ComposerActionMenu({
           </p>
         )}
       </div>
+      {actions
+        .filter((a) => a.id === "action:choose-target")
+        .map((a) => renderOption(a))}
       {picker && pickerMatched && (
         <div className={actions.length > 1 ? "mt-1 shrink-0" : "shrink-0"}>
           {renderOption(picker)}
@@ -598,6 +602,8 @@ function actionIcon(
     case "plugins":
       return <IconPlug className={commonClassName} aria-hidden="true" />;
     case "actions":
+      if (action.id === "action:choose-target")
+        return <IconFolder className={commonClassName} aria-hidden="true" />;
       if (action.documents)
         return <IconPaperclip className={commonClassName} aria-hidden="true" />;
       return <IconPhoto className={commonClassName} aria-hidden="true" />;

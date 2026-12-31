@@ -223,6 +223,22 @@ impl SqliteRemoteConnectionRepository {
         })
     }
 
+    /// Whether the entry of the connection, if there still is one, is out of use: the state of a
+    /// row listed by [`Self::leftover_credentials`]. Nothing can use the entry of a row that is
+    /// gone either.
+    pub fn is_credential_unused(&self, id: &RemoteConnectionId) -> Result<bool, DatabaseError> {
+        self.pool.with_connection(|connection| {
+            let is_unused = connection
+                .query_row(
+                    "SELECT credential_state = 'disabled' FROM remote_connections WHERE id = ?1",
+                    params![id.as_ref()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(is_unused.unwrap_or(true))
+        })
+    }
+
     /// Records that an entry which was no longer used is gone. An entry saved anew meanwhile stays
     /// in use.
     pub fn credential_removed(&self, id: &RemoteConnectionId) -> Result<(), DatabaseError> {
