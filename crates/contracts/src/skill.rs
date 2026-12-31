@@ -168,9 +168,9 @@ pub struct DigestLocalSkillsResponse {
 #[ts(export_to = "skill.ts")]
 pub struct ListServerSkillExclusionsRequest {}
 
-/// Returns the reason by Skill id.
+/// Returns the reason by Skill id. A Skill that can be used has no entry.
 ///
-/// A Skill whose files cannot be read has no entry, since nothing is known about it.
+/// A Skill whose files cannot be read now has one too, with `Unreadable` as its reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "skill.ts")]
