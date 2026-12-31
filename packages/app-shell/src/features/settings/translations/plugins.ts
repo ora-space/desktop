@@ -303,6 +303,8 @@ export const pluginTranslations = {
     "settings.plugins.saveFailed":
       "无法保存插件日志，请选择其他位置或检查写入权限和剩余空间。",
     "settings.plugins.logDownloaded": "插件日志已下载。",
+    "settings.plugins.fileDialogOpen":
+      "已有文件选择框打开，请先完成或取消选择。",
     "settings.plugins.logDownloadFailed": "插件日志下载失败，请稍后重试。",
     "settings.plugins.uninstall": "卸载",
     "settings.plugins.uninstallTitle": "卸载“{{name}}”？",
@@ -884,6 +886,8 @@ export const pluginTranslations = {
     "settings.plugins.saveFailed":
       "Could not save the log. Choose another location or check write permissions and free space.",
     "settings.plugins.logDownloaded": "The plugin log was downloaded.",
+    "settings.plugins.fileDialogOpen":
+      "A file dialog is already open. Finish or cancel it first.",
     "settings.plugins.logDownloadFailed":
       "Could not download the plugin log. Try again later.",
     "settings.plugins.uninstall": "Uninstall",

@@ -376,9 +376,9 @@ export function RunOverviewCanvas({
                 g.members
                   .filter((m) => {
                     if (!members.has(m.id)) return false;
-                    if (g.uncertain)
+                    if (m.uncertain)
                       notices.add(t("workflowRun.stage.unknown"));
-                    if (showStageStatus(g, m.status)) return true;
+                    if (showStageStatus(g, m.status, m.uncertain)) return true;
                     if (g.position.terminal)
                       notices.add(
                         t(runStatusTone(g.position.terminal).labelKey),
