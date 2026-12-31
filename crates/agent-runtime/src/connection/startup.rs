@@ -58,6 +58,7 @@ pub(super) struct SharedProcess<A: AgentAttach> {
     pub inbound: mpsc::UnboundedReceiver<ReadEvent>,
     pub load_session_supported: bool,
     pub http_mcp_supported: bool,
+    pub steering_supported: bool,
     pub image_prompt_supported: bool,
     pub list_session_supported: bool,
     pub close_session_supported: bool,
@@ -119,6 +120,7 @@ pub(super) async fn spawn_initialized_process<A: AgentAttach>(
         process,
         client,
         inbound,
+        steering_supported: supports_steering(&response),
         load_session_supported: response.agent_capabilities.load_session,
         http_mcp_supported: response.agent_capabilities.mcp_capabilities.http,
         image_prompt_supported: response.agent_capabilities.prompt_capabilities.image,
@@ -304,5 +306,53 @@ pub(super) fn plugin_start_error(error: PluginAgentError) -> StartFailure {
             StartFailure::Terminal(agent_start_failed(detail))
         }
         PluginAgentError::Failed(detail) => StartFailure::Retryable(agent_start_failed(detail)),
+    }
+}
+
+/// The extension is optional even for known versions. Never infer it from a plugin id.
+fn supports_steering(response: &InitializeResponse) -> bool {
+    response
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("steering"))
+        .and_then(|value| value.get("supported"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        && response.agent_info.as_ref().is_some_and(|info| {
+            matches!(
+                (info.name.as_str(), info.version.as_str()),
+                ("@agentclientprotocol/codex-acp", "2.18.0")
+                    | ("@agentclientprotocol/claude-agent-acp", "0.89.0")
+            )
+        })
+}
+
+#[cfg(test)]
+mod steering_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn steering_requires_a_verified_version_and_explicit_capability() {
+        for (name, version) in [
+            ("@agentclientprotocol/codex-acp", "2.18.0"),
+            ("@agentclientprotocol/claude-agent-acp", "0.89.0"),
+        ] {
+            let mut response = json!({"protocolVersion":1,"agentInfo":{"name":name,"version":version},"agentCapabilities":{}});
+            let supports = |value: &serde_json::Value| {
+                supports_steering(&serde_json::from_value(value.clone()).unwrap())
+            };
+            assert!(!supports(&response));
+            for flag in [json!(false), json!("true"), json!(1), json!(null)] {
+                response["_meta"] = json!({"steering":{"supported":flag}});
+                assert!(!supports(&response));
+            }
+            response["_meta"] = json!({"steering":{"supported":true}});
+            assert!(supports(&response));
+            response["agentInfo"]["version"] = json!("other");
+            assert!(!supports(&response));
+            response["agentInfo"] = json!(null);
+            assert!(!supports(&response));
+        }
     }
 }

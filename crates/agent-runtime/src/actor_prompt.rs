@@ -223,6 +223,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             return;
         }
         ora_debug!(session_id = %self.session.id, content_count = content_count, policy = ?inactivity_policy, "session/prompt sent");
+        let steering_enabled = channel.connection.steering_supported && !record_prompt.workflow;
+        let mut steering;
         let mut pending = match crate::prompt_reservation::send_prompt_request(
             &channel.connection,
             AcpSessionId::new(agent_session_id.clone()),
@@ -233,6 +235,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         {
             Ok(pending) => {
                 self.prompt_accepted = true;
+                steering = end_report.steering.open(steering_enabled);
                 self.accept_branch_version(recorded, &title_skills);
                 let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
                     turn_id: turn_id.clone(),
@@ -284,6 +287,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         let mut tool_timings = ToolTimings::default();
         let mut priority_stop = None;
         loop {
+            if steering_enabled {
+                if !permissions.pending.is_empty() || self.turn_cancel.deadline().is_some() {
+                    drop(steering.take());
+                } else if steering.is_none() {
+                    steering = end_report.steering.open(true);
+                }
+            }
             // At expiry, drain only the inputs already ready at the boundary. A flowing
             // queue of unrelated notifications must not postpone a timeout indefinitely.
             let input = if let Some(stop) = priority_stop.take() {
@@ -321,6 +331,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
             };
             let Some(input) = input else {
+                drop(steering.take());
                 if liveness.wait_deadline().is_some() {
                     self.finish_expired_wait(
                         channel,
@@ -477,6 +488,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     return;
                 }
                 ActiveInput::Event(SessionEvent::Permission(permission)) => {
+                    drop(steering.take());
                     permission_seen = true;
                     if let Err(error) = permissions
                         .answer(
@@ -516,6 +528,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         }
                         continue;
                     }
+                    drop(steering.take());
                     if !permissions.pending.is_empty() {
                         // The prompt answered during arbitration. Release its deferred requests before reusing the channel.
                         let _ = tokio::time::timeout(

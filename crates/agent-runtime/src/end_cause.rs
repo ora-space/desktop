@@ -37,6 +37,7 @@ pub enum PromptEndCause {
 /// after it settled must not rewrite the reason its owner already saw.
 #[derive(Debug, Clone, Default)]
 pub struct PromptEndReport {
+    pub(crate) steering: crate::steering::AttemptSlot,
     cause: Arc<Mutex<Option<PromptEndCause>>>,
     /// Set when a turn cancel stopped the prompt after admission but before it was written, so
     /// the Agent never received this turn.

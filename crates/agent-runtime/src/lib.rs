@@ -47,6 +47,7 @@ mod session_followers;
 mod session_setup;
 mod skill_catalog;
 mod start;
+mod steering;
 mod stream;
 mod subagent_update;
 mod support;
