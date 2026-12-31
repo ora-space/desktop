@@ -520,7 +520,7 @@ export function ChatView({
                   onSend={onSend}
                   onStop={onStop}
                   isResponding={isResponding}
-                  isStreaming={isStreaming}
+                  isStreaming={isStreaming || pendingPermissions.length > 0}
                   disabled={disabled}
                   modelSelectorDisabled={modelSelectorDisabled}
                   modelSelectorSessionId={modelSelectorSessionId}

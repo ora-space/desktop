@@ -3833,7 +3833,8 @@ describe("ChatView", () => {
           sessionId="version-2"
           turns={[]}
           userName="Eric"
-          isResponding={false}
+          isResponding
+          onStop={vi.fn()}
           error={null}
           onSend={vi.fn()}
           onRespondToPermission={answer}
@@ -3865,6 +3866,9 @@ describe("ChatView", () => {
           ]}
         />,
       );
+      expect(
+        screen.getByRole("button", { name: /停止|Stop generating/ }),
+      ).toBeEnabled();
       expect(screen.getByText(/Alpha .*version-2/)).toBeInTheDocument();
       await user.click(screen.getByText(/完整操作范围|Full operation details/));
       const details = document.querySelector("details[open] pre");
