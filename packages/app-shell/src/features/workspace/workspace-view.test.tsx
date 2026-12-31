@@ -669,7 +669,21 @@ describe("WorkspaceView", () => {
     },
   );
 
-  it.each(["matching", "mismatch", "restart", "stopped"])(
+  it.each([
+    "matching",
+    "retry",
+    "retry after restart",
+    "retry then unknown",
+    "retry then unknown after refresh",
+    "mismatch",
+    "restart",
+    "stopped",
+    "default",
+    "mode only",
+    "load failed",
+    "reconnect",
+    "config pending",
+  ])(
     "requires an explicit real model after a managed model mismatch (%s)",
     async (scenario) => {
       const user = userEvent.setup();
@@ -681,10 +695,41 @@ describe("WorkspaceView", () => {
           category: "model",
           type: "select",
           currentValue: "B",
-          options: [{ value: "B", name: "Real model B" }],
+          options: [
+            { value: "B", name: "Real model B" },
+            ...(scenario === "config pending"
+              ? [{ value: "C", name: "Real model C" }]
+              : []),
+          ],
         },
       ];
-      const initial = scenario === "matching" ? "B" : "A";
+      const retry = scenario.startsWith("retry");
+      const initial = scenario === "matching" || retry ? "B" : "A";
+      const noModels = ["default", "mode only", "load failed"].includes(
+        scenario,
+      );
+      if (noModels)
+        state.configOptions =
+          scenario === "mode only"
+            ? [
+                {
+                  id: "mode",
+                  name: "Mode",
+                  category: "mode",
+                  type: "select",
+                  currentValue: "chat",
+                  options: [{ value: "chat", name: "Chat" }],
+                },
+              ]
+            : [];
+      let finishLoad!: () => void;
+      const loading = new Promise<void>((resolve) => {
+        finishLoad = resolve;
+      });
+      const setConfig = vi.fn(async () => {
+        if (scenario === "config pending") await loading;
+        return {};
+      });
       useAgentModelPreferenceStore
         .getState()
         .rememberModel(AGENT_REF.opencode, initial);
@@ -693,13 +738,26 @@ describe("WorkspaceView", () => {
       const chats: ManagedChatInfo[] = [];
       const prompts: PromptSessionRequest[] = [];
       const starts: (string | null)[] = [];
+      const delayed = scenario === "retry then unknown after refresh";
+      let failedRefresh = false;
       const client = createTestClient({
         ...base,
-        listManaged: async () => ({
-          chats: [...chats],
-          permissions: [],
-          autoAllowSessionIds: [],
-        }),
+        setSessionConfig: setConfig,
+        acknowledgeManaged: async () => {
+          chats[0] = { ...chats[0]!, delivery: "acknowledged" };
+          return {};
+        },
+        listManaged: async () => {
+          if (delayed && chats[0]?.delivery === "unknown" && !failedRefresh) {
+            failedRefresh = true;
+            throw new Error("First delivery refresh failed");
+          }
+          return {
+            chats: [...chats],
+            permissions: [],
+            autoAllowSessionIds: [],
+          };
+        },
         startManaged: async ({ intentId, agentRef, model }) => {
           starts.push(model);
           const response = await real.session.start({
@@ -723,6 +781,11 @@ describe("WorkspaceView", () => {
           return response;
         },
         loadSession: async function* () {
+          if (noModels) {
+            await loading;
+            if (scenario === "load failed")
+              throw new Error("failed to load real options");
+          }
           if (state.sessions[0]?.status === "stopped") {
             yield { type: "completed" as const };
             return;
@@ -738,6 +801,42 @@ describe("WorkspaceView", () => {
         },
         promptSession: async function* (request) {
           prompts.push(request);
+          if (retry && prompts.length === 1)
+            throw new Error("Agent disconnected before delivery");
+          if (
+            scenario.startsWith("retry then unknown") &&
+            prompts.length === 2
+          ) {
+            chats[0] = { ...chats[0]!, delivery: "unknown" };
+            throw new Error("Disconnected during delivery");
+          }
+          if (scenario === "reconnect" && prompts.length === 1) {
+            state.configOptions = [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: "C",
+                options: [{ value: "C", name: "Real model C" }],
+              },
+            ];
+            yield {
+              type: "session_update" as const,
+              update: {
+                sessionUpdate: "config_option_update" as const,
+                configOptions: state.configOptions,
+              },
+            };
+            throw new RemoteContractError(
+              {
+                code: "agent_model_discovery_failed",
+                params: {},
+                requestId: "00000000-0000-4000-8000-000000000001",
+              },
+              null,
+            );
+          }
           chats[0] = { ...chats[0]!, delivery: "accepted" };
           yield* real.session.prompt(request);
         },
@@ -767,7 +866,40 @@ describe("WorkspaceView", () => {
       const id = useWorkspaceSelectionStore.getState().selection.draftId;
       await user.click(send());
       await waitFor(() => expect(starts).toEqual([initial]));
-      if (scenario !== "matching") {
+      if (retry) {
+        await waitFor(() => expect(prompts).toHaveLength(1));
+        expect(prompts[0]).toMatchObject({ model: "B", managedIntentId: id });
+        await waitFor(() =>
+          expect(composerText(screen.getByRole("textbox"))).toBe(
+            "keep this draft",
+          ),
+        );
+        if (scenario === "retry after restart") {
+          view.unmount();
+          useWorkspaceSelectionStore.getState().clearSelection();
+          usePendingAgentStore.setState({ models: {} });
+          useComposerInputStore.getState().reset();
+          await useDraftSessionsStore.persist.rehydrate();
+          mount();
+          await waitFor(() =>
+            expect(
+              useWorkspaceSelectionStore.getState().selection.sessionId,
+            ).toBe("s1"),
+          );
+          await user.type(await screen.findByRole("textbox"), "{Enter}");
+          expect(prompts).toHaveLength(1);
+          await user.click(
+            await screen.findByRole("button", {
+              name: /选择模型|Select model/,
+            }),
+          );
+          await user.click(
+            await screen.findByRole("menuitem", { name: "Real model B" }),
+          );
+        }
+        await waitFor(() => expect(send()).toBeEnabled());
+        await user.click(send());
+      } else if (scenario !== "matching") {
         const verifyGate = async () => {
           await waitFor(() =>
             expect(
@@ -788,9 +920,13 @@ describe("WorkspaceView", () => {
           );
         };
         await verifyGate();
-        if (scenario === "restart" || scenario === "stopped") {
+        if (
+          scenario === "restart" ||
+          scenario === "stopped" ||
+          scenario === "reconnect"
+        ) {
           view.unmount();
-          if (scenario === "stopped") state.sessions[0]!.status = "stopped";
+          if (scenario !== "restart") state.sessions[0]!.status = "stopped";
           useWorkspaceSelectionStore.getState().clearSelection();
           usePendingAgentStore.setState({
             selections: {},
@@ -802,23 +938,109 @@ describe("WorkspaceView", () => {
           mount();
           await verifyGate();
         }
-        await user.click(
-          await screen.findByRole("button", { name: /选择模型|Select model/ }),
-        );
-        await user.click(
-          await screen.findByRole("menuitem", { name: "Real model B" }),
-        );
+        const choose = async (name: string) => {
+          await user.click(
+            await screen.findByRole("button", {
+              name: /选择模型|Select model/,
+            }),
+          );
+          await user.click(await screen.findByRole("menuitem", { name }));
+          expect(setConfig).toHaveBeenCalledTimes(
+            scenario === "config pending" ? 1 : 0,
+          );
+        };
+        if (scenario === "config pending") {
+          await choose("Real model C");
+          await user.click(
+            await screen.findByRole("button", {
+              name: /选择模型|Select model/,
+            }),
+          );
+          const current = await screen.findByRole("menuitem", {
+            name: "Real model B",
+          });
+          expect(current).toHaveAttribute("aria-disabled", "true");
+          await user.keyboard("{Escape}");
+          await verifyGate();
+          await act(async () => finishLoad());
+        }
+        if (noModels) {
+          const name = /使用 Agent 默认模型|Use Agent default model/;
+          expect(
+            screen.queryByRole("button", { name }),
+          ).not.toBeInTheDocument();
+          await act(async () => finishLoad());
+          if (scenario === "load failed") {
+            expect(
+              screen.queryByRole("button", { name }),
+            ).not.toBeInTheDocument();
+            await verifyGate();
+            return;
+          }
+          await user.click(await screen.findByRole("button", { name }));
+          expect(prompts).toHaveLength(0);
+        } else await choose("Real model B");
         await waitFor(() => expect(send()).toBeEnabled());
         await user.click(send());
+        if (scenario === "reconnect") {
+          await waitFor(() =>
+            expect(composerText(screen.getByRole("textbox"))).toBe(
+              "keep this draft",
+            ),
+          );
+          expect(
+            Object.values(usePendingAgentStore.getState().models),
+          ).not.toContain("B");
+          await user.type(screen.getByRole("textbox"), "{Enter}");
+          expect(prompts).toHaveLength(1);
+          expect(prompts[0]).toMatchObject({
+            model: "B",
+            sessionId: "s1",
+            managedIntentId: id,
+          });
+          expect(useDraftSessionsStore.getState().drafts[0]?.text).toBe(
+            "keep this draft",
+          );
+          await choose("Real model C");
+          await user.click(send());
+        }
       }
-      await waitFor(() => expect(prompts).toHaveLength(1));
-      expect(prompts[0]).toMatchObject({
+      await waitFor(() =>
+        expect(prompts).toHaveLength(retry || scenario === "reconnect" ? 2 : 1),
+      );
+      expect(prompts.at(-1)).toMatchObject({
         sessionId: "s1",
         managedIntentId: id,
       });
-      expect(JSON.stringify(prompts[0]?.prompt)).toContain("keep this draft");
-      if (scenario !== "matching") expect(prompts[0]?.model).toBe("B");
+      expect(JSON.stringify(prompts.at(-1)?.prompt)).toContain(
+        "keep this draft",
+      );
+      expect(prompts.at(-1)?.model).toBe(
+        noModels ? undefined : scenario === "reconnect" ? "C" : "B",
+      );
+      expect(setConfig).toHaveBeenCalledTimes(
+        scenario === "config pending" ? 1 : 0,
+      );
       expect(starts).toEqual([initial]);
+      if (scenario.startsWith("retry then unknown")) {
+        if (delayed) await waitFor(() => expect(failedRefresh).toBe(true));
+        await user.click(
+          await screen.findByRole("button", {
+            name: /已核对，继续聊天|I've checked, continue chatting/,
+          }),
+        );
+        await waitFor(() =>
+          expect(composerText(screen.getByRole("textbox"))).toBe(""),
+        );
+        await user.type(screen.getByRole("textbox"), "new question{Enter}");
+        await waitFor(() => expect(prompts).toHaveLength(3));
+        expect(prompts[2]?.managedIntentId).toBeUndefined();
+        expect(prompts[2]?.model).toBeUndefined();
+        expect(JSON.stringify(prompts[2]?.prompt)).not.toContain(
+          "keep this draft",
+        );
+        return;
+      }
       await waitFor(() =>
         expect(useDraftSessionsStore.getState().drafts).toHaveLength(0),
       );
@@ -1089,11 +1311,33 @@ describe("WorkspaceView", () => {
       expect(prompts).toHaveLength(0);
     },
   );
-  it.each(["accepted", "unknown", "refused", "missing"])(
-    "guards managed queue delivery after first dispatch: %s",
-    async (delivery) => {
+  it.each([
+    ["accepted", "default"],
+    ["accepted", "B"],
+    ["unknown", "default"],
+    ["refused", "default"],
+    ["missing", "default"],
+  ] as const)(
+    "guards managed queue delivery after first dispatch: %s (%s)",
+    async (delivery, model) => {
       const user = userEvent.setup();
-      const base = createFixtureHandlers(createFixtureState());
+      const state = createFixtureState();
+      if (model === "B") {
+        useAgentModelPreferenceStore
+          .getState()
+          .rememberModel(AGENT_REF.opencode, model);
+        state.configOptions = [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: model,
+            options: [{ value: model, name: "Real model B" }],
+          },
+        ];
+      }
+      const base = createFixtureHandlers(state);
       const start = createTestClient(base);
       const chats: ManagedChatInfo[] = [];
       const prompts: PromptSessionRequest[] = [];
@@ -1226,6 +1470,13 @@ describe("WorkspaceView", () => {
       await act(async () => {
         await query.invalidateQueries({ queryKey: managedChatKey });
       });
+      if (model === "B") {
+        expect(prompts[0]?.model).toBe(model);
+        expect(
+          screen.queryByText(/所选模型不可用|selected model is unavailable/i),
+        ).not.toBeInTheDocument();
+        expect(composerText(screen.getByRole("textbox"))).toBe("");
+      }
       await screen.findByRole("button", { name: /^排队$|^Queue$/ });
       await user.type(await screen.findByRole("textbox"), "second{Enter}");
       await waitFor(() =>

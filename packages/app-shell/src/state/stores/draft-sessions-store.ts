@@ -32,7 +32,7 @@ export interface SessionDraft {
   retainedAttachments: boolean;
   /** Keep only the presence of documents after the composer clears on submit. */
   retainedDocuments?: boolean;
-  /** The first prompt must wait for an explicit pick on this real session. */
+  /** Durable review target if the first send fails or the app restarts. */
   modelReviewSessionId?: string;
   /**
    * Session this draft's first send created and is committing into. Kept until
@@ -133,6 +133,11 @@ interface DraftSessionsState {
 }
 
 export const SESSION_DRAFTS_STORAGE_KEY = "ora.session-drafts.v1";
+
+/** An in-flight send owns its draft. Only recovery may return it to the composer. */
+export function activeModelReviewSession(draft: SessionDraft) {
+  return draft.sendInFlight ? undefined : draft.modelReviewSessionId;
+}
 
 /** True when leaving this draft should keep it in the tree. */
 export function draftHasContent(draft: SessionDraft): boolean {
