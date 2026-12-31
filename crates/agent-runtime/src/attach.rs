@@ -444,6 +444,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             "provider session rebuilt under the same agent",
         );
         self.forget_announced_skills();
+        // A replacement is a new authorization context even if the provider
+        // recycled its session id. Revoke before the new channel can handle tools.
+        if let Some(version) = &self.managed_version {
+            version
+                .auto_allow
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
         self.rebuilt_binding = Some(RebuiltBinding {
             agent_session_id,
             release,

@@ -359,3 +359,141 @@ fn a_stale_managed_load_does_not_replay_a_failed_send() {
         f.shutdown().await;
     });
 }
+
+#[test]
+fn managed_rebuild_without_load_revokes_previous_grant_before_the_first_tool() {
+    run_case(async {
+        let mut f = Fixture::with_load_support(false).await;
+        let mut initial = start(&mut f, "old").await;
+        f.manager
+            .set_managed_auto_allow("old", true, "official/test.agent")
+            .unwrap();
+        assert_eq!(f.manager.managed_auto_allow_sessions().unwrap(), ["old"]);
+        f.agent
+            .send(AgentInput::Finish("old".into(), StopReason::EndTurn))
+            .unwrap();
+        assert_eq!(completion(&mut initial).await, StopReason::EndTurn);
+        f.manager
+            .stop_session(ora_contracts::StopSessionRequest {
+                session_id: "old".into(),
+            })
+            .await
+            .unwrap();
+        let manager = f.manager.clone();
+        let admission = tokio::spawn(async move { manager.prompt_session(prompt("old")).await });
+        let setup = f.next_frame().await;
+        assert_eq!(setup["method"], "session/new");
+        f.agent
+            .send(AgentInput::RawFrame(json!({
+                "jsonrpc":"2.0","id":setup["id"],"result":{"sessionId":"replacement"}
+            })))
+            .unwrap();
+        let mut stream = opened(admission.await.unwrap().unwrap()).await;
+        assert_eq!(f.next_frame().await["params"]["sessionId"], "replacement");
+        assert!(f.manager.managed_auto_allow_sessions().unwrap().is_empty());
+        request(&f, "replacement", true);
+        let payload = next_request(&mut stream).await;
+        assert!(f.frames.try_recv().is_err());
+        f.manager
+            .respond_to_permission(answer("old", &payload, ""))
+            .await
+            .unwrap();
+        assert_eq!(
+            f.next_frame().await["result"]["outcome"]["outcome"],
+            "cancelled"
+        );
+        f.agent
+            .send(AgentInput::Finish(
+                "replacement".into(),
+                StopReason::EndTurn,
+            ))
+            .unwrap();
+        assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+        f.shutdown().await;
+    });
+}
+
+#[test]
+fn managed_start_returns_real_model_choices_without_prompting_on_discovery_mismatch() {
+    run_case(async {
+        let mut f = Fixture::new().await;
+        f.manager
+            .inner
+            .store
+            .managed
+            .lock()
+            .unwrap()
+            .push(WorkspaceId::new("workspace"));
+        let manager = f.manager.clone();
+        let start = tokio::spawn(async move {
+            manager
+                .start_session(ora_contracts::StartSessionRequest {
+                    workspace_id: "workspace".into(),
+                    agent_ref: "official/test.agent".into(),
+                    model: Some("discovered".into()),
+                })
+                .await
+        });
+        let setup = f.next_frame().await;
+        assert_eq!(setup["method"], "session/new");
+        let options = json!([{"id":"model","name":"Model","category":"model","type":"select",
+            "currentValue":"actual","options":[{"value":"actual","name":"Actual"}]}]);
+        f.agent.send(AgentInput::RawFrame(json!({
+            "jsonrpc":"2.0","id":setup["id"],"result":{"sessionId":"new","configOptions":options}
+        }))).unwrap();
+        let created = start.await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&created.config_options).unwrap(),
+            options
+        );
+        assert_eq!(
+            f.manager
+                .find_session(&created.session.id)
+                .unwrap()
+                .agent_session_id,
+            "new"
+        );
+        assert!(f.frames.try_recv().is_err());
+        f.shutdown().await;
+    });
+}
+
+#[test]
+fn managed_successful_load_keeps_the_same_bindings_explicit_grant() {
+    run_case(async {
+        let mut f = Fixture::with_load_support(true).await;
+        let saved = f.seed_session("saved");
+        f.manager
+            .inner
+            .store
+            .managed
+            .lock()
+            .unwrap()
+            .push(saved.workspace_id);
+        f.manager
+            .set_managed_auto_allow("saved", true, "official/test.agent")
+            .unwrap();
+        let manager = f.manager.clone();
+        let admission = tokio::spawn(async move { manager.prompt_session(prompt("saved")).await });
+        let setup = f.next_frame().await;
+        assert_eq!(setup["method"], "session/load");
+        f.agent
+            .send(AgentInput::RawFrame(json!({
+                "jsonrpc":"2.0","id":setup["id"],"result":{}
+            })))
+            .unwrap();
+        let mut stream = opened(admission.await.unwrap().unwrap()).await;
+        assert_eq!(f.next_frame().await["params"]["sessionId"], "saved");
+        assert_eq!(f.manager.managed_auto_allow_sessions().unwrap(), ["saved"]);
+        request(&f, "saved", true);
+        assert_eq!(
+            f.next_frame().await["result"]["outcome"]["optionId"],
+            "once"
+        );
+        f.agent
+            .send(AgentInput::Finish("saved".into(), StopReason::EndTurn))
+            .unwrap();
+        assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+        f.shutdown().await;
+    });
+}

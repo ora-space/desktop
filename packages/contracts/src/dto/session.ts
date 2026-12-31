@@ -223,6 +223,7 @@ export type ListManagedRequest = { measure?: boolean };
 export type ListManagedResponse = {
   chats: Array<ManagedChatInfo>;
   permissions: Array<ManagedPermission>;
+  autoAllowSessionIds: Array<string>;
 };
 
 /**

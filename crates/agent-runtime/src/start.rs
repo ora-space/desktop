@@ -327,7 +327,6 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             startup_cancel,
         )
         .await?;
-        let managed = permit.is_some();
         let PendingProviderSession {
             release,
             agent_session_id,
@@ -348,14 +347,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 permit,
             )
             .await?;
-        if managed
-            && let Some(requested) = request.model.as_deref()
-            && (model_unconfirmed || !confirms_model(&config_options, requested))
-        {
-            return Err(crate::support::agent_model_discovery_failed(
-                std::io::Error::other("managed session did not confirm the requested model"),
-            ));
-        }
+        // A managed draft may have discovered a different catalog. Return this
+        // real session's options to the composer for reselection before prompting.
         session_mcp.mcp_loaded(&mcp_revision);
         let mut persisted = false;
 

@@ -76,6 +76,7 @@ pub struct ManagedPermission {
 pub struct ListManagedResponse {
     pub chats: Vec<ManagedChatInfo>,
     pub permissions: Vec<ManagedPermission>,
+    pub auto_allow_session_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

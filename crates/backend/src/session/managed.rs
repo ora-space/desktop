@@ -91,6 +91,7 @@ impl Sessions {
         Ok(ListManagedResponse {
             chats,
             permissions: self.app_events.managed_permissions(),
+            auto_allow_session_ids: self.agent_runtime.managed_auto_allow_sessions()?,
         })
     }
 

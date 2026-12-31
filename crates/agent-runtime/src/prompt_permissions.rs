@@ -24,6 +24,28 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
+    /// Mirror live, version-scoped grants into the managed-chat snapshot.
+    /// Replacing a binding revokes its grant even when the actor itself survives.
+    pub fn managed_auto_allow_sessions(&self) -> Result<Vec<String>, RuntimeError> {
+        let actors = self
+            .inner
+            .actors
+            .read()
+            .map_err(|_| runtime_unavailable())?;
+        let mut sessions = actors
+            .iter()
+            .filter(|(_, actor)| {
+                actor
+                    .managed_version
+                    .as_ref()
+                    .is_some_and(|version| version.auto_allow.load(Ordering::Acquire))
+            })
+            .map(|(id, _)| id.to_string())
+            .collect::<Vec<_>>();
+        sessions.sort_unstable();
+        Ok(sessions)
+    }
+
     /// This preference lives only on this version's current actor. Agent switches,
     /// directory replacement, restart and new versions all install a fresh actor.
     pub fn set_managed_auto_allow(
