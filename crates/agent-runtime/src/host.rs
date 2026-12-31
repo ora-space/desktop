@@ -58,6 +58,15 @@ pub trait SessionStore: Clone + Send + Sync + 'static {
         Ok(())
     }
 
+    /// Release only a first delivery that the transport proved never entered its queue.
+    fn release_managed_delivery(
+        &self,
+        _session_id: &SessionId,
+        _intent: &str,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// Record admission only once the provider transport accepts the first prompt.
     fn mark_managed_accepted(&self, _session_id: &SessionId) -> Result<(), Self::Error> {
         Ok(())

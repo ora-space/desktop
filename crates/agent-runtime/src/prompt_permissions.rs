@@ -201,9 +201,9 @@ pub(super) struct ManagedRequests<E: RuntimeEvents> {
     requests: HashMap<String, PermissionRequest>,
 }
 
-fn once(options: &[PermissionOption]) -> Option<&PermissionOption> {
+fn once(options: &[PermissionOption], kind: PermissionOptionKind) -> Option<&PermissionOption> {
     options.iter().find(|option| {
-        option.kind == PermissionOptionKind::AllowOnce
+        option.kind == kind
             && !option.option_id.to_string().is_empty()
             && options
                 .iter()
@@ -229,7 +229,7 @@ impl<E: RuntimeEvents> ManagedRequests<E> {
         liveness: &mut PromptLiveness,
     ) -> SessionPermissionRequest {
         let id = uuid::Uuid::new_v4().to_string();
-        let options = once(&permission.request.options).cloned();
+        let options = once(&permission.request.options, PermissionOptionKind::AllowOnce).cloned();
         let payload = SessionPermissionRequest {
             permission_request_id: id.clone(),
             tool_call: permission.request.tool_call.clone(),
@@ -277,10 +277,23 @@ impl<E: RuntimeEvents> ManagedRequests<E> {
         };
         let write = async {
             if request.option_id.is_empty() {
+                // Explicit refusal should allow the agent to continue without this tool.
+                // Never persist a deny decision. Stop and abandonment still cancel the RPC.
+                let outcome = once(
+                    &permission.request.options,
+                    PermissionOptionKind::RejectOnce,
+                )
+                .map_or(RequestPermissionOutcome::Cancelled, |option| {
+                    RequestPermissionOutcome::Selected(
+                        agent_client_protocol_schema::v1::SelectedPermissionOutcome::new(
+                            option.option_id.clone(),
+                        ),
+                    )
+                });
                 client
                     .respond(
                         &permission.request_id,
-                        &RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
+                        &RequestPermissionResponse::new(outcome),
                     )
                     .await
                     .map_err(crate::support::map_acp_error)?;

@@ -88,14 +88,26 @@ pub(super) async fn send_prompt_request(
     } else {
         reservation.cloned()
     };
+    let mut observer = None;
     if let Some(reservation) = reservation {
         let evidence = pending.observe_terminal_response();
         let provider = connection.runtime.clone();
-        tokio::spawn(async move {
+        observer = Some(tokio::spawn(async move {
             wait_for_stopped(evidence, provider.wait_for_confirmed_exit(), reservation).await;
-        });
+        }));
     }
-    write.await?;
+    if let Err(error) = write.await {
+        // No terminal response is possible if the writer explicitly refused the frame.
+        // Otherwise dropping the observer handle keeps its independent evidence task alive.
+        if managed.is_some()
+            && crate::plugin_agent::PluginAcpTransport::not_queued(&error)
+            && let Some(observer) = observer
+        {
+            observer.abort();
+            let _ = observer.await;
+        }
+        return Err(error);
+    }
     Ok(pending)
 }
 

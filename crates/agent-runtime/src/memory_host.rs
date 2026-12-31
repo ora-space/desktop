@@ -30,6 +30,17 @@ pub struct MemorySessionStore {
     pub(crate) unresolved: Arc<Mutex<Vec<SessionId>>>,
     #[cfg(test)]
     pub(crate) stale_bindings: Arc<Mutex<Vec<SessionId>>>,
+    #[cfg(test)]
+    pub(crate) receipts: Arc<Mutex<TestReceipts>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestReceipts {
+    pub(crate) attempts: usize,
+    pub(crate) failures: usize,
+    pub(crate) accepted: Vec<SessionId>,
+    pub(crate) released: Vec<(SessionId, String)>,
 }
 
 impl MemorySessionStore {
@@ -66,6 +77,27 @@ impl SessionStore for MemorySessionStore {
         if self.unresolved.lock().unwrap().contains(session_id) {
             return Err(MissingSession(session_id.to_string()));
         }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn release_managed_delivery(&self, id: &SessionId, intent: &str) -> Result<(), Self::Error> {
+        self.receipts
+            .lock()
+            .unwrap()
+            .released
+            .push((id.clone(), intent.into()));
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn mark_managed_accepted(&self, id: &SessionId) -> Result<(), Self::Error> {
+        let mut receipts = self.receipts.lock().unwrap();
+        receipts.attempts += 1;
+        if receipts.attempts <= receipts.failures {
+            return Err(MissingSession(id.to_string()));
+        }
+        receipts.accepted.push(id.clone());
         Ok(())
     }
 

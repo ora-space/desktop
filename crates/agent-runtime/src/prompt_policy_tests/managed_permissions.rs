@@ -497,3 +497,142 @@ fn managed_successful_load_keeps_the_same_bindings_explicit_grant() {
         f.shutdown().await;
     });
 }
+
+#[test]
+fn explicit_denial_prefers_unambiguous_reject_once_and_never_reject_always() {
+    run_case(async {
+        let mut f = Fixture::new().await;
+        let mut stream = start(&mut f, "deny").await;
+        for (id, duplicate) in [(1, false), (2, true)] {
+            let mut options = json!([
+                {"optionId":"always","name":"Always deny","kind":"reject_always"},
+                {"optionId":"deny","name":"Deny once","kind":"reject_once"}
+            ]);
+            if duplicate {
+                options[0]["optionId"] = json!("deny");
+            }
+            f.agent
+                .send(AgentInput::RawFrame(json!({
+                    "jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
+                        "sessionId":"deny","toolCall":{"toolCallId":"dangerous"},"options":options
+                    }
+                })))
+                .unwrap();
+            let payload = next_request(&mut stream).await;
+            assert!(payload.options.is_empty());
+            f.manager
+                .respond_to_permission(answer("deny", &payload, ""))
+                .await
+                .unwrap();
+            let result = f.next_frame().await;
+            assert_eq!(result["id"], id);
+            if duplicate {
+                assert_eq!(result["result"]["outcome"]["outcome"], "cancelled");
+            } else {
+                assert_eq!(result["result"]["outcome"]["optionId"], "deny");
+            }
+        }
+        f.agent
+            .send(AgentInput::Finish("deny".into(), StopReason::EndTurn))
+            .unwrap();
+        assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+        f.shutdown().await;
+    });
+}
+
+fn first_delivery(f: &Fixture) -> ora_contracts::PromptSessionRequest {
+    f.manager
+        .inner
+        .store
+        .managed
+        .lock()
+        .unwrap()
+        .push(WorkspaceId::new("workspace"));
+    f.add_session("receipt");
+    let mut request = prompt("receipt");
+    request.managed_intent_id = Some("intent".into());
+    request
+}
+
+#[test]
+fn failed_admission_receipt_retries_on_activity_and_matched_response_without_resend() {
+    run_case(async {
+        let mut f = Fixture::new().await;
+        let receipts = f.manager.inner.store.receipts.clone();
+        receipts.lock().unwrap().failures = 2;
+        let first = first_delivery(&f);
+        let mut stream = opened(f.manager.prompt_session(first).await.unwrap()).await;
+        assert_eq!(f.next_frame().await["method"], "session/prompt");
+        assert_eq!(receipts.lock().unwrap().attempts, 1);
+        request(&f, "receipt", true);
+        let payload = next_request(&mut stream).await;
+        assert_eq!(receipts.lock().unwrap().attempts, 2);
+        f.manager
+            .respond_to_permission(answer("receipt", &payload, ""))
+            .await
+            .unwrap();
+        assert_eq!(
+            f.next_frame().await["result"]["outcome"]["outcome"],
+            "cancelled"
+        );
+        f.agent
+            .send(AgentInput::Finish("receipt".into(), StopReason::EndTurn))
+            .unwrap();
+        assert_eq!(completion(&mut stream).await, StopReason::EndTurn);
+        assert_eq!(receipts.lock().unwrap().attempts, 3);
+        assert_eq!(
+            receipts.lock().unwrap().accepted,
+            [ora_domain::SessionId::new("receipt")]
+        );
+        assert!(receipts.lock().unwrap().released.is_empty());
+        assert!(f.frames.try_recv().is_err());
+        f.shutdown().await;
+    });
+}
+
+#[test]
+fn response_slot_refusal_releases_only_the_unsent_managed_intent() {
+    run_case(async {
+        let mut f = Fixture::new().await;
+        let first = first_delivery(&f);
+        let budget = f.supervisor.current().unwrap().budget.unwrap();
+        let slots: Vec<_> = (1..=1024)
+            .map_while(|id| {
+                budget
+                    .reserve(
+                        &agent_client_protocol_schema::v1::RequestId::Number(-id),
+                        "initialize",
+                        None,
+                    )
+                    .ok()
+            })
+            .collect();
+        assert!(!slots.is_empty() && slots.len() < 1024);
+        let mut stream = f.manager.prompt_session(first).await.unwrap();
+        while let Some(event) = stream.recv().await {
+            if event.is_err() {
+                break;
+            }
+            assert!(!matches!(
+                event,
+                Ok(PromptSessionEvent::PromptAccepted { .. })
+            ));
+        }
+        let receipts = &f.manager.inner.store.receipts;
+        assert_eq!(
+            receipts.lock().unwrap().released,
+            [(
+                ora_domain::SessionId::new("receipt"),
+                String::from("intent")
+            )]
+        );
+        assert_eq!(receipts.lock().unwrap().attempts, 0);
+        assert!(f.frames.try_recv().is_err());
+        drop(slots);
+        f.manager
+            .retire_managed_sessions(&WorkspaceId::new("workspace"))
+            .await
+            .unwrap();
+        f.shutdown().await;
+    });
+}

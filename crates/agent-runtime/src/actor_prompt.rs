@@ -185,7 +185,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             return;
         }
         ora_debug!(session_id = %self.session.id, content_count = content_count, policy = ?inactivity_policy, "session/prompt sent");
-        let mut pending = match crate::prompt_reservation::send_prompt_request(
+        let (mut pending, mut receipt) = match crate::prompt_reservation::send_prompt_request(
             &channel.connection,
             AcpSessionId::new(agent_session_id.clone()),
             &request,
@@ -195,7 +195,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         .await
         {
             Ok(pending) => {
-                self.record_prompt_admission();
+                let receipt = self.record_prompt_admission(&record_prompt);
                 self.accept_branch_version(recorded, &title_skills);
                 let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
                     turn_id: turn_id.clone(),
@@ -203,12 +203,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     handoff_settled: settles_handoff,
                 }));
                 self.commit_prompt_skills(catalog_commit);
-                pending
+                (pending, receipt)
             }
             Err(error) => {
-                // The request never reached the agent, so a transcript this prompt
-                // was carrying is still owed and stays owed — in memory and, since
-                // no delivery was recorded, across a restart as well.
+                self.release_unsent(&record_prompt, &error);
                 end_report.record(PromptEndCause::Unknown);
                 // A transport failure while sending is the Agent's absence (D2/D7).
                 let error = map_prompt_error(error);
@@ -380,6 +378,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             };
             match input {
                 ActiveInput::Event(SessionEvent::Update(update, arrived)) => {
+                    receipt.on_activity();
                     saw_output |= produced_output(&update.update);
                     // Record before forwarding: a client that drops mid-turn must not also cost
                     // the durable record of what the provider produced.
@@ -435,6 +434,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     return;
                 }
                 ActiveInput::Event(SessionEvent::Permission(permission)) => {
+                    receipt.on_activity();
                     permission_seen = true;
                     let result = if let Some(mode) = &self.managed_version {
                         let payload = managed.register(permission, &mut permissions, &mut liveness);
@@ -503,6 +503,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         }
                         continue;
                     }
+                    receipt.retry();
                     if !permissions.pending.is_empty() {
                         // The prompt answered during arbitration. Release its deferred requests before reusing the channel.
                         let _ = tokio::time::timeout(
