@@ -142,8 +142,9 @@ function mountTheater({
     ...agentHandlers(state),
   });
   const chat = createChatStore(client.session);
-  return render(
+  const theater = (sessionConversationNodeId: string | null) => (
     <RunTheater
+      sessionConversationNodeId={sessionConversationNodeId}
       run={fixture({ hitl })}
       focusNodeId="writer"
       onFocusNode={vi.fn()}
@@ -152,9 +153,12 @@ function mountTheater({
       revealedArtifactId={null}
       reviewPanelOpen={reviewPanelOpen}
       onShowOverview={vi.fn()}
-    />,
-    { wrapper: createHookWrapper(client, createTestQueryClient(), chat) },
+    />
   );
+  const view = render(theater(null), {
+    wrapper: createHookWrapper(client, createTestQueryClient(), chat),
+  });
+  return (id: string | null) => view.rerender(theater(id));
 }
 
 function stageElement(): HTMLElement {
@@ -279,6 +283,27 @@ describe("fitInspectorWidth", () => {
 });
 
 describe("RunTheater narrow stage inspector", () => {
+  it("fills the stage without tweening the mounted card from zero height", () => {
+    enableMotion();
+    const showSession = mountTheater();
+    const frame = stageContent().querySelector("article")!.parentElement!;
+    expect(frame).toHaveClass("animate-in");
+    expect(frame).not.toHaveClass("flex-1");
+
+    showSession("writer");
+    expect(stageContent().querySelector("article")!.parentElement).toBe(frame);
+    expect(frame).toHaveClass("flex-1", "transition-none");
+    const session = screen.getByText(
+      appI18n.t("workflowRun.conversation.idle"),
+    ).parentElement!;
+    expect(session).not.toHaveClass("animate-in");
+    expect(session).not.toHaveClass("duration-200");
+
+    showSession(null);
+    expect(frame).not.toHaveClass("flex-1");
+    expect(screen.getByText("Draft the summary")).toBeVisible();
+  });
+
   it("keeps the instruction layout stable across folding and rewrapping", async () => {
     const user = userEvent.setup();
     mountTheater();

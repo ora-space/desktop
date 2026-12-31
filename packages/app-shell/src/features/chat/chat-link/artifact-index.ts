@@ -1,6 +1,9 @@
 import type { ChatToolCall, ChatTurn } from "@ora/chat";
 import { displayPath } from "../turn-diff-files";
-import { normalizeDiffPath } from "../../../lib/workspace-path";
+import {
+  isAbsoluteWorkspacePath,
+  normalizeDiffPath,
+} from "../../../lib/workspace-path";
 import { isLikelyFileArtifactPath, looksLikeGlobPattern } from "./parse";
 import { collectToolOutputArtifacts } from "./tool-output-paths";
 
@@ -24,7 +27,12 @@ export interface TurnArtifactCacheEntry {
 
 /** Stores one path after worktree-prefix stripping and slash normalization. */
 function storedArtifactPath(path: string): string {
-  return normalizeDiffPath(displayPath(path));
+  // normalizeDiffPath removes a leading slash. Keep a POSIX root until the
+  // checkout is known, so /repo/src and repo/src remain distinct entries.
+  const displayed = displayPath(path);
+  return isAbsoluteWorkspacePath(displayed)
+    ? displayed.replaceAll("\\", "/")
+    : normalizeDiffPath(displayed);
 }
 
 /** True when a tool path should enter the referenced set (files, not search roots). */
