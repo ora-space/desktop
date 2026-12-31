@@ -6,6 +6,7 @@ use crate::exec::command::{GitCommand, GitIntent};
 use crate::exec::env::GitEnv;
 use crate::exec::runner::GitRunner;
 use crate::git::Git;
+use crate::git::diff::{DiffRequest, DiffScope};
 use crate::parse::commit::parse_commit_response;
 
 /// Carries the information needed to stage one or more repo-relative paths.
@@ -91,7 +92,28 @@ impl<R: GitRunner> Git<R> {
                 unstaged_paths: Vec::new(),
             });
         }
-        let command = build_unstage_command(&request);
+        // The review list presents a rename as one row at its destination.
+        // Restoring only that path would leave the source staged for deletion.
+        // Resolve against the current index, never the task's branch baseline.
+        let staged = self.diff_files(DiffRequest {
+            worktree: request.worktree,
+            scope: DiffScope::Staged,
+            base_commit_id: None,
+        })?;
+        let selected = request
+            .paths
+            .iter()
+            .map(RepoRelativePath::as_path)
+            .collect::<std::collections::HashSet<_>>();
+        let mut command = build_unstage_command(&request);
+        for file in staged.files {
+            if let Some(source) = file.old_path
+                && selected.contains(std::path::Path::new(&file.path))
+                && !selected.contains(std::path::Path::new(&source))
+            {
+                command.args.push(source);
+            }
+        }
         let _output = self.runner().run(&command)?;
 
         Ok(UnstageResponse {
@@ -147,7 +169,11 @@ impl<R: GitRunner> Git<R> {
 
 /// Builds a stable `git add` command so staging behavior can be tested independently from process execution.
 pub fn build_add_command(request: &AddRequest<'_>) -> GitCommand {
-    let mut args = vec!["add".to_string(), "--".to_string()];
+    let mut args = vec![
+        "--literal-pathspecs".to_string(),
+        "add".to_string(),
+        "--".to_string(),
+    ];
     args.extend(
         request
             .paths
@@ -166,6 +192,7 @@ pub fn build_add_command(request: &AddRequest<'_>) -> GitCommand {
 /// Builds a stable `git restore --staged` command so unstaging can be tested without process execution.
 pub fn build_unstage_command(request: &UnstageRequest<'_>) -> GitCommand {
     let mut args = vec![
+        "--literal-pathspecs".to_string(),
         "restore".to_string(),
         "--staged".to_string(),
         "--".to_string(),
@@ -233,6 +260,7 @@ mod tests {
             GitCommand::new(
                 worktree.worktree_root().as_path().to_path_buf(),
                 vec![
+                    "--literal-pathspecs".to_string(),
                     "restore".to_string(),
                     "--staged".to_string(),
                     "--".to_string(),

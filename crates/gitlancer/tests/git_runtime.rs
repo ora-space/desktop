@@ -8,7 +8,7 @@ use gitlancer::git::branch::{
     BranchDeletionMode, CreateBranchRequest, DeleteBranchRequest, ListBranchesRequest,
     ResolveCurrentBranchRequest,
 };
-use gitlancer::git::commit::{AddRequest, CommitRequest};
+use gitlancer::git::commit::{AddRequest, CommitRequest, UnstageRequest};
 use gitlancer::git::diff::{DiffFile, DiffRequest, DiffScope};
 use gitlancer::git::repository::ListWorktreesRequest;
 use gitlancer::git::status::StatusRequest;
@@ -42,6 +42,51 @@ fn runtime_repository(scaffold: &TestScaffold) -> (Git<CliGitRunner>, gitlancer:
         .expect("discover repository");
 
     (git, repository)
+}
+
+/// One rename row owns both index paths, even when the name looks like a Git glob.
+#[test]
+fn unstaging_rename_keeps_unrelated_index_entries_and_worktree_content() {
+    let scaffold = TestScaffold::new("unstage-rename").expect("create scaffold");
+    seed_repository(&scaffold);
+    let (git, repository) = runtime_repository(&scaffold);
+    let worktree = git
+        .find_worktree(FindWorktreeRequest {
+            repository: &repository,
+            candidate_path: scaffold.repo_path(),
+        })
+        .expect("open worktree");
+    scaffold
+        .run_git(["mv", "README.md", "new [a].md"])
+        .expect("rename");
+    scaffold
+        .write_file(scaffold.repo_path(), "new a.md", "unrelated\n")
+        .expect("write unrelated file");
+    scaffold
+        .run_git(["add", "new a.md"])
+        .expect("stage unrelated file");
+    git.unstage(UnstageRequest {
+        worktree: &worktree,
+        paths: vec![
+            worktree
+                .resolve_repo_relative_path("new [a].md")
+                .expect("path"),
+        ],
+    })
+    .expect("unstage rename");
+    assert_eq!(
+        scaffold
+            .run_git(["diff", "--cached", "--name-status"])
+            .expect("read index")
+            .trim(),
+        "A\tnew a.md"
+    );
+    assert_eq!(
+        std::fs::read_to_string(scaffold.repo_path().join("new [a].md"))
+            .expect("read renamed file")
+            .trim(),
+        "seed repository"
+    );
 }
 
 /// Verifies the production Git runner returns the attached branch name from the real ref database.
