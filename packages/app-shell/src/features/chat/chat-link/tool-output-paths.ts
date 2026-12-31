@@ -50,25 +50,42 @@ export function stripListMarker(line: string): string {
 
 /** Collects concrete file paths from one newline-oriented glob/search dump. */
 export function extractArtifactPathsFromText(text: string): string[] {
-  const paths: string[] = [];
-  const directoryKeys = new Set(
-    extractArtifactDirectoriesFromText(text).map(normalizedPathKey),
-  );
+  return extractDumpPaths(text).files;
+}
+
+/** A directory may follow a file with the same spelling. Keep the complete
+ * directory evidence, but tokenize and inspect each raw output line once. */
+function extractDumpPaths(text: string) {
+  const directories: string[] = [];
+  const candidates: { path: string; key?: string }[] = [];
   const lines = text.split(/\r?\n/).map(stripAnsi);
   const typedEntry = powerShellEntryReader(lines);
   for (const rawLine of lines) {
     const modeEntry = typedEntry(rawLine);
     if (modeEntry !== null) {
-      if (modeEntry.kind === "file") paths.push(modeEntry.path);
-      continue;
+      if (modeEntry.kind === "directory") {
+        directories.push(modeEntry.path);
+        continue;
+      }
+      candidates.push({ path: modeEntry.path });
     }
     const token = pathTokenFromOutputLine(rawLine);
     if (token === null) continue;
-    const parsed = parsePathCandidate(token).path;
-    if (directoryKeys.has(normalizedPathKey(parsed))) continue;
-    pushIndexablePath(token, paths);
+    const directory = directoryPathFromToken(token);
+    if (directory !== null) directories.push(directory);
+    if (modeEntry !== null) continue;
+    const file = indexablePathFromToken(token);
+    if (file !== null)
+      candidates.push({
+        path: file,
+        key: normalizedPathKey(parsePathCandidate(token).path),
+      });
   }
-  return paths;
+  const directoryKeys = new Set(directories.map(normalizedPathKey));
+  const files = candidates
+    .filter(({ key }) => key === undefined || !directoryKeys.has(key))
+    .map(({ path }) => path);
+  return { files, directories };
 }
 
 /** Collects explicit directory paths from newline-oriented tool output. */
@@ -193,11 +210,10 @@ export function collectToolOutputArtifacts(
   for (const content of tool.content) {
     if (content.type !== "content" || content.content.type !== "text") continue;
     const parsed = parseToolOutputText(content.content.text, listing);
-    files.push(...parsed.files.map((path) => listed(path, "file")));
-    directories.push(
-      ...parsed.directories.map((path) => listed(path, "directory")),
-    );
-    unknown.push(...parsed.unknown.map((path) => listed(path, "unknown")));
+    for (const path of parsed.files) files.push(listed(path, "file"));
+    for (const path of parsed.directories)
+      directories.push(listed(path, "directory"));
+    for (const path of parsed.unknown) unknown.push(listed(path, "unknown"));
   }
   if (tool.rawOutput !== undefined) {
     collectRawOutputArtifacts(
@@ -209,8 +225,8 @@ export function collectToolOutputArtifacts(
       0,
     );
   }
-  files.push(...typedFiles);
-  directories.push(...typedDirectories);
+  for (const path of typedFiles) files.push(path);
+  for (const path of typedDirectories) directories.push(path);
   const typedFileKeys = new Set(typedFiles.map(normalizedPathKey));
   const typedDirectoryKeys = new Set(typedDirectories.map(normalizedPathKey));
   const explicitKeys = new Set([...typedFileKeys, ...typedDirectoryKeys]);
@@ -329,8 +345,9 @@ function collectRawOutputArtifacts(
       }
     }
     if (trimmed.includes("\n")) {
-      files.push(...extractArtifactPathsFromText(trimmed));
-      directories.push(...extractArtifactDirectoriesFromText(trimmed));
+      const dump = extractDumpPaths(trimmed);
+      for (const path of dump.files) files.push(path);
+      for (const path of dump.directories) directories.push(path);
     } else if (/[\\/]$/.test(trimmed)) {
       directories.push(trimmed.replace(/[\\/]+$/, ""));
     } else {
@@ -441,8 +458,11 @@ function parseToolOutputText(
       line.startsWith(previous) &&
       /^:[1-9]\d*:/.test(line.slice(previous.length)) &&
       !previous.includes(":")
-    )
-      continue;
+    ) {
+      // Match the full parser: a later line-and-column pair takes precedence.
+      const withColumn = /:[1-9]\d*:[1-9]\d*:/.exec(line);
+      if (!withColumn || withColumn.index === previous.length) continue;
+    }
     const token = pathTokenFromOutputLine(line);
     if (token === null) continue;
     const file = indexablePathFromToken(token);

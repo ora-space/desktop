@@ -43,6 +43,7 @@ describe("extractArtifactDirectoriesFromText", () => {
     const text = [
       "src/a.ts:1:first",
       "src/a.ts:2:4:second",
+      "src/a.ts:2:generated.js:3:4:match",
       "src/a.ts.map:3:third",
       "other/a.ts:4:fourth",
       "src/a.ts:5:fifth",
@@ -60,7 +61,12 @@ describe("extractArtifactDirectoriesFromText", () => {
         content: [{ type: "content", content: { type: "text", text } }],
       }),
     ).toEqual({
-      files: ["src/a.ts", "src/a.ts.map", "other/a.ts"],
+      files: [
+        "src/a.ts",
+        "src/a.ts:2:generated.js",
+        "src/a.ts.map",
+        "other/a.ts",
+      ],
       directories: [],
       unknown: [],
     });
