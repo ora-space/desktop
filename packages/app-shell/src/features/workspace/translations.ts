@@ -87,10 +87,14 @@ export const workspaceTranslations = {
       "该任务的会话记录、Git 工作树及其 ora/* 分支将被删除。未提交的修改和仅存在于该分支的提交将永久丢失，此操作无法撤销。",
     "delete.directTaskDescription":
       "仅删除该会话记录；项目目录本身不受影响，此操作无法撤销。",
+    "delete.entryDescription":
+      "将永久删除此入口的 {{total}} 个版本（含原版）及 {{pending}} 个未完成的编辑。独立分支会保留。",
     "delete.sessionDescription": "该 Agent 会话将被永久删除，此操作无法撤销。",
     "delete.workflowRunDescription":
       "将删除此次工作流运行、节点记录及其节点创建的会话；共享工作区以及项目中的其他会话和运行不受影响。",
     "delete.deleting": "删除中…",
+    "delete.versionsChanged":
+      "会话版本可能已变化。请关闭弹窗，核对最新版本后重新确认删除。",
     "delete.failed": "无法删除，请先停止正在运行的会话。",
     "delete.runningSession": "直聊会话仍在停止，请稍后再试。",
     "workspace.overview": "工作区概览",
@@ -109,6 +113,20 @@ export const workspaceTranslations = {
     "locationActions.openWith": "用 {{app}} 打开",
     "locationActions.copyPath": "复制路径",
     "locationActions.copyServerPath": "复制服务器上的路径",
+    "locationActions.documentFailed":
+      "无法打开本地文件，请确认文件可访问，且路径不经过网络盘或重解析点（如部分云盘文件）。",
+    "locationActions.openFile": "在 Ora 中打开",
+    "locationActions.defaultApp": "用默认应用打开（未知类型仅定位）",
+    "locationActions.saveAs": "另存为…",
+    "locationActions.copyText": "复制文件内容",
+    "locationActions.binary": "仅支持复制 UTF-8 文本文件。",
+    "locationActions.tooLarge": "文件超过 1 MiB，请使用另存为。",
+    "locationActions.saved": "已保存副本",
+    "locationActions.exists": "Ora 不会覆盖已有文件，请另选文件名。",
+    "locationActions.changed":
+      "文件已变化，Agent 可能仍在使用旧内容。请在下一条消息中提醒它重新读取。",
+    "locationActions.openWeb": "在浏览器中打开",
+    "locationActions.copyWeb": "复制链接地址",
     "locationActions.explorer": "文件管理器",
     "locationActions.terminal": "终端",
     "locationActions.vscode": "VS Code",
@@ -123,6 +141,7 @@ export const workspaceTranslations = {
     "update.checking": "正在检查更新…",
     "update.downloading": "正在下载 Ora {{version}}（{{progress}}）",
     "update.downloadingUnknownSize": "正在下载 Ora {{version}}",
+    "update.queued": "Ora {{version}} 排队中，约 {{count}} 分钟后再试",
     "update.notice": "发现新版本 Ora {{version}}",
     "update.workEndedNotice": "工作已结束，可以更新 Ora {{version}}",
     "update.activeTitle": "还有工作正在进行",
@@ -293,11 +312,15 @@ export const workspaceTranslations = {
       "This task's session history, Git worktree, and its ora/* branch will be deleted. Uncommitted changes and commits that exist only on that branch will be permanently lost. This cannot be undone.",
     "delete.directTaskDescription":
       "Only this session's history is deleted; the project directory itself is untouched. This cannot be undone.",
+    "delete.entryDescription":
+      "Permanently delete {{total}} versions (including the original) and {{pending}} unfinished edits. Independent branches will be kept.",
     "delete.sessionDescription":
       "This agent session will be permanently deleted. This cannot be undone.",
     "delete.workflowRunDescription":
       "This workflow run, its node records, and sessions created for its nodes will be deleted. The shared workspace and other sessions or runs in the project are unaffected.",
     "delete.deleting": "Deleting...",
+    "delete.versionsChanged":
+      "Session versions may have changed. Close this dialog, review the latest versions and confirm deletion again.",
     "delete.failed": "Unable to delete. Stop any running session first.",
     "delete.runningSession":
       "The direct-chat session is still stopping. Try deleting again in a moment.",
@@ -319,6 +342,22 @@ export const workspaceTranslations = {
     "locationActions.openWith": "Open in {{app}}",
     "locationActions.copyPath": "Copy Path",
     "locationActions.copyServerPath": "Copy path on the server",
+    "locationActions.documentFailed":
+      "Unable to open the local file. Check access and avoid network drives or reparse points such as cloud placeholders.",
+    "locationActions.openFile": "Open in Ora",
+    "locationActions.defaultApp":
+      "Open with default app (reveal unknown types)",
+    "locationActions.saveAs": "Save as…",
+    "locationActions.copyText": "Copy file contents",
+    "locationActions.binary": "Only UTF-8 text files can be copied.",
+    "locationActions.tooLarge": "File exceeds 1 MiB. Use Save as.",
+    "locationActions.saved": "Copy saved",
+    "locationActions.exists":
+      "Ora never replaces existing files. Choose another name.",
+    "locationActions.changed":
+      "File changed. Ask the Agent to reread it in your next message.",
+    "locationActions.openWeb": "Open in browser",
+    "locationActions.copyWeb": "Copy link address",
     "locationActions.explorer": "File Manager",
     "locationActions.terminal": "Terminal",
     "locationActions.vscode": "VS Code",
@@ -333,6 +372,10 @@ export const workspaceTranslations = {
     "update.checking": "Checking for updates…",
     "update.downloading": "Downloading Ora {{version}} ({{progress}})",
     "update.downloadingUnknownSize": "Downloading Ora {{version}}",
+    "update.queued_one":
+      "Ora {{version}} is queued, retrying in about {{count}} minute",
+    "update.queued_other":
+      "Ora {{version}} is queued, retrying in about {{count}} minutes",
     "update.notice": "Ora {{version}} is available",
     "update.workEndedNotice":
       "Work finished. Ora {{version}} is ready to update",

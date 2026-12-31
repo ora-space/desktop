@@ -8,9 +8,8 @@ import {
   ContextMenuTrigger,
   toast,
 } from "@ora/ui";
-import { usePlatform } from "../../../platform";
+import { useOptionalPlatform, usePlatform } from "../../../platform";
 import { useTranslation } from "react-i18next";
-import { openProjectPath } from "../../../lib/open-project-path";
 import { joinOsAbsolutePath } from "../../../lib/workspace-path";
 import { ChatExternalLink } from "../chat-external-link";
 import {
@@ -19,6 +18,7 @@ import {
 } from "../../diff/task-changes-navigation-context";
 import { classifyChatCandidate, type ChatLinkClassification } from "./classify";
 import { writeClipboardText } from "../../editor/text-edit-context-menu";
+import { useDocumentActions } from "./use-document-actions";
 import { useChatLinkContext } from "./context";
 
 const INLINE_CODE_CLASS =
@@ -45,7 +45,7 @@ export interface ChatFileLinkProps {
 
 type FileLinkClassification = Extract<
   ChatLinkClassification,
-  { kind: "diff" | "files" | "directory" | "artifact" }
+  { kind: "diff" | "files" | "directory" | "artifact" | "document" }
 >;
 
 /** Opens the classified in-app target for a chat file mention. */
@@ -109,7 +109,9 @@ export function ChatFileLink({
 }: ChatFileLinkProps) {
   const chatLink = useChatLinkContext();
   const navigation = useTaskChangesNavigation();
+  const host = useOptionalPlatform();
   const classified = classifyChatCandidate({
+    canOpenDocument: !!host?.locationActions.openDocument,
     source,
     raw,
     index: chatLink?.index ?? { edited: [], referenced: [] },
@@ -117,13 +119,6 @@ export function ChatFileLink({
     cwd: chatLink?.cwd,
     onServer: chatLink?.onServer,
   });
-
-  if (classified.kind === "none" || chatLink === null || navigation === null) {
-    if (source === "inline-code" && unmatched === "code") {
-      return <code className={className ?? INLINE_CODE_CLASS}>{children}</code>;
-    }
-    return <>{children}</>;
-  }
 
   if (classified.kind === "web") {
     return (
@@ -137,6 +132,24 @@ export function ChatFileLink({
         {children}
       </ChatExternalLink>
     );
+  }
+
+  const filesBlocked =
+    (navigation?.filesScope === "pending" ||
+      navigation?.filesScope === "unavailable") &&
+    (classified.kind === "files" ||
+      classified.kind === "directory" ||
+      classified.kind === "artifact");
+  if (
+    classified.kind === "none" ||
+    filesBlocked ||
+    chatLink === null ||
+    navigation === null
+  ) {
+    if (source === "inline-code" && unmatched === "code") {
+      return <code className={className ?? INLINE_CODE_CLASS}>{children}</code>;
+    }
+    return <>{children}</>;
   }
 
   return (
@@ -206,6 +219,7 @@ function LinkedChatFile({
     raw,
     index: chatLink.index,
     hasNavigation: true,
+    canOpenDocument: !!locationActions.openDocument,
     cwd,
     onServer,
   });
@@ -218,6 +232,8 @@ function LinkedChatFile({
   // rather than handing a worktree-relative path to the OS.
   const osPath =
     cwd === null ? null : joinOsAbsolutePath(classified.displayPath, cwd);
+  // These read and open files of this computer, where a path of a server names another file.
+  const actions = useDocumentActions(onServer ? null : osPath);
   const ariaLabel = t(
     classified.kind === "directory" || classified.kind === "artifact"
       ? "chat.fileLink.pathAria"
@@ -248,27 +264,21 @@ function LinkedChatFile({
     className: linkClassName,
     title: classified.displayPath,
     "aria-label": ariaLabel,
-    onClick: () => openClassified(classified, navigation),
+    onClick: () => {
+      if (classified.kind === "document") {
+        void actions.launch("document");
+        return;
+      }
+      openClassified(classified, navigation);
+    },
   };
 
-  const openOs = async (target: "explorer" | "vscode") => {
-    if (osPath === null) return;
+  const reveal = async () => {
+    if (!osPath || onServer || !locationActions.openDocument) return;
     try {
-      await openProjectPath(locationActions, {
-        target,
-        path: osPath,
-        onServer,
-      });
+      await locationActions.openDocument(osPath, "explorer");
     } catch {
-      toast.error(
-        t("locationActions.openFailed", {
-          app: t(
-            target === "explorer"
-              ? "locationActions.explorer"
-              : "locationActions.vscode",
-          ),
-        }),
-      );
+      toast.error(t("locationActions.documentFailed"));
     }
   };
 
@@ -285,7 +295,11 @@ function LinkedChatFile({
   const hasContextMenu = osPath !== null || showsDiff;
 
   return (
-    <ContextMenu>
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (open) void actions.probe();
+      }}
+    >
       <ContextMenuTrigger
         // Override the shared trigger's select-none so path text stays in the
         // transcript selection / clipboard (global button rules also opt out).
@@ -295,18 +309,49 @@ function LinkedChatFile({
         {diffBadge}
         {triggerChildren}
       </ContextMenuTrigger>
+      {actions.changed && (
+        <span
+          role="status"
+          className="ml-1 text-xs text-amber-700 dark:text-amber-300"
+        >
+          {t("locationActions.changed")}
+        </span>
+      )}
       {hasContextMenu && (
         <ContextMenuContent>
           {osPath !== null && (
             <>
               {!onServer && (
                 <>
-                  <ContextMenuItem onClick={() => void openOs("explorer")}>
-                    {t("locationActions.explorer")}
-                  </ContextMenuItem>
-                  <ContextMenuItem onClick={() => void openOs("vscode")}>
-                    {t("locationActions.vscode")}
-                  </ContextMenuItem>
+                  {classified.kind !== "document" && !showsDiff && (
+                    <ContextMenuItem
+                      onClick={() => openClassified(classified, navigation)}
+                    >
+                      {t("locationActions.openFile")}
+                    </ContextMenuItem>
+                  )}
+                  {locationActions.openDocument && (
+                    <ContextMenuItem
+                      onClick={() => void actions.launch("document")}
+                    >
+                      {t("locationActions.defaultApp")}
+                    </ContextMenuItem>
+                  )}
+                  {locationActions.openDocument &&
+                    locationActions.canRevealInFileManager !== false && (
+                      <ContextMenuItem onClick={() => void reveal()}>
+                        {t("locationActions.explorer")}
+                      </ContextMenuItem>
+                    )}
+                  {locationActions.openDocument &&
+                    locationActions.canRevealInFileManager !== false &&
+                    classified.kind !== "document" && (
+                      <ContextMenuItem
+                        onClick={() => void actions.launch("vscode")}
+                      >
+                        {t("locationActions.vscode")}
+                      </ContextMenuItem>
+                    )}
                 </>
               )}
               <ContextMenuItem onClick={() => void copyPath()}>
@@ -330,6 +375,22 @@ function LinkedChatFile({
             >
               {t("chat.fileLink.previewInFiles")}
             </ContextMenuItem>
+          )}
+          {osPath !== null && (
+            <>
+              {actions.isFile && (
+                <ContextMenuItem onClick={() => void actions.perform("saveAs")}>
+                  {t("locationActions.saveAs")}
+                </ContextMenuItem>
+              )}
+              {actions.isFile && (
+                <ContextMenuItem
+                  onClick={() => void actions.perform("copyText")}
+                >
+                  {t("locationActions.copyText")}
+                </ContextMenuItem>
+              )}
+            </>
           )}
         </ContextMenuContent>
       )}

@@ -11,7 +11,8 @@ use super::abnormal_support::{
     wait_for_prompt_marker,
 };
 use super::workflow_interactive::{
-    complete, completion_blockers, completion_snapshot, start_interactive_run, wait_for_node,
+    complete, completion_blockers, completion_snapshot, interactive_graph, start_interactive_graph,
+    start_interactive_run, wait_for_node,
 };
 use super::{
     current_thread_runtime, install_fake_opencode_plugin, open_ready_backend, seed_workspace,
@@ -165,10 +166,7 @@ fn a_timed_out_human_turn_parks_as_abnormal_with_prompt_timed_out() -> TestResul
         let mut stream = send_human_prompt(&backend, &session_id, SILENT_MARKER).await?;
         let (retries, error) = drain_until_error(&mut stream).await;
         drop(stream);
-        assert_eq!(
-            retries, 3,
-            "all three automatic prompt retries must happen, not just one cancellation"
-        );
+        assert_eq!(retries, 0, "a human workflow turn must not replay");
         assert_eq!(
             error
                 .as_ref()
@@ -182,10 +180,82 @@ fn a_timed_out_human_turn_parks_as_abnormal_with_prompt_timed_out() -> TestResul
         assert_abnormal_snapshot(&parked, "prompt_timed_out");
         assert_eq!(
             prompt_marker_count(&package_root, SILENT_MARKER),
-            4,
-            "the provider must receive the initial attempt and every re-sent attempt"
+            1,
+            "only the original input may be sent"
         );
         assert_default_completion_rejected(&backend, &run_id).await;
+        Ok(())
+    })
+}
+
+/// The default 315-second window expires once without resending the human input.
+#[test]
+fn a_default_human_follow_up_uses_one_315s_window() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let setup = DesktopTestSetup::new()?;
+        let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace_id = seed_workspace(&setup, &backend)?;
+        let mut graph = interactive_graph("review the plan");
+        graph["nodes"][1]["data"]["agentConfig"]["retry"] =
+            json!({"enabled": true, "maxRetries": 2, "initialDelaySeconds": 0});
+        let run_id = start_interactive_graph(&backend, &workspace_id, graph)?;
+        let node = wait_for_node(&backend, &run_id, "agent", |node| {
+            node.status == WorkflowNodeStatus::Pending
+        })
+        .await?;
+        let session = node
+            .session_id
+            .ok_or("interactive node must own a session")?;
+        let mut stream = send_human_prompt(&backend, &session, SILENT_MARKER).await?;
+        wait_for_prompt_marker(&package, SILENT_MARKER).await?;
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(314)).await;
+        tokio::time::resume();
+        let mut terminal = Box::pin(drain_until_error(&mut stream));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut terminal)
+                .await
+                .is_err()
+        );
+        let calls = || std::fs::read_to_string(package.join("acp_calls.txt"));
+        assert!(!calls()?.contains("session/cancel "));
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let cutoff = tokio::time::Instant::now();
+        let journal = package.join("acp_calls.txt");
+        // A blocking observer lets the subprocess write its journal without advancing Tokio time.
+        tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !std::fs::read_to_string(&journal)?.contains("session/cancel ") {
+                if std::time::Instant::now() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "fake ACP received no cancellation by the frozen 316-second cutoff",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(())
+        })
+        .await??;
+        assert_eq!(tokio::time::Instant::now(), cutoff);
+        tokio::time::resume();
+        let (retries, error) = tokio::time::timeout(RUN_DEADLINE, terminal).await?;
+        assert_eq!(retries, 0);
+        assert_eq!(
+            error.ok_or("missing default timeout")?.public_error(),
+            &PublicError::AgentTimedOut(EmptyErrorParams {})
+        );
+        drop(stream);
+        let parked = wait_for_abnormal_park(&backend, &run_id).await?;
+        assert_eq!(parked.session_id.as_deref(), Some(session.as_str()));
+        assert_abnormal_snapshot(&parked, "prompt_timed_out");
+        assert_default_completion_rejected(&backend, &run_id).await;
+        assert_eq!(calls()?.matches("session/cancel ").count(), 1);
+        assert_eq!(calls()?.matches("session/prompt ").count(), 2);
         Ok(())
     })
 }

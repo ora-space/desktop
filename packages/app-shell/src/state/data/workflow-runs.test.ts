@@ -286,7 +286,10 @@ describe("buildDisplayRun iteration projection", () => {
     );
     expect(nested.nodeStates.iter.totalItems).toBe(3);
 
-    const missing = buildDisplayRun({ ...detail, variables: [] }, ITERATION_GRAPH);
+    const missing = buildDisplayRun(
+      { ...detail, variables: [] },
+      ITERATION_GRAPH,
+    );
     expect(missing.nodeStates.iter.totalItems).toBeUndefined();
 
     // Non-array targets must not populate totalItems.
@@ -320,7 +323,9 @@ describe("buildDisplayRun iteration projection", () => {
     const inheritedSegment = buildDisplayRun(
       {
         ...detail,
-        variables: [{ selector: ["start", "payload"], value: inheritedPayload }],
+        variables: [
+          { selector: ["start", "payload"], value: inheritedPayload },
+        ],
       },
       nestedGraph,
     );
@@ -352,6 +357,20 @@ describe("buildDisplayRun iteration projection", () => {
       ITERATION_GRAPH,
     );
     expect(legacy.nodeStates.iter.totalItems).toBe(5);
+  });
+
+  it("does not fall back to the frozen snapshot when a newer host omits the container entry", () => {
+    const missingEntry = buildDisplayRun(
+      {
+        ...detail,
+        variables: [
+          { selector: ["start", "prs"], value: ["a", "b", "c", "d", "e"] },
+        ],
+        iterationTotalItems: {},
+      },
+      ITERATION_GRAPH,
+    );
+    expect(missingEntry.nodeStates.iter.totalItems).toBeUndefined();
   });
 });
 
@@ -1451,6 +1470,285 @@ describe("buildDisplayRun", () => {
     const display = buildDisplayRun(branchingDetail, branching);
     expect(display.nodeStates.ok.status).toBe("idle");
     expect(display.nodeStates.no.status).toBe("inactive");
+  });
+});
+
+describe("buildDisplayRun runtime deliverable checklist projection", () => {
+  const declaredItems = [
+    { path: "reports/final.md", mustChange: true, description: "Final report" },
+    { path: "reports/appendix.md" },
+  ];
+  const current = {
+    revision: 2,
+    declarationId: "decl-1",
+    attemptId: "attempt-1",
+    turnKey: { userSeq: 3, endedSeq: 4 },
+    declaredAt: 1730000000000,
+    digest: "sha256:current",
+    items: declaredItems,
+  };
+
+  /** Builds one parked agent row carrying a runtime checklist payload. */
+  function runWithChecklist(deliverableChecklist: unknown) {
+    return buildDisplayRun(
+      {
+        run: {
+          id: "run-1",
+          workflowId: "workflow-a",
+          snapshotId: "snap-1",
+          status: "running",
+          state: '{"current_nodes":["explore"]}',
+          input: null,
+          startedAt: 1n,
+          finishedAt: null,
+          createdAt: 1n,
+          updatedAt: 2n,
+        },
+        name: "清单流程",
+        projectId: "p1",
+        variables: [],
+        conditionDecisions: {},
+        nodes: [
+          {
+            nodeId: "explore",
+            status: "pending",
+            startedAt: 2n,
+            finishedAt: null,
+            error: null,
+            output: null,
+            payload: JSON.stringify({
+              completion: {
+                userSeq: 3,
+                turnKey: { userSeq: 3, endedSeq: 4 },
+                stopReason: "end_turn",
+                parkKind: "awaiting_user",
+                blockers: [{ kind: "agent_signal_pending", params: {} }],
+                warnings: [],
+                provisional: false,
+              },
+              completionPolicy: "agent",
+              deliverableChecklist,
+            }),
+          },
+        ],
+      },
+      GRAPH,
+    );
+  }
+
+  it("leaves the checklist absent when the payload carries no key", () => {
+    const display = buildDisplayRun(
+      {
+        run: {
+          id: "run-1",
+          workflowId: "workflow-a",
+          snapshotId: "snap-1",
+          status: "running",
+          state: '{"current_nodes":["explore"]}',
+          input: null,
+          startedAt: 1n,
+          finishedAt: null,
+          createdAt: 1n,
+          updatedAt: 2n,
+        },
+        name: "旧流程",
+        projectId: "p1",
+        variables: [],
+        conditionDecisions: {},
+        nodes: [
+          {
+            nodeId: "explore",
+            status: "pending",
+            startedAt: 2n,
+            finishedAt: null,
+            error: null,
+            output: null,
+            payload: JSON.stringify({ completionPolicy: "agent" }),
+          },
+        ],
+      },
+      GRAPH,
+    );
+    expect(display.nodeStates.explore).not.toHaveProperty("checklist");
+  });
+
+  it("projects a confirmed revision with its observation and leaves completion.ready unchanged", () => {
+    const display = runWithChecklist({
+      current,
+      confirmation: {
+        revision: 2,
+        digest: "sha256:current",
+        by: "human",
+        at: 1730000005000,
+        items: declaredItems,
+      },
+      observation: {
+        revision: 2,
+        turnKey: { userSeq: 3, endedSeq: 4 },
+        undecidablePaths: ["reports/final.md"],
+      },
+    });
+    expect(display.nodeStates.explore.checklist).toEqual({
+      status: "confirmed",
+      current,
+      confirmation: {
+        revision: 2,
+        digest: "sha256:current",
+        by: "human",
+        at: 1730000005000,
+        items: declaredItems,
+      },
+      observation: {
+        revision: 2,
+        turnKey: { userSeq: 3, endedSeq: 4 },
+        undecidablePaths: ["reports/final.md"],
+      },
+      diff: { added: [], removed: [], changed: [], unchanged: true },
+    });
+    // The checklist gate never changes the existing completion snapshot semantics.
+    expect(display.nodeStates.explore.completion).toMatchObject({
+      ready: false,
+      awaitsAgentSignal: true,
+    });
+  });
+
+  it("keeps a valid current unconfirmed and diffs a stale confirmation against it", () => {
+    const display = runWithChecklist({
+      current,
+      confirmation: {
+        revision: 1,
+        digest: "sha256:previous",
+        by: "human",
+        at: 1730000005000,
+        items: [
+          {
+            path: "reports/final.md",
+            mustChange: false,
+            description: "Final report",
+          },
+          { path: "reports/old.md", mustChange: true },
+        ],
+      },
+    });
+    expect(display.nodeStates.explore.checklist).toMatchObject({
+      status: "unconfirmed",
+      current,
+      confirmation: { revision: 1, digest: "sha256:previous" },
+      diff: {
+        added: [{ path: "reports/appendix.md" }],
+        removed: [{ path: "reports/old.md", mustChange: true }],
+        changed: [
+          {
+            path: "reports/final.md",
+            fields: ["mustChange"],
+            previous: {
+              path: "reports/final.md",
+              mustChange: false,
+              description: "Final report",
+            },
+            current: {
+              path: "reports/final.md",
+              mustChange: true,
+              description: "Final report",
+            },
+          },
+        ],
+        unchanged: false,
+      },
+    });
+  });
+
+  it("treats an absent current or a non-object payload as missing", () => {
+    expect(runWithChecklist({}).nodeStates.explore.checklist).toEqual({
+      status: "missing",
+    });
+    expect(
+      runWithChecklist({ current: null }).nodeStates.explore.checklist,
+    ).toEqual({ status: "missing" });
+    expect(runWithChecklist("corrupt").nodeStates.explore.checklist).toEqual({
+      status: "missing",
+    });
+  });
+
+  it.each([
+    ["missing digest", { ...current, digest: "" }],
+    ["empty items", { ...current, items: [] }],
+    [
+      "duplicate paths",
+      { ...current, items: [declaredItems[0], declaredItems[0]] },
+    ],
+    ["malformed item", { ...current, items: [{ path: "" }] }],
+    ["non-integer revision", { ...current, revision: 1.5 }],
+    ["missing turn key", { ...current, turnKey: null }],
+  ])("treats a current with %s as invalid", (_name, invalidCurrent) => {
+    expect(
+      runWithChecklist({ current: invalidCurrent }).nodeStates.explore
+        .checklist,
+    ).toEqual({ status: "invalid" });
+  });
+
+  it.each([
+    ["missing", undefined],
+    [
+      "non-human confirmation",
+      {
+        revision: 2,
+        digest: "sha256:current",
+        by: "auto",
+        at: 1,
+        items: declaredItems,
+      },
+    ],
+    [
+      "missing items snapshot",
+      { revision: 2, digest: "sha256:current", by: "human", at: 1 },
+    ],
+    [
+      "too many items",
+      {
+        revision: 2,
+        digest: "sha256:current",
+        by: "human",
+        at: 1,
+        items: Array.from({ length: 33 }, (_, index) => ({
+          path: `f-${index}.md`,
+        })),
+      },
+    ],
+  ])(
+    "keeps a valid current unconfirmed for a %s confirmation",
+    (_name, confirmation) => {
+      const checklist = runWithChecklist({ current, confirmation }).nodeStates
+        .explore.checklist;
+      expect(checklist?.status).toBe("unconfirmed");
+      expect(checklist?.confirmation).toBeUndefined();
+    },
+  );
+
+  it("refuses to confirm when the snapshot items differ from the current items", () => {
+    const checklist = runWithChecklist({
+      current,
+      confirmation: {
+        revision: 2,
+        digest: "sha256:current",
+        by: "human",
+        at: 1,
+        items: [{ path: "reports/final.md", mustChange: true }],
+      },
+    }).nodeStates.explore.checklist;
+    expect(checklist).toMatchObject({ status: "unconfirmed" });
+    expect(checklist?.diff?.unchanged).toBe(false);
+    expect(checklist?.diff?.added).toEqual([{ path: "reports/appendix.md" }]);
+  });
+
+  it("drops a malformed observation without hiding the valid checklist", () => {
+    const checklist = runWithChecklist({
+      current,
+      observation: { revision: 2, turnKey: null, undecidablePaths: "nope" },
+    }).nodeStates.explore.checklist;
+    expect(checklist?.status).toBe("unconfirmed");
+    expect(checklist?.observation).toBeUndefined();
+    expect(checklist?.current?.items).toEqual(declaredItems);
   });
 });
 

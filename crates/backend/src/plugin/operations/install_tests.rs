@@ -45,6 +45,8 @@ use tempfile::TempDir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+mod default_installs;
+mod pack_additions;
 mod shared_pack_regression;
 
 const SOURCE_URL: &str = "https://github.com/ora-space/marketplace";
@@ -99,6 +101,7 @@ fn test_plugin_api(root: &Path, pool: &RepositoryPool) -> Plugins {
             host_mcp_servers: Vec::new(),
             task_verdict_server: None,
             handoff_server: None,
+            checklist_server: None,
         })
         .expect("agent runtime"),
     );
@@ -406,6 +409,7 @@ fn pack_test_plugins(root: &Path, pool: &RepositoryPool) -> (Plugins, Arc<Plugin
             host_mcp_servers: Vec::new(),
             task_verdict_server: None,
             handoff_server: None,
+            checklist_server: None,
         })
         .expect("agent runtime"),
     );
@@ -1144,17 +1148,11 @@ async fn pack_preflight_failures_leave_the_installed_tree_untouched() {
     );
 }
 
-/// A member whose agent reference matches an installed agent plugin applies and installs.
-#[tokio::test]
-async fn pack_install_applies_an_agent_gated_member_whose_agent_is_installed() {
-    let _trace = trace_guard();
-    let data_dir = TempDir::new().expect("data dir");
-    let pool = test_pool(data_dir.path());
-    let api = pack_test_host(data_dir.path(), &pool);
+/// Installs a discoverable agent to exercise bare and canonical member filters.
+fn stage_codex_agent(root: &Path) {
     // The referenced agent is installed ahead of the pack: the matching rule reads the
     // installed tree, not the marketplace.
-    let agent_root = data_dir
-        .path()
+    let agent_root = root
         .join("plugins")
         .join("installed")
         .join("official")
@@ -1167,6 +1165,16 @@ async fn pack_install_applies_an_agent_gated_member_whose_agent_is_installed() {
     )
     .expect("write agent manifest");
     std::fs::write(agent_root.join("main.js"), "export {};\n").expect("write entrypoint");
+}
+
+/// A member whose agent reference matches an installed agent plugin applies and installs.
+#[tokio::test]
+async fn pack_install_applies_an_agent_gated_member_whose_agent_is_installed() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let api = pack_test_host(data_dir.path(), &pool);
+    stage_codex_agent(data_dir.path());
     let fixture = stage_pack_fixture(
         data_dir.path(),
         &member_table_with_agents(VISIBLE_MEMBER, "\"ora-space.codex\""),
@@ -1530,6 +1538,210 @@ fn imports_workflow_package_documents_alongside_the_plugin() {
                 assert!(reason.contains("not valid JSON"), "{reason}");
             });
     });
+}
+
+/// An exported While-Loop workflow document: top-level `schemaVersion: 2` plus the Loop container
+/// and its member nodes, matching Desktop's `serializeWorkflowExport` output.
+const LOOP_WORKFLOW_DOCUMENT: &str = r##"{"name":"循环流程","version":"2.0.0","schemaVersion":2,"viewport":{"x":0,"y":0,"zoom":1},"nodes":[{"id":"start","type":"workflow","position":{"x":0,"y":0},"data":{"kind":"start","title":"开始"}},{"id":"loop-1","type":"workflow","position":{"x":200,"y":0},"data":{"kind":"loop","title":"Refine","description":"","loopConfig":{"maxIterations":3,"maxIterationsBehavior":"succeed","variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":"seed"},"feedback":["refine-agent","output"]}],"until":{"logic":"and","conditions":[{"variableSelector":["refine-agent","output"],"operator":"not_empty"}]},"outputs":[{"name":"result","variableSelector":["refine-agent","output"]}]}}},{"id":"entry","type":"workflow","parentId":"loop-1","position":{"x":80,"y":100},"data":{"kind":"start","title":"循环开始","containerId":"loop-1"}},{"id":"refine-agent","type":"workflow","parentId":"loop-1","position":{"x":80,"y":200},"data":{"kind":"agent","title":"Refine draft","description":"","containerId":"loop-1","agentConfig":{"schemaVersion":3,"executor":{"agentCli":"codex","modelId":"gpt-5"},"roleId":"R","skills":[],"mcps":[],"prompt":"Write"}}}],"edges":[{"id":"e-start-loop","source":"start","target":"loop-1","type":"workflow"},{"id":"e-entry-refine","source":"entry","target":"refine-agent","type":"workflow"}]}"##;
+
+/// A While-Loop workflow with `failBranch`: v3 envelope carrying an inner `schemaVersion: 2` graph
+/// and a connected fail-port edge, matching Desktop's `serializeWorkflowExport` output.
+const LOOP_FAIL_BRANCH_WORKFLOW_DOCUMENT: &str = r##"{"name":"循环失败分支流程","version":"3.0.0","schemaVersion":3,"graph":{"schemaVersion":2,"nodes":[{"id":"start","type":"workflow","position":{"x":0,"y":0},"data":{"kind":"start","title":"开始"}},{"id":"loop-1","type":"workflow","position":{"x":200,"y":0},"data":{"kind":"loop","title":"Refine","description":"","loopConfig":{"maxIterations":3,"maxIterationsBehavior":"succeed","variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":"seed"},"feedback":["refine-agent","output"]}],"until":{"logic":"and","conditions":[{"variableSelector":["refine-agent","output"],"operator":"not_empty"}]},"outputs":[{"name":"result","variableSelector":["refine-agent","output"]}]}}},{"id":"entry","type":"workflow","parentId":"loop-1","position":{"x":80,"y":100},"data":{"kind":"start","title":"循环开始","containerId":"loop-1"}},{"id":"refine-agent","type":"workflow","parentId":"loop-1","position":{"x":80,"y":200},"data":{"kind":"agent","title":"Refine draft","description":"","containerId":"loop-1","failureStrategy":"failBranch","agentConfig":{"schemaVersion":3,"executor":{"agentCli":"codex","modelId":"gpt-5"},"roleId":"R","skills":[],"mcps":[],"prompt":"Write"}}},{"id":"fallback-agent","type":"workflow","parentId":"loop-1","position":{"x":80,"y":300},"data":{"kind":"agent","title":"Fallback","description":"","containerId":"loop-1","agentConfig":{"schemaVersion":3,"executor":{"agentCli":"codex","modelId":"gpt-5"},"roleId":"R","skills":[],"mcps":[],"prompt":"Fallback"}}}],"edges":[{"id":"e-start-loop","source":"start","target":"loop-1","type":"workflow"},{"id":"e-entry-refine","source":"entry","target":"refine-agent","type":"workflow"},{"id":"e-refine-fallback","source":"refine-agent","sourceHandle":"fail","target":"fallback-agent","type":"workflow"}]}}"##;
+
+/// The same Loop document exported by the buggy path: the Loop container is present without the
+/// top-level `schemaVersion: 2` the executable-graph parser requires.
+const LOOP_WITHOUT_SCHEMA_VERSION_DOCUMENT: &str = r##"{"name":"缺少版本的循环流程","version":"4.0.0","viewport":{"x":0,"y":0,"zoom":1},"nodes":[{"id":"start","type":"workflow","position":{"x":0,"y":0},"data":{"kind":"start","title":"开始"}},{"id":"loop-1","type":"workflow","position":{"x":200,"y":0},"data":{"kind":"loop","title":"Refine","description":"","loopConfig":{"maxIterations":3,"maxIterationsBehavior":"succeed","variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":"seed"},"feedback":["refine-agent","output"]}],"until":{"logic":"and","conditions":[{"variableSelector":["refine-agent","output"],"operator":"not_empty"}]},"outputs":[{"name":"result","variableSelector":["refine-agent","output"]}]}}},{"id":"entry","type":"workflow","parentId":"loop-1","position":{"x":80,"y":100},"data":{"kind":"start","title":"循环开始","containerId":"loop-1"}},{"id":"refine-agent","type":"workflow","parentId":"loop-1","position":{"x":80,"y":200},"data":{"kind":"agent","title":"Refine draft","description":"","containerId":"loop-1","agentConfig":{"schemaVersion":3,"executor":{"agentCli":"codex","modelId":"gpt-5"},"roleId":"R","skills":[],"mcps":[],"prompt":"Write"}}}],"edges":[{"id":"e-start-loop","source":"start","target":"loop-1","type":"workflow"},{"id":"e-entry-refine","source":"entry","target":"refine-agent","type":"workflow"}]}"##;
+
+/// Exported flat, While-Loop, and While-Loop + `failBranch` documents all import from one local
+/// `.orax` package, including when a skill plugin has already been imported first.
+#[tokio::test]
+async fn local_import_accepts_exported_loop_workflow_package_and_existing_skill_plugin() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let api = test_plugin_api(data_dir.path(), &pool);
+
+    let skill_archive = data_dir.path().join("review-skill.orax");
+    write_skill_orax(&skill_archive, "ora.review-skill");
+    let skill_response = api
+        .import(ImportPluginRequest {
+            path: skill_archive.to_string_lossy().into_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .expect("import the skill package first");
+    assert_eq!(skill_response.plugin_id, "local/ora.review-skill");
+    assert_eq!(skill_response.outcome, InstallOutcome::Installed);
+
+    let archive = data_dir.path().join("workflows.orax");
+    write_workflow_orax(
+        &archive,
+        "ora.workflows",
+        &[
+            ("1.0.0.json", WORKFLOW_DOCUMENT),
+            ("2.0.0.json", LOOP_WORKFLOW_DOCUMENT),
+            ("3.0.0.json", LOOP_FAIL_BRANCH_WORKFLOW_DOCUMENT),
+        ],
+    );
+
+    let response = api
+        .import(ImportPluginRequest {
+            path: archive.to_string_lossy().into_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .expect("import workflow package");
+
+    assert_eq!(response.plugin_id, "local/ora.workflows");
+    assert_eq!(response.outcome, InstallOutcome::Installed);
+    let imported: Vec<(&str, &str, &str)> = response
+        .workflows
+        .iter()
+        .map(|outcome| match outcome {
+            ImportedWorkflowOutcome::Imported {
+                source_file,
+                name,
+                version,
+                ..
+            } => (source_file.as_str(), name.as_str(), version.as_str()),
+            other => panic!("expected imported outcome, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        imported,
+        vec![
+            ("assets/workflows/1.0.0.json", "导入流程", "1.0.0"),
+            ("assets/workflows/2.0.0.json", "循环流程", "2.0.0"),
+            ("assets/workflows/3.0.0.json", "循环失败分支流程", "3.0.0"),
+        ]
+    );
+    let names = listed_workflow_names(&pool);
+    assert_eq!(names.len(), 3);
+    for expected in ["导入流程", "循环流程", "循环失败分支流程"] {
+        assert!(
+            names.contains(&expected.to_string()),
+            "missing imported workflow {expected}: {names:?}"
+        );
+    }
+}
+
+/// A Loop document missing top-level `schemaVersion: 2` is reported as that document's failure;
+/// the plugin still installs and the valid flat document beside it imports normally.
+#[tokio::test]
+async fn local_import_reports_missing_loop_schema_version_as_document_failure() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let api = test_plugin_api(data_dir.path(), &pool);
+    let archive = data_dir.path().join("workflows.orax");
+    write_workflow_orax(
+        &archive,
+        "ora.workflows",
+        &[
+            ("1.0.0.json", WORKFLOW_DOCUMENT),
+            ("2.0.0.json", LOOP_WITHOUT_SCHEMA_VERSION_DOCUMENT),
+        ],
+    );
+
+    let response = api
+        .import(ImportPluginRequest {
+            path: archive.to_string_lossy().into_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .expect("import workflow package");
+
+    assert_eq!(response.outcome, InstallOutcome::Installed);
+    let [imported, failed] = response.workflows.as_slice() else {
+        panic!(
+            "expected two document outcomes, got {:?}",
+            response.workflows
+        );
+    };
+    assert!(
+        matches!(
+            imported,
+            ImportedWorkflowOutcome::Imported { source_file, name, .. }
+                if source_file == "assets/workflows/1.0.0.json" && name == "导入流程"
+        ),
+        "the valid flat document imports: {imported:?}"
+    );
+    let ImportedWorkflowOutcome::Failed {
+        source_file,
+        reason,
+    } = failed
+    else {
+        panic!("expected the missing-version document to fail, got {failed:?}");
+    };
+    assert_eq!(source_file, "assets/workflows/2.0.0.json");
+    assert_eq!(
+        reason,
+        "document is not an executable workflow graph: invalid node: container graphs require schemaVersion 2"
+    );
+    assert_eq!(listed_workflow_names(&pool), vec!["导入流程".to_string()]);
+}
+
+/// Marketplace installation of a workflow package imports exported While-Loop documents too.
+#[tokio::test]
+async fn marketplace_install_imports_exported_loop_workflow_documents() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const IDENTIFIER: &str = "ora-space.loop-workflow";
+    const PLUGIN_ID: &str = "official/ora-space.loop-workflow";
+
+    let (artifact, sha) = build_workflow_artifact(
+        data_dir.path(),
+        IDENTIFIER,
+        "0.1.0",
+        &[
+            ("1-loop.json", LOOP_WORKFLOW_DOCUMENT),
+            (
+                "2-loop-fail-branch.json",
+                LOOP_FAIL_BRANCH_WORKFLOW_DOCUMENT,
+            ),
+        ],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[(IDENTIFIER, workflow_listing(IDENTIFIER, "0.1.0", &sha))],
+    );
+    host.use_local_marketplace_release(PLUGIN_ID, artifact);
+
+    let installed = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PLUGIN_ID.to_owned(),
+        })
+        .await
+        .expect("install the loop workflow package from the marketplace");
+
+    assert_eq!(installed.outcome, InstallOutcome::Installed);
+    let imported: Vec<(&str, &str)> = installed
+        .workflows
+        .iter()
+        .map(|outcome| match outcome {
+            MarketplaceWorkflowOutcome::Imported {
+                source_file, name, ..
+            } => (source_file.as_str(), name.as_str()),
+            other => panic!("expected marketplace imported outcome, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        imported,
+        vec![
+            ("assets/workflows/1-loop.json", "循环流程"),
+            (
+                "assets/workflows/2-loop-fail-branch.json",
+                "循环失败分支流程"
+            ),
+        ]
+    );
+    assert_eq!(
+        listed_workflow_names(&pool),
+        vec!["循环失败分支流程".to_string(), "循环流程".to_string()]
+    );
 }
 
 /// circus#1024 regression: a local document that is not UTF-8 is that document's failure, not
@@ -2056,6 +2268,18 @@ async fn pack_uninstall_completes_when_a_managed_member_is_already_missing() {
             .map(|failure| failure.member_id.as_str()),
         Some("official/ora-space.python-core")
     );
+    let excluded = |name: &str| {
+        data_dir
+            .path()
+            .join("plugins")
+            .join("default-install-exclusions")
+            .join(ora_utils::hash::sha256_hex(
+                format!("official/{name}").as_bytes(),
+            ))
+            .is_file()
+    };
+    assert!(excluded(VISIBLE_MEMBER));
+    assert!(!excluded(HIDDEN_MEMBER));
     let surviving = host
         .pack_installation(PACK_ID)
         .expect("read pack journal")
@@ -2082,6 +2306,7 @@ async fn pack_uninstall_completes_when_a_managed_member_is_already_missing() {
             .failed,
         None
     );
+    assert!(excluded(HIDDEN_MEMBER));
     assert!(
         skills
             .list_skills()
@@ -3958,6 +4183,58 @@ fn stage_marketplace_checkout(data_dir: &Path, listings: &[(&str, String)]) {
     );
 }
 
+/// Exercise stale direct updates without relying on a UI action being enabled.
+#[test]
+fn rejected_marketplace_updates_never_enter_agent_retirement_or_plugin_stop() {
+    const NAME: &str = "ora-space.weather";
+    const ID: &str = "official/ora-space.weather";
+    let recorder = LogRecorder::default();
+    with_recorded_trace_logging(recorder.layer(), || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let root = TempDir::new().unwrap();
+                let pool = test_pool(root.path());
+                let (plugins, host) = pack_test_plugins(root.path(), &pool);
+                let (artifact, sha) = build_skill_artifact_v(root.path(), NAME, "1.0.0");
+                stage_marketplace_checkout(root.path(), &[(NAME, skill_listing(NAME, &sha, true))]);
+                host.use_local_marketplace_release(ID, artifact);
+                plugins
+                    .install(InstallPluginRequest {
+                        plugin_id: ID.into(),
+                        hook_execution_acknowledged: false,
+                    })
+                    .await
+                    .unwrap();
+                for version in ["1.0.0", "1.1.0"] {
+                    // A newer directory may exist even if the UI still holds the original snapshot.
+                    fs::create_dir_all(
+                        root.path().join("plugins/installed").join(ID).join(version),
+                    )
+                    .unwrap();
+                    recorder.clear();
+                    let error = plugins
+                        .update(UpdatePluginRequest {
+                            plugin_id: ID.into(),
+                            hook_execution_acknowledged: false,
+                        })
+                        .await
+                        .expect_err("stale request");
+                    assert!(
+                        format!("{error:?}").contains("failed to update plugin"),
+                        "{error:?}"
+                    );
+                    let events = recorder.events.lock().unwrap();
+                    assert!(!events.iter().any(|event| event.message()
+                        == "suspending plugin agent for package mutation"
+                        || event.message().starts_with("updating marketplace plugin")));
+                }
+            });
+    });
+}
+
 /// Release qualification B: a marketplace member version bump flows through sync → update →
 /// old version retirement → new version installation, with no CWD lock residue.
 #[tokio::test]
@@ -4025,6 +4302,10 @@ async fn marketplace_member_version_bump_updates_through_production_flow() {
         .find(|p| p.id.contains(MEMBER_A))
         .expect("member still indexed");
     assert_eq!(entry.version, "1.1.0", "sync picks up the new version");
+    assert_eq!(
+        entry.update_status,
+        ora_contracts::PluginUpdateStatus::UpdateAvailable
+    );
 
     // Update through Plugins → PluginApi so supervisor suspension/resume and runtime reconcile
     // wrap the same resolved Installer::update path exercised by Desktop.
@@ -5519,6 +5800,64 @@ async fn marketplace_install_imports_workflow_documents() {
     );
 }
 
+/// Installing requires no local agent and must preserve the author preference.
+#[tokio::test]
+async fn marketplace_install_preserves_foreign_model_in_both_snapshots() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const IDENTIFIER: &str = "ora-space.cdase-workflow";
+    const PLUGIN_ID: &str = "official/ora-space.cdase-workflow";
+
+    let executor = serde_json::json!({"agentCli":"other/author","modelId":"retired"});
+    let mut doc: serde_json::Value = serde_json::from_str(WORKFLOW_DOCUMENT).expect("fixture");
+    doc["nodes"].as_array_mut().expect("fixture nodes").push(serde_json::json!({"id":"worker","type":"workflow","position":{"x":300,"y":0},"data":{"kind":"agent","title":"Review","agentConfig":{"executor":executor,"prompt":"review"}}}));
+    doc["edges"] = serde_json::json!([{"id":"start-review","source":"start","target":"worker","type":"workflow"}]);
+    let (artifact, sha) = build_workflow_artifact(
+        data_dir.path(),
+        IDENTIFIER,
+        "0.1.0",
+        &[("1.0.0.json", &doc.to_string())],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[(IDENTIFIER, workflow_listing(IDENTIFIER, "0.1.0", &sha))],
+    );
+    host.use_local_marketplace_release(PLUGIN_ID, artifact);
+
+    let installed = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PLUGIN_ID.to_owned(),
+        })
+        .await
+        .expect("install the workflow package from the marketplace");
+
+    assert_eq!(installed.outcome, InstallOutcome::Installed);
+    let workflows = crate::workflow::WorkflowApi::new(pool, SystemClock);
+    let listed = workflows
+        .list(ora_contracts::ListWorkflowsRequest {})
+        .expect("installed workflows");
+    let [item] = listed.workflows.as_slice() else {
+        panic!("missing installed workflow: {:?}", installed.workflows)
+    };
+    assert_eq!(item.source_plugin_id.as_deref(), Some(PLUGIN_ID));
+    assert_eq!(item.published_version.as_deref(), Some("1.0.0"));
+    let detail = workflows
+        .get(ora_contracts::GetWorkflowRequest {
+            workflow_id: item.id.clone(),
+        })
+        .expect("installed workflow");
+    for snapshot in [detail.draft, detail.published.expect("already published")] {
+        let graph: serde_json::Value = serde_json::from_str(&snapshot.graph).expect("stored graph");
+        assert_eq!(
+            graph["nodes"][1]["data"]["agentConfig"]["executor"],
+            executor
+        );
+    }
+}
+
 /// circus#1010 repro promoted to a regression: the local `.orax` import keeps refusing a second
 /// workflow of the same name, which is what makes a repeated import observable.
 ///
@@ -5620,6 +5959,62 @@ async fn pack_install_imports_workflow_documents_of_its_members() {
             .collect::<Vec<_>>(),
         vec![MEMBER_ID],
         "the report attributes the document to the member, not to the pack"
+    );
+}
+
+/// A Pack whose workflow member carries an exported While-Loop document imports that document and
+/// attributes it to the member, just like a flat document.
+#[tokio::test]
+async fn pack_install_imports_exported_loop_workflow_document_of_its_member() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const MEMBER: &str = "ora-space.loop-workflow";
+    const MEMBER_ID: &str = "official/ora-space.loop-workflow";
+    const PACK: &str = "ora-space.loop-pack";
+    const PACK_ID: &str = "official/ora-space.loop-pack";
+
+    let (artifact, sha) = build_workflow_artifact(
+        data_dir.path(),
+        MEMBER,
+        "0.1.0",
+        &[("2.0.0.json", LOOP_WORKFLOW_DOCUMENT)],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[
+            (MEMBER, workflow_listing(MEMBER, "0.1.0", &sha)),
+            (PACK, pack_listing(PACK, &member_table(MEMBER))),
+        ],
+    );
+    host.use_local_marketplace_release(MEMBER_ID, artifact);
+
+    let installed = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.to_owned(),
+        })
+        .await
+        .expect("install the pack");
+
+    assert_eq!(
+        installed.outcome,
+        InstallOutcome::PackInstalled {
+            members: vec![MEMBER_ID.to_owned()],
+            skipped: Vec::new(),
+            failed: None,
+        }
+    );
+    assert_eq!(listed_workflow_names(&pool), vec!["循环流程".to_string()]);
+    assert_eq!(
+        installed
+            .workflows
+            .iter()
+            .map(attributed_plugin_id)
+            .collect::<Vec<_>>(),
+        vec![MEMBER_ID],
+        "the report attributes the Loop document to the member, not to the pack"
     );
 }
 

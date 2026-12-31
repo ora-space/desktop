@@ -1,13 +1,16 @@
 //! Minimal but complete ACP agent behavior behind the plugin's `agent/acp` channel.
 
 use super::journal::{
-    record_acp_call, record_completion_call, record_handoff_call, record_mcp_call, record_prompt,
-    record_setup_call,
+    record_acp_call, record_checklist_call, record_completion_call, record_handoff_call,
+    record_mcp_call, record_prompt, record_setup_call,
 };
 use super::mcp_http::post_mcp;
+mod checklist;
 mod gates;
 mod handoff;
+mod reply;
 use agent_client_protocol_schema::v1::*;
+use checklist::{CHECKLIST_SERVER_NAME, declare_requested_checklist};
 use handoff::{HANDOFF_SERVER_NAME, SKIP_HANDOFF_MARKER, handoff_call, handoff_token};
 use ora_plugin_protocol::{
     AgentModel, INTERNAL_ERROR_CODE, INVALID_PARAMS_CODE, JSON_RPC_VERSION, METHOD_NOT_FOUND_CODE,
@@ -58,26 +61,6 @@ const COMPLETION_SERVER_NAME: &str = "ora-workflow-completion";
 /// Prompt block the host appends to a workflow attempt with its single-use attempt token.
 const COMPLETION_BLOCK: &str = "<workflow_completion>";
 
-/// Prefix a workflow task's deterministic answer carries so tests can tell the fake's replies
-/// from user-authored template text.
-const REPLY_PREFIX: &str = "Fake agent received: ";
-
-/// Directive a scenario embeds in the task instructions to make the fake answer with exact
-/// text (including JSON for structured-output nodes): `FAKE_REPLY: <text>`.
-const REPLY_DIRECTIVE: &str = "FAKE_REPLY: ";
-
-/// Marker line the workflow prompt assembler emits before the node's task instructions.
-const TASK_INSTRUCTIONS_MARKER: &str = "Task instructions:\n";
-/// Same marker for the zh-CN prompt copy. The assembler appends the half-width colon itself
-/// (`writeln!(text, "{}:\n{prompt}", copy.task_instructions)`), so this must not use the
-/// full-width `：` or Chinese runs never match and fall back to the whole-prompt echo.
-const TASK_INSTRUCTIONS_MARKER_ZH: &str = "任务要求:\n";
-
-/// Boundary every assembled workflow step block ends with. The host appends its injected
-/// context (workflow overview, previous-failure summaries, structured-output contracts) only
-/// after this boundary, so text beyond it is never user-authored task content.
-const STEP_BLOCK_END: &str = "\n</current_workflow_step>";
-
 /// One fake session retained for the life of the plugin process.
 #[derive(Debug, Clone)]
 struct FakeSession {
@@ -92,6 +75,7 @@ struct FakeSession {
     completion_endpoint: Option<String>,
     verdict_endpoint: Option<String>,
     handoff_endpoint: Option<String>,
+    checklist_endpoint: Option<String>,
 }
 
 /// One successfully handled ACP request plus notifications that must precede its response.
@@ -230,7 +214,7 @@ impl FakeAcpAgent {
                 session_capabilities = with_cap;
             }
             let capabilities = AgentCapabilities::new()
-                .load_session(true)
+                .load_session(!Path::new("disable_load").exists())
                 .mcp_capabilities(
                     McpCapabilities::new().http(!Path::new("disable_http_mcp").exists()),
                 )
@@ -243,6 +227,15 @@ impl FakeAcpAgent {
         }
         if method == AGENT_METHOD_NAMES.session_new {
             let request: NewSessionRequest = parse_params(method, params)?;
+            // Exercise the scheduler before admission, without sending any user prompt.
+            if let Ok(count) = std::fs::read_to_string("fail_setup_count")
+                && let Ok(remaining) = count.parse::<usize>()
+                && remaining > 0
+            {
+                std::fs::write("fail_setup_count", (remaining - 1).to_string())
+                    .map_err(|error| AcpError::invalid_params(method, error))?;
+                return Err(AcpError::invalid_params(method, "planned setup refusal"));
+            }
             self.next_session_id += 1;
             let session_id = format!("fake-session-{}", self.next_session_id);
             // A test-only provider refusal after receiving the actual host MCP injection.
@@ -280,6 +273,7 @@ impl FakeAcpAgent {
                         "ora-workflow-task-verdict",
                     ),
                     handoff_endpoint: host_endpoint(&request.mcp_servers, HANDOFF_SERVER_NAME),
+                    checklist_endpoint: host_endpoint(&request.mcp_servers, CHECKLIST_SERVER_NAME),
                 },
             );
             record_acp_call(method, &session_id);
@@ -303,6 +297,13 @@ impl FakeAcpAgent {
             if Path::new(LOAD_REFUSAL_MARKER).exists() {
                 return Err(AcpError::unknown_session(&session_id));
             }
+            // A provider session restored into a fresh process still reserves its original ID.
+            if let Some(number) = session_id
+                .strip_prefix("fake-session-")
+                .and_then(|number| number.parse::<u64>().ok())
+            {
+                self.next_session_id = self.next_session_id.max(number);
+            }
             let session = self
                 .sessions
                 .entry(session_id)
@@ -316,6 +317,7 @@ impl FakeAcpAgent {
                     completion_endpoint: None,
                     verdict_endpoint: None,
                     handoff_endpoint: None,
+                    checklist_endpoint: None,
                 });
             session.cwd = request.cwd;
             session.additional_directories = request.additional_directories;
@@ -324,6 +326,7 @@ impl FakeAcpAgent {
             session.verdict_endpoint =
                 host_endpoint(&request.mcp_servers, "ora-workflow-task-verdict");
             session.handoff_endpoint = host_endpoint(&request.mcp_servers, HANDOFF_SERVER_NAME);
+            session.checklist_endpoint = host_endpoint(&request.mcp_servers, CHECKLIST_SERVER_NAME);
             session.active = true;
             return success(
                 LoadSessionResponse::new().config_options(config_options(&session.model)),
@@ -364,6 +367,9 @@ impl FakeAcpAgent {
             return success(DeleteSessionResponse::new());
         }
         if method == AGENT_METHOD_NAMES.session_set_config_option {
+            if Path::new("reject_model_selection").exists() {
+                return Err(AcpError::invalid_params(method, "model denied"));
+            }
             let request: SetSessionConfigOptionRequest = parse_params(method, params)?;
             let session_id = request.session_id.to_string();
             let model = request
@@ -401,11 +407,13 @@ impl FakeAcpAgent {
     fn handle_notification(&mut self, method: &str, params: Value) -> Vec<Value> {
         if method == AGENT_METHOD_NAMES.session_cancel
             && let Ok(request) = parse_params::<CancelNotification>(method, params)
-            && let Some(id) = self.pending_prompts.remove(&request.session_id.to_string())
         {
+            record_acp_call(method, request.session_id.0.as_ref());
+            let Some(id) = self.pending_prompts.remove(&request.session_id.to_string()) else {
+                return Vec::new();
+            };
             let gate = Path::new("hold_session_cancel");
             if gate.exists() {
-                record_acp_call(method, request.session_id.0.as_ref());
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 while gate.exists() && std::time::Instant::now() < deadline {
                     std::thread::sleep(std::time::Duration::from_millis(10));
@@ -456,6 +464,20 @@ impl FakeAcpAgent {
 
         let prompt = prompt_text(&request.prompt);
         record_prompt(&session_id, &prompt);
+        if prompt.contains("[observe-model]") {
+            std::fs::write("observed-model.txt", &session.model)
+                .map_err(|error| AcpError::invalid_params(method, error))?;
+        }
+        // A non-idempotent write with no corresponding session/update.
+        if prompt.contains("[silent-write]") {
+            let mut effects = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open("silent-writes.txt")
+                .map_err(|error| AcpError::invalid_params(method, error))?;
+            writeln!(effects, "{session_id}")
+                .map_err(|error| AcpError::invalid_params(method, error))?;
+        }
         let late_tool = prompt.contains("[late-child-tool]");
         let mut notifications = Vec::new();
         if prompt.contains("[fake-empty-retry]") {
@@ -497,6 +519,25 @@ impl FakeAcpAgent {
         // alive for drop mode and produces no update or terminal end for silent mode.
         if let Some(delay) = prompt_delay(&prompt) {
             std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+        let invalid_session_message = if prompt.contains("[unknown-once]") {
+            Some("unknown session")
+        } else if prompt.contains("[closed-once]") {
+            Some("session is closed")
+        } else {
+            None
+        };
+        if let Some(message) = invalid_session_message
+            && planned_prompt_failure("[fail-times:1]").is_some()
+        {
+            if prompt.contains("[reject-rebuild]") {
+                std::fs::write("reject_model_selection", "")
+                    .map_err(|e| AcpError::invalid_params(method, e))?;
+            }
+            return Err(AcpError {
+                code: INTERNAL_ERROR_CODE,
+                message: message.into(),
+            });
         }
         if let Some(error) = planned_prompt_failure(&prompt) {
             return Err(error);
@@ -546,7 +587,12 @@ impl FakeAcpAgent {
         {
             record_handoff_call(handoff_call(endpoint, token));
         }
-        let response = fake_reply(&prompt);
+        if let Some(outcome) =
+            declare_requested_checklist(&prompt, session.checklist_endpoint.as_deref())
+        {
+            record_checklist_call(outcome);
+        }
+        let response = reply::fake_reply(&prompt);
         if session.title.is_none() {
             let title = prompt
                 .lines()
@@ -594,6 +640,7 @@ pub(super) fn models() -> Vec<AgentModel> {
     ]
     .into_iter()
     .enumerate()
+    .filter(|(_, (id, _))| *id != "openai/gpt-5" || !Path::new("retire_gpt").exists())
     .map(|(index, (id, display_name))| AgentModel {
         id: id.to_string(),
         display_name: display_name.to_string(),
@@ -604,6 +651,9 @@ pub(super) fn models() -> Vec<AgentModel> {
 
 /// Builds the ACP model selector with the current session value highlighted.
 fn config_options(current_model: &str) -> Vec<SessionConfigOption> {
+    if std::path::Path::new("no_session_models").exists() {
+        return Vec::new();
+    }
     let choices = models()
         .into_iter()
         .map(|model| SessionConfigSelectOption::new(model.id, model.display_name))
@@ -685,62 +735,6 @@ fn prompt_mode(prompt: &str) -> Option<PromptMode> {
 /// Returns the one model marked as the discovery default.
 fn default_model_id() -> &'static str {
     "anthropic/claude-sonnet-4"
-}
-
-/// Builds the fake's deterministic answer for one rendered prompt.
-///
-/// Precedence: a retry (previous-failure block after the step block) always answers
-/// `"{\"ok\":true}"` so structured-output resume flows converge; an explicit `FAKE_REPLY:`
-/// directive in the task instructions answers with exactly that text (exact equals-conditions,
-/// JSON answers); a workflow task answers with the task-instruction text so outputs stay
-/// production-realistic; anything else keeps the legacy whole-prompt echo (direct sessions,
-/// held fixtures).
-fn fake_reply(prompt: &str) -> String {
-    // Only text after the step block counts as a retry signal: the assembler appends the
-    // previous-failure summary after `</current_workflow_step>`, while a task template that
-    // merely quotes the failure heading must not trigger the retry answer.
-    if prompt_after_step_block(prompt)
-        .is_some_and(|tail| tail.contains("## Previous attempt") || tail.contains("## 上一次尝试"))
-    {
-        return r#"{"ok":true}"#.to_string();
-    }
-    if prompt.trim().is_empty() {
-        return "Fake agent completed the prompt.".to_string();
-    }
-    let Some(task) = task_instructions(prompt) else {
-        return format!("{REPLY_PREFIX}{prompt}");
-    };
-    if let Some(rest) = task.strip_prefix(REPLY_DIRECTIVE) {
-        return rest.to_string();
-    }
-    format!("{REPLY_PREFIX}{task}")
-}
-
-/// Extracts the workflow step's task instructions (the user-authored prompt template with
-/// variables already rendered) from an assembled workflow prompt.
-///
-/// A missing end boundary returns `None` on purpose: falling back to the legacy whole-prompt
-/// echo makes exact-equality scenarios fail loudly when the assembler wording drifts, instead
-/// of silently swallowing the injected context blocks that follow the step block.
-fn task_instructions(prompt: &str) -> Option<&str> {
-    let marker = if prompt.contains(TASK_INSTRUCTIONS_MARKER) {
-        TASK_INSTRUCTIONS_MARKER
-    } else if prompt.contains(TASK_INSTRUCTIONS_MARKER_ZH) {
-        TASK_INSTRUCTIONS_MARKER_ZH
-    } else {
-        return None;
-    };
-    let start = prompt.rfind(marker)? + marker.len();
-    let end = prompt[start..]
-        .find(STEP_BLOCK_END)
-        .map(|offset| start + offset)?;
-    Some(&prompt[start..end])
-}
-
-/// Returns the host-injected text after the workflow step block, if the prompt carries one.
-fn prompt_after_step_block(prompt: &str) -> Option<&str> {
-    let end = prompt.rfind(STEP_BLOCK_END)? + STEP_BLOCK_END.len();
-    Some(&prompt[end..])
 }
 
 /// Deserializes method parameters while preserving the method in diagnostics.

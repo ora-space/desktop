@@ -1,3 +1,9 @@
+mod plugin;
+pub use plugin::{
+    MarketplaceArtifactRetrievalFieldInvalidParams, PackMemberParams,
+    PluginConfigurationFieldError, PluginConfigurationValidationParams, PluginLogLevelsFileParams,
+    PluginPackageInvalidParams,
+};
 mod recovery;
 pub use recovery::{
     RecoveryCheckpointParams, RecoveryGitUnsupportedParams, RollbackBackupFailureReason,
@@ -6,6 +12,10 @@ mod request_id;
 pub use request_id::RequestId;
 mod workflow_debug_reason;
 pub use workflow_debug_reason::WorkflowDebugReason;
+mod workflow_skill;
+pub use workflow_skill::{
+    WorkflowLocalSkillReadFailedParams, WorkflowSkillAmbiguousParams, WorkflowSkillNotFoundParams,
+};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::{Config, ExportError, TS};
@@ -59,14 +69,6 @@ pub struct OpenLocationFailedParams {
 #[ts(export_to = "error.ts")]
 pub struct SkillFolderConflictParams {
     pub name: String,
-}
-
-/// Host configuration path that needs repair; excludes the stored configuration contents.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "error.ts")]
-pub struct PluginLogLevelsFileParams {
-    pub path: String,
 }
 
 /// Identifies a worktree checkpoint created before a concurrent workflow deletion.
@@ -130,6 +132,14 @@ pub struct WorkflowRunInputInvalidParams {
     pub reason: String,
 }
 
+/// Display names of nodes without an explicit executor in the scheduled scope.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct WorkflowExecutorRequiredParams {
+    pub nodes: Vec<String>,
+}
+
 /// Names the Skill a message picked that can no longer be used, so nothing was sent.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -138,37 +148,6 @@ pub struct SelectedSkillUnavailableParams {
     pub skill_name: String,
     /// One-based place among the picked Skills, which tells two namesakes in one message apart.
     pub position: u32,
-}
-
-/// Names the workflow node and the Skill its frozen graph declares, for a run that cannot start.
-///
-/// A Skill is a deploy dependency: when the plugin that provided it is gone, starting or
-/// restarting the run must fail and tell the operator which node needs which skill back, instead
-/// of running the node without it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "error.ts")]
-pub struct WorkflowSkillNotFoundParams {
-    pub node_id: String,
-    /// Node label to show; equal to `node_id` when the node carries no title.
-    pub node_title: String,
-    pub skill_id: String,
-}
-
-/// Names the workflow node, ambiguous bare Skill reference, and matching catalog candidates.
-///
-/// Raised when a workflow declares a bare Skill name matching multiple Skill catalog entries
-/// (for example a local Skill and a plugin Skill sharing the same name), so the operator can
-/// select a specific Skill instead of letting runtime guess.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "error.ts")]
-pub struct WorkflowSkillAmbiguousParams {
-    pub node_id: String,
-    /// Node label to show; equal to `node_id` when the node carries no title.
-    pub node_title: String,
-    pub skill_ref: String,
-    pub candidates: Vec<String>,
 }
 
 /// Names the workflow node and the MCP plugin its frozen graph declares, for a run that cannot
@@ -256,6 +235,21 @@ pub struct WorkflowNodeSignalChangedParams {
     pub actual: Option<String>,
 }
 
+/// Reports that a checklist confirmation referenced a stale revision or digest.
+///
+/// The confirmation must be retried against the current revision instead of being applied to a
+/// newer declaration.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct WorkflowNodeChecklistChangedParams {
+    pub node_id: String,
+    pub expected_revision: u32,
+    pub expected_digest: String,
+    pub actual_revision: Option<u32>,
+    pub actual_digest: Option<String>,
+}
+
 /// Enumerates the declared reasons an awaiting interactive turn is not complete.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -280,6 +274,14 @@ pub enum WorkflowNodeCompletionBlockerKind {
     FileMissing,
     /// A declared `mustChange` file exists but is unchanged from the node's baseline.
     FileUnchanged,
+    /// The checklist-enabled node has no valid sealed deliverable checklist revision.
+    ChecklistMissing,
+    /// A valid checklist revision exists but is not confirmed at its current revision and digest.
+    ChecklistConfirmationPending,
+    /// No existing workspace file matched a runtime checklist declaration.
+    ChecklistItemMissing,
+    /// A runtime checklist `mustChange` declaration matched files but none changed.
+    ChecklistItemUnchanged,
 }
 
 /// Carries the declared input a blocker refers to, so a client can name it without parsing text.
@@ -287,7 +289,7 @@ pub enum WorkflowNodeCompletionBlockerKind {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "error.ts")]
 pub struct WorkflowNodeCompletionBlockerParams {
-    /// The original `completion.files[].path` declaration that produced the blocker.
+    /// The original static file or runtime checklist declaration that produced the blocker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path: Option<String>,
@@ -324,52 +326,6 @@ pub struct WorkflowNodeIncompleteParams {
 #[ts(export_to = "error.ts")]
 pub struct TaskBaseBranchNotFoundParams {
     pub branch_name: String,
-}
-
-/// Names one extension pack member (or the pack itself) in a pack preflight failure.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "error.ts")]
-pub struct PackMemberParams {
-    pub plugin_id: String,
-}
-
-/// Addresses one stable validation failure to its Setting ID.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "error.ts")]
-pub struct PluginConfigurationFieldError {
-    pub setting_id: String,
-    pub error_code: String,
-}
-
-/// Carries Setting-addressed validation failures for a rejected configuration replacement.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "error.ts")]
-pub struct PluginConfigurationValidationParams {
-    pub field_errors: Vec<PluginConfigurationFieldError>,
-}
-
-/// Names the package field a plugin install or import rejected, with its technical reason.
-///
-/// `field` is a stable manifest path — `description`, `webview.allowed_origins[0]`, or the
-/// manifest file itself — so the UI can point at the exact value a package author must fix,
-/// while `message` carries the detail the installer produced for logs and bug reports.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "error.ts")]
-pub struct PluginPackageInvalidParams {
-    pub field: String,
-    pub message: String,
-}
-
-/// Identifies an invalid retrieval field without including its submitted or stored value.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "error.ts")]
-pub struct MarketplaceArtifactRetrievalFieldInvalidParams {
-    pub field: String,
 }
 
 /// Carries a secret-free Session MCP setup or refresh failure.
@@ -460,10 +416,14 @@ pub enum PublicError {
     AgentModelDiscoveryFailed(EmptyErrorParams),
     SessionBusy(EmptyErrorParams),
     SessionStopped(EmptyErrorParams),
+    PromptCancelled(EmptyErrorParams),
     SessionLoadUnsupported(EmptyErrorParams),
     SessionMcpSetupFailed(Box<SessionMcpSetupFailedParams>),
     SessionHistoryDegraded(EmptyErrorParams),
     SessionAgentUnchanged(EmptyErrorParams),
+    SessionBranchNotAllowed(EmptyErrorParams),
+    SessionBranchMessageUnchanged(EmptyErrorParams),
+    SessionBranchTranscriptTooLarge(EmptyErrorParams),
     PermissionRequestNotPending(EmptyErrorParams),
     PermissionOptionInvalid(EmptyErrorParams),
     PromptEmpty(EmptyErrorParams),
@@ -539,7 +499,9 @@ pub enum PublicError {
     WorkflowRunGraphParse(EmptyErrorParams),
     WorkflowRunValidation(EmptyErrorParams),
     WorkflowRunInputInvalid(WorkflowRunInputInvalidParams),
+    WorkflowExecutorRequired(WorkflowExecutorRequiredParams),
     WorkflowSkillNotFound(Box<WorkflowSkillNotFoundParams>),
+    WorkflowLocalSkillReadFailed(Box<WorkflowLocalSkillReadFailedParams>),
     WorkflowSkillAmbiguous(Box<WorkflowSkillAmbiguousParams>),
     WorkflowMcpNotFound(Box<WorkflowMcpNotFoundParams>),
     WorkflowScriptInterpreterNotFound(Box<WorkflowScriptInterpreterNotFoundParams>),
@@ -561,6 +523,7 @@ pub enum PublicError {
     WorkflowNodeTurnChanged(WorkflowNodeTurnChangedParams),
     WorkflowNodeOutputChanged(WorkflowNodeOutputChangedParams),
     WorkflowNodeSignalChanged(Box<WorkflowNodeSignalChangedParams>),
+    WorkflowNodeChecklistChanged(Box<WorkflowNodeChecklistChangedParams>),
     /// The run moved on since the preview was taken; the page previews again.
     WorkflowDebugStalePreview(EmptyErrorParams),
     /// A confirmation for this run is stopping or holds an unreleased fence.
@@ -656,10 +619,14 @@ impl PublicError {
             Self::AgentModelDiscoveryFailed(_) => "agent_model_discovery_failed",
             Self::SessionBusy(_) => "session_busy",
             Self::SessionStopped(_) => "session_stopped",
+            Self::PromptCancelled(_) => "prompt_cancelled",
             Self::SessionLoadUnsupported(_) => "session_load_unsupported",
             Self::SessionMcpSetupFailed(_) => "session_mcp_setup_failed",
             Self::SessionHistoryDegraded(_) => "session_history_degraded",
             Self::SessionAgentUnchanged(_) => "session_agent_unchanged",
+            Self::SessionBranchNotAllowed(_) => "session_branch_not_allowed",
+            Self::SessionBranchMessageUnchanged(_) => "session_branch_message_unchanged",
+            Self::SessionBranchTranscriptTooLarge(_) => "session_branch_transcript_too_large",
             Self::PermissionRequestNotPending(_) => "permission_request_not_pending",
             Self::PermissionOptionInvalid(_) => "permission_option_invalid",
             Self::PromptEmpty(_) => "prompt_empty",
@@ -739,7 +706,9 @@ impl PublicError {
             Self::WorkflowRunGraphParse(_) => "workflow_run_graph_parse",
             Self::WorkflowRunValidation(_) => "workflow_run_validation",
             Self::WorkflowRunInputInvalid(_) => "workflow_run_input_invalid",
+            Self::WorkflowExecutorRequired(_) => "workflow_executor_required",
             Self::WorkflowSkillNotFound(_) => "workflow_skill_not_found",
+            Self::WorkflowLocalSkillReadFailed(_) => "workflow_local_skill_read_failed",
             Self::WorkflowSkillAmbiguous(_) => "workflow_skill_ambiguous",
             Self::WorkflowMcpNotFound(_) => "workflow_mcp_not_found",
             Self::WorkflowScriptInterpreterNotFound(_) => "workflow_script_interpreter_not_found",
@@ -765,6 +734,7 @@ impl PublicError {
             Self::WorkflowNodeTurnChanged(_) => "workflow_node_turn_changed",
             Self::WorkflowNodeOutputChanged(_) => "workflow_node_output_changed",
             Self::WorkflowNodeSignalChanged(_) => "workflow_node_signal_changed",
+            Self::WorkflowNodeChecklistChanged(_) => "workflow_node_checklist_changed",
             Self::WorkflowDebugStalePreview(_) => "workflow_debug_stale_preview",
             Self::WorkflowDebugOperationActive(_) => "workflow_debug_operation_active",
             Self::WorkflowDebugRequestConflict(_) => "workflow_debug_request_conflict",
@@ -799,17 +769,20 @@ pub(crate) fn export(config: &Config) -> Result<(), ExportError> {
     SkillFolderConflictParams::export_all(config)?;
     SelectedSkillUnavailableParams::export_all(config)?;
     PluginLogLevelsFileParams::export_all(config)?;
+    WorkflowNodeChecklistChangedParams::export_all(config)?;
     WorkflowRunWorkflowDeletedParams::export_all(config)?;
     WorkflowSnapshotIncompatibleWithResumeParams::export_all(config)?;
     WorkflowDebugPatchInvalidParams::export_all(config)?;
     WorkflowDebugTargetRejectedParams::export_all(config)?;
     WorkflowRunInputInvalidParams::export_all(config)?;
+    WorkflowExecutorRequiredParams::export_all(config)?;
     TaskBaseBranchNotFoundParams::export_all(config)?;
     PackMemberParams::export_all(config)?;
     PluginConfigurationFieldError::export_all(config)?;
     PluginConfigurationValidationParams::export_all(config)?;
     PluginPackageInvalidParams::export_all(config)?;
     MarketplaceArtifactRetrievalFieldInvalidParams::export_all(config)?;
+    WorkflowLocalSkillReadFailedParams::export_all(config)?;
     WorkflowSkillAmbiguousParams::export_all(config)?;
     PublicError::export_all(config)?;
     ContractError::export_all(config)?;
@@ -825,7 +798,8 @@ mod tests {
         PublicError, RecoveryGitUnsupportedParams, RequestId, SelectedSkillUnavailableParams,
         SessionMcpSetupFailedParams, SkillFolderConflictParams, TaskBaseBranchNotFoundParams,
         WorkflowDebugPatchInvalidParams, WorkflowDebugTargetRejectedParams,
-        WorkflowMcpNotFoundParams, WorkflowNodeCompletionBlocker,
+        WorkflowLocalSkillReadFailedParams, WorkflowMcpNotFoundParams,
+        WorkflowNodeChecklistChangedParams, WorkflowNodeCompletionBlocker,
         WorkflowNodeCompletionBlockerKind, WorkflowNodeIncompleteParams,
         WorkflowNodeOutputChangedParams, WorkflowNodeSignalChangedParams,
         WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey, WorkflowRunInputInvalidParams,
@@ -862,6 +836,13 @@ mod tests {
     fn public_error_samples() -> Vec<PublicError> {
         let empty = EmptyErrorParams {};
         let samples = vec![
+            PublicError::ProxyAuthenticationFailed(empty),
+            PublicError::WorkflowRunGraphParse(empty),
+            PublicError::WorkflowRunValidation(empty),
+            PublicError::WorkflowRoleNotFound(empty),
+            PublicError::WorkflowRunStartFailed(empty),
+            PublicError::WorkflowRunNotRestartable(empty),
+            PublicError::WorkflowRunNotEditable(empty),
             PublicError::InternalError(Box::default()),
             PublicError::InvalidRequest(empty),
             PublicError::SkillNameBlank(empty),
@@ -969,6 +950,7 @@ mod tests {
             PublicError::AgentModelDiscoveryFailed(empty),
             PublicError::SessionBusy(empty),
             PublicError::SessionStopped(empty),
+            PublicError::PromptCancelled(empty),
             PublicError::SessionLoadUnsupported(empty),
             PublicError::SessionMcpSetupFailed(Box::new(SessionMcpSetupFailedParams {
                 error_code: "mcp_http_capability_missing".to_string(),
@@ -978,6 +960,9 @@ mod tests {
             })),
             PublicError::SessionHistoryDegraded(empty),
             PublicError::SessionAgentUnchanged(empty),
+            PublicError::SessionBranchNotAllowed(empty),
+            PublicError::SessionBranchMessageUnchanged(empty),
+            PublicError::SessionBranchTranscriptTooLarge(empty),
             PublicError::PermissionRequestNotPending(empty),
             PublicError::PermissionOptionInvalid(empty),
             PublicError::PromptEmpty(empty),
@@ -1068,6 +1053,9 @@ mod tests {
                     pre_rollback_checkpoint: None,
                 },
             ),
+            PublicError::WorkflowExecutorRequired(super::WorkflowExecutorRequiredParams {
+                nodes: vec!["Review, Publish".to_string(), "Check".to_string()],
+            }),
             PublicError::WorkflowRunInputInvalid(WorkflowRunInputInvalidParams {
                 variable: "count".to_string(),
                 reason: "value does not match the declared type number".to_string(),
@@ -1076,7 +1064,15 @@ mod tests {
                 node_id: "review".to_string(),
                 node_title: "Review".to_string(),
                 skill_id: "code_review".to_string(),
+                local_skill_name: None,
             })),
+            PublicError::WorkflowLocalSkillReadFailed(Box::new(
+                WorkflowLocalSkillReadFailedParams {
+                    node_id: "review".to_string(),
+                    node_title: "Review".to_string(),
+                    local_skill_name: "code_review".to_string(),
+                },
+            )),
             PublicError::WorkflowSkillAmbiguous(Box::new(WorkflowSkillAmbiguousParams {
                 node_id: "review".to_string(),
                 node_title: "Review".to_string(),
@@ -1127,6 +1123,15 @@ mod tests {
                 expected: Some("signal-1".to_string()),
                 actual: Some("signal-2".to_string()),
             })),
+            PublicError::WorkflowNodeChecklistChanged(Box::new(
+                WorkflowNodeChecklistChangedParams {
+                    node_id: "review".to_string(),
+                    expected_revision: 1,
+                    expected_digest: "sha256:abc".to_string(),
+                    actual_revision: Some(2),
+                    actual_digest: Some("sha256:def".to_string()),
+                },
+            )),
             PublicError::WorkflowDebugStalePreview(EmptyErrorParams {}),
             PublicError::WorkflowDebugOperationActive(Box::default()),
             PublicError::WorkflowDebugRequestConflict(EmptyErrorParams {}),
@@ -1224,10 +1229,14 @@ mod tests {
                 | PublicError::AgentModelDiscoveryFailed(_)
                 | PublicError::SessionBusy(_)
                 | PublicError::SessionStopped(_)
+                | PublicError::PromptCancelled(_)
                 | PublicError::SessionLoadUnsupported(_)
                 | PublicError::SessionMcpSetupFailed(_)
                 | PublicError::SessionHistoryDegraded(_)
                 | PublicError::SessionAgentUnchanged(_)
+                | PublicError::SessionBranchNotAllowed(_)
+                | PublicError::SessionBranchMessageUnchanged(_)
+                | PublicError::SessionBranchTranscriptTooLarge(_)
                 | PublicError::PermissionRequestNotPending(_)
                 | PublicError::PermissionOptionInvalid(_)
                 | PublicError::PromptEmpty(_)
@@ -1303,7 +1312,9 @@ mod tests {
                 | PublicError::WorkflowRunGraphParse(_)
                 | PublicError::WorkflowRunValidation(_)
                 | PublicError::WorkflowRunInputInvalid(_)
+                | PublicError::WorkflowExecutorRequired(_)
                 | PublicError::WorkflowSkillNotFound(_)
+                | PublicError::WorkflowLocalSkillReadFailed(_)
                 | PublicError::WorkflowSkillAmbiguous(_)
                 | PublicError::WorkflowMcpNotFound(_)
                 | PublicError::WorkflowScriptInterpreterNotFound(_)
@@ -1325,6 +1336,7 @@ mod tests {
                 | PublicError::WorkflowNodeTurnChanged(_)
                 | PublicError::WorkflowNodeOutputChanged(_)
                 | PublicError::WorkflowNodeSignalChanged(_)
+                | PublicError::WorkflowNodeChecklistChanged(_)
                 | PublicError::WorkflowDebugStalePreview(_)
                 | PublicError::WorkflowDebugOperationActive(_)
                 | PublicError::WorkflowDebugRequestConflict(_)
@@ -1344,7 +1356,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 172);
+        assert_eq!(samples.len(), 186);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

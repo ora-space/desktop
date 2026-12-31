@@ -5,11 +5,7 @@ use agent_client_protocol_schema::v1::{
     SessionConfigOption, SessionConfigSelectOption, SessionConfigSelectOptions, StopReason,
 };
 
-/// Finds the model option and the value to select for the graph's `modelId`.
-///
-/// Matching follows the confirmed order: a `Model`-category select, falling back to the sole
-/// select option; then an exact value match, then a label-contains match. No match fails the
-/// node instead of silently using the CLI default.
+/// Matches an exact wire value before considering legacy display labels.
 pub(super) fn match_model_value(
     config_options: &[SessionConfigOption],
     agent_ref: &str,
@@ -38,7 +34,8 @@ pub(super) fn match_model_value(
     };
     let matched = options
         .iter()
-        .find(|option| option.value.0.as_ref() == model_id || option.name.contains(model_id));
+        .find(|option| option.value.0.as_ref() == model_id)
+        .or_else(|| options.iter().find(|option| option.name.contains(model_id)));
     match matched {
         Some(option) => Ok((id.0.to_string(), option.value.0.to_string())),
         None => Err(NodeExecutionError::WorkflowModelNotFound {

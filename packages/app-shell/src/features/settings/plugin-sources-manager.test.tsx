@@ -41,7 +41,6 @@ void appI18n;
 /** Renders the source manager with an isolated query client and contracts client. */
 function renderManager(
   client: ContractsClient,
-  onBack = vi.fn(),
   outerOpenChange?: (open: boolean) => void,
 ) {
   const queryClient = new QueryClient({
@@ -56,11 +55,11 @@ function renderManager(
               <DialogContent>
                 <DialogTitle>Settings</DialogTitle>
                 <DialogDescription>Manage plugins</DialogDescription>
-                <PluginSourcesManager onBack={onBack} />
+                <PluginSourcesManager />
               </DialogContent>
             </Dialog>
           ) : (
-            <PluginSourcesManager onBack={onBack} />
+            <PluginSourcesManager />
           )}
         </AppI18nProvider>
       </ContractsClientContext.Provider>
@@ -354,7 +353,6 @@ it("cancels drafts and Escape closes only the nested source dialog, restoring fo
   const user = userEvent.setup();
   renderManager(
     createTestClient(createFixtureHandlers(state)),
-    vi.fn(),
     outerOpenChange,
   );
   const trigger = screen.getByRole("button", { name: /添加来源|Add source/ });

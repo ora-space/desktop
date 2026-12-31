@@ -10,7 +10,7 @@ use tokio::time::timeout;
 
 /// Startup recovery may admit a workflow before its provider finishes initializing.
 /// Keep the readiness wait inside the original attempt and preserve pre-request failure evidence.
-pub(super) async fn wait_before_provider_request<H: AgentRuntimeHost>(
+pub(crate) async fn wait_before_provider_request<H: AgentRuntimeHost>(
     connections: &ConnectionSupervisors<H>,
     agent_ref: &AgentRef,
     unpublished: bool,
@@ -20,7 +20,7 @@ pub(super) async fn wait_before_provider_request<H: AgentRuntimeHost>(
         let supervisor = connections
             .for_agent(agent_ref)
             .map_err(RuntimeError::before_provider_session)?;
-        let ready = timeout(SESSION_SETUP_TIMEOUT, supervisor.ready());
+        let ready = timeout(SESSION_SETUP_TIMEOUT, supervisor.workflow_ready());
         let readiness = if let Some(cancel) = startup_cancel.as_mut() {
             tokio::select! {
                 biased;

@@ -1,3 +1,4 @@
+import { needsExecutorChoice } from "../../state/data/workflow-executor";
 import { resolveWorkflowSkill } from "../workflow-editor/workflow-skill-reference";
 import type { InstalledPlugin, Skill, WorkflowSummary } from "@ora/contracts";
 import { parseWorkflowGraph, workflowGraphRecord } from "@ora/workflow-runtime";
@@ -156,6 +157,7 @@ export function findWorkflowDependents(input: {
   plugins: readonly InstalledPlugin[];
   skills: readonly Skill[];
   retiredSkillIds?: readonly string[];
+  localSkillNames?: Readonly<Record<string, string>>;
   targets: readonly WorkflowDependencyTarget[];
 }): WorkflowDependencyImpact {
   const dependents: WorkflowDependent[] = [];
@@ -193,6 +195,7 @@ export function findWorkflowDependents(input: {
         for (const node of nodes) {
           if (
             node.data.kind === "agent" &&
+            !needsExecutorChoice(node.data.agentConfig?.executor) &&
             input.targets.some(
               (target) =>
                 target.kind === "agent" &&
@@ -224,6 +227,7 @@ export function findWorkflowDependents(input: {
           input.plugins,
           input.skills,
           input.retiredSkillIds,
+          input.localSkillNames,
         );
       } catch {
         workflowUnreadable = true;

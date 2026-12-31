@@ -22,8 +22,8 @@ import {
   useUpdateTask,
 } from "../../state/hooks/use-workspace-mutations";
 import { DraftSessionTreeRow } from "./draft-session-tree-row";
-import { SessionTreeRow } from "./session-tree-row";
 import { useRemoteProject } from "../../state/hooks/use-remote-workspace";
+import { SessionBranchTree } from "./branch-group-row";
 import { SidebarCreateMenu } from "./sidebar-create-menu";
 import { SidebarSectionEmpty, SidebarSection } from "./sidebar-section-header";
 import { WorkflowRunStatusFilterMenu } from "./workflow-run-status-filter-menu";
@@ -122,6 +122,9 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
   const showMain = !runs.isSuccess || hasMainRuns;
   const filter = <WorkflowRunStatusFilterMenu projectId={project.id} />;
   const section = { projectId: project.id, forceExpanded };
+  const selectedVersion = useWorkspaceSelectionStore(
+    (s) => s.selection.sessionId,
+  );
   const projectSelected = useWorkspaceSelectionStore(
     (s) =>
       s.selection.projectId === project.id &&
@@ -257,19 +260,6 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
                 emptyLabel={t("sidebar.noMatchingRuns")}
                 emptyFilteredLabel={t("sidebar.emptyWorkflowsFiltered")}
                 activeRunId={activeRunId}
-                onSelectRun={(runId) =>
-                  useWorkspaceSelectionStore
-                    .getState()
-                    .selectWorkflowRun(runId, project.id)
-                }
-                onDeleteRun={(run) =>
-                  useUiStore.getState().setDeleteTarget({
-                    kind: "workflowRun",
-                    id: run.id,
-                    name: run.name,
-                    projectId: project.id,
-                  })
-                }
               />
             )}
           </SidebarSection>
@@ -284,20 +274,17 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
               <DraftSessionTreeRow
                 key={draft.id}
                 draftId={draft.id}
-                depth={1}
+                depth={2}
               />
             ))}
-            {directSessions.map((session) => (
-              <SessionTreeRow
-                key={session.id}
-                sessionId={session.id}
-                taskId={null}
-                projectId={project.id}
-                depth={1}
-                title={session.title ?? t("sidebar.newSession")}
-                deleteAs="session"
-              />
-            ))}
+            <SessionBranchTree
+              sessions={directSessions}
+              taskId={null}
+              projectId={project.id}
+              depth={2}
+              selected={selectedVersion}
+              searchNeedle={searchNeedle}
+            />
           </SidebarSection>
         )}
         {tasks.length > 0 && (
@@ -358,6 +345,9 @@ const WorktreeTaskNode = memo(function WorktreeTaskNode({
   const taskOpen =
     useUiStore((s) => s.expandedTasks.has(task.id)) || forceExpanded;
 
+  const selectedVersion = useWorkspaceSelectionStore(
+    (s) => s.selection.sessionId,
+  );
   const taskSelected = useWorkspaceSelectionStore(
     (s) =>
       s.selection.taskId === task.id &&
@@ -438,6 +428,7 @@ const WorktreeTaskNode = memo(function WorktreeTaskNode({
         <ProjectWorkflowRunRows
           projectId={projectId}
           workspaceId={task.workspaceId}
+          taskId={task.id}
           depth={2}
           emptyLabel={
             projectRuns.some((run) => run.workspaceId === task.workspaceId)
@@ -448,34 +439,18 @@ const WorktreeTaskNode = memo(function WorktreeTaskNode({
           projectRuns={projectRuns}
           searchNeedle={searchNeedle}
           activeRunId={activeRunId}
-          onSelectRun={(runId) =>
-            useWorkspaceSelectionStore
-              .getState()
-              .selectWorkflowRun(runId, projectId, task.id)
-          }
-          onDeleteRun={(run) =>
-            useUiStore.getState().setDeleteTarget({
-              kind: "workflowRun",
-              id: run.id,
-              name: run.name,
-              projectId,
-            })
-          }
         />
         {drafts.map((draft) => (
           <DraftSessionTreeRow key={draft.id} draftId={draft.id} depth={2} />
         ))}
-        {sessions.map((session) => (
-          <SessionTreeRow
-            key={session.id}
-            sessionId={session.id}
-            taskId={task.id}
-            projectId={projectId}
-            depth={2}
-            title={session.title ?? t("sidebar.newSession")}
-            deleteAs="session"
-          />
-        ))}
+        <SessionBranchTree
+          sessions={sessions}
+          taskId={task.id}
+          projectId={projectId}
+          depth={2}
+          selected={selectedVersion}
+          searchNeedle={searchNeedle}
+        />
       </TreeBranch>
     </div>
   );

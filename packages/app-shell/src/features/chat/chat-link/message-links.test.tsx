@@ -471,7 +471,15 @@ describe("session-wide chat links", () => {
     expect(openWorkspaceArtifact).not.toHaveBeenCalled();
   });
 
-  it("keeps a read-only Files link on an earlier turn even if a later turn edits the file", async () => {
+  it("keeps a read-only Files link on an earlier turn even if a later turn edits the file", async ({
+    onTestFinished,
+  }) => {
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(1200);
+    onTestFinished(() => {
+      height.mockRestore();
+    });
     const user = userEvent.setup();
     const openDiff = vi.fn();
     const openWorkspaceFile = vi.fn();
@@ -1192,4 +1200,40 @@ describe("session-wide chat links", () => {
     );
     expect(openWorkspaceFile).toHaveBeenCalledWith("docs/guide.md", undefined);
   });
+});
+
+it("offers browser and copy actions for web addresses", async () => {
+  const user = userEvent.setup();
+  const { openExternalUrl } = await renderLinkedMarkdown(
+    "[docs](https://example.com/docs)",
+  );
+  fireEvent.contextMenu(screen.getByRole("link", { name: "docs" }));
+  expect(
+    screen.getByRole("menuitem", { name: /复制链接地址|Copy link address/ }),
+  ).toBeInTheDocument();
+  await user.click(
+    screen.getByRole("menuitem", { name: /复制链接地址|Copy link address/ }),
+  );
+  expect(await navigator.clipboard.readText()).toBe("https://example.com/docs");
+  fireEvent.contextMenu(screen.getByRole("link", { name: "docs" }));
+  await user.click(
+    screen.getByRole("menuitem", { name: /在浏览器中打开|Open in browser/ }),
+  );
+  expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/docs");
+});
+
+it("separates compact path lists and leaves slash prose alone", async () => {
+  await renderLinkedMarkdown("读/写 TCP/IP docs/a.md,docs/b.md");
+  expect(screen.getAllByRole("button").map((item) => item.textContent)).toEqual(
+    ["docs/a.md", "docs/b.md"],
+  );
+});
+
+it("keeps an indexed filename containing a comma intact", async () => {
+  const raw = "docs/report,v2.md";
+  const { openWorkspaceFile } = await renderLinkedMarkdown(raw, {
+    index: { edited: [], referenced: [raw] },
+  });
+  await userEvent.click(screen.getByRole("button"));
+  expect(openWorkspaceFile).toHaveBeenCalledWith(raw, undefined);
 });

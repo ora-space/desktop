@@ -233,6 +233,11 @@ describe("RunTheaterRegionNavigator multi-waiting entries", () => {
 
     const waitingBar = container.querySelector("[data-scoped-waiting-entries]");
     expect(waitingBar).not.toBeNull();
+    const phaseScroll = container.querySelector<HTMLElement>(
+      "[data-iteration-region] ol",
+    )?.parentElement;
+    expect(phaseScroll?.className).toContain("theater-scroll-x");
+    expect(phaseScroll?.className).not.toContain("scrollbar-hide");
     const entryA = within(waitingBar as HTMLElement).getByRole("button", {
       name: /Review A/i,
     });
@@ -353,10 +358,16 @@ describe("RunTheaterRegionNavigator multi-waiting entries", () => {
     );
 
     // Progress summary displays current round count and maxIterations cap (2 / 5).
-    expect(within(container).getByText("已开始 2 轮 / 最大 5 轮")).toBeVisible();
-    expect(container.querySelector("[data-scoped-waiting-entries]")).not.toBeNull();
+    expect(
+      within(container).getByText("已开始 2 轮 / 最大 5 轮"),
+    ).toBeVisible();
+    expect(
+      container.querySelector("[data-scoped-waiting-entries]"),
+    ).not.toBeNull();
 
-    await user.click(within(container).getByRole("button", { name: /^第 0 轮 · / }));
+    await user.click(
+      within(container).getByRole("button", { name: /^第 0 轮 · / }),
+    );
     expect(onLoopRoundChange).toHaveBeenLastCalledWith("round-0");
 
     // Switching to historical round 0 hides interactive waiting entries (read-only historical view).
@@ -377,7 +388,9 @@ describe("RunTheaterRegionNavigator multi-waiting entries", () => {
     expect(container.querySelector("[data-scoped-waiting-entries]")).toBeNull();
 
     // Clicking the active round's tab requests switching back to it.
-    await user.click(within(container).getByRole("button", { name: /^第 1 轮 · / }));
+    await user.click(
+      within(container).getByRole("button", { name: /^第 1 轮 · / }),
+    );
     expect(onLoopRoundChange).toHaveBeenLastCalledWith("round-1");
   });
 
@@ -410,9 +423,9 @@ describe("RunTheaterRegionNavigator multi-waiting entries", () => {
       getByRole("region", { name: "Batch，第 1/5 轮" }),
     ).toBeInTheDocument();
     expect(getByText("2 个成员 · 5 轮")).toBeInTheDocument();
-    expect(
-      getByRole("button", { name: "选择迭代轮次" }),
-    ).toHaveTextContent("第 1/5 轮");
+    expect(getByRole("button", { name: "选择迭代轮次" })).toHaveTextContent(
+      "第 1/5 轮",
+    );
     expect(getByRole("button", { name: "上一轮" })).toBeDisabled();
     expect(getByRole("button", { name: "下一轮" })).toBeDisabled();
   });

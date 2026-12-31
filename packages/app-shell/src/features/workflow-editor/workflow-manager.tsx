@@ -206,7 +206,7 @@ export function WorkflowManager({
             onChange={(event) => setQuery(event.target.value)}
             aria-label={t("settings.workflow.searchWorkflows")}
             placeholder={t("settings.workflow.searchWorkflows")}
-            className="h-9 border-transparent bg-sidebar-accent/60 px-8 text-[13px] shadow-none hover:bg-sidebar-accent focus-visible:bg-background"
+            className="h-9 border-transparent bg-sidebar-accent/60 px-8 text-[13px] shadow-none hover:border-transparent hover:bg-sidebar-accent focus-visible:bg-background dark:border-transparent dark:bg-sidebar-accent/60 dark:hover:border-transparent dark:hover:bg-sidebar-accent dark:focus-visible:border-[color:var(--wf-border-control)] dark:focus-visible:bg-background"
           />
           {query && (
             <Button
@@ -252,7 +252,7 @@ export function WorkflowManager({
       {error !== null && (
         <p
           role="alert"
-          className="mx-2 mb-2 rounded-md bg-destructive/10 px-2 py-1.5 text-[11px] leading-4 text-destructive"
+          className="break-words mx-2 mb-2 rounded-md bg-destructive/10 px-2 py-1.5 text-[11px] leading-4 text-destructive"
         >
           {error}
         </p>

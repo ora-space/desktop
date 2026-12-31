@@ -19,6 +19,7 @@ export type WorkflowHistoryEvent =
   | "layout.organize"
   | "node.edit"
   | "annotation.edit"
+  | "workflow.stages"
   | "workflow.variables"
   | "workflow.rename";
 
@@ -29,6 +30,7 @@ export interface WorkflowHistorySnapshot {
   nodes: Node<WorkflowNodeData, "workflow">[];
   edges: Edge[];
   annotations: WorkflowAnnotationNode[];
+  stageLayout?: unknown;
   globalVariables?: WorkflowGlobalVariable[];
 }
 
@@ -67,6 +69,8 @@ export function captureWorkflowHistorySnapshot(
   workflow: DemoWorkflow,
 ): WorkflowHistorySnapshot {
   const snapshot: WorkflowHistorySnapshot = {
+    // The entire snapshot is deep-cloned below, including foreign stage fields.
+    stageLayout: workflow.stageLayout,
     name: workflow.name,
     description: workflow.description,
     nodes: workflow.nodes.map((node) => ({
@@ -102,6 +106,7 @@ export function restoreWorkflowHistorySnapshot(
 ): DemoWorkflow {
   return {
     ...workflow,
+    stageLayout: structuredClone(snapshot.stageLayout),
     name: snapshot.name,
     description: snapshot.description,
     nodes: snapshot.nodes.map((node) => ({ ...node, selected: false })),

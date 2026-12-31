@@ -123,6 +123,29 @@ describe("uninstallDependencyTargets", () => {
 });
 
 describe("findWorkflowDependents", () => {
+  it.each(["@auto", " @auto ", "", "   ", undefined])(
+    "ignores incomplete preference %s in drafts and releases",
+    (modelId) => {
+      const id = "official/agent";
+      const raw = JSON.parse(graph({ agentCli: id }));
+      raw.nodes[0].data.agentConfig.executor.modelId = modelId;
+      const incomplete = JSON.stringify(raw);
+      const impact = findWorkflowDependents({
+        workflows: [
+          {
+            workflowId: "workflow-1",
+            name: "Release",
+            draftGraph: incomplete,
+            publishedGraph: incomplete,
+          },
+        ],
+        plugins: [],
+        skills: [],
+        targets: [{ kind: "agent", id }],
+      });
+      expect(impact).toEqual({ dependents: [], unreadable: 0 });
+    },
+  );
   it("finds an Agent plugin bound by the published snapshot", () => {
     const agent: InstalledPlugin = {
       ...mcpPlugin("official/agent"),

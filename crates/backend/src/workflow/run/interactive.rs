@@ -1,9 +1,15 @@
 //! Coordination for human interaction with workflow node sessions.
 
 mod agent_signal;
+mod checklist;
+mod checklist_confirm;
+mod checklist_eval;
+mod checklist_store;
+#[cfg(test)]
+mod checklist_tests;
 mod task_verdict;
 pub(crate) use task_verdict::{
-    InteractiveVerdictPark, TaskVerdictAttempt, completion_payload_with_task_verdict,
+    InteractiveVerdictPark, TaskVerdictAttempt, completion_payload_with_task_verdict_and_declared,
     task_verdict_snapshot,
 };
 mod auto_accept_attention;
@@ -11,6 +17,7 @@ mod blocked_completion;
 #[cfg(test)]
 mod cleanup_tests;
 mod completion;
+pub(super) use completion::effective_graph_for_attempt;
 mod completion_files;
 pub(crate) use completion_files::completion_file_changes_with_status;
 mod completion_server;
@@ -27,13 +34,17 @@ use ora_domain::WorkflowNodeRunId;
 use std::collections::HashSet;
 
 pub(crate) use agent_signal::AgentSignalStore;
+pub(crate) use checklist::{checklist_enabled, now_epoch_millis};
+pub(crate) use checklist_confirm::confirm_checklist_blocking;
+pub(crate) use checklist_eval::seal_checklist_at_park;
+pub(crate) use checklist_store::{ChecklistAttempt, PendingDeclaration};
 pub(crate) use completion::{
     CompletionApproval, claim_node_for_completion, merge_completion_patch, prepare_completion,
     revalidate_completion, signal_fingerprint,
 };
 pub(crate) use completion_server::CompletionMcpServer;
 #[cfg(test)]
-pub(crate) use session::admit_human_stop;
+pub(crate) use session::{HumanTurnAdmission, admit_human_stop};
 #[allow(unused_imports)]
 // `end_human_turn` is the test-facing wrapper; production uses the signal variant.
 pub(crate) use session::{begin_human_turn, end_human_turn, end_human_turn_with_signal};

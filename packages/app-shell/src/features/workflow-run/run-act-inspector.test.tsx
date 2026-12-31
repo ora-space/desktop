@@ -1,3 +1,4 @@
+import { StageProvider } from "../workflow-editor/workflow-stage-navigation";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -75,6 +76,7 @@ const START_DATA: WorkflowNodeData = {
 function renderInspector(
   nodeState: GraphWorkflowNodeState = { status: "succeeded" },
   options: {
+    stageLayout?: unknown;
     data?: WorkflowNodeData;
     handlers?: TestHandlers;
     runStatus?: GraphWorkflowRunStatus;
@@ -130,25 +132,49 @@ function renderInspector(
     clientHandlers,
     ...render(
       <Wrapper>
-        <RunActInspector
-          nodeId="agent-1"
-          data={options.data ?? AGENT_DATA}
-          state={nodeState}
-          roundStates={options.roundStates}
-          selectedRound={options.selectedRound ?? null}
-          onRoundChange={() => undefined}
-          artifacts={[]}
-          revealedArtifactId={null}
-          onClose={() => undefined}
-          runId={options.runId}
-          archived={options.archived}
-          runStatus={options.runStatus}
-          runSnapshotId={options.runSnapshotId}
-        />
+        <StageProvider nodes={[{ id: "agent-1" }]} raw={options.stageLayout}>
+          <RunActInspector
+            nodeId="agent-1"
+            data={options.data ?? AGENT_DATA}
+            state={nodeState}
+            roundStates={options.roundStates}
+            selectedRound={options.selectedRound ?? null}
+            onRoundChange={() => undefined}
+            artifacts={[]}
+            revealedArtifactId={null}
+            onClose={() => undefined}
+            runId={options.runId}
+            archived={options.archived}
+            runStatus={options.runStatus}
+            runSnapshotId={options.runSnapshotId}
+          />
+        </StageProvider>
       </Wrapper>,
     ),
   };
 }
+
+it("does not flash a retired model before the first routing event", () => {
+  renderInspector({ status: "running" }, { data: AGENT_DATA });
+  expect(screen.queryByText(/deepseek\/deepseek-v4-pro/)).toBeNull();
+});
+
+it("keeps an unbound request in the route details only", () => {
+  renderInspector(
+    {
+      status: "running",
+      executorRoute: {
+        requested: AGENT_DATA.agentConfig!.executor,
+        reason: "code",
+        skipped: [],
+      },
+    },
+    { data: AGENT_DATA },
+  );
+  const matches = screen.getAllByText(/deepseek\/deepseek-v4-pro/);
+  expect(matches).toHaveLength(1);
+  expect(matches[0]!.closest("details")).not.toBeNull();
+});
 
 describe("RunActInspector archived execution", () => {
   it("keeps a cancelled attempt readable and hides edit-and-resume only when archived", async () => {
@@ -245,7 +271,7 @@ describe("RunActInspector agent config", () => {
     // itself must still open instead of rendering an empty executor and role.
     expect(await screen.findByText("Unbound agent")).toBeInTheDocument();
     expect(screen.queryByText("Agent model")).not.toBeInTheDocument();
-    expect(screen.queryByText("Retry on failure")).not.toBeInTheDocument();
+    expect(screen.queryByText("Retry before sending")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /close/i }));
   });
 
@@ -384,14 +410,14 @@ describe("RunActInspector retry settings", () => {
       name: "the implicit default when the snapshot has no retry",
       locale: "zh-CN" as const,
       data: AGENT_DATA,
-      label: "失败自动重试",
+      label: "发送前失败自动重试",
       text: "默认：最多重试 2 次，首次等待 10 秒",
     },
     {
       name: "the implicit default in English",
       locale: "en-US" as const,
       data: AGENT_DATA,
-      label: "Retry on failure",
+      label: "Retry before sending",
       text: "Default: up to 2 retries, first wait 10 s",
     },
     {
@@ -400,7 +426,7 @@ describe("RunActInspector retry settings", () => {
       data: agentDataWith({
         retry: { enabled: true, maxRetries: 4, initialDelaySeconds: 30 },
       }),
-      label: "失败自动重试",
+      label: "发送前失败自动重试",
       text: "最多重试 4 次，首次等待 30 秒",
     },
     {
@@ -409,7 +435,7 @@ describe("RunActInspector retry settings", () => {
       data: agentDataWith({
         retry: { enabled: true, maxRetries: 1, initialDelaySeconds: 5 },
       }),
-      label: "Retry on failure",
+      label: "Retry before sending",
       text: "Up to 1 retry, first wait 5 s",
     },
     {
@@ -418,7 +444,7 @@ describe("RunActInspector retry settings", () => {
       data: agentDataWith({
         retry: { enabled: false, maxRetries: 2, initialDelaySeconds: 10 },
       }),
-      label: "失败自动重试",
+      label: "发送前失败自动重试",
       text: "已关闭",
     },
     {
@@ -427,7 +453,7 @@ describe("RunActInspector retry settings", () => {
       data: agentDataWith({
         retry: { enabled: true, maxRetries: 0, initialDelaySeconds: 10 },
       }),
-      label: "失败自动重试",
+      label: "发送前失败自动重试",
       text: "不重试（最多重试次数为 0）",
     },
     {
@@ -436,7 +462,7 @@ describe("RunActInspector retry settings", () => {
       data: agentDataWith({
         retry: { enabled: true, maxRetries: 0, initialDelaySeconds: 10 },
       }),
-      label: "Retry on failure",
+      label: "Retry before sending",
       text: "Not retried (max retries is 0)",
     },
     {
@@ -446,14 +472,14 @@ describe("RunActInspector retry settings", () => {
         interactive: true,
         retry: { enabled: true, maxRetries: 3, initialDelaySeconds: 10 },
       }),
-      label: "失败自动重试",
+      label: "发送前失败自动重试",
       text: "不重试（交互模式节点）",
     },
     {
       name: "an interactive node in English",
       locale: "en-US" as const,
       data: agentDataWith({ interactive: true }),
-      label: "Retry on failure",
+      label: "Retry before sending",
       text: "Not retried (interactive node)",
     },
   ])("shows $name", async ({ locale, data, label, text }) => {
@@ -519,10 +545,38 @@ describe("RunActInspector frozen inactivity setting", () => {
 });
 
 describe("RunActInspector failure detail", () => {
+  it("explains recovery when automatic routing exhausted the catalog", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    renderInspector({
+      status: "failed",
+      executorRoute: {
+        requested: { agentCli: "@auto", modelId: "@auto" },
+        reason: "unavailable",
+        skipped: [],
+      },
+      errorMessage: "model @auto is not advertised by agent @auto",
+      errorDetail: {
+        kind: "workflow_model_not_found",
+        message: "unavailable",
+        sourceChain: [],
+        attempt: 1,
+        resumable: true,
+        injectsPreviousFailure: false,
+        recordedAt: 50,
+      },
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("安装或启用");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("@auto");
+  });
   it("renders the kind title, hint, and attempt line for a failed node", async () => {
     await appI18n.changeLanguage("zh-CN");
     renderInspector({
       status: "failed",
+      executorRoute: {
+        requested: { agentCli: "official/ora.example", modelId: "m" },
+        reason: "unavailable",
+        skipped: [],
+      },
       errorMessage: "prompt references a missing variable",
       errorDetail: {
         kind: "prompt_template",
@@ -986,5 +1040,25 @@ describe("RunActInspector AI diagnosis", () => {
         "legacy_agent",
       );
     });
+  });
+});
+
+describe("run detail stage badge", () => {
+  const stages = [{ id: "s", name: "Build", color: "blue" }];
+  it("shows the snapshot stage number, name and color below the title", () => {
+    renderInspector(
+      { status: "succeeded" },
+      { stageLayout: { stages, byNode: { "agent-1": "s" } } },
+    );
+    const badge = screen.getByTitle("1 · Build");
+    expect(badge).toHaveTextContent("1Build");
+    expect(badge).toHaveStyle({ borderColor: "#3478d4" });
+  });
+  it("does not show a badge for an unassigned node", () => {
+    renderInspector(
+      { status: "succeeded" },
+      { stageLayout: { stages, byNode: {} } },
+    );
+    expect(screen.queryByTitle("1 · Build")).not.toBeInTheDocument();
   });
 });

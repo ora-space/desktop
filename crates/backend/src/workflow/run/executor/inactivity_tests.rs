@@ -26,7 +26,6 @@ use ora_domain::{
 use ora_scheduler::Scheduler;
 use pretty_assertions::assert_eq;
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// Records the policy the production scheduler supplies to each executor admission.
@@ -71,7 +70,7 @@ fn assert_unavailable_start_retries(criteria: Option<&str>) {
         let mut graph = json!({"nodes":[
             {"id":"start","data":{"kind":"start"}},
             {"id":"agent","data":{"kind":"agent","agentConfig":{
-                "executor":{"agentCli":"official/unavailable","modelId":"m"},
+                "executor":{"agentCli":"official/ora-space.codeagent","modelId":"m"},
                 "prompt":"do", "promptInactivity":"wait",
                 "retry":{"enabled":true,"maxRetries":2,"initialDelaySeconds":0}
             }}}
@@ -98,11 +97,32 @@ fn assert_unavailable_start_retries(criteria: Option<&str>) {
         );
         engine.start(&run_id).unwrap();
         let events = AppEventHub::new();
+        // A missing catalog entry now stops before session startup. Keep a supervised
+        // provider with an unavailable launcher so these tests still exercise real session errors.
+        let package = temp
+            .path()
+            .join("plugins")
+            .join("installed")
+            .join("official")
+            .join("ora-space.codeagent")
+            .join("1.0.0");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("main.js"), "export {};").unwrap();
+        std::fs::write(
+            package.join("orax.toml"),
+            r#"resolver = 1
+identifier = "ora-space.codeagent"
+kind = "agent"
+version = "1.0.0"
+description = "Unavailable test provider"
+"#,
+        )
+        .unwrap();
         let plugin = Arc::new(
             PluginApi::open(
                 pool.clone(),
                 temp.path().to_path_buf(),
-                PathBuf::from("deno"),
+                temp.path().join("absent-launcher"),
                 SystemClock,
                 events.publisher(),
                 Arc::new(Settings::new(pool.clone())),
@@ -130,6 +150,7 @@ fn assert_unavailable_start_retries(criteria: Option<&str>) {
             host_mcp_servers: Vec::new(),
             task_verdict_server: None,
             handoff_server: None,
+            checklist_server: None,
         })
         .unwrap();
         let (transitions, _recording) = recording_transitions(&pool);

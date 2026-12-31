@@ -19,6 +19,71 @@ pub struct PluginNotification {
     pub params: Value,
 }
 
+/// The host can claim a method for synchronous admission at the sole reader.
+/// The callback must not block, await, or call back into this runtime.
+pub(crate) struct Admission {
+    method: &'static str,
+    accept: Box<dyn Fn(Value, usize) -> Option<Value> + Send + Sync>,
+}
+
+impl crate::PluginRuntime {
+    /// Offer a required reply even from a drop guard. The weak reference
+    /// lets the reader own a callback without keeping its process alive.
+    pub fn settlement_notifier(
+        &self,
+        method: &'static str,
+    ) -> impl Fn(Value) + Send + Sync + 'static + use<> {
+        let inner = std::sync::Arc::downgrade(&self.inner);
+        move |params| {
+            if let Some(inner) = inner.upgrade() {
+                let _ = inner.settlements.send(
+                    serde_json::json!({"jsonrpc":JSON_RPC_VERSION,"method":method,"params":params}),
+                );
+            }
+        }
+    }
+
+    /// Stop new admissions and close the claimed stream after its existing prefix.
+    pub fn stop_admission(&self) {
+        if let Some(handler) = self
+            .inner
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            // Keep the claim until teardown so a late tail cannot spill into
+            // the general notification queue after the ACP peer has closed.
+            handler.accept = Box::new(|_, _| None);
+        }
+    }
+
+    /// Installs the sole receiver for this method until this process generation ends.
+    /// Frames are still subject to registration and the emits whitelist.
+    pub async fn claim_notifications(
+        &self,
+        method: &'static str,
+        accept: impl Fn(Value, usize) -> Option<Value> + Send + Sync + 'static,
+    ) -> Result<(), PluginRuntimeError> {
+        let inbound = self.inner.inbound.lock().await;
+        let mut slot = self
+            .inner
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inbound.is_none() || slot.is_some() {
+            return Err(PluginRuntimeError::Unavailable(
+                "plugin notification receiver unavailable".to_owned(),
+            ));
+        }
+        *slot = Some(Admission {
+            method,
+            accept: Box::new(accept),
+        });
+        Ok(())
+    }
+}
+
 /// Applies one validated registration, notification, request, or response message to runtime
 /// state, dispatching plugin requests to `host_requests`.
 ///
@@ -28,17 +93,18 @@ pub struct PluginNotification {
 pub(crate) async fn handle_message<H: HostRequestHandler>(
     inner: &RuntimeInner,
     host_requests: &Arc<H>,
-    message: Value,
+    mut message: Value,
+    frame_bytes: usize,
 ) -> Result<(), String> {
     let object = message
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| "plugin message must be a JSON object".to_string())?;
     if object.get("jsonrpc").and_then(Value::as_str) != Some(JSON_RPC_VERSION) {
         return Err("plugin message has an invalid JSON-RPC version".to_string());
     }
 
-    if let Some(method) = object.get("method").and_then(Value::as_str) {
-        return handle_plugin_originated(inner, host_requests, object, method).await;
+    if let Some(Value::String(method)) = object.remove("method") {
+        return handle_plugin_originated(inner, host_requests, object, method, frame_bytes).await;
     }
 
     let request_id = object
@@ -82,10 +148,11 @@ pub(crate) async fn handle_message<H: HostRequestHandler>(
 async fn handle_plugin_originated<H: HostRequestHandler>(
     inner: &RuntimeInner,
     host_requests: &Arc<H>,
-    object: &serde_json::Map<String, Value>,
-    method: &str,
+    object: &mut serde_json::Map<String, Value>,
+    method: String,
+    frame_bytes: usize,
 ) -> Result<(), String> {
-    if let Some(request_id) = object.get("id") {
+    if let Some(request_id) = object.remove("id") {
         // Host requests are only accepted from a registered plugin: the handshake is the one
         // message that may precede everything else, and a request during it would let a plugin
         // act before its declaration is known.
@@ -102,9 +169,9 @@ async fn handle_plugin_originated<H: HostRequestHandler>(
         tokio::spawn(serve_request(
             Arc::clone(host_requests),
             inner.writer_tx.clone(),
-            request_id.clone(),
-            method.to_string(),
-            object.get("params").cloned().unwrap_or(Value::Null),
+            request_id,
+            method,
+            object.remove("params").unwrap_or(Value::Null),
         ));
         return Ok(());
     }
@@ -119,18 +186,34 @@ async fn handle_plugin_originated<H: HostRequestHandler>(
         return Ok(());
     }
 
-    if !inner.registration.read().await.emits.contains(method) {
+    if !inner.registration.read().await.emits.contains(&method) {
         return Err(format!(
             "plugin sent notification {method} without declaring it in emits"
         ));
     }
+    let params = object.remove("params").unwrap_or(Value::Null);
+    // Claiming a notification transfers ownership. Never mirror its JSON tree
+    // through an unaccounted lifecycle tap or broadcast.
+    if let Some(handler) = inner
+        .admission
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|handler| handler.method == method)
+    {
+        if let Some(reply) = (handler.accept)(params, frame_bytes) {
+            // No wait behind a blocked stdin writer. Saturation wakes the
+            // generation owner through the same signal as ordinary settlements.
+            let _ = inner.settlements.send(
+                serde_json::json!({"jsonrpc":JSON_RPC_VERSION,"method":method,"params":reply}),
+            );
+        }
+        return Ok(());
+    }
     // A closed inbound receiver means the host stopped consuming this plugin's stream; that is a
     // host-side lifecycle decision, so dropping the notification must not fail the connection.
     if let Some(inbound) = inner.inbound.lock().await.as_ref() {
-        let _ = inbound.send(PluginNotification {
-            method: method.to_string(),
-            params: object.get("params").cloned().unwrap_or(Value::Null),
-        });
+        let _ = inbound.send(PluginNotification { method, params });
     }
     Ok(())
 }

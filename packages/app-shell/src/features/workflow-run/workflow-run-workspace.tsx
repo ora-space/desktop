@@ -15,6 +15,7 @@ import { executableRun } from "./executable-run";
 import { isLoopHistoryNode } from "./loop-round-state";
 import { WorkflowMembershipProvider } from "../workflow-node-chrome";
 import {
+  type NodeRunRound,
   type GraphWorkflowNodeState,
   type GraphWorkflowRun,
   isTerminalRunStatus,
@@ -23,6 +24,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
+import { localizeContractError } from "../../i18n/contract-error";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -56,6 +58,8 @@ import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selecti
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
 import { refreshWorkspaceReview } from "../../state/data/workspace-review";
 import { useTasks } from "../../state/hooks/use-tasks";
+import { useWorkspaces } from "../../state/hooks/use-workspaces";
+import { useSkills } from "../../state/hooks/use-skills";
 import { useGraphWorkflowRunLive } from "../../state/data/mock-workflow-runs";
 import {
   useCancelWorkflowRun,
@@ -82,8 +86,11 @@ import type { WorkflowRunViewMode } from "./run-view-mode";
 import { WorkflowRunStartDialog } from "./workflow-run-start-dialog";
 import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
 import { ResumeRunDialog } from "./resume-run-dialog";
+import { openEditorForAmbiguity } from "./skill-ambiguity-navigation";
+import { frozenLocalSkillRecovery } from "./stale-local-skill-recovery";
 import { RollbackRecoveryDialog } from "./rollback-recovery-dialog";
 import { RunDebugHistory } from "./run-debug-history";
+import { RunChatWorkspace } from "./run-chat-workspace";
 import { LocationActionsButton } from "../workspace/location-actions-button";
 import {
   type WorkspaceReviewContext,
@@ -172,6 +179,8 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   }, [queryClient, runDiffSignature, runId, workspaceId]);
   const changedFileCount = useMemo(() => countRunChangedFiles(run), [run]);
   const tasksQuery = useTasks();
+  const workspaces = useWorkspaces();
+  const skillsQuery = useSkills(false);
   const runTask = useMemo(
     () =>
       workspaceId === null
@@ -587,8 +596,29 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         workspaceId,
       };
     }
-    return { kind: "project", projectId: runProjectId, workspaceId };
-  }, [projectId, runQuery.data?.projectId, runTask, workspaceId]);
+    // Without a task, Files reads the project's main checkout. Never route
+    // run-relative paths there until its identity matches the run workspace.
+    const main = workspaces.data?.find(
+      (item) => item.projectId === runProjectId && item.kind === "main",
+    );
+    return {
+      kind: "project",
+      projectId: runProjectId,
+      workspaceId,
+      filesScope: workspaces.isPending
+        ? "pending"
+        : main?.id === workspaceId
+          ? "ready"
+          : "unavailable",
+    };
+  }, [
+    projectId,
+    runQuery.data?.projectId,
+    runTask,
+    workspaceId,
+    workspaces.data,
+    workspaces.isPending,
+  ]);
 
   // If the run finishes while the stop dialog is open, dismiss it so Confirm
   // (which preventDefault + early-returns when !canStop) cannot leave a stuck modal.
@@ -604,8 +634,10 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     setFocusNodeId(nodeId);
   }
 
-  function focusNodeFromOverview(nodeId: string): void {
+  function focusNodeFromOverview(nodeId: string, round?: NodeRunRound): void {
     if (excludedNodeIds.includes(nodeId)) return;
+    if (run && round)
+      setRequestedRound({ view: "node", runId: run.id, nodeId, round });
     setConversationNodeId(null);
     setFocusNodeId(nodeId);
     const waiting =
@@ -651,6 +683,62 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   }
 
   /**
+   * Surfaces a frozen-run start/restart failure. A missing local Skill keeps its exact frozen
+   * catalog ID; distinguish a conflicting re-imported ID, an unreadable bound package, and
+   * re-import recovery.
+   */
+  async function showRunActionError(
+    error: unknown,
+    title: string,
+  ): Promise<void> {
+    if (
+      error instanceof RemoteContractError &&
+      error.payload.code === "workflow_skill_not_found" &&
+      error.payload.params.localSkillName !== undefined
+    ) {
+      const catalog = await skillsQuery.refetch();
+      const skills =
+        catalog.error === null
+          ? (catalog.data?.skills ?? [])
+          : (skillsQuery.data ?? []);
+      const recovery = frozenLocalSkillRecovery(
+        error.payload.params.skillId,
+        error.payload.params.localSkillName,
+        skills,
+      );
+      const workflowId = run?.definitionId;
+      const nodeId = error.payload.params.nodeId;
+      const differentLocalSkill = recovery === "different-local-id";
+      const description =
+        recovery === "read-failed"
+          ? t("errors.workflow_local_skill_read_failed", error.payload.params)
+          : [
+              localizeContractError(error, t),
+              differentLocalSkill
+                ? t("workflowRun.resume.localSkillGuidance")
+                : t("workflowRun.resume.localSkillReimportGuidance", {
+                    name: error.payload.params.localSkillName,
+                  }),
+            ].join("\n");
+      toast.error(title, {
+        description,
+        ...(workflowId === undefined || !differentLocalSkill
+          ? {}
+          : {
+              action: {
+                label: t("workflowRun.disambiguation.openEditor"),
+                onClick: () => {
+                  void openEditorForAmbiguity(workflowId, [nodeId]);
+                },
+              },
+            }),
+      });
+      return;
+    }
+    showContractError(error, title);
+  }
+
+  /**
    * Applies the Start dialog's submitted values to whichever action opened it.
    *
    * A fresh pending run starts; a terminal run edits its input and restarts in place with the new
@@ -691,7 +779,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       }
       // The localized contract error names the exact Start variable (e.g. a required value
       // that is missing or a mistyped value), so surface it instead of a generic failure.
-      showContractError(
+      await showRunActionError(
         error,
         canRunAgain
           ? t("workflowRun.rerunFailed")
@@ -716,7 +804,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         enterTheater();
       }
     } catch (error) {
-      showContractError(
+      await showRunActionError(
         error,
         action === "restart"
           ? t("workflowRun.rerunFailed")
@@ -747,11 +835,12 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       id="main-content"
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
     >
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-3">
+      <header className="@container/run-toolbar flex h-12 shrink-0 items-center gap-2 border-b border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-card)] px-3">
         {sidebarCollapsed && (
           <Button
             variant="ghost"
             size="icon"
+            className="size-8"
             onClick={() => setSidebarCollapsed(false)}
             aria-label={t("sidebar.expand")}
           >
@@ -760,14 +849,14 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         )}
         <DragRegion className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <p className="min-w-0 truncate text-sm font-medium tracking-[-0.01em]">
+            <p className="min-w-0 truncate text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
               {run?.name ?? t("workflowRun.loading")}
             </p>
             {runTone ? (
               <RunStatusBadge
                 status={run!.status}
                 quiet
-                className="hidden shrink-0 sm:inline-flex"
+                className="inline-flex shrink-0"
               />
             ) : (
               <p className="truncate text-[11px] text-muted-foreground">
@@ -776,6 +865,9 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
             )}
           </div>
         </DragRegion>
+        {run && run.status !== "pending" && (
+          <RunDebugHistory key={`debug-history:${runId}`} runId={runId} />
+        )}
         {runQuery.data && (
           <RunSessionIndex
             key={runId}
@@ -789,12 +881,16 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
           role="group"
           aria-label={t("workflowRun.viewMode.label")}
         >
-          <div className="inline-flex rounded-lg border border-border p-0.5">
+          <div className="inline-flex items-center rounded-[var(--wf-radius-control)] border border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] p-0.5">
             <Button
               type="button"
               size="sm"
-              variant={viewMode === "theater" ? "secondary" : "ghost"}
-              className="h-7 gap-1.5 px-2.5 text-xs"
+              variant="ghost"
+              className={
+                viewMode === "theater"
+                  ? "h-7 gap-1.5 rounded-[var(--wf-radius-chip)] bg-[var(--wf-surface-card)] px-2.5 text-xs font-medium text-foreground shadow-xs hover:bg-[var(--wf-surface-card)]"
+                  : "h-7 gap-1.5 rounded-[var(--wf-radius-chip)] px-2.5 text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground"
+              }
               aria-pressed={viewMode === "theater"}
               onClick={() => enterTheaterFromHeader()}
             >
@@ -804,8 +900,12 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
             <Button
               type="button"
               size="sm"
-              variant={viewMode === "overview" ? "secondary" : "ghost"}
-              className="h-7 gap-1.5 px-2.5 text-xs"
+              variant="ghost"
+              className={
+                viewMode === "overview"
+                  ? "h-7 gap-1.5 rounded-[var(--wf-radius-chip)] bg-[var(--wf-surface-card)] px-2.5 text-xs font-medium text-foreground shadow-xs hover:bg-[var(--wf-surface-card)]"
+                  : "h-7 gap-1.5 rounded-[var(--wf-radius-chip)] px-2.5 text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground"
+              }
               aria-pressed={viewMode === "overview"}
               onClick={() => {
                 setOpenInspectorOnTheaterEnter(false);
@@ -912,7 +1012,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       {cancelTeardown !== undefined && (
         <p
           role="status"
-          className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
+          className="border-b border-amber-500/25 bg-amber-500/[0.06] px-4 py-1.5 text-xs text-amber-900 dark:text-amber-200"
         >
           {t(
             cancelTeardown === "stopping"
@@ -921,13 +1021,10 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
           )}
         </p>
       )}
-      {run && run.status !== "pending" && (
-        <RunDebugHistory key={`debug-history:${runId}`} runId={runId} />
-      )}
       {unrecognizedNodes.length > 0 && (
         <p
           role="status"
-          className="border-b border-border px-3 py-1 text-xs text-muted-foreground"
+          className="border-b border-[color:var(--wf-border-subtle)] bg-[var(--wf-surface-inset)] px-4 py-1.5 text-xs text-muted-foreground"
         >
           {t("workflowRun.unrecognizedNodes", {
             count: unrecognizedNodes.length,
@@ -937,7 +1034,12 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       )}
 
       {(runQuery.isLoading && run === null) ||
-      (run !== null && workspaceId !== null && tasksQuery.isPending) ? (
+      // A nested chat may retry a failed task query on mount. Keep its editor
+      // mounted while retrying or the next remount starts the same retry again.
+      (run !== null &&
+        workspaceId !== null &&
+        tasksQuery.isPending &&
+        !tasksQuery.isFetched) ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
           <Spinner className="size-4" />
           {t("workflowRun.loading")}
@@ -958,39 +1060,50 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
             className="flex min-h-0 min-w-0 flex-1 flex-col"
           >
             {viewMode === "theater" ? (
-              <RunTheater
-                run={run}
-                archived={archived}
-                focusNodeId={stageFocusNodeId}
-                requestedRound={requestedRound}
-                onRequestedRoundApplied={clearRequestedRound}
-                onFocusNode={focusNode}
-                onClearFocus={clearPathFocus}
-                changedFileCount={changedFileCount}
-                artifacts={artifactsQuery.artifacts}
-                conversationByNodeId={artifactsQuery.conversationByNodeId}
-                revealedArtifactId={artifactsQuery.revealedId}
-                openInspectorOnMount={openInspectorOnTheaterEnter}
-                onOpenInspectorOnMountConsumed={() => {
-                  setOpenInspectorOnTheaterEnter(false);
-                }}
-                reviewPanelOpen={reviewPanelOpen}
-                sessionConversationNodeId={conversationNodeId}
-                onSessionConversationNodeIdChange={setSessionConversationNodeId}
-                onNodeCompleted={setCompletionAdvanceFromNodeId}
-                onShowOverview={() => {
-                  setOpenInspectorOnTheaterEnter(false);
-                  setViewMode("overview");
-                }}
-              />
+              <RunChatWorkspace.Provider value={reviewContext}>
+                <RunTheater
+                  run={run}
+                  archived={archived}
+                  focusNodeId={stageFocusNodeId}
+                  requestedRound={requestedRound}
+                  onRequestedRoundApplied={clearRequestedRound}
+                  onFocusNode={focusNode}
+                  onClearFocus={clearPathFocus}
+                  changedFileCount={changedFileCount}
+                  artifacts={artifactsQuery.artifacts}
+                  conversationByNodeId={artifactsQuery.conversationByNodeId}
+                  revealedArtifactId={artifactsQuery.revealedId}
+                  openInspectorOnMount={openInspectorOnTheaterEnter}
+                  onOpenInspectorOnMountConsumed={() => {
+                    setOpenInspectorOnTheaterEnter(false);
+                  }}
+                  reviewPanelOpen={reviewPanelOpen}
+                  reserveReviewControls={
+                    reviewContext.kind !== "none" && !reviewPanelOpen
+                  }
+                  sessionConversationNodeId={conversationNodeId}
+                  onSessionConversationNodeIdChange={
+                    setSessionConversationNodeId
+                  }
+                  onNodeCompleted={setCompletionAdvanceFromNodeId}
+                  onShowOverview={() => {
+                    setOpenInspectorOnTheaterEnter(false);
+                    setViewMode("overview");
+                  }}
+                />
+              </RunChatWorkspace.Provider>
             ) : (
               <WorkflowMembershipProvider unusedNodeIds={excludedNodeIds}>
                 <RunOverviewCanvas
                   run={fullRun ?? run}
+                  progressRun={run}
                   focusedNodeId={stageFocusNodeId}
                   onFocusNode={focusNodeFromOverview}
                   artifacts={artifactsQuery.artifacts}
                   fitRequestKey={overviewFitRequestKey}
+                  reserveReviewControls={
+                    reviewContext.kind !== "none" && !reviewPanelOpen
+                  }
                 />
               </WorkflowMembershipProvider>
             )}

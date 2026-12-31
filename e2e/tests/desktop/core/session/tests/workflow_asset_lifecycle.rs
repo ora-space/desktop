@@ -157,6 +157,8 @@ async fn run_order(order: OperationOrder) -> TestResult {
             snapshot_id: None,
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })?
         .run;
@@ -430,6 +432,8 @@ async fn active_agent_lifecycle() -> TestResult {
             snapshot_id: None,
             kickoff_input: None,
             name: None,
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure: None,
         })?
         .run;

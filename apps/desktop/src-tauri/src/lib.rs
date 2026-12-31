@@ -1,3 +1,4 @@
+mod chat_document;
 mod chat_drop;
 mod cli;
 mod cloud_connection;
@@ -37,16 +38,24 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, webview::PageLoadEvent};
 
 /// Expands the shared command registry (`app_commands.rs`) into the Tauri invoke handler.
 ///
 /// The build script reads the same file to produce the ACL manifest, so a command cannot be
 /// registered here without also entering ACL enforcement.
 macro_rules! desktop_command_registry {
-    ($($command:path),* $(,)?) => {
-        tauri::generate_handler![$($command),*]
-    };
+    (@stream $stream:path, $($command:path),* $(,)?) => {{
+        let fallback: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
+            tauri::generate_handler![$($command),*];
+        move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+            if invoke.message.command() == commands::stream::STREAM_CONTRACT_COMMAND {
+                $stream(invoke)
+            } else {
+                fallback(invoke)
+            }
+        }
+    }};
 }
 
 /// Logs emitted before storage opens use the same explicit default as an unset preference.
@@ -81,7 +90,13 @@ pub fn run() {
         // Reveal the main window only once its splash has painted, so the logo is
         // centered from the moment the interface opens instead of showing a blank
         // window while the shell (and backend) initialize.
-        .on_page_load(|webview, _payload| {
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && payload.event() == PageLoadEvent::Started
+                && let Some(state) = webview.app_handle().try_state::<DesktopState>()
+            {
+                state.streams.replace_document();
+            }
             if webview.label() == "main"
                 && webview
                     .app_handle()
@@ -108,8 +123,8 @@ pub fn run() {
         // Regaining focus is when someone may have just revoked or re-approved access elsewhere,
         // so the Cloud token is re-checked then (the service throttles it).
         .manage(chat_drop::Drops::default())
-        .on_webview_event(chat_drop::capture)
         .on_window_event(|window, event| {
+            chat_drop::capture(window, event);
             if window.label() == "main"
                 && matches!(event, tauri::WindowEvent::Focused(true))
                 && let Some(state) = window.app_handle().try_state::<DesktopState>()
@@ -353,6 +368,11 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
 fn desktop_home_directory(
     app: &tauri::AppHandle,
 ) -> Result<std::path::PathBuf, DesktopBootstrapError> {
+    // Native smoke tests launch the debug app against a disposable plugin and worktree store.
+    #[cfg(debug_assertions)]
+    if let Some(home_directory) = std::env::var_os("ORA_DESKTOP_TEST_HOME") {
+        return Ok(home_directory.into());
+    }
     let user_home_directory = app
         .path()
         .home_dir()

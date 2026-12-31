@@ -24,7 +24,11 @@ mod handoff;
 mod interactive_task_verdict;
 mod io_evidence;
 mod remaining_evidence;
+mod runtime_checklist;
+mod runtime_checklist_confirmation;
+mod runtime_checklist_ui;
 mod scoped_concurrency_gates;
+mod scoped_interactive_verdict;
 mod scoped_task_verdict;
 mod task_verdict;
 
@@ -87,6 +91,19 @@ fn start_run_graph_with_failure_injection(
     graph: Value,
     inject_last_failure: Option<bool>,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    let run_id = prepare_run_graph(backend, workspace_id, graph, inject_last_failure)?;
+    backend.workflow_runs().start(StartWorkflowRunRequest {
+        run_id: run_id.clone(),
+    })?;
+    Ok(run_id)
+}
+
+fn prepare_run_graph(
+    backend: &Backend,
+    workspace_id: &str,
+    graph: Value,
+    inject_last_failure: Option<bool>,
+) -> Result<String, Box<dyn std::error::Error>> {
     let workflow = backend
         .workflows()
         .create(CreateWorkflowRequest {
@@ -102,6 +119,8 @@ fn start_run_graph_with_failure_injection(
     let run = backend
         .workflow_runs()
         .create(CreateWorkflowRunRequest {
+            allow_agent_switch: None,
+            preferred_agent: None,
             inject_last_failure,
             workspace_id: workspace_id.to_string(),
             workflow_id: workflow.id,
@@ -118,9 +137,6 @@ fn start_run_graph_with_failure_injection(
             input: None,
             variables: Default::default(),
         })?;
-    backend.workflow_runs().start(StartWorkflowRunRequest {
-        run_id: run.id.clone(),
-    })?;
     Ok(run.id)
 }
 
@@ -734,10 +750,10 @@ fn a_restarted_backend_restores_the_completion_tool() -> TestResult {
     })
 }
 
-/// Old text and an accepted MCP signal cannot let an empty resend dispatch a dependent node.
+/// A stalled input must not be resent or advance a dependent node.
 /// A new human turn can still recover the same step and its prior failure remains visible.
 #[test]
-fn empty_inactivity_retry_blocks_successors_until_a_valid_turn() -> TestResult {
+fn a_stalled_turn_blocks_successors_until_a_valid_turn() -> TestResult {
     current_thread_runtime()?.block_on(async {
         for policy in ["end_turn", "agent"] {
             let setup = DesktopTestSetup::new()?;
@@ -755,31 +771,24 @@ fn empty_inactivity_retry_blocks_successors_until_a_valid_turn() -> TestResult {
             } else {
                 "[fake-empty-retry]"
             };
-            say(&backend, &session, prompt).await?;
+            assert!(say(&backend, &session, prompt).await.is_err());
             let parked = wait_for_node(&backend, &run, "agent", |node| {
                 payload(node)["completion"]["turnOrigin"] == "human"
             })
             .await?;
             let facts = payload(&parked);
             assert_eq!(facts["completion"]["parkKind"], json!("abnormal"));
-            assert_eq!(blocker_kinds(&facts), vec!["output_missing"]);
+            assert_eq!(blocker_kinds(&facts), vec!["turn_stopped"]);
+            assert_eq!(facts["completion"]["stopCause"], json!("prompt_timed_out"));
             assert_eq!(
-                facts["completion"]["warnings"],
-                json!(["retry_without_result"])
+                super::abnormal_support::prompt_marker_count(&package, "[fake-empty-retry]"),
+                1
             );
-            assert!(facts.get("agentSignal").is_none());
-            if policy == "agent" {
-                assert_eq!(
-                    completion_calls(&package)?.len(),
-                    1,
-                    "the abandoned attempt signaled"
-                );
-            }
             for _ in 0..2 {
                 let failure = complete(&backend, &run, None, false, None)
                     .await
                     .err()
-                    .ok_or("an empty retry cannot complete the node")?;
+                    .ok_or("a stalled turn cannot complete the node")?;
                 assert!(matches!(
                     failure.public_error(),
                     PublicError::WorkflowNodeIncomplete(_)
@@ -818,12 +827,12 @@ fn empty_inactivity_retry_blocks_successors_until_a_valid_turn() -> TestResult {
     })
 }
 
-/// Explicit force can advance the failed step, but cannot adopt the abandoned send's text.
+/// A stalled opening turn fails without dispatching the dependent node or replaying.
 #[test]
-fn forcing_an_empty_retry_records_the_reason_and_discards_abandoned_text() -> TestResult {
+fn a_stalled_opening_turn_does_not_replay_after_cancellation() -> TestResult {
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
-        install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+        let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
         let backend = super::abnormal_support::open_abnormal_backend(&setup)?;
         let workspace = seeded_workspace(&setup, &backend)?;
         let run = start_run(
@@ -833,32 +842,17 @@ fn forcing_an_empty_retry_records_the_reason_and_discards_abandoned_text() -> Te
             "end_turn",
             false,
         )?;
-        wait_for_node(&backend, &run, "agent", |node| {
-            payload(node)["completion"]["parkKind"] == "abnormal"
-        })
-        .await?;
-        drop(backend);
-        let backend = open_ready_backend(&setup)?;
-        let restored = wait_for_node(&backend, &run, "agent", |node| {
-            node.status == WorkflowNodeStatus::Pending
-        })
-        .await?;
-        assert_eq!(
-            payload(&restored)["completion"]["parkKind"],
-            json!("abnormal")
-        );
-        assert_eq!(blocker_kinds(&payload(&restored)), vec!["output_missing"]);
-        complete(&backend, &run, None, true, None).await?;
         let finished = wait_for_run_end(&backend, &run).await?;
-        let node = finished
-            .nodes
-            .iter()
-            .find(|node| node.node_id == "agent")
-            .ok_or("completed run is missing the agent node")?;
-        assert_eq!(node.output, None);
+        assert_eq!(finished.run.status, WorkflowRunStatus::Failed);
+        assert!(
+            finished
+                .nodes
+                .iter()
+                .all(|node| node.node_id != "output" || node.started_at.is_none())
+        );
         assert_eq!(
-            payload(node)["completion_forced"]["retry_reason"],
-            json!("retry_without_result")
+            super::abnormal_support::prompt_marker_count(&package, "[fake-empty-retry]"),
+            1
         );
         Ok(())
     })

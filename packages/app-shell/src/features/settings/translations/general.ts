@@ -1,6 +1,15 @@
 // Pure translation data: safe to compose without importing feature implementation.
 export const settingsTranslations = {
   "zh-CN": {
+    "settings.catalog.clear": "清除搜索",
+    "settings.catalog.all": "全部",
+    "settings.catalog.filter": "只看 {{label}}",
+    "settings.catalog.expand": "展开全部",
+    "settings.catalog.collapse": "收起列表",
+    "settings.catalog.more": "继续显示",
+    "settings.catalog.created": "刚刚创建",
+    "settings.catalog.noResults": "没有匹配项，请尝试其他关键词。",
+    "settings.close": "关闭设置",
     "settings.description":
       "配置 Ora 的界面、角色、技能、模型和 Agent 执行策略。",
     "settings.nav.appearance": "外观",
@@ -222,6 +231,15 @@ export const settingsTranslations = {
       "当前运行期内存中的所有 Agent 对话都将被清除。",
   },
   "en-US": {
+    "settings.catalog.clear": "Clear search",
+    "settings.catalog.all": "All",
+    "settings.catalog.filter": "Show only {{label}}",
+    "settings.catalog.expand": "Show all",
+    "settings.catalog.collapse": "Collapse list",
+    "settings.catalog.more": "Show more",
+    "settings.catalog.created": "Just created",
+    "settings.catalog.noResults": "No matches. Try a different search.",
+    "settings.close": "Close settings",
     "settings.description":
       "Configure Ora appearance, roles, skills, models, and agent execution policies.",
     "settings.nav.appearance": "Appearance",

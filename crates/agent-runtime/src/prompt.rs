@@ -10,8 +10,59 @@ use crate::host_tools::TurnOrigin;
 /// Supplies host-only instructions for a single provider send, including automatic resends.
 pub type AttemptInstruction = Box<dyn Fn() -> ContentBlock + Send + Sync>;
 
+/// Evidence carried across an idle close. Cancellation can race even a
+/// manager holding lifecycle, so the actor checks it again before attaching.
+pub(crate) struct ParkedAdmission {
+    epoch: Arc<AtomicU64>,
+    observed: u64,
+    identity: routing::ChannelIdentity,
+}
+
+/// Reports pre-admission cancellation so chat can end the send without retrying.
+pub(super) fn cancelled_before_admission() -> RuntimeError {
+    RuntimeError::new(
+        ErrorClassification::Conflict,
+        PublicError::PromptCancelled(EmptyErrorParams {}),
+        "prompt cancelled before admission",
+    )
+}
+
+impl ParkedAdmission {
+    /// A fresh send after stop or cancel observes a new epoch and remains eligible.
+    pub(crate) fn check_epoch(&self) -> Result<(), RuntimeError> {
+        if self.epoch.load(Ordering::Acquire) != self.observed {
+            return Err(cancelled_before_admission());
+        }
+        Ok(())
+    }
+
+    /// Workspace admission can take long enough for the process to be replaced.
+    pub(crate) fn validate<H: AgentRuntimeHost>(
+        &self,
+        connections: &ConnectionSupervisors<H>,
+        agent: &AgentRef,
+    ) -> Result<(), RuntimeError> {
+        self.check_epoch()?;
+        connections
+            .for_agent(agent)?
+            .ensure_identity_current(&self.identity)
+    }
+}
+
+enum PromptSource<'a> {
+    Ordinary,
+    /// Nobody sent a message: the turn exists for the news of the host.
+    Host,
+    WorkflowOpening(&'a ora_domain::WorkflowRunId),
+    WorkflowFollowUp {
+        allow_rebuild: bool,
+    },
+}
+
 /// What Ora records as the user turn of one prompt.
 pub(crate) struct RecordedTurn {
+    pub(crate) workflow: bool,
+    pub(crate) allow_rebuild: bool,
     /// The blocks to record when they differ from the prompt the agent receives.
     pub(crate) blocks: Option<Vec<ContentBlock>>,
     /// The number of this turn, written as the ACP `messageId` of every recorded user block. The
@@ -23,49 +74,19 @@ pub(crate) struct RecordedTurn {
     pub(crate) origin: TurnOrigin,
 }
 
-impl RecordedTurn {
-    /// A turn whose message is recorded under the sender's number, or a new one.
-    fn of_message(
-        message_id: Option<MessageId>,
-        attempt_instruction: Option<AttemptInstruction>,
-    ) -> Self {
-        Self {
-            blocks: None,
-            message_id: message_id
-                .unwrap_or_else(|| MessageId::new(uuid::Uuid::new_v4().to_string())),
-            attempt_instruction,
-            reservation: None,
-            origin: TurnOrigin::Message,
-        }
-    }
-
-    /// A turn without a message, for the news of the host.
-    fn of_host() -> Self {
-        Self {
-            origin: TurnOrigin::Host,
-            ..Self::of_message(/*message_id*/ None, /*attempt_instruction*/ None)
-        }
-    }
-}
-
-/// The number the sender gave its message.
-fn message_id(request: &PromptSessionRequest) -> Option<MessageId> {
-    request.message_id.as_deref().map(MessageId::new)
-}
-
 impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     /// Starts one structured ACP prompt stream after validating the public payload limit.
     pub async fn prompt_session(
         &self,
         request: PromptSessionRequest,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
-        let message_id = message_id(&request);
         self.send_prompt(
             request,
-            RecordedTurn::of_message(message_id, /*attempt_instruction*/ None),
+            /*message_id*/ None,
             PromptInactivityPolicy::Timeout,
-            /*commit_admission*/ None,
-            /*workflow_owner*/ None,
+            None,
+            None,
+            PromptSource::Ordinary,
         )
         .await
     }
@@ -90,13 +111,37 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         inactivity_policy: PromptInactivityPolicy,
         instruction: Option<AttemptInstruction>,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
-        let message_id = message_id(&request);
         self.send_prompt(
             request,
-            RecordedTurn::of_message(message_id, instruction),
+            /*message_id*/ None,
             inactivity_policy,
-            /*commit_admission*/ None,
-            /*workflow_owner*/ None,
+            None,
+            instruction,
+            PromptSource::Ordinary,
+        )
+        .await
+    }
+
+    /// A human message in a workflow still belongs to that workflow's single-send policy.
+    pub async fn prompt_workflow_follow_up(
+        &self,
+        request: PromptSessionRequest,
+        inactivity_policy: PromptInactivityPolicy,
+        instruction: Option<AttemptInstruction>,
+        allow_rebuild: bool,
+    ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
+        self.send_prompt(
+            request,
+            // Preserve human provenance even if the opening turn becomes unreadable.
+            // This host ID is recorded on every block, never sent to the provider.
+            Some(MessageId::new(format!(
+                "ora:workflow-follow-up:{}",
+                uuid::Uuid::new_v4()
+            ))),
+            inactivity_policy,
+            None,
+            instruction,
+            PromptSource::WorkflowFollowUp { allow_rebuild },
         )
         .await
     }
@@ -110,13 +155,13 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         instruction: Option<AttemptInstruction>,
         commit: impl FnOnce() -> Result<(), RuntimeError> + Send + Sync + 'static,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
-        let message_id = message_id(&request);
         self.send_prompt(
             request,
-            RecordedTurn::of_message(message_id, instruction),
+            /*message_id*/ None,
             inactivity_policy,
             Some(Box::new(commit)),
-            Some(workflow_owner),
+            instruction,
+            PromptSource::WorkflowOpening(workflow_owner),
         )
         .await
     }
@@ -132,10 +177,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         self.send_prompt(
             request,
-            RecordedTurn::of_message(Some(message_id), /*attempt_instruction*/ None),
+            Some(message_id),
             PromptInactivityPolicy::Timeout,
-            /*commit_admission*/ None,
-            /*workflow_owner*/ None,
+            None,
+            None,
+            PromptSource::Ordinary,
         )
         .await
     }
@@ -151,10 +197,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         self.send_prompt(
             request,
-            RecordedTurn::of_message(Some(message_id), /*attempt_instruction*/ None),
+            Some(message_id),
             PromptInactivityPolicy::Timeout,
             Some(Box::new(commit)),
-            /*workflow_owner*/ None,
+            None,
+            PromptSource::Ordinary,
         )
         .await
     }
@@ -178,10 +225,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         };
         self.send_prompt(
             request,
-            RecordedTurn::of_host(),
+            /*message_id*/ None,
             PromptInactivityPolicy::Timeout,
             Some(Box::new(commit)),
-            /*workflow_owner*/ None,
+            None,
+            PromptSource::Host,
         )
         .await
     }
@@ -190,10 +238,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     async fn send_prompt(
         &self,
         request: PromptSessionRequest,
-        mut record_prompt: RecordedTurn,
+        message_id: Option<MessageId>,
         inactivity_policy: PromptInactivityPolicy,
         commit_admission: Option<Box<dyn FnOnce() -> Result<(), RuntimeError> + Send + Sync>>,
-        workflow_owner: Option<&ora_domain::WorkflowRunId>,
+        attempt_instruction: Option<AttemptInstruction>,
+        source: PromptSource<'_>,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
         // Resolving a pick takes the host's Skill catalog, so one that gets here would be lost.
         if !request.selected_skills.is_empty() {
@@ -204,12 +253,34 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             ));
         }
         let prompt = request.prompt;
-        record_prompt.blocks = request.record_prompt;
+        let origin = match source {
+            PromptSource::Host => TurnOrigin::Host,
+            _ => TurnOrigin::Message,
+        };
+        let record_prompt = RecordedTurn {
+            allow_rebuild: matches!(
+                source,
+                PromptSource::Ordinary
+                    | PromptSource::Host
+                    | PromptSource::WorkflowFollowUp {
+                        allow_rebuild: true
+                    }
+            ),
+            workflow: !matches!(source, PromptSource::Ordinary | PromptSource::Host),
+            blocks: request.record_prompt,
+            // The sender's own number for its message, or a new one.
+            message_id: message_id
+                .or_else(|| request.message_id.as_deref().map(MessageId::new))
+                .unwrap_or_else(|| MessageId::new(uuid::Uuid::new_v4().to_string())),
+            attempt_instruction,
+            reservation: None,
+            origin,
+        };
         let model = request.model;
         let is_empty = prompt.iter().all(
             |content| matches!(content, ContentBlock::Text(text) if text.text.trim().is_empty()),
         );
-        if is_empty && record_prompt.origin == TurnOrigin::Message {
+        if is_empty && origin == TurnOrigin::Message {
             return Err(RuntimeError::new(
                 ErrorClassification::InvalidRequest,
                 PublicError::PromptEmpty(EmptyErrorParams {}),
@@ -226,8 +297,78 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 "prompt exceeds 16 MiB",
             ));
         }
-        let _lifecycle = self.inner.lifecycle.lock().await;
-        let session = self.find_session(&request.session_id)?;
+        let operation_id = self.inner.next_operation_id.fetch_add(1, Ordering::Relaxed);
+        let (events_sender, events) = mpsc::channel(CONTRACT_QUEUE_CAPACITY);
+        // Created here so the owner of this turn holds the same report the actor writes its end
+        // cause into; the stream exposes it for consumers that classify the turn after it settled.
+        let (end_report, deferred) = PromptEndReport::for_owner();
+        let mut send = command::PromptCommand {
+            resumed: None,
+            operation_id,
+            prompt,
+            record_prompt,
+            commit_admission,
+            inactivity_policy,
+            model,
+            end_report: end_report.clone(),
+            events: events_sender,
+        };
+        let handle = loop {
+            let lifecycle = self.inner.lifecycle.lock().await;
+            let handle = self.prepare_prompt(
+                &request.session_id,
+                &source,
+                &mut send.record_prompt,
+                send.resumed.as_ref(),
+            )?;
+            // Snapshot before the first dispatch, never after the actor returned
+            // the request: cancellation may already be queued behind it.
+            let observed = send.resumed.as_ref().map_or_else(
+                || handle.admission_epoch.load(Ordering::Acquire),
+                |prior| prior.observed,
+            );
+            let (accepted, response) = oneshot::channel();
+            handle
+                .commands
+                .send(RuntimeCommand::Prompt {
+                    request: send,
+                    accepted,
+                })
+                .map_err(runtime_unavailable_with)?;
+            match response.await.map_err(runtime_unavailable_with)?? {
+                command::PromptAdmission::Accepted => break handle,
+                command::PromptAdmission::Parked { request, closed } => {
+                    // No admission has committed. Release both the host reservation
+                    // and lifecycle until this registration's own close settles.
+                    send = *request;
+                    send.record_prompt.reservation = None;
+                    let epoch = Arc::clone(&handle.admission_epoch);
+                    drop(handle);
+                    drop(lifecycle);
+                    send.resumed = Some(ParkedAdmission {
+                        epoch,
+                        observed,
+                        identity: closed.await.map_err(runtime_unavailable_with)??,
+                    });
+                }
+            }
+        };
+        Ok(
+            SessionEventStream::new(events, handle.commands, operation_id)
+                .with_end_report(end_report, deferred),
+        )
+    }
+
+    /// Reserve the current workspace under lifecycle. Only a fresh request may
+    /// restore an actor. A resumed request must still belong to the original one.
+    fn prepare_prompt(
+        &self,
+        session_id: &str,
+        source: &PromptSource<'_>,
+        record_prompt: &mut RecordedTurn,
+        previous: Option<&ParkedAdmission>,
+    ) -> Result<RuntimeActorHandle, RuntimeError> {
+        let session = self.find_session(session_id)?;
         // Lifecycle status is not a precondition: a session that has only been read holds no
         // provider, and acquiring one is part of sending rather than something the caller has to
         // arrange first. The actor attaches, and reports its own failure if it cannot.
@@ -237,11 +378,31 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if let HistoryState::Degraded { .. } = session.history_state {
             return Err(history_degraded());
         }
-        record_prompt.reservation = self
-            .inner
-            .directory
-            .admit_prompt(&session, workflow_owner)?;
-        let handle = self.actor_for(session)?;
+        let resumed = if let Some(prior) = previous {
+            // A switch can keep the Ora ID and a replacement supervisor can
+            // reuse a generation number. Neither may inherit a waiting send.
+            let current = self
+                .lookup_actor(&session.id)?
+                .ok_or_else(runtime_unavailable)?;
+            if !Arc::ptr_eq(&current.admission_epoch, &prior.epoch) {
+                return Err(runtime_unavailable());
+            }
+            prior.validate(&self.inner.connections, &session.agent_ref)?;
+            Some(current)
+        } else {
+            None
+        };
+        record_prompt.reservation = self.inner.directory.admit_prompt(
+            &session,
+            match source {
+                PromptSource::WorkflowOpening(owner) => Some(*owner),
+                _ => None,
+            },
+        )?;
+        let handle = match resumed {
+            Some(handle) => handle,
+            None => self.actor_for(session)?,
+        };
         if let Some(reservation) = &record_prompt.reservation {
             let physical =
                 ora_utils::path::PhysicalDirectory::open(&handle.cwd).map_err(|error| {
@@ -255,30 +416,6 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             }
             reservation.verify_cwd(&handle.cwd)?;
         }
-        let operation_id = self.inner.next_operation_id.fetch_add(1, Ordering::Relaxed);
-        let (events_sender, events) = mpsc::channel(CONTRACT_QUEUE_CAPACITY);
-        let (accepted_sender, accepted) = oneshot::channel();
-        // Created here so the owner of this turn holds the same report the actor writes its end
-        // cause into; the stream exposes it for consumers that classify the turn after it settled.
-        let end_report = PromptEndReport::new();
-        handle
-            .commands
-            .send(RuntimeCommand::Prompt {
-                operation_id,
-                prompt,
-                record_prompt,
-                commit_admission,
-                inactivity_policy,
-                model,
-                end_report: end_report.clone(),
-                events: events_sender,
-                accepted: accepted_sender,
-            })
-            .map_err(runtime_unavailable_with)?;
-        accepted.await.map_err(runtime_unavailable_with)??;
-        Ok(
-            SessionEventStream::new(events, handle.commands, operation_id)
-                .with_end_report(end_report),
-        )
+        Ok(handle)
     }
 }

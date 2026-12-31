@@ -5,6 +5,7 @@ mod admission;
 mod aggregator_persistence_tests;
 mod api;
 pub(crate) mod attention;
+mod auto_accept;
 mod checkpoint;
 mod completion_snapshot;
 #[cfg(test)]
@@ -71,6 +72,10 @@ mod run_end_tests;
 mod scoped_boot_coexistence_tests;
 #[cfg(test)]
 mod scoped_history_rollback_tests;
+#[cfg(test)]
+mod scoped_interactive_debug_evidence_tests;
+#[cfg(test)]
+mod scoped_interactive_evidence_tests;
 #[cfg(test)]
 mod scoped_interactive_mcp_evidence_tests;
 #[cfg(test)]

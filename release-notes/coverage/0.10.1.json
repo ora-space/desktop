@@ -1,0 +1,700 @@
+{
+  "schema": 1,
+  "version": "0.10.1",
+  "through": "058a72b08ec72f010a665fa063c97ce46e479cfa",
+  "commits": [
+    {
+      "commit": "ac3e129e7a130a16ea5ef7e9a407fc2984a79346",
+      "pr": 1101,
+      "omit": "补充循环任务判定回归测试"
+    },
+    {
+      "commit": "334061c73113fc45ed03b93d36e41819b39946ed",
+      "pr": 1105,
+      "omit": "补充循环任务判定回归测试"
+    },
+    {
+      "commit": "34da7ee8b3841568086423dd3139fe0d1c41fdb0",
+      "pr": 1100,
+      "omit": "技能读取测试及等价重构"
+    },
+    {
+      "commit": "ababc8de57ff7493e1f08ebe40c30be292af4413",
+      "pr": 1107,
+      "entries": [
+        11
+      ]
+    },
+    {
+      "commit": "c99ca77c4384b4a7e7dd3e323e685a99d803d6a6",
+      "pr": 1109,
+      "entries": [
+        11
+      ]
+    },
+    {
+      "commit": "7f900eed26dff7ea72f2b57f54c0ca4871121b7d",
+      "pr": 1104,
+      "omit": "补充循环任务判定回归测试"
+    },
+    {
+      "commit": "c63a6775f580a8ac77364039dd996050d694c0eb",
+      "pr": 1108,
+      "entries": [
+        4
+      ]
+    },
+    {
+      "commit": "81fcb9d3a040c927cc2a704273222142d08014c9",
+      "pr": 1106,
+      "omit": "补充循环任务判定回归测试"
+    },
+    {
+      "commit": "33d6aa15dadc423a920b3089604af7bf1d97a9eb",
+      "pr": 1062,
+      "omit": "仅影响 Node 和沙盒内的 ora-git，Desktop 不包含这些组件"
+    },
+    {
+      "commit": "bc43821be45b6fa636e44b2e55ed2566532ee515",
+      "pr": 965,
+      "entries": [
+        14
+      ]
+    },
+    {
+      "commit": "cc9d9f65fa5b896e1f7b4951f4f6d8372b6045f9",
+      "pr": 962,
+      "entries": [
+        14
+      ]
+    },
+    {
+      "commit": "e625f9f1f9272710adb60e3deda5aa4d5b7464b7",
+      "pr": 1113,
+      "omit": "仅影响 Node 和沙盒内的 ora-git，Desktop 不包含这些组件"
+    },
+    {
+      "commit": "a80cb1ccde67ef61fe856c158cbbacf40552c65b",
+      "pr": 1110,
+      "omit": "补充循环任务判定回归测试"
+    },
+    {
+      "commit": "6f8d637a71f5b57a15eda8dca678c8a9b79aab7c",
+      "pr": 1112,
+      "entries": [
+        11
+      ]
+    },
+    {
+      "commit": "e5f690ace830b4053afb90829ecca00fe0d67c4a",
+      "pr": 1114,
+      "omit": "仅影响 Node 和沙盒内的 ora-git，Desktop 不包含这些组件"
+    },
+    {
+      "commit": "355de9c5e626657cd63d58aeab1d66beabfcc8eb",
+      "pr": 960,
+      "entries": [
+        14
+      ]
+    },
+    {
+      "commit": "72ebab35d514d3b6d4389ec3b1fbe1ac0f478aee",
+      "pr": 1115,
+      "omit": "补充循环任务判定回归测试"
+    },
+    {
+      "commit": "11af7b6f84fe3f559ebe7c48c018ad05e426c496",
+      "pr": 1117,
+      "omit": "补充循环任务判定回归测试"
+    },
+    {
+      "commit": "8ba81ada18ded2f8d5d1401329a6dc557626c3de",
+      "pr": 1116,
+      "omit": "补充循环任务判定回归测试"
+    },
+    {
+      "commit": "3dbe159eab12046be7c9730f8b1a3ac164b3fc60",
+      "pr": 1118,
+      "omit": "补充循环任务判定回归测试"
+    },
+    {
+      "commit": "61b8fcb96c196ccac33a5b1596e331f9dcd5d211",
+      "pr": 1111,
+      "entries": [
+        2,
+        6
+      ]
+    },
+    {
+      "commit": "d1e5ae1b2c4da93923dac70767f3f94b9f0eab01",
+      "pr": 1127,
+      "omit": "仅验证 Git 断开连接后的资源释放"
+    },
+    {
+      "commit": "770dd309b2c494466c1cb2b3dbd3cf5caaaa5c18",
+      "pr": 1128,
+      "omit": "仅影响 Node 和沙盒内的 ora-git，Desktop 不包含这些组件"
+    },
+    {
+      "commit": "7a9a5d3e5c42180b64d7f6f59c7486c8481f1eda",
+      "pr": 1134,
+      "omit": "仅更新发版文档和协作说明"
+    },
+    {
+      "commit": "0a6527d56b2c4122cc424352db5237fca3de1acc",
+      "pr": 1135,
+      "omit": "发版工具和 CI 日志检查"
+    },
+    {
+      "commit": "78085b70da3ab7c962b8962b0d3f4a6db3e48d22",
+      "pr": 1126,
+      "entries": [
+        6
+      ]
+    },
+    {
+      "commit": "798ae2594e348043217878c1359bf4b337ee4561",
+      "pr": 1125,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "3b0b591f251043bd042478542b8b38e2800b0aea",
+      "pr": 1130,
+      "omit": "补充循环内交互节点测试及测试支持"
+    },
+    {
+      "commit": "2d748cd2586a0793e0ab59cf5224627602a209a4",
+      "pr": 1131,
+      "omit": "补充循环内交互节点测试及测试支持"
+    },
+    {
+      "commit": "1c0a8bb1847d2397b3f9970c95f89df3186482f8",
+      "pr": 1137,
+      "entries": [
+        6
+      ]
+    },
+    {
+      "commit": "5a94b1c7e449cee65c798f8df2c01237d9fef71b",
+      "pr": 1133,
+      "omit": "补充循环内交互节点测试及测试支持"
+    },
+    {
+      "commit": "e870aaccc918cdec0c35a727234a450439ee18c5",
+      "pr": 1129,
+      "omit": "补充循环内交互节点测试及测试支持"
+    },
+    {
+      "commit": "cf66b92bc51b212fb25aeb58e4bb5f79b575319c",
+      "pr": 1139,
+      "entries": [
+        6
+      ]
+    },
+    {
+      "commit": "744fb09c404c574e5e72a52b7eeeb0fe4554452a",
+      "pr": 1141,
+      "omit": "补充循环内交互节点测试及测试支持"
+    },
+    {
+      "commit": "16dad67a6f25311c11d1c480df36169eb1bde724",
+      "pr": 1143,
+      "entries": [
+        6
+      ]
+    },
+    {
+      "commit": "eaf9999c9eb5b3743c821a617dce0db2c7bd3016",
+      "pr": 1138,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "1d1b690e179393f88d482451685617f4d8e115af",
+      "pr": 1140,
+      "entries": [
+        14
+      ]
+    },
+    {
+      "commit": "e51c49f87f77dc512cb62c46288e2cc6dc27813e",
+      "pr": 1145,
+      "omit": "补充循环内交互节点测试及测试支持"
+    },
+    {
+      "commit": "6211cdf022e9a5db27955aab8faf7e80c4708ae6",
+      "pr": 1146,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "a7cd2a0b100f7ab2422e7e5aa93cab9458fab183",
+      "pr": 1142,
+      "entries": [
+        2,
+        3
+      ]
+    },
+    {
+      "commit": "3a9b7ffdbd5a53bfe5c746c97e2b2af7450c9740",
+      "pr": 1148,
+      "omit": "修正循环导出测试数据"
+    },
+    {
+      "commit": "45601b53acdfb249b1c81c0738fb43093adf1852",
+      "pr": 1149,
+      "entries": [
+        3
+      ]
+    },
+    {
+      "commit": "a67833d48ea66c989932ce912e902483b5f46cb5",
+      "pr": 1147,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "40feec74a88727086ac6e6bba0a5bc1eb20c1b48",
+      "pr": 1150,
+      "entries": [
+        14
+      ]
+    },
+    {
+      "commit": "0a2e211d6082a972062541b14788293360af1b2c",
+      "pr": 1153,
+      "entries": [
+        14
+      ]
+    },
+    {
+      "commit": "aece55f8624ccd61b811d9365bdb3154fbce8dee",
+      "pr": 1152,
+      "entries": [
+        1,
+        7
+      ]
+    },
+    {
+      "commit": "e67d51f8a189b9ff0995f192d652caac75f69888",
+      "pr": 1151,
+      "entries": [
+        5
+      ]
+    },
+    {
+      "commit": "c1f7050b89eac770533f6bd022312aa9d247f441",
+      "pr": 1155,
+      "entries": [
+        14
+      ]
+    },
+    {
+      "commit": "829b7e14da37d564fa0aefa37100f892688448fc",
+      "pr": 1159,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "0919d2fd0b25940b05903d8e456644e607f5c5a0",
+      "pr": 1157,
+      "entries": [
+        13,
+        15
+      ]
+    },
+    {
+      "commit": "a39e9c3f353e90b7e52b3f9bdeeddd58a5cfedb5",
+      "pr": 1136,
+      "entries": [
+        2,
+        5
+      ]
+    },
+    {
+      "commit": "b327446c2896f3640ce260b7e905a0a93bfe0e65",
+      "pr": 1158,
+      "entries": [
+        8
+      ]
+    },
+    {
+      "commit": "a03003f3bdcc2dfe7d06e39b81eab2d5d636fc5e",
+      "pr": 1161,
+      "entries": [
+        5
+      ]
+    },
+    {
+      "commit": "2a1c9b743dc046c81a88d852a1d254b95f7a7530",
+      "pr": 1162,
+      "omit": "技能恢复提示回归测试"
+    },
+    {
+      "commit": "39621c67802688b269556c5d3e3fa0c38e2897d6",
+      "pr": 1163,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "a4b965410af33c8ff3acf68543865e89d6464fbc",
+      "pr": 1164,
+      "entries": [
+        13
+      ]
+    },
+    {
+      "commit": "488b8c3d3304d8190a10de48b84bbbeaa98b7a8b",
+      "pr": 1168,
+      "entries": [
+        7
+      ]
+    },
+    {
+      "commit": "d2b43abfe5a29a7277079a08abadf017a0917e75",
+      "pr": 1170,
+      "omit": "补充会话恢复、重试或取消回归测试"
+    },
+    {
+      "commit": "5b80fbcdb74c329aa60480c809a103c62c76b289",
+      "pr": 1169,
+      "omit": "技能引用回归测试"
+    },
+    {
+      "commit": "5675fdcb7c09f86b266c4d49be1e714629edc286",
+      "pr": 1160,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "6fed37d6e2e774f9909f169e16bdb7dfcd5261b7",
+      "pr": 1171,
+      "omit": "补充会话恢复、重试或取消回归测试"
+    },
+    {
+      "commit": "f14d49978f0208825b5497c3b4f280a894bba2b7",
+      "pr": 1173,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "2cca55c712864e0b34e70d13be51ef995c3a0895",
+      "pr": 1176,
+      "omit": "补充会话恢复、重试或取消回归测试"
+    },
+    {
+      "commit": "837a97e51e938c52f3fed02a8ce0785809ba1156",
+      "pr": 1175,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "1a501ae91736879be33fbeb5ec2cd9a8301f398b",
+      "pr": 1177,
+      "omit": "补充会话恢复、重试或取消回归测试"
+    },
+    {
+      "commit": "31c42a698a5c47e798065f0e89b4e72237d3a204",
+      "pr": 1174,
+      "entries": [
+        9
+      ]
+    },
+    {
+      "commit": "962d19327c7912be3b368c549a49ee3351353cd0",
+      "pr": 1178,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "2d4fecb5291e996de7b24eb0bc20b2a88a053b34",
+      "pr": 1179,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "db8099b61ed0ab76a90d5c643e02adee6ca9ccd9",
+      "pr": 1182,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "a327a28482d0835f4f86509cf67b0887e1bf2c89",
+      "pr": 1185,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "291e453c42736d7219d8c6364740122f08a3d94c",
+      "pr": 1183,
+      "omit": "补充会话恢复、重试或取消回归测试"
+    },
+    {
+      "commit": "e0938334e7e1920582edda9fe54b9164ed83b659",
+      "pr": 1180,
+      "entries": [
+        5
+      ]
+    },
+    {
+      "commit": "c6bc229c4e81e9e29767cfdd4046a963d88c8223",
+      "pr": 1181,
+      "omit": "循环交互端到端测试及调试环境隔离"
+    },
+    {
+      "commit": "b37a39b26fffeeb404607ad678750b616b442aac",
+      "pr": 1187,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "1a124d1dd121fd5cb26999eaf55beb2672fa64b6",
+      "pr": 1188,
+      "entries": [
+        9
+      ]
+    },
+    {
+      "commit": "b546101abe96a3ee5b59772b8ac4b44d5feb91d6",
+      "pr": 1190,
+      "entries": [
+        9
+      ]
+    },
+    {
+      "commit": "94385868eae5c390c7199e53acac4fca9d212bc5",
+      "pr": 1189,
+      "omit": "补充会话恢复、重试或取消回归测试"
+    },
+    {
+      "commit": "314145c45b13aa2f25a0da5eb202e66797f66d3e",
+      "pr": 1191,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "2108f7566dc8c9e982416297d11e56c9c3725167",
+      "pr": 1192,
+      "entries": [
+        9
+      ]
+    },
+    {
+      "commit": "042c362a139c6f78a1a3963bc46e4ede47114925",
+      "pr": 1156,
+      "entries": [
+        7
+      ]
+    },
+    {
+      "commit": "def5a079b655e5ae4077739746a718116a84759d",
+      "pr": 1193,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "0460da06a595cce027e3ff54bd7e27e285f5f94a",
+      "pr": 1194,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "f569c608d69a7c04ea2093da012b2c20e03f7945",
+      "pr": 1196,
+      "entries": [
+        9
+      ]
+    },
+    {
+      "commit": "6a4da51f6d63a914e4780924d8d5f11037bb86dc",
+      "pr": 1195,
+      "omit": "补充会话恢复、重试或取消回归测试"
+    },
+    {
+      "commit": "909634a31ae4c2a6e37c722d169edec1f7e32f9d",
+      "pr": 1197,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "6d6ae33c7a94c1cda5c225e6ea2c76c7a07f9ac0",
+      "pr": 1198,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "eaf159c85f35cba618ddddfdd7ab207845f5907b",
+      "pr": 1199,
+      "omit": "输出队列容量回归测试"
+    },
+    {
+      "commit": "b0d2774e9af80b138d71fe212b167ab2ff071273",
+      "pr": 1200,
+      "entries": [
+        11
+      ]
+    },
+    {
+      "commit": "b002f1bda5fac6e527220c17dca0dfbd6af8c1ac",
+      "pr": 1172,
+      "entries": [
+        1,
+        7
+      ]
+    },
+    {
+      "commit": "b8a050def7057fe275c51a7c6024ffb85b69c995",
+      "pr": 1203,
+      "entries": [
+        7
+      ]
+    },
+    {
+      "commit": "d641e5fbf36c9f6ffe914e86f786f8d04597f351",
+      "pr": 1202,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "b3990edb9c43ed5447399530ccb0f950b64d1fb2",
+      "pr": 1201,
+      "omit": "仅改进 Windows 性能测试及采样校验"
+    },
+    {
+      "commit": "2b3b88dcd196af3db94db7295fded9e08052a26b",
+      "pr": 1186,
+      "entries": [
+        17
+      ]
+    },
+    {
+      "commit": "4596340c7d9fcb342af8cb3cd3b2bc5700d585ee",
+      "pr": 1204,
+      "omit": "仅改进 Windows 性能测试及采样校验"
+    },
+    {
+      "commit": "f08a692bd3bb9b50708283c072390936866186d2",
+      "pr": 1166,
+      "entries": [
+        16
+      ]
+    },
+    {
+      "commit": "9cf963a25e80a0ac38390809ef86328452511e6b",
+      "pr": 1205,
+      "omit": "仅改进 Windows 性能测试及采样校验"
+    },
+    {
+      "commit": "605f03ad80654532bc53e66a8167e6c2e3a837ef",
+      "pr": 1206,
+      "omit": "仅改进 Windows 性能测试及采样校验"
+    },
+    {
+      "commit": "1823aeb704aa8108a44b105de39cf779746823b8",
+      "pr": 1208,
+      "omit": "仅改进 Windows 性能测试及采样校验"
+    },
+    {
+      "commit": "e8e8d98217a42aa42e7b835651e9ad8c55ce8630",
+      "pr": 1209,
+      "entries": [
+        11
+      ]
+    },
+    {
+      "commit": "bceb97eaa754259db394fe5d416dc68d1c4e80f9",
+      "pr": 1167,
+      "entries": [
+        5
+      ]
+    },
+    {
+      "commit": "78cd6c5d38229b32066ca3570008fd0fc58af649",
+      "pr": 1207,
+      "entries": [
+        10
+      ]
+    },
+    {
+      "commit": "9bb73ba7648698e647d54f86925a8c61542e8ed7",
+      "pr": 1212,
+      "entries": [
+        11
+      ]
+    },
+    {
+      "commit": "089e07aeba2bd2ce4c4f0a3e71f6816a7c93fdea",
+      "pr": 1210,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "efe091e20dd1b6c6df20c469ea7bdb45ab080b23",
+      "pr": 1214,
+      "entries": [
+        8
+      ]
+    },
+    {
+      "commit": "243d7b91d3f4857827eb089c15c3e1e926656dff",
+      "pr": 1213,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "538c906408d597bd4a3b7726d6678cc07f228146",
+      "pr": 1215,
+      "entries": [
+        8
+      ]
+    },
+    {
+      "commit": "4a874fc9824bc290795198600c9805ff1f87111d",
+      "pr": 1216,
+      "entries": [
+        12
+      ]
+    },
+    {
+      "commit": "f06422ebee929128e2ebf6e355af02fa87e5919c",
+      "pr": 1211,
+      "entries": [
+        2,
+        3
+      ]
+    },
+    {
+      "commit": "92becf02bfebf11e78bb5ba6d647e7fdbc02abb8",
+      "pr": 1217,
+      "omit": "仅验证旧会话关闭无答复时的 5 秒等待上限"
+    },
+    {
+      "commit": "058a72b08ec72f010a665fa063c97ce46e479cfa",
+      "pr": 1218,
+      "omit": "仅验证回收后下次发送按最新 MCP 配置附着"
+    }
+  ]
+}

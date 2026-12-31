@@ -8,7 +8,10 @@ import type {
 import { useContractsClient } from "../../contracts-client-context";
 import { localizeContractError } from "../../i18n/contract-error";
 import { workflowKeys } from "../../state/data/workflows";
-import { useSkills } from "../../state/hooks/use-skills";
+import {
+  resolveLocalSkillNamesForExport,
+  useSkills,
+} from "../../state/hooks/use-skills";
 import { useWorkflowEditorStore } from "./workflow-editor-store";
 import { workflowSkillReferenceKey } from "./workflow-skill-reference";
 import {
@@ -150,6 +153,7 @@ export function useReplaceImportedSkills(workflowId: string) {
           replacements,
           catalog.data?.skills ?? [],
           catalog.data?.retiredSkillIds ?? [],
+          resolveLocalSkillNamesForExport(catalog.data),
         )
       ) {
         return { state: "stale" };

@@ -1,21 +1,26 @@
 //! Desktop application update orchestration.
 //!
 //! The updater endpoint is owned by Tauri's signed updater plugin. This module only owns the
-//! Desktop lifecycle around it: scheduling checks, persisting verified release artifacts, and
-//! exposing a small status surface to the main webview.
+//! Desktop lifecycle around it: scheduling checks, admitting downloads through the update server's
+//! tickets when its manifest asks for them, persisting verified release artifacts, and exposing a
+//! small status surface to the main webview.
 
 mod artifact_store;
 pub mod commands;
 mod engine;
 #[cfg(test)]
 mod engine_tests;
-mod job;
+mod install_id;
 mod platform;
 mod release_notes;
+mod schedule;
 mod service;
 mod state;
 #[cfg(test)]
 mod tests;
+mod ticket;
+#[cfg(test)]
+mod ticket_tests;
 mod verifier;
 
 pub use release_notes::ReleaseNote;
@@ -48,6 +53,14 @@ pub enum DesktopUpdateStatus {
     Current,
     /// A static updater manifest is being checked.
     Checking,
+    /// A newer release exists, but the update server has no download slot free yet. The host
+    /// checks again by itself at `retry_at`; nothing has failed.
+    Queued {
+        version: String,
+        /// When the host asks again, in milliseconds since the Unix epoch.
+        #[serde(rename = "retryAt")]
+        retry_at: u64,
+    },
     /// The signed updater package is being downloaded.
     Downloading {
         version: String,
@@ -131,4 +144,10 @@ pub enum UpdateError {
     ImpactChanged,
     #[error("failed to register update schedule")]
     Scheduler(#[source] SchedulerError),
+    #[error("download ticket request failed")]
+    TicketTransport(#[source] updater_http::Error),
+    #[error("the update server refused the download ticket request: {0}")]
+    TicketAnswer(String),
+    #[error("the update endpoint cannot request download tickets: {0}")]
+    TicketEndpoint(String),
 }

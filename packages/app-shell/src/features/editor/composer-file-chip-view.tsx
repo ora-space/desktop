@@ -5,7 +5,17 @@ import {
 } from "@ora/editor/composer";
 import { IconX } from "@tabler/icons-react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
-import { useRef } from "react";
+import { toast } from "@ora/ui";
+import {
+  isAbsoluteWorkspacePath,
+  stripTaskCwdPrefix,
+} from "../../lib/workspace-path";
+import { useOptionalPlatform } from "../../platform";
+import { useEffect, useRef } from "react";
+import {
+  useWorkspaceSelectionStore,
+  type WorkspaceSelection,
+} from "../../state/stores/workspace-selection-store";
 import type {
   DragEvent as ReactDragEvent,
   MouseEvent as ReactMouseEvent,
@@ -14,6 +24,20 @@ import { useTranslation } from "react-i18next";
 import { useTaskChangesNavigation } from "../diff/task-changes-navigation-context";
 import { navigateToFileRef } from "../file-ref-chip-navigation";
 import { FileRefChipContent } from "../file-ref-chip";
+
+function workspaceReference(path: string, cwd: string): string | null {
+  // The common diff matcher ignores case, even on case-sensitive checkouts.
+  if (cwd.startsWith("/") && !path.startsWith(cwd.replace(/\/+$/, "") + "/"))
+    return null;
+  const relative = stripTaskCwdPrefix(path, cwd);
+  if (
+    !relative ||
+    isAbsoluteWorkspacePath(relative) ||
+    relative.split("/").includes("..")
+  )
+    return null;
+  return relative;
+}
 
 /**
  * Inline path mention chip: type/folder icon + basename, Cursor-style (no pill).
@@ -31,12 +55,77 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
   const attrs = composerFileAttrsFromUnknown(node.attrs);
   const kind = attrs.kind === "directory" ? "directory" : "file";
   const title = composerFileChipTitle(attrs);
-  const navigation = useTaskChangesNavigation();
+  const workspace = useTaskChangesNavigation();
+  const locations = useOptionalPlatform()?.locationActions;
+  const absolute = isAbsoluteWorkspacePath(attrs.path);
+  const local =
+    absolute && workspace?.workspaceCwd
+      ? workspaceReference(attrs.path, workspace.workspaceCwd)
+      : null;
+  // Changes is scoped directly to the run, even if project Files is unavailable.
+  const relativeDiff = !absolute && kind === "file" && attrs.origin === "diff";
+  const waiting =
+    (!relativeDiff && workspace?.filesScope === "pending") ||
+    (absolute &&
+      workspace?.filesScope !== "unavailable" &&
+      workspace?.workspaceCwdPending);
+  const navigation =
+    (absolute && !local) ||
+    (!relativeDiff && workspace?.filesScope === "unavailable")
+      ? null
+      : workspace;
+  // Paste can also create chips. Only guarded reveal may handle external paths, and none of a
+  // project on a server: such a path is of the server, whatever it names on this computer.
+  const external =
+    absolute &&
+    !local &&
+    workspace?.onServer !== true &&
+    locations?.canRevealInFileManager !== false &&
+    locations?.openDocument;
   // Armed by the select-only mousedown branch so the click completing that
   // same press does not also navigate.
   const suppressNextClickRef = useRef(false);
+  const pending = useRef<{
+    selection: WorkspaceSelection;
+    workspaceId?: string;
+    node: NodeViewProps["node"];
+  } | null>(null);
+
+  function openReference() {
+    if (external) {
+      void external(attrs.path, "explorer").catch(() =>
+        toast.error(
+          t("locationActions.openFailed", {
+            app: t("locationActions.explorer"),
+          }),
+        ),
+      );
+    } else if (navigation) {
+      navigateToFileRef(local ? { ...attrs, path: local } : attrs, navigation);
+    }
+  }
+
+  // A retained editor can switch conversations while the host resolves its root.
+  // Consume the click once, and only while the same reference is still mounted.
+  useEffect(() => {
+    const click = pending.current;
+    if (!click) return;
+    if (
+      click.node !== node ||
+      click.workspaceId !== workspace?.workspaceId ||
+      click.selection !== useWorkspaceSelectionStore.getState().selection ||
+      editor.isDestroyed
+    ) {
+      pending.current = null;
+      return;
+    }
+    if (waiting) return;
+    pending.current = null;
+    openReference();
+  });
 
   const selectOnlyThisChip = (event: ReactMouseEvent<HTMLElement>): void => {
+    pending.current = null;
     const pos = getPos();
     // Bail before consuming the press: preventing the default on a stale
     // (destroyed) node would swallow the mousedown without focusing the
@@ -70,7 +159,10 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
       className="composer-file-ref"
       data-composer-file={attrs.path}
       data-kind={kind}
-      {...(navigation === null ? {} : { "data-navigable": "true" })}
+      aria-busy={waiting || undefined}
+      {...(navigation === null && !external && !waiting
+        ? {}
+        : { "data-navigable": "true" })}
       {...(attrs.startLine === undefined
         ? {}
         : { "data-start-line": String(attrs.startLine) })}
@@ -101,7 +193,7 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
           return;
         }
         if (event.button !== 0) return;
-        if (navigation === null) {
+        if (!waiting && !external && navigation === null) {
           // No Files/Changes jump: treat the click as a select so the chip
           // highlights and the caret is not swallowed by a NodeSelection.
           selectOnlyThisChip(event);
@@ -109,7 +201,16 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
         }
         event.preventDefault();
         event.stopPropagation();
-        navigateToFileRef(attrs, navigation);
+        if (waiting) {
+          pending.current = {
+            node,
+            workspaceId: workspace?.workspaceId,
+            selection: useWorkspaceSelectionStore.getState().selection,
+          };
+          return;
+        }
+        pending.current = null;
+        openReference();
       }}
     >
       {editor.isEditable && (

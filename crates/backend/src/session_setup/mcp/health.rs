@@ -136,6 +136,19 @@ struct ProbeAttempt {
     outcome: Result<SettledProbe, SessionMcpError>,
 }
 
+impl ProbeAttempt {
+    /// An invalidated manual request can return its original identity, never its obsolete outcome.
+    fn invalidated() -> Self {
+        Self {
+            outcome: Ok(SettledProbe {
+                status: unknown_not_probed(),
+                duration_ms: None,
+                diagnostics: None,
+            }),
+        }
+    }
+}
+
 /// A shared single flight: every concurrent trigger polls the same underlying future and receives
 /// the same outcome, whether it joined before or after the probe completed.
 type ProbeFlight = Shared<BoxFuture<'static, ProbeAttempt>>;
@@ -147,8 +160,21 @@ enum Slot {
     InFlight(WeakShared<BoxFuture<'static, ProbeAttempt>>),
 }
 
+#[derive(Default)]
 struct StoreInner {
+    // Snapshot before enumeration, including members queued behind a slow Session probe.
+    revision: u64,
+    invalidated_at: HashMap<PluginId, u64>,
     statuses: HashMap<McpHealthIdentity, Slot>,
+}
+
+impl StoreInner {
+    /// Reinstalling the same package and configuration must not revive an old flight.
+    fn is_current(&self, identity: &McpHealthIdentity, snapshot: u64) -> bool {
+        self.invalidated_at
+            .get(&identity.plugin_id)
+            .is_none_or(|last| *last <= snapshot)
+    }
 }
 
 /// Process-local Host MCP health cache with single-flight probes.
@@ -159,16 +185,6 @@ pub(crate) struct McpHealthStore {
     probe_timeout: Duration,
 }
 
-/// How one trigger acquires the probe for an identity.
-enum Claim {
-    /// A completed result this trigger may present as-is.
-    Ready(SettledProbe),
-    /// Another trigger owns the probe; await its shared outcome.
-    Join(ProbeFlight),
-    /// This trigger owns a new probe.
-    Owned,
-}
-
 impl McpHealthStore {
     /// Creates an empty store. Restart always starts here: nothing is persisted.
     ///
@@ -176,9 +192,7 @@ impl McpHealthStore {
     /// single-flight paths without waiting for the production budget.
     pub(crate) fn new(events: AppEventPublisher, probe_timeout: Duration) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(StoreInner {
-                statuses: HashMap::new(),
-            })),
+            inner: Arc::new(Mutex::new(StoreInner::default())),
             events,
             probe_timeout,
         }
@@ -207,6 +221,9 @@ impl McpHealthStore {
     pub(crate) fn invalidate_plugin(&self, plugin_id: &PluginId) {
         let changed = {
             let mut guard = self.lock();
+            guard.revision += 1;
+            let revision = guard.revision;
+            guard.invalidated_at.insert(plugin_id.clone(), revision);
             let before = guard.statuses.len();
             guard
                 .statuses
@@ -267,6 +284,7 @@ impl McpHealthStore {
             )
         })?;
         let cwd = parse_optional_absolute_cwd(request.cwd.as_deref())?;
+        let snapshot = self.lock().revision;
         let member = find_eligible_member(catalog, configurations, &plugin_id)
             .map_err(super::error::into_backend)?;
         let Some(member) = member else {
@@ -280,7 +298,7 @@ impl McpHealthStore {
         };
         let identity = McpHealthIdentity::for_member(&member, cwd.as_deref());
         let settled = self
-            .ensure_probed(&member, &identity, ProbeReuse::Force)
+            .ensure_probed(&member, &identity, snapshot, ProbeReuse::Force)
             .await
             .map_err(super::error::into_backend)?;
         let status = match settled {
@@ -304,6 +322,7 @@ impl McpHealthStore {
     /// and the member is looked up by identity only: which Session selected it is irrelevant.
     pub(crate) fn spawn_card_probe(self, host: SessionMcpHost, plugin_id: PluginId) {
         tokio::spawn(async move {
+            let snapshot = self.lock().revision;
             let member = match find_eligible_member(&host, &host, &plugin_id) {
                 Ok(Some(member)) => member,
                 Ok(None) => return,
@@ -324,7 +343,7 @@ impl McpHealthStore {
             self.publish_changed(&plugin_id);
             let identity = McpHealthIdentity::for_member(&member, /*cwd*/ None);
             if let Ok(Some(settled)) = self
-                .ensure_probed(&member, &identity, ProbeReuse::Cached)
+                .ensure_probed(&member, &identity, snapshot, ProbeReuse::Cached)
                 .await
             {
                 log_probe_result(/*session_id*/ None, &identity, &settled);
@@ -349,6 +368,7 @@ impl McpHealthStore {
         S: SessionMcpConfigurationSource + Clone + Send + 'static,
     {
         tokio::spawn(async move {
+            let snapshot = self.lock().revision;
             let members = match effective_members(&catalog, &configurations, &selection) {
                 Ok(members) => members,
                 Err(error) => {
@@ -366,7 +386,7 @@ impl McpHealthStore {
                 // member that is still `Unknown(not_probed)` is backfilled.
                 if self.ready_entry(&identity).is_none() {
                     let _ = self
-                        .ensure_probed(&member, &identity, ProbeReuse::Cached)
+                        .ensure_probed(&member, &identity, snapshot, ProbeReuse::Cached)
                         .await;
                 }
                 // Pair the settled result with the Session whose setup triggered this observation.
@@ -382,6 +402,7 @@ impl McpHealthStore {
         &self,
         member: &EligibleMcpMember,
         identity: &McpHealthIdentity,
+        snapshot: u64,
         reuse: ProbeReuse,
     ) -> Result<Option<SettledProbe>, SessionMcpError> {
         // A workspace-context member without a real cwd is never probed against a placeholder.
@@ -389,129 +410,139 @@ impl McpHealthStore {
             return Ok(None);
         }
 
-        match self.claim(identity, reuse) {
-            Claim::Ready(settled) => Ok(Some(settled)),
-            // Joining returns the same recorded outcome the owner observes, so a late joiner
-            // cannot be told `not_probed` for a probe that already finished.
-            Claim::Join(flight) => flight.await.outcome.map(Some),
-            Claim::Owned => self.run_flight(member, identity).await.outcome.map(Some),
-        }
-    }
-
-    /// Claims the probe for one identity, or reports the result only this trigger may present.
-    fn claim(&self, identity: &McpHealthIdentity, reuse: ProbeReuse) -> Claim {
-        let guard = self.lock();
-        match guard.statuses.get(identity) {
-            // Every `Ready` slot holds a completed outcome, so a cached trigger reuses it as-is.
-            Some(Slot::Ready(settled)) if reuse == ProbeReuse::Cached => {
-                Claim::Ready(settled.clone())
+        // Inspect and install under one lock so concurrent callers cannot both start a flight.
+        let flight = {
+            let mut guard = self.lock();
+            if !guard.is_current(identity, snapshot) {
+                return ProbeAttempt::invalidated().outcome.map(Some);
             }
-            Some(Slot::InFlight(flight)) => flight.upgrade().map_or(Claim::Owned, Claim::Join),
-            Some(Slot::Ready(_)) | None => Claim::Owned,
-        }
+            let pending = match guard.statuses.get(identity) {
+                Some(Slot::Ready(settled)) if reuse == ProbeReuse::Cached => {
+                    return Ok(Some(settled.clone()));
+                }
+                Some(Slot::InFlight(flight)) => flight.upgrade(),
+                Some(Slot::Ready(_)) | None => None,
+            };
+            pending.unwrap_or_else(|| {
+                let flight = self.new_flight(member, identity, snapshot);
+                if let Some(pending) = flight.downgrade() {
+                    guard
+                        .statuses
+                        .insert(identity.clone(), Slot::InFlight(pending));
+                }
+                // A detached driver settles the shared result even if the initiator leaves.
+                let driver = flight.clone();
+                tokio::spawn(async move {
+                    let _ = driver.await;
+                });
+                flight
+            })
+        };
+        flight.await.outcome.map(Some)
     }
 
-    /// Starts the probe for a claimed identity, records its outcome, and returns the shared result.
-    ///
-    /// The outcome is recorded from inside the shared future, so when any trigger — the owner or a
-    /// joiner, before or after completion — receives an answer, the cache already agrees with it.
-    /// A detached task also drives the same future, so a cancelled trigger cannot leave the
-    /// identity claimed forever.
-    async fn run_flight(
+    /// Build a lazy shared task. All attempts and the final write belong to one snapshot.
+    fn new_flight(
         &self,
         member: &EligibleMcpMember,
         identity: &McpHealthIdentity,
-    ) -> ProbeAttempt {
+        snapshot: u64,
+    ) -> ProbeFlight {
         let member = member.clone();
         let probe_identity = identity.clone();
         let probe_timeout = self.probe_timeout;
         let store = self.clone();
-        let flight: ProbeFlight = async move {
+        async move {
             let started = Instant::now();
-            let outcome = match bind_probe_transport(&member, probe_identity.cwd.as_deref()) {
-                Ok(transport) => {
-                    let result = run_probe(transport, probe_timeout).await;
-                    let duration_ms = Some(started.elapsed().as_millis() as u64);
-                    match result {
-                        Ok(()) => Ok(SettledProbe {
-                            status: McpHealthStatus::Healthy,
-                            duration_ms,
-                            diagnostics: None,
-                        }),
-                        Err(failure) => {
-                            // Scrub stderr before the result leaves the probe execution boundary
-                            // so raw Setting values are never retained in memory or logs.
-                            let diagnostics = failure
-                                .diagnostics
-                                .map(|diagnostics| redact_probe_diagnostics(&member, diagnostics));
-                            Ok(SettledProbe {
-                                status: McpHealthStatus::Unhealthy {
-                                    error_code: map_probe_error(failure.error),
-                                },
+            // Keep the retry inside the shared flight. Revalidate the executable after
+            // teardown, and never publish a transient timeout to the cache or UI.
+            let mut attempt_number = 1;
+            let outcome = loop {
+                let transport = match bind_probe_transport(&member, probe_identity.cwd.as_deref()) {
+                    Ok(transport) => transport,
+                    Err(error) => break Err(error),
+                };
+                // Binding can touch the filesystem. Check again immediately before dispatch.
+                if !store.lock().is_current(&probe_identity, snapshot) {
+                    return ProbeAttempt::invalidated();
+                }
+                let result = run_probe(transport, probe_timeout).await;
+                let duration_ms = Some(started.elapsed().as_millis() as u64);
+                break match result {
+                    Ok(()) => Ok(SettledProbe {
+                        status: McpHealthStatus::Healthy,
+                        duration_ms,
+                        diagnostics: None,
+                    }),
+                    Err(failure) => {
+                        // Scrub stderr before the result leaves the probe execution boundary
+                        // so raw Setting values are never retained in memory or logs.
+                        let reclaimed = failure
+                            .diagnostics
+                            .as_ref()
+                            .is_none_or(|diag| diag.child_reaped);
+                        let diagnostics = failure
+                            .diagnostics
+                            .map(|diagnostics| redact_probe_diagnostics(&member, diagnostics));
+                        if failure.error == ProbeError::Timeout && attempt_number == 1 && reclaimed
+                        {
+                            if !store.lock().is_current(&probe_identity, snapshot) {
+                                return ProbeAttempt::invalidated();
+                            }
+                            let diag = diagnostics.as_ref();
+                            ora_warn!(
+                                plugin_id = %probe_identity.plugin_id.canonical(),
+                                configuration_revision = probe_identity.configuration_revision,
+                                transport = probe_identity.transport.as_str(),
                                 duration_ms,
-                                diagnostics,
-                            })
+                                probe_phase = diag.and_then(|d| d.phase).map(ProbePhase::as_str),
+                                stderr_tail = diag.and_then(|d| d.stderr_tail.as_deref()),
+                                stderr_truncated = diag.map(|d| d.stderr_truncated),
+                                "host MCP health probe timed out, retrying once"
+                            );
+                            attempt_number += 1;
+                            continue;
                         }
+                        Ok(SettledProbe {
+                            status: McpHealthStatus::Unhealthy {
+                                error_code: map_probe_error(failure.error),
+                            },
+                            duration_ms,
+                            diagnostics,
+                        })
+                    }
+                };
+            };
+            // Invalidation and publication are serialized. Never overwrite or remove a
+            // replacement flight, even if all externally visible identity fields match.
+            {
+                let mut guard = store.lock();
+                if !guard.is_current(&probe_identity, snapshot) {
+                    return ProbeAttempt::invalidated();
+                }
+                match &outcome {
+                    Ok(settled) => {
+                        guard
+                            .statuses
+                            .insert(probe_identity.clone(), Slot::Ready(settled.clone()));
+                    }
+                    Err(_) => {
+                        guard.statuses.remove(&probe_identity);
                     }
                 }
-                // Binding failures are resolution concerns, not runtime health codes: the same
-                // failure fails delivery, so no health result is invented for it.
-                Err(error) => Err(error),
-            };
-            let attempt = ProbeAttempt { outcome };
-            match &attempt.outcome {
-                Ok(settled) => {
-                    store.store_ready(&probe_identity, settled.clone());
-                }
-                Err(error) => {
-                    // Release the claim so a later trigger can retry, and keep the failure in the
-                    // operator log only: no public surface has a health result to show for it.
-                    store.abandon(&probe_identity);
-                    ora_warn!(
-                        plugin_id = %probe_identity.plugin_id.canonical(),
-                        error = %error,
-                        "host MCP health probe could not bind the member",
-                    );
-                }
             }
-            attempt
+            match &outcome {
+                Ok(_) => store.publish_changed(&probe_identity.plugin_id),
+                Err(error) => ora_warn!(
+                    plugin_id = %probe_identity.plugin_id.canonical(),
+                    error = %error,
+                    "host MCP health probe could not bind the member",
+                ),
+            }
+            ProbeAttempt { outcome }
         }
         .boxed()
-        .shared();
-
-        if let Some(pending) = flight.downgrade() {
-            self.lock()
-                .statuses
-                .insert(identity.clone(), Slot::InFlight(pending));
-        }
-
-        let driver = flight.clone();
-        tokio::spawn(async move {
-            let _ = driver.await;
-        });
-        flight.await
-    }
-
-    fn store_ready(&self, identity: &McpHealthIdentity, settled: SettledProbe) {
-        let changed = {
-            let mut guard = self.lock();
-            let changed = match guard.statuses.get(identity) {
-                Some(Slot::Ready(existing)) => existing.status != settled.status,
-                Some(Slot::InFlight(_)) | None => true,
-            };
-            guard
-                .statuses
-                .insert(identity.clone(), Slot::Ready(settled));
-            changed
-        };
-        if changed {
-            self.publish_changed(&identity.plugin_id);
-        }
-    }
-
-    fn abandon(&self, identity: &McpHealthIdentity) {
-        let mut guard = self.lock();
-        guard.statuses.remove(identity);
+        .shared()
     }
 
     fn publish_changed(&self, plugin_id: &PluginId) {

@@ -1,8 +1,11 @@
+import { rememberVersion, entryId, unfinished } from "../chat/entry-versions";
 import type * as acp from "@agentclientprotocol/sdk";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button } from "@ora/ui";
+import { Button, toast } from "@ora/ui";
 import {
   RemoteContractError,
+  type BranchSessionWarning,
+  type CheckSessionBranchRiskResponse,
   type SelectedSkill,
   type Session,
 } from "@ora/contracts";
@@ -47,6 +50,7 @@ import {
   usePendingAgentStore,
 } from "../../state/stores/pending-agent-store";
 import { useAgentModelPreferenceStore } from "../../state/stores/agent-model-preference-store";
+import { restoreEditingMessage } from "./restore-edit";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { conversationKeyFor } from "../../state/stores/conversation-key";
 import { useComposerPluginSelectionStore } from "../../state/stores/composer-plugin-selection-store";
@@ -64,12 +68,18 @@ import { isSelectedSkillRefusal } from "../chat/selected-skill-refusal";
 import { expandPromptRoleTokens } from "../chat/expand-prompt-role-tokens";
 import { SessionAgentBanner } from "../chat/session-agent-banner";
 import { SessionMcpHealthBanner } from "../chat/session-mcp-health-banner";
+import { BranchRiskDialog } from "../chat/branch-risk-dialog";
+import {
+  buildPromptBlocks,
+  extractUserImages,
+  resolveForkAnchor,
+} from "../chat/branch-helpers";
 import {
   SessionHistoryNotices,
   SessionUsageSlot,
   WorkspaceChatPane,
 } from "./workspace-chat-pane";
-import type { ChatTurn } from "@ora/chat";
+import type { ChatMessage, ChatTurn } from "@ora/chat";
 import {
   type SessionSetupPresentation,
   useSessionSetupStore,
@@ -125,6 +135,31 @@ interface PendingSend {
   surfaceKey: string;
   turn: ChatTurn;
   setup: SessionSetupPresentation;
+}
+
+interface EditingMessageState {
+  sessionId: string;
+  turnId: string;
+  userMessageSeq: number;
+  original: ChatMessage;
+  text: string;
+  images: acp.ImageContent[];
+  error: string | null;
+  submitting: boolean;
+}
+
+interface PendingBranchAction {
+  kind: "edit" | "after_turn";
+  session: Session;
+  forkFromSeq: number;
+  cutoffSeq: number;
+  risk: CheckSessionBranchRiskResponse | null;
+  edit?: {
+    turnId: string;
+    original: ChatMessage;
+    text: string;
+    images: acp.ImageContent[];
+  };
 }
 
 /**
@@ -210,6 +245,16 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   // chrome, while restarting Ora cannot reconstruct it from history.
   const sessionSetups = useSessionSetupStore((state) => state.setups);
   const upsertSessionSetup = useSessionSetupStore((state) => state.upsert);
+  const [editingMessage, setEditingMessage] =
+    useState<EditingMessageState | null>(null);
+  const [pendingBranchAction, setPendingBranchAction] =
+    useState<PendingBranchAction | null>(null);
+  const [branchWarningsBySession, setBranchWarningsBySession] = useState<
+    Record<string, BranchSessionWarning[]>
+  >({});
+  const [branchBusySessionId, setBranchBusySessionId] = useState<string | null>(
+    null,
+  );
   // Bumped to abandon a send still waiting on its handshake, which only Stop
   // does — leaving the surface is handled by the key the turn carries. The
   // waiting `dispatchSend` compares the token it captured and gives up.
@@ -248,6 +293,9 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     conversationKeyFor(selection),
   );
   const session = sessions.find((item) => item.id === selection.sessionId);
+  useEffect(() => {
+    if (session) rememberVersion(session);
+  }, [session]);
   const conversationSessionId = selection.sessionId;
   // Memoized: WorkspaceReviewLayout keys per-scope restore off this object's
   // identity. Streaming tokens update the chat pane, not this shell, so the
@@ -722,6 +770,492 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     await dispatchSend(text, agentText, images, skillPicks?.skills);
   };
 
+  /** Switches the workspace selection to a persisted session, resolving its task scope. */
+  const navigateToSession = (target: Session) => {
+    const selectionStore = useWorkspaceSelectionStore.getState();
+    const workspace = workspaces.find((item) => item.id === target.workspaceId);
+    const projectId = workspace?.projectId ?? selection.projectId;
+    if (projectId === null || projectId === undefined) return;
+    const taskId =
+      tasks.find((item) => item.workspaceId === target.workspaceId)?.id ?? null;
+    if (taskId === null) {
+      selectionStore.selectSessionBeforeTask(target.id, projectId);
+    } else {
+      selectionStore.selectSession(target.id, taskId, projectId);
+    }
+  };
+
+  // A replacement is durable before loadSession finishes and the first send
+  // starts. Neither automatic nor manual recovery may discard it in that gap.
+  const [submittingEdits, setSubmittingEdits] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const pendingEdits = session
+    ? sessions.filter(
+        (s) =>
+          entryId(s) === entryId(session) &&
+          unfinished(s) &&
+          !submittingEdits.has(s.id),
+      )
+    : [];
+  const recheckEdits = async () => {
+    for (const item of pendingEdits) {
+      await client.session
+        .discardUnacceptedBranch({ sessionId: item.id })
+        .catch(() => undefined);
+    }
+    await sessionsQuery.refetch().catch(() => undefined);
+  };
+  const lastChecked = useRef<string | null>(null);
+  useEffect(() => {
+    const id = session ? entryId(session) : null;
+    if (lastChecked.current === id) return;
+    lastChecked.current = id;
+    if (pendingEdits.length && branchBusySessionId === null)
+      void recheckEdits();
+  });
+
+  const handleSelectBranchSession = (targetId: string) => {
+    const target = sessions.find((item) => item.id === targetId);
+    if (!target) return;
+    if (editingMessage && editingMessage.sessionId !== target.id) {
+      setEditingMessage(null);
+    }
+    navigateToSession(target);
+  };
+
+  /** Checks workspace and post-fork tool-call risk asynchronously before branching. */
+  const checkBranchRiskSafely = async (
+    sessionId: string,
+    cutoffSeq: number,
+  ): Promise<CheckSessionBranchRiskResponse> => {
+    try {
+      return await client.session.checkBranchRisk({ sessionId, cutoffSeq });
+    } catch {
+      return {
+        workspaceStatus: "unknown",
+        hasToolsAfterFork: false,
+        requiresConfirmation: true,
+      };
+    }
+  };
+
+  const cacheBranchSession = (
+    created: Session,
+    warnings: BranchSessionWarning[],
+  ) => {
+    queryClient.setQueryData<Session[]>(sessionKeys.sessions, (current) =>
+      upsertById(current, created),
+    );
+    if (warnings.length > 0) {
+      setBranchWarningsBySession((current) => ({
+        ...current,
+        [created.id]: warnings,
+      }));
+    }
+  };
+
+  /** Restores the original edit box when the backend confirms the new branch was unaccepted. */
+  const restoreEdit = (draft: EditingMessageState) => {
+    setEditingMessage((current) => restoreEditingMessage(current, draft));
+  };
+
+  const discardPreAcceptEdit = async (
+    originalSession: Session,
+    edit: NonNullable<PendingBranchAction["edit"]>,
+    forkFromSeq: number,
+    createdSessionId: string,
+    errorMessage: string,
+  ): Promise<boolean> => {
+    let discarded: boolean;
+    try {
+      const result = await client.session.discardUnacceptedBranch({
+        sessionId: createdSessionId,
+      });
+      discarded = result.discarded;
+    } catch {
+      discarded = false;
+    }
+    if (!discarded) return false;
+    chatStore.getState().removeConversation(createdSessionId);
+    queryClient.setQueryData<Session[]>(sessionKeys.sessions, (current) =>
+      (current ?? []).filter((item) => item.id !== createdSessionId),
+    );
+    setBranchWarningsBySession((current) => {
+      if (!(createdSessionId in current)) return current;
+      const next = { ...current };
+      delete next[createdSessionId];
+      return next;
+    });
+    restoreEdit({
+      sessionId: originalSession.id,
+      turnId: edit.turnId,
+      userMessageSeq: forkFromSeq,
+      original: edit.original,
+      text: edit.text,
+      images: edit.images,
+      error: errorMessage,
+      submitting: false,
+    });
+    return true;
+  };
+
+  const executeBranchAction = async (action: PendingBranchAction) => {
+    const ownerSessionId = action.session.id;
+    let replacementId: string | undefined;
+    const submittedEdit = action.edit;
+    if (submittedEdit) {
+      setEditingMessage((current) =>
+        current?.sessionId === ownerSessionId &&
+        current.turnId === submittedEdit.turnId
+          ? { ...current, submitting: true, error: null }
+          : current,
+      );
+    }
+    setBranchBusySessionId(ownerSessionId);
+    try {
+      const roleExpansion = action.edit
+        ? await expandPromptRoleTokens(
+            action.edit.text,
+            agentsQuery.data ?? [],
+            resolveAgentContent,
+          )
+        : null;
+      const response = await client.session.branch({
+        sessionId: action.session.id,
+        forkFromSeq: action.forkFromSeq,
+        cutoffSeq: action.cutoffSeq,
+        forkKind: action.kind,
+        ...(action.edit
+          ? {
+              replacementPrompt: buildPromptBlocks(
+                action.edit.text,
+                action.edit.images,
+              ),
+            }
+          : {}),
+      });
+      const created = response.session;
+      if (action.edit) {
+        const id = created.id;
+        replacementId = id;
+        setSubmittingEdits((ids) => new Set(ids).add(id));
+      }
+      cacheBranchSession(created, response.warnings);
+      chatStore.getState().setConfigOptions(created.id, response.configOptions);
+
+      if (action.kind === "after_turn" || !action.edit) {
+        if (
+          useWorkspaceSelectionStore.getState().selection.sessionId ===
+          ownerSessionId
+        ) {
+          navigateToSession(created);
+          setEditingMessage((current) =>
+            current?.sessionId === ownerSessionId ? null : current,
+          );
+        }
+        void chatStore
+          .getState()
+          .loadSession(created.id)
+          .then(() => sessionsQuery.refetch())
+          .catch(() => undefined);
+        return;
+      }
+
+      const edit = action.edit;
+      const agentText =
+        roleExpansion === null
+          ? undefined
+          : `${edit.text.trim()}\n\n${roleExpansion}`;
+      try {
+        await chatStore.getState().loadSession(created.id);
+      } catch {
+        // Keep the persisted branch even if history replay reported a transient error.
+      }
+      let accepted = false;
+      let editError: string | null = null;
+      const onPromptAccepted = () => {
+        if (accepted) return;
+        accepted = true;
+        cacheBranchSession({ ...created, editAccepted: true }, []);
+        void sessionsQuery.refetch().catch(() => undefined);
+        setEditingMessage((current) =>
+          current &&
+          current.sessionId === ownerSessionId &&
+          current.turnId === edit.turnId
+            ? null
+            : current,
+        );
+        const selectionNow =
+          useWorkspaceSelectionStore.getState().selection.sessionId;
+        if (selectionNow === ownerSessionId || selectionNow === created.id) {
+          navigateToSession(created);
+        }
+        setBranchBusySessionId((current) =>
+          current === ownerSessionId ? null : current,
+        );
+      };
+      try {
+        await chatStore.getState().sendMessage({
+          oraSessionId: created.id,
+          text: edit.text,
+          agentText,
+          images: edit.images,
+          onPromptAccepted,
+        });
+      } catch (error) {
+        if (!accepted) {
+          editError = describeChatError(error, t);
+        }
+      } finally {
+        await sessionsQuery.refetch().catch(() => undefined);
+      }
+      if (!accepted) {
+        const message = editError ?? t("chat.branch.editCancelledHint");
+        const discarded = await discardPreAcceptEdit(
+          action.session,
+          edit,
+          action.cutoffSeq,
+          created.id,
+          message,
+        );
+        if (!discarded) {
+          // Keep uncertain edits out of the active path until acceptance is known.
+          restoreEdit({
+            sessionId: ownerSessionId,
+            turnId: edit.turnId,
+            userMessageSeq: action.cutoffSeq,
+            original: edit.original,
+            text: edit.text,
+            images: edit.images,
+            error: message,
+            submitting: false,
+          });
+        }
+      }
+    } catch (error) {
+      const message = describeChatError(error, t);
+      if (action.edit) {
+        restoreEdit({
+          sessionId: action.session.id,
+          turnId: action.edit.turnId,
+          userMessageSeq: action.cutoffSeq,
+          original: action.edit.original,
+          text: action.edit.text,
+          images: action.edit.images,
+          error: message,
+          submitting: false,
+        });
+      } else {
+        toast.error(message);
+      }
+    } finally {
+      const id = replacementId;
+      if (id) {
+        setSubmittingEdits((ids) => {
+          const next = new Set(ids);
+          next.delete(id);
+          return next;
+        });
+      }
+      setBranchBusySessionId((current) =>
+        current === ownerSessionId ? null : current,
+      );
+    }
+  };
+
+  /**
+   * Reloads session history and returns the matching turn only when it can be uniquely
+   * confirmed; reload failure, shifted turns, or ambiguous anchors conservatively return
+   * undefined instead of falling back to the last turn or trusting array position alone.
+   */
+  const reloadTurnByIndex = async (
+    sessionId: string,
+    turnId: string,
+  ): Promise<ChatTurn | undefined> => {
+    const before = chatStore.getState().conversations[sessionId]?.turns ?? [];
+    const index = before.findIndex((item) => item.id === turnId);
+    if (index < 0) return undefined;
+    const target = before[index];
+    if (target === undefined) return undefined;
+    try {
+      await chatStore.getState().loadSession(sessionId);
+    } catch {
+      return undefined;
+    }
+    const after = chatStore.getState().conversations[sessionId]?.turns ?? [];
+    const candidate = after[index];
+    if (candidate === undefined) return undefined;
+    if (candidate.userMessage.content !== target.userMessage.content) {
+      return undefined;
+    }
+    if (
+      target.userMessageSeq !== undefined &&
+      candidate.userMessageSeq !== target.userMessageSeq
+    ) {
+      return undefined;
+    }
+    if (
+      target.turnEndedSeq !== undefined &&
+      candidate.turnEndedSeq !== target.turnEndedSeq
+    ) {
+      return undefined;
+    }
+    const anchorsOf = (turn: ChatTurn): number[] =>
+      [turn.userMessageSeq, turn.turnEndedSeq].filter(
+        (seq): seq is number => seq !== undefined,
+      );
+    const candidateAnchors = anchorsOf(candidate);
+    if (candidateAnchors.length === 0) return undefined;
+    const hasAnchorConflict = before.some(
+      (item, itemIndex) =>
+        itemIndex !== index &&
+        anchorsOf(item).some((seq) => candidateAnchors.includes(seq)),
+    );
+    if (hasAnchorConflict) return undefined;
+    const previous = before[index - 1];
+    if (previous !== undefined) {
+      const previousAnchor = previous.turnEndedSeq ?? previous.userMessageSeq;
+      if (previousAnchor !== undefined) {
+        const reloadedPrevious = after[index - 1];
+        if (
+          reloadedPrevious === undefined ||
+          !anchorsOf(reloadedPrevious).includes(previousAnchor)
+        ) {
+          return undefined;
+        }
+      }
+    }
+    return candidate;
+  };
+
+  const handleBranchAfterTurn = async (turn: ChatTurn) => {
+    if (!session || branchBusySessionId === session.id) return;
+    let cutoffSeq: number;
+    if (turn.turnEndedSeq !== undefined) {
+      cutoffSeq = turn.turnEndedSeq + 1;
+    } else {
+      const reloaded = await reloadTurnByIndex(session.id, turn.id);
+      if (!reloaded || reloaded.turnEndedSeq === undefined) {
+        toast.error(t("chat.branch.branchAnchorUnavailable"));
+        return;
+      }
+      cutoffSeq = reloaded.turnEndedSeq + 1;
+    }
+    const forkFromSeq = resolveForkAnchor(session, [], cutoffSeq, "after_turn");
+    setBranchBusySessionId(session.id);
+    try {
+      const risk = await checkBranchRiskSafely(session.id, cutoffSeq);
+      if (risk.requiresConfirmation) {
+        setPendingBranchAction({
+          kind: "after_turn",
+          session,
+          forkFromSeq,
+          cutoffSeq,
+          risk,
+        });
+        return;
+      }
+      await executeBranchAction({
+        kind: "after_turn",
+        session,
+        forkFromSeq,
+        cutoffSeq,
+        risk,
+      });
+    } finally {
+      setBranchBusySessionId((current) =>
+        current === session.id ? null : current,
+      );
+    }
+  };
+
+  const handleSubmitEdit = async (text: string, images: acp.ImageContent[]) => {
+    if (!session || !editingMessage || branchBusySessionId === session.id) {
+      return;
+    }
+    if (editingMessage.sessionId !== session.id) return;
+    const edit = {
+      turnId: editingMessage.turnId,
+      original: editingMessage.original,
+      text,
+      images,
+    };
+    const cutoffSeq = editingMessage.userMessageSeq;
+    const forkFromSeq = resolveForkAnchor(
+      session,
+      chatStore.getState().conversations[session.id]?.turns ?? [],
+      cutoffSeq,
+      "edit",
+    );
+    setEditingMessage((current) =>
+      current
+        ? { ...current, text, images, submitting: true, error: null }
+        : current,
+    );
+    setBranchBusySessionId(session.id);
+    try {
+      const risk = await checkBranchRiskSafely(session.id, cutoffSeq);
+      if (risk.requiresConfirmation) {
+        setPendingBranchAction({
+          kind: "edit",
+          session,
+          forkFromSeq,
+          cutoffSeq,
+          risk,
+          edit,
+        });
+        setEditingMessage((current) =>
+          current ? { ...current, submitting: false } : current,
+        );
+        return;
+      }
+      await executeBranchAction({
+        kind: "edit",
+        session,
+        forkFromSeq,
+        cutoffSeq,
+        risk,
+        edit,
+      });
+    } finally {
+      setBranchBusySessionId((current) =>
+        current === session.id ? null : current,
+      );
+    }
+  };
+
+  const handleStartEdit = async (turn: ChatTurn) => {
+    if (!session || branchBusySessionId === session.id) return;
+    let targetTurn = turn;
+    let resolvedUserMessageSeq = turn.userMessageSeq;
+    if (resolvedUserMessageSeq === undefined) {
+      const reloaded = await reloadTurnByIndex(session.id, turn.id);
+      if (!reloaded || reloaded.userMessageSeq === undefined) {
+        toast.error(t("chat.branch.editAnchorUnavailable"));
+        return;
+      }
+      targetTurn = reloaded;
+      resolvedUserMessageSeq = reloaded.userMessageSeq;
+    }
+    if (resolvedUserMessageSeq === undefined) return;
+    if (
+      useWorkspaceSelectionStore.getState().selection.sessionId !== session.id
+    ) {
+      return;
+    }
+    setEditingMessage({
+      sessionId: session.id,
+      turnId: targetTurn.id,
+      userMessageSeq: resolvedUserMessageSeq,
+      original: targetTurn.userMessage,
+      text: targetTurn.userMessage.content,
+      images: extractUserImages(targetTurn.userMessage),
+      error: null,
+      submitting: false,
+    });
+  };
+
   // Scheduled Task definition management owns the main pane while it is open.
   if (scheduledTasksOpen) {
     return <ScheduledTaskManager />;
@@ -790,7 +1324,14 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             {session && (
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium tracking-[-0.01em]">
-                  {session.title ?? t("sidebar.newSession")}
+                  {sessions.find((item) => item.id === entryId(session))
+                    ?.manualTitle ??
+                    session.title ??
+                    (session.forkKind === "after_turn" &&
+                    session.forkTurn &&
+                    !session.editAccepted
+                      ? t("chat.branch.fromTurn", { turn: session.forkTurn })
+                      : t("sidebar.newSession"))}
                 </p>
                 {project && task && (
                   <p className="truncate text-[11px] text-muted-foreground">
@@ -888,8 +1429,74 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
                   .catch(() => undefined);
               }
             }}
+            pendingEdits={pendingEdits.length}
+            onCheckEdits={() => void recheckEdits()}
+            sessions={sessions}
+            onSelectSession={handleSelectBranchSession}
+            branchWarnings={
+              session ? branchWarningsBySession[session.id] : undefined
+            }
+            onDismissBranchWarnings={() => {
+              if (!session) return;
+              setBranchWarningsBySession((current) => {
+                if (!(session.id in current)) return current;
+                const next = { ...current };
+                delete next[session.id];
+                return next;
+              });
+            }}
+            editingTurnId={
+              editingMessage &&
+              session &&
+              editingMessage.sessionId === session.id
+                ? editingMessage.turnId
+                : null
+            }
+            editingInitialText={
+              editingMessage &&
+              session &&
+              editingMessage.sessionId === session.id
+                ? editingMessage.text
+                : undefined
+            }
+            editingInitialImages={
+              editingMessage &&
+              session &&
+              editingMessage.sessionId === session.id
+                ? editingMessage.images
+                : undefined
+            }
+            editingError={
+              editingMessage &&
+              session &&
+              editingMessage.sessionId === session.id
+                ? editingMessage.error
+                : null
+            }
+            editingDisabled={
+              (session !== undefined && branchBusySessionId === session.id) ||
+              (editingMessage?.submitting === true &&
+                editingMessage.sessionId === session?.id)
+            }
+            onStartEdit={
+              session ? (turn) => void handleStartEdit(turn) : undefined
+            }
+            onCancelEdit={() => setEditingMessage(null)}
+            onSubmitEdit={(text, images) => void handleSubmitEdit(text, images)}
+            onBranchAfterTurn={(turn) => void handleBranchAfterTurn(turn)}
           />
         </WorkspaceReviewLayout>
+        <BranchRiskDialog
+          open={pendingBranchAction !== null}
+          editing={pendingBranchAction?.kind === "edit"}
+          risk={pendingBranchAction?.risk ?? null}
+          onConfirm={() => {
+            const action = pendingBranchAction;
+            setPendingBranchAction(null);
+            if (action) void executeBranchAction(action);
+          }}
+          onCancel={() => setPendingBranchAction(null)}
+        />
       </main>
     );
   }

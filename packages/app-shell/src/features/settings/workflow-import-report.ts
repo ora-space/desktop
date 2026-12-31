@@ -255,6 +255,7 @@ export function buildWorkflowImportReport(input: {
   plugins: readonly InstalledPlugin[];
   skills: readonly Skill[];
   retiredSkillIds?: readonly string[];
+  localSkillNames?: Readonly<Record<string, string>>;
 }): WorkflowImportReport {
   const workflows: ImportedWorkflowReport[] = [];
   const refused: RefusedWorkflowReport[] = [];
@@ -288,6 +289,7 @@ export function buildWorkflowImportReport(input: {
       input.plugins,
       input.skills,
       input.retiredSkillIds,
+      input.localSkillNames,
     );
     for (const dependency of dependencies) {
       if (dependency.enabled)

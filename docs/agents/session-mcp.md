@@ -91,13 +91,17 @@ empty list may not remove a server registered by an earlier Session in the same 
 Because delivery proves nothing about connection, the Host keeps a third, delivery-independent fact:
 **Host MCP health**, established by a bounded MCP handshake the Host performs itself.
 
-- **When.** After an MCP package becomes installed and eligible, after its configuration is saved as
-  complete, and after every `session/new` or `session/load`. Also on the user's re-detect action and
-  as a backfill for members still unknown. Concurrent triggers for one identity share one probe;
-  installing, saving and starting a Session never wait for it.
+- **When.** The Host probes newly eligible installations and complete configuration saves.
+  On `session/new` and `session/load`, it probes only unknown members and reuses matching results,
+  including failures. Concurrent triggers for one identity share one probe. Installation, saving
+  and Session startup never wait for it.
 - **How.** The probe uses the same resolved transport that setup delivers (never a second
   configuration parse) and performs `initialize`, `notifications/initialized` and `tools/list`, then
-  tears down; a stdio probe also confirms the child was reclaimed. It has a hard 8-second timeout.
+  tears down. Each handshake has a 15-second deadline. Only a connection or handshake timeout
+  permits one retry, after local teardown and only while the original identity remains valid.
+  Changing credentials or removing the plugin invalidates old checks. A slow best-effort HTTP
+  DELETE does not cause failure or a retry. Concurrent checks share both attempts and see only
+  the final result. Manual checks can take about 30 seconds plus forced cleanup and diagnostics.
   The client lives in `ora-utils` behind its own feature and is not used during installation, which
   still neither runs commands nor opens connections.
 - **Identity.** Plugin id, exact package version, configuration revision and transport, plus the
@@ -126,6 +130,16 @@ status with a re-detect action; a Session shows a non-blocking banner listing th
 members of its own effective set; `listMcpHealth` answers either view and `probeMcpHealth` re-runs a
 probe; `McpHealthChanged { plugin_id }` tells clients to re-query. After the setup log line, a
 structured event pairs the Session with its members' identity, code and probe duration.
+
+Choose **Recheck** beside a failed server in the Session banner to run a new Host probe with
+the Session directory. This also works for servers that require workspace arguments and cannot
+be checked from the plugin card. The last failure stays visible during a recheck. If the request
+fails, you can retry. A successful check clears only that server's warning.
+
+Dismissing the banner leaves Host results unchanged. When some servers recover, the remaining
+warnings stay dismissed. A new failure, a changed error, or a failure after recovery shows the
+banner again. If a check is still running when the banner reopens, its button stays disabled
+and identifies the server being checked until the request finishes.
 
 ## Node sessions
 

@@ -115,6 +115,8 @@ export interface ChatTurnRetry {
 /** Groups one user message with every agent update produced in response. */
 export interface ChatTurn {
   id: string;
+  /** True for turns created by sendMessage, including pending or failed sends before history loads. */
+  sentLocally?: boolean;
   userMessage: ChatMessage;
   items: ChatTurnItem[];
   status: ChatTurnStatus;
@@ -125,6 +127,10 @@ export interface ChatTurn {
   responseStartedAt?: number;
   durationMs?: number;
   retry?: ChatTurnRetry;
+  /** Stable history seq of the first record of this turn's user message, when recorded. */
+  userMessageSeq?: number;
+  /** Stable history seq of the TurnEnded record closing this turn, when recorded. */
+  turnEndedSeq?: number;
 }
 
 /**
@@ -218,4 +224,6 @@ export interface SessionConversation {
   /** Volatile agent telemetry; intentionally absent from Ora's session history. */
   usage: SessionUsage;
   error: string | null;
+  /** Identifies whether reloading the transcript is an appropriate recovery action. */
+  errorSource?: "load" | "action" | undefined;
 }

@@ -92,6 +92,14 @@ afterEach(() => {
 });
 
 describe("MessageList virtualization", () => {
+  it("does not mount the entire transcript before a viewport is measured", () => {
+    mockViewportSize(0);
+    const count = MESSAGE_LIST_VIRTUALIZE_MIN_ROWS * 3;
+    renderList(Array.from({ length: count }, (_, index) => completedTurn(index)));
+    expect(screen.queryByText("answer 12")).not.toBeInTheDocument();
+    expect(screen.queryByText(`answer ${count - 1}`)).not.toBeInTheDocument();
+  });
+
   it("keeps a located child in view when deferred layout resizes the transcript", async () => {
     let resize: ResizeObserverCallback | undefined;
     vi.stubGlobal(

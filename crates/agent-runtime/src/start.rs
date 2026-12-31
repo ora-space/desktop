@@ -2,41 +2,40 @@
 
 use super::connection::ConnectionSupervisors;
 use super::history::RecordOutcome;
-use super::routing::{SessionChannel, SessionEvent, SetupActivity};
-use super::support::{agent_timed_out, map_acp_error};
+use super::routing::{SessionChannel, SessionEvent};
 use super::support::{contract_session, domain_agent_ref};
 use super::{ActorSetup, HandoffDebt, SessionVisibility, TitleAcquisition};
 use super::{AgentRuntimeManager, session_setup_window};
 use crate::AgentRuntimeHost;
-use crate::config_changes::ask_during_setup;
 use crate::events::settle_idle_event;
 use crate::host::SessionSetup;
 use crate::host::SessionStore;
-use crate::host::SkillCatalogEntry;
 use crate::host::SkillCatalogSource;
 use crate::host::WorkspaceDirectory;
-use crate::model_config::model_config_id;
+pub(super) use crate::model_config::apply_model_intent;
+use crate::model_config::{confirms_model, model_config_id};
 use crate::session_setup::{
     AgentSessionMcpCapabilities, LiveMcpState, SessionMcpRevision, SessionMcpSnapshot,
 };
 use crate::{ErrorClassification, RuntimeError};
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, AvailableCommand, CloseSessionRequest, CloseSessionResponse,
-    DeleteSessionRequest, DeleteSessionResponse, McpServer, NewSessionRequest, NewSessionResponse,
-    SessionConfigOption, SessionConfigOptionValue, SessionNotification, SessionUpdate,
+    DeleteSessionRequest, DeleteSessionResponse, SessionConfigOption, SessionNotification,
+    SessionUpdate,
 };
-use ora_acp::{AcpClient, AcpTransport, ReadOrder};
 use ora_contracts::{PublicError, StartSessionRequest, StartSessionResponse};
 use ora_domain::{AgentRef, PluginId, SessionId};
 use ora_domain::{AuditFields, Session, SessionStatus, WorkspaceId};
 use ora_domain::{SessionHostCapabilities, SessionMcpSelection};
 use ora_logging::{ora_debug, ora_info, ora_warn};
+use request::await_session_new;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::timeout;
 
 mod directories;
-mod readiness;
+pub(super) mod readiness;
+mod request;
 
 const SESSION_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -54,6 +53,7 @@ pub(super) struct PendingProviderSession<H: AgentRuntimeHost> {
     /// The only route channel opened for this session; the actor takes it over verbatim.
     pub(super) channel: SessionChannel,
     pub(super) available_commands: Vec<AvailableCommand>,
+    pub(super) model_unconfirmed: bool,
     pub(super) config_options: Vec<SessionConfigOption>,
     /// Secret-free identity of the MCP Snapshot sent with this `session/new`.
     pub(super) mcp_revision: SessionMcpRevision,
@@ -70,6 +70,7 @@ pub(super) struct ProviderSessionRelease<H: AgentRuntimeHost> {
     generation: u64,
     agent_session_id: String,
     committed: bool,
+    unclaimed: Option<crate::routing::SetupCleanup>,
 }
 
 impl<H: AgentRuntimeHost> ProviderSessionRelease<H> {
@@ -81,7 +82,12 @@ impl<H: AgentRuntimeHost> ProviderSessionRelease<H> {
 
 impl<H: AgentRuntimeHost> Drop for ProviderSessionRelease<H> {
     fn drop(&mut self) {
-        if self.committed {
+        if self.committed
+            || self
+                .unclaimed
+                .as_ref()
+                .is_some_and(|cleanup| !cleanup.retire(&self.agent_session_id))
+        {
             return;
         }
         let connections = self.connections.clone();
@@ -161,6 +167,15 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         {
             return Err(crate::support::runtime_unavailable_because(
                 "workflow handoff MCP server is unavailable",
+            )
+            .before_provider_session());
+        }
+        if host_capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowChecklist)
+            && !session_mcp
+                .has_host_capability(ora_domain::SessionHostCapabilities::WorkflowChecklist)
+        {
+            return Err(crate::support::runtime_unavailable_because(
+                "workflow checklist MCP server is unavailable",
             )
             .before_provider_session());
         }
@@ -265,6 +280,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             channel,
             available_commands,
             config_options,
+            model_unconfirmed,
             mcp_revision,
         } = self
             .create_provider_session(
@@ -284,6 +300,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 &session_id,
                 &channel.connection,
                 &agent_session_id,
+                model_unconfirmed,
             )?;
         }
         let result = async {
@@ -323,6 +340,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                     channel: Some(channel),
                     recorder: opened.recorder,
                     handoff: HandoffDebt::Settled,
+                    prompt_accepted: false,
                     title_acquisition,
                     live_mcp: LiveMcpState::Active(mcp_revision),
                     config_options: config_options.clone(),
@@ -504,44 +522,47 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     } else {
         Vec::new()
     };
-    let (response, answered) = await_session_new(
+    let cleanup_connections = connections.clone();
+    let cleanup_ref = agent_ref.clone();
+    let generation = connection.generation;
+    let unclaimed = setup_registration.cleanup();
+    let (response, answered, mut release) = await_session_new(
         &connection.client,
         cwd,
         servers,
         connection.additional_directories_supported,
         extra_read_roots,
         &skill_entries,
-        setup_registration.activity(),
+        &setup_registration,
         setup_window,
+        move |agent_session_id| ProviderSessionRelease {
+            connections: cleanup_connections,
+            agent_ref: cleanup_ref,
+            generation,
+            agent_session_id,
+            committed: false,
+            unclaimed,
+        },
     )
     .await?;
     let agent_session_id = response.session_id.to_string();
-    ora_debug!(
-        agent = %agent_ref,
-        agent_session_id,
-        "provider session created for immediate persistence",
-    );
-    // The guard exists from here on, so every `?` below releases the session it names.
-    let release = ProviderSessionRelease {
-        connections: connections.clone(),
-        agent_ref: agent_ref.clone(),
-        generation: connection.generation,
-        agent_session_id: agent_session_id.clone(),
-        committed: false,
-    };
+    ora_debug!(agent = %agent_ref,agent_session_id,"provider session created for immediate persistence");
     // An answer without options leaves those the agent pushed before it; an empty list does not.
     let options_answered = response.config_options.is_some().then_some(answered);
     let mut channel = supervisor.open_answered_session_channel(
         &agent_session_id,
         ora_session_id.as_ref(),
         options_answered,
+        /*creating*/ true,
     )?;
+    release.unclaimed = None;
     channel.tool_access = tool_access;
     // Collected on the channel the actor inherits, so the non-command setup updates the agent sent
     // alongside them stay queued on it instead of being discarded with a throwaway registration.
     let mut config_options = response.config_options.unwrap_or_default();
     collect_setup_commands(&mut channel, &mut config_options).await;
-    if let Some(model) = model {
+    let mut model_unconfirmed = false;
+    if let Some(model) = model.filter(|m| !confirms_model(&config_options, m)) {
         // Every frame up to the answer is taken in the order it was read, so a snapshot pushed
         // before the agent applied the model is replaced by the answer that applied it.
         let offered = config_options.clone();
@@ -558,7 +579,10 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
         )
         .await
         {
+            model_unconfirmed = !confirms_model(&applied, model);
             config_options = applied;
+        } else {
+            model_unconfirmed = model_config_id(&offered, model).is_some();
         }
     }
     let available_commands = channel.available_commands.clone();
@@ -570,51 +594,9 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
         channel,
         available_commands,
         config_options,
+        model_unconfirmed,
         mcp_revision,
     })
-}
-
-/// Sends one `session/new` and waits under an inactivity deadline that setup traffic rearms.
-///
-/// The ACP session-setup sequence has the agent connect the delivered MCP servers before it
-/// answers, so the deadline is inactivity, not a total budget: notifications the agent emits
-/// while it works — buffered until the response reveals their provider session id — prove it is
-/// alive and rearm the window, while an agent that stays silent past the window fails with
-/// `agent_timed_out` instead of holding the create forever. A request that delivers servers gets
-/// a wider window, because connecting them is exactly the slow part of a conforming setup.
-#[allow(clippy::too_many_arguments)]
-async fn await_session_new<T: AcpTransport>(
-    client: &AcpClient<T>,
-    cwd: &Path,
-    servers: Vec<McpServer>,
-    additional_directories_supported: bool,
-    extra_read_roots: Vec<PathBuf>,
-    skill_entries: &[SkillCatalogEntry],
-    activity: &SetupActivity,
-    window: Duration,
-) -> Result<(NewSessionResponse, ReadOrder), RuntimeError> {
-    let params = crate::skill_catalog::apply_skill_setup(
-        NewSessionRequest::new(cwd).mcp_servers(servers),
-        additional_directories_supported,
-        extra_read_roots,
-        skill_entries,
-    );
-    let request = client
-        .request_read_in_order::<_, NewSessionResponse>(AGENT_METHOD_NAMES.session_new, &params);
-    tokio::pin!(request);
-    let inactivity = tokio::time::sleep_until(tokio::time::Instant::now() + window);
-    tokio::pin!(inactivity);
-    loop {
-        tokio::select! {
-            response = &mut request => return response.map_err(map_acp_error),
-            () = activity.wait() => {
-                inactivity.as_mut().reset(tokio::time::Instant::now() + window);
-            }
-            () = &mut inactivity => {
-                return Err(agent_timed_out("agent CLI session creation timed out"));
-            }
-        }
-    }
 }
 
 /// One selected MCP member rendered for logs without executable configuration or credentials.
@@ -700,41 +682,6 @@ pub fn record_session_mcp_boundary(
     host.observe_mcp_health(session_id, cwd);
 }
 
-/// Applies a model only when the session authoritatively offers that value.
-///
-/// Returns the configuration the provider answered with, or nothing when none was applied. Updates
-/// that come before the answer are given to `observe`.
-pub(super) async fn apply_model_intent(
-    channel: &mut SessionChannel,
-    agent_ref: &AgentRef,
-    agent_session_id: &str,
-    model: &str,
-    config_options: &[SessionConfigOption],
-    observe: impl FnMut(&mut SessionChannel, SessionNotification),
-) -> Option<Vec<SessionConfigOption>> {
-    let config_id = model_config_id(config_options, model)?;
-    match ask_during_setup(
-        channel,
-        agent_session_id,
-        &config_id,
-        &SessionConfigOptionValue::value_id(model.to_string()),
-        observe,
-    )
-    .await
-    {
-        Ok(updated) => Some(updated),
-        Err(error) => {
-            ora_warn!(
-                agent = %agent_ref,
-                model,
-                error = %error,
-                "provider rejected pre-session model intent",
-            );
-            None
-        }
-    }
-}
-
 /// Releases a provider session that never became visible to a user.
 async fn release_provider_session<H: AgentRuntimeHost>(
     connections: &ConnectionSupervisors<H>,
@@ -805,7 +752,7 @@ async fn collect_setup_commands(
 ///
 /// The session's commands and options are part of what setup reports; the rest waits for the first
 /// prompt.
-fn keep_setup_update(
+pub(super) fn keep_setup_update(
     channel: &mut SessionChannel,
     notification: SessionNotification,
     config_options: &mut Vec<SessionConfigOption>,
@@ -892,8 +839,9 @@ mod tests {
             /*additional_directories_supported*/ false,
             Vec::new(),
             &[],
-            registration.activity(),
+            &registration,
             Duration::from_millis(200),
+            |_| (),
         );
         tokio::pin!(create);
 
@@ -915,6 +863,81 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(200));
     }
 
+    /// Writer capacity returning after timeout must not launch a fresh session.
+    #[tokio::test(start_paused = true)]
+    async fn failed_setup_withdraws_a_blocked_send() {
+        struct Full(mpsc::Sender<Value>);
+        impl AcpTransport for Full {
+            async fn send(&self, frame: Value) -> Result<(), AcpError> {
+                self.0.send(frame).await.map_err(|_| AcpError::StreamClosed)
+            }
+        }
+        let (tx, mut receiver) = mpsc::channel(1);
+        tx.try_send(json!(0)).unwrap();
+        let (_inbound, messages) = mpsc::unbounded_channel();
+        let peer = AcpPeer::spawn(messages, Full(tx));
+        let registry = Arc::new(RouteRegistry::default());
+        let setup = registry.begin_session_setup();
+        let result = await_session_new(
+            &peer.client,
+            Path::new("test"),
+            Vec::new(),
+            false,
+            Vec::new(),
+            &[],
+            &setup,
+            Duration::from_millis(200),
+            |_| (),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(receiver.recv().await, Some(json!(0)));
+        tokio::task::yield_now().await;
+        assert!(receiver.try_recv().is_err());
+    }
+
+    /// A failed create must still own and release the provider ID arriving later.
+    #[tokio::test(start_paused = true)]
+    async fn failed_setup_releases_a_late_provider_response_once() {
+        struct Release(String, mpsc::UnboundedSender<String>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.1.send(self.0.clone()).unwrap();
+            }
+        }
+        let (client, inbound, mut outbound) = stalling_peer();
+        let registry = Arc::new(RouteRegistry::default());
+        let mut registration = registry.begin_session_setup();
+        let (failure, signal) = tokio::sync::watch::channel(());
+        registration.failure = Some(signal);
+        let (released, mut ids) = mpsc::unbounded_channel();
+        let create = await_session_new(
+            &client,
+            Path::new("test"),
+            Vec::new(),
+            /*additional_directories_supported*/ false,
+            Vec::new(),
+            &[],
+            &registration,
+            Duration::from_secs(30),
+            move |id| Release(id, released),
+        );
+        tokio::pin!(create);
+        let request = tokio::select! {
+            Some(frame)=outbound.recv()=>frame,
+            _=&mut create=>panic!("setup never sent"),
+        };
+        failure.send_replace(());
+        assert!(create.await.is_err());
+        inbound
+            .send(Ok(
+                json!({"jsonrpc":"2.0","id":request["id"],"result":{"sessionId":"late"}}),
+            ))
+            .unwrap();
+        assert_eq!(ids.recv().await.as_deref(), Some("late"));
+        assert!(ids.recv().await.is_none());
+    }
+
     /// Setup traffic observed while the create waits rearms the deadline past its first window.
     ///
     /// The agent answers only after the original window would already have expired, so the
@@ -933,8 +956,9 @@ mod tests {
             /*additional_directories_supported*/ false,
             Vec::new(),
             &[],
-            registration.activity(),
+            &registration,
             Duration::from_millis(200),
+            |_| (),
         );
         tokio::pin!(create);
 
@@ -967,7 +991,7 @@ mod tests {
             })))
             .expect("answer session/new");
 
-        let (response, _) = (&mut create)
+        let (response, _, _) = (&mut create)
             .await
             .expect("create survives past its first window");
         assert_eq!(response.session_id.to_string(), "provider-1");

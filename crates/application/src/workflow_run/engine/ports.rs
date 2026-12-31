@@ -229,6 +229,9 @@ pub trait WorkflowRunInvalidationPublisher: Send + Sync {
     /// Signals that the persisted state of one run changed; observers should re-query it.
     fn publish_run_invalidated(&self, run_id: &WorkflowRunId);
 
+    /// Reports a fallback after admission, independently of run-state invalidation.
+    fn publish_model_switch(&self, _run: &WorkflowRunId, _agent: &str, _model: &str) {}
+
     /// Announces a run end the engine decided to publish: the transition that committed it moved
     /// the run out of `Pending`/`Running`, and it did not happen during the boot sweep.
     fn publish_run_ended(&self, ended: &WorkflowRunEnded);
@@ -254,6 +257,18 @@ pub enum StartPrerequisitesError {
         node_id: String,
         node_title: String,
         skill_id: String,
+        /// Display name when the missing reference points at a local Skill (including a retired
+        /// catalog ID), so the operator never has to read a raw UUID.
+        local_skill_name: Option<String>,
+    },
+    #[error(
+        "workflow local skill {local_skill_name} could not be read for node {node_id}: {message}"
+    )]
+    WorkflowLocalSkillReadFailed {
+        node_id: String,
+        node_title: String,
+        local_skill_name: String,
+        message: String,
     },
     #[error("workflow skill reference for node {node_id} is ambiguous: {skill_ref}")]
     WorkflowSkillAmbiguous {
@@ -732,6 +747,19 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
         _now: i64,
     ) -> Result<RunTransition, RepositoryError> {
         Ok(RunTransition::Unchanged)
+    }
+
+    /// Fails an active run from a failed node when local failure propagation cannot be resolved.
+    /// Attempt-specific evidence lands only on `trigger_node_run_id`; other unfinished rows
+    /// record the run-level failure reason while preserving their own output and payload evidence.
+    fn fail_run_from_node(
+        &self,
+        run_id: &WorkflowRunId,
+        _trigger_node_run_id: &WorkflowNodeRunId,
+        failure: &NodeFailure,
+        now: i64,
+    ) -> Result<RunTransition, RepositoryError> {
+        self.fail_run(run_id, failure, now)
     }
 
     /// Cancels a running run: the run and its non-terminal node runs become `Cancelled` and

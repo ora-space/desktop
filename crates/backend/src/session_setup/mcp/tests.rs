@@ -657,3 +657,62 @@ async fn withholds_workspace_plugins_from_agents_outside_the_project() {
         ],
     );
 }
+
+/// The checklist capability is an independently routable host server in single and composed views.
+#[test]
+fn checklist_capability_routes_its_server_and_composes_with_other_host_capabilities() {
+    use ora_domain::{SessionHostCapabilities, SessionMcpSelection};
+    let temporary = TempDir::new().expect("create host test directory");
+    let pool = DatabaseBootstrapper::new(crate::test_clock::TestClock)
+        .bootstrap_repository_pool(
+            &DatabaseLocation::path(temporary.path().join("ora.sqlite3")),
+            &default_migration_catalog().expect("build migration catalog"),
+        )
+        .expect("create repository pool");
+    let plugin_host = Arc::new(
+        PluginApi::open(
+            pool.clone(),
+            temporary.path().to_path_buf(),
+            PathBuf::from("deno"),
+            SystemClock,
+            AppEventHub::new().publisher(),
+            Arc::new(Settings::new(pool.clone())),
+            Default::default(),
+        )
+        .expect("open plugin host"),
+    );
+    let http = |name: &str| {
+        McpServer::Http(agent_client_protocol_schema::v1::McpServerHttp::new(
+            name.to_string(),
+            format!("http://127.0.0.1:1/mcp/{name}"),
+        ))
+    };
+    let host = SessionMcpHost::from_plugin_api(plugin_host).with_host_servers(
+        vec![http("ora-workflow-completion")],
+        None,
+        None,
+        Some(http("ora-workflow-checklist")),
+    );
+    let capabilities =
+        SessionHostCapabilities::WorkflowChecklist | SessionHostCapabilities::WorkflowCompletion;
+    assert!(host.supports_capability(SessionHostCapabilities::WorkflowChecklist));
+    assert!(host.supports_capability(capabilities));
+    assert!(!host.supports_capability(SessionHostCapabilities::WorkflowHandoff));
+    let selection = SessionMcpSelection::Explicit(std::collections::BTreeSet::new());
+    for capability in [SessionHostCapabilities::WorkflowChecklist, capabilities] {
+        let view = host.for_capabilities(selection.clone(), capability);
+        let names: Vec<String> = view
+            .host_mcp_servers()
+            .into_iter()
+            .map(|server| match server {
+                McpServer::Http(http) => http.name,
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert!(names.iter().any(|name| name == "ora-workflow-checklist"));
+        assert_eq!(
+            names.iter().any(|name| name == "ora-workflow-completion"),
+            capability.contains(SessionHostCapabilities::WorkflowCompletion)
+        );
+    }
+}

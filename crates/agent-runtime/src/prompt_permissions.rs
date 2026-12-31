@@ -56,9 +56,13 @@ impl PromptPermissions {
             self.deferred.push_back(permission);
             return Ok(());
         }
-        let option = pick_auto_allow_option(&permission.request.options).ok_or_else(|| {
-            runtime_unavailable_because("permission request offered no allow option")
-        })?;
+        let Some(option) = pick_auto_allow_option(&permission.request.options) else {
+            // The prompt's cancellation path still owns this pending reply.
+            self.deferred.push_back(permission);
+            return Err(runtime_unavailable_because(
+                "permission request offered no allow option",
+            ));
+        };
         ora_debug!(%session_id, request_id = %id, option_count = permission.request.options.len(), "answering permission request");
         let reply = respond_permission(
             client,

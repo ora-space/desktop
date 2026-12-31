@@ -90,7 +90,7 @@ pub(super) fn install_command_error(error: UpdateError) -> CommandError {
     CommandError::from_backend(error)
 }
 
-/// Runs an update check on demand, outside the scheduled delayed and cron checks.
+/// Runs an update check on demand; it restarts the periodic interval like a scheduled check.
 #[tauri::command]
 pub async fn check_desktop_update(
     state: tauri::State<'_, DesktopState>,

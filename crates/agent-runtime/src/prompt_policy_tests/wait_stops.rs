@@ -397,6 +397,7 @@ fn an_event_queue_overflow_during_the_resend_wait_fails_as_internal() {
         routes
             .route_event(crate::routing::SessionEvent::Permission(
                 ora_acp::PermissionRequest {
+                    credit: None,
                     request_id: serde_json::from_value(json!("queued")).unwrap(),
                     request: serde_json::from_value(json!({
                         "sessionId": SESSION, "toolCall": {"toolCallId": "late"},
@@ -406,7 +407,7 @@ fn an_event_queue_overflow_during_the_resend_wait_fails_as_internal() {
                 },
             ))
             .unwrap();
-        for _ in 0..=crate::CONTRACT_QUEUE_CAPACITY {
+        for _ in 0..=crate::ingress::FIFO_CAPACITY {
             let _ = routes.route_event(crate::routing::SessionEvent::update(
                 SessionNotification::new(
                     SESSION,
@@ -526,7 +527,7 @@ fn an_event_queue_overflow_in_the_grace_fails_as_internal() {
         let mut fixture = Fixture::new().await;
         let mut stream = stalled_in(&mut fixture, WaitPhase::Grace).await;
         let routes = fixture.supervisor.routes.clone();
-        for _ in 0..=crate::CONTRACT_QUEUE_CAPACITY {
+        for _ in 0..=crate::ingress::FIFO_CAPACITY {
             let _ = routes.route_event(crate::routing::SessionEvent::update(
                 SessionNotification::new(
                     SESSION,

@@ -154,7 +154,9 @@ describe("WorkspaceFilesView for a project on a server", () => {
     fireEvent.contextMenu(await screen.findByText("main.rs"));
 
     const items = await screen.findAllByRole("menuitem");
+    // Referring to a file in the chat only names it; nothing is read or opened here.
     expect(items.map((item) => item.textContent)).toEqual([
+      "引用到对话",
       "复制路径",
       "复制相对路径",
     ]);
