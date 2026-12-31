@@ -1615,6 +1615,27 @@ describe("WorkspaceView", () => {
             );
           expect(recovered).toBeDefined();
         });
+        await act(() =>
+          useWorkspaceSelectionStore
+            .getState()
+            .selectDraft(draftId, null, "p1"),
+        );
+        await flushComposerEffects();
+        await screen.findByText("1: second doc");
+        await act(() =>
+          useWorkspaceSelectionStore
+            .getState()
+            .selectSession("s-other", "t1", "p1"),
+        );
+        await flushComposerEffects();
+        expect(
+          useDraftSessionsStore.getState().drafts.some((d) => d.id === draftId),
+        ).toBe(true);
+        expect(
+          useComposerInputStore
+            .getState()
+            .byKey["draft:" + draftId]?.documents?.map((file) => file.name),
+        ).toEqual(["newer.txt"]);
         return;
       }
       await waitFor(() =>

@@ -121,7 +121,9 @@ export const SESSION_DRAFTS_STORAGE_KEY = "ora.session-drafts.v1";
 
 /** True when leaving this draft should keep it in the tree. */
 export function draftHasContent(draft: SessionDraft): boolean {
+  const input = useComposerInputStore.getState().byKey["draft:" + draft.id];
   return (
+    (input !== undefined && composerInputHasContent(input)) ||
     draft.text.trim().length > 0 ||
     draft.images.length > 0 ||
     draft.retainedAttachments
@@ -281,13 +283,10 @@ export const useDraftSessionsStore = create<DraftSessionsState>()(
       drafts: [],
       ensureEmptyDraft: (scope) => {
         // Document-only drafts can have an empty summary while the composer owns files.
-        const parked = useComposerInputStore.getState().byKey;
         const existing = get().drafts.find((draft) => {
-          const input = parked["draft:" + draft.id];
           return (
             sameDraftScope(draft, scope) &&
             !draftHasContent(draft) &&
-            (!input || !composerInputHasContent(input)) &&
             draft.pendingSessionId === null &&
             !draft.sendInFlight
           );

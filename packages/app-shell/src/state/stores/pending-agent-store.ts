@@ -1,5 +1,31 @@
 import { create } from "zustand";
 
+// Explicit intent changes retire all earlier live requests, even a same-value pick.
+const livePicks = new Map<string, { latest: number; pending: number }>();
+
+/** Any confirmed live choice supersedes the old intent. Only the latest request
+ * can create a new intent on disconnect, regardless of reply order or remounts. */
+export function beginModelPick(key: string, value: string) {
+  const batch = livePicks.get(key) ?? { latest: 0, pending: 0 };
+  livePicks.set(key, batch);
+  const order = ++batch.latest;
+  batch.pending++;
+  return (outcome: "made" | "noProvider" | "failed") => {
+    if (livePicks.get(key) !== batch) return;
+    if (--batch.pending === 0) livePicks.delete(key);
+    if (outcome === "noProvider" && order === batch.latest) {
+      usePendingAgentStore.getState().setPendingModel(key, value);
+    } else if (outcome === "made") {
+      usePendingAgentStore.setState((state) => {
+        if (state.models[key] === undefined) return state;
+        const models = { ...state.models };
+        delete models[key];
+        return { models };
+      });
+    }
+  };
+}
+
 interface PendingAgentState {
   /** The agent chosen for one not-yet-started chat surface, keyed by its target. */
   selections: Record<string, string>;
@@ -55,10 +81,13 @@ export const usePendingAgentStore = create<PendingAgentState>((set) => ({
       delete switches[sessionId];
       return { switches };
     }),
-  setPendingModel: (key, model) =>
-    set((state) => ({ models: { ...state.models, [key]: model } })),
+  setPendingModel: (key, model) => {
+    livePicks.delete(key);
+    set((state) => ({ models: { ...state.models, [key]: model } }));
+  },
   clearPendingModel: (key) =>
     set((state) => {
+      livePicks.delete(key);
       const models = { ...state.models };
       delete models[key];
       return { models };
