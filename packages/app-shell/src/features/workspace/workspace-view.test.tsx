@@ -721,6 +721,9 @@ describe("WorkspaceView", () => {
             "original question",
           ),
         );
+        expect(
+          screen.getByRole("button", { name: /发送消息|Send message/ }),
+        ).toBeEnabled();
       } else {
         await waitFor(() =>
           expect(
