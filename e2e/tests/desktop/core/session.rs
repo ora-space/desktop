@@ -210,6 +210,7 @@ mod tests {
 
         runtime.block_on(drain_prompt(backend.sessions().prompt(
             PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id,
                 prompt: vec![ContentBlock::Text(TextContent::new("hello"))],
@@ -262,6 +263,7 @@ mod tests {
         })))?;
         runtime.block_on(drain_prompt(backend.sessions().prompt(
             PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id,
                 prompt: vec![ContentBlock::Text(TextContent::new("hello"))],
@@ -334,6 +336,7 @@ mod tests {
 
         let updates = runtime.block_on(collect_prompt(backend.sessions().prompt(
             PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id,
                 prompt: vec![ContentBlock::Text(TextContent::new("hello"))],

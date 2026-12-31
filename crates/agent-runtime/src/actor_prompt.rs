@@ -198,6 +198,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 let receipt = self.record_prompt_admission(&record_prompt);
                 self.accept_branch_version(recorded, &title_skills);
                 let _ = events.try_send(Ok(PromptSessionEvent::PromptAccepted {
+                    queue_safe: channel.connection.queue_safe,
                     turn_id: turn_id.clone(),
                     user_message_seq,
                     handoff_settled: settles_handoff,

@@ -38,6 +38,7 @@ import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
 import {
   usePendingAgentStore,
   pendingModelKey,
+  beginModelPick,
   usePendingSwitch,
 } from "../../state/stores/pending-agent-store";
 import { useAgentModelPreferenceStore } from "../../state/stores/agent-model-preference-store";
@@ -395,20 +396,20 @@ export function ModelSelector({
     if (activeSessionId !== null && modelOption !== null) {
       if (requiresModelChoice && intentKey !== null)
         usePendingAgentStore.getState().clearPendingModel(intentKey);
-      setSessionConfig.mutate(
-        { sessionId: activeSessionId, configId: modelOption.id, value },
-        {
-          // The session lost its provider just before the pick reached it, so the pick is
-          // what the next attach applies, as if it had been made a moment later.
-          onSuccess: (outcome) => {
-            if (
-              (outcome === "noProvider" || requiresModelChoice) &&
-              intentKey !== null
-            )
-              setPendingModel(intentKey, value);
-          },
-        },
-      );
+      // The picker can unmount before the provider replies. Settle the captured session's
+      // intent on the request itself, independent of the mutation observer's lifetime.
+      const settle =
+        intentKey === null ? undefined : beginModelPick(intentKey, value);
+      void setSessionConfig
+        .mutateAsync({
+          sessionId: activeSessionId,
+          configId: modelOption.id,
+          value,
+        })
+        .then(
+          (outcome) => settle?.(requiresModelChoice ? "noProvider" : outcome),
+          () => settle?.("failed"),
+        );
     }
   };
 

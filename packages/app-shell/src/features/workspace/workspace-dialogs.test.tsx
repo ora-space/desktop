@@ -636,11 +636,23 @@ describe("WorkspaceDialogs project deletion", () => {
         return baseClient.session.delete(request, options);
       },
     });
-    const Wrapper = createHookWrapper(
-      client,
-      createTestQueryClient(),
-      createChatStore(client.session),
-    );
+    const queued = (id: string) => ({
+      identity: "old",
+      paused: true,
+      items: [{ id, text: "saved" }],
+    });
+    const store = createChatStore(client.session, {
+      followUpStorage: {
+        read: () =>
+          JSON.stringify({
+            s1: queued("a"),
+            s2: queued("b"),
+            other: queued("c"),
+          }),
+        write: () => {},
+      },
+    });
+    const Wrapper = createHookWrapper(client, createTestQueryClient(), store);
     useUiStore.getState().setDeleteTarget({
       kind: "project",
       id: "p1",
@@ -660,9 +672,13 @@ describe("WorkspaceDialogs project deletion", () => {
       </Wrapper>,
     );
 
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(
+      /2 条排队消息|2 queued messages/,
+    );
     await user.click(screen.getByRole("button", { name: /^删除$|^Delete$/ }));
 
     await waitFor(() => {
+      expect(Object.keys(store.getState().queues)).toEqual(["other"]);
       expect(calls).toEqual(["session:s1", "session:s2", "project:p1"]);
       expect(state.sessions).toEqual([]);
       expect(state.projects).toEqual([]);

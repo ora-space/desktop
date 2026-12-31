@@ -401,6 +401,7 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
         let mut stream = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id: id.clone(),
                 prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
@@ -484,6 +485,7 @@ fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
         let rejected = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id: id.clone(),
                 prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
@@ -621,6 +623,7 @@ fn late_script_fence_opens_while_same_checkout_agent_holds_exclusive_recovery() 
         let mut stream = fixture
             .sessions
             .prompt(PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id: agent.clone(),
                 prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
@@ -788,6 +791,7 @@ fn managed_chat_duplicate_after_acceptance_does_not_send_a_second_prompt() {
         assert_eq!(first.session.workspace_id, chat.workspace_id);
         let cwd = crate::managed_chat::verified(&sessions.managed.root, &chat).unwrap();
         let request = PromptSessionRequest {
+            queued: false,
             managed_intent_id: Some(start.intent_id.clone()),
             session_id: first.session.id.clone(),
             prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
@@ -892,6 +896,7 @@ fn managed_chat_reconciles_only_proven_replies_and_closes_ambiguous_intents_with
         };
         assert!(repo.mark_managed_sending("unresolved", &id).unwrap());
         let request = PromptSessionRequest {
+            queued: false,
             managed_intent_id: None,
             session_id: id.clone(),
             prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(

@@ -61,7 +61,10 @@ import { restoreEditingMessage } from "./restore-edit";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { conversationKeyFor } from "../../state/stores/conversation-key";
 import { useComposerPluginSelectionStore } from "../../state/stores/composer-plugin-selection-store";
-import { useComposerInputStore } from "../../state/stores/composer-input-store";
+import {
+  composerInputHasContent,
+  useComposerInputStore,
+} from "../../state/stores/composer-input-store";
 import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
 import {
   DraftSendAbandonedError,
@@ -71,7 +74,6 @@ import {
 import { useChatStore } from "../../chat-store-context";
 import { DragRegion } from "../../components/drag-region";
 import { WindowControls } from "../../components/window-controls";
-import { isSelectedSkillRefusal } from "../chat/selected-skill-refusal";
 import { expandPromptRoleTokens } from "../chat/expand-prompt-role-tokens";
 import { SessionAgentBanner } from "../chat/session-agent-banner";
 import { SessionMcpHealthBanner } from "../chat/session-mcp-health-banner";
@@ -86,7 +88,7 @@ import {
   SessionUsageSlot,
   WorkspaceChatPane,
 } from "./workspace-chat-pane";
-import type { ChatMessage, ChatTurn } from "@ora/chat";
+import { isPromptRefusal, type ChatMessage, type ChatTurn } from "@ora/chat";
 import {
   type SessionSetupPresentation,
   useSessionSetupStore,
@@ -500,6 +502,101 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
    * remain structured prompt blocks. `selectedSkills` names the exact Skills
    * behind the `$skill` mentions, which the text alone cannot.
    */
+  const intentModel = usePendingAgentStore((state) =>
+    targetAgentCli
+      ? state.models[pendingModelKey(selection, targetAgentCli)]
+      : undefined,
+  );
+  const prepareBoundSend = (session: Session) => {
+    // A move the picker recorded is paid for here rather than when it was
+    // chosen: rebinding tears the current agent's connection down, which at
+    // click time could have been mid-reply. Running it inside `prepare` means
+    // a CLI that refuses the move fails the send it was part of, leaving the
+    // message and the pending pick intact to retry.
+    // Only the binding decides whether a recorded pick is a move: a record
+    // naming the CLI this session already runs on is one the user withdrew by
+    // arriving back where they started, and committing it would be refused.
+    const recorded = usePendingAgentStore.getState().switches[session.id];
+    const pendingSwitch = recorded === session.agentRef ? undefined : recorded;
+    const handoffSetup: SessionSetupPresentation | undefined =
+      pendingSwitch === undefined
+        ? undefined
+        : {
+            id: crypto.randomUUID(),
+            turnIndex:
+              chatStore.getState().conversations[session.id]?.turns.length ?? 0,
+            status: "connecting",
+            startedAt: Date.now(),
+          };
+    if (handoffSetup !== undefined) {
+      upsertSessionSetup(session.id, handoffSetup);
+    }
+    const prepare =
+      pendingSwitch === undefined || handoffSetup === undefined
+        ? undefined
+        : async () => {
+            const modelKey = pendingModelKey(selection, pendingSwitch);
+            let response: Awaited<
+              ReturnType<typeof client.session.switchAgent>
+            >;
+            // A stream of this session may bring newer options than the switch answers with.
+            const fetchedFrom = chatStore
+              .getState()
+              .optionsFetchedFrom(session.id);
+            try {
+              response = await client.session.switchAgent({
+                sessionId: session.id,
+                agentRef: pendingSwitch,
+                model: usePendingAgentStore.getState().models[modelKey] ?? null,
+              });
+            } catch (error) {
+              const failedSetup: SessionSetupPresentation = {
+                ...handoffSetup,
+                status: "failed",
+                durationMs: Math.max(0, Date.now() - handoffSetup.startedAt),
+              };
+              upsertSessionSetup(session.id, failedSetup);
+              throw error;
+            }
+            useManagedPermissions.getState().set(session.id, false);
+            usePendingAgentStore.getState().clearPendingSwitch(session.id);
+            usePendingAgentStore.getState().clearPendingModel(modelKey);
+            queryClient.setQueryData<Session[]>(
+              sessionKeys.sessions,
+              (current) => upsertById(current, response.session),
+            );
+            // Recorded against the session being moved, so
+            // the transcript is marked where the move actually takes effect.
+            chatStore
+              .getState()
+              .adoptSwitchedAgent(
+                session.id,
+                response.configOptions,
+                fetchedFrom,
+              );
+            const completedSetup: SessionSetupPresentation = {
+              ...handoffSetup,
+              status: "connected",
+              durationMs: Math.max(0, Date.now() - handoffSetup.startedAt),
+            };
+            upsertSessionSetup(session.id, completedSetup);
+            return { availableCommands: response.availableCommands };
+          };
+    // A model recorded against the agent this session already runs on had nowhere to go
+    // while the session held no provider, so it travels with the send that attaches one. A
+    // pending move carries its own into `switchAgent` above, and the session it creates is
+    // attached before the prompt, so the two never both apply.
+    const boundModelKey =
+      pendingSwitch === undefined
+        ? pendingModelKey(selection, session.agentRef)
+        : null;
+    const boundModel =
+      boundModelKey === null
+        ? undefined
+        : usePendingAgentStore.getState().models[boundModelKey];
+
+    return { prepare, boundModelKey, boundModel };
+  };
   const dispatchSend = async (
     displayText: string,
     agentText: string | undefined,
@@ -512,101 +609,19 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       throw new Error(sendBlock ?? t("chat.pickAgent"));
     const currentKey = conversationKeyFor(selection);
     if (session) {
-      // A move the picker recorded is paid for here rather than when it was
-      // chosen: rebinding tears the current agent's connection down, which at
-      // click time could have been mid-reply. Running it inside `prepare` means
-      // a CLI that refuses the move fails the send it was part of, leaving the
-      // message and the pending pick intact to retry.
-      // Only the binding decides whether a recorded pick is a move: a record
-      // naming the CLI this session already runs on is one the user withdrew by
-      // arriving back where they started, and committing it would be refused.
-      const recorded = usePendingAgentStore.getState().switches[session.id];
-      const pendingSwitch =
-        recorded === session.agentRef ? undefined : recorded;
-      const handoffSetup: SessionSetupPresentation | undefined =
-        pendingSwitch === undefined
-          ? undefined
-          : {
-              id: crypto.randomUUID(),
-              turnIndex:
-                chatStore.getState().conversations[session.id]?.turns.length ??
-                0,
-              status: "connecting",
-              startedAt: Date.now(),
-            };
-      if (handoffSetup !== undefined) {
-        upsertSessionSetup(session.id, handoffSetup);
-      }
-      const prepare =
-        pendingSwitch === undefined || handoffSetup === undefined
-          ? undefined
-          : async () => {
-              const modelKey = pendingModelKey(selection, pendingSwitch);
-              let response: Awaited<
-                ReturnType<typeof client.session.switchAgent>
-              >;
-              // A stream of this session may bring newer options than the switch answers with.
-              const fetchedFrom = chatStore
-                .getState()
-                .optionsFetchedFrom(session.id);
-              try {
-                response = await client.session.switchAgent({
-                  sessionId: session.id,
-                  agentRef: pendingSwitch,
-                  model:
-                    usePendingAgentStore.getState().models[modelKey] ?? null,
-                });
-              } catch (error) {
-                const failedSetup: SessionSetupPresentation = {
-                  ...handoffSetup,
-                  status: "failed",
-                  durationMs: Math.max(0, Date.now() - handoffSetup.startedAt),
-                };
-                upsertSessionSetup(session.id, failedSetup);
-                throw error;
-              }
-              useManagedPermissions.getState().set(session.id, false);
-              usePendingAgentStore.getState().clearPendingSwitch(session.id);
-              usePendingAgentStore.getState().clearPendingModel(modelKey);
-              queryClient.setQueryData<Session[]>(
-                sessionKeys.sessions,
-                (current) => upsertById(current, response.session),
-              );
-              // Recorded against the session being moved, so
-              // the transcript is marked where the move actually takes effect.
-              chatStore
-                .getState()
-                .adoptSwitchedAgent(
-                  session.id,
-                  response.configOptions,
-                  fetchedFrom,
-                );
-              const completedSetup: SessionSetupPresentation = {
-                ...handoffSetup,
-                status: "connected",
-                durationMs: Math.max(0, Date.now() - handoffSetup.startedAt),
-              };
-              upsertSessionSetup(session.id, completedSetup);
-              return { availableCommands: response.availableCommands };
-            };
-      // A model recorded against the agent this session already runs on had nowhere to go
-      // while the session held no provider, so it travels with the send that attaches one. A
-      // pending move carries its own into `switchAgent` above, and the session it creates is
-      // attached before the prompt, so the two never both apply.
-      const boundModelKey =
-        pendingSwitch === undefined
-          ? pendingModelKey(selection, session.agentRef)
-          : null;
-      const boundModel =
-        boundModelKey === null
-          ? undefined
-          : usePendingAgentStore.getState().models[boundModelKey];
+      const { prepare, boundModelKey, boundModel } = prepareBoundSend(session);
       // Role expansion may have yielded since the composer checked the gate.
       if (modelReview && (!boundModel || boundModel !== pickedModel))
         throw new Error(t("managed.model"));
+      let firstAccepted = false;
       try {
         await chatStore.getState().sendMessage({
           oraSessionId: session.id,
+          onPromptAccepted: () => {
+            firstAccepted = true;
+            if (managedChat)
+              void queryClient.invalidateQueries({ queryKey: managedChatKey });
+          },
           ...(managedChat?.sessionId === session.id &&
           managedChat.delivery === "created"
             ? { managedIntentId: managedChat.intentId }
@@ -622,9 +637,23 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         // pick intact, so the retry still carries it into the attach that eventually succeeds.
         if (managedChat)
           void queryClient.invalidateQueries({ queryKey: managedChatKey });
-        if (boundModelKey !== null) {
+        if (
+          boundModelKey !== null &&
+          boundModel !== undefined &&
+          usePendingAgentStore.getState().models[boundModelKey] === boundModel
+        ) {
           usePendingAgentStore.getState().clearPendingModel(boundModelKey);
         }
+      } catch (error) {
+        if (
+          original?.delivery === "created" &&
+          isPromptRefusal(error, firstAccepted)
+        )
+          noteFailedSendSession(error, session.id, {
+            projectId: null,
+            taskId: null,
+          });
+        throw error;
       } finally {
         // Connection failures can stop the provider process, so refresh the persisted
         // lifecycle snapshot after every finite prompt without polling idle sessions.
@@ -672,6 +701,36 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         useDraftSessionsStore.getState().endSend(draftIdAtSend);
       }
     };
+    // A second message may already occupy the original composer. Recover the
+    // failed first message on a separate draft without changing the selection.
+    const restoreFirstSend = () => {
+      const newer = useComposerInputStore.getState().byKey[currentKey];
+      const separate = newer && composerInputHasContent(newer);
+      const recoveryId = separate
+        ? useDraftSessionsStore.getState().createRecoveryDraft({
+            projectId: project?.id ?? null,
+            taskId: selection.taskId,
+          })
+        : draftIdAtSend;
+      if (recoveryId !== null)
+        reparkDraftComposerContent({
+          draftId: recoveryId,
+          text: draftText,
+          images: draftImages,
+        });
+      if (separate && recoveryId !== null) {
+        // The submitted attachment markers belong to the recovered draft.
+        // Leaving them on the new text would incorrectly require reattachment.
+        if (draftIdAtSend !== null)
+          useDraftSessionsStore.getState().updateContent(draftIdAtSend, {
+            text: newer.text,
+            images: newer.images,
+            retainedDocuments:
+              !!newer.documents?.length || newer.documentsExpired === true,
+          });
+        throw new DraftSendAbandonedError(recoveryId);
+      }
+    };
     /** Restores a draft-owned payload when Stop or navigation abandons this handshake. */
     const abandonDraftSend = (): void => {
       if (
@@ -681,12 +740,8 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         return;
       setPendingSend(null);
       endDraftSend();
+      restoreFirstSend();
       if (draftIdAtSend === null) return;
-      reparkDraftComposerContent({
-        draftId: draftIdAtSend,
-        text: draftText,
-        images: draftImages,
-      });
       throw new DraftSendAbandonedError();
     };
     try {
@@ -787,14 +842,8 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       );
       // Composer already cleared locally; re-park so a surface that never left
       // the draft (or the composer's reject handler) can put the text back.
-      if (draftIdAtSend !== null) {
-        reparkDraftComposerContent({
-          draftId: draftIdAtSend,
-          text: draftText,
-          images: draftImages,
-        });
-      }
       endDraftSend();
+      restoreFirstSend();
       throw error;
     }
     // Stopped, or the user moved on while the handshake ran. The surface check is
@@ -831,6 +880,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
     const draftId = draftIdAtSend;
     const projectId = project?.id ?? null;
     const taskId = selection.taskId;
+    let accepted = false;
     try {
       queryClient.setQueryData<Session[]>(sessionKeys.sessions, (current) =>
         upsertById(current, started.session),
@@ -861,6 +911,11 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       // pending one is released in the same synchronous stretch without a blank frame.
       const sent = chatStore.getState().sendMessage({
         oraSessionId: sessionId,
+        onPromptAccepted: () => {
+          accepted = true;
+          if (managedDraft)
+            void queryClient.invalidateQueries({ queryKey: managedChatKey });
+        },
         managedIntentId: managedDraft
           ? (draftIdAtSend ?? undefined)
           : undefined,
@@ -911,7 +966,14 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       await sent;
     } catch (error) {
       // The composer puts the message back on this session, wherever the user is by now.
-      noteFailedSendSession(error, sessionId);
+      const refused = isPromptRefusal(error, accepted);
+      noteFailedSendSession(
+        error,
+        sessionId,
+        accepted || (managedDraft && !refused)
+          ? undefined
+          : { projectId, taskId },
+      );
       // `start` already persisted the session before this block began, so a
       // failure in the local setup under it cannot be answered by restoring the
       // draft the way a failed handshake is: that would leave a real session
@@ -919,11 +981,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       // instead and let the failure surface on the chat the user is now on.
       // A refused pick comes from the send itself, after the session was selected:
       // the composer puts the message back there, so a user who left stays put.
-      if (
-        !managedDraft &&
-        projectId !== null &&
-        !isSelectedSkillRefusal(error)
-      ) {
+      if (!managedDraft && projectId !== null && !refused) {
         const selectionStore = useWorkspaceSelectionStore.getState();
         if (taskId === null) {
           selectionStore.selectSessionBeforeTask(sessionId, projectId);
@@ -1683,6 +1741,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           <WorkspaceChatPane
             sessionId={selection.sessionId}
             managed={!!managedChat || managedDraft}
+            managedIdentity={
+              managedChat?.identity ??
+              (selection.projectId === null ? null : undefined)
+            }
             managedPermissions={
               managedChat
                 ? managed.data?.permissions
@@ -1703,6 +1765,10 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             skills={skillsQuery.data ?? []}
             roles={agentsQuery.data ?? []}
             targetAgentCli={targetAgentCli}
+            intentModel={intentModel}
+            prepareQueue={
+              session ? () => prepareBoundSend(session).prepare : undefined
+            }
             projectSelected={
               managedDraft || managedChat !== undefined || project !== undefined
             }

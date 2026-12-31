@@ -1,3 +1,5 @@
+import { useStore } from "zustand";
+import { useChatStore } from "../../chat-store-context";
 import { usePlatform } from "../../platform";
 import { useManagedPermissions } from "../../state/hooks/use-managed-chats";
 import { useManagedChats } from "../../state/hooks/use-managed-chats";
@@ -117,6 +119,18 @@ function DeleteEntityDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const queuedCount = useStore(useChatStore(), (state) => {
+    const ids =
+      !target || target.kind === "workflowRun"
+        ? []
+        : target.kind === "session"
+          ? (target.versions?.map(([id]) => id) ?? [target.id])
+          : target.sessionIds;
+    return ids.reduce(
+      (total, id) => total + (state.queues[id]?.items.length ?? 0),
+      0,
+    );
+  });
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -254,6 +268,7 @@ function DeleteEntityDialog({
                 : target.kind === "project" && remote !== null
                   ? t("delete.remoteProjectDescription", { path: remote.path })
                   : t(`delete.${target.kind}Description`)}
+            {queuedCount > 0 && t("delete.queued", { total: queuedCount })}
             {info && (
               <>
                 {" "}

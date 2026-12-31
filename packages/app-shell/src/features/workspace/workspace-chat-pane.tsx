@@ -1,6 +1,21 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { managedChatKey } from "../../state/hooks/use-managed-chats";
+import type {
+  Workspace,
+  AgentRuntimeStatus,
+  ListManagedResponse,
+} from "@ora/contracts";
+import { workspaceKeys } from "../../state/data/workspace";
+import { agentRuntimeKeys } from "../../state/data/agent-runtime";
+import { missingWorkspaceDirectory } from "../../state/hooks/use-missing-workspace-directory";
+import { sessionKeys } from "../../state/data/sessions";
+import {
+  pendingModelKey,
+  usePendingAgentStore,
+} from "../../state/stores/pending-agent-store";
 import { VersionContext } from "../chat/version-context";
 import type * as acp from "@agentclientprotocol/sdk";
-import type { ChatTurn } from "@ora/chat";
+import type { ChatTurn, SendMessageRequest } from "@ora/chat";
 import type {
   Agent,
   BranchSessionWarning,
@@ -75,7 +90,10 @@ interface WorkspaceChatPaneProps {
   skills: Skill[];
   roles: Agent[];
   targetAgentCli: string | null;
+  intentModel?: string;
+  prepareQueue?: () => SendMessageRequest["prepare"];
   managed?: boolean;
+  managedIdentity?: string | null | undefined;
   managedPermissions?: import("@ora/contracts").SessionPermissionRequest[];
   projectSelected: boolean;
   managedDraft?: boolean;
@@ -135,8 +153,11 @@ export function WorkspaceChatPane({
   skills,
   roles,
   targetAgentCli,
+  intentModel,
+  prepareQueue,
   projectSelected,
   managed,
+  managedIdentity,
   managedPermissions,
   managedDraft,
   sendBlock,
@@ -168,6 +189,90 @@ export function WorkspaceChatPane({
   const conversation = useStore(chatStore, (state) =>
     sessionId === null ? undefined : state.conversations[sessionId],
   );
+  const queryClient = useQueryClient();
+  const paused = useStore(
+    chatStore,
+    (state) => sessionId !== null && state.queues[sessionId]?.paused === true,
+  );
+  const queueTarget =
+    session &&
+    session.id === sessionId &&
+    !sendBlock &&
+    managedIdentity !== null
+      ? (() => {
+          const { id, workspaceId } = session;
+          const agentRef = targetAgentCli ?? session.agentRef;
+          const modelKey = pendingModelKey(
+            { sessionId: id, projectId: null, taskId: null },
+            agentRef,
+          );
+          const switching = session.agentRef !== agentRef;
+          const applied = () => {
+            const state = usePendingAgentStore.getState();
+            if (intentModel && state.models[modelKey] === intentModel)
+              state.clearPendingModel(modelKey);
+          };
+          const ready = () => {
+            // Never use a queued follow-up as a managed first dispatch. A changed
+            // directory or an unresolved first delivery needs user review.
+            if (managedIdentity !== undefined) {
+              const info = queryClient
+                .getQueryData<ListManagedResponse>(managedChatKey)
+                ?.chats.find((c) => c.workspaceId === workspaceId);
+              if (
+                !info ||
+                info.identity !== managedIdentity ||
+                info.state !== "available" ||
+                (info.sessionId === id &&
+                  info.delivery !== "accepted" &&
+                  info.delivery !== "acknowledged")
+              )
+                return false;
+            }
+            const latest = queryClient
+              .getQueryData<Session[]>(sessionKeys.sessions)
+              ?.find((row) => row.id === id);
+            const pending = usePendingAgentStore.getState().switches[id];
+            const workspace = queryClient
+              .getQueryData<Workspace[]>(workspaceKeys.workspaces)
+              ?.find((row) => row.id === workspaceId);
+            const statuses = queryClient.getQueryData<AgentRuntimeStatus[]>(
+              agentRuntimeKeys.agentRuntimeStatus,
+            );
+            return (
+              !missingWorkspaceDirectory(workspace) &&
+              (!statuses ||
+                statuses.some(
+                  (row) => row.agentRef === agentRef && row.status === "ready",
+                )) &&
+              latest?.workspaceId === workspaceId &&
+              (pending ?? latest?.agentRef) === agentRef &&
+              (latest?.agentRef === agentRef ||
+                (switching && pending === agentRef)) &&
+              (usePendingAgentStore.getState().models[modelKey] ??
+                intentModel) === intentModel
+            );
+          };
+
+          return {
+            identity: JSON.stringify(
+              managedIdentity === undefined
+                ? [workspaceId, agentRef]
+                : [workspaceId, agentRef, managedIdentity],
+            ),
+            ready,
+            ...(switching || intentModel
+              ? {
+                  intent: {
+                    model: intentModel,
+                    prepare: switching ? prepareQueue : undefined,
+                    applied,
+                  },
+                }
+              : {}),
+          };
+        })()
+      : undefined;
   const canChat =
     (targetAgentCli !== null || managedDraft === true) &&
     (session
@@ -389,6 +494,16 @@ export function WorkspaceChatPane({
         }
         // Failures land in chatError; the rejection also lets the composer
         // restore unsent text when the surface never left the draft.
+        queueTarget={queueTarget}
+        onQueue={
+          queueTarget &&
+          sessionId &&
+          (isResponding || paused) &&
+          !conversation?.isLoading
+            ? (text) =>
+                chatStore.getState().enqueue(sessionId, text, queueTarget)
+            : undefined
+        }
         onSend={onSend}
         // A pending send has no session to stop — abandoning it before its
         // handshake resolves is what stops it. The parent owns that token.

@@ -203,6 +203,7 @@ pub(super) fn completion_snapshot(node: &WorkflowNodeRun) -> Value {
 /// Sends one human turn on a session and drains it to its stop.
 pub(super) async fn say(backend: &Backend, session_id: &str, text: &str) -> TestResult {
     drain_prompt(backend.sessions().prompt(PromptSessionRequest {
+        queued: false,
         managed_intent_id: None,
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(text.to_string()))],
@@ -335,6 +336,7 @@ async fn restart_scenario(refuse_load: bool) -> TestResult {
     let mut stream = backend
         .sessions()
         .prompt(PromptSessionRequest {
+            queued: false,
             managed_intent_id: None,
             session_id: session_id.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new(format!(
@@ -497,6 +499,7 @@ fn verify_first_loaded_prompt_rebuild(follow_up: &str) -> TestResult {
         let mut stream = backend
             .sessions()
             .prompt(PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id: session_id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new(follow_up))],
@@ -656,6 +659,7 @@ fn verify_rejected_rebuild(enabled: bool, max_retries: u32, activity: &str) -> T
         let mut stream = backend
             .sessions()
             .prompt(PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id: session_id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new(if attempts_rebuild {
@@ -796,6 +800,7 @@ fn a_stale_loaded_workflow_returns_the_original_error() -> TestResult {
         let mut stream = backend
             .sessions()
             .prompt(PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id: session_id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new(
@@ -866,6 +871,7 @@ fn a_load_follower_observes_one_failed_turn_without_replay() -> TestResult {
         let mut stream = backend
             .sessions()
             .prompt(PromptSessionRequest {
+                queued: false,
                 managed_intent_id: None,
                 session_id: session_id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new(
@@ -1046,6 +1052,7 @@ fn verify_later_loaded_prompt_failure(first_turn: FirstLoadedTurn) -> TestResult
             let mut first = backend
                 .sessions()
                 .prompt(PromptSessionRequest {
+                    queued: false,
                     managed_intent_id: None,
                     session_id: session_id.clone(),
                     selected_skills: Vec::new(),
@@ -1111,6 +1118,7 @@ fn verify_later_loaded_prompt_failure(first_turn: FirstLoadedTurn) -> TestResult
             let mut second = backend
                 .sessions()
                 .prompt(PromptSessionRequest {
+                    queued: false,
                     managed_intent_id: None,
                     session_id: session_id.clone(),
                     selected_skills: Vec::new(),

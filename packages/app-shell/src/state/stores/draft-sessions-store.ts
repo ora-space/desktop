@@ -1,7 +1,10 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type * as acp from "@agentclientprotocol/sdk";
-import { useComposerInputStore } from "./composer-input-store";
+import {
+  composerInputHasContent,
+  useComposerInputStore,
+} from "./composer-input-store";
 import {
   createDebouncedJSONStorage,
   flushDebouncedPersistStorage,
@@ -82,6 +85,8 @@ interface DraftSessionsState {
    */
   retarget: (id: string, scope: DraftScope) => void;
   ensureEmptyDraft: (scope: DraftScope) => string;
+  /** Allocate an independent identity for recovered content, never a live composer. */
+  createRecoveryDraft: (scope: DraftScope) => string;
   /** Replaces composer text and/or images on one draft. */
   updateContent: (
     id: string,
@@ -131,7 +136,9 @@ export const SESSION_DRAFTS_STORAGE_KEY = "ora.session-drafts.v1";
 
 /** True when leaving this draft should keep it in the tree. */
 export function draftHasContent(draft: SessionDraft): boolean {
+  const input = useComposerInputStore.getState().byKey["draft:" + draft.id];
   return (
+    (input !== undefined && composerInputHasContent(input)) ||
     draft.text.trim().length > 0 ||
     draft.images.length > 0 ||
     draft.retainedAttachments ||
@@ -323,14 +330,18 @@ export const useDraftSessionsStore = create<DraftSessionsState>()(
           ),
         })),
       ensureEmptyDraft: (scope) => {
-        const existing = get().drafts.find(
-          (draft) =>
+        // Document-only drafts can have an empty summary while the composer owns files.
+        const existing = get().drafts.find((draft) => {
+          return (
             sameDraftScope(draft, scope) &&
             !draftHasContent(draft) &&
             draft.pendingSessionId === null &&
-            !draft.sendInFlight,
-        );
-        if (existing !== undefined) return existing.id;
+            !draft.sendInFlight
+          );
+        });
+        return existing?.id ?? get().createRecoveryDraft(scope);
+      },
+      createRecoveryDraft: (scope) => {
         const id = crypto.randomUUID();
         set((state) => ({
           drafts: [
