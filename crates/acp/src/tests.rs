@@ -564,3 +564,50 @@ async fn queued_response_retains_its_wire_credit() {
     drop(response);
     assert_eq!(std::sync::Arc::strong_count(&owner), 1);
 }
+
+/// One prompt remains live throughout steering. Its terminal response keeps its original id.
+#[tokio::test]
+async fn steering_is_correlated_without_idle_fallback() {
+    use crate::SteeringReply;
+    let (mut peer, mut link) = spawn_peer();
+    let session = SessionId::new("live");
+    let (prompt, first) = start_prompt(&peer, &mut link, &session).await;
+    for (outcome, expected) in [
+        ("promptRequired", SteeringReply::PromptRequired),
+        ("injected", SteeringReply::Injected),
+        ("failed", SteeringReply::Unknown),
+        ("unsupported", SteeringReply::Unknown),
+        ("startedNewTurn", SteeringReply::StartedNewTurn),
+    ] {
+        let pending = peer
+            .client
+            .start_steering(session.clone(), "change direction")
+            .await
+            .unwrap();
+        let frame = link.next_outbound().await;
+        assert_ne!(first["id"], frame["id"]);
+        assert_eq!(frame["method"], "_session/steering");
+        assert_eq!(
+            frame["params"],
+            json!({"sessionId":"live","prompt":[{"type":"text","text":"change direction"}],"_meta":{"steering":{"idleBehavior":"promptRequired"}}})
+        );
+        link.send(response_frame(
+            &frame["id"],
+            json!({"outcome":outcome,"reason":"test"}),
+        ));
+        let Some(AcpInboundEvent::SessionResponse(reply)) = peer.next_event().await else {
+            panic!("steering reply missing")
+        };
+        assert!(!prompt.matches_response(&reply));
+        assert_eq!(pending.finish(reply).unwrap(), expected);
+        assert!(link.outbound.try_recv().is_err());
+    }
+    link.send(response_frame(
+        &first["id"],
+        json!({"stopReason":"end_turn"}),
+    ));
+    let Some(AcpInboundEvent::SessionResponse(reply)) = peer.next_event().await else {
+        panic!("prompt reply missing")
+    };
+    assert_eq!(prompt.finish(reply).unwrap()["stopReason"], "end_turn");
+}
