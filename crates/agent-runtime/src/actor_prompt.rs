@@ -458,7 +458,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 }
                 ActiveInput::Event(SessionEvent::Response(response)) => {
                     if driver.matches(&response) {
-                        if driver.settle(response, self) {
+                        // A held answer still owns the outcome. The retired binding is
+                        // isolated by completion before the owner sees that answer.
+                        if driver.settle(response, self) && !driver.holding_terminal() {
                             self.isolate_channel(channel).await;
                             end_report.record(PromptEndCause::Unknown);
                             self.end_timed_turn_with(
