@@ -11,6 +11,8 @@ use ora_remote_protocol::{
 use pretty_assertions::assert_eq;
 use rustix::process::{Pid, Signal, kill_process};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 /// Ids of readable and of unreadable operations, page by page.
 fn pages(helper: &Helper, limit: u32) -> TestResult<Vec<(Vec<String>, Vec<String>)>> {
@@ -94,19 +96,54 @@ fn a_damaged_record_does_not_hide_the_others() -> TestResult {
     Ok(())
 }
 
-/// Which files of a record are damaged, and whether the supervisor is gone as well.
-const DAMAGES: [(&[&str], bool); 4] = [
-    (&["spec.json"], false),
-    (&["spec.json", "started.json", "supervisor.json"], false),
-    (&["spec.json", "started.json"], true),
-    (&["spec.json", "started.json", "supervisor.json"], true),
+/// What happened to a record.
+#[derive(Clone, Copy, Debug)]
+enum Damage {
+    Garbled(&'static [&'static str]),
+    Lost(&'static [&'static str]),
+    /// Nothing is wrong with the files, but nobody may enter the directory.
+    Closed,
+}
+
+/// Kinds of damage, and whether the supervisor is gone as well.
+const DAMAGES: [(Damage, bool); 9] = [
+    (Damage::Garbled(&["spec.json"]), false),
+    (Damage::Garbled(FILES), false),
+    (Damage::Garbled(&["spec.json", "started.json"]), true),
+    (Damage::Garbled(FILES), true),
+    // This must not pass for a command that was never started.
+    (Damage::Lost(&["started.json"]), false),
+    (Damage::Lost(&["started.json", "supervisor.json"]), false),
+    (Damage::Lost(&["started.json"]), true),
+    (Damage::Closed, false),
+    (Damage::Closed, true),
 ];
+const FILES: &[&str] = &["spec.json", "started.json", "supervisor.json"];
+
+impl Damage {
+    fn apply(self, record: &Path) -> TestResult {
+        match self {
+            Self::Garbled(files) => {
+                for file in files {
+                    fs::write(record.join(file), "{")?;
+                }
+            }
+            Self::Lost(files) => {
+                for file in files {
+                    fs::remove_file(record.join(file))?;
+                }
+            }
+            Self::Closed => fs::set_permissions(record, fs::Permissions::from_mode(0o000))?,
+        }
+        Ok(())
+    }
+}
 
 /// Its processes are certainly its own, so it can be ended without its record. Until then it is
 /// listed and keeps its connection.
 #[test]
 fn a_command_is_stopped_without_its_record() -> TestResult {
-    for (files, is_orphaned) in DAMAGES {
+    for (damage, is_orphaned) in DAMAGES {
         let account = Account::new()?;
         let helper = account.connect()?;
         for id in ["damaged", "intact"] {
@@ -126,8 +163,12 @@ fn a_command_is_stopped_without_its_record() -> TestResult {
             let pid = Pid::from_raw(supervisor.pid.try_into()?).ok_or("no process")?;
             kill_process(pid, Signal::KILL)?;
         }
-        for file in files {
-            fs::write(record.join(file), "{")?;
+        damage.apply(&record)?;
+        if matches!(damage, Damage::Closed) && fs::read_dir(&record).is_ok() {
+            // Permissions do not bind root, so nothing is wrong with the record.
+            end(&helper, &stop("damaged")?)?;
+            end(&helper, &stop("intact")?)?;
+            continue;
         }
         drop(helper);
 
@@ -137,15 +178,17 @@ fn a_command_is_stopped_without_its_record() -> TestResult {
             limit: 10,
         })?;
         let [unreadable] = page.unreadable.as_slice() else {
-            return Err(format!("{files:?}: not one unreadable record: {page:?}").into());
+            return Err(format!("{damage:?}: not one unreadable record: {page:?}").into());
         };
+        let listed: Vec<_> = page.operations.iter().map(|it| &it.operation).collect();
+        assert_eq!(listed, [&operation("intact")?], "{damage:?}");
         let ((RemoteProcesses::Supervised(found), false)
         | (RemoteProcesses::Unsupervised(found), true)) = (&unreadable.processes, is_orphaned)
         else {
-            return Err(format!("{files:?}: {unreadable:?}").into());
+            return Err(format!("{damage:?}: {unreadable:?}").into());
         };
         let [process] = found.as_slice() else {
-            return Err(format!("{files:?}: not one process: {found:?}").into());
+            return Err(format!("{damage:?}: not one process: {found:?}").into());
         };
         assert_eq!(
             (process.command_line.as_str(), process.evidence),
@@ -157,7 +200,7 @@ fn a_command_is_stopped_without_its_record() -> TestResult {
             unreadable: left,
         } = reply
         else {
-            return Err(format!("{files:?}: removed").into());
+            return Err(format!("{damage:?}: removed").into());
         };
         // Which of the damaged files is named does not matter.
         let left: Vec<_> = left
@@ -170,12 +213,15 @@ fn a_command_is_stopped_without_its_record() -> TestResult {
         );
 
         let StopReply::Unreadable(stopped) = helper.call(&stop("damaged")?)? else {
-            return Err(format!("{files:?}: the record was read").into());
+            return Err(format!("{damage:?}: the record was read").into());
         };
         assert_eq!(stopped.processes, RemoteProcesses::None);
         assert!(!fs::exists(format!("/proc/{}", process.process.pid))?);
         assert_eq!(running(&report(&helper, "intact")?).len(), 1);
         end(&helper, &stop("intact")?)?;
+        if matches!(damage, Damage::Closed) {
+            fs::set_permissions(&record, fs::Permissions::from_mode(0o700))?;
+        }
         assert_eq!(
             helper.call(&RemoveConnection {})?,
             RemoveConnectionReply::Removed

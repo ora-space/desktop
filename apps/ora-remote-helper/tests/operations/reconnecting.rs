@@ -1,5 +1,6 @@
 //! What a login finds out about the operations of earlier ones.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -12,7 +13,9 @@ use ora_remote_operations::{
 use ora_remote_protocol::{CommandMode, EndStatus, OperationId};
 use pretty_assertions::assert_eq;
 
-use crate::harness::{FOREGROUND, PATIENCE, TestResult, World, connection, owner, session};
+use crate::harness::{
+    FOREGROUND, PATIENCE, TestResult, World, appears, connection, owner, session,
+};
 
 const NEVER_ARRIVED: Outcome = Outcome::NotExecuted(NotExecuted::NeverArrived);
 const RECORDS_LOST: Outcome = Outcome::Unknown(UnknownOutcome::RecordsLost);
@@ -194,13 +197,7 @@ async fn acknowledges_again() -> TestResult {
     std::fs::remove_file(&acknowledged)?;
     world.connect().await?;
     assert_eq!(world.get(&command.id).await?.outcome(), Some(&outcome));
-    let is_noted = async {
-        while !acknowledged.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(PATIENCE, is_noted).await?;
-    Ok(())
+    appears(&acknowledged).await
 }
 
 /// An unreadable record means that nobody can know, and holds up nothing else.
@@ -341,7 +338,7 @@ async fn looks_up_what_was_never_sent() -> TestResult {
     world.lose_connection().await?;
     world.stored.insert(&RemoteOperation {
         id: RemoteOperationId::new(id.as_str()),
-        registered_at: None,
+        registration: None,
         phase: RemoteOperationPhase::Dispatched,
         outcome: None,
         processes: None,
@@ -443,6 +440,30 @@ async fn notices_a_record_from_an_earlier_login() -> TestResult {
     Ok(())
 }
 
+/// The copy was made between the registration of a command and its start, so the next helper takes
+/// it for one that never began. Ora knows better.
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_a_record_that_denies_a_start() -> TestResult {
+    let mut world = World::new()?;
+    let registered = world.log_in_pausing("command-registered").await?;
+    let command = world
+        .run("until [ -e go ]; do sleep 0.05; done", FOREGROUND)
+        .await?;
+    appears(&registered).await?;
+    let backup = world.home()?.join("backup");
+    copy(&world.server_record()?, &backup)?;
+    std::fs::remove_file(&registered)?;
+    world
+        .until(&command.id, |now| now.state == OperationState::Started)
+        .await?;
+    world.lose_connection().await?;
+    put_back(&world, &backup)?;
+    world.connect().await?;
+    std::fs::write(world.project()?.join("go"), "")?;
+    assert_eq!(world.get(&command.id).await?.outcome(), Some(&RECORDS_LOST));
+    Ok(())
+}
+
 /// The same within one login, where the epoch says nothing. Afterwards the record counts again.
 #[tokio::test(flavor = "multi_thread")]
 async fn notices_a_record_from_earlier_in_the_same_login() -> TestResult {
@@ -470,6 +491,31 @@ async fn notices_a_record_from_earlier_in_the_same_login() -> TestResult {
     world.lose_connection().await?;
     world.connect().await?;
     assert_eq!(world.get(&next.id).await?.outcome(), Some(&NEVER_ARRIVED));
+    Ok(())
+}
+
+/// Two requests overtake each other: the command came first but is registered after the write. The
+/// copy is from in between, so it has the write and lacks the command.
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_a_record_from_between_two_registrations() -> TestResult {
+    let mut world = World::new()?;
+    let received = world.log_in_pausing("command-specified").await?;
+    let command = world.run("true", FOREGROUND).await?;
+    appears(&received).await?;
+    let earlier = write(&world, "a.txt").await?;
+    world.finish(&earlier.id).await?;
+    world.acknowledged(&earlier.id).await?;
+    let backup = world.home()?.join("backup");
+    copy(&world.server_record()?, &backup)?;
+    std::fs::remove_file(&received)?;
+    world.finish(&command.id).await?;
+    world.acknowledged(&command.id).await?;
+    world.deafen()?;
+    let lost = world.touch_unheard("lost").await?;
+    world.lose_connection().await?;
+    put_back(&world, &backup)?;
+    world.connect().await?;
+    assert_eq!(world.get(&lost.id).await?.outcome(), Some(&RECORDS_LOST));
     Ok(())
 }
 
@@ -513,13 +559,7 @@ async fn counts_on_a_record_again_after_it_went_back() -> TestResult {
     let noted = world
         .server_operation(&command.id)?
         .join("acknowledged.json");
-    let is_noted = async {
-        while !noted.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(PATIENCE, is_noted).await?;
-    Ok(())
+    appears(&noted).await
 }
 
 /// During the check nothing new begins, and what was refused is not done later either.
@@ -583,6 +623,41 @@ async fn follows_a_takeover() -> TestResult {
     Ok(())
 }
 
+/// Ora cannot store what the check found out. Nobody hears of any of it until all of it is stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn announces_only_what_is_stored() -> TestResult {
+    let mut world = World::connected().await?;
+    let command = world.run("sleep 60", CommandMode::Background).await?;
+    world
+        .until(&command.id, |now| now.state == OperationState::Started)
+        .await?;
+    world.forget_everything().await?;
+    world.alter_database(
+        "CREATE TRIGGER full BEFORE UPDATE ON remote_operations
+         BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )?;
+    let mut events = world.operations.subscribe();
+    world.log_in(&[]).await?;
+    let event = tokio::time::timeout(PATIENCE, events.recv()).await??;
+    assert!(
+        matches!(&event, OperationEvent::CheckFailed { problem, .. } if problem.contains("injected")),
+        "{event:?}"
+    );
+    assert_eq!(world.stored.open(&connection())?, []);
+
+    world.alter_database("DROP TRIGGER full")?;
+    let mut changed = Vec::new();
+    loop {
+        match tokio::time::timeout(PATIENCE, events.recv()).await?? {
+            OperationEvent::Changed { operation, .. } => changed.push(operation),
+            OperationEvent::Checked { .. } => break,
+            OperationEvent::CheckFailed { .. } => {}
+        }
+    }
+    assert_eq!(changed, [command.id]);
+    Ok(())
+}
+
 /// Ora's own data is older than the server's record.
 #[tokio::test(flavor = "multi_thread")]
 async fn adopts_operations_it_has_no_record_of() -> TestResult {
@@ -609,5 +684,74 @@ async fn adopts_operations_it_has_no_record_of() -> TestResult {
             &command.subject
         )
     );
+    Ok(())
+}
+
+/// The description of the start is lost while the command runs. That does not prove that it never
+/// began, and says nothing about other operations.
+#[tokio::test(flavor = "multi_thread")]
+async fn does_not_take_a_lost_start_for_none() -> TestResult {
+    let mut world = World::connected().await?;
+    let command = world.run("sleep 60", CommandMode::Background).await?;
+    world
+        .until(&command.id, |now| now.state == OperationState::Started)
+        .await?;
+    world.deafen()?;
+    let unheard = world.touch_unheard("unheard").await?;
+    world.lose_connection().await?;
+    std::fs::remove_file(world.server_operation(&command.id)?.join("started.json"))?;
+    world.connect().await?;
+    let now = world.get(&command.id).await?;
+    assert!(
+        matches!(
+            now.outcome(),
+            Some(Outcome::Unknown(UnknownOutcome::RecordDamaged { .. }))
+        ),
+        "{now:?}"
+    );
+    assert!(now.may_run());
+    assert_eq!(
+        world.get(&unheard.id).await?.outcome(),
+        Some(&NEVER_ARRIVED)
+    );
+    let stopped = world
+        .operations
+        .stop_for_user(&command.id, Vec::new())
+        .await?
+        .ok_or("no such operation")?;
+    assert!(!stopped.may_run());
+    Ok(())
+}
+
+/// Nobody may enter the directory of one operation. The check gives up on that one alone, and it
+/// can still be stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepts_operations_despite_a_closed_record() -> TestResult {
+    let mut world = World::connected().await?;
+    let closed = world.run("sleep 60", CommandMode::Background).await?;
+    let other = world.run("sleep 60", CommandMode::Background).await?;
+    for command in [&closed, &other] {
+        world
+            .until(&command.id, |now| now.state == OperationState::Started)
+            .await?;
+    }
+    world.lose_connection().await?;
+    let directory = world.server_operation(&closed.id)?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o000))?;
+    if std::fs::read_dir(&directory).is_ok() {
+        // Permissions do not bind root, so there is nothing to observe.
+        return Ok(());
+    }
+    world.connect().await?;
+    let now = world.get(&closed.id).await?;
+    assert!(now.is_unknown() && now.may_run(), "{now:?}");
+    assert_eq!(world.get(&other.id).await?.state, OperationState::Started);
+    let stopped = world
+        .operations
+        .stop_for_user(&closed.id, Vec::new())
+        .await?
+        .ok_or("no such operation")?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+    assert!(!stopped.may_run(), "{stopped:?}");
     Ok(())
 }

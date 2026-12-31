@@ -54,7 +54,8 @@ pub(crate) enum Change {
 const START: TextPosition = TextPosition { byte: 0, line: 1 };
 
 impl Reads {
-    /// The number of the session's current context, for [`Self::saw`].
+    /// The number of the session's current context. Whoever begins something remembers it, so that
+    /// a context that comes meanwhile is not taken for the one that asked.
     pub(crate) fn context(&mut self, session: &SessionId) -> u64 {
         self.current(session).number
     }
@@ -96,23 +97,32 @@ impl Reads {
         }
     }
 
-    /// The content an edit may replace. `None` if the file was never read.
+    /// What the given context has seen of a file. A context that is over has seen nothing.
+    fn seen(&self, session: &SessionId, context: u64, real_path: &RemotePath) -> Option<&Seen> {
+        let current = self.sessions.get(session)?;
+        let is_current = current.number == context;
+        is_current.then(|| current.files.get(real_path.as_str()))?
+    }
+
+    /// The content an edit may replace. `None` if the context never read the file.
     pub(crate) fn digest(
-        &mut self,
+        &self,
         session: &SessionId,
+        context: u64,
         real_path: &RemotePath,
     ) -> Option<Sha256Digest> {
-        let seen = self.current(session).files.get(real_path.as_str())?;
+        let seen = self.seen(session, context, real_path)?;
         Some(seen.digest.clone())
     }
 
     /// The content that may be replaced as a whole, or what has to be read before.
     pub(crate) fn whole(
-        &mut self,
+        &self,
         session: &SessionId,
+        context: u64,
         real_path: &RemotePath,
     ) -> Result<ExpectedContent, Vec<Gap>> {
-        let Some(seen) = self.current(session).files.get(real_path.as_str()) else {
+        let Some(seen) = self.seen(session, context, real_path) else {
             return Err(vec![Gap {
                 from: START,
                 to: None,
@@ -124,6 +134,12 @@ impl Reads {
         } else {
             Err(gaps)
         }
+    }
+
+    /// Changes whose result is awaited.
+    #[cfg(test)]
+    pub(crate) fn awaited(&self) -> usize {
+        self.changes.len()
     }
 
     /// Notes a change that is about to be sent.

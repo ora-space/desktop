@@ -13,7 +13,8 @@ const UP_STATEMENTS: &[&str] = &[
         CHECK (kind IN ('edit', 'write', 'foreground_command', 'background_command')),
     subject       TEXT NOT NULL,
     record_id     TEXT NOT NULL,
-    registered_at INTEGER,
+    registered_epoch  INTEGER,
+    registered_number INTEGER,
     phase         TEXT NOT NULL CHECK (phase IN ('dispatched', 'started', 'finished')),
     outcome       TEXT,
     is_unknown    INTEGER NOT NULL DEFAULT 0 CHECK (is_unknown IN (0, 1)),
@@ -26,6 +27,7 @@ const UP_STATEMENTS: &[&str] = &[
     created_at    INTEGER NOT NULL,
     updated_at    INTEGER NOT NULL,
     finished_at   INTEGER,
+    CHECK ((registered_epoch IS NULL) = (registered_number IS NULL)),
     CHECK ((phase = 'finished') = (outcome IS NOT NULL)),
     CHECK ((phase = 'finished') = (finished_at IS NOT NULL)),
     CHECK (is_unknown = 0 OR phase = 'finished'),
@@ -38,8 +40,8 @@ const UP_STATEMENTS: &[&str] = &[
     ON remote_operations (connection_id)
     WHERE phase <> 'finished' OR processes IS NOT NULL OR acknowledged = 0 OR stop_pending = 1;"#,
     r#"CREATE INDEX remote_operations_by_registration
-    ON remote_operations (connection_id, record_id, registered_at)
-    WHERE registered_at IS NOT NULL;"#,
+    ON remote_operations (connection_id, record_id, registered_epoch, registered_number)
+    WHERE registered_epoch IS NOT NULL;"#,
 ];
 
 const DOWN_STATEMENTS: &[&str] = &[r#"DROP TABLE remote_operations;"#];

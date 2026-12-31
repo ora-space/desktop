@@ -24,6 +24,8 @@ pub struct Operation {
     pub session: Option<SessionId>,
     pub turn: Option<String>,
     pub kind: RemoteOperationKind,
+    /// The text of a command is empty when nobody knows it any more: neither this computer nor the
+    /// server has a readable record. Its processes then tell what runs.
     pub subject: OperationSubject,
     pub state: OperationState,
     /// Processes that may still run, whatever the state.

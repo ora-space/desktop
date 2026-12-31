@@ -54,7 +54,8 @@ pub use remote_connection::{
     RemoteLogin,
 };
 pub use remote_operation::{
-    RemoteOperation, RemoteOperationKind, RemoteOperationPhase, RemoteStop, RemoteStopRequester,
+    RemoteOperation, RemoteOperationKind, RemoteOperationPhase, RemoteRegistration, RemoteStop,
+    RemoteStopRequester,
 };
 pub use remote_path::{RemotePath, RemotePathError};
 pub use scheduled_artifact::{

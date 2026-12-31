@@ -14,7 +14,15 @@ pub struct OperationReport {
     /// Epoch of the helper that registered it.
     pub epoch: Epoch,
     pub registered_at_ms: u64,
+    /// Counts the registrations of that helper in the order in which they happened, which the
+    /// time does not tell. Zero from a helper that does not count.
+    #[serde(default)]
+    pub registration: u64,
     pub state: OperationState,
+    /// Whether it was marked as started, also when it is finished. An older state of the record may
+    /// deny this. `None` from a helper that does not say.
+    #[serde(default)]
+    pub was_started: Option<bool>,
     /// Processes of a command that may still run, whatever its state.
     pub processes: RemoteProcesses,
     /// Ora saved the outcome; output may be removed.

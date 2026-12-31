@@ -243,7 +243,7 @@ impl RemoteOperations {
         also: Vec<ProcessRef>,
     ) {
         // The server may not know the command yet. Its first answer leads here again.
-        if row.registered_at.is_none() && row.phase == RemoteOperationPhase::Dispatched {
+        if row.registration.is_none() && row.phase == RemoteOperationPhase::Dispatched {
             return;
         }
         let Ok(operation) = OperationId::new(row.id.as_ref()) else {

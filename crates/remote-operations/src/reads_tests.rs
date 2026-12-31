@@ -33,7 +33,13 @@ impl Fixture {
     }
 
     fn whole(&mut self) -> Result<ExpectedContent, Vec<Gap>> {
-        self.reads.whole(&self.session, &self.path)
+        let context = self.reads.context(&self.session);
+        self.reads.whole(&self.session, context, &self.path)
+    }
+
+    fn digest(&mut self) -> Option<Sha256Digest> {
+        let context = self.reads.context(&self.session);
+        self.reads.digest(&self.session, context, &self.path)
     }
 
     fn change(&mut self, change: Change, content: &str) {
@@ -111,14 +117,14 @@ fn adds_up_parts() {
 #[test]
 fn does_not_count_what_shows_nothing() {
     let mut file = Fixture::new();
-    let (session, path) = (file.session.clone(), file.path.clone());
+    let session = file.session.clone();
     let context = file.reads.context(&session);
     let nothing = |content, start| FileSlice {
         text: String::new(),
         ..slice(content, start, None)
     };
     file.reads.saw(&session, context, &nothing("a", at(30, 4)));
-    assert_eq!(file.reads.digest(&session, &path), None);
+    assert_eq!(file.digest(), None);
     // After the rest was read, the end of the file closes the last gap.
     file.read("a", START, Some(at(30, 4)));
     file.reads.saw(&session, context, &nothing("a", at(30, 4)));
@@ -153,8 +159,7 @@ fn follows_its_own_changes() {
     // Partly read stays "read", but not more.
     file.read("a", START, Some(at(10, 2)));
     file.change(edit("a"), "b");
-    let path = file.path.clone();
-    assert_eq!(file.reads.digest(&file.session, &path), Some(digest("b")));
+    assert_eq!(file.digest(), Some(digest("b")));
     assert!(file.whole().is_err());
     // What was read completely, or written as a whole, stays completely known.
     file.read("b", START, None);
@@ -167,7 +172,8 @@ fn follows_its_own_changes() {
     assert_eq!(file.whole(), expected("d"));
 }
 
-/// Neither a read nor a change of the previous context counts for the new one.
+/// Neither a read nor a change of the previous context counts for the new one, and the other way
+/// round.
 #[test]
 fn forgets_the_previous_context() {
     let mut file = Fixture::new();
@@ -176,6 +182,11 @@ fn forgets_the_previous_context() {
     file.reads.forget(&file.session);
     let session = file.session.clone();
     file.reads.saw(&session, old, &slice("a", START, None));
+    assert_eq!(file.digest(), None);
+
+    file.read("a", START, None);
+    assert_eq!(file.whole(), expected("a"));
     let path = file.path.clone();
-    assert_eq!(file.reads.digest(&session, &path), None);
+    assert_eq!(file.reads.digest(&session, old, &path), None);
+    assert!(file.reads.whole(&session, old, &path).is_err());
 }

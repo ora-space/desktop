@@ -62,7 +62,8 @@ impl Operations {
         self.unreadable(record, error).map(Described::Unreadable)
     }
 
-    /// Looks for the processes of an operation whose record cannot be read.
+    /// Looks for the processes of an operation whose record cannot be read. This needs nothing
+    /// from the record, so an error means that no process of the server can be looked at.
     pub fn unreadable(
         &self,
         record: &Record,

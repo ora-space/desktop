@@ -1,10 +1,11 @@
 use ora_remote_protocol::{
-    Bytes, Call, CommandMode, CommandProgress, ComputerId, ConnectionId, EndStatus, Epoch,
-    ErrorCode, Hello, HelloReply, HelperMessage, LogoutCleanup, Method, Notification, OperationId,
-    OperationOutcome, OperationReport, OperationState, OperationSubject, OutputChunk, OutputFrom,
-    Ping, ProtocolRange, ProtocolVersion, Ready, RecordId, RecordIdentity, RemoteError, RemotePath,
-    RemoteProcesses, Request, RequestId, Response, SUPPORTED_PROTOCOLS, ServerInfo, StartCommand,
-    UnknownCall, WaitCommand, negotiate, read_frame, write_frame,
+    Bytes, Call, CommandMode, CommandProgress, ComputerId, ConnectionId, EditFile, EndStatus,
+    Epoch, ErrorCode, Hello, HelloReply, HelperMessage, LogoutCleanup, Method, Notification,
+    OperationId, OperationOutcome, OperationReport, OperationState, OperationSubject, OutputChunk,
+    OutputFrom, Ping, ProtocolRange, ProtocolVersion, Ready, RecordId, RecordIdentity, RemoteError,
+    RemotePath, RemoteProcesses, Request, RequestId, Response, SUPPORTED_PROTOCOLS, ServerInfo,
+    Sha256Digest, StartCommand, UnknownCall, WaitCommand, WriteFile, negotiate, read_frame,
+    write_frame,
 };
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -62,7 +63,9 @@ fn report(state: OperationState) -> TestResult<OperationReport> {
         },
         epoch: Epoch::new(7),
         registered_at_ms: 1,
+        registration: 3,
         state,
+        was_started: Some(true),
         processes: RemoteProcesses::None,
         acknowledged: false,
     })
@@ -257,9 +260,9 @@ fn the_wire_shape_is_stable() -> TestResult {
                         "command": "make test", "directory": "/data/app",
                         "mode": {"foreground": {"timeout_secs": null}}
                     }},
-                    "epoch": 7, "registered_at_ms": 1,
+                    "epoch": 7, "registered_at_ms": 1, "registration": 3,
                     "state": {"finished": {"at_ms": 2, "outcome": {"exited": {"code": 1}}}},
-                    "processes": "none", "acknowledged": false
+                    "was_started": true, "processes": "none", "acknowledged": false
                 },
                 "stdout": {"kept": {
                     "start": 12, "data": "/wo=", "lost": 0, "next": 14, "total": 14
@@ -268,6 +271,27 @@ fn the_wire_shape_is_stable() -> TestResult {
             }
         ])
     );
+    Ok(())
+}
+
+/// The other side may be of an earlier version, which does not send what was added since.
+#[test]
+fn additions_may_be_missing() -> TestResult {
+    let mut sent = serde_json::to_value(report(OperationState::Registered)?)?;
+    let fields = sent.as_object_mut().ok_or("not an object")?;
+    fields.remove("was_started");
+    fields.remove("registration");
+    let read: OperationReport = serde_json::from_value(sent)?;
+    assert_eq!((read.was_started, read.registration), (None, 0));
+    let edit: EditFile = serde_json::from_value(json!({
+        "operation": "op-1", "path": "/a", "project": "/",
+        "expected": Sha256Digest::of(b""), "old_text": "a", "new_text": "b"
+    }))?;
+    assert_eq!(edit.expected_path, None);
+    let write: WriteFile = serde_json::from_value(json!({
+        "operation": "op-1", "path": "/a", "project": "/", "expected": "absent", "content": ""
+    }))?;
+    assert_eq!(write.expected_path, None);
     Ok(())
 }
 

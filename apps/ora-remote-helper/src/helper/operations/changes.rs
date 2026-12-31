@@ -35,8 +35,8 @@ impl Operations {
         change: &Change<'_>,
     ) -> Result<OperationReport, RemoteError> {
         change.validate()?;
-        let specification = self.specify(operation, subject, request)?;
-        let record = match self.register(&specification)? {
+        let mut specification = self.specify(operation, subject, request)?;
+        let record = match self.register(&mut specification)? {
             Registration::New(record) => record,
             Registration::Known(report) => return Ok(*report),
         };

@@ -1,6 +1,7 @@
 //! Looking up paths and listing directories.
 
 use crate::helper::error::{invalid, io_failure};
+use crate::helper::fault;
 use crate::helper::files::{Opened, open};
 use ora_remote_protocol::{
     DirectoryEntry, DirectoryListing, EntryFilter, EntryKind, FileMetadata, FileStatus, LinkTarget,
@@ -33,13 +34,13 @@ pub fn stat(request: &StatPaths) -> Result<StatReply, RemoteError> {
             modified_at_ms: opened.modified_at_ms(),
         })
     };
-    Ok(StatReply {
-        statuses: request
-            .paths
-            .iter()
-            .map(|path| status(path).map_or_else(FileStatus::Failed, FileStatus::Found))
-            .collect(),
-    })
+    let statuses = request
+        .paths
+        .iter()
+        .map(|path| status(path).map_or_else(FileStatus::Failed, FileStatus::Found))
+        .collect();
+    fault::point("paths-looked-up");
+    Ok(StatReply { statuses })
 }
 
 /// Lists one directory. Entries that vanish meanwhile are not reported.

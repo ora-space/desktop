@@ -54,36 +54,48 @@ impl RemoteOperations {
         self.0.log.untell_unknown(session.clone()).await
     }
 
-    /// The content an edit may replace.
+    /// The file an edit may change, by its real path and content. What only a later context than
+    /// the given one has read does not count.
     pub(crate) async fn read_before(
         &self,
         link: &HelperLink,
         session: &SessionId,
+        context: u64,
         path: &RemotePath,
-    ) -> Result<Sha256Digest, Refusal> {
+    ) -> Result<(RemotePath, Sha256Digest), Refusal> {
         match target(link, path).await? {
             Target::Missing => Err(Refusal::Refused(RemoteError::new(
                 ErrorCode::NotFound,
                 format!("{path} does not exist"),
             ))),
-            Target::File(real_path) => lock(&self.0.reads)
-                .digest(session, &real_path)
-                .ok_or(Refusal::NotRead { real_path }),
+            Target::File(real_path) => {
+                let digest = lock(&self.0.reads).digest(session, context, &real_path);
+                match digest {
+                    Some(digest) => Ok((real_path, digest)),
+                    None => Err(Refusal::NotRead { real_path }),
+                }
+            }
         }
     }
 
-    /// The content a write may replace as a whole.
+    /// What a write may replace as a whole, by the same rule. A file that does not exist has no
+    /// real path.
     pub(crate) async fn read_completely_before(
         &self,
         link: &HelperLink,
         session: &SessionId,
+        context: u64,
         path: &RemotePath,
-    ) -> Result<ExpectedContent, Refusal> {
+    ) -> Result<(Option<RemotePath>, ExpectedContent), Refusal> {
         match target(link, path).await? {
-            Target::Missing => Ok(ExpectedContent::Absent),
-            Target::File(real_path) => lock(&self.0.reads)
-                .whole(session, &real_path)
-                .map_err(|gaps| Refusal::NotReadCompletely { real_path, gaps }),
+            Target::Missing => Ok((None, ExpectedContent::Absent)),
+            Target::File(real_path) => {
+                let whole = lock(&self.0.reads).whole(session, context, &real_path);
+                match whole {
+                    Ok(expected) => Ok((Some(real_path), expected)),
+                    Err(gaps) => Err(Refusal::NotReadCompletely { real_path, gaps }),
+                }
+            }
         }
     }
 }
@@ -99,7 +111,7 @@ fn read_failed(error: CallError) -> ReadError {
 }
 
 /// Resolves a path on the server. The answer may be outdated at once; the server compares the
-/// content again when it makes the change.
+/// real path and the content again when it makes the change.
 async fn target(link: &HelperLink, path: &RemotePath) -> Result<Target, Refusal> {
     let request = StatPaths {
         paths: vec![path.clone()],

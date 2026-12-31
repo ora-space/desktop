@@ -72,8 +72,8 @@ impl RemoteOperations {
     pub async fn edit(&self, owner: &Owner, request: EditRequest) -> Result<Operation, Refusal> {
         let context = lock(&self.0.reads).context(&owner.session);
         let link = self.admit(owner).await?;
-        let expected = self
-            .read_before(&link, &owner.session, &request.path)
+        let (real_path, expected) = self
+            .read_before(&link, &owner.session, context, &request.path)
             .await?;
         let replaced = expected.clone();
         let draft = Draft {
@@ -88,6 +88,7 @@ impl RemoteOperations {
             path: request.path,
             project: request.project,
             expected,
+            expected_path: Some(real_path),
             old_text: request.old_text,
             new_text: request.new_text,
         })
@@ -98,8 +99,8 @@ impl RemoteOperations {
     pub async fn write(&self, owner: &Owner, request: WriteRequest) -> Result<Operation, Refusal> {
         let context = lock(&self.0.reads).context(&owner.session);
         let link = self.admit(owner).await?;
-        let expected = self
-            .read_completely_before(&link, &owner.session, &request.path)
+        let (real_path, expected) = self
+            .read_completely_before(&link, &owner.session, context, &request.path)
             .await?;
         let draft = Draft {
             change: Some((context, Change::Write)),
@@ -113,6 +114,7 @@ impl RemoteOperations {
             path: request.path,
             project: request.project,
             expected,
+            expected_path: real_path,
             content: request.content,
         })
         .await
@@ -165,10 +167,7 @@ impl RemoteOperations {
         let recorded = tokio::spawn(async move {
             let admission = operations.0.admission.clone().read_owned().await;
             let link = operations.admit(&owner).await?;
-            if let Some((context, change)) = draft.change {
-                let mut reads = lock(&operations.0.reads);
-                reads.begin(&owner.session, context, id.clone(), change);
-            }
+            let session = owner.session.clone();
             let now = now();
             let row = RemoteOperation {
                 id: stored_id(&id),
@@ -178,7 +177,7 @@ impl RemoteOperations {
                 kind: draft.kind,
                 subject: encode(&draft.subject),
                 record_id: link.ready().record.id.to_string(),
-                registered_at: None,
+                registration: None,
                 phase: RemoteOperationPhase::Dispatched,
                 outcome: None,
                 is_unknown: false,
@@ -192,6 +191,12 @@ impl RemoteOperations {
                 finished_at: None,
             };
             let operation = operations.0.log.insert(row).await?;
+            // Only what is on record gets a result, which ends this again. No check runs before
+            // the admission is given back.
+            if let Some((context, change)) = draft.change {
+                let mut reads = lock(&operations.0.reads);
+                reads.begin(&session, context, id.clone(), change);
+            }
             drop(admission);
             tokio::spawn(async move { operations.send(&link, id, request).await });
             Ok(operation)
@@ -388,3 +393,7 @@ impl RemoteOperations {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dispatch_tests.rs"]
+mod tests;
