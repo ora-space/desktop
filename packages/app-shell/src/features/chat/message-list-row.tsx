@@ -142,6 +142,17 @@ export const MessageListRowView = memo(function MessageListRowView({
                 seq={turn.userMessageSeq}
               />
             )}
+            {turn.guidance?.map((g) => (
+              <div
+                key={g.messageId}
+                className="mt-2 max-w-full whitespace-pre-wrap break-words rounded-lg bg-muted px-3 py-2 text-sm"
+              >
+                <div className="text-xs text-muted-foreground">
+                  {t("chat.steer.injected")}
+                </div>
+                {g.text}
+              </div>
+            ))}
           </div>
         </div>
       );

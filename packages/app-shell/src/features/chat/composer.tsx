@@ -112,6 +112,7 @@ interface ComposerProps {
     skillPicks?: SkillPicks,
     files?: { summary: string; payload: string; userImageCount?: number },
   ) => void | Promise<void>;
+  onSteer?: (text: string) => boolean;
   onQueue?: (text: string) => boolean;
   onStop?: () => void;
   isResponding: boolean;
@@ -184,6 +185,7 @@ export function Composer({
   projectId,
   workspaceId,
   onSend,
+  onSteer,
   onQueue,
   onStop,
   isResponding,
@@ -719,7 +721,8 @@ export function Composer({
     return node?.type === "composerFile" || !!node?.content?.some(containsFile);
   }
 
-  const submit = () => {
+  const submit = () => sendInput(false);
+  const sendInput = (steer: boolean) => {
     if (onQueue) {
       if (!hasText && !attachments.length && !documents.length) return;
       const text = editorRef.current?.getText().trim() ?? "";
@@ -730,7 +733,7 @@ export function Composer({
         attachments.length ||
         documents.length ||
         editorRef.current?.getSkillPicks() ||
-        !onQueue(text)
+        !(steer ? onSteer?.(text) : onQueue(text))
       ) {
         setAttachmentError(sendDisabledHint ?? t("chat.queueInvalid"));
         return;
@@ -1752,6 +1755,18 @@ export function Composer({
                   sessionId={modelSelectorSessionId}
                 />
               </>
+            )}
+            {onSteer && onQueue && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="h-8 rounded-full px-3"
+                disabled={!canQueue}
+                onClick={() => sendInput(true)}
+              >
+                {t("chat.steer")}
+              </Button>
             )}
             {onQueue && (
               <Button

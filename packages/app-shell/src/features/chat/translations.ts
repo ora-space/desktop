@@ -245,6 +245,14 @@ export const chatTranslations = {
     "chat.queueTarget": "工作区、Agent 或模型已更改",
     "chat.queueConfirm": "确认新目标并继续",
     "chat.queue": "排队",
+    "chat.steer": "引导",
+    "chat.steer.pending": "正在提交给当前轮…",
+    "chat.steer.injected": "引导 · 已提交给当前轮",
+    "chat.steer.not_sent": "引导未发送",
+    "chat.steer.unknown":
+      "引导结果未知，队列已暂停。请核对回复，避免重复发送。",
+    "chat.steer.record_failed": "引导已提交，但历史记录保存失败。队列已暂停。",
+    "chat.steer.dismiss": "已核对，移除原文",
     "chat.queued": "排队中",
     "chat.queueManual": "当前 Agent 版本尚未验证自动接续。点击继续可发送一条。",
     "chat.queuePaused": "排队已暂停",
@@ -881,6 +889,15 @@ export const chatTranslations = {
     "chat.queueTarget": "Workspace, agent or model changed",
     "chat.queueConfirm": "Confirm target and resume",
     "chat.queue": "Queue",
+    "chat.steer": "Steer",
+    "chat.steer.pending": "Submitting guidance…",
+    "chat.steer.injected": "Guidance submitted to this turn",
+    "chat.steer.not_sent": "Guidance was not sent",
+    "chat.steer.unknown":
+      "Delivery unknown. Queue paused. Check the reply before sending again.",
+    "chat.steer.record_failed":
+      "Guidance submitted but history could not be saved. Queue paused.",
+    "chat.steer.dismiss": "Reviewed, remove text",
     "chat.queued": "Queued",
     "chat.queueManual":
       "Automatic continuation is unverified for this agent version. Resume to send one message.",
