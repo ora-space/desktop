@@ -927,7 +927,9 @@ export function RunTheater({
                 <div
                   key={primaryNode.id}
                   className={cn(
-                    "animate-in fade-in zoom-in-95 slide-in-from-bottom-2 duration-300 ease-[var(--wf-ease-out)] fill-mode-both motion-reduce:animate-none",
+                    // duration-300 also sets transition-duration. Do not tween flex-grow
+                    // from zero when the mounted summary becomes a full-height session.
+                    "transition-none animate-in fade-in zoom-in-95 slide-in-from-bottom-2 duration-300 ease-[var(--wf-ease-out)] fill-mode-both motion-reduce:animate-none",
                     primaryConversationOpen &&
                       "flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden",
                   )}

@@ -8,6 +8,55 @@ const index: SessionArtifactIndex = {
 };
 
 describe("classifyChatCandidate", () => {
+  it.each(["href", "inline-code"] as const)(
+    "keeps checkout-named relative paths in %s links",
+    (source) => {
+      const classify = (raw: string) =>
+        classifyChatCandidate({
+          source,
+          raw,
+          cwd: "/repo",
+          hasNavigation: true,
+          index: {
+            edited: ["repo/src/change.rs"],
+            referenced: ["repo/src/main.rs"],
+            directories: ["repo"],
+            unknown: ["repo/build"],
+          },
+        });
+      expect(classify("repo/src/main.rs:4:2")).toMatchObject({
+        kind: "files",
+        path: "repo/src/main.rs",
+        line: 4,
+        column: 2,
+      });
+      expect(classify("repo/src/change.rs")).toMatchObject({
+        kind: "diff",
+        path: "repo/src/change.rs",
+      });
+      expect(classify("repo/")).toMatchObject({
+        kind: "directory",
+        path: "repo",
+      });
+      expect(classify("repo/build")).toMatchObject({
+        kind: "artifact",
+        path: "repo/build",
+      });
+    },
+  );
+
+  it("does not treat an adjacent Windows checkout as local", () => {
+    const result = classifyChatCandidate({
+      source: "inline-code",
+      raw: "C:\\Proj-evil\\src\\main.rs",
+      cwd: "C:\\Proj",
+      hasNavigation: true,
+      canOpenDocument: true,
+      index,
+    });
+    expect(result.kind).toBe("document");
+  });
+
   it("routes edited inline paths to Diff and referenced paths to Files", () => {
     expect(
       classifyChatCandidate({

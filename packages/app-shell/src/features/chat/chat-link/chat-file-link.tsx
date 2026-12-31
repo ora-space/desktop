@@ -133,7 +133,18 @@ export function ChatFileLink({
     );
   }
 
-  if (classified.kind === "none" || chatLink === null || navigation === null) {
+  const filesBlocked =
+    (navigation?.filesScope === "pending" ||
+      navigation?.filesScope === "unavailable") &&
+    (classified.kind === "files" ||
+      classified.kind === "directory" ||
+      classified.kind === "artifact");
+  if (
+    classified.kind === "none" ||
+    filesBlocked ||
+    chatLink === null ||
+    navigation === null
+  ) {
     if (source === "inline-code" && unmatched === "code") {
       return <code className={className ?? INLINE_CODE_CLASS}>{children}</code>;
     }
