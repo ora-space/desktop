@@ -677,7 +677,7 @@ export function createChatStore(
         });
       };
 
-      /** Matches live prompt rendering by limiting text-only replay updates to one per frame. */
+      /** Coalesces replay bursts without delaying live tool or permission boundaries. */
       const schedulePendingPreview = () => {
         if (pendingPreviewTimer !== null) return;
         pendingPreviewTimer = setTimeout(() => {
@@ -718,11 +718,20 @@ export function createChatStore(
                 event.toolTiming,
                 event.seq,
               );
+              // Recorded tools arrive in bursts. Publishing every partial turn
+              // repeatedly mounts and indexes an unfinished tool timeline.
+              const settledReplayTool =
+                event.recordedAt != null &&
+                (event.update.sessionUpdate === "tool_call" ||
+                  event.update.sessionUpdate === "tool_call_update") &&
+                (event.update.status === "completed" ||
+                  event.update.status === "failed");
               batchPreview =
-                (event.update.sessionUpdate === "user_message_chunk" ||
+                settledReplayTool ||
+                ((event.update.sessionUpdate === "user_message_chunk" ||
                   event.update.sessionUpdate === "agent_message_chunk" ||
                   event.update.sessionUpdate === "agent_thought_chunk") &&
-                event.update.content.type === "text";
+                  event.update.content.type === "text");
             }
           } else if (event.type === "permission_request") {
             // Replies can arrive between previews. Keep live requests out of replay snapshots.
@@ -732,7 +741,15 @@ export function createChatStore(
           } else if (event.type === "turn_ended") {
             // Preserve the final text batch while the turn is still live; ending it first would
             // make preview deliberately decline to publish a non-responding intermediate state.
-            if (pendingPreviewTimer !== null) flushPendingPreview();
+            if (pendingPreviewTimer !== null) {
+              // A recorded boundary already settles this snapshot. Do not mount
+              // a streaming timeline just to replace it with its final state.
+              if (event.recordedAt == null) flushPendingPreview();
+              else {
+                clearTimeout(pendingPreviewTimer);
+                pendingPreviewTimer = null;
+              }
+            }
             if (get().conversations[oraSessionId]?.pendingPermissions.length) {
               clearPendingPermissions(set, oraSessionId);
             }
