@@ -103,6 +103,16 @@ pub struct RemoteStop {
     pub pending: bool,
 }
 
+/// The place of an operation in the order in which the server registered them in one record.
+/// Clocks do not tell it: requests arrive side by side, and a clock may be set back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RemoteRegistration {
+    /// The login whose helper registered it.
+    pub epoch: i64,
+    /// Counts the registrations of that helper.
+    pub number: i64,
+}
+
 /// One write or command on a server, as this computer remembers it.
 ///
 /// The JSON texts belong to the crate that carries operations out; storage only keeps them.
@@ -118,9 +128,9 @@ pub struct RemoteOperation {
     pub subject: String,
     /// Identity of the server's record at the time of dispatch.
     pub record_id: String,
-    /// When the server registered it, by the server's clock. `None` as long as the server never
-    /// mentioned it, and again once its record is known to be gone.
-    pub registered_at: Option<i64>,
+    /// `None` as long as the server never mentioned it, and again once its record is known to be
+    /// gone.
+    pub registration: Option<RemoteRegistration>,
     pub phase: RemoteOperationPhase,
     /// JSON; present exactly when the phase is `Finished`.
     pub outcome: Option<String>,

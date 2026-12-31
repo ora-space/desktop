@@ -57,6 +57,7 @@ impl Operations {
             subject: specification.subject,
             epoch: specification.epoch,
             registered_at_ms: specification.registered_at_ms,
+            registration: specification.registration,
             state,
             was_started,
             processes,

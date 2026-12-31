@@ -1,6 +1,6 @@
 use ora_domain::{
     RemoteConnectionId, RemoteOperation, RemoteOperationId, RemoteOperationKind,
-    RemoteOperationPhase, RemoteStop, RemoteStopRequester, SessionId,
+    RemoteOperationPhase, RemoteRegistration, RemoteStop, RemoteStopRequester, SessionId,
 };
 use pretty_assertions::assert_eq;
 
@@ -29,7 +29,7 @@ fn operation(id: &str) -> RemoteOperation {
         kind: RemoteOperationKind::ForegroundCommand,
         subject: "{}".to_owned(),
         record_id: "r1".to_owned(),
-        registered_at: None,
+        registration: None,
         phase: RemoteOperationPhase::Dispatched,
         outcome: None,
         is_unknown: false,
@@ -42,6 +42,10 @@ fn operation(id: &str) -> RemoteOperation {
         updated_at: 1,
         finished_at: None,
     }
+}
+
+fn registration(epoch: i64, number: i64) -> Option<RemoteRegistration> {
+    Some(RemoteRegistration { epoch, number })
 }
 
 /// Ends the operation so that nothing about it is open.
@@ -70,7 +74,7 @@ fn stores_every_column() {
     assert!(repository.insert(&first).is_err(), "an id is used once");
 
     let mut expected = RemoteOperation {
-        registered_at: Some(7),
+        registration: registration(7, 3),
         phase: RemoteOperationPhase::Finished,
         outcome: Some(r#"{"unknown":{}}"#.to_owned()),
         is_unknown: true,
@@ -194,15 +198,19 @@ fn finds_what_is_still_open() {
 #[test]
 fn finds_the_operation_the_server_registered_last() {
     let repository = repository();
-    for (id, record, registered_at) in [
-        ("old", "r1", Some(5)),
-        ("latest", "r1", Some(8)),
+    for (id, record, registration) in [
+        ("previous", "r1", registration(4, 9)),
+        ("latest", "r1", registration(5, 2)),
+        ("old", "r1", registration(5, 1)),
         ("silent", "r1", None),
-        ("other", "r2", Some(9)),
+        ("other", "r2", registration(6, 1)),
+        // From a helper that does not count.
+        ("sent first", "r4", registration(1, 0)),
+        ("sent last", "r4", registration(1, 0)),
     ] {
         let mut operation = operation(id);
         operation.record_id = record.to_owned();
-        operation.registered_at = registered_at;
+        operation.registration = registration;
         repository.insert(&operation).expect("insert");
     }
     let last = |record: &str| {
@@ -213,6 +221,7 @@ fn finds_the_operation_the_server_registered_last() {
     };
     assert_eq!(last("r1").as_deref(), Some("latest"));
     assert_eq!(last("r3"), None);
+    assert_eq!(last("r4").as_deref(), Some("sent last"));
 
     let connection = RemoteConnectionId::new("c1");
     repository

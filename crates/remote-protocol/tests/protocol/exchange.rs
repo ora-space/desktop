@@ -62,6 +62,7 @@ fn report(state: OperationState) -> TestResult<OperationReport> {
         },
         epoch: Epoch::new(7),
         registered_at_ms: 1,
+        registration: 3,
         state,
         was_started: Some(true),
         processes: RemoteProcesses::None,
@@ -258,7 +259,7 @@ fn the_wire_shape_is_stable() -> TestResult {
                         "command": "make test", "directory": "/data/app",
                         "mode": {"foreground": {"timeout_secs": null}}
                     }},
-                    "epoch": 7, "registered_at_ms": 1,
+                    "epoch": 7, "registered_at_ms": 1, "registration": 3,
                     "state": {"finished": {"at_ms": 2, "outcome": {"exited": {"code": 1}}}},
                     "was_started": true, "processes": "none", "acknowledged": false
                 },
@@ -278,8 +279,9 @@ fn additions_may_be_missing() -> TestResult {
     let mut sent = serde_json::to_value(report(OperationState::Registered)?)?;
     let fields = sent.as_object_mut().ok_or("not an object")?;
     fields.remove("was_started");
+    fields.remove("registration");
     let read: OperationReport = serde_json::from_value(sent)?;
-    assert_eq!(read.was_started, None);
+    assert_eq!((read.was_started, read.registration), (None, 0));
     Ok(())
 }
 

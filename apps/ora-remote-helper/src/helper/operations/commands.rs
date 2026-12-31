@@ -41,10 +41,11 @@ impl Operations {
             directory: request.directory.clone(),
             mode: request.mode,
         };
-        let specification = self.specify(&request.operation, subject, request)?;
+        let mut specification = self.specify(&request.operation, subject, request)?;
         // Asked for before the turn, because login scripts may take long.
         let environment = self.environment();
-        let record = match self.register(&specification)? {
+        fault::point("command-specified");
+        let record = match self.register(&mut specification)? {
             Registration::New(record) => record,
             Registration::Known(report) => return Ok(*report),
         };

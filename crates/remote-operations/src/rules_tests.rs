@@ -1,6 +1,6 @@
 use ora_domain::{
     RemoteConnectionId, RemoteOperation, RemoteOperationId, RemoteOperationKind,
-    RemoteOperationPhase, RemoteStop, RemoteStopRequester,
+    RemoteOperationPhase, RemoteRegistration, RemoteStop, RemoteStopRequester,
 };
 use ora_remote_protocol::{
     CommandMode, EndStatus, Epoch, ErrorCode, InvalidIdentity, OperationId, OperationOutcome,
@@ -21,7 +21,7 @@ fn sent() -> RemoteOperation {
         kind: RemoteOperationKind::BackgroundCommand,
         subject: String::new(),
         record_id: "r".to_owned(),
-        registered_at: None,
+        registration: None,
         phase: RemoteOperationPhase::Dispatched,
         outcome: None,
         is_unknown: false,
@@ -50,6 +50,7 @@ fn report(
         },
         epoch: Epoch::new(1),
         registered_at_ms: 1,
+        registration: 1,
         state,
         was_started: None,
         processes,
@@ -142,7 +143,10 @@ fn an_unreadable_record_does_not_end_a_command() -> Result<(), InvalidIdentity> 
 #[test]
 fn missing_is_proof_only_in_a_complete_record() {
     let mut registered = sent();
-    registered.registered_at = Some(1);
+    registered.registration = Some(RemoteRegistration {
+        epoch: 1,
+        number: 1,
+    });
     for (operation, is_proof, outcome) in [
         (
             sent(),

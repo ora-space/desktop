@@ -254,7 +254,7 @@ fn unowned(
         },
         subject: encode(&report.subject),
         record_id: record.to_owned(),
-        registered_at: None,
+        registration: None,
         phase: RemoteOperationPhase::Dispatched,
         outcome: None,
         is_unknown: false,

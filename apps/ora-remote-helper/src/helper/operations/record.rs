@@ -42,6 +42,9 @@ pub struct Specification {
     pub request: Sha256Digest,
     pub epoch: Epoch,
     pub registered_at_ms: u64,
+    /// Place among the registrations of its helper. Zero in records of earlier versions.
+    #[serde(default)]
+    pub registration: u64,
 }
 
 /// Stage 2: from here on it may have had an effect.

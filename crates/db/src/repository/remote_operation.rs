@@ -1,6 +1,6 @@
 use ora_domain::{
     RemoteConnectionId, RemoteOperation, RemoteOperationId, RemoteOperationKind,
-    RemoteOperationPhase, RemoteStop, RemoteStopRequester, SessionId,
+    RemoteOperationPhase, RemoteRegistration, RemoteStop, RemoteStopRequester, SessionId,
 };
 use rusqlite::{Connection, Row, ToSql, Transaction, TransactionBehavior, params};
 
@@ -15,10 +15,10 @@ pub struct SqliteRemoteOperationRepository {
 }
 
 const COLUMNS: &str = "id, connection_id, session_id, turn_id, kind, subject, record_id,
-    registered_at, phase, outcome, is_unknown, processes, acknowledged, stop_by, stop_pending,
-    discarded, told, created_at, updated_at, finished_at";
+    registered_epoch, registered_number, phase, outcome, is_unknown, processes, acknowledged,
+    stop_by, stop_pending, discarded, told, created_at, updated_at, finished_at";
 const VALUES: &str = "?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-    ?18, ?19, ?20";
+    ?18, ?19, ?20, ?21";
 
 /// Must stay the condition of the index `remote_operations_open`.
 const OPEN: &str = "(phase <> 'finished' OR processes IS NOT NULL OR acknowledged = 0
@@ -92,7 +92,8 @@ impl SqliteRemoteOperationRepository {
     }
 
     /// The operation the server registered last in one of its records, as far as it said so.
-    /// A record without it went back to an older state.
+    /// A record without it went back to an older state. Among those of a helper that did not
+    /// count, the one sent last is the best guess.
     pub fn last_registered(
         &self,
         connection: &RemoteConnectionId,
@@ -101,8 +102,8 @@ impl SqliteRemoteOperationRepository {
         self.pool.with_connection(|database| {
             let mut statement = database.prepare(&format!(
                 "SELECT {COLUMNS} FROM remote_operations
-                 WHERE connection_id = ?1 AND record_id = ?2 AND registered_at IS NOT NULL
-                 ORDER BY registered_at DESC, id DESC LIMIT 1"
+                 WHERE connection_id = ?1 AND record_id = ?2 AND registered_epoch IS NOT NULL
+                 ORDER BY registered_epoch DESC, registered_number DESC, rowid DESC LIMIT 1"
             ))?;
             let mut rows = statement.query(params![connection.as_ref(), record_id])?;
             rows.next()?.map(map_row).transpose()
@@ -120,8 +121,8 @@ impl SqliteRemoteOperationRepository {
         let except = serde_json::Value::from(except).to_string();
         self.pool.with_connection(|database| {
             database.execute(
-                "UPDATE remote_operations SET registered_at = NULL
-                 WHERE connection_id = ?1 AND record_id = ?2 AND registered_at IS NOT NULL
+                "UPDATE remote_operations SET registered_epoch = NULL, registered_number = NULL
+                 WHERE connection_id = ?1 AND record_id = ?2 AND registered_epoch IS NOT NULL
                    AND id NOT IN (SELECT value FROM json_each(?3))",
                 params![connection.as_ref(), record_id, except],
             )?;
@@ -232,7 +233,12 @@ fn write(
             operation.kind.database_value(),
             operation.subject,
             operation.record_id,
-            operation.registered_at,
+            operation
+                .registration
+                .map(|registration| registration.epoch),
+            operation
+                .registration
+                .map(|registration| registration.number),
             operation.phase.database_value(),
             operation.outcome,
             bool_to_sqlite(operation.is_unknown),
@@ -262,6 +268,10 @@ fn map_row(row: &Row<'_>) -> Result<RemoteOperation, DatabaseError> {
             })
         })
         .transpose()?;
+    let registration = match (row.get("registered_epoch")?, row.get("registered_number")?) {
+        (Some(epoch), Some(number)) => Some(RemoteRegistration { epoch, number }),
+        _ => None,
+    };
     Ok(RemoteOperation {
         id: RemoteOperationId::new(row.get::<_, String>("id")?),
         connection_id: RemoteConnectionId::new(row.get::<_, String>("connection_id")?),
@@ -272,7 +282,7 @@ fn map_row(row: &Row<'_>) -> Result<RemoteOperation, DatabaseError> {
         kind: RemoteOperationKind::from_database_value(&row.get::<_, String>("kind")?)?,
         subject: row.get("subject")?,
         record_id: row.get("record_id")?,
-        registered_at: row.get("registered_at")?,
+        registration,
         phase: RemoteOperationPhase::from_database_value(&row.get::<_, String>("phase")?)?,
         outcome: row.get("outcome")?,
         is_unknown: flag("is_unknown")?,

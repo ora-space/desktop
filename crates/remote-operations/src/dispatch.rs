@@ -178,7 +178,7 @@ impl RemoteOperations {
                 kind: draft.kind,
                 subject: encode(&draft.subject),
                 record_id: link.ready().record.id.to_string(),
-                registered_at: None,
+                registration: None,
                 phase: RemoteOperationPhase::Dispatched,
                 outcome: None,
                 is_unknown: false,

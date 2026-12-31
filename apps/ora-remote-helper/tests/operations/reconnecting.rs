@@ -345,7 +345,7 @@ async fn looks_up_what_was_never_sent() -> TestResult {
     world.lose_connection().await?;
     world.stored.insert(&RemoteOperation {
         id: RemoteOperationId::new(id.as_str()),
-        registered_at: None,
+        registration: None,
         phase: RemoteOperationPhase::Dispatched,
         outcome: None,
         processes: None,
@@ -501,6 +501,34 @@ async fn notices_a_record_from_earlier_in_the_same_login() -> TestResult {
     world.lose_connection().await?;
     world.connect().await?;
     assert_eq!(world.get(&next.id).await?.outcome(), Some(&NEVER_ARRIVED));
+    Ok(())
+}
+
+/// Two requests overtake each other: the command came first but is registered after the write. The
+/// copy is from in between, so it has the write and lacks the command.
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_a_record_from_between_two_registrations() -> TestResult {
+    let mut world = World::new()?;
+    let received = world.home()?.join("received");
+    let fault = format!("command-specified:pause:{}", received.display());
+    world.log_in(&[("ORA_REMOTE_HELPER_FAULT", &fault)]).await?;
+    world.ready().await?;
+    let command = world.run("true", FOREGROUND).await?;
+    appears(&received).await?;
+    let earlier = write(&world, "a.txt").await?;
+    world.finish(&earlier.id).await?;
+    world.acknowledged(&earlier.id).await?;
+    let backup = world.home()?.join("backup");
+    copy(&world.server_record()?, &backup)?;
+    std::fs::remove_file(&received)?;
+    world.finish(&command.id).await?;
+    world.acknowledged(&command.id).await?;
+    world.deafen()?;
+    let lost = world.touch_unheard("lost").await?;
+    world.lose_connection().await?;
+    put_back(&world, &backup)?;
+    world.connect().await?;
+    assert_eq!(world.get(&lost.id).await?.outcome(), Some(&RECORDS_LOST));
     Ok(())
 }
 
