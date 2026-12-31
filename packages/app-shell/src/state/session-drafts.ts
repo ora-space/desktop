@@ -14,7 +14,7 @@ import type { WorkspaceSelection } from "./stores/sanitize-workspace-selection";
  * hard failure.
  */
 export class DraftSendAbandonedError extends Error {
-  constructor() {
+  constructor(readonly recoveredDraftId?: string) {
     super("draft send abandoned");
     this.name = "DraftSendAbandonedError";
   }

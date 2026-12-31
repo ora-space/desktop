@@ -50,7 +50,10 @@ import { restoreEditingMessage } from "./restore-edit";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { conversationKeyFor } from "../../state/stores/conversation-key";
 import { useComposerPluginSelectionStore } from "../../state/stores/composer-plugin-selection-store";
-import { useComposerInputStore } from "../../state/stores/composer-input-store";
+import {
+  composerInputHasContent,
+  useComposerInputStore,
+} from "../../state/stores/composer-input-store";
 import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
 import {
   DraftSendAbandonedError,
@@ -522,16 +525,34 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         useDraftSessionsStore.getState().endSend(draftIdAtSend);
       }
     };
+    // A second message may already occupy the original composer. Recover the
+    // failed first message on a separate draft without changing the selection.
+    const restoreFirstSend = () => {
+      const newer = useComposerInputStore.getState().byKey[currentKey];
+      const separate = newer && composerInputHasContent(newer);
+      const recoveryId = separate
+        ? useDraftSessionsStore
+            .getState()
+            .ensureEmptyDraft({
+              projectId: project.id,
+              taskId: selection.taskId,
+            })
+        : draftIdAtSend;
+      if (recoveryId !== null)
+        reparkDraftComposerContent({
+          draftId: recoveryId,
+          text: draftText,
+          images: draftImages,
+        });
+      if (separate && recoveryId !== null)
+        throw new DraftSendAbandonedError(recoveryId);
+    };
     /** Restores a draft-owned payload when Stop or navigation abandons this handshake. */
     const abandonDraftSend = (): void => {
       setPendingSend(null);
       endDraftSend();
+      restoreFirstSend();
       if (draftIdAtSend === null) return;
-      reparkDraftComposerContent({
-        draftId: draftIdAtSend,
-        text: draftText,
-        images: draftImages,
-      });
       throw new DraftSendAbandonedError();
     };
     try {
@@ -599,14 +620,8 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       );
       // Composer already cleared locally; re-park so a surface that never left
       // the draft (or the composer's reject handler) can put the text back.
-      if (draftIdAtSend !== null) {
-        reparkDraftComposerContent({
-          draftId: draftIdAtSend,
-          text: draftText,
-          images: draftImages,
-        });
-      }
       endDraftSend();
+      restoreFirstSend();
       throw error;
     }
     // Stopped, or the user moved on while the handshake ran. The surface check is

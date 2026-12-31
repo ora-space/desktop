@@ -1481,105 +1481,119 @@ describe("WorkspaceView", () => {
     );
   });
 
-  it("clears pending send when leaving a draft mid-handshake so return is not stuck", async () => {
-    const user = userEvent.setup();
-    const state = createFixtureState();
-    state.projects = [{ id: "p1", name: "Ora" }];
-    state.tasks = [
-      {
-        id: "t1",
-        projectId: "p1",
-        workspaceId: "workspace-t1",
-        title: "Existing",
-      },
-    ];
-    state.sessions = [
-      {
-        id: "s-other",
-        workspaceId: "workspace-t1",
-        agentRef: AGENT_REF.opencode,
-        status: "running",
-        title: "Other",
-        historyState: { type: "writable" },
-        mcpSelection: { mode: "automatic" },
-      },
-    ];
-    const baseClientHandlers: TestHandlers = createFixtureHandlers(state);
-    const baseClient = createTestClient(baseClientHandlers);
-    let releaseStart!: () => void;
-    const startGate = new Promise<void>((resolve) => {
-      releaseStart = resolve;
-    });
-    const client: ContractsClient = createTestClient({
-      ...baseClientHandlers,
-      startSession: async (request, options) => {
-        await startGate;
-        return baseClient.session.start(request, options);
-      },
-    });
-    const chatStore = createChatStore(client.session);
-    const Wrapper = createHookWrapper(
-      client,
-      createTestQueryClient(),
-      chatStore,
-    );
-    const draftId = startSessionDraft({ projectId: "p1", taskId: null });
+  it.each(["", "next draft"])(
+    "recovers an abandoned first send separately from %s",
+    async (next) => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      state.projects = [{ id: "p1", name: "Ora" }];
+      state.tasks = [
+        {
+          id: "t1",
+          projectId: "p1",
+          workspaceId: "workspace-t1",
+          title: "Existing",
+        },
+      ];
+      state.sessions = [
+        {
+          id: "s-other",
+          workspaceId: "workspace-t1",
+          agentRef: AGENT_REF.opencode,
+          status: "running",
+          title: "Other",
+          historyState: { type: "writable" },
+          mcpSelection: { mode: "automatic" },
+        },
+      ];
+      const baseClientHandlers: TestHandlers = createFixtureHandlers(state);
+      const baseClient = createTestClient(baseClientHandlers);
+      let releaseStart!: () => void;
+      const startGate = new Promise<void>((resolve) => {
+        releaseStart = resolve;
+      });
+      const client: ContractsClient = createTestClient({
+        ...baseClientHandlers,
+        startSession: async (request, options) => {
+          await startGate;
+          return baseClient.session.start(request, options);
+        },
+      });
+      const chatStore = createChatStore(client.session);
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        chatStore,
+      );
+      const draftId = startSessionDraft({ projectId: "p1", taskId: null });
 
-    render(
-      <Wrapper>
-        <AppI18nProvider>
-          <PlatformProvider adapter={createStubPlatform()}>
-            <TooltipProvider>
-              <WorkspaceView userName="Eric" />
-            </TooltipProvider>
-          </PlatformProvider>
-        </AppI18nProvider>
-      </Wrapper>,
-    );
+      render(
+        <Wrapper>
+          <AppI18nProvider>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <TooltipProvider>
+                <WorkspaceView userName="Eric" />
+              </TooltipProvider>
+            </PlatformProvider>
+          </AppI18nProvider>
+        </Wrapper>,
+      );
 
-    const composer = await screen.findByRole("textbox");
-    await waitFor(() => expect(composer).toBeEnabled());
-    await user.type(composer, "leave mid send");
-    await user.click(
-      screen.getByRole("button", { name: /发送消息|Send message/ }),
-    );
-    await waitFor(() =>
+      const composer = await screen.findByRole("textbox");
+      await waitFor(() => expect(composer).toBeEnabled());
+      await user.type(composer, "leave mid send");
+      await user.click(
+        screen.getByRole("button", { name: /发送消息|Send message/ }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: /正在启动|Starting/i }),
+        ).toBeInTheDocument(),
+      );
+
+      if (next) await user.type(composer, next);
+      await act(() => {
+        useWorkspaceSelectionStore
+          .getState()
+          .selectSession("s-other", "t1", "p1");
+      });
+      await flushComposerEffects();
+      // The start resolve continues through Promise chains after release; flush a
+      // macrotask so abandon repark / pendingSend clear stay inside act.
+      await act(async () => {
+        releaseStart();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await flushComposerEffects();
+
+      await waitFor(() =>
+        expect(
+          useDraftSessionsStore.getState().drafts.find((d) => d.id === draftId)
+            ?.text,
+        ).toBe(next || "leave mid send"),
+      );
+
+      await act(() => {
+        useWorkspaceSelectionStore.getState().selectDraft(draftId, null, "p1");
+      });
+      await flushComposerEffects();
+      await waitFor(() =>
+        expect(composerText(composer)).toBe(next || "leave mid send"),
+      );
+      if (next)
+        expect(
+          useDraftSessionsStore
+            .getState()
+            .drafts.some(
+              (d) => d.id !== draftId && d.text === "leave mid send",
+            ),
+        ).toBe(true);
+      // Returning must not resurrect a forever-streaming pending turn.
       expect(
-        screen.getByRole("button", { name: /正在启动|Starting/i }),
-      ).toBeInTheDocument(),
-    );
-
-    await act(() => {
-      useWorkspaceSelectionStore
-        .getState()
-        .selectSession("s-other", "t1", "p1");
-    });
-    await flushComposerEffects();
-    // The start resolve continues through Promise chains after release; flush a
-    // macrotask so abandon repark / pendingSend clear stay inside act.
-    await act(async () => {
-      releaseStart();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    await flushComposerEffects();
-
-    await waitFor(() =>
-      expect(
-        useDraftSessionsStore.getState().drafts.find((d) => d.id === draftId)
-          ?.text,
-      ).toBe("leave mid send"),
-    );
-
-    await act(() => {
-      useWorkspaceSelectionStore.getState().selectDraft(draftId, null, "p1");
-    });
-    await flushComposerEffects();
-    await waitFor(() => expect(composerText(composer)).toBe("leave mid send"));
-    // Returning must not resurrect a forever-streaming pending turn.
-    expect(
-      screen.getByRole("button", { name: /发送消息|Send message/ }),
-    ).toBeEnabled();
-  });
+        screen.getByRole("button", { name: /发送消息|Send message/ }),
+      ).toBeEnabled();
+    },
+  );
 
   it("creates a fresh session when a retry follows a failed start", async () => {
     const user = userEvent.setup();

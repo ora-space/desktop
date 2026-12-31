@@ -791,6 +791,17 @@ export function Composer({
       try {
         await sendResult;
       } catch (error: unknown) {
+        if (
+          error instanceof DraftSendAbandonedError &&
+          error.recoveredDraftId
+        ) {
+          const key = "draft:" + error.recoveredDraftId;
+          const inputs = useComposerInputStore.getState();
+          const recovered = inputs.byKey[key];
+          if (recovered && sentDoc)
+            inputs.setInput(key, { ...recovered, doc: sentDoc });
+          return;
+        }
         const failedKey = failedSendSession(error) ?? sendConversationKey;
         const existing = useComposerInputStore.getState().byKey[failedKey];
         // Check for newer input before restoring documents creates a fresh array.

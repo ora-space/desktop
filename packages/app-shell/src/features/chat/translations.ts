@@ -231,6 +231,7 @@ export const chatTranslations = {
     "chat.queueUnknown":
       "队首结果待核对。请先检查历史，再移除该条或编辑并保存以允许重发。",
     "chat.queueSending": "投递中",
+    "chat.queueWaiting": "会话建立后可排队",
     "chat.queue": "排队",
     "chat.queued": "排队中",
     "chat.queuePaused": "排队已暂停",
@@ -850,6 +851,7 @@ export const chatTranslations = {
     "chat.queueUnknown":
       "Check the first message in history. Remove it, or edit and save it to allow resending.",
     "chat.queueSending": "Sending",
+    "chat.queueWaiting": "You can queue messages once the session starts.",
     "chat.queue": "Queue",
     "chat.queued": "Queued",
     "chat.queuePaused": "Queue paused",

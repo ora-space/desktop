@@ -433,6 +433,11 @@ export function ChatView({
               </div>
             </section>
           ))}
+          {isResponding && !sessionId && !embedded && (
+            <p className="mb-1 px-2 text-xs text-muted-foreground">
+              {t("chat.queueWaiting")}
+            </p>
+          )}
           {queueTarget && sessionId && (
             <FollowUpList
               target={queueTarget}
