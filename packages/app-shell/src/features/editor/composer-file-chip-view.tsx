@@ -62,13 +62,16 @@ export function ComposerFileChipView({ node, editor, getPos }: NodeViewProps) {
     absolute && workspace?.workspaceCwd
       ? workspaceReference(attrs.path, workspace.workspaceCwd)
       : null;
+  // Changes is scoped directly to the run, even if project Files is unavailable.
+  const relativeDiff = !absolute && kind === "file" && attrs.origin === "diff";
   const waiting =
-    workspace?.filesScope === "pending" ||
+    (!relativeDiff && workspace?.filesScope === "pending") ||
     (absolute &&
       workspace?.filesScope !== "unavailable" &&
       workspace?.workspaceCwdPending);
   const navigation =
-    (absolute && !local) || workspace?.filesScope === "unavailable"
+    (absolute && !local) ||
+    (!relativeDiff && workspace?.filesScope === "unavailable")
       ? null
       : workspace;
   // Paste can also create chips. Only guarded reveal may handle external paths.

@@ -9,12 +9,16 @@ import {
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { createStubPlatform } from "../../test/stub-platform";
+import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { PlatformProvider } from "../../platform";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { TaskChangesNavigationProvider } from "../diff/task-changes-navigation";
 import { ComposerEditor, type ComposerEditorHandle } from "./composer-editor";
 
-function renderComposerWithNavigation(workspaceCwd?: string) {
+function renderComposerWithNavigation(
+  workspaceCwd?: string,
+  filesScope?: "unavailable" | "pending",
+) {
   const editorRef = createRef<ComposerEditorHandle>();
   const openDiff = vi.fn();
   const openWorkspaceFile = vi.fn();
@@ -23,6 +27,7 @@ function renderComposerWithNavigation(workspaceCwd?: string) {
     <AppI18nProvider>
       <TaskChangesNavigationProvider
         workspaceCwd={workspaceCwd}
+        filesScope={filesScope}
         onOpenDiff={openDiff}
         onOpenWorkspaceFile={openWorkspaceFile}
         onOpenWorkspaceDirectory={openWorkspaceDirectory}
@@ -39,6 +44,84 @@ function renderComposerWithNavigation(workspaceCwd?: string) {
 }
 
 describe("ComposerFileChipView navigation", () => {
+  it.each(["session", "workspace", "reference", "unchanged"])(
+    "checks the pending target in a retained editor after %s",
+    async (change) => {
+      const user = userEvent.setup();
+      const ref = createRef<ComposerEditorHandle>();
+      const files = vi.fn();
+      const selection = useWorkspaceSelectionStore.getState().selection;
+      const renderEditor = (pending: boolean, workspaceId: string) => (
+        <AppI18nProvider>
+          <TaskChangesNavigationProvider
+            workspaceId={workspaceId}
+            workspaceCwdPending={pending}
+            workspaceCwd={pending ? undefined : "/repo"}
+            onOpenDiff={vi.fn()}
+            onOpenWorkspaceFile={files}
+          >
+            <ComposerEditor ref={ref} ariaLabel="Message" onSubmit={vi.fn()} />
+          </TaskChangesNavigationProvider>
+        </AppI18nProvider>
+      );
+      const view = render(renderEditor(true, "a"));
+      const editor = screen.getByRole("textbox");
+      act(() =>
+        ref.current?.insertFileChips([{ path: "/repo/one.rs", startLine: 3 }]),
+      );
+      await user.click(await screen.findByText("one.rs"));
+      expect(files).not.toHaveBeenCalled();
+      if (change === "session")
+        act(() =>
+          useWorkspaceSelectionStore
+            .getState()
+            .selectSession("other", "task", "project"),
+        );
+      if (change === "reference") {
+        const doc = structuredClone(ref.current!.getJSON());
+        const chip = doc.content![0].content!.find(
+          (item) => item.type === "composerFile",
+        )!;
+        chip.attrs = { ...chip.attrs, path: "/repo/two.rs" };
+        act(() => ref.current?.replaceDocument(doc));
+        await screen.findByText("two.rs");
+      }
+      view.rerender(renderEditor(false, change === "workspace" ? "b" : "a"));
+      expect(screen.getByRole("textbox")).toBe(editor);
+      if (change === "unchanged")
+        expect(files).toHaveBeenCalledWith("one.rs", { line: 3 });
+      else expect(files).not.toHaveBeenCalled();
+      act(() => useWorkspaceSelectionStore.setState({ selection }));
+    },
+  );
+
+  it.each(["pending", "unavailable"] as const)(
+    "keeps run-relative diff navigation when Files is %s",
+    async (scope) => {
+      const user = userEvent.setup();
+      const { editorRef, openDiff, openWorkspaceFile } =
+        renderComposerWithNavigation(undefined, scope);
+      act(() =>
+        editorRef.current?.insertFileChips([
+          {
+            path: "src/change.rs",
+            origin: "diff",
+            startLine: 4,
+            endLine: 7,
+            diffSide: "new",
+          },
+        ]),
+      );
+      await user.click(await screen.findByText("change.rs"));
+      expect(openDiff).toHaveBeenCalledWith("src/change.rs", {
+        line: 4,
+        endLine: 7,
+        side: "new",
+      });
+      expect(openWorkspaceFile).not.toHaveBeenCalled();
+    },
+  );
+
   it("jumps to the reference on a plain click, marking the chip navigable", async () => {
     const user = userEvent.setup();
     const { editorRef, openWorkspaceFile } = renderComposerWithNavigation();
