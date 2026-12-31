@@ -245,6 +245,7 @@ impl Fixture {
             generation: 1,
             load_session_supported,
             http_mcp_supported: false,
+            steering_supported: false,
             queue_safe: false,
             image_prompt_supported: false,
             list_session_supported: false,
@@ -294,6 +295,7 @@ impl Fixture {
                 inbound,
                 load_session_supported,
                 http_mcp_supported: false,
+                steering_supported: false,
                 queue_safe: false,
                 image_prompt_supported: false,
                 list_session_supported: false,
@@ -1975,6 +1977,32 @@ fn provider_retry_waits_until_temporary_admission_is_released() {
     });
 }
 
+/// A watchdog retry keeps the operation but replaces the physical steering target.
+#[test]
+fn steering_attempt_changes_on_watchdog_resend() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let id = "steering";
+        let mut channel = fixture.supervisor.open_session_channel(id, id).unwrap();
+        channel.connection.steering_supported = true;
+        fixture.add_session_with_channel(id, crate::TitleAcquisition::disabled(), channel);
+        let mut stream = opened(fixture.manager.prompt_session(prompt(id)).await.unwrap()).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        let first = stream.steering_attempt().unwrap();
+        tokio::time::advance(Duration::from_secs(45)).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        assert!(matches!(
+            stream.recv().await.unwrap().unwrap(),
+            PromptSessionEvent::Retrying { .. }
+        ));
+        assert_ne!(first, stream.steering_attempt().unwrap());
+        stream.cancel_and_wait().await.unwrap();
+        assert_eq!(stream.steering_attempt(), None);
+        fixture.shutdown().await;
+    });
+}
+
 /// Even an already attached provider must confirm a restored queue's intended model.
 #[test]
 fn queued_model_mismatch_never_reaches_the_wire() {
@@ -2987,6 +3015,7 @@ mod restored_sessions {
                 generation: 1,
                 load_session_supported: true,
                 http_mcp_supported: false,
+                steering_supported: false,
                 queue_safe: false,
                 image_prompt_supported: false,
                 list_session_supported: false,
@@ -3036,6 +3065,7 @@ mod restored_sessions {
                     inbound,
                     load_session_supported: true,
                     http_mcp_supported: false,
+                    steering_supported: false,
                     queue_safe: false,
                     image_prompt_supported: false,
                     list_session_supported: false,
@@ -3404,3 +3434,6 @@ fn attempt_instruction_is_sent_but_not_recorded() {
         fixture.shutdown().await;
     });
 }
+
+#[path = "prompt_policy_tests/steering_tests.rs"]
+mod steering_tests;
