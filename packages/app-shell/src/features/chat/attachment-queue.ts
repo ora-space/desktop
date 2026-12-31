@@ -1,6 +1,7 @@
 import { TextLimit } from "./attachment-content";
 import { PdfLimit } from "./pdf-pages";
 import { useComposerInputStore } from "../../state/stores/composer-input-store";
+import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
 import {
   type Attachment,
   type Extracted,
@@ -17,6 +18,11 @@ export const current = (key: string) =>
   useComposerInputStore.getState().byKey[key]?.documents ?? empty;
 
 export function setDocuments(key: string, documents: Attachment[]) {
+  if (key.startsWith("draft:")) {
+    useDraftSessionsStore.getState().updateContent(key.slice("draft:".length), {
+      retainedDocuments: documents.length > 0,
+    });
+  }
   const store = useComposerInputStore.getState();
   store.setInput(key, {
     ...(store.byKey[key] ?? { text: "", images: [] }),

@@ -27,6 +27,8 @@ export interface SessionDraft {
    * drafts without their images.
    */
   retainedAttachments: boolean;
+  /** Keep only the presence of documents after the composer clears on submit. */
+  retainedDocuments?: boolean;
   /**
    * Session this draft's first send created and is committing into. Kept until
    * that id appears in the persisted session list so the muted row stays
@@ -81,7 +83,11 @@ interface DraftSessionsState {
   /** Replaces composer text and/or images on one draft. */
   updateContent: (
     id: string,
-    patch: { text?: string; images?: DraftImage[] },
+    patch: {
+      text?: string;
+      images?: DraftImage[];
+      retainedDocuments?: boolean;
+    },
   ) => void;
   /** Records the live session × should restore when this draft is dismissed. */
   setReturnTo: (id: string, returnTo: DraftReturnTo | null) => void;
@@ -125,7 +131,8 @@ export function draftHasContent(draft: SessionDraft): boolean {
   return (
     draft.text.trim().length > 0 ||
     draft.images.length > 0 ||
-    draft.retainedAttachments
+    draft.retainedAttachments ||
+    draft.retainedDocuments === true
   );
 }
 
@@ -209,7 +216,7 @@ function sanitizeDraftsForDisk(drafts: unknown): SessionDraft[] {
         !(
           candidate.projectId === null &&
           (candidate.retainedAttachments === true ||
-            candidate.sendInFlight === true)
+            candidate.retainedDocuments === true)
         ))
     ) {
       continue;
@@ -222,6 +229,8 @@ function sanitizeDraftsForDisk(drafts: unknown): SessionDraft[] {
       images: [],
       retainedAttachments:
         candidate.projectId === null && candidate.retainedAttachments === true,
+      retainedDocuments:
+        candidate.projectId === null && candidate.retainedDocuments === true,
       pendingSessionId: null,
       returnTo: sanitizeReturnTo(candidate.returnTo),
       sendInFlight: false,
@@ -334,6 +343,8 @@ export const useDraftSessionsStore = create<DraftSessionsState>()(
           if (draft === undefined) return state;
           const nextText = patch.text ?? draft.text;
           const nextImages = patch.images ?? draft.images;
+          const nextDocuments =
+            patch.retainedDocuments ?? draft.retainedDocuments;
           const nextRetained =
             patch.images !== undefined
               ? patch.images.length > 0
@@ -341,6 +352,7 @@ export const useDraftSessionsStore = create<DraftSessionsState>()(
           if (
             nextText === draft.text &&
             nextImages === draft.images &&
+            nextDocuments === draft.retainedDocuments &&
             nextRetained === draft.retainedAttachments
           ) {
             return state;
@@ -353,6 +365,7 @@ export const useDraftSessionsStore = create<DraftSessionsState>()(
                     text: nextText,
                     images: nextImages,
                     retainedAttachments: nextRetained,
+                    retainedDocuments: nextDocuments,
                     updatedAt: Date.now(),
                   }
                 : candidate,
@@ -537,6 +550,7 @@ export function persistManagedIntent(id: string): boolean {
         saved.id === id &&
         saved.projectId === null &&
         saved.text === draft.text &&
+        saved.retainedDocuments === (draft.retainedDocuments === true) &&
         saved.retainedAttachments === draft.retainedAttachments,
     );
   } catch {

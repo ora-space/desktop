@@ -222,7 +222,7 @@ export function Composer({
   const conversationKey = useWorkspaceSelectionStore((state) =>
     conversationKeyFor(state.selection),
   );
-  const expired = useComposerInputStore(
+  const parkedDocumentsExpired = useComposerInputStore(
     (state) =>
       allowDocuments && state.byKey[conversationKey]?.documentsExpired === true,
   );
@@ -232,6 +232,20 @@ export function Composer({
   const draftId = useWorkspaceSelectionStore(
     (state) => state.selection.draftId,
   );
+  // The composer park is cleared on submit. A crash before acceptance still
+  // leaves the durable intent, including its document marker.
+  const missingDraftDocuments = useDraftSessionsStore(
+    (state) =>
+      draftId !== null &&
+      documents.length === 0 &&
+      state.drafts.some(
+        (draft) =>
+          draft.id === draftId &&
+          !draft.sendInFlight &&
+          draft.retainedDocuments,
+      ),
+  );
+  const expired = parkedDocumentsExpired || missingDraftDocuments;
   const selectedSessionId = useWorkspaceSelectionStore(
     (state) => state.selection.sessionId,
   );
