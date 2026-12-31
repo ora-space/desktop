@@ -6,6 +6,7 @@ import { AppI18nProvider } from "../../i18n/i18n";
 import { TaskChangesNavigationProvider } from "../diff/task-changes-navigation";
 import { collectTurnDiffFiles } from "./turn-diff-files";
 import { TurnDiffSummary } from "./turn-diff-summary";
+import { collectTurnArtifactPaths } from "./chat-link/artifact-index";
 
 /** Creates one completed file-edit tool without involving the ACP transport. */
 function editTool(
@@ -43,7 +44,7 @@ function turn(
     },
     items,
     status,
-    stopReason: null,
+    stopReason: status === "completed" ? "end_turn" : null,
     error: null,
     createdAt: 1,
   };
@@ -66,6 +67,36 @@ describe("turn diff summary", () => {
       },
     ]);
     expect(collectTurnDiffFiles(turn([first], "cancelled"))).toEqual([]);
+    expect(
+      collectTurnDiffFiles({ ...turn([first]), stopReason: "max_tokens" }),
+    ).toEqual([]);
+    expect(
+      collectTurnDiffFiles({ ...turn([first]), stopReason: null }),
+    ).toEqual([]);
+  });
+
+  it("does not advertise unconfirmed replacements as edits", () => {
+    const edit = editTool("a", "item.ts", "", "");
+    edit.content = [];
+    edit.rawInput = { old_string: "old", new_string: "new" };
+    for (const tool of [
+      { ...edit, status: "pending" as const },
+      { ...edit, settledByTurnEnd: true },
+    ]) {
+      const response = turn([tool]);
+      expect(collectTurnDiffFiles(response)).toEqual([]);
+      expect(collectTurnArtifactPaths(response).edited).toEqual([]);
+    }
+  });
+
+  it("does not compare a replacement fragment with an unrelated full snapshot", () => {
+    const edit = editTool("a", "item.ts", "", "");
+    edit.content = [];
+    edit.rawInput = { oldString: "gone\n", newString: "" };
+    const full = editTool("b", "item.ts", "keep\n", "keep\nnew\n");
+    expect(collectTurnDiffFiles(turn([edit, full]))).toMatchObject([
+      { additions: 1, deletions: 1 },
+    ]);
   });
 
   it("includes completed raw string replacements and preserves an empty replacement", () => {

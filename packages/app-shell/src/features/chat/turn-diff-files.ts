@@ -24,6 +24,7 @@ export function collectTurnDiffFiles(
   >();
 
   const priorCounts = new Map<string, ReturnType<typeof countTextChanges>>();
+  const fragments = new Set<string>();
   function record(
     rawPath: string,
     oldText: string,
@@ -35,7 +36,14 @@ export function collectTurnDiffFiles(
     const previous = files.get(path);
     // Separate raw replacements can target unrelated regions. Only chain
     // snippets when the previous result is actually the next input.
-    if (fragment && previous && previous.newText !== oldText) {
+    const previousFragment = fragments.has(path);
+    if (fragment) fragments.add(path);
+    else fragments.delete(path);
+    if (
+      (fragment || previousFragment) &&
+      previous &&
+      previous.newText !== oldText
+    ) {
       const prior = priorCounts.get(path);
       const delta = countTextChanges(previous.oldText, previous.newText);
       priorCounts.set(path, {
@@ -58,7 +66,11 @@ export function collectTurnDiffFiles(
     // turn in that case: raw input alone may describe an unexecuted edit.
     if (
       item.status !== "completed" &&
-      !(item.status === undefined && turn.status === "completed")
+      !(
+        item.status === undefined &&
+        turn.status === "completed" &&
+        turn.stopReason === "end_turn"
+      )
     )
       continue;
     let receivedProtocolDiff = false;
@@ -138,6 +150,8 @@ export function rawEditDiff(tool: ChatToolCall) {
     const oldText = tool.rawInput[before];
     const replacement = tool.rawInput[after];
     if (
+      tool.status === "completed" &&
+      !tool.settledByTurnEnd &&
       typeof oldText === "string" &&
       typeof replacement === "string" &&
       tool.rawInput.replace_all !== true &&
