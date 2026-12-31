@@ -36,6 +36,7 @@ import type {
 } from "../files/workspace-files-view";
 import { SurfaceHost } from "../surface/surface-host";
 import { usePlatform } from "../../platform";
+import { useWorkspaceCwd } from "../../state/hooks/use-workspace-cwd";
 import { useSurfaceStore } from "../../state/stores/surface-store";
 import {
   animatePanelWidth,
@@ -69,7 +70,6 @@ export type WorkspaceReviewContext =
 
 interface WorkspaceReviewLayoutProps {
   context: WorkspaceReviewContext;
-  workspaceCwd?: string;
   children: ReactNode;
   /** Fires when the side/expanded review panel opens or closes (not on expand-only). */
   onOpenChange?: (open: boolean) => void;
@@ -82,13 +82,15 @@ type ReviewPanel = "changes" | "files" | "surface";
 /** Hosts every workspace review surface while preserving Ora's established panel interaction. */
 export function WorkspaceReviewLayout({
   context,
-  workspaceCwd,
   children,
   onOpenChange,
   preserveWorkspaceOnReviewOpen = false,
 }: WorkspaceReviewLayoutProps) {
   const { t } = useTranslation();
   const { surfaces } = usePlatform();
+  const { data: workspaceCwd } = useWorkspaceCwd(
+    context.kind === "none" ? undefined : context.workspaceId,
+  );
   const sidePanelInstance = useSurfaceStore((s) => s.sidePanelInstance);
   // A surface already occupying the slot (e.g. the view remounted) opens at once.
   const [open, setOpen] = useState(sidePanelInstance !== null);
