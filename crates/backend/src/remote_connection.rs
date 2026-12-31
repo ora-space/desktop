@@ -40,7 +40,7 @@ use uuid::Uuid;
 pub use credential::{CredentialStore, CredentialStoreError};
 use input::{checked_name, checked_program, invalid, stored_login};
 use person::Person;
-use records::{StoredConnection, profile};
+use records::{CredentialChanges, StoredConnection, profile};
 
 use crate::app_event::AppEventPublisher;
 use crate::clock::SystemClock;
@@ -75,6 +75,7 @@ struct Inner {
     clock: SystemClock,
     events: AppEventPublisher,
     active: Mutex<HashMap<RemoteConnectionId, Active>>,
+    credential_changes: CredentialChanges,
 }
 
 /// A connection somebody has used since Ora started.
@@ -134,6 +135,7 @@ impl RemoteConnections {
             clock: SystemClock,
             events,
             active: Mutex::default(),
+            credential_changes: CredentialChanges::default(),
         }))
     }
 
@@ -513,6 +515,7 @@ impl Inner {
             self.repository.clone(),
             Arc::clone(&self.store),
             self.clock,
+            &self.credential_changes,
         )
     }
 
@@ -530,17 +533,11 @@ impl Inner {
     /// Removes an entry that is out of use. It stays listed when the store refuses, and the next
     /// start tries again.
     fn remove_unused_credential(&self, id: &RemoteConnectionId) -> bool {
-        match self.store.delete(id.as_ref()) {
-            Ok(()) => {
-                if let Err(error) = self.repository.credential_removed(id) {
-                    ora_warn!(connection_id = %id, error = %error, "removal of an SSH credential was not recorded");
-                }
-                true
-            }
-            Err(error) => {
+        self.records(id)
+            .remove_unused_credential()
+            .inspect_err(|error| {
                 ora_warn!(connection_id = %id, error = %error, "unused SSH credential was not removed");
-                false
-            }
-        }
+            })
+            .is_ok()
     }
 }
