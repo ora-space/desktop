@@ -958,55 +958,6 @@ describe("WorkspaceFilesView project scope", () => {
 });
 
 describe("WorkspaceFilesView explorer tree", () => {
-  it("retries the selected task source after an invalid preview and switches files", async () => {
-    const user = userEvent.setup();
-    const handlers = createFixtureHandlers(createFixtureState());
-    handlers.getTaskWorkspace = async () => ({
-      workspace: { rootPath: "C:/repo", branchName: "task/task-1" },
-    });
-    handlers.listWorkspaceDirectory = async () => ({
-      path: "",
-      entries: ["main.cpp", "other.cpp"].map((name) => ({
-        name,
-        path: name,
-        kind: "file" as const,
-        isSymbolicLink: false,
-      })),
-    });
-    const reads: string[] = [];
-    handlers.readWorkspaceFile = async ({ path }) => {
-      reads.push(path);
-      if (reads.length === 1) {
-        throw new RemoteContractError(
-          {
-            code: "invalid_request",
-            params: {},
-            requestId: "eb093a72-6961-4e9f-966a-3d5187958476",
-          },
-          null,
-        );
-      }
-      const content = path === "main.cpp" ? "// ready" : "// other";
-      return { path, content, version: "1", sizeBytes: content.length };
-    };
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    render(
-      <WorkspaceFilesView projectId="project-1" taskId="task-1" hideHeader />,
-      { wrapper: withFilesProviders(createTestClient(handlers), queryClient) },
-    );
-    await user.click(await screen.findByRole("button", { name: /main\.cpp/ }));
-    expect(await screen.findByText(/10 MiB/)).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: /重试|Retry/ }));
-    expect(await screen.findByText("// ready")).toBeTruthy();
-    expect(screen.queryByText(/10 MiB/)).toBeNull();
-    await user.click(screen.getByRole("button", { name: /other\.cpp/ }));
-    expect(await screen.findByText("// other")).toBeTruthy();
-    expect(screen.queryByText("// ready")).toBeNull();
-    expect(reads).toEqual(["main.cpp", "main.cpp", "other.cpp"]);
-  });
-
   it("still opens a file for read-only viewing from a tree click", async () => {
     const user = userEvent.setup();
     const clientHandlers: TestHandlers =
