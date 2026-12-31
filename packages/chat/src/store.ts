@@ -828,6 +828,16 @@ export function createChatStore(
       }));
       closeOptionsStream(oraSessionId);
       followIfAsked(oraSessionId);
+      // A turn of the user's that ended while this read was starting could not hand over to the
+      // queue. It does now, unless what was read since did not end the way a turn has to.
+      followUps.caughtUp(
+        oraSessionId,
+        mode === "append" &&
+          completed &&
+          !controller.signal.aborted &&
+          store.getState().conversations[oraSessionId]?.turns.at(-1)
+            ?.stopReason === "end_turn",
+      );
     }
   };
 
