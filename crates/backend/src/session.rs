@@ -212,6 +212,15 @@ impl Sessions {
         let Some(session) = session else {
             return Ok(SkillsFrom::ThisComputer);
         };
+        // A chat without a project is no workspace of a project, and runs on this computer.
+        let is_chat = self
+            .managed_repo()
+            .find_managed(session.workspace_id.as_ref())
+            .map_err(crate::managed_chat::db)?
+            .is_some();
+        if is_chat {
+            return Ok(SkillsFrom::ThisComputer);
+        }
         Ok(
             match workspace_execution(&self.pool, &session.workspace_id)? {
                 WorkspaceExecution::Local(_) => SkillsFrom::ThisComputer,

@@ -268,6 +268,38 @@ fn picked_skills_come_from_the_tool_only_in_a_project_on_a_server() {
     );
 }
 
+/// A chat without a project has no project that could be on a server.
+#[test]
+fn picked_skills_of_a_chat_without_a_project_come_from_this_computer() {
+    let fixture = Fixture::stopped();
+    let sessions = &fixture.sessions;
+    let (path, identity) =
+        crate::managed_chat::allocate(&sessions.managed.root).expect("a directory for the chat");
+    let workspace = uuid::Uuid::new_v4().to_string();
+    sessions
+        .managed_repo()
+        .create_managed("intent", &workspace, &path, &identity)
+        .expect("the chat");
+    sessions
+        .repository
+        .create_session(Session::new(
+            SessionId::new("chat"),
+            WorkspaceId::new(workspace),
+            AgentRef::parse("ora-space.fixture").expect("agent identity"),
+            "provider-session",
+            ora_domain::SessionStatus::Stopped,
+            ora_domain::SessionMcpSelection::Automatic,
+            AuditFields::new(1, 1, /*is_deleted*/ false),
+        ))
+        .expect("session row");
+
+    let found = sessions
+        .skills_from(&SessionId::new("chat"))
+        .expect("where skills come from");
+
+    assert_eq!(found, SkillsFrom::ThisComputer);
+}
+
 /// A session of a workspace that is no longer in use takes no message: it is not found. Picking a
 /// Skill asks for the workspace as well, and must not be what makes the difference.
 #[test]
