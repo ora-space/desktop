@@ -1035,6 +1035,11 @@ function RunActInspectorPanel({
                 className="mb-3 max-h-80 rounded-lg border border-border/60 bg-muted/20 p-3 font-mono text-xs leading-5"
               />
             )}
+            {state.fileChangesStatus === "unavailable" && (
+              <p className="text-[11px] leading-5 text-muted-foreground">
+                {t("workflowRun.field.fileChangesUnavailable")}
+              </p>
+            )}
             {fileChanges.length > 0 && (
               <RunActFileChanges files={fileChanges} />
             )}
@@ -1045,7 +1050,8 @@ function RunActInspectorPanel({
                 embedded
               />
             )}
-            {fileChanges.length === 0 &&
+            {state.fileChangesStatus !== "unavailable" &&
+              fileChanges.length === 0 &&
               artifacts.length === 0 &&
               completedAgentOutput === undefined && (
                 <p className="text-[11px] leading-5 text-muted-foreground">

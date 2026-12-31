@@ -275,6 +275,14 @@ describe("RunActInspector agent config", () => {
     await user.click(screen.getByRole("button", { name: /close/i }));
   });
 
+  it("distinguishes unavailable file observations from empty outcomes", async () => {
+    await appI18n.changeLanguage("en-US");
+    renderInspector({ status: "succeeded", fileChangesStatus: "unavailable" });
+    expect(
+      screen.getByText(/File changes for this step could not be determined/),
+    ).toBeInTheDocument();
+  });
+
   it("shows completed Agent output alongside file changes instead of the empty outcome placeholder", async () => {
     await appI18n.changeLanguage("zh-CN");
     renderInspector({
