@@ -271,11 +271,7 @@ export function MessageList({
             key={row.key}
             data-index={virtualItem.index}
             ref={virtualizer.measureElement}
-            className={
-              embedded
-                ? "absolute inset-x-5 top-0"
-                : "absolute left-0 top-0 w-full"
-            }
+            className="absolute left-0 top-0 w-full"
             style={{ transform: `translateY(${virtualItem.start}px)` }}
           >
             <MessageListRowView
@@ -381,20 +377,20 @@ export function MessageList({
             <div
               ref={contentRef}
               className={
-                embedded
-                  ? "mx-auto w-full max-w-[760px] px-5 pt-2 pb-1"
-                  : "mx-auto w-full max-w-[760px] px-3 pb-6 pt-5 sm:px-5 sm:pt-8"
-              }
-              style={
-                windowed
-                  ? {
-                      height: `calc(${virtualizer.getTotalSize()}px + var(--spacing) * ${embedded ? 1 : 6})`,
-                      position: "relative",
-                    }
-                  : undefined
+                embedded ? "px-5 pt-2 pb-1" : "px-3 pb-6 pt-5 sm:px-5 sm:pt-8"
               }
             >
-              {renderedRows}
+              {/* Windowed rows are positioned absolutely, so padding on their own container would
+                  not hold them off the edges. The width matches the composer below. */}
+              <div
+                data-slot="message-rows"
+                className="relative mx-auto w-full max-w-[760px]"
+                style={
+                  windowed ? { height: virtualizer.getTotalSize() } : undefined
+                }
+              >
+                {renderedRows}
+              </div>
             </div>
           </TextEditContextMenu>
           {/* The thread dissolves at its lower edge instead of ending in a glyph sliced in half by
