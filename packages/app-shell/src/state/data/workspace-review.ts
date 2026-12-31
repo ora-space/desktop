@@ -16,6 +16,33 @@ type ReviewRefresh = {
 // cancellable query request. Separate clients must never share waiters.
 const refreshes = new WeakMap<QueryClient, Map<string, ReviewRefresh>>();
 
+/** Sample open reviews without cancelling slow Git reads or racing a write refresh. */
+export async function pollWorkspaceReview(
+  queryClient: QueryClient,
+  workspaceId: string,
+) {
+  const diff = {
+    queryKey: diffKeys.workspaceDiffs(workspaceId),
+    type: "active" as const,
+  };
+  if (
+    refreshes.get(queryClient)?.has(workspaceId) ||
+    !queryClient.getQueryCache().findAll(diff).length
+  )
+    return;
+  const options = { cancelRefetch: false };
+  await Promise.all([
+    queryClient.refetchQueries(diff, options),
+    queryClient.refetchQueries(
+      {
+        queryKey: workspaceStatusKeys.workspaceStatus(workspaceId),
+        type: "active",
+      },
+      options,
+    ),
+  ]);
+}
+
 /**
  * Replaces pre-refresh requests (including uncached initial loads) and refreshes
  * all review scopes and status. Overlapping callers wait for the latest round;

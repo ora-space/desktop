@@ -1094,6 +1094,9 @@ function projectPersistedNodeState(
       : {}),
     ...(completion !== undefined ? { completion } : {}),
     ...(checklist !== undefined ? { checklist } : {}),
+    ...(payload?.file_changes_status
+      ? { fileChangesStatus: payload.file_changes_status }
+      : {}),
     ...(payload?.file_changes != null && payload.file_changes.length > 0
       ? { fileChanges: payload.file_changes }
       : {}),
@@ -1162,6 +1165,7 @@ function parseNodePayload(payload: string): {
   taskVerdict?: unknown;
   blockedOutcome?: unknown;
   file_changes?: WorkflowNodeFileChange[];
+  file_changes_status?: GraphWorkflowNodeState["fileChangesStatus"];
   error_detail?: unknown;
   snapshot_id?: string;
   injected_failure_context?: string;
@@ -1185,6 +1189,7 @@ function parseNodePayload(payload: string): {
       stop_reason?: unknown;
       taskVerdict?: unknown;
       blockedOutcome?: unknown;
+      file_changes_status?: unknown;
       file_changes?: Array<{
         path?: unknown;
         additions?: unknown;
@@ -1214,9 +1219,14 @@ function parseNodePayload(payload: string): {
       ...(typeof value.stop_reason === "string"
         ? { stop_reason: value.stop_reason }
         : {}),
+      ...(value.file_changes_status === "unavailable" ||
+      value.file_changes_status === "recorded"
+        ? { file_changes_status: value.file_changes_status }
+        : {}),
       ...(Array.isArray(value.file_changes)
         ? {
             file_changes: value.file_changes.flatMap((change) =>
+              change != null &&
               typeof change.path === "string" &&
               typeof change.additions === "number" &&
               typeof change.deletions === "number"

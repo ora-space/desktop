@@ -14,6 +14,38 @@ const PATCH = [
 ].join("\n");
 
 describe("task diff view mapping", () => {
+  it("keeps empty and binary paths intact without overriding a rename", () => {
+    const files = parseTaskDiffPatch(
+      [
+        "diff --git a/empty file.txt b/empty file.txt",
+        "new file mode 100644",
+        "index 0000000..e69de29",
+        "diff --git a/test b/bin.dat b/test b/bin.dat",
+        "deleted file mode 100644",
+        "index eaf36c1..0000000",
+        "Binary files a/test b/bin.dat and /dev/null differ",
+        "diff --git a/old name b/new name",
+        "similarity index 100%",
+        "rename from old name",
+        "rename to new name",
+      ].join("\n"),
+    );
+    expect(files).toMatchObject([
+      { type: "add", newPath: "empty file.txt" },
+      { type: "delete", oldPath: "test b/bin.dat", isBinary: true },
+      { type: "rename", oldPath: "old name", newPath: "new name" },
+    ]);
+  });
+  it("removes Git's path delimiter without trimming filenames or patch lines", () => {
+    const name = "src/新增 file.ts ";
+    const [file] = parseTaskDiffPatch(
+      PATCH.replaceAll("src/main.ts", name)
+        .replaceAll(name + "\n", name + "\t\n")
+        .replace("+const value = 2;", "+++ b/real content\t"),
+    );
+    expect([file?.oldPath, file?.newPath]).toEqual([name, name]);
+    expect(file?.hunks[0]?.changes.at(-1)?.content).toBe("++ b/real content\t");
+  });
   it("maps an empty backend patch to an empty file list", () => {
     expect(parseTaskDiffPatch(" \r\n")).toEqual([]);
   });

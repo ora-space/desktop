@@ -21,6 +21,7 @@ import {
   IconGitBranch,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
+import type { WorkspaceDiffScope } from "@ora/contracts";
 import {
   TaskDiffView,
   type TaskDiffFileRequest,
@@ -107,6 +108,7 @@ export function WorkspaceReviewLayout({
   // A surface already occupying the slot (e.g. the view remounted) opens at once.
   const [open, setOpen] = useState(sidePanelInstance !== null);
   const [expanded, setExpanded] = useState(false);
+  const [diffScope, setDiffScope] = useState<WorkspaceDiffScope>();
   const [closing, setClosing] = useState(false);
   const [viewType, setViewType] = useState<TaskDiffViewType>("unified");
   const [fileTreeOpen, setFileTreeOpen] = useState(true);
@@ -168,6 +170,16 @@ export function WorkspaceReviewLayout({
     setReviewFilePath(path);
   }, []);
 
+  // Expanding and restoring the panel remounts TaskDiffView. Keep the
+  // location, but only a fresh chat click may fall back to Files again.
+  const rememberLocatedRequest = useCallback((requestId: number) => {
+    setFileRequest((current) =>
+      current?.requestId === requestId
+        ? { ...current, restore: true }
+        : current,
+    );
+  }, []);
+
   const contextKind = context.kind;
   const applyStoredPreviewForPanel = useCallback(
     (panelToOpen: ReviewPanel) => {
@@ -183,6 +195,7 @@ export function WorkspaceReviewLayout({
       if (panelToOpen === "changes") {
         fileRequestSequence.current += 1;
         setFileRequest({
+          restore: true,
           path: savedFile.path,
           requestId: fileRequestSequence.current,
           line: savedFile.line,
@@ -372,6 +385,7 @@ export function WorkspaceReviewLayout({
   }
   if (contextKey !== previousContextKey) {
     setPreviousContextKey(contextKey);
+    setDiffScope(undefined);
     // Chat links and Files previews are checkout-scoped; clear them when the
     // selected project or task changes so paths from the previous root vanish.
     setFileRequest(undefined);
@@ -462,6 +476,7 @@ export function WorkspaceReviewLayout({
       fileRequestSequence.current += 1;
       setFileRequest({
         path,
+        workspaceRelative: true,
         requestId: fileRequestSequence.current,
         line: location?.line,
         endLine: location?.endLine,
@@ -654,6 +669,8 @@ export function WorkspaceReviewLayout({
     ) : context.kind === "none" ? null : panel === "changes" ? (
       <TaskDiffView
         key={`${context.kind}:${context.workspaceId}`}
+        initialScope={diffScope}
+        onScopeChange={setDiffScope}
         workspaceId={context.workspaceId}
         hasBaseline={context.kind === "task"}
         viewType={viewType}
@@ -662,6 +679,7 @@ export function WorkspaceReviewLayout({
         toolbar={controls}
         onFileTreeOpenChange={setFileTreeOpen}
         onFileNotFound={openWorkspaceFile}
+        onFileLocated={rememberLocatedRequest}
         onPreviewPathChange={rememberReviewFile}
       />
     ) : (

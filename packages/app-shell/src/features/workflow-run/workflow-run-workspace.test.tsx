@@ -2916,6 +2916,9 @@ describe("WorkflowRunWorkspace", () => {
     await user.click(
       within(resume).getByRole("button", { name: /取消|Cancel/ }),
     );
+    // The closed dialog stays mounted during its exit transition. Resolve
+    // the pending operation only once the prompt has actually gone away.
+    await waitFor(() => expect(resume).not.toBeInTheDocument());
     await act(async () => {
       finishResume();
     });

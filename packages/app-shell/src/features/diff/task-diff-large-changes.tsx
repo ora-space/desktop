@@ -5,17 +5,14 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Button } from "@ora/ui";
 import { useTranslation } from "react-i18next";
 import { localizeContractError } from "../../i18n/contract-error";
-import { pathsMatchForWorkspace } from "../../lib/workspace-path";
+import { requestedDiffFile } from "./task-diff-file-tree-utils";
 import { diffKeys } from "../../state/data/diff";
 import {
   isWorkspaceDiffComparisonChanged,
   isWorkspaceDiffTooLarge,
   useWorkspaceDiff,
 } from "../../state/hooks/use-workspace-diff";
-import {
-  fileNavigationLocation,
-  type FileNavigationLocation,
-} from "./task-changes-navigation-context";
+import type { FileNavigationLocation } from "./task-changes-navigation-context";
 import { parseTaskDiffPatch } from "./task-diff-data";
 import { TaskDiffFocusBody } from "./task-diff-focus-view";
 import { DiffLoadingState, DiffMessage } from "./task-diff-states";
@@ -39,6 +36,10 @@ interface TaskDiffLargeChangesProps {
   scope: WorkspaceDiffScope;
   viewType: TaskDiffViewType;
   fileRequest?: TaskDiffFileRequest;
+  onResolveRequest: (
+    request: TaskDiffFileRequest,
+    result: "found" | "missing",
+  ) => boolean;
   onOpenFile?: (path: string, location?: FileNavigationLocation) => void;
   onPreviewPathChange?: (path: string) => void;
 }
@@ -49,6 +50,7 @@ export function TaskDiffLargeChanges({
   scope,
   viewType,
   fileRequest,
+  onResolveRequest,
   onOpenFile,
   onPreviewPathChange,
 }: TaskDiffLargeChangesProps) {
@@ -65,15 +67,13 @@ export function TaskDiffLargeChanges({
   }>();
   const scrollRef = useRef<HTMLDivElement>(null);
   const missingRequest = useRef<number | undefined>(undefined);
-  const requestedFile =
-    fileRequest === undefined
-      ? undefined
-      : files?.find(
-          (file) =>
-            pathsMatchForWorkspace(fileRequest.path, file.path) ||
-            (file.oldPath !== null &&
-              pathsMatchForWorkspace(fileRequest.path, file.oldPath)),
-        );
+  const requestedFile = useMemo(
+    () =>
+      fileRequest && files
+        ? requestedDiffFile(files, fileRequest.path, (file) => file.path)
+        : undefined,
+    [fileRequest, files],
+  );
   const selectRequested = fileRequest?.requestId !== selection?.requestId;
   const activeFile =
     (selectRequested ? requestedFile : undefined) ??
@@ -137,23 +137,19 @@ export function TaskDiffLargeChanges({
   }, [activePath, onPreviewPathChange]);
 
   useEffect(() => {
-    if (
-      fileRequest === undefined ||
-      !selectRequested ||
-      files === undefined ||
-      overview.isFetching ||
-      overview.isError ||
-      requestedFile !== undefined ||
-      missingRequest.current === fileRequest.requestId
-    ) {
-      return;
-    }
-    missingRequest.current = fileRequest.requestId;
-    onOpenFile?.(fileRequest.path, fileNavigationLocation(fileRequest));
+    if (!fileRequest || !selectRequested || files === undefined) return;
+    if (requestedFile !== undefined) onResolveRequest(fileRequest, "found");
+    else if (
+      !overview.isFetching &&
+      !overview.isError &&
+      missingRequest.current !== fileRequest.requestId &&
+      onResolveRequest(fileRequest, "missing")
+    )
+      missingRequest.current = fileRequest.requestId;
   }, [
     fileRequest,
     files,
-    onOpenFile,
+    onResolveRequest,
     overview.isError,
     overview.isFetching,
     requestedFile,
@@ -232,7 +228,7 @@ export function TaskDiffLargeChanges({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="border-b px-3 py-2 text-xs text-muted-foreground">
-        {t("diff.largeChanges")}
+        {t("diff.largeChanges", { count: files.length })}
       </div>
       {overviewRefreshError}
       <div className="flex min-h-0 flex-1">

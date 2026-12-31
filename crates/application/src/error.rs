@@ -141,6 +141,8 @@ pub enum ApplicationError {
     },
     #[error("workspace diff commit message must not be blank")]
     WorkspaceDiffCommitMessageBlank,
+    #[error("unstaging would reset other staged paths")]
+    WorkspaceUnstageConflict,
     #[error("worktree not found for workspace: {workspace_id}")]
     WorktreeNotFound { workspace_id: String },
     #[error("worktree repository operation failed")]
@@ -610,6 +612,7 @@ impl PartialEq for ApplicationError {
             | (TaskWorktreeProvisioner { .. }, TaskWorktreeProvisioner { .. })
             | (ScheduledRunNotAdmissible, ScheduledRunNotAdmissible)
             | (WorkspaceDiffCommitMessageBlank, WorkspaceDiffCommitMessageBlank)
+            | (WorkspaceUnstageConflict, WorkspaceUnstageConflict)
             | (WorktreeRepository { .. }, WorktreeRepository { .. })
             | (SessionRepository { .. }, SessionRepository { .. })
             | (UserConfigRepository { .. }, UserConfigRepository { .. })

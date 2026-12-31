@@ -75,7 +75,10 @@ export function RunActFileChanges({ files }: RunActFileChangesProps) {
           {files.map((file) => {
             // The ACP diff path is absolute under the managed worktree; the task diff
             // matches on worktree-relative paths, so normalize before displaying and opening.
-            const path = displayPath(file.path);
+            const path = displayPath(
+              file.path,
+              changesNavigation?.workspaceCwd,
+            );
             return (
               <button
                 key={file.path}

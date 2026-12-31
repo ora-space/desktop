@@ -159,6 +159,11 @@ impl From<ApplicationError> for BackendError {
                 PublicError::WorktreeNotFound(EmptyErrorParams {}),
                 "worktree not found",
             ),
+            ApplicationError::WorkspaceUnstageConflict => (
+                ErrorClassification::InvalidRequest,
+                PublicError::WorkspaceUnstageConflict(EmptyErrorParams {}),
+                "unstaging would reset other staged paths",
+            ),
             ApplicationError::WorkspaceDiffCommitMessageBlank => (
                 ErrorClassification::InvalidRequest,
                 PublicError::WorkspaceDiffCommitMessageBlank(EmptyErrorParams {}),

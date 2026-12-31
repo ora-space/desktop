@@ -56,7 +56,10 @@ import { useUiStore } from "../../state/stores/ui-store";
 import { useRollbackRecoveryStore } from "../../state/stores/rollback-recovery-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
-import { refreshWorkspaceReview } from "../../state/data/workspace-review";
+import {
+  pollWorkspaceReview,
+  refreshWorkspaceReview,
+} from "../../state/data/workspace-review";
 import { useTasks } from "../../state/hooks/use-tasks";
 import { useWorkspaces } from "../../state/hooks/use-workspaces";
 import { useSkills } from "../../state/hooks/use-skills";
@@ -158,6 +161,16 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     [runSessionIdsKey, workspaceId],
   );
   useWorkspaceDiffLiveSync(chatStore, diffSyncSessions);
+  // Unopened node conversations have no tool events and may keep the same
+  // progress signature throughout a long edit. Sample only visible reviews.
+  const running = fullRun?.status === "running";
+  useEffect(() => {
+    if (!running || workspaceId === null) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void pollWorkspaceReview(queryClient, workspaceId);
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [queryClient, running, workspaceId]);
   // Background nodes (unopened agent conversations or Script nodes) do not stream through
   // `chatStore`, so invalidate workspace review caches whenever persisted node progress or
   // recorded file changes advance on subsequent polls.
