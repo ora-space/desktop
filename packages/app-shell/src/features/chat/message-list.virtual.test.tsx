@@ -124,13 +124,15 @@ describe("MessageList virtualization", () => {
       list.querySelector<HTMLButtonElement>(
         `[data-conversation-anchor-id="${id}"]`,
       );
-    expect(list.querySelectorAll("button").length).toBeLessThan(50);
+    expect(list.querySelectorAll("button").length).toBeLessThanOrEqual(36);
     expect(tick("turn-499:response")).toHaveAttribute(
       "aria-current",
       "location",
     );
     expect(tick("turn-0:response")).toBeNull();
+    act(() => tick("turn-499:response")!.focus());
     fireEvent.scroll(list, { target: { scrollTop: 0 } });
+    expect(tick("turn-0:response")).toHaveFocus();
     expect(tick("turn-0:user")).toBeNull();
     await user.click(tick("turn-0:response")!);
     expect(onNavigate).toHaveBeenCalledWith("turn-0:response");

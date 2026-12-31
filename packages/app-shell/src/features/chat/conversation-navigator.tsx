@@ -93,10 +93,36 @@ export function ConversationNavigator({
   // max-h-48 fits twelve h-4 ticks. Keep another viewport on each side.
   const windowed = placement === "container" && anchors.length > 36;
   const [firstVisible, setFirstVisible] = useState(activeIndex);
+  const focusedTick = useRef<Element | null>(null);
+  const moveWindow = useCallback((index: number) => {
+    const focus = document.activeElement;
+    focusedTick.current = anchorTrackRef.current?.contains(focus)
+      ? focus
+      : null;
+    setFirstVisible(index);
+  }, []);
   const start = windowed
     ? Math.min(Math.max(0, firstVisible - 12), anchors.length - 36)
     : 0;
   const end = windowed ? start + 36 : anchors.length;
+  useLayoutEffect(() => {
+    const previous = focusedTick.current;
+    focusedTick.current = null;
+    // Only restore focus if this window change removed the focused button.
+    if (
+      !previous ||
+      previous.isConnected ||
+      document.activeElement !== document.body
+    )
+      return;
+    const ticks = anchorTrackRef.current?.querySelectorAll<HTMLButtonElement>(
+      "[data-conversation-tick]",
+    );
+    ticks?.[Math.min(firstVisible - start, end - start - 1)]?.focus({
+      preventScroll: true,
+    });
+  }, [firstVisible, start, end]);
+
   const visible = useMemo(
     () =>
       anchors
@@ -180,7 +206,7 @@ export function ConversationNavigator({
         0,
         (matchedActiveIndex + 1) * height - list.clientHeight,
       );
-      if (!activeButton) setFirstVisible(matchedActiveIndex);
+      if (!activeButton) moveWindow(matchedActiveIndex);
     }
     const previousCount = previousAnchorCountRef.current;
     const addedCount =
@@ -251,6 +277,7 @@ export function ConversationNavigator({
     lastGeneratedAnchorId,
     windowed,
     matchedActiveIndex,
+    moveWindow,
   ]);
 
   const showRail = anchors.length >= minAnchors;
@@ -402,7 +429,7 @@ export function ConversationNavigator({
             onScroll={(event) => {
               const track = anchorTrackRef.current;
               if (windowed && track?.scrollHeight) {
-                setFirstVisible(
+                moveWindow(
                   Math.floor(
                     (event.currentTarget.scrollTop * anchors.length) /
                       track.scrollHeight,
