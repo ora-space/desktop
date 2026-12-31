@@ -15,6 +15,15 @@ vi.mock("../diff/task-diff-view", () => ({
   ),
 }));
 
+vi.mock("../../state/hooks/use-workspace-cwd", () => ({
+  useWorkspaceRoot: () => ({
+    root: "/repo",
+    isUnresolved: false,
+    isPending: false,
+    onServer: false,
+  }),
+}));
+
 vi.mock("../files/workspace-review-files-panel", () => ({
   WorkspaceReviewFilesPanel: ({ toolbar }: { toolbar?: ReactNode }) => (
     <section aria-label="Files panel">{toolbar}</section>

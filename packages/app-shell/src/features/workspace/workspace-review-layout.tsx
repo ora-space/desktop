@@ -36,6 +36,7 @@ import type {
 } from "../files/workspace-files-view";
 import { SurfaceHost } from "../surface/surface-host";
 import { usePlatform } from "../../platform";
+import { useWorkspaceRoot } from "../../state/hooks/use-workspace-cwd";
 import { useSurfaceStore } from "../../state/stores/surface-store";
 import {
   animatePanelWidth,
@@ -64,12 +65,16 @@ const REVIEW_PANEL_COLLAPSE_THRESHOLD = MIN_REVIEW_WIDTH / 2;
 // resolved a workspace yet pass `{ kind: "none" }`.
 export type WorkspaceReviewContext =
   | { kind: "none" }
-  | { kind: "project"; projectId: string; workspaceId: string }
+  | {
+      kind: "project";
+      projectId: string;
+      workspaceId: string;
+      filesScope?: "pending" | "ready" | "unavailable";
+    }
   | { kind: "task"; taskId: string; projectId: string; workspaceId: string };
 
 interface WorkspaceReviewLayoutProps {
   context: WorkspaceReviewContext;
-  workspaceCwd?: string;
   children: ReactNode;
   /** The files are on a server, where changes cannot be shown. */
   onServer?: boolean;
@@ -84,7 +89,6 @@ type ReviewPanel = "changes" | "files" | "surface";
 /** Hosts every workspace review surface while preserving Ora's established panel interaction. */
 export function WorkspaceReviewLayout({
   context,
-  workspaceCwd,
   children,
   onServer = false,
   onOpenChange,
@@ -92,6 +96,13 @@ export function WorkspaceReviewLayout({
 }: WorkspaceReviewLayoutProps) {
   const { t } = useTranslation();
   const { surfaces } = usePlatform();
+  const filesScope =
+    context.kind === "project" ? context.filesScope : undefined;
+  const filesBlocked = filesScope === "unavailable" || filesScope === "pending";
+  // The directory of the project, which for one on a server is the directory there.
+  const { root: workspaceCwd, isPending: cwdPending } = useWorkspaceRoot(
+    context.kind === "none" ? undefined : context.workspaceId,
+  );
   const sidePanelInstance = useSurfaceStore((s) => s.sidePanelInstance);
   // A surface already occupying the slot (e.g. the view remounted) opens at once.
   const [open, setOpen] = useState(sidePanelInstance !== null);
@@ -379,7 +390,7 @@ export function WorkspaceReviewLayout({
 
   const openWorkspaceFile = useCallback(
     (path: string, location?: FileNavigationLocation) => {
-      if (context.kind === "none") return;
+      if (context.kind === "none" || filesBlocked) return;
       workspaceFileRequestSequence.current += 1;
       setWorkspaceFileRequest({
         path,
@@ -397,12 +408,12 @@ export function WorkspaceReviewLayout({
       setReviewOpen(true);
       if (panelAnimationRef.current !== null) slidePanelOpen();
     },
-    [context.kind, releaseSurface, setReviewOpen, slidePanelOpen],
+    [context.kind, filesBlocked, releaseSurface, setReviewOpen, slidePanelOpen],
   );
 
   const openWorkspaceDirectory = useCallback(
     (path: string) => {
-      if (context.kind === "none") return;
+      if (context.kind === "none" || filesBlocked) return;
       workspaceDirectoryRequestSequence.current += 1;
       setWorkspaceDirectoryRequest({
         path,
@@ -416,12 +427,12 @@ export function WorkspaceReviewLayout({
       setReviewOpen(true);
       if (panelAnimationRef.current !== null) slidePanelOpen();
     },
-    [context.kind, releaseSurface, setReviewOpen, slidePanelOpen],
+    [context.kind, filesBlocked, releaseSurface, setReviewOpen, slidePanelOpen],
   );
 
   const openWorkspaceArtifact = useCallback(
     (path: string, line?: number, column?: number) => {
-      if (context.kind === "none") return;
+      if (context.kind === "none" || filesBlocked) return;
       workspaceArtifactRequestSequence.current += 1;
       setWorkspaceArtifactRequest({
         path,
@@ -437,7 +448,7 @@ export function WorkspaceReviewLayout({
       setReviewOpen(true);
       if (panelAnimationRef.current !== null) slidePanelOpen();
     },
-    [context.kind, releaseSurface, setReviewOpen, slidePanelOpen],
+    [context.kind, filesBlocked, releaseSurface, setReviewOpen, slidePanelOpen],
   );
 
   const openDiff = useCallback(
@@ -733,8 +744,11 @@ export function WorkspaceReviewLayout({
 
   return (
     <TaskChangesNavigationProvider
-      workspaceCwd={workspaceCwd}
+      workspaceCwd={filesBlocked ? undefined : workspaceCwd}
       onServer={onServer}
+      workspaceId={context.kind === "none" ? undefined : context.workspaceId}
+      workspaceCwdPending={context.kind !== "none" && cwdPending}
+      filesScope={filesScope}
       onOpenDiff={openDiff}
       onOpenWorkspaceFile={openWorkspaceFile}
       onOpenWorkspaceDirectory={openWorkspaceDirectory}

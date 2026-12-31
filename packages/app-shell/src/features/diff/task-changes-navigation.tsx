@@ -2,13 +2,18 @@ import { type ReactNode } from "react";
 import {
   TaskChangesNavigationContext,
   type FileNavigationLocation,
+  type TaskChangesNavigation,
 } from "./task-changes-navigation-context";
 
-interface TaskChangesNavigationProviderProps {
+interface TaskChangesNavigationProviderProps extends Pick<
+  TaskChangesNavigation,
+  | "workspaceCwd"
+  | "onServer"
+  | "workspaceId"
+  | "workspaceCwdPending"
+  | "filesScope"
+> {
   children: ReactNode;
-  workspaceCwd?: string;
-  /** The project is on a server, so a path outside it names nothing on this computer. */
-  onServer?: boolean;
   onOpenDiff: (path: string, location?: FileNavigationLocation) => void;
   onOpenWorkspaceFile: (
     path: string,
@@ -27,6 +32,9 @@ export function TaskChangesNavigationProvider({
   children,
   workspaceCwd,
   onServer = false,
+  workspaceId,
+  workspaceCwdPending,
+  filesScope,
   onOpenDiff,
   onOpenWorkspaceFile,
   onOpenWorkspaceDirectory,
@@ -37,6 +45,9 @@ export function TaskChangesNavigationProvider({
       value={{
         workspaceCwd,
         onServer,
+        workspaceId,
+        workspaceCwdPending,
+        filesScope,
         openDiff: onOpenDiff,
         openWorkspaceFile: onOpenWorkspaceFile,
         openWorkspaceDirectory: onOpenWorkspaceDirectory,

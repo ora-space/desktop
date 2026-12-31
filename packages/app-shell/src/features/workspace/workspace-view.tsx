@@ -1357,7 +1357,6 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         <WorkspaceReviewLayout
           context={reviewContext}
           onServer={remote !== null}
-          workspaceCwd={workspaceRoot}
         >
           <WorkspaceChatPane
             sessionId={selection.sessionId}

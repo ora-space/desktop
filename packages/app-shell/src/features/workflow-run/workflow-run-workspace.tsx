@@ -58,6 +58,7 @@ import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selecti
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
 import { refreshWorkspaceReview } from "../../state/data/workspace-review";
 import { useTasks } from "../../state/hooks/use-tasks";
+import { useWorkspaces } from "../../state/hooks/use-workspaces";
 import { useSkills } from "../../state/hooks/use-skills";
 import { useGraphWorkflowRunLive } from "../../state/data/mock-workflow-runs";
 import {
@@ -178,6 +179,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   }, [queryClient, runDiffSignature, runId, workspaceId]);
   const changedFileCount = useMemo(() => countRunChangedFiles(run), [run]);
   const tasksQuery = useTasks();
+  const workspaces = useWorkspaces();
   const skillsQuery = useSkills(false);
   const runTask = useMemo(
     () =>
@@ -594,8 +596,29 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         workspaceId,
       };
     }
-    return { kind: "project", projectId: runProjectId, workspaceId };
-  }, [projectId, runQuery.data?.projectId, runTask, workspaceId]);
+    // Without a task, Files reads the project's main checkout. Never route
+    // run-relative paths there until its identity matches the run workspace.
+    const main = workspaces.data?.find(
+      (item) => item.projectId === runProjectId && item.kind === "main",
+    );
+    return {
+      kind: "project",
+      projectId: runProjectId,
+      workspaceId,
+      filesScope: workspaces.isPending
+        ? "pending"
+        : main?.id === workspaceId
+          ? "ready"
+          : "unavailable",
+    };
+  }, [
+    projectId,
+    runQuery.data?.projectId,
+    runTask,
+    workspaceId,
+    workspaces.data,
+    workspaces.isPending,
+  ]);
 
   // If the run finishes while the stop dialog is open, dismiss it so Confirm
   // (which preventDefault + early-returns when !canStop) cannot leave a stuck modal.
@@ -1011,7 +1034,12 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       )}
 
       {(runQuery.isLoading && run === null) ||
-      (run !== null && workspaceId !== null && tasksQuery.isPending) ? (
+      // A nested chat may retry a failed task query on mount. Keep its editor
+      // mounted while retrying or the next remount starts the same retry again.
+      (run !== null &&
+        workspaceId !== null &&
+        tasksQuery.isPending &&
+        !tasksQuery.isFetched) ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
           <Spinner className="size-4" />
           {t("workflowRun.loading")}
