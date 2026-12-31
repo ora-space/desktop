@@ -42,11 +42,6 @@ interface PathCollectionLookup {
 }
 
 const pathCollectionCache = new WeakMap<string[], PathCollectionLookup>();
-const combinedBasenameCache = new WeakMap<
-  SessionArtifactIndex,
-  Map<string, string[]>
->();
-
 /** Last path segment after slash normalization, used for unique bare-filename hits. */
 function basename(path: string): string {
   return normalizeDiffPath(path).split("/").at(-1) ?? "";
@@ -62,12 +57,14 @@ function exactKey(path: string): string {
 }
 
 /** Builds exact and basename indexes once for each immutable artifact array. */
-function pathCollectionLookup(entries: string[]): PathCollectionLookup {
+export function* preparePathLookup(entries: string[]) {
   const cached = pathCollectionCache.get(entries);
   if (cached !== undefined) return cached;
   const exact = new Map<string, string>();
   const basenames = new Map<string, string[]>();
+  let count = 0;
   for (const entry of entries) {
+    if (++count % 256 === 0) yield;
     exact.set(exactKey(entry), entry);
     const name = basename(entry).toLowerCase();
     const hits = basenames.get(name) ?? [];
@@ -77,6 +74,28 @@ function pathCollectionLookup(entries: string[]): PathCollectionLookup {
   const lookup = { exact, basenames };
   pathCollectionCache.set(entries, lookup);
   return lookup;
+}
+
+/** Small or synchronous callers finish immediately. Bulk loads prefill this cache in slices. */
+function pathCollectionLookup(entries: string[]): PathCollectionLookup {
+  const cached = pathCollectionCache.get(entries);
+  if (cached) return cached;
+  const builder = preparePathLookup(entries);
+  for (;;) {
+    const result = builder.next();
+    if (result.done) return result.value;
+  }
+}
+
+/** Reuse the same normalized file names for Markdown and bare-name disambiguation. */
+export function hasFileBasename(
+  index: SessionArtifactIndex,
+  name: string,
+): boolean {
+  return (
+    pathCollectionLookup(index.edited).basenames.has(name) ||
+    pathCollectionLookup(index.referenced).basenames.has(name)
+  );
 }
 
 /** Match either spelling of the same checkout file before trying suffixes. */
@@ -148,18 +167,10 @@ function uniqueBasenameHit(
 ): string | null {
   const target = normalizeDiffPath(displayPath(candidate)).toLowerCase();
   if (target.includes("/") || target === "") return null;
-  let combined = combinedBasenameCache.get(index);
-  if (combined === undefined) {
-    combined = new Map<string, string[]>();
-    for (const entry of [...index.edited, ...index.referenced]) {
-      const name = basename(entry).toLowerCase();
-      const hits = combined.get(name) ?? [];
-      hits.push(entry);
-      combined.set(name, hits);
-    }
-    combinedBasenameCache.set(index, combined);
-  }
-  const hits = combined.get(target) ?? [];
+  const hits = [
+    ...(pathCollectionLookup(index.edited).basenames.get(target) ?? []),
+    ...(pathCollectionLookup(index.referenced).basenames.get(target) ?? []),
+  ];
   if (hits.length <= 1) return hits[0] ?? null;
 
   const relativeRoots = hits.filter((hit) => {
@@ -361,10 +372,7 @@ function classifyFileCandidate(
     // No tool evidence: require a concrete path, not a command, API symbol or version.
     const explicitRelative = /^\.[\\/]/.test(input.raw.trimStart());
     const qualified = normalized.includes("/") || explicitRelative;
-    if (
-      !qualified &&
-      combinedBasenameCache.get(input.index)?.has(normalized.toLowerCase())
-    )
+    if (!qualified && hasFileBasename(input.index, normalized.toLowerCase()))
       return { kind: "none" };
     if (
       (explicitRelative &&

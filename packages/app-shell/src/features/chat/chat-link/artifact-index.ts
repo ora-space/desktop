@@ -306,6 +306,17 @@ export function collectCumulativeArtifactIndices(
       continue;
     }
 
+    // A first turn without directory/unknown conflicts is already deduplicated.
+    // Reuse its immutable arrays, hydrating maps only if a later turn needs them.
+    if (!previousEntry && !entry.directories && !entry.unknown) {
+      entry.cumulative = { edited: entry.edited, referenced: entry.referenced };
+      entry.cumulativeParent = null;
+      indices.push(entry.cumulative);
+      previousEntry = entry;
+      mapsHydrated = false;
+      continue;
+    }
+
     if (!mapsHydrated) {
       edited.clear();
       referenced.clear();
@@ -354,14 +365,9 @@ export function collectCumulativeArtifactIndices(
       }
     }
 
-    const currentReferenced = new Map(referenced);
-    for (const key of edited.keys()) {
-      currentReferenced.delete(key);
-    }
-
     const cumulative: SessionArtifactIndex = {
       edited: [...edited.values()],
-      referenced: [...currentReferenced.values()],
+      referenced: [...referenced.values()],
       ...(directories.size === 0
         ? {}
         : { directories: [...directories.values()] }),

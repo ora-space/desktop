@@ -10,6 +10,7 @@ import {
   type TurnArtifactCacheEntry,
 } from "./artifact-index";
 
+import { preparePathLookup } from "./classify";
 import type { ToolOutputArtifacts } from "./tool-output-paths";
 
 // A frame budget cannot preempt one long parse. Measure common ACP text
@@ -90,18 +91,43 @@ export function useArtifactIndices(
   useEffect(() => {
     if (!batch || large) return;
     const { tools, token } = batch;
-    let cursor = 0;
+    const only =
+      turns.length === 1 && turns[0]?.status === "completed"
+        ? turns[0]
+        : undefined;
+    function* prepare() {
+      for (const tool of tools) {
+        toolArtifacts(tool);
+        yield;
+      }
+      if (!only || !batch?.large.length || singleTurnIndices.has(only)) return;
+      const indices = collectCumulativeArtifactIndices([only], cache);
+      yield;
+      const index = indices[0]!;
+      for (const paths of [
+        index.edited,
+        index.referenced,
+        index.directories,
+        index.unknown,
+      ]) {
+        if (paths && paths.length >= 1024) yield* preparePathLookup(paths);
+      }
+      singleTurnIndices.set(only, indices);
+    }
+    const work = prepare();
     function parseSlice() {
       const deadline = performance.now() + 4;
       do {
-        toolArtifacts(tools[cursor++]!);
-      } while (cursor < tools.length && performance.now() < deadline);
-      if (cursor < tools.length) frame = requestAnimationFrame(parseSlice);
-      else setFinished(token);
+        if (work.next().done) {
+          setFinished(token);
+          return;
+        }
+      } while (performance.now() < deadline);
+      frame = requestAnimationFrame(parseSlice);
     }
     let frame = requestAnimationFrame(parseSlice);
     return () => cancelAnimationFrame(frame);
-  }, [batch, large]);
+  }, [batch, large, turns, cache]);
 
   const ready = enabled && (!batch || batch.token === finished);
   return useMemo(() => {
