@@ -18,6 +18,7 @@ import { ContractsClientContext } from "../../contracts-client-context";
 import { PlatformProvider } from "../../platform";
 import * as fileSelections from "../../state/actions/add-composer-file-selection";
 import { workspaceKeys } from "../../state/data/workspace";
+import { fileQueryKey } from "../../state/data/files";
 import {
   createTestClient,
   type TestHandlers,
@@ -139,6 +140,7 @@ function renderRequestedFile(
   endLine?: number,
   cachedRoot?: string,
   content = 'fn main() {\n    println!("hi");\n}\n',
+  onCaughtError?: (error: unknown) => void,
 ) {
   const clientHandlers: TestHandlers =
     createFixtureHandlers(createFixtureState());
@@ -191,12 +193,102 @@ function renderRequestedFile(
         endLine,
       }}
     />,
-    { wrapper },
+    { wrapper, onCaughtError },
   );
-  return { ...view, readWorkspaceFile };
+  return { ...view, readWorkspaceFile, queryClient };
 }
 
 describe("WorkspaceFilesView file requests", () => {
+  it("isolates a renderer crash, keeps source navigation and recovers after a fresh read", async () => {
+    const parse = vi.mocked(ReactMarkdown);
+    const caught = vi.fn();
+    const path = "broken.md";
+    const failure = new Error("test Markdown render failure");
+    await parse.withImplementation(
+      () => {
+        throw failure;
+      },
+      async () => {
+        const { container, queryClient, rerender } = renderRequestedFile(
+          path,
+          undefined,
+          undefined,
+          undefined,
+          "# Broken\nbody",
+          caught,
+        );
+        expect(
+          await screen.findByText(/无法预览此文档|Could not preview/),
+        ).toBeInTheDocument();
+        expect(caught.mock.calls[0][0]).toBe(failure);
+        expect(
+          container.querySelector('[data-line-number="1"]'),
+        ).toHaveTextContent("# Broken");
+        expect(
+          screen.queryByRole("button", { name: /预览|^Preview$/ }),
+        ).toBeNull();
+        parse.mockClear();
+        fireEvent.change(
+          screen.getByRole("textbox", { name: /筛选文件|Filter files/i }),
+          { target: { value: "b" } },
+        );
+        expect(parse).not.toHaveBeenCalled();
+        rerender(
+          <WorkspaceFilesView
+            projectId="project-1"
+            taskId="task-1"
+            hideHeader
+            fileRequest={{ path, line: 2, requestId: 2 }}
+          />,
+        );
+        await waitFor(() =>
+          expect(
+            container.querySelector('[aria-current="location"]'),
+          ).toHaveTextContent("body"),
+        );
+        expect(parse).not.toHaveBeenCalled();
+        expect(container.querySelector(".shiki-token")).toBeNull();
+        act(() =>
+          queryClient.setQueryData(
+            fileQueryKey({ kind: "task", taskId: "task-1" }, path),
+            { path, content: "# Fixed", version: "2", sizeBytes: 7 },
+          ),
+        );
+        await screen.findByRole("button", { name: /预览|^Preview$/ });
+      },
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: /预览|^Preview$/ }));
+    expect(
+      await screen.findByRole("heading", { name: "Fixed" }),
+    ).toBeInTheDocument();
+  });
+
+  it("reparses changed content at the same path and keeps Markdown in fenced code literal", async () => {
+    const { queryClient, container } = renderRequestedFile(
+      "same.md",
+      undefined,
+      undefined,
+      undefined,
+      "# Before",
+    );
+    await screen.findByRole("heading", { name: "Before" });
+    const content = "# After\n\n~~~text\n" + "> ".repeat(150) + "literal\n~~~";
+    act(() =>
+      queryClient.setQueryData(
+        fileQueryKey({ kind: "task", taskId: "task-1" }, "same.md"),
+        { path: "same.md", content, version: "2", sizeBytes: content.length },
+      ),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "After" }),
+    ).toBeInTheDocument();
+    expect(container.querySelector(".markdown-code-block")).toHaveTextContent(
+      "literal",
+    );
+  });
+
   it("keeps YAML metadata literal and skips Markdown parsing while filtering files", async () => {
     const parse = vi.mocked(ReactMarkdown);
     parse.mockClear();
@@ -222,6 +314,51 @@ describe("WorkspaceFilesView file requests", () => {
       expect(filter).toHaveValue(value);
     }
     expect(parse).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, string, boolean?]>([
+    ["# Guide\n\nRegular text\nStatus: **ready**", "ready"],
+    ["Note: **important**", "important"],
+    ["title: Sample\n\nOrdinary **body**", "body"],
+    ["# Guide\nStatus: **ready**", "ready"],
+    ["name: **unclosed**", "unclosed", false],
+  ])(
+    "keeps Markdown between separators: %s",
+    async (body, bold, closed = true) => {
+      const { container } = renderRequestedFile(
+        "doc.md",
+        undefined,
+        undefined,
+        undefined,
+        "---\n" + body + (closed ? "\n---" : "") + "\n\n# End",
+      );
+      await screen.findByRole("heading", { name: "End" });
+      expect(container.querySelector("pre")).toBeNull();
+      expect(container.querySelector("strong")).toHaveTextContent(bold);
+      if (body.startsWith("# Guide"))
+        expect(
+          screen.getByRole("heading", { name: "Guide" }),
+        ).toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    "name: example\ndescription: |\n  First line\n  second line\ntags:\n  - one\n  - two",
+    "title: **literal**\ncustom-key: 42",
+    "name: <script>bad()</script>\nmetadata:\n  author: user",
+    "# field comment\nname: tool\n# optional field\ndescription: Example",
+    "version: 1.2.3",
+  ])("keeps structured front matter inert: %s", async (header) => {
+    const { container } = renderRequestedFile(
+      "SKILL.md",
+      undefined,
+      undefined,
+      undefined,
+      "\uFEFF---\n" + header + "\n---\n# Body",
+    );
+    await screen.findByRole("heading", { name: "Body" });
+    expect(container.querySelector("pre")?.textContent).toContain(header);
+    expect(container.querySelector("script,strong")).toBeNull();
   });
 
   it("resets source mode on a new document and keeps unknown extensions literal", async () => {
@@ -328,7 +465,10 @@ describe("WorkspaceFilesView file requests", () => {
   it.each([
     ["many short rows", "- row\r\n".repeat(1500)],
     ["one long paragraph", "a".repeat(100001)],
-    ["a deeply nested quote", "> ".repeat(5000) + "end"],
+    ["a deeply nested quote", "> ".repeat(100) + "end"],
+    ["a nested list", "- ".repeat(100) + "end"],
+    ["mixed containers", "1. > ".repeat(50) + "end"],
+    ["dense emphasis", "*a **b ".repeat(600) + "end"],
   ])(
     "falls back to source for Markdown with %s below the byte limit",
     async (_, content) => {
@@ -343,6 +483,10 @@ describe("WorkspaceFilesView file requests", () => {
         await screen.findByText(/文档较长|Showing source/),
       ).toBeInTheDocument();
       expect(container.querySelector(".workspace-file-viewer")).not.toBeNull();
+      if (!content.includes("\n"))
+        expect(
+          container.querySelector('[data-line-number="1"]')?.textContent,
+        ).toContain(content);
       expect(
         screen.queryByRole("button", { name: /查看源码|View source/ }),
       ).toBeNull();
